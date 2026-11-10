@@ -17,6 +17,7 @@ Data Scientist Guide
    available_recipes
    task_scoped_execution
    recipe_metrics_artifacts
+   federated_data_catalog
    reproducible_simulation
    ../timeout_troubleshooting
    flare_api
