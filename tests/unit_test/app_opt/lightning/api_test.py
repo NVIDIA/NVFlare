@@ -2015,10 +2015,14 @@ class StopAtBatch(pl.Callback):
             trainer.should_stop = True
 
 
-@pytest.mark.parametrize("with_scaffold", [False, True])
-def test_step_sync_does_not_send_a_round_without_optimizer_steps(caplog, with_scaffold):
+@pytest.mark.parametrize("algorithm", ["fedavg", "scaffold", "fedprox"])
+def test_step_sync_does_not_send_a_round_without_optimizer_steps(caplog, algorithm):
     module = RecordingNet()
-    meta = {AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL: _zero_controls(module)} if with_scaffold else None
+    meta = {
+        "fedavg": None,
+        "scaffold": {AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL: _zero_controls(module)},
+        "fedprox": {AlgorithmConstants.FEDPROX_MU: 0.1},
+    }[algorithm]
     fake = _FakeFlare(_train_tasks(10, meta=meta))
 
     with caplog.at_level(logging.WARNING, logger="_StepSyncFLCallback"):
@@ -2032,10 +2036,95 @@ def test_step_sync_does_not_send_a_round_without_optimizer_steps(caplog, with_sc
             callbacks=[StopAtBatch(4)],
         )
 
+    callback = next(cb for cb in trainer.callbacks if isinstance(cb, _StepSyncFLCallback))
     assert fake.steps() == [2]
     assert len(fake.received) == 2
     assert trainer.global_step == 2
+    assert all(not handler.active for handler in callback._algorithm_handler_manager._handlers.values())
     assert [r for r in caplog.records if "stopped before the first optimizer step of round 1" in r.getMessage()]
+
+
+@pytest.mark.parametrize("algorithm", ["fedavg", "scaffold", "fedprox"])
+def test_fit_per_round_sends_zero_steps_when_stopped_before_the_first_optimizer_step(caplog, algorithm):
+    module = RecordingNet()
+    meta = {
+        "fedavg": None,
+        "scaffold": {AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL: _zero_controls(module)},
+        "fedprox": {AlgorithmConstants.FEDPROX_MU: 0.1},
+    }[algorithm]
+    fake = _FakeFlare(_train_tasks(1, meta=meta))
+
+    with caplog.at_level(logging.WARNING, logger="FLCallback"), _flare(fake):
+        trainer = _pl_trainer(max_epochs=1, accumulate_grad_batches=2, callbacks=[StopAtBatch(0)])
+        lightning_patch(trainer)
+        trainer.fit(module, train_dataloaders=_loader(4))
+
+    assert trainer.global_step == 0
+    assert fake.steps() == [0]
+    assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF not in fake.sent[0].meta
+    assert torch.equal(fake.sent_snapshots[0]["fc.weight"], fake.received[0].params["fc.weight"])
+    assert [r for r in caplog.records if "stopped before the first optimizer step of round 0" in r.getMessage()]
+
+
+def test_fit_per_round_zero_step_overrides_user_num_steps_meta_with_scaffold():
+    module = RecordingNet()
+    module.__fl_meta__ = {MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+    fake = _FakeFlare(_train_tasks(1, meta={AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL: _zero_controls(module)}))
+
+    with _flare(fake):
+        trainer = _pl_trainer(max_epochs=1, accumulate_grad_batches=2, callbacks=[StopAtBatch(0)])
+        lightning_patch(trainer)
+        trainer.fit(module, train_dataloaders=_loader(4))
+
+    assert fake.steps() == [0]
+    assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF not in fake.sent[0].meta
+
+
+class _StopWhenArmed(pl.Callback):
+    def __init__(self):
+        self.armed = False
+
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        if self.armed:
+            trainer.should_stop = True
+
+
+def test_fit_per_round_recovers_across_zero_step_round_with_scaffold_and_fedprox():
+    module = RecordingNet()
+    meta = {
+        AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL: _zero_controls(module),
+        AlgorithmConstants.FEDPROX_MU: 0.1,
+    }
+    fake = _FakeFlare(_train_tasks(3, meta=meta))
+    stop_cb = _StopWhenArmed()
+
+    with _flare(fake):
+        trainer = _pl_trainer(max_epochs=1, accumulate_grad_batches=2, callbacks=[stop_cb])
+        lightning_patch(trainer)
+        callback = next(cb for cb in trainer.callbacks if isinstance(cb, FLCallback))
+
+        trainer.fit(module, train_dataloaders=_loader(4))
+        c_local_before = {
+            k: v.clone()
+            for k, v in callback._algorithm_handler_manager._handlers[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL]
+            ._helper.c_local.state_dict()
+            .items()
+        }
+
+        stop_cb.armed = True
+        trainer.fit(module, train_dataloaders=_loader(4))
+        c_local_after = callback._algorithm_handler_manager._handlers[
+            AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL
+        ]._helper.c_local.state_dict()
+        assert all(torch.equal(c_local_after[k], v) for k, v in c_local_before.items())
+
+        stop_cb.armed = False
+        trainer.fit(module, train_dataloaders=_loader(4))
+
+    assert fake.steps() == [2, 0, 2]
+    assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF in fake.sent[0].meta
+    assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF not in fake.sent[1].meta
+    assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF in fake.sent[2].meta
 
 
 def test_step_sync_does_not_wait_for_the_next_task_when_the_trainer_stops_on_a_sync_batch():
