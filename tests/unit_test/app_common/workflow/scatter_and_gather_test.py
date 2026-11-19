@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 from threading import Event, RLock
 from unittest.mock import Mock
 
@@ -26,6 +27,7 @@ from nvflare.apis.fl_constant import ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.impl.wf_comm_server import WFCommServer
 from nvflare.apis.server_engine_spec import ServerEngineSpec
+from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.aggregator import Aggregator
 from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
@@ -800,3 +802,162 @@ def test_shape_rejection_keeps_broadcast_open_for_later_valid_result(monkeypatch
     np.testing.assert_allclose(saved_weights["early"], [5.0, 7.0])
     np.testing.assert_allclose(saved_weights["w"], [4.0, 5.0])
     assert controller._current_round == 1
+
+
+def _setup_sag_controller(
+    monkeypatch, expected_data_kind=DataKind.WEIGHT_DIFF, num_rounds=1, ignore_result_error=False
+):
+    clients = [Client(f"site-{i}", f"token-{i}") for i in range(1, 3)]
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = clients
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    engine.new_context.side_effect = lambda: fl_ctx
+    aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=expected_data_kind)
+    aggregator.handle_event(EventType.START_RUN, fl_ctx)
+    persistor = Mock(spec=LearnablePersistor)
+    persistor.load.return_value = make_model_learnable({"w": np.array([10.0, 20.0])}, {})
+    components = {
+        "aggregator": aggregator,
+        "persistor": persistor,
+        "shareable_generator": FullModelShareableGenerator(),
+    }
+    engine.get_component.side_effect = components.get
+    controller = ScatterAndGather(
+        min_clients=2,
+        num_rounds=num_rounds,
+        persistor_id="persistor",
+        persist_every_n_rounds=1,
+        snapshot_every_n_rounds=0,
+        memory_gc_rounds=0,
+        ignore_result_error=ignore_result_error,
+    )
+    comm = WFCommServer()
+    comm._engine = engine
+    controller.set_communicator(comm)
+    controller.initialize(fl_ctx)
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+    return clients, fl_ctx, aggregator, persistor, controller, comm, panic
+
+
+@pytest.mark.parametrize("data_kind", [DataKind.WEIGHTS, DataKind.WEIGHT_DIFF])
+def test_multi_round_sag_with_zero_step_round(monkeypatch, data_kind):
+    clients, fl_ctx, _, persistor, controller, comm, panic = _setup_sag_controller(
+        monkeypatch, expected_data_kind=data_kind, num_rounds=3
+    )
+    saved_rounds = []
+
+    def record_save(learnable, ctx):
+        saved_rounds.append(
+            (
+                copy.deepcopy(learnable[ModelLearnableKey.WEIGHTS]),
+                dict(ctx.get_prop(AppConstants.AGGREGATION_STATS)),
+            )
+        )
+
+    persistor.save.side_effect = record_save
+
+    round_inputs = [
+        [(np.array([2.0, 4.0]), 5), (np.array([99.0, 99.0]), 0)],
+        [(np.array([50.0, 60.0]), 0), (np.array([70.0, 80.0]), 0)],
+        [(np.array([4.0, 8.0]), 3), (np.array([8.0, 12.0]), 1)],
+    ]
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        assignments = [comm.process_task_request(client, fl_ctx) for client in clients]
+        round_idx = controller._current_round
+        for client, (task_name, task_id, task_data), (values, steps) in zip(
+            clients, assignments, round_inputs[round_idx]
+        ):
+            result = DXO(data_kind, {"w": values}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: steps}).to_shareable()
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_idx)
+            comm.process_submission(client, task_name, task_id, result, fl_ctx)
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert controller._current_round == 3
+    assert len(saved_rounds) == 3
+
+    if data_kind == DataKind.WEIGHTS:
+        expected_weights = [
+            np.array([2.0, 4.0]),
+            np.array([2.0, 4.0]),
+            np.array([5.0, 9.0]),
+        ]
+    else:
+        expected_weights = [
+            np.array([12.0, 24.0]),
+            np.array([12.0, 24.0]),
+            np.array([17.0, 33.0]),
+        ]
+
+    expected_accepted = [1, 0, 2]
+    for round_idx, (weights, stats) in enumerate(saved_rounds):
+        np.testing.assert_allclose(weights["w"], expected_weights[round_idx])
+        assert stats[AggregationStatsKey.ROUND] == round_idx
+        assert stats[AggregationStatsKey.ACCEPTED_CONTRIBUTIONS] == expected_accepted[round_idx]
+
+
+@pytest.mark.parametrize(
+    "rejection_source",
+    ["tolerated_error", "non_dxo", "wrong_data_kind", "wrong_round"],
+)
+def test_mixed_rejected_and_zero_step_round_panics_and_resets(monkeypatch, rejection_source):
+    clients, fl_ctx, aggregator, persistor, controller, comm, panic = _setup_sag_controller(
+        monkeypatch, expected_data_kind=DataKind.WEIGHT_DIFF, num_rounds=1, ignore_result_error=True
+    )
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        assignments = [comm.process_task_request(client, fl_ctx) for client in clients]
+
+        for idx, (client, (task_name, task_id, task_data)) in enumerate(zip(clients, assignments)):
+            if idx == 0:
+                if rejection_source == "tolerated_error":
+                    result = Shareable()
+                    result.set_return_code(ReturnCode.EXECUTION_EXCEPTION)
+                elif rejection_source == "non_dxo":
+                    result = Shareable()
+                elif rejection_source == "wrong_data_kind":
+                    result = DXO(
+                        DataKind.METRICS, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}
+                    ).to_shareable()
+                else:
+                    result = DXO(
+                        DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}
+                    ).to_shareable()
+            else:
+                result = DXO(
+                    DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+                ).to_shareable()
+
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            contrib_round = 99 if idx == 0 and rejection_source == "wrong_round" else 0
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, contrib_round)
+            comm.process_submission(client, task_name, task_id, result, fl_ctx)
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_called_once()
+    assert "no accepted contributions" in panic.call_args.args[0]
+    persistor.save.assert_not_called()
+
+    fl_ctx.set_prop(AppConstants.NUM_REJECTED_RESULTS, 0, private=True, sticky=False)
+    for client in clients:
+        zero_dxo = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+        ).to_shareable()
+        zero_dxo.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+        zero_dxo.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert aggregator.accept(zero_dxo, fl_ctx) is False
+    result = aggregator.aggregate(fl_ctx)
+    assert result["DXO"]["data"] == {}

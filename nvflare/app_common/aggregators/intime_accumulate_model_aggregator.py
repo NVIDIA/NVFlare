@@ -86,10 +86,17 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         self._single_dxo_key = ""
         self._weigh_by_local_iter = weigh_by_local_iter
         self._lock = Lock()
+        self._zero_step_skipped = False
+        self._rejected_nonzero = False
 
         self.aggregation_weights = aggregation_weights
         self.exclude_vars = exclude_vars
         self.expected_data_kind = expected_data_kind
+
+    def reset(self, fl_ctx: FLContext):
+        with self._lock:
+            self._zero_step_skipped = False
+            self._rejected_nonzero = False
 
     def handle_event(self, event_type: str, fl_ctx: FLContext):
         # _initialize() can not be called from the constructor. Because it changes the data, even the data format
@@ -188,6 +195,8 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             dxo = from_shareable(shareable)
         except Exception:
             self.log_exception(fl_ctx, "shareable data is not a valid DXO")
+            with self._lock:
+                self._rejected_nonzero = True
             return False
 
         if dxo.data_kind not in (DataKind.WEIGHT_DIFF, DataKind.WEIGHTS, DataKind.METRICS, DataKind.COLLECTION):
@@ -196,6 +205,8 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                 f"cannot handle data kind {dxo.data_kind}, "
                 f"expecting DataKind.WEIGHT_DIFF, DataKind.WEIGHTS, or DataKind.COLLECTION.",
             )
+            with self._lock:
+                self._rejected_nonzero = True
             return False
 
         contributor_name = shareable.get_peer_prop(key=ReservedKey.IDENTITY_NAME, default="?")
@@ -204,6 +215,8 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         rc = shareable.get_return_code()
         if rc and rc != ReturnCode.OK:
             self.log_warning(fl_ctx, f"Contributor {contributor_name} returned rc: {rc}. Disregarding contribution.")
+            with self._lock:
+                self._rejected_nonzero = True
             return False
 
         # Preserve partial collections: only present expected DXOs are considered.
@@ -220,16 +233,34 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
 
         if not dxos:
             self.log_warning(fl_ctx, f"Did not accept any DXOs from {contributor_name} in round {contribution_round}!")
+            with self._lock:
+                self._rejected_nonzero = True
             return False
 
         # Keep the collection preflight and accumulation atomic with respect to other accepts and aggregation.
         with self._lock:
-            if len(dxos) > 1:
-                for key, sub_dxo in dxos.items():
-                    if not self.dxo_aggregators[key].can_accept(sub_dxo, contributor_name, contribution_round, fl_ctx):
-                        return False
+            has_zero_steps = False
+            has_rejected = False
             for key, sub_dxo in dxos.items():
-                if not self.dxo_aggregators[key].accept(sub_dxo, contributor_name, contribution_round, fl_ctx):
+                status = self.dxo_aggregators[key]._check_accept(sub_dxo, contributor_name, contribution_round, fl_ctx)
+                if status == "rejected":
+                    has_rejected = True
+                elif status == "zero_steps":
+                    has_zero_steps = True
+            if has_rejected:
+                self._rejected_nonzero = True
+                return False
+            if has_zero_steps:
+                self._zero_step_skipped = True
+                return False
+            for key, sub_dxo in dxos.items():
+                try:
+                    accepted = self.dxo_aggregators[key].accept(sub_dxo, contributor_name, contribution_round, fl_ctx)
+                except Exception:
+                    self._rejected_nonzero = True
+                    raise
+                if not accepted:
+                    self._rejected_nonzero = True
                     return False
             return True
 
@@ -247,20 +278,34 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             return self._aggregate(fl_ctx)
 
     def _aggregate(self, fl_ctx: FLContext) -> Shareable:
-        self.log_debug(fl_ctx, "Start aggregation")
-        result_dxo_dict = dict()
-        # Aggregate the expected DXO(s)
-        for key in self.expected_data_kind.keys():
-            aggregated_dxo = self.dxo_aggregators[key].aggregate(fl_ctx)
-            if key == self._single_dxo_key:  # return single DXO with aggregation results
-                self._publish_aggregation_stats(fl_ctx)
-                return aggregated_dxo.to_shareable()
-            self.log_info(fl_ctx, f"Aggregated contributions matching key '{key}'.")
-            result_dxo_dict.update({key: aggregated_dxo})
-        # return collection of DXOs with aggregation results
-        self._publish_aggregation_stats(fl_ctx)
-        collection_dxo = DXO(data_kind=DataKind.COLLECTION, data=result_dxo_dict)
-        return collection_dxo.to_shareable()
+        try:
+            self.log_debug(fl_ctx, "Start aggregation")
+            total_accepted = sum(
+                self.dxo_aggregators[key].aggregation_helper.get_len() for key in self.expected_data_kind
+            )
+            if total_accepted == 0:
+                rejected = self._rejected_nonzero or bool(fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0))
+                if rejected:
+                    raise RuntimeError("no accepted contributions to aggregate")
+                if self._zero_step_skipped:
+                    self.log_warning(fl_ctx, "All results reported 0 steps, keeping the global model.")
+
+            result_dxo_dict = dict()
+            # Aggregate the expected DXO(s)
+            for key in self.expected_data_kind.keys():
+                aggregated_dxo = self.dxo_aggregators[key].aggregate(fl_ctx)
+                if key == self._single_dxo_key:  # return single DXO with aggregation results
+                    self._publish_aggregation_stats(fl_ctx)
+                    return aggregated_dxo.to_shareable()
+                self.log_info(fl_ctx, f"Aggregated contributions matching key '{key}'.")
+                result_dxo_dict.update({key: aggregated_dxo})
+            # return collection of DXOs with aggregation results
+            self._publish_aggregation_stats(fl_ctx)
+            collection_dxo = DXO(data_kind=DataKind.COLLECTION, data=result_dxo_dict)
+            return collection_dxo.to_shareable()
+        finally:
+            self._zero_step_skipped = False
+            self._rejected_nonzero = False
 
     def _publish_aggregation_stats(self, fl_ctx: FLContext):
         """Combine the per-DXO aggregation stats of this round and post them to the FLContext.

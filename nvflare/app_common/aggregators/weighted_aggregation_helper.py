@@ -12,9 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 import re
 import threading
 from typing import Any, Callable, Dict, Optional, Set
+
+import numpy as np
+
+
+def is_zero_step_count(value: Any) -> bool:
+    if value is None or isinstance(value, (bool, np.bool_)):
+        return False
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(numeric) and numeric == 0
 
 
 def _is_aggregatable_metric_value(v: Any) -> bool:
