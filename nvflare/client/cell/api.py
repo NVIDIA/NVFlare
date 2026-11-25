@@ -86,6 +86,41 @@ def _shutdown_f3_streaming() -> None:
     shutdown_f3_streaming()
 
 
+_active_launched_apis_lock = threading.Lock()
+_active_launched_apis: set["CellClientAPI"] = set()
+_atexit_hook_registered = False
+
+
+def _call_before_thread_join(fn) -> None:
+    """Call ``fn`` at interpreter exit, before non-daemon and thread-pool threads are joined."""
+    threading._register_atexit(fn)
+
+
+def _shutdown_active_launched_apis() -> None:
+    with _active_launched_apis_lock:
+        apis = list(_active_launched_apis)
+        _active_launched_apis.clear()
+    for api in apis:
+        try:
+            api.shutdown()
+        except Exception:
+            pass
+
+
+def _register_launched_api(api: "CellClientAPI") -> None:
+    global _atexit_hook_registered
+    with _active_launched_apis_lock:
+        _active_launched_apis.add(api)
+        if not _atexit_hook_registered:
+            _call_before_thread_join(_shutdown_active_launched_apis)
+            _atexit_hook_registered = True
+
+
+def _unregister_launched_api(api: "CellClientAPI") -> None:
+    with _active_launched_apis_lock:
+        _active_launched_apis.discard(api)
+
+
 def _to_python_scalar(v: Any) -> Any:
     """Convert 0-d NumPy metrics to Python scalars accepted by analytics validation."""
     item = getattr(v, "item", None)
@@ -261,6 +296,8 @@ class CellClientAPI(APISpec):
             self._initialized = True
             if self._attach:
                 self._attach.register_cleanup()
+            else:
+                _register_launched_api(self)
             self.logger.info(f"trainer session established: fqcn={self._trainer_fqcn} session_id={self._session_id}")
 
     def _register_control_cbs(self, cell: Cell) -> None:
@@ -791,6 +828,7 @@ class CellClientAPI(APISpec):
         if defer_for_result:
             self._abort_signal.trigger("client api shutdown")
             return
+        _unregister_launched_api(self)
         if self._attach:
             # Wake init() if it is waiting for a future job before taking the
             # lifecycle lock that init() holds.
