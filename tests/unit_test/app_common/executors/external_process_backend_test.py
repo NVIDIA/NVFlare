@@ -1869,6 +1869,213 @@ class TestHello:
         assert reply.payload[MsgKey.REASON] == "backend is closed"
 
 
+class TestFinishedTrainer:
+    def _run_one_round_then_exit(self, env, rc, deliver_result=True):
+        backend, fl_ctx = _initialized_backend(env)
+        if deliver_result:
+            _install_auto_result(env)
+            assert backend.execute("train", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+        env.harness.processes[0].exit(rc)
+        return backend, fl_ctx
+
+    def test_clean_exit_after_result_answers_train_with_zero_steps(self, env):
+        backend, fl_ctx = self._run_one_round_then_exit(env, rc=0)
+        try:
+            for _ in range(2):
+                result = backend.execute("train", Shareable(), fl_ctx, Signal())
+                assert result.get_return_code() == ReturnCode.OK
+                dxo = from_shareable(result)
+                assert dxo.data == {}
+                assert dxo.get_meta_prop(FLMetaKey.NUM_STEPS_CURRENT_ROUND) == 0
+            assert backend._abort is False
+        finally:
+            backend.finalize(FLContext())
+
+    def test_clean_exit_after_result_fails_non_train_task_without_abort(self, env):
+        backend, fl_ctx = self._run_one_round_then_exit(env, rc=0)
+        try:
+            result = backend.execute("validate", Shareable(), fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+            assert backend._abort is False
+        finally:
+            backend.finalize(FLContext())
+
+    def test_crash_after_result_still_aborts(self, env):
+        backend, fl_ctx = self._run_one_round_then_exit(env, rc=1)
+        try:
+            result = backend.execute("train", Shareable(), fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+            assert backend._abort is True
+        finally:
+            backend.finalize(FLContext())
+
+    def test_clean_exit_without_result_still_aborts(self, env):
+        backend, fl_ctx = self._run_one_round_then_exit(env, rc=0, deliver_result=False)
+        try:
+            result = backend.execute("train", Shareable(), fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+            assert backend._abort is True
+        finally:
+            backend.finalize(FLContext())
+
+    def test_clean_exit_during_result_wait_answers_train_with_zero_steps(self, env, monkeypatch):
+        backend, fl_ctx = _initialized_backend(env)
+        try:
+            _install_auto_result(env)
+            assert backend.execute("train", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+
+            def _accept_without_result(topic, _target, request):
+                if topic == Topic.TASK_READY:
+                    return make_cell_reply(
+                        CellReturnCode.OK,
+                        body={
+                            MsgKey.REPLY_TOPIC: Topic.TASK_ACCEPTED,
+                            MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                        },
+                    )
+                return make_cell_reply(CellReturnCode.OK)
+
+            env.cell.on_request = _accept_without_result
+            task = ebp.CellTask(task_id="result-wait-exit")
+            monkeypatch.setattr(ebp, "CellTask", lambda **_kwargs: task)
+
+            def _exit_during_wait(_timeout):
+                env.harness.processes[0].exit(0)
+                return False
+
+            monkeypatch.setattr(task.result_ready, "wait", _exit_during_wait)
+
+            result = backend.execute("train", Shareable(), fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.OK
+            dxo = from_shareable(result)
+            assert dxo.data == {}
+            assert dxo.get_meta_prop(FLMetaKey.NUM_STEPS_CURRENT_ROUND) == 0
+            assert backend._abort is False
+            assert not [f for f in env.cell.fired if f[0] == Topic.ABORT]
+        finally:
+            backend.finalize(FLContext())
+
+    def test_live_rejection_does_not_wait_for_process_exit(self, env):
+        backend, fl_ctx = _initialized_backend(env)
+        try:
+            _install_auto_result(env)
+            assert backend.execute("train", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+
+            def _reject_task(topic, _target, request):
+                if topic == Topic.TASK_READY:
+                    return make_cell_reply(
+                        CellReturnCode.OK,
+                        body={
+                            MsgKey.REPLY_TOPIC: Topic.TASK_FAILED,
+                            MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                            MsgKey.REASON: "invalid task model",
+                        },
+                    )
+                return make_cell_reply(CellReturnCode.OK)
+
+            env.cell.on_request = _reject_task
+            result = backend.execute("train", Shareable(), fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+            assert env.harness.processes[0].wait_timeouts == []
+        finally:
+            backend.finalize(FLContext())
+
+    def test_live_heartbeat_timeout_does_not_wait_for_process_exit(self, env, backend_clock):
+        backend, fl_ctx = _initialized_backend(env, heartbeat_interval=0.02, heartbeat_timeout=0.08)
+        try:
+            _install_auto_result(env)
+            assert backend.execute("train", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+
+            backend_clock.advance(0.1)
+            result = backend.execute("train", Shareable(), fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+            assert backend._abort is True
+            assert env.harness.processes[0].wait_timeouts == []
+        finally:
+            backend.finalize(FLContext())
+
+    def test_shutting_down_rejection_waits_for_leader_and_group_under_zero_shutdown_timeout(self, env, backend_clock):
+        backend, fl_ctx = _initialized_backend(env, shutdown_timeout=0.0)
+        try:
+            _install_auto_result(env)
+            assert backend.execute("train", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+
+            proc = env.harness.processes[0]
+            proc.extra_group_members = True
+            wait_started = threading.Event()
+            exited = threading.Event()
+            orig_wait = proc.wait
+
+            def _wait_and_signal(timeout=None):
+                wait_started.set()
+                return orig_wait(timeout=timeout)
+
+            proc.wait = _wait_and_signal
+            backend_clock.sleep = lambda _t: exited.wait(0.01)
+
+            def _stopping_reply(topic, _target, request):
+                if topic == Topic.TASK_READY:
+                    return make_cell_reply(
+                        CellReturnCode.OK,
+                        body={
+                            MsgKey.REPLY_TOPIC: Topic.TASK_FAILED,
+                            MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                            MsgKey.REASON: "session stopped",
+                        },
+                    )
+                return make_cell_reply(CellReturnCode.OK)
+
+            env.cell.on_request = _stopping_reply
+
+            def _finish_trainer():
+                assert wait_started.wait(WAIT_TIMEOUT)
+                proc.exit(0)
+                proc.extra_group_members = False
+                exited.set()
+
+            with ThreadGroup(wait_started, exited) as threads:
+                threads.start(_finish_trainer)
+                result = backend.execute("train", Shareable(), fl_ctx, Signal())
+
+            assert result.get_return_code() == ReturnCode.OK
+            assert from_shareable(result).get_meta_prop(FLMetaKey.NUM_STEPS_CURRENT_ROUND) == 0
+            assert backend._abort is False
+            assert proc.wait_timeouts != []
+        finally:
+            backend.finalize(FLContext())
+
+    def test_clean_exit_preserves_diff_transfer_type_and_current_round(self, env):
+        backend, fl_ctx = _initialized_backend(env, params_transfer_type=TransferType.DIFF)
+        try:
+            _install_auto_result(env)
+            assert backend.execute("train", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+            env.harness.processes[0].exit(0)
+
+            task = Shareable()
+            task.set_header(AppConstants.CURRENT_ROUND, 4)
+            result = backend.execute("train", task, fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.OK
+            dxo = from_shareable(result)
+            assert dxo.data_kind == DataKind.WEIGHT_DIFF
+            assert dxo.get_meta_prop(FLMetaKey.NUM_STEPS_CURRENT_ROUND) == 0
+            assert result.get_header(AppConstants.CURRENT_ROUND) == 4
+        finally:
+            backend.finalize(FLContext())
+
+    def test_clean_exit_after_validate_only_still_aborts_train(self, env):
+        backend, fl_ctx = _initialized_backend(env)
+        try:
+            _install_auto_result(env)
+            assert backend.execute("validate", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+            env.harness.processes[0].exit(0)
+
+            result = backend.execute("train", Shareable(), fl_ctx, Signal())
+            assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+            assert backend._abort is True
+        finally:
+            backend.finalize(FLContext())
+
+
 class TestHeartbeatAndOperationalLiveness:
     def test_hello_advertises_heartbeat_policy(self, env):
         backend, _ = _initialized_backend(env, heartbeat_interval=0.02, heartbeat_timeout=0.2)

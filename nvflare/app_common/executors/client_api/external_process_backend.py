@@ -43,9 +43,11 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_exception import UnsafeJobError
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.signal import Signal
+from nvflare.app_common.abstract.fl_model import FLModel, MetaKey, ParamsType
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext
 from nvflare.app_common.executors.client_api.cell_backend import CellBackendBase, CellSession, CellTask
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.client.api_spec import CLIENT_API_TYPE_KEY
 from nvflare.client.cell.bootstrap import (
     BOOTSTRAP_FILE_ENV_VAR,
@@ -178,6 +180,7 @@ class _TrainerSession(CellSession):
         self._cleaned = False
         # A settled result snapshot does not cover a later task on this trainer.
         self.traffic_pending_task_id: Optional[str] = None
+        self.train_result_accepted = threading.Event()
 
 
 # Kept as a private compatibility alias for existing backend tests/extensions.
@@ -353,6 +356,8 @@ class ExternalProcessBackend(CellBackendBase):
                     executor.log_error(fl_ctx, f"no established trainer session; failing task '{task_name}'")
                     return make_reply(ReturnCode.EXECUTION_EXCEPTION)
                 liveness_error = self._trainer_liveness_error(trainer)
+                if liveness_error and not self._process_group_alive(trainer) and self._trainer_finished(trainer):
+                    return self._finished_trainer_reply(task_name, shareable, fl_ctx)
                 if liveness_error:
                     self._latch_abort(liveness_error)
                     executor.log_error(fl_ctx, f"{liveness_error}; failing task '{task_name}'")
@@ -978,16 +983,62 @@ class ExternalProcessBackend(CellBackendBase):
                 return f"trainer heartbeat timed out after {silent_for:.1f}s " f"(timeout={heartbeat_timeout}s)"
         return None
 
+    def _trainer_finished(
+        self,
+        trainer: _TrainerSession,
+        wait_for_exit: bool = False,
+        abort_signal: Optional[Signal] = None,
+    ) -> bool:
+        """True when a trainer that already returned a train result has exited with code 0."""
+        if trainer.process is None or not trainer.train_result_accepted.is_set():
+            return False
+        if wait_for_exit:
+            if not self._await_group_exit(trainer, self._result_source_disconnect_grace(), abort_signal=abort_signal):
+                return False
+        return not self._process_group_alive(trainer) and trainer.process.poll() == 0
+
+    def _finished_trainer_reply(self, task_name: str, shareable: Shareable, fl_ctx: FLContext) -> Shareable:
+        executor = self._context.executor
+        if task_name != self._context.train_task_name:
+            executor.log_error(fl_ctx, f"trainer finished training; cannot run task '{task_name}'")
+            return make_reply(ReturnCode.EXECUTION_EXCEPTION)
+        executor.log_info(fl_ctx, f"trainer finished training; answering '{task_name}' with a 0-step result")
+        current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
+        params_type = ParamsType(self._context.params_transfer_type.value)
+        result = FLModelUtils.to_shareable(
+            FLModel(
+                params={},
+                params_type=params_type,
+                current_round=current_round,
+                meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0},
+            )
+        )
+        if current_round is not None:
+            result.set_header(AppConstants.CURRENT_ROUND, current_round)
+        return result
+
+    @staticmethod
+    def _is_stopping_rejection(reject_reason: str) -> bool:
+        return (
+            "session stopped" in reject_reason
+            or reject_reason == "no reply from trainer"
+            or reject_reason.startswith("cell-level failure delivering TASK_READY:")
+        )
+
     @staticmethod
     def _trainer_exit_reason(trainer: _TrainerSession) -> str:
         rc = trainer.process.poll() if trainer.process else None
         return f"accepted external result source died before transfer completion (rc={rc})"
 
-    def _await_group_exit(self, trainer: _TrainerSession, timeout: float) -> bool:
+    def _await_group_exit(
+        self, trainer: _TrainerSession, timeout: float, abort_signal: Optional[Signal] = None
+    ) -> bool:
         """Waits (bounded) for the whole process group to exit; reaps the leader."""
         deadline = time.monotonic() + timeout
         process = trainer.process
         while True:
+            if abort_signal is not None and abort_signal.triggered:
+                return False
             if process is not None and process.poll() is None:
                 try:
                     process.wait(timeout=0.1)
@@ -1125,6 +1176,12 @@ class ExternalProcessBackend(CellBackendBase):
             if send_status == _SEND_ABORTED:
                 self._send_abort(trainer, f"'{task_name}' is aborted, abort_signal_triggered")
                 return make_reply(ReturnCode.TASK_ABORTED)
+            if (
+                send_status in (_SEND_PROCESS_DEAD, _SEND_SESSION_DEAD)
+                and not self._process_group_alive(trainer)
+                and self._trainer_finished(trainer)
+            ):
+                return self._finished_trainer_reply(task_name, shareable, fl_ctx)
             if send_status == _SEND_PROCESS_DEAD:
                 reason = "trainer process exited while TASK_READY was pending"
                 self._latch_abort(reason)
@@ -1139,6 +1196,13 @@ class ExternalProcessBackend(CellBackendBase):
                 executor.log_error(fl_ctx, f"backend closed while TASK_READY was pending for '{task_name}'")
                 return make_reply(ReturnCode.EXECUTION_EXCEPTION)
             reject_reason = self._check_task_accepted(reply)
+            if (
+                reject_reason
+                and launch_once
+                and self._is_stopping_rejection(reject_reason)
+                and self._trainer_finished(trainer, wait_for_exit=True, abort_signal=abort_signal)
+            ):
+                return self._finished_trainer_reply(task_name, shareable, fl_ctx)
             if reject_reason:
                 executor.log_error(fl_ctx, f"trainer did not accept task '{task_name}': {reject_reason}")
                 return make_reply(ReturnCode.EXECUTION_EXCEPTION)
@@ -1157,6 +1221,8 @@ class ExternalProcessBackend(CellBackendBase):
 
                 liveness_error = self._trainer_liveness_error(trainer)
                 if liveness_error:
+                    if launch_once and not self._process_group_alive(trainer) and self._trainer_finished(trainer):
+                        return self._finished_trainer_reply(task_name, shareable, fl_ctx)
                     self._send_abort(trainer, liveness_error)
                     self._latch_abort(liveness_error)
                     executor.log_error(fl_ctx, f"{liveness_error} before task '{task_name}' produced a result")
@@ -1184,6 +1250,9 @@ class ExternalProcessBackend(CellBackendBase):
             if not isinstance(result, Shareable):
                 executor.log_error(fl_ctx, f"bad task result from trainer: expect Shareable but got {type(result)}")
                 return make_reply(ReturnCode.EXECUTION_EXCEPTION)
+
+            if task_name == context.train_task_name and result.get_return_code() == ReturnCode.OK:
+                trainer.train_result_accepted.set()
 
             current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
             if current_round is not None:
