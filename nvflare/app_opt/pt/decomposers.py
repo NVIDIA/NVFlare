@@ -50,7 +50,10 @@ class TensorDecomposer(ViaDownloaderDecomposer):
 
     def supported_aliases(self):
         # Disk-backed lazy refs travel the wire as the tensors they stand for.
-        return [_LazyRef]
+        # nn.Parameter is a Tensor subclass: send it as a tensor so the receiving
+        # process rebuilds the values instead of failing on the Parameter type or
+        # rebuilding an empty tensor from Parameter.__dict__.
+        return [_LazyRef, torch.nn.Parameter]
 
     def get_download_dot(self) -> int:
         return dots.TENSOR_DOWNLOAD
