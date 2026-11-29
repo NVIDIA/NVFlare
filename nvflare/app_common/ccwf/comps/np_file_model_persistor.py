@@ -134,10 +134,12 @@ class NPFileModelPersistor(ModelPersistor):
         Returns: { model_kind: ModelDescriptor }
 
         """
-        inventory = {}
-        self._add_to_inventory(inventory, fl_ctx, self.best_global_model_file_name)
-        self._add_to_inventory(inventory, fl_ctx, self.last_global_model_file_name)
-        return inventory
+        with model_audit.operation("inventory", fl_ctx) as audit:
+            inventory = {}
+            self._add_to_inventory(inventory, fl_ctx, self.best_global_model_file_name)
+            self._add_to_inventory(inventory, fl_ctx, self.last_global_model_file_name)
+            audit.record("returned", status="entries_returned" if inventory else "empty")
+            return inventory
 
     def get_model(self, model_file: str, fl_ctx: FLContext) -> ModelLearnable:
         inventory = self.get_model_inventory(fl_ctx)
@@ -152,7 +154,7 @@ class NPFileModelPersistor(ModelPersistor):
         if os.path.isfile(location):
             try:
                 # try loading previous model
-                data = np.load(location, allow_pickle=False)
+                data = model_audit.retrieve_step(self, "file_read", np.load, location, allow_pickle=False)
             except Exception as e:
                 self.log_error(fl_ctx, f"Unable to load model from {location}: {secure_format_exception(e)}.")
                 return None

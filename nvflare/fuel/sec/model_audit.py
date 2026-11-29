@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Record training model observations without retaining model data."""
+"""Record model training and retrieval observations without retaining model data."""
 
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -22,17 +22,6 @@ from nvflare.fuel.sec import task_audit
 _implementation = ContextVar("model_audit_implementation", default=None)
 _static_save = ContextVar("model_audit_static_save", default=None)
 _SAVE_OPERATIONS = ("save", "best_save")
-
-
-def _capture_context(fl_ctx):
-    local = task_audit.build_context(fl_ctx)
-    if local is None:
-        return None
-    parent = task_audit.current_context()
-    reference = ""
-    if parent is not None and local.job_id and local.job_id == parent.job_id and local.scope_name == parent.scope_name:
-        reference = parent.reference
-    return task_audit.TaskAuditContext(job_id=local.job_id, scope_name=local.scope_name, reference=reference)
 
 
 class _Operation:
@@ -66,9 +55,13 @@ class _Operation:
         with self.stage(stage):
             return function(*args, **kwargs)
 
+    def storage_call(self, stage, function, /, *args, **kwargs):
+        """Observe a storage call handled by the caller's own error path."""
+        return _storage_step(self, stage, function, *args, **kwargs)
+
     def returned(self, value=None):
         status = ""
-        if self.name == "load":
+        if self.name in ("load", "retrieve"):
             status = "no_value" if value is None else "value_returned"
         self.record("returned", status=status)
         return value
@@ -78,10 +71,14 @@ class _Operation:
 
 
 @contextmanager
-def operation(name, fl_ctx, *, owner=None):
-    """Collect one short operation, joining any outer lock owner's collector."""
-    with task_audit.collect(), suspend_implementation():
-        context = task_audit.prepare(lambda: _capture_context(fl_ctx))
+def operation(name, fl_ctx, *, owner=None, defer=True):
+    """Observe an operation, joining any collector already owned by the caller.
+
+    Long sequences can leave collection to the caller and to each nested operation.
+    """
+    collection = task_audit.collect() if defer else nullcontext()
+    with collection, suspend_implementation():
+        context = task_audit.capture_operation_context(fl_ctx)
         audit = _Operation(name, context, owner)
         try:
             audit.record("started")
@@ -118,6 +115,10 @@ def saving(owner):
 
 def load_step(owner, stage, function, /, *args, **kwargs):
     return _storage_step(_owned_implementation(owner, ("load",)), stage, function, *args, **kwargs)
+
+
+def retrieve_step(owner, stage, function, /, *args, **kwargs):
+    return _storage_step(_owned_implementation(owner, ("retrieve",)), stage, function, *args, **kwargs)
 
 
 def save_step(owner, stage, function, /, *args, **kwargs):

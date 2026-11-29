@@ -92,6 +92,20 @@ buffered data to the operating system; it is not a guarantee that the record wil
 failure. Excluded actions are not written, and the simulator's auditor remains inactive.
 
 
+Model Inventory and Selection
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+An inventory lists saved models offered by a storage component. The audit
+records distinguish an empty inventory from one with entries, and describe
+selected decisions when preparing models for evaluation. The records omit
+model names, locations, and contents. See the :doc:`model inventory and
+selection catalog </design/audit_model_inventory_coverage>`.
+
+.. toctree::
+    :hidden:
+
+    /design/audit_model_inventory_coverage
+
+
 Security and Administration Coverage
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Administrator request records use the registered command name and exclude raw
@@ -128,6 +142,21 @@ See the `security and administration event catalog
 boundaries, attribution limits, and validation coverage.
 
 
+Evaluation Execution and Result Handling
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Selected client evaluation handlers record the learner call or built-in
+validation branch and the reply they prepare. The server records handling
+of evaluation replies and selected result and summary writes. Reply
+preparation establishes a local result. The records exclude measurements,
+names, model values, and paths. See the :doc:`evaluation execution and result
+catalog </design/audit_evaluation_results_coverage>`.
+
+.. toctree::
+    :hidden:
+
+    /design/audit_evaluation_results_coverage
+
+
 Task Execution and Workflow Results
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Task and workflow records retain the same eight possible fields. New actions
@@ -153,10 +182,19 @@ See the `task and workflow coverage contract
 <../../../design/audit_task_workflow_coverage.md>`_ for capture owners, evidence
 limits, failure behavior, dependencies and validation coverage.
 
-See the :doc:`model initialization and saving catalog
-</design/audit_model_training_coverage>` for the model operations audited during training.
+
+Model Storage and Evaluation Lookups
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Model storage records cover selected training initialization and save calls.
+Evaluation lookup records describe named-model lookup, observed file reads,
+and the lookup result. A lookup returning a value does not establish that
+evaluation ran or succeeded. Model names, paths, contents and exception text
+are excluded. See the :doc:`training model coverage contract
+</design/audit_model_training_coverage>` and the :doc:`evaluation lookup event
+catalog </design/audit_model_evaluation_coverage>`.
 
 .. toctree::
     :hidden:
 
     /design/audit_model_training_coverage
+    /design/audit_model_evaluation_coverage
