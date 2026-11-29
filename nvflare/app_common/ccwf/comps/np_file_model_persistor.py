@@ -134,10 +134,12 @@ class NPFileModelPersistor(ModelPersistor):
         Returns: { model_kind: ModelDescriptor }
 
         """
-        inventory = {}
-        self._add_to_inventory(inventory, fl_ctx, self.best_global_model_file_name)
-        self._add_to_inventory(inventory, fl_ctx, self.last_global_model_file_name)
-        return inventory
+        with model_audit.operation("inventory", fl_ctx) as audit:
+            inventory = {}
+            self._add_to_inventory(inventory, fl_ctx, self.best_global_model_file_name)
+            self._add_to_inventory(inventory, fl_ctx, self.last_global_model_file_name)
+            audit.record("returned", status="entries_returned" if inventory else "empty")
+            return inventory
 
     def get_model(self, model_file: str, fl_ctx: FLContext) -> ModelLearnable:
         inventory = self.get_model_inventory(fl_ctx)

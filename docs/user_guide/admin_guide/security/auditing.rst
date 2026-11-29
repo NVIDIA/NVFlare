@@ -92,6 +92,20 @@ buffered data to the operating system; it is not a guarantee that the record wil
 failure. Excluded actions are not written, and the simulator's auditor remains inactive.
 
 
+Model Inventory and Selection
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+An inventory lists saved models offered by a storage component. The audit
+records distinguish an empty inventory from one with entries, and describe
+selected decisions when preparing models for evaluation. The records omit
+model names, locations, and contents. See the :doc:`model inventory and
+selection catalog </design/audit_model_inventory_coverage>`.
+
+.. toctree::
+    :hidden:
+
+    /design/audit_model_inventory_coverage
+
+
 Security and Administration Coverage
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Administrator request records use the registered command name and exclude raw

@@ -24,6 +24,7 @@ from nvflare.app_common.abstract.model_persistor import ModelPersistor
 from nvflare.app_common.app_constant import AppConstants, ValidateType
 from nvflare.app_common.ccwf.client_ctl import ClientSideController
 from nvflare.app_common.ccwf.common import Constant, ModelType, make_task_name
+from nvflare.fuel.sec import model_audit
 from nvflare.fuel.utils.validation_utils import check_non_empty_str, check_positive_number
 from nvflare.security.logging import secure_format_exception
 
@@ -264,95 +265,123 @@ class CrossSiteEvalClientController(ClientSideController):
         the source/initial checkpoint first — if it happens to contain "best" in its
         name (e.g. "best_initial_model"), we must not mistake it for the trained best.
         """
-        # ── Persistor path (preferred for external-process executors) ─────────────
-        if self.persistor:
-            if not isinstance(self.persistor, ModelPersistor):
-                # isinstance guard (not assert) — safe under python -O
-                self.log_warning(
-                    fl_ctx,
-                    f"persistor is not a ModelPersistor ({type(self.persistor).__name__}), "
-                    "skipping persistor path for local model",
-                )
-            else:
-                try:
-                    model_learnable = self.persistor.get(model_name, fl_ctx)
-                    if not model_learnable:
-                        # model_name (e.g. "best_model") may not match inventory keys
-                        # (e.g. "FL_global_model", "best_FL_global_model").
-                        inventory = self.persistor.get_model_inventory(fl_ctx)
-                        if inventory:
-                            want_best = "best" in model_name.lower()
-                            best_key = None
-                            fallback_key = None
-                            for key in inventory:
-                                if want_best and "best" in key.lower():
-                                    best_key = key  # keep iterating — last "best" key wins
-                                if fallback_key is None:
-                                    fallback_key = key
-                            chosen_key = best_key or fallback_key
-                            if chosen_key:
-                                model_learnable = self.persistor.get(chosen_key, fl_ctx)
-                                if model_learnable:
-                                    self.log_info(
-                                        fl_ctx,
-                                        f"loaded local model from inventory key '{chosen_key}' "
-                                        f"(requested name: '{model_name}')",
-                                    )
-                                else:
-                                    self.log_warning(
-                                        fl_ctx,
-                                        f"persistor inventory key '{chosen_key}' found but returned None "
-                                        f"(checkpoint may have been deleted); falling back to executor",
-                                    )
-                    if model_learnable:
-                        dxo = model_learnable_to_dxo(model_learnable)
-                        model = dxo.to_shareable()
-                        self._set_prepared_model(ModelType.LOCAL, model_name, model)
-                        self.log_info(fl_ctx, f"got local model '{model_name}' from persistor")
-                        return make_reply(ReturnCode.OK)
-                except Exception as ex:
+        with model_audit.operation("selection", fl_ctx, defer=False) as audit:
+            fallback_reason = "persistor_unavailable"
+            # ── Persistor path (preferred for external-process executors) ─────────────
+            if self.persistor:
+                if not isinstance(self.persistor, ModelPersistor):
+                    # isinstance guard (not assert) — safe under python -O
                     self.log_warning(
                         fl_ctx,
-                        f"could not get local model from persistor, will try executor: "
-                        f"{secure_format_exception(ex)}",
+                        f"persistor is not a ModelPersistor ({type(self.persistor).__name__}), "
+                        "skipping persistor path for local model",
                     )
+                    fallback_reason = "invalid_persistor"
+                else:
+                    try:
+                        model_learnable = self.persistor.get(model_name, fl_ctx)
+                        prepared_status = "requested_prepared"
+                        if not model_learnable:
+                            # model_name (e.g. "best_model") may not match inventory keys
+                            # (e.g. "FL_global_model", "best_FL_global_model").
+                            inventory = self.persistor.get_model_inventory(fl_ctx)
+                            if inventory:
+                                want_best = "best" in model_name.lower()
+                                best_key = None
+                                fallback_key = None
+                                for key in inventory:
+                                    if want_best and "best" in key.lower():
+                                        best_key = key  # keep iterating — last "best" key wins
+                                    if fallback_key is None:
+                                        fallback_key = key
+                                if best_key:
+                                    chosen_key = best_key
+                                    candidate_reason = "preferred_best_match"
+                                    prepared_status = "preferred_prepared"
+                                else:
+                                    chosen_key = fallback_key
+                                    candidate_reason = "first_inventory_entry"
+                                    prepared_status = "first_prepared"
+                                if chosen_key:
+                                    audit.record("candidate_chosen", reason=candidate_reason)
+                                    model_learnable = self.persistor.get(chosen_key, fl_ctx)
+                                    if model_learnable:
+                                        self.log_info(
+                                            fl_ctx,
+                                            f"loaded local model from inventory key '{chosen_key}' "
+                                            f"(requested name: '{model_name}')",
+                                        )
+                                    else:
+                                        self.log_warning(
+                                            fl_ctx,
+                                            f"persistor inventory key '{chosen_key}' found but returned None "
+                                            f"(checkpoint may have been deleted); falling back to executor",
+                                        )
+                        if model_learnable:
+                            dxo = model_learnable_to_dxo(model_learnable)
+                            model = dxo.to_shareable()
+                            self._set_prepared_model(ModelType.LOCAL, model_name, model)
+                            self.log_info(fl_ctx, f"got local model '{model_name}' from persistor")
+                            reply = make_reply(ReturnCode.OK)
+                            audit.record("returned", status=prepared_status)
+                            return reply
+                        fallback_reason = "stored_model_unavailable"
+                    except Exception as ex:
+                        self.log_warning(
+                            fl_ctx,
+                            f"could not get local model from persistor, will try executor: "
+                            f"{secure_format_exception(ex)}",
+                        )
+                        fallback_reason = "persistor_error"
 
-        # ── Executor fallback (original path — works for in-process mode) ─────────
-        if not self.submit_model_executor:
-            self.log_error(fl_ctx, "got request to prepare local model but I don't have local models")
-            return make_reply(ReturnCode.BAD_REQUEST_DATA)
+            # ── Executor fallback (original path — works for in-process mode) ──────────
+            if not self.submit_model_executor:
+                self.log_error(fl_ctx, "got request to prepare local model but I don't have local models")
+                reply = make_reply(ReturnCode.BAD_REQUEST_DATA)
+                audit.record("rejected", reason="no_executor")
+                return reply
 
-        task_data = Shareable()
-        task_data.set_header(AppConstants.SUBMIT_MODEL_NAME, model_name)
-        task_data.set_header(FLContextKey.TASK_NAME, self.submit_model_task_name)
+            task_data = Shareable()
+            task_data.set_header(AppConstants.SUBMIT_MODEL_NAME, model_name)
+            task_data.set_header(FLContextKey.TASK_NAME, self.submit_model_task_name)
 
-        try:
-            start = time.time()
-            self.log_info(fl_ctx, f"invoking {type(self.submit_model_executor)} to do {self.submit_model_task_name}")
-            result = self.submit_model_executor.execute(
-                task_name=self.submit_model_task_name, shareable=task_data, fl_ctx=fl_ctx, abort_signal=abort_signal
-            )
-            time_used = time.time() - start
-            self.log_info(
-                fl_ctx,
-                f"{type(self.submit_model_executor)} finished {self.submit_model_task_name} in {time_used} seconds",
-            )
+            try:
+                start = time.time()
+                self.log_info(
+                    fl_ctx, f"invoking {type(self.submit_model_executor)} to do {self.submit_model_task_name}"
+                )
+                execute = self.submit_model_executor.execute
+                task_name = self.submit_model_task_name
+                audit.record("fallback", reason=fallback_reason)
+                result = execute(task_name=task_name, shareable=task_data, fl_ctx=fl_ctx, abort_signal=abort_signal)
+                time_used = time.time() - start
+                self.log_info(
+                    fl_ctx,
+                    f"{type(self.submit_model_executor)} finished "
+                    f"{self.submit_model_task_name} in {time_used} seconds",
+                )
 
-        except Exception as ex:
-            self.log_exception(
-                fl_ctx, f"failed to get local model from submit_model_executor: {secure_format_exception(ex)}"
-            )
-            return make_reply(ReturnCode.EXECUTION_EXCEPTION)
+            except Exception as ex:
+                self.log_exception(
+                    fl_ctx, f"failed to get local model from submit_model_executor: {secure_format_exception(ex)}"
+                )
+                reply = make_reply(ReturnCode.EXECUTION_EXCEPTION)
+                audit.record("rejected", reason="executor_handling_error")
+                return reply
 
-        assert isinstance(result, Shareable)
-        rc = result.get_return_code(ReturnCode.OK)
-        if rc != ReturnCode.OK:
-            self.log_error(fl_ctx, f"failed to get local model from submit_model_executor: {rc}")
-            return make_reply(ReturnCode.EXECUTION_EXCEPTION)
+            assert isinstance(result, Shareable)
+            rc = result.get_return_code(ReturnCode.OK)
+            if rc != ReturnCode.OK:
+                self.log_error(fl_ctx, f"failed to get local model from submit_model_executor: {rc}")
+                reply = make_reply(ReturnCode.EXECUTION_EXCEPTION)
+                audit.record("rejected", reason="executor_rejected")
+                return reply
 
-        self.log_info(fl_ctx, f"got local model from {type(self.submit_model_executor)}")
-        self._set_prepared_model(ModelType.LOCAL, model_name, result)
-        return make_reply(ReturnCode.OK)
+            self.log_info(fl_ctx, f"got local model from {type(self.submit_model_executor)}")
+            self._set_prepared_model(ModelType.LOCAL, model_name, result)
+            reply = make_reply(ReturnCode.OK)
+            audit.record("returned", status="executor_prepared")
+            return reply
 
     def _prepare_model(self, shareable: Shareable, fl_ctx: FLContext, abort_signal: Signal) -> Shareable:
         model_type = shareable.get(Constant.MODEL_TYPE)

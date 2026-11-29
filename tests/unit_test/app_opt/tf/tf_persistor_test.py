@@ -41,6 +41,57 @@ class TestTFModelPersistorInit:
             pytest.skip("TensorFlow not installed")
 
 
+def test_tf_inventory_reports_existing_files_and_directories(tmp_path, monkeypatch):
+    pytest.importorskip("tensorflow")
+    from nvflare.app_opt.tf import model_persistor
+
+    source = tmp_path / "private-source-directory"
+    saved = tmp_path / "private-saved.weights.h5"
+    persistor = model_persistor.TFModelPersistor(
+        source_ckpt_file_full_name=str(source),
+        save_name=saved.name,
+    )
+    persistor._model_save_path = str(saved)
+    fl_ctx = FLContext()
+    audit_path = tmp_path / "model-audit.jsonl"
+    writer = Auditor(str(audit_path))
+    monkeypatch.setattr(AuditService, "the_auditor", writer)
+    try:
+        assert persistor.get_model_inventory(fl_ctx) == {}
+
+        source.mkdir()
+        saved.write_bytes(b"private-corrupt-checkpoint")
+        inventory = persistor.get_model_inventory(fl_ctx)
+        assert [(key, desc.location) for key, desc in inventory.items()] == [
+            (source.name, str(source)),
+            (saved.name, str(saved)),
+        ]
+
+        failure = OSError("private inventory failure")
+
+        def fail_descriptor(**_kwargs):
+            raise failure
+
+        monkeypatch.setattr(model_persistor, "ModelDescriptor", fail_descriptor)
+        with pytest.raises(OSError) as caught:
+            persistor.get_model_inventory(fl_ctx)
+        assert caught.value is failure
+    finally:
+        writer.close()
+
+    records = [json.loads(line) for line in audit_path.read_text().splitlines()]
+    assert [(record["action"], record.get("message")) for record in records] == [
+        ("model.inventory.started", None),
+        ("model.inventory.returned", "status=empty"),
+        ("model.inventory.started", None),
+        ("model.inventory.returned", "status=entries_returned"),
+        ("model.inventory.started", None),
+        ("model.inventory.error", None),
+    ]
+    assert "private" not in json.dumps(records)
+    assert str(tmp_path) not in json.dumps(records)
+
+
 class TestTFModelPersistorLoadModel:
     """Tests for TFModelPersistor initialization with source_ckpt_file_full_name."""
 

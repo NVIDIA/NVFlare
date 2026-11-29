@@ -292,6 +292,52 @@ def test_np_regular_and_best_save_write_separately(tmp_path, model_audit_records
     ]
 
 
+def test_numpy_inventory_reports_entries_without_reading_models(tmp_path, monkeypatch, model_audit_records):
+    fl_ctx = _make_fl_ctx(tmp_path)
+    persistor = NPFileModelPersistor(
+        best_global_model_file_name="private-best.npy",
+        last_global_model_file_name="private-last.npy",
+    )
+    assert persistor.get_model_inventory(fl_ctx) == {}
+
+    run_dir = fl_ctx.get_workspace().get_run_dir(fl_ctx.get_job_id())
+    directory = Path(run_dir) / persistor.model_dir
+    directory.mkdir(parents=True)
+    best = directory / persistor.best_global_model_file_name
+    last = directory / persistor.last_global_model_file_name
+    np.save(best, [[621.0]])
+    last.write_bytes(b"private-corrupt-checkpoint")
+
+    inventory = persistor.get_model_inventory(fl_ctx)
+    assert [(key, desc.location) for key, desc in inventory.items()] == [
+        (best.stem, str(best)),
+        (last.stem, str(last)),
+    ]
+
+    failure = OSError("private inventory failure")
+
+    def fail_path(*_args):
+        raise failure
+
+    monkeypatch.setattr(persistor, "_model_file_path", fail_path)
+    with pytest.raises(OSError) as caught:
+        persistor.get_model_inventory(fl_ctx)
+    assert caught.value is failure
+
+    records = model_audit_records()
+    assert _outcomes(records) == [
+        ("model.inventory.started", []),
+        ("model.inventory.returned", ["status=empty"]),
+        ("model.inventory.started", []),
+        ("model.inventory.returned", ["status=entries_returned"]),
+        ("model.inventory.started", []),
+        ("model.inventory.error", []),
+    ]
+    assert all(record["job"] == "job-1" for record in records)
+    assert "private" not in json.dumps(records)
+    assert str(tmp_path) not in json.dumps(records)
+
+
 def test_np_best_save_write_error_keeps_original_exception(tmp_path, monkeypatch, model_audit_records):
     fl_ctx = _make_fl_ctx(tmp_path)
     fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, _model_learnable(), private=True, sticky=False)

@@ -259,29 +259,31 @@ class TFModelPersistor(ModelPersistor):
         Returns:
             Dictionary mapping model names to ModelDescriptor objects
         """
-        model_inventory = {}
+        with model_audit.operation("inventory", fl_ctx) as audit:
+            model_inventory = {}
 
-        # Include source checkpoint if provided (supports external/pre-trained models)
-        if self.source_ckpt_file_full_name:
-            ckpt_path = self.source_ckpt_file_full_name
-            # Handle both file and directory (SavedModel format)
-            if os.path.exists(ckpt_path):
-                _, tail = os.path.split(ckpt_path)
+            # Include source checkpoint if provided (supports external/pre-trained models)
+            if self.source_ckpt_file_full_name:
+                ckpt_path = self.source_ckpt_file_full_name
+                # Handle both file and directory (SavedModel format)
+                if os.path.exists(ckpt_path):
+                    _, tail = os.path.split(ckpt_path)
+                    model_inventory[tail] = ModelDescriptor(
+                        name=ckpt_path,
+                        location=ckpt_path,
+                        model_format="TensorFlow",
+                        props={"source": "initial_ckpt"},
+                    )
+
+            # Check for the main saved model (training artifact)
+            if hasattr(self, "_model_save_path") and os.path.exists(self._model_save_path):
+                _, tail = os.path.split(self.save_name)
                 model_inventory[tail] = ModelDescriptor(
-                    name=ckpt_path,
-                    location=ckpt_path,
+                    name=self.save_name,
+                    location=self._model_save_path,
                     model_format="TensorFlow",
-                    props={"source": "initial_ckpt"},
+                    props={},
                 )
 
-        # Check for the main saved model (training artifact)
-        if hasattr(self, "_model_save_path") and os.path.exists(self._model_save_path):
-            _, tail = os.path.split(self.save_name)
-            model_inventory[tail] = ModelDescriptor(
-                name=self.save_name,
-                location=self._model_save_path,
-                model_format="TensorFlow",
-                props={},
-            )
-
-        return model_inventory
+            audit.record("returned", status="entries_returned" if model_inventory else "empty")
+            return model_inventory

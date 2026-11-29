@@ -17,6 +17,7 @@ import shutil
 import time
 from typing import Union
 
+import nvflare.fuel.sec.model_audit as model_audit
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task
 from nvflare.apis.dxo import DXO, from_file, from_shareable, get_leaf_dxos
@@ -315,36 +316,42 @@ class CrossSiteModelEval(Controller):
         client_task.result = None
 
     def _locate_server_models(self, fl_ctx: FLContext) -> bool:
-        # Load models from model_locator
-        self.log_info(fl_ctx, "Locating server models.")
-        server_model_names = self._model_locator.get_model_names(fl_ctx)
+        # Candidate processing can include many independent model reads.
+        with model_audit.operation("selection", fl_ctx, defer=False) as audit:
+            self.log_info(fl_ctx, "Locating server models.")
+            server_model_names = audit.call("list_candidates", self._model_locator.get_model_names, fl_ctx)
 
-        unique_names = []
-        for name in server_model_names:
-            # Get the model
-            dxo = self._model_locator.locate_model(name, fl_ctx)
-            if not isinstance(dxo, DXO):
-                self.system_panic(f"ModelLocator produced invalid data: expect DXO but got {type(dxo)}.", fl_ctx)
-                return False
+            unique_names = []
+            for name in server_model_names:
+                # Get the model
+                dxo = self._model_locator.locate_model(name, fl_ctx)
+                if not isinstance(dxo, DXO):
+                    audit.record("rejected", reason="unusable_candidate")
+                    self.system_panic(f"ModelLocator produced invalid data: expect DXO but got {type(dxo)}.", fl_ctx)
+                    return False
 
-            # Save to workspace
-            unique_name = "SRV_" + name
-            unique_names.append(unique_name)
-            try:
-                save_path = self._save_dxo_content(unique_name, self._cross_val_models_dir, dxo, fl_ctx)
-            except:
-                self.log_exception(fl_ctx, f"Unable to save shareable contents of server model {unique_name}")
-                self.system_panic(f"Unable to save shareable contents of server model {unique_name}", fl_ctx)
-                return False
+                # Save to workspace
+                unique_name = "SRV_" + name
+                unique_names.append(unique_name)
+                try:
+                    save_path = self._save_dxo_content(unique_name, self._cross_val_models_dir, dxo, fl_ctx)
+                except:
+                    audit.record("rejected", reason="candidate_storage_failed")
+                    self.log_exception(fl_ctx, f"Unable to save shareable contents of server model {unique_name}")
+                    self.system_panic(f"Unable to save shareable contents of server model {unique_name}", fl_ctx)
+                    return False
 
-            self._server_models[unique_name] = save_path
-            self._val_results[unique_name] = {}
+                self._server_models[unique_name] = save_path
+                self._val_results[unique_name] = {}
+                if len(unique_names) == 1:
+                    audit.record("stage_returned", stage="prepare_candidate")
 
-        if unique_names:
-            self.log_info(fl_ctx, f"Server models loaded: {unique_names}.")
-        else:
-            self.log_info(fl_ctx, "no server models to validate!")
-        return True
+            if unique_names:
+                self.log_info(fl_ctx, f"Server models loaded: {unique_names}.")
+            else:
+                self.log_info(fl_ctx, "no server models to validate!")
+            audit.record("returned", status="prepared" if unique_names else "empty")
+            return True
 
     def _accept_local_model(self, client_name: str, result: Shareable, fl_ctx: FLContext):
         fl_ctx.set_prop(AppConstants.RECEIVED_MODEL, result, private=True, sticky=False)

@@ -71,9 +71,13 @@ class _Operation:
 
 
 @contextmanager
-def operation(name, fl_ctx, *, owner=None):
-    """Collect one short operation, joining any outer lock owner's collector."""
-    with task_audit.collect(), suspend_implementation():
+def operation(name, fl_ctx, *, owner=None, defer=True):
+    """Observe an operation, joining any collector already owned by the caller.
+
+    Long sequences can leave collection to the caller and to each nested operation.
+    """
+    collection = task_audit.collect() if defer else nullcontext()
+    with collection, suspend_implementation():
         context = task_audit.capture_operation_context(fl_ctx)
         audit = _Operation(name, context, owner)
         try:

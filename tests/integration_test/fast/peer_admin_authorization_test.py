@@ -597,6 +597,19 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, monkeypatch
         assert control["reference"] == finalized["reference"] == initialized["event_id"]
         assert server_job_audit.index(initialized) < server_job_audit.index(control) < server_job_audit.index(finalized)
 
+        selection_records = [
+            (record["action"], record.get("message", ""))
+            for record in model_records
+            if record["action"].startswith("model.selection.")
+        ]
+        assert selection_records == [
+            ("model.selection.started", ""),
+            ("model.selection.stage_returned", "stage=list_candidates"),
+            ("model.selection.stage_returned", "stage=prepare_candidate"),
+            ("model.selection.returned", "status=prepared"),
+        ]
+        summary["model_selection_audit_records"] = "verified candidate listing and preparation"
+
         for name in ("site-1", "site-2"):
             # These markers actually crossed both runtime boundaries. Merely
             # omitting an unused sentinel from the audit output would prove less.

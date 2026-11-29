@@ -428,6 +428,57 @@ def _stage_outcomes(records, stage):
     return [record["action"] for record in records if f"stage={stage}" in record.get("message", "").split()]
 
 
+def test_pt_inventory_observes_entries_and_keeps_manager_calls(tmp_path, model_audit_records):
+    pytest.importorskip("torch")
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "private-source.pt"
+    current = tmp_path / "private-current.pt"
+    best = tmp_path / "private-best.pt"
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name=str(source),
+        global_model_file_name=current.name,
+        best_global_model_file_name=best.name,
+    )
+    persistor.log_dir = str(tmp_path)
+    manager = Mock()
+    manager.get_persist_model_format.return_value = "private-format"
+    persistor._get_persistence_manager = Mock(return_value=manager)
+    fl_ctx = FLContext()
+
+    assert persistor.get_model_inventory(fl_ctx) == {}
+    persistor._get_persistence_manager.assert_not_called()
+    for path in (source, current, best):
+        path.write_bytes(b"not a checkpoint")
+
+    inventory = persistor.get_model_inventory(fl_ctx)
+    assert [(key, desc.location) for key, desc in inventory.items()] == [
+        (path.name, str(path)) for path in (source, current, best)
+    ]
+    assert all(desc.model_format == "private-format" for desc in inventory.values())
+    assert persistor._get_persistence_manager.call_count == 3
+    assert manager.get_persist_model_format.call_count == 3
+
+    failure = OSError("private manager failure")
+    manager.get_persist_model_format.side_effect = failure
+    with pytest.raises(OSError) as caught:
+        persistor.get_model_inventory(fl_ctx)
+    assert caught.value is failure
+    assert manager.get_persist_model_format.call_count == 4
+
+    records = model_audit_records()
+    assert [(record["action"], record.get("message")) for record in records] == [
+        ("model.inventory.started", None),
+        ("model.inventory.returned", "status=empty"),
+        ("model.inventory.started", None),
+        ("model.inventory.returned", "status=entries_returned"),
+        ("model.inventory.started", None),
+        ("model.inventory.error", None),
+    ]
+    assert "private-" not in json.dumps(records)
+    assert str(tmp_path) not in json.dumps(records)
+
+
 @pytest.mark.parametrize("scenario", ["missing", "corrupt", "invalid_device", "read"])
 def test_pt_load_distinguishes_read_from_preparation(tmp_path, monkeypatch, model_audit_records, scenario):
     torch = pytest.importorskip("torch")
@@ -559,6 +610,8 @@ def test_pt_named_retrieval_inside_custom_save_does_not_audit_inventory_load(tmp
     assert custom.retrieved[ModelLearnableKey.WEIGHTS]["weight"].tolist() == [19.0]
     assert [record["action"] for record in model_audit_records()] == [
         "model.save.started",
+        "model.inventory.started",
+        "model.inventory.returned",
         "model.save.stage_returned",
         "model.save.returned",
     ]
@@ -603,8 +656,15 @@ def test_pt_named_retrieval_observes_only_the_selected_file(tmp_path, model_audi
     }
     records = model_audit_records()
     assert _stage_outcomes(records, "file_read") == expected_reads[scenario]
-    assert all(record["action"].startswith("model.retrieve.") for record in records)
-    assert records[-1]["action"] == "model.retrieve.returned"
+    assert [record["action"] for record in records] == [
+        "model.retrieve.started",
+        "model.inventory.started",
+        "model.inventory.returned",
+        *expected_reads[scenario],
+        "model.retrieve.stage_returned",
+        "model.retrieve.returned",
+    ]
+    assert records[2]["message"] == "status=entries_returned"
     assert ("status=value_returned" if scenario == "read" else "status=no_value") in records[-1]["message"].split()
     serialized_records = json.dumps(records)
     assert "private-" not in serialized_records
