@@ -21,8 +21,8 @@ from nvflare.fuel.utils import fobs
 
 
 @pytest.fixture(autouse=True)
-def _clean_fobs_state():
-    """Give each test a fresh FOBS registry and leave one behind for the rest of the suite."""
+def _clean_fobs_state(isolated_fobs):
+    """Give each test a fresh FOBS registry; isolated_fobs restores the worker FOBS registry and registration guards afterward."""
     fobs.reset()
     yield
     fobs.reset()
