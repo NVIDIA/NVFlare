@@ -33,8 +33,10 @@ try:
     from PyImpetus import PPIMBC
 
     PYIMPETUS_AVAILABLE = True
-except ImportError:
+    PYIMPETUS_IMPORT_ERROR = None
+except ImportError as e:
     PYIMPETUS_AVAILABLE = False
+    PYIMPETUS_IMPORT_ERROR = e
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +62,11 @@ class FeatureElectionExecutor(Executor):
     Args:
         fs_method: Feature selection algorithm.  One of ``'lasso'``, ``'elastic_net'``,
             ``'mutual_info'``, ``'random_forest'``, ``'pyimpetus'``.
-        fs_params: Extra keyword arguments forwarded to the FS algorithm.
+        fs_params: Extra keyword arguments forwarded to the FS algorithm.  ``"k"`` is
+            handled by the executor: for ``'mutual_info'`` and ``'random_forest'`` it is
+            the number of top-scored features to keep (default: half); for
+            ``'pyimpetus'`` it caps the selection at the k most important features
+            (default: no cap).
         eval_metric: ``'f1'`` (weighted) or ``'accuracy'``, used for tuning eval and
             local scoring.
         task_name: Must match the ``task_name`` on ``FeatureElectionController``.
@@ -438,13 +444,15 @@ class FeatureElectionExecutor(Executor):
                 # feature scores and the selected feature set will differ between
                 # environments where PyImpetus is and is not installed, making
                 # simulation results non-reproducible across them.
-                # Install PyImpetus (`pip install PyImpetus`) to remove this
+                # Install PyImpetus (`pip install PyImpetus seaborn tqdm`) to remove this
                 # inconsistency and use the full PPIMBC algorithm.
+                reason = f" ({PYIMPETUS_IMPORT_ERROR})" if PYIMPETUS_IMPORT_ERROR else ""
                 logger.warning(
-                    "PyImpetus is not installed — falling back to mutual_info with "
+                    f"PyImpetus could not be imported{reason} — falling back to mutual_info with "
                     "StandardScaler-transformed data.  Feature scores will differ from "
                     "a PyImpetus-enabled environment because PyImpetus operates on raw "
-                    "(unscaled) data.  Install PyImpetus for consistent, reproducible results."
+                    "(unscaled) data.  Install PyImpetus and its dependencies "
+                    "(pip install PyImpetus seaborn tqdm) for consistent, reproducible results."
                 )
                 scores = mutual_info_classif(X_scaled, self.y_train, random_state=42)
                 mask = np.zeros(n_features, dtype=bool)
