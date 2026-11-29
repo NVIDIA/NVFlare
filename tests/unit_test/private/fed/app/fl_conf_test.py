@@ -173,11 +173,13 @@ def test_client_job_process_skips_resource_manager_and_consumer(job_id, expected
     configer.handlers = []
     ids = [SystemComponents.RESOURCE_MANAGER, SystemComponents.RESOURCE_CONSUMER, "other"]
 
-    with patch.object(FLClientStarterConfiger, "build_component", side_effect=lambda element: element["id"]):
+    with patch.object(FLClientStarterConfiger, "build_component", side_effect=lambda element: element["id"]) as build:
         for i, cid in enumerate(ids):
             node = SimpleNamespace(element={"id": cid, "path": "x.Component"}, path=lambda i=i: f"components.#{i}")
             configer.process_config_element(MagicMock(), node)
 
+    # The startup error comes from the constructor, so the skipped components must not be built at all.
+    assert [c.args[0]["id"] for c in build.call_args_list] == expected_ids
     assert list(configer.components) == expected_ids
 
 
