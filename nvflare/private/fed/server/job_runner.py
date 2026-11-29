@@ -63,9 +63,11 @@ from nvflare.private.fed.resource_stats.handoff import (
 )
 from nvflare.private.fed.resource_stats.message_traffic import retire_job_traffic
 from nvflare.private.fed.server.admin import check_client_replies
+from nvflare.private.fed.server.job_audit_archive import stage_retained_audit
 from nvflare.private.fed.server.job_outputs import link_job_outputs
 from nvflare.private.fed.server.server_state import HotState
 from nvflare.private.fed.utils.app_deployer import AppDeployer
+from nvflare.private.fed.utils.audit_config import get_audit_retention_config
 from nvflare.private.fed.utils.fed_utils import extract_participants, require_signed_jobs, set_message_security_data
 from nvflare.private.fed.utils.job_cert_utils import (
     JOB_CERT_VALID_DAYS,
@@ -794,11 +796,17 @@ class JobRunner(FLComponent):
                 remove_job_cert(run_dir)
             result_root = workspace.get_result_root(job_id)
             log_root = workspace.get_log_root(job_id)
-            audit_root = workspace.get_audit_root(job_id)
+            audit_config = get_audit_retention_config(workspace)
+            cleanup_roots = [run_dir, result_root, log_root]
+            if audit_config is None:
+                cleanup_roots.append(workspace.get_audit_root(job_id))
+            else:
+                for path in cleanup_roots:
+                    audit_config.check_disjoint(path, "workspace cleanup source")
 
             ws_dirs = []
             seen_paths = set()
-            for path in (run_dir, result_root, log_root, audit_root):
+            for path in cleanup_roots:
                 if path in seen_paths:
                     continue
                 seen_paths.add(path)
@@ -807,25 +815,30 @@ class JobRunner(FLComponent):
                     continue
                 ws_dirs.append(path)
 
-            if not ws_dirs:
-                self.log_warning(fl_ctx, f"No workspace archive sources are available for finished job {job_id}")
-                return
+            audit_dir = audit_config.directory(job_id) if audit_config else None
+            scratch_root = workspace.get_root_dir() if audit_config else None
+            with stage_retained_audit(audit_dir, scratch_root, ws_dirs) as audit_export:
+                if not ws_dirs and audit_export is None:
+                    self.log_warning(fl_ctx, f"No workspace archive sources are available for finished job {job_id}")
+                    return
 
-            engine = fl_ctx.get_engine()
-            job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
-            # the job's outputs are stored apart from the rest, so each file is stored once
-            split = self._save_job_outputs(job_manager, job_id, ws_dirs, fl_ctx)
-            try:
-                location = job_manager.save_workspace(job_id, split.rest_dirs if split else ws_dirs, fl_ctx)
-            finally:
-                if split:
-                    self._remove_links(split, job_id, fl_ctx)
-            if finished_state:
-                # Latch the successful archive publication before cleanup so a cleanup retry cannot rewrite it from
-                # sources that an earlier cleanup attempt may have partially removed.
-                finished_state.workspace_archive_written = True
-                finished_state.workspace_archive_sources = tuple(ws_dirs)
-            self.log_debug(fl_ctx, f"Workspace {ws_dirs} saved to {location}")
+                engine = fl_ctx.get_engine()
+                job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
+                # Keep retained audit records out of the job outputs archive and cleanup paths.
+                split = self._save_job_outputs(job_manager, job_id, ws_dirs, fl_ctx) if ws_dirs else None
+                archive_dirs = list(split.rest_dirs if split else ws_dirs)
+                if audit_export:
+                    archive_dirs.append(audit_export)
+                try:
+                    location = job_manager.save_workspace(job_id, archive_dirs, fl_ctx)
+                finally:
+                    if split:
+                        self._remove_links(split, job_id, fl_ctx)
+                if finished_state:
+                    # Latch the successful publication before cleanup, and only retry deletion of disposable sources.
+                    finished_state.workspace_archive_written = True
+                    finished_state.workspace_archive_sources = tuple(ws_dirs)
+                self.log_debug(fl_ctx, f"Workspace {ws_dirs} saved to {location}")
 
         # Only remove sources after the complete set has been archived successfully.
         for d in ws_dirs:

@@ -17,6 +17,9 @@ import os
 import threading
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
+
+from nvflare.fuel.sec.audit_rotation import RotatingAuditFile
 
 EXCLUDED_ACTIONS = {
     "scheduler.check_resource",
@@ -29,17 +32,24 @@ EXCLUDED_ACTIONS = {
 class Auditor(object):
     _admin_audit_noop = False
 
-    def __init__(self, audit_file_name: str):
+    def __init__(self, audit_file_name: str, *, rotate_bytes: int | None = None, compress: bool = False):
         """Writes audit events as JSONL records with UTC timestamps.
 
         Args:
             audit_file_name (str): the location to save audit log file
+            rotate_bytes: when set, write retained files in the parent directory of audit_file_name
+            compress: publish gzip copies of closed retained files
         """
         assert isinstance(audit_file_name, str), "audit_file_name must be str"
-        if os.path.exists(audit_file_name):
-            assert os.path.isfile(audit_file_name), "audit_file_name is not a valid file"
+        if rotate_bytes is None:
+            if compress:
+                raise ValueError("audit compression requires rotation")
+            if os.path.exists(audit_file_name):
+                assert os.path.isfile(audit_file_name), "audit_file_name is not a valid file"
 
-        self.audit_file = open(audit_file_name, "a", encoding="utf-8")
+            self.audit_file = open(audit_file_name, "a", encoding="utf-8")
+        else:
+            self.audit_file = RotatingAuditFile(Path(audit_file_name).parent, rotate_bytes, compress)
         self._lock = threading.Lock()
 
     def add_event(
@@ -99,10 +109,17 @@ class Auditor(object):
             return event_id
 
     def close(self):
+        rotating_file = None
         with self._lock:
-            if self.audit_file is not None:
+            if isinstance(self.audit_file, RotatingAuditFile):
+                rotating_file = self.audit_file
+            elif self.audit_file is not None:
                 self.audit_file.close()
-                self.audit_file = None
+            self.audit_file = None
+        # The admitted write is finished and subsequent calls see a closed writer.
+        # Compressing files on shutdown should not hold the record-writing lock.
+        if rotating_file is not None:
+            rotating_file.close()
 
 
 class AuditService(object):
@@ -112,10 +129,10 @@ class AuditService(object):
     _lock = threading.Lock()
 
     @staticmethod
-    def initialize(audit_file_name: str):
+    def initialize(audit_file_name: str, *, rotate_bytes: int | None = None, compress: bool = False):
         with AuditService._lock:
             if not AuditService.the_auditor:
-                AuditService.the_auditor = Auditor(audit_file_name)
+                AuditService.the_auditor = Auditor(audit_file_name, rotate_bytes=rotate_bytes, compress=compress)
             return AuditService.the_auditor
 
     @staticmethod

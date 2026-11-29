@@ -92,6 +92,45 @@ buffered data to the operating system; it is not a guarantee that the record wil
 failure. Excluded actions are not written, and the simulator's auditor remains inactive.
 
 
+File Rotation and Compression
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Rotation closes the current file and starts a new one when the next record would exceed
+the configured size. A record larger than the limit stays intact in its own file.
+
+To enable rotation, add an administrator-owned ``audit_config.json`` under the site's
+``local`` configuration directory. Configure these settings and restart the site.
+
+- ``retained_root`` is the absolute path to an existing, writable directory dedicated to audit files.
+  Choose persistent storage outside the workspace, application logs, job results, and job store.
+  For a provisioned proof-of-concept deployment, place it outside the entire deployment directory.
+- ``rotate_bytes`` is the positive whole-number size limit in bytes, including the record's line break.
+- ``compress`` enables gzip, a file compression format, when set to ``true``. It defaults to ``false``.
+
+The retained root contains a directory for each site. Under each site's directory, ``site``
+contains site-wide audit files and ``jobs`` contains a directory for each job. Each file name
+starts with ``audit``, followed by a randomly generated writer identifier, an increasing file
+number, and the ``jsonl`` extension. Periods separate those parts. A compressed copy adds the
+``.gz`` suffix. Each process uses its own writer identifier, including after a restart.
+
+NVFlare preserves every original and published compressed copy in the retained directory.
+Compression runs after a file closes and publishes an additional copy only after verifying it.
+If compression cannot finish, the original is still available. A process killed during compression
+may leave a hidden temporary file that is excluded from downloads. Keeping both copies increases
+storage usage. The size setting controls individual files, and the retained directory grows
+over time.
+
+The feature supports the built-in local server and client process launchers for jobs that run
+in one process per site. Jobs that use separate task workers or other launchers are rejected
+at an opted-in site. Sites without the settings file use the default audit behavior. Files
+from before activation stay under the earlier storage policy.
+
+An authorized full job download includes server job audit files in a directory named
+``nvflare_audit``. If that name is already used by the job, the download adds a numbered
+suffix. It includes a compressed copy if available, or the original. Downloads containing
+only job outputs exclude audit files. Client originals and compressed copies stay at
+their respective sites. Deleting the downloadable job archive leaves retained files in place.
+
+
 Model Inventory and Selection
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 An inventory lists saved models offered by a storage component. The audit
