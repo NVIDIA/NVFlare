@@ -38,7 +38,9 @@ pip install nvflare
 Install optional dependencies:
 
 ```bash
-pip install PyImpetus  # Optional: enables permutation importance methods
+# Optional: enables the pyimpetus method. PyImpetus does not declare its own
+# dependencies, so seaborn and tqdm must be installed alongside it.
+pip install PyImpetus seaborn tqdm
 ```
 
 > **Note:** `scikit-learn ≥ 1.0` is required for most feature selection methods and is automatically installed with `nvflare`.
@@ -131,7 +133,9 @@ The `freedom_degree` parameter controls how features are selected across clients
 | `elastic_net` | L1+L2 regularization | Correlated features |
 | `random_forest` | Tree-based importance | Non-linear relationships |
 | `mutual_info` | Information gain | Any data type |
-| `pyimpetus` | Permutation importance | Robust feature selection |
+| `pyimpetus` | Markov blanket (permutation-based conditional independence tests) | Robust feature selection |
+
+`fs_params={"k": n}` sets how many features a site votes for. For `mutual_info` and `random_forest` it is the number of top-scored features kept (default: half). For `pyimpetus` it caps the selection at the `n` most important features (default: no cap).
 
 ## Client
 
@@ -320,7 +324,7 @@ print(f"Freedom degree: {stats['freedom_degree']}")
 
 **"Client excluded after mask distribution failure"** — If fewer than `min_clients` clients acknowledge the global mask, the entire workflow is aborted (not just Phase 3). Check network connectivity and client logs for the root cause.
 
-**"PyImpetus not available"** — Install with `pip install PyImpetus`. The framework falls back to mutual information if unavailable.
+**"PyImpetus not available"** — Install with `pip install PyImpetus seaborn tqdm`. The framework falls back to mutual information if PyImpetus cannot be imported, and the warning in the client log names the missing module.
 
 Enable detailed logging for debugging:
 
