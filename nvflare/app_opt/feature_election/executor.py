@@ -428,6 +428,8 @@ class FeatureElectionExecutor(Executor):
             return mask, scores
 
         elif self.fs_method == "pyimpetus":
+            # "k" optionally caps the selection at the k most important features.
+            k_raw = self.fs_params.get("k")
             if not PYIMPETUS_AVAILABLE:
                 # REPRODUCIBILITY NOTE: This fallback uses StandardScaler-transformed
                 # data (X_scaled), while the real PyImpetus path below operates on raw
@@ -446,13 +448,13 @@ class FeatureElectionExecutor(Executor):
                 )
                 scores = mutual_info_classif(X_scaled, self.y_train, random_state=42)
                 mask = np.zeros(n_features, dtype=bool)
-                k = max(1, n_features // 2)
+                # Defaults to the top 50%, as in the mutual_info method.
+                k = max(1, int(k_raw)) if k_raw is not None else max(1, n_features // 2)
                 mask[np.argsort(scores)[-k:]] = True
                 return mask, scores
 
             # Extract base model and "k" separately, then forward remaining fs_params as kwargs
             base_model = self.fs_params.get("model", LogisticRegression(max_iter=1000, random_state=42))
-            k_raw = self.fs_params.get("k")
             ppimbc_kwargs = {name: v for name, v in self.fs_params.items() if name not in ("model", "k")}
             model = PPIMBC(base_model, **ppimbc_kwargs)
             # fit() returns None; the selected column labels are stored on ``model.MB``.
@@ -462,13 +464,14 @@ class FeatureElectionExecutor(Executor):
             selected_features = [int(c) for c in (model.MB or [])]
             # ``feat_imp_scores`` is aligned with ``MB``: log(1 / p-value), sorted descending.
             importances = np.asarray(model.feat_imp_scores[: len(selected_features)], dtype=float)
-            # A p-value of 0 gives an infinite importance; cap it at the largest finite one.
+            # A p-value of 0 gives an infinite importance; map it just above the largest
+            # finite one so the feature keeps its rank and the scores stay finite.
             finite = np.isfinite(importances)
-            importances[~finite] = importances[finite].max() if finite.any() else 1.0
+            top = importances[finite].max() + 1.0 if finite.any() else 1.0
+            importances = np.nan_to_num(importances, nan=0.0, posinf=top, neginf=0.0)
             scores = np.zeros(n_features)
             scores[selected_features] = importances
-            # "k" optionally caps the selection at the k most important features.
-            # By default every feature PyImpetus selects is kept.
+            # Without "k", every feature PyImpetus selects is kept.
             if k_raw is not None:
                 selected_features = selected_features[: max(1, int(k_raw))]
             mask = np.zeros(n_features, dtype=bool)
