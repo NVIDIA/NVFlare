@@ -32,6 +32,7 @@ import pytest
 from sklearn.datasets import make_classification
 
 from nvflare.app_opt.feature_election import FeatureElection, quick_election
+from nvflare.app_opt.feature_election.controller import FeatureElectionController
 from nvflare.app_opt.feature_election.executor import PYIMPETUS_AVAILABLE, FeatureElectionExecutor
 
 
@@ -313,6 +314,53 @@ class TestQuickElectionHelper:
         """Unknown kwargs must raise TypeError, not be silently forwarded."""
         with pytest.raises(TypeError, match="unexpected keyword argument"):
             quick_election(sample_data, target_col="target", num_clients=2, unknown_param=True)
+
+
+class TestPyImpetusVoting:
+    """PyImpetus voting cases that do not need the optional dependency."""
+
+    EXECUTOR = "nvflare.app_opt.feature_election.executor"
+
+    @pytest.mark.parametrize("fs_params, expected", [({"k": 1}, 1), ({}, 10)])
+    def test_fallback_honors_k(self, sample_data, fs_params, expected):
+        """Without PyImpetus the mutual_info fallback keeps ``k`` features (default: half)."""
+        executor = FeatureElectionExecutor(fs_method="pyimpetus", fs_params=fs_params)
+        executor.set_data(sample_data.drop(columns=["target"]).values, sample_data["target"].values)
+
+        with mock.patch(f"{self.EXECUTOR}.PYIMPETUS_AVAILABLE", False):
+            mask, _ = executor.perform_feature_selection()
+
+        assert mask.sum() == expected
+
+    def test_infinite_importance_outranks_finite_in_election(self):
+        """A p-value of 0 (infinite importance) must still win the weighted vote."""
+        ppimbc = mock.Mock()
+        ppimbc.return_value.MB = ["0", "1"]
+        ppimbc.return_value.feat_imp_scores = [np.inf, 4.0]
+        executor = FeatureElectionExecutor(fs_method="pyimpetus")
+        executor.set_data(np.random.default_rng(0).normal(size=(20, 3)), np.arange(20) % 2)
+
+        with (
+            mock.patch(f"{self.EXECUTOR}.PYIMPETUS_AVAILABLE", True),
+            mock.patch(f"{self.EXECUTOR}.PPIMBC", ppimbc, create=True),
+        ):
+            mask, scores = executor.perform_feature_selection()
+
+        assert np.all(np.isfinite(scores))
+        assert scores[0] > scores[1] > 0
+
+        # Two equally weighted sites; half of the three disputed features are elected.
+        selections = {
+            "site-1": {"selected_features": mask, "feature_scores": scores, "num_samples": 20},
+            "site-2": {
+                "selected_features": np.array([False, False, True]),
+                "feature_scores": np.array([0.0, 0.0, 1.0]),
+                "num_samples": 20,
+            },
+        }
+        elected = FeatureElectionController(freedom_degree=0.5).aggregate_selections(selections)
+
+        assert elected.tolist() == [True, False, True]
 
 
 @pytest.mark.skipif(not PYIMPETUS_AVAILABLE, reason="PyImpetus not installed")
