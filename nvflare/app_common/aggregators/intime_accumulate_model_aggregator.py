@@ -99,6 +99,7 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             self._initialize(self.aggregation_weights, self.exclude_vars, self.expected_data_kind)
 
     def _initialize(self, aggregation_weights, exclude_vars, expected_data_kind):
+        self._last_aggregation_round = None
         # Check expected data kind
         if isinstance(expected_data_kind, dict):
             for k, v in expected_data_kind.items():
@@ -183,6 +184,7 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         Returns:
             Whether this shareable is accepted. Collection eligibility and exposed shapes are
             checked for all present expected DXOs before any member is accumulated.
+            Contributions from numbered rounds already aggregated are rejected.
         """
         try:
             dxo = from_shareable(shareable)
@@ -224,6 +226,17 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
 
         # Keep the collection preflight and accumulation atomic with respect to other accepts and aggregation.
         with self._lock:
+            if (
+                contribution_round is not None
+                and self._last_aggregation_round is not None
+                and contribution_round <= self._last_aggregation_round
+            ):
+                self.log_warning(
+                    fl_ctx,
+                    f"Discarding contribution from {contributor_name} at round {contribution_round}: "
+                    f"round {self._last_aggregation_round} has already been aggregated.",
+                )
+                return False
             if len(dxos) > 1:
                 for key, sub_dxo in dxos.items():
                     if not self.dxo_aggregators[key].can_accept(sub_dxo, contributor_name, contribution_round, fl_ctx):
@@ -244,6 +257,9 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         """
 
         with self._lock:
+            # Close the round before clearing any accumulators. A waiting accept must not
+            # refill them while the workflow still advertises the round being aggregated.
+            self._last_aggregation_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
             return self._aggregate(fl_ctx)
 
     def _aggregate(self, fl_ctx: FLContext) -> Shareable:
