@@ -1,4 +1,4 @@
-# Copyright (c) 2021, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,13 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import warnings
+import os
+from pathlib import Path
 
-warnings.warn(
-    f"This module: {__file__} is deprecated. Please use nvflare.app_opt.pt.multi_process_executor",
-    category=FutureWarning,
-    stacklevel=2,
-)
+BUILDER = Path(__file__).resolve().parents[1] / "nvflare/lighter/cc/image_builder"
 
-# flake8: noqa: F401
-from nvflare.app_opt.pt.multi_process_executor import PTMultiProcessExecutor
+
+def builder_environment(**overrides):
+    env = dict(os.environ, **overrides)
+    if "COV_CORE_SOURCE" in env:
+        # The standalone interpreter imports the source through the cvm namespace.
+        env["COV_CORE_SOURCE"] = str(BUILDER)
+    return env
