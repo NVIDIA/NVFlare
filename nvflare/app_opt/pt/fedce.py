@@ -118,6 +118,9 @@ class FedCEModelAggregator(ModelAggregator):
 
     MODES = ("plus", "times")
 
+    def task_lifetime_unsupported_reason(self) -> str:
+        return "client FedCE previous-model and score-history state is not restored between workers"
+
     def __init__(
         self,
         mode: str = "plus",

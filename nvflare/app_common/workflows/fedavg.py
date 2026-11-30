@@ -113,6 +113,11 @@ class FedAvg(BaseFedAvg):
             compatible clients. ``None`` or ``0.0`` disables FedProx. Defaults to None.
     """
 
+    def task_lifetime_unsupported_reason(self) -> Optional[str]:
+        if self.aggregator is not None:
+            return self.aggregator.task_lifetime_unsupported_reason()
+        return None
+
     def __init__(
         self,
         *args,

@@ -28,6 +28,9 @@ from .model_controller import ModelController
 
 
 class CrossSiteEval(ModelController):
+    def task_lifetime_unsupported_reason(self) -> str:
+        return "local-model submission is not implemented for fresh workers"
+
     def __init__(
         self,
         *args,

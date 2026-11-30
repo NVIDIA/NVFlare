@@ -29,6 +29,9 @@ from nvflare.security.logging import secure_format_exception
 
 
 class ScatterAndGatherScaffold(ScatterAndGather):
+    def task_lifetime_unsupported_reason(self) -> str:
+        return "client SCAFFOLD control variates are not restored between workers"
+
     def __init__(
         self,
         min_clients: int = 1000,

@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from typing import Optional
+
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskOperatorKey
 from nvflare.apis.fl_constant import ReturnCode
@@ -34,6 +36,11 @@ from nvflare.widgets.info_collector import GroupInfoCollector, InfoCollector
 
 
 class ScatterAndGather(Controller):
+    def task_lifetime_unsupported_reason(self) -> Optional[str]:
+        if self.aggregator is not None:
+            return self.aggregator.task_lifetime_unsupported_reason()
+        return None
+
     def __init__(
         self,
         min_clients: int = 1000,

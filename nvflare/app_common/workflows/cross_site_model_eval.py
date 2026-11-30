@@ -15,7 +15,7 @@
 import os
 import shutil
 import time
-from typing import Union
+from typing import Optional, Union
 
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task
@@ -40,6 +40,11 @@ _logger = get_module_logger(__name__)
 
 
 class CrossSiteModelEval(Controller):
+    def task_lifetime_unsupported_reason(self) -> Optional[str]:
+        if self._submit_model_task_name:
+            return "local-model submission is not implemented for fresh workers"
+        return None
+
     def __init__(
         self,
         task_check_period=0.5,

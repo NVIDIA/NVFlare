@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import Any
+from typing import Any, Optional
 
 from nvflare.apis.utils.fl_context_utils import generate_log_message
 from nvflare.fuel.utils.log_utils import get_obj_logger
@@ -37,6 +37,14 @@ class FLComponent(StatePersistable):
         self._name = self.__class__.__name__
         self.logger = get_obj_logger(self)
         self._event_handlers = {}
+
+    def task_lifetime_unsupported_reason(self) -> Optional[str]:
+        """Return a restriction on client task lifetime, or None when none is declared.
+
+        Job export calls this before runtime initialization. Components that own
+        nested components should propagate their restrictions through this hook.
+        """
+        return None
 
     def _self_check(self):
         # This is used to dynamically construct all required elements of FLComponent.

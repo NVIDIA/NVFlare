@@ -82,6 +82,9 @@ class Scaffold(BaseFedAvg):
             Only applies to streamed PyTorch tensor payloads. Defaults to False.
     """
 
+    def task_lifetime_unsupported_reason(self) -> str:
+        return "client SCAFFOLD control variates are not restored between workers"
+
     def __init__(self, *args, enable_tensor_disk_offload: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
         self.enable_tensor_disk_offload = enable_tensor_disk_offload
