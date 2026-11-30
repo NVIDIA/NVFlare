@@ -81,6 +81,7 @@ from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_launcher_spec import JobProcessArgs, JobProcessEnv, JobReturnCode
 from nvflare.apis.workspace import Workspace
 from nvflare.app_opt.job_launcher.k8s_launcher import (
+    CJ_SETTLEMENT_FINALIZER,
     JOB_RETURN_CODE_MAPPING,
     POD_STATE_MAPPING,
     WORKSPACE_MOUNT_PATH,
@@ -163,6 +164,23 @@ def _make_terminated_container_status(name, exit_code):
 
 def _make_pod_response(phase=PodPhase.PENDING.value, conditions=None, node_name=None, container_statuses=None):
     resp = Mock()
+    resp.metadata.uid = "cj-uid"
+    resp.metadata.finalizers = []
+    resp.spec = SimpleNamespace(
+        node_name=node_name or "node-1",
+        containers=[SimpleNamespace(name="container-test-job-123")],
+        init_containers=[],
+        ephemeral_containers=[],
+    )
+    resp.status.reason = None
+    resp.status.ephemeral_container_statuses = []
+    terminal = phase in ("Succeeded", "Failed")
+    if terminal:
+        conditions = conditions or [_make_condition("PodReadyToStartContainers", "False")]
+        if container_statuses is None:
+            container_statuses = [
+                _make_terminated_container_status("container-test-job-123", 0 if phase == "Succeeded" else 9)
+            ]
     resp.status.phase = phase
     resp.status.conditions = conditions or []
     resp.status.node_name = node_name
@@ -219,6 +237,7 @@ def _make_handle(job_id="job-1", api=None, cfg=None, **kwargs):
         cfg = _make_job_config()
     handle = K8sJobHandle(job_id, api, cfg, **kwargs)
     handle.job_id = job_id
+    handle.pod_uid = "cj-uid"
     return handle
 
 
@@ -573,24 +592,21 @@ class TestK8sJobHandle:
     # -- poll -----------------------------------------------------------------
     def test_poll_returns_unknown_when_running(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.RUNNING.value
+        resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         assert handle.poll() == JobReturnCode.UNKNOWN
 
     def test_poll_returns_success_when_succeeded(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         assert handle.poll() == JobReturnCode.SUCCESS
 
     def test_poll_returns_aborted_when_failed(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.FAILED.value
+        resp = _make_pod_response(phase=PodPhase.FAILED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         assert handle.poll() == JobReturnCode.ABORTED
@@ -599,13 +615,13 @@ class TestK8sJobHandle:
         api = _make_api_instance()
         handle = _make_handle(api=api)
         handle.terminal_state = JobState.TERMINATED
+        handle._resources_released = True
         assert handle.poll() == JobReturnCode.ABORTED
         api.read_namespaced_pod.assert_not_called()
 
     def test_poll_removes_workspace_job_on_terminal_state(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         ws_transfer = Mock()
         handle = _make_handle(api=api, workspace_transfer=ws_transfer, workspace_job_id="job-raw")
@@ -613,49 +629,36 @@ class TestK8sJobHandle:
         ws_transfer.remove_job.assert_called_once_with("job-raw")
 
     # -- terminate ------------------------------------------------------------
-    def test_terminate_deletes_pod_and_sets_terminated(self):
+    @pytest.mark.parametrize(
+        "error", [None, _FakeApiException(status=404), _FakeApiException(status=500), ConnectionError()]
+    )
+    def test_terminate_keeps_ownership_until_shutdown(self, error):
         api = _make_api_instance()
-        handle = _make_handle(api=api)
-        handle.terminate()
-        api.delete_namespaced_pod.assert_called_once_with(name="job-1", namespace="default", grace_period_seconds=0)
-        assert handle.terminal_state == JobState.TERMINATED
-
-    def test_terminate_sets_terminated_on_404(self):
-        api = _make_api_instance()
-        api.delete_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
-        handle = _make_handle(api=api)
-        handle.terminate()
-        assert handle.terminal_state == JobState.TERMINATED
-
-    def test_terminate_sets_terminated_on_non_404_api_error(self):
-        api = _make_api_instance()
-        api.delete_namespaced_pod.side_effect = _FakeApiException(status=500, reason="Internal")
-        handle = _make_handle(api=api)
-        handle.terminate()
-        assert handle.terminal_state == JobState.TERMINATED
-
-    def test_terminate_sets_terminated_on_network_error(self):
-        api = _make_api_instance()
-        api.delete_namespaced_pod.side_effect = ConnectionError("network unreachable")
-        handle = _make_handle(api=api)
-        handle.terminate()
-        assert handle.terminal_state == JobState.TERMINATED
-
-    def test_terminate_custom_namespace(self):
-        api = _make_api_instance()
-        handle = _make_handle(api=api, namespace="custom-ns")
-        handle.terminate()
-        api.delete_namespaced_pod.assert_called_once_with(name="job-1", namespace="custom-ns", grace_period_seconds=0)
-
-    def test_terminate_uses_pod_name_when_supplied(self):
-        api = _make_api_instance()
-        handle = K8sJobHandle("job-1", api, _make_job_config(), pod_name="job-1-site-1")
+        api.read_namespaced_pod.return_value = _make_pod_response(phase="Running")
+        api.delete_namespaced_pod.side_effect = error
+        transfer = Mock()
+        handle = _make_handle(api=api, workspace_transfer=transfer, workspace_job_id="job-raw")
+        owner = handle.task_owner = Mock()
+        handle.credential_secret_name = "credentials"
         handle.terminate()
         api.delete_namespaced_pod.assert_called_once_with(
-            name="job-1-site-1", namespace="default", grace_period_seconds=0
+            name="job-1", namespace="default", body={"preconditions": {"uid": "cj-uid"}}, _request_timeout=10.0
         )
-        assert handle.job_id == "job-1"
-        assert handle.pod_name == "job-1-site-1"
+        assert handle.terminal_state is None
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        owner.close.assert_called()
+        owner.release.assert_not_called()
+        transfer.remove_job.assert_not_called()
+        api.delete_namespaced_secret.assert_not_called()
+        assert handle.credential_secret_name == "credentials"
+
+    @pytest.mark.parametrize("namespace,pod_name", [("default", "job-1-site-1"), ("custom-ns", "job-1")])
+    def test_terminate_uses_exact_pod_identity(self, namespace, pod_name):
+        handle = _make_handle(namespace=namespace, pod_name=pod_name)
+        handle.terminate()
+        handle.api_instance.delete_namespaced_pod.assert_called_once_with(
+            name=pod_name, namespace=namespace, body={"preconditions": {"uid": "cj-uid"}}, _request_timeout=10.0
+        )
 
     # -- _query_phase ---------------------------------------------------------
     def test_query_phase_returns_none_on_api_error(self):
@@ -670,13 +673,13 @@ class TestK8sJobHandle:
         handle = _make_handle(api=api)
         assert handle._query_phase() is None
 
-    def test_query_phase_sets_terminal_state_on_not_found(self):
+    def test_query_phase_keeps_missing_pod_unconfirmed(self):
         api = _make_api_instance()
         api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
         handle = _make_handle(api=api)
 
-        assert handle._query_phase() == PodPhase.UNKNOWN.value
-        assert handle.terminal_state == JobState.TERMINATED
+        assert handle._query_phase() is None
+        assert handle.terminal_state is None
 
     def test_query_phase_tolerates_launched_pod_without_status(self):
         api = _make_api_instance()
@@ -688,14 +691,14 @@ class TestK8sJobHandle:
 
         assert handle._query_phase() is None
 
-    def test_pod_removed_outside_flare_is_an_infrastructure_failure(self):
+    def test_pod_removed_without_shutdown_evidence_remains_unconfirmed(self):
         api = _make_api_instance()
         api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
         handle = _make_handle(api=api)
 
-        assert handle.poll() == ProcessExitCode.INFRASTRUCTURE_ERROR
+        assert handle.poll() == JobReturnCode.UNKNOWN
 
-    def test_pod_missing_during_requested_termination_stays_aborted(self):
+    def test_pod_missing_during_requested_termination_is_not_shutdown_evidence(self):
         # The monitor can read 404 while terminate() is still deleting the Pod.
         api = _make_api_instance()
         api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
@@ -705,17 +708,17 @@ class TestK8sJobHandle:
 
         handle.terminate()
 
-        assert polled_during_delete == [JobReturnCode.ABORTED]
-        assert handle.poll() == JobReturnCode.ABORTED
+        assert polled_during_delete == [JobReturnCode.UNKNOWN]
+        assert handle.poll() == JobReturnCode.UNKNOWN
 
     def test_query_phase_uses_pod_name_when_supplied(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.RUNNING.value
+        resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.return_value = resp
         handle = K8sJobHandle("job-1", api, _make_job_config(), pod_name="job-1-site-1")
+        handle.pod_uid = "cj-uid"
         assert handle._query_phase() == PodPhase.RUNNING.value
-        api.read_namespaced_pod.assert_called_once_with(name="job-1-site-1", namespace="default")
+        api.read_namespaced_pod.assert_called_once_with(name="job-1-site-1", namespace="default", _request_timeout=10.0)
 
     def test_query_phase_returns_none_when_phase_missing(self):
         api = _make_api_instance()
@@ -800,24 +803,21 @@ class TestK8sJobHandle:
         api = _make_api_instance()
         handle = _make_handle(api=api)
         handle.terminal_state = JobState.TERMINATED
+        handle._resources_released = True
         handle.wait()
         api.read_namespaced_pod.assert_not_called()
 
-    @patch("nvflare.app_opt.job_launcher.k8s_launcher.time.sleep")
-    def test_wait_returns_without_sleep_when_query_marks_terminal(self, mock_sleep):
-        api = _make_api_instance()
-        api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
-        handle = _make_handle(api=api)
-
-        handle.wait()
-
-        assert handle.terminal_state == JobState.TERMINATED
-        mock_sleep.assert_not_called()
+    def test_wait_is_bounded_when_pod_disappears_without_shutdown(self):
+        handle = _make_handle()
+        handle.api_instance.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+        with _launcher_clock() as clock, pytest.raises(TimeoutError):
+            handle.wait()
+        assert clock.now == 60
+        assert handle.terminal_state is None
 
     def test_wait_persists_succeeded_terminal_state(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         handle.wait()
@@ -825,8 +825,7 @@ class TestK8sJobHandle:
 
     def test_wait_persists_terminated_terminal_state(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.FAILED.value
+        resp = _make_pod_response(phase=PodPhase.FAILED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         handle.wait()
@@ -869,8 +868,7 @@ class TestK8sJobHandle:
 
     def test_wait_poll_consistent_after_wait(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         handle.wait()
@@ -878,51 +876,42 @@ class TestK8sJobHandle:
 
     def test_wait_removes_workspace_job_on_terminal_state(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         ws_transfer = Mock()
         handle = _make_handle(api=api, workspace_transfer=ws_transfer, workspace_job_id="job-raw")
         handle.wait()
         ws_transfer.remove_job.assert_called_once_with("job-raw")
 
-    @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
-    def test_wait_deletes_pending_pod_after_pending_timeout(self, mock_time):
-        mock_time.time.side_effect = [0.0, 1.0]
-        mock_time.sleep = Mock()
-        api = _make_api_instance()
-        api.read_namespaced_pod.return_value = _make_resource_pending_pod()
-        handle = _make_handle(api=api, timeout=None, pending_timeout=1)
+    def test_wait_retains_pending_pod_after_pending_timeout(self):
+        handle = _make_handle(pending_timeout=0)
+        handle.api_instance.read_namespaced_pod.return_value = _make_resource_pending_pod()
+        with _launcher_clock() as clock, pytest.raises(TimeoutError):
+            handle.wait()
+        assert clock.now == 60
+        handle.api_instance.delete_namespaced_pod.assert_called_once()
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
 
+    def test_terminate_releases_workspace_once_after_shutdown(self):
+        transfer = Mock()
+        handle = _make_handle(workspace_transfer=transfer, workspace_job_id="job-raw")
+        handle.terminate()
+        transfer.remove_job.assert_not_called()
+        handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle)
         handle.wait()
-
-        assert api.read_namespaced_pod.call_count == 2
-        api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
-        assert handle.poll() == JobReturnCode.EXCEPTION
-
-    def test_terminate_removes_workspace_job(self):
-        api = _make_api_instance()
-        ws_transfer = Mock()
-        handle = _make_handle(api=api, workspace_transfer=ws_transfer, workspace_job_id="job-raw")
         handle.terminate()
-        handle.terminate()
-        ws_transfer.remove_job.assert_called_once_with("job-raw")
-
-    def test_manual_terminate_poll_returns_aborted(self):
-        api = _make_api_instance()
-        handle = _make_handle(api=api)
-
-        handle.terminate()
-
         assert handle.poll() == JobReturnCode.ABORTED
+        transfer.remove_job.assert_called_once_with("job-raw")
 
     def test_poll_honors_preserved_return_code_when_observed_state_becomes_terminal(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.FAILED.value
+        resp = _make_pod_response(phase=PodPhase.FAILED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
+        resp.status.container_statuses = [
+            _make_terminated_container_status("container-test-job-123", JobReturnCode.EXCEPTION)
+        ]
         handle.terminal_return_code = JobReturnCode.EXCEPTION
 
         assert handle.poll() == JobReturnCode.EXCEPTION
@@ -933,10 +922,12 @@ class TestK8sJobHandle:
         api.read_namespaced_pod.return_value = _make_resource_pending_pod()
         handle = _make_handle(api=api, pending_timeout=0)
 
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
+        assert handle._termination_requested
+        assert handle.terminal_state is None
 
     def test_poll_terminates_on_image_pull_backoff(self):
         api = _make_api_instance()
@@ -952,54 +943,53 @@ class TestK8sJobHandle:
         )
         handle = _make_handle(api=api, pending_timeout=120)
 
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
+        assert handle._termination_requested
+        assert handle.terminal_state is None
 
     # -- enter_states ---------------------------------------------------------
     def test_enter_states_returns_true_when_state_matches(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.RUNNING.value
+        resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         assert handle.enter_states([JobState.RUNNING]) is True
 
     def test_enter_states_accepts_single_state(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         assert handle.enter_states(JobState.SUCCEEDED) is True
 
     def test_enter_states_returns_false_on_timeout(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.PENDING.value
+        resp = _make_pod_response(phase=PodPhase.PENDING.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api, timeout=0)
         assert handle.enter_states([JobState.RUNNING]) is False
 
     def test_enter_states_terminates_on_timeout(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.PENDING.value
+        resp = _make_pod_response(phase=PodPhase.PENDING.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api, timeout=0)
         handle.enter_states([JobState.RUNNING])
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
+        assert handle._termination_requested
+        assert handle.terminal_state is None
 
     def test_enter_states_timeout_poll_returns_exception(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.PENDING.value
+        resp = _make_pod_response(phase=PodPhase.PENDING.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api, timeout=0)
         handle.enter_states([JobState.RUNNING])
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_deletes_pending_pod_after_pending_timeout(self, mock_time):
@@ -1021,10 +1011,13 @@ class TestK8sJobHandle:
         api.delete_namespaced_pod.assert_called_once_with(
             name="pending-resource-pod",
             namespace="nvflare-test",
-            grace_period_seconds=0,
+            body={"preconditions": {"uid": "cj-uid"}},
+            _request_timeout=10.0,
         )
-        assert handle.terminal_state == JobState.TERMINATED
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle._termination_requested
+        assert handle.terminal_state is None
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_deletes_pending_pod_immediately_when_pending_timeout_zero(self, mock_time):
@@ -1038,8 +1031,10 @@ class TestK8sJobHandle:
 
         api.read_namespaced_pod.assert_called_once()
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle._termination_requested
+        assert handle.terminal_state is None
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_uses_event_resource_shortage_for_pending_timeout(self, mock_time):
@@ -1058,9 +1053,11 @@ class TestK8sJobHandle:
         api.list_namespaced_event.assert_called_once_with(
             namespace="default",
             field_selector="involvedObject.name=job-1",
+            _request_timeout=10.0,
         )
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_terminates_on_non_resource_scheduling_failure(self, mock_time):
@@ -1077,13 +1074,14 @@ class TestK8sJobHandle:
                 )
             ]
         )
-        handle = _make_handle(api=api, timeout=None, pending_timeout=120)
+        handle = _make_handle(api=api, timeout=0, pending_timeout=120)
 
         assert handle.enter_states([JobState.RUNNING]) is False
 
         api.read_namespaced_pod.assert_called_once()
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_terminates_on_non_resource_failed_scheduling_event(self, mock_time):
@@ -1100,7 +1098,8 @@ class TestK8sJobHandle:
         assert handle.enter_states([JobState.RUNNING]) is False
 
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_uses_latest_scheduling_event(self, mock_time):
@@ -1128,15 +1127,15 @@ class TestK8sJobHandle:
         assert handle.enter_states([JobState.RUNNING]) is False
 
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_ignores_non_warning_failed_scheduling_event(self, mock_time):
         mock_time.time.side_effect = [0.0, 0.0, 1.0]
         mock_time.sleep = Mock()
         api = _make_api_instance()
-        running_resp = Mock()
-        running_resp.status.phase = PodPhase.RUNNING.value
+        running_resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.side_effect = [_make_pod_response(), running_resp]
         _set_pod_events(
             api,
@@ -1158,8 +1157,7 @@ class TestK8sJobHandle:
             conditions=[_make_condition("PodScheduled", "True")],
             container_statuses=[_make_waiting_container_status("ContainerStatusUnknown")],
         )
-        running_resp = Mock()
-        running_resp.status.phase = PodPhase.RUNNING.value
+        running_resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.side_effect = [unknown_waiting, running_resp]
         handle = _make_handle(api=api, timeout=10, pending_timeout=0)
 
@@ -1182,7 +1180,8 @@ class TestK8sJobHandle:
         assert handle.enter_states([JobState.RUNNING]) is False
 
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_terminates_on_persistent_scheduled_warning_event(self, mock_time):
@@ -1199,15 +1198,15 @@ class TestK8sJobHandle:
         assert handle.enter_states([JobState.RUNNING]) is False
 
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_ignores_stale_scheduled_warning_event(self, mock_time):
         mock_time.time.side_effect = [120.0, 120.0, 121.0]
         mock_time.sleep = Mock()
         api = _make_api_instance()
-        running_resp = Mock()
-        running_resp.status.phase = PodPhase.RUNNING.value
+        running_resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.side_effect = [_make_container_creating_pod(), running_resp]
         _set_pod_events(
             api,
@@ -1224,8 +1223,7 @@ class TestK8sJobHandle:
         mock_time.time.side_effect = [0.0, 0.0, 1.0]
         mock_time.sleep = Mock()
         api = _make_api_instance()
-        running_resp = Mock()
-        running_resp.status.phase = PodPhase.RUNNING.value
+        running_resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.side_effect = [_make_container_creating_pod(), running_resp]
         api.list_namespaced_event.side_effect = _FakeApiException(status=500, reason="Internal")
         handle = _make_handle(api=api, timeout=10, pending_timeout=0)
@@ -1236,8 +1234,7 @@ class TestK8sJobHandle:
 
     def test_enter_states_returns_false_on_terminal_pod_phase(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.FAILED.value
+        resp = _make_pod_response(phase=PodPhase.FAILED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         assert handle.enter_states([JobState.RUNNING]) is False
@@ -1245,21 +1242,21 @@ class TestK8sJobHandle:
 
     def test_enter_states_returns_false_on_succeeded_when_waiting_for_running(self):
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api)
         assert handle.enter_states([JobState.RUNNING]) is False
         assert handle.terminal_state == JobState.SUCCEEDED
 
-    def test_enter_states_returns_false_when_query_marks_terminal(self):
+    def test_enter_states_is_bounded_when_pod_disappears(self):
         api = _make_api_instance()
         api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
-        handle = _make_handle(api=api, timeout=None, pending_timeout=120)
+        handle = _make_handle(api=api, timeout=0, pending_timeout=120)
 
         assert handle.enter_states([JobState.RUNNING]) is False
-        assert handle.terminal_state == JobState.TERMINATED
-        api.delete_namespaced_pod.assert_not_called()
+        assert handle._termination_requested
+        assert handle.terminal_state is None
+        api.delete_namespaced_pod.assert_called_once()
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_terminates_immediately_on_unknown_phase(self, mock_time):
@@ -1270,17 +1267,18 @@ class TestK8sJobHandle:
         handle = _make_handle(api=api, timeout=None, pending_timeout=2)
 
         assert handle.enter_states([JobState.RUNNING]) is False
-        assert handle.terminal_state == JobState.TERMINATED
+        assert handle._termination_requested
+        assert handle.terminal_state is None
         assert api.read_namespaced_pod.call_count == 1
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time.sleep")
     def test_enter_states_does_not_count_api_errors_as_pending(self, mock_sleep):
         api = _make_api_instance()
         pending_resp = _make_resource_pending_pod()
-        running_resp = Mock()
-        running_resp.status.phase = PodPhase.RUNNING.value
+        running_resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.side_effect = [
             pending_resp,
             _FakeApiException(status=500, reason="Internal"),
@@ -1311,16 +1309,17 @@ class TestK8sJobHandle:
 
         assert api.read_namespaced_pod.call_count == 4
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle._termination_requested
+        assert handle.terminal_state is None
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_pauses_event_resource_pending_clock_across_event_api_errors(self, mock_time):
         mock_time.time.side_effect = [0.0, 0.0, 1.0, 5.0, 10.0, 11.0]
         mock_time.sleep = Mock()
         api = _make_api_instance()
-        running_resp = Mock()
-        running_resp.status.phase = PodPhase.RUNNING.value
+        running_resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         api.read_namespaced_pod.side_effect = [
             _make_pod_response(),
             _make_pod_response(),
@@ -1374,8 +1373,10 @@ class TestK8sJobHandle:
 
         assert api.read_namespaced_pod.call_count == 5
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
-        assert handle.poll() == JobReturnCode.EXCEPTION
+        assert handle._termination_requested
+        assert handle.terminal_state is None
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
 
     def test_enter_states_raises_on_invalid_state(self):
         handle = _make_handle()
@@ -1404,7 +1405,8 @@ class TestK8sJobHandle:
         handle = _make_handle(api=api, timeout=10)
         handle.enter_states([JobState.RUNNING])
         api.delete_namespaced_pod.assert_called_once()
-        assert handle.terminal_state == JobState.TERMINATED
+        assert handle._termination_requested
+        assert handle.terminal_state is None
 
     @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
     def test_enter_states_wall_clock_not_fired_when_timeout_none(self, mock_time):
@@ -1413,8 +1415,7 @@ class TestK8sJobHandle:
         mock_time.time.return_value = 9999.0
         mock_time.sleep = Mock()
         api = _make_api_instance()
-        resp = Mock()
-        resp.status.phase = PodPhase.SUCCEEDED.value
+        resp = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.return_value = resp
         handle = _make_handle(api=api, timeout=None)
         handle.enter_states([JobState.RUNNING])
@@ -1428,8 +1429,7 @@ class TestK8sJobHandle:
         mock_time.sleep = Mock()
         api = _make_api_instance()
         resp_creating = _make_container_creating_pod()
-        resp_succeeded = Mock()
-        resp_succeeded.status.phase = PodPhase.SUCCEEDED.value
+        resp_succeeded = _make_pod_response(phase=PodPhase.SUCCEEDED.value)
         api.read_namespaced_pod.side_effect = [resp_creating, resp_succeeded]
         handle = _make_handle(api=api, timeout=10)
         result = handle.enter_states([JobState.RUNNING])
@@ -1813,6 +1813,9 @@ class TestK8sJobLauncherLaunchJob:
         mock_open, mock_core_cls, mock_transfer_cls, *_ = _enter_patches(patches)
         self.mock_open = mock_open
         mock_api = MagicMock()
+        mock_api.create_namespaced_pod.return_value.metadata.uid = "cj-uid"
+        mock_api.create_namespaced_secret.return_value.metadata.uid = "cred-uid"
+        mock_api.replace_namespaced_secret.return_value.metadata.uid = "cred-uid"
         mock_core_cls.return_value = mock_api
         self.mock_transfer_cls = mock_transfer_cls
         mock_transfer = MagicMock()
@@ -1837,8 +1840,8 @@ class TestK8sJobLauncherLaunchJob:
         return launcher, mock_api
 
     def _prime_running(self, mock_api):
-        resp = Mock()
-        resp.status.phase = PodPhase.RUNNING.value
+        mock_api.create_namespaced_pod.return_value.metadata.uid = "cj-uid"
+        resp = _make_pod_response(phase=PodPhase.RUNNING.value)
         mock_api.read_namespaced_pod.return_value = resp
 
     # -- return value ---------------------------------------------------------
@@ -1904,7 +1907,9 @@ class TestK8sJobLauncherLaunchJob:
             handle = launcher.launch_job(_make_launch_job_meta(), _make_launch_fl_ctx())
             assert handle.job_id == _EXPECTED_JOB_ID
             assert handle.pod_name == _EXPECTED_POD_NAME
-            mock_api.read_namespaced_pod.assert_called_once_with(name=_EXPECTED_POD_NAME, namespace="test-ns")
+            mock_api.read_namespaced_pod.assert_called_once_with(
+                name=_EXPECTED_POD_NAME, namespace="test-ns", _request_timeout=10.0
+            )
         finally:
             _exit_patches(patches)
 
@@ -1999,13 +2004,16 @@ class TestK8sJobLauncherLaunchJob:
             meta[JobMetaKey.JOB_LAUNCHER_SPEC.value]["site-1"]["k8s"]["pending_timeout"] = 0
             handle = launcher.launch_job(meta, _make_launch_fl_ctx())
 
-            assert handle.terminal_state == JobState.TERMINATED
-            assert handle.poll() == JobReturnCode.EXCEPTION
-            mock_api.read_namespaced_pod.assert_called_once_with(name=_EXPECTED_POD_NAME, namespace="test-ns")
+            assert handle.terminal_state is None
+            assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+            mock_api.read_namespaced_pod.assert_called_once_with(
+                name=_EXPECTED_POD_NAME, namespace="test-ns", _request_timeout=10.0
+            )
             mock_api.delete_namespaced_pod.assert_called_once_with(
                 name=_EXPECTED_POD_NAME,
                 namespace="test-ns",
-                grace_period_seconds=0,
+                body={"preconditions": {"uid": "cj-uid"}},
+                _request_timeout=10.0,
             )
         finally:
             _exit_patches(patches)
@@ -2044,11 +2052,14 @@ class TestK8sJobLauncherLaunchJob:
             if abort_before_publish:
                 executor.abort_app(_JOB_UUID)
             handle = launcher.launch_job(_make_launch_job_meta(), context)
-            assert handle.poll() == JobReturnCode.ABORTED
+            assert handle.poll() == JobReturnCode.UNKNOWN
             mock_api.delete_namespaced_pod.assert_called_once_with(
-                name=_EXPECTED_POD_NAME, namespace="test-ns", grace_period_seconds=0
+                name=_EXPECTED_POD_NAME,
+                namespace="test-ns",
+                body={"preconditions": {"uid": "cj-uid"}},
+                _request_timeout=10.0,
             )
-            self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
+            self.mock_transfer.remove_job.assert_not_called()
             if abort_before_publish:
                 mock_time.sleep.assert_not_called()
             else:
@@ -3349,22 +3360,23 @@ spec:
 
     # -- create_namespaced_pod failure paths ----------------------------------
 
-    def test_network_error_on_create_returns_handle_with_terminal_state(self):
-        """Non-ApiException (e.g. network timeout) must not leave terminal_state=None."""
+    def test_network_error_on_create_retains_handle_and_resources(self):
+        """A lost reply cannot prove that the Pod was never created."""
         patches = _make_k8s_launcher_patches()
         launcher, mock_api = self._setup(patches)
         mock_api.create_namespaced_pod.side_effect = ConnectionError("network unreachable")
         try:
             handle = launcher.launch_job(_make_launch_job_meta(), _make_launch_fl_ctx())
             assert isinstance(handle, K8sJobHandle)
-            assert handle.terminal_state == JobState.TERMINATED
-            assert handle.poll() == JobReturnCode.EXCEPTION
-            self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
+            assert handle.terminal_state is None
+            assert handle.poll() == JobReturnCode.UNKNOWN
+            assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+            self.mock_transfer.remove_job.assert_not_called()
         finally:
             _exit_patches(patches)
 
     def test_network_error_on_create_does_not_call_terminate_api(self):
-        """Pod was never created; no delete API call should be made."""
+        """Without a known UID, cancellation must wait for launch reconciliation."""
         patches = _make_k8s_launcher_patches()
         launcher, mock_api = self._setup(patches)
         mock_api.create_namespaced_pod.side_effect = ConnectionError("network unreachable")
@@ -3508,7 +3520,11 @@ class TestK8sCredentialTransport:
         TestK8sJobLauncherLaunchJob._prime_running(self, mock_api)
         created_pod = Mock()
         created_pod.metadata.uid = "pod-uid-123"
+        mock_api.read_namespaced_pod.return_value.metadata.uid = "pod-uid-123"
         mock_api.create_namespaced_pod.return_value = created_pod
+        mock_api.read_namespaced_secret.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(uid="cred-uid", owner_references=[SimpleNamespace(kind="Pod", uid="pod-uid-123")])
+        )
         return launcher, mock_api
 
     @pytest.mark.parametrize(("cert_name", "key_name"), [("client.crt", "client.key"), ("server.crt", "server.key")])
@@ -3643,13 +3659,15 @@ class TestK8sCredentialTransport:
             assert handle.credential_secret_name == _EXPECTED_CRED_SECRET_NAME
             mock_api.delete_namespaced_secret.assert_not_called()
 
-            succeeded = Mock()
-            succeeded.status.phase = PodPhase.SUCCEEDED.value
+            succeeded = _exited_cj(handle, exit_code=0)
             mock_api.read_namespaced_pod.return_value = succeeded
             assert handle.poll() == JobReturnCode.SUCCESS
 
             mock_api.delete_namespaced_secret.assert_called_once_with(
-                name=_EXPECTED_CRED_SECRET_NAME, namespace="test-ns"
+                name=_EXPECTED_CRED_SECRET_NAME,
+                namespace="test-ns",
+                body={"preconditions": {"uid": "cred-uid"}},
+                _request_timeout=10.0,
             )
             assert handle.credential_secret_name is None
             handle.poll()
@@ -3663,8 +3681,14 @@ class TestK8sCredentialTransport:
         try:
             handle = launcher.launch_job(_make_launch_job_meta(), _make_cred_fl_ctx())
             handle.terminate()
+            mock_api.delete_namespaced_secret.assert_not_called()
+            mock_api.read_namespaced_pod.return_value = _exited_cj(handle)
+            handle.wait()
             mock_api.delete_namespaced_secret.assert_called_once_with(
-                name=_EXPECTED_CRED_SECRET_NAME, namespace="test-ns"
+                name=_EXPECTED_CRED_SECRET_NAME,
+                namespace="test-ns",
+                body={"preconditions": {"uid": "cred-uid"}},
+                _request_timeout=10.0,
             )
         finally:
             _exit_patches(patches)
@@ -3763,7 +3787,7 @@ def _mock_job_workspace_owner(monkeypatch, launcher, job_id=_TASK_JOB_ID):
 
 def _exited_cj(handle, sandbox_down=True, exit_code=137):
     return SimpleNamespace(
-        metadata=SimpleNamespace(uid=handle.pod_uid, deletion_timestamp=None),
+        metadata=SimpleNamespace(uid=handle.pod_uid, deletion_timestamp=None, finalizers=[], resource_version="1"),
         spec=SimpleNamespace(
             node_name="node-1",
             containers=[SimpleNamespace(name=handle._job_container_name)],
@@ -3843,10 +3867,13 @@ def _setup_cp_submission(tmp_path, monkeypatch, lifetime, extension="json"):
     )
     launcher._prepare_workspace_subpath = Mock(wraps=launcher._prepare_workspace_subpath)
     api = launcher.core_v1 = Mock()
+    api.read_namespaced_secret.return_value = SimpleNamespace(metadata=SimpleNamespace(uid="cred-uid"))
     api.create_namespaced_pod.return_value.metadata.uid = "cj-uid-1"
-    api.read_namespaced_pod.return_value = SimpleNamespace(status=SimpleNamespace(phase="Running"))
+    api.read_namespaced_pod.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="cj-uid-1"), status=SimpleNamespace(phase="Running")
+    )
     launcher.startup_secret_name = "federation-a.site-1"
-    launcher._ensure_job_credential_secret = Mock(return_value="cj-credentials")
+    launcher._ensure_job_credential_secret = Mock(return_value=("cj-credentials", "cred-uid"))
     launcher._own_credential_secret = Mock()
     meta = {
         JobConstants.JOB_ID: _TASK_JOB_ID,
@@ -3975,8 +4002,11 @@ def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
     assert handle.can_restart()
     old_handle = handle
     fl_ctx.set_prop(FLContextKey.JOB_RESTART_HANDLE, old_handle, private=True, sticky=False)
-    api.read_namespaced_pod.return_value = SimpleNamespace(status=SimpleNamespace(phase="Running"))
+    api.read_namespaced_pod.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="cj-uid-2"), status=SimpleNamespace(phase="Running")
+    )
     api.create_namespaced_pod.return_value.metadata.uid = "cj-uid-2"
+    api.read_namespaced_pod.return_value.metadata.uid = "cj-uid-2"
     if cleanup_status:
         api.delete_namespaced_pod.side_effect = _FakeApiException(status=cleanup_status)
     with (
@@ -4239,7 +4269,7 @@ def _monitored_cj(tmp_path, sandbox_down=True):
     """A CJ whose monitor has observed its terminal Pod, with or without sandbox teardown."""
     handle = _initialized_cj(tmp_path)
     handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle, sandbox_down=sandbox_down)
-    handle.wait()
+    handle.poll()
     return handle
 
 
@@ -4263,18 +4293,27 @@ def _launcher_clock(on_sleep=None):
 
         def sleep(seconds):
             clock.now += seconds
+            if clock.sleep.call_count > 120:
+                pytest.fail("launcher exceeded its bounded observation budget")
             if on_sleep:
                 on_sleep(clock)
 
+        clock.time.side_effect = lambda: clock.now
         clock.monotonic.side_effect = lambda: clock.now
         clock.sleep.side_effect = sleep
         yield clock
 
 
-def _monitor_cj(handle, tmp_path):
+def _monitor_cj(handle, tmp_path, on_pending=None):
     """Run CP's CJ monitor to completion; return the replacement launches and the reported outcome."""
     from nvflare.apis.job_launcher_spec import JobHandleSpec
-    from nvflare.private.fed.client.client_executor import _RESTART_KEY, JobExecutor, _JobRestart
+    from nvflare.private.fed.client.client_executor import (
+        _RESTART_KEY,
+        _RUN_STATE_KEY,
+        JobExecutor,
+        _JobRestart,
+        _RunState,
+    )
     from nvflare.private.fed.client.client_status import ClientStatus
 
     client, ctx = MagicMock(), _make_launch_fl_ctx()
@@ -4293,6 +4332,11 @@ def _monitor_cj(handle, tmp_path):
         pending.attach(replacement)
 
     executor._launch_job = Mock(side_effect=launch)
+    if on_pending:
+        state = _RunState()
+        state.wake = Mock()
+        state.wake.wait.side_effect = lambda _interval: on_pending(executor)
+        executor.run_processes["job-1"][_RUN_STATE_KEY] = state
     # An abrupt CJ exit leaves no process.rc in CP's separate private workspace.
     executor._wait_child_process_finish(client, "job-1", None, None, None, str(tmp_path / "cp"), ctx)
     assert not executor.run_processes
@@ -4353,6 +4397,12 @@ def test_cp_monitor_replaces_a_removed_cj_only_after_observing_its_shutdown(tmp_
         handle.task_owner = Mock()
         handle.task_owner.backend.cleanup_timeout = 1
         handle.task_owner.thread.is_alive.return_value = False
+
+    if not shutdown_observed:
+        with _launcher_clock(), pytest.raises(TimeoutError):
+            handle.wait()
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        return
 
     launches, outcome = _monitor_cj(handle, tmp_path)
     assert launches == int(shutdown_observed)
@@ -4614,6 +4664,7 @@ def test_client_task_settings_must_be_complete(missing):
 def test_never_started_task_cj_is_terminated_and_cp_owner_retains_cleanup(phase):
     api = Mock()
     api.read_namespaced_pod.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(uid="cj-uid"),
         status=SimpleNamespace(
             phase=phase,
             conditions=[SimpleNamespace(type="PodScheduled", status="True")],
@@ -4622,14 +4673,16 @@ def test_never_started_task_cj_is_terminated_and_cp_owner_retains_cleanup(phase)
                     state=SimpleNamespace(waiting=SimpleNamespace(reason="ImagePullBackOff", message="pull failed"))
                 )
             ],
-        )
+        ),
     )
     handle = _make_handle(api=api)
     owner = handle.task_owner = Mock()
-    handle.wait()
-    assert handle.poll() == JobReturnCode.EXCEPTION
+    with _launcher_clock(), pytest.raises(TimeoutError):
+        handle.wait()
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle.terminal_return_code == JobReturnCode.EXCEPTION
     owner.close.assert_called()
-    owner.release.assert_called()
+    owner.release.assert_not_called()
     api.delete_namespaced_pod.assert_called_once()
 
 
@@ -4997,3 +5050,284 @@ def test_startup_override_refuses_deployment_private_kit(tmp_path, startup_ca):
     with pytest.raises(ValueError, match="unique startup_secret_name"):
         launcher._ensure_startup_secret(_TASK_SITE, str(tmp_path))
     api.replace_namespaced_secret.assert_not_called()
+
+
+def _credential_for(handle, uid="secret-uid", owner_uid=None):
+    handle.credential_secret_name = "job-credentials"
+    secret = SimpleNamespace(
+        metadata=SimpleNamespace(
+            uid=uid, owner_references=[SimpleNamespace(kind="Pod", uid=owner_uid or handle.pod_uid)]
+        )
+    )
+    handle.api_instance.read_namespaced_secret.return_value = secret
+    return secret
+
+
+@pytest.mark.parametrize("fault", ["running", "sandbox", "container", "sidecar", "node-lost", "missing", "replaced"])
+def test_cj_cancellation_requires_exact_uid_and_complete_shutdown(tmp_path, fault):
+    handle = _initialized_cj(tmp_path)
+    owner = handle.task_owner = Mock()
+    transfer = handle.workspace_transfer = Mock()
+    _credential_for(handle)
+    pod = _exited_cj(handle)
+    if fault == "running":
+        pod.status.phase = "Running"
+    elif fault == "sandbox":
+        pod.status.conditions[0].status = "True"
+    elif fault == "container":
+        pod.status.container_statuses = []
+    elif fault == "sidecar":
+        pod.spec.ephemeral_containers = [SimpleNamespace(name="debugger")]
+    elif fault == "node-lost":
+        pod.status.reason = "NodeLost"
+    elif fault == "replaced":
+        pod.metadata.uid = "replacement-uid"
+    api = handle.api_instance
+    api.read_namespaced_pod.return_value = pod
+    if fault == "missing":
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    handle.terminate()
+    with _launcher_clock() as clock, pytest.raises(TimeoutError):
+        handle.wait()
+    assert clock.now == 60
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle.pod_uid == "cj-uid"
+    assert handle.credential_secret_name == "job-credentials"
+    owner.release.assert_not_called()
+    transfer.remove_job.assert_not_called()
+    api.delete_namespaced_secret.assert_not_called()
+    api.patch_namespaced_pod.assert_not_called()
+    assert api.delete_namespaced_pod.call_args.kwargs["body"] == {"preconditions": {"uid": "cj-uid"}}
+
+
+@pytest.mark.parametrize("error", [_FakeApiException(status=503), ConnectionError("API outage")])
+def test_cj_cleanup_retries_failed_delete_and_settles_after_wait_bound(tmp_path, error):
+    handle = _initialized_cj(tmp_path)
+    owner = handle.task_owner = Mock()
+    transfer = handle.workspace_transfer = Mock()
+    _credential_for(handle)
+    api = handle.api_instance
+    api.read_namespaced_pod.return_value = _make_pod_response(phase="Running")
+    api.delete_namespaced_pod.side_effect = error
+    handle.terminate()
+    with _launcher_clock(), pytest.raises(TimeoutError):
+        handle.wait()
+    owner.release.assert_not_called()
+    transfer.remove_job.assert_not_called()
+    deletes = api.delete_namespaced_pod.call_count
+    api.delete_namespaced_pod.side_effect = None
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert api.delete_namespaced_pod.call_count == deletes + 1
+    api.read_namespaced_pod.return_value = _exited_cj(handle)
+    handle.wait()
+    handle.wait()
+    assert handle.poll() == JobReturnCode.ABORTED
+    owner.release.assert_called_once()
+    transfer.remove_job.assert_called_once_with("job-1")
+    api.delete_namespaced_secret.assert_called_once_with(
+        name="job-credentials",
+        namespace="default",
+        body={"preconditions": {"uid": "secret-uid"}},
+        _request_timeout=10.0,
+    )
+
+
+@pytest.mark.parametrize("exit_code", [0, ProcessExitCode.CONFIG_ERROR])
+@pytest.mark.parametrize("error", [_FakeApiException(status=503), ConnectionError()])
+def test_cj_credential_cleanup_retries_without_changing_application_outcome(tmp_path, exit_code, error):
+    handle = _initialized_cj(tmp_path)
+    owner = handle.task_owner = Mock()
+    transfer = handle.workspace_transfer = Mock()
+    _credential_for(handle)
+    api = handle.api_instance
+    api.read_namespaced_pod.return_value = _exited_cj(handle, exit_code=exit_code)
+    api.delete_namespaced_secret.side_effect = error
+    with _launcher_clock(), pytest.raises(TimeoutError):
+        handle.wait()
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle.credential_secret_uid == "secret-uid"
+    assert handle.credential_secret_name == "job-credentials"
+    owner.release.assert_not_called()
+    transfer.remove_job.assert_not_called()
+    # The Pod may be GC'd after its proven shutdown. Secret cleanup is still owned.
+    api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    api.delete_namespaced_secret.side_effect = None
+    handle.wait()
+    assert handle.poll() == exit_code
+    handle.terminate()
+    assert handle.poll() == exit_code
+    api.delete_namespaced_pod.assert_not_called()
+    owner.release.assert_called_once()
+    transfer.remove_job.assert_called_once()
+
+
+def test_cj_cleanup_does_not_delete_replaced_or_foreign_credentials(tmp_path):
+    handle = _initialized_cj(tmp_path)
+    secret = _credential_for(handle)
+    api = handle.api_instance
+    api.read_namespaced_pod.return_value = _exited_cj(handle, exit_code=0)
+    secret.metadata.owner_references[0].uid = "foreign-pod"
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    api.delete_namespaced_secret.assert_not_called()
+    secret.metadata.owner_references[0].uid = handle.pod_uid
+    api.delete_namespaced_secret.side_effect = ConnectionError()
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle.credential_secret_uid == "secret-uid"
+    api.delete_namespaced_secret.reset_mock()
+    secret.metadata.uid = "replacement-secret"
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    api.delete_namespaced_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("patch_error", [None, _FakeApiException(status=409), ConnectionError()])
+def test_cj_releases_only_its_finalizer_after_shutdown(tmp_path, patch_error):
+    handle = _initialized_cj(tmp_path)
+    transfer = handle.workspace_transfer = Mock()
+    api = handle.api_instance
+    pod = _exited_cj(handle, exit_code=0)
+    pod.metadata.finalizers = [CJ_SETTLEMENT_FINALIZER, "site.example/retain"]
+    pod.metadata.resource_version = "42"
+    api.read_namespaced_pod.return_value = pod
+    api.patch_namespaced_pod.side_effect = patch_error
+    assert handle.poll() == (JobReturnCode.UNKNOWN if patch_error else JobReturnCode.SUCCESS)
+    body = api.patch_namespaced_pod.call_args.kwargs["body"]
+    assert body == [
+        {"op": "test", "path": "/metadata/uid", "value": "cj-uid"},
+        {"op": "test", "path": "/metadata/resourceVersion", "value": "42"},
+        {"op": "test", "path": "/metadata/finalizers", "value": pod.metadata.finalizers},
+        {"op": "replace", "path": "/metadata/finalizers", "value": ["site.example/retain"]},
+    ]
+    if patch_error:
+        transfer.remove_job.assert_not_called()
+        api.patch_namespaced_pod.side_effect = None
+        handle.wait()
+    assert handle.poll() == JobReturnCode.SUCCESS
+    transfer.remove_job.assert_called_once()
+
+
+def test_cj_manifest_retains_existing_finalizers():
+    template = {"metadata": {"finalizers": ["site.example/retain"]}, "spec": {"containers": [{}]}}
+    handle = _make_handle(pod_manifest_template=template)
+    assert handle.get_manifest()["metadata"]["finalizers"] == ["site.example/retain", CJ_SETTLEMENT_FINALIZER]
+    assert template["metadata"]["finalizers"] == ["site.example/retain"]
+
+
+def test_cj_unbound_deleting_pod_settles_without_starting_containers():
+    handle = _make_handle()
+    handle.terminate()
+    pod = _make_pod_response()
+    pod.spec.node_name = None
+    pod.metadata.deletion_timestamp = "2026-11-30T00:00:00Z"
+    handle.api_instance.read_namespaced_pod.return_value = pod
+    handle.wait()
+    assert handle.poll() == JobReturnCode.ABORTED
+
+
+def test_cj_wait_does_not_accept_shutdown_read_after_its_deadline(tmp_path):
+    handle = _initialized_cj(tmp_path)
+    handle.terminate()
+    transfer = handle.workspace_transfer = Mock()
+    api = handle.api_instance
+    with _launcher_clock() as clock:
+
+        def late_read(**kwargs):
+            assert kwargs["_request_timeout"] == 10.0
+            clock.now = 61
+            return _exited_cj(handle)
+
+        api.read_namespaced_pod.side_effect = late_read
+        with pytest.raises(TimeoutError):
+            handle.wait()
+    transfer.remove_job.assert_not_called()
+    api.read_namespaced_pod.side_effect = None
+    api.read_namespaced_pod.return_value = _exited_cj(handle)
+    handle.wait()
+    assert handle.poll() == JobReturnCode.ABORTED
+
+
+def test_cp_monitor_reconciles_real_cj_handle_after_bounded_cleanup_timeout(tmp_path):
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    handle = _initialized_cj(tmp_path)
+    transfer = handle.workspace_transfer = Mock()
+    _credential_for(handle)
+    api = handle.api_instance
+    api.read_namespaced_pod.return_value = _make_pod_response(phase="Running")
+    api.delete_namespaced_pod.side_effect = ConnectionError()
+    handle.terminate()
+    pending = []
+
+    def recover_api(executor):
+        pending.append(True)
+        assert executor.run_processes["job-1"][RunProcessKey.JOB_HANDLE] is handle
+        transfer.remove_job.assert_not_called()
+        api.delete_namespaced_secret.assert_not_called()
+        assert handle.credential_secret_name == "job-credentials"
+        api.read_namespaced_pod.return_value = _exited_cj(handle)
+        api.delete_namespaced_pod.side_effect = None
+
+    with _launcher_clock():
+        launches, outcome = _monitor_cj(handle, tmp_path, on_pending=recover_api)
+    assert pending == [True]
+    assert launches == 0
+    assert outcome[JobOutcomeMsgKey.CODE] == JobReturnCode.ABORTED
+    transfer.remove_job.assert_called_once()
+
+
+@pytest.mark.parametrize("matching_launch", [True, False])
+def test_cj_lost_create_reply_captures_only_its_launch_uid(matching_launch):
+    handle = _make_handle()
+    handle.pod_uid = None
+    handle.terminal_return_code = JobReturnCode.EXCEPTION
+    pod = _make_pod_response(phase="Running")
+    pod.metadata.annotations = dict(handle.get_manifest()["metadata"]["annotations"])
+    if not matching_launch:
+        pod.metadata.annotations = {}
+    handle.api_instance.read_namespaced_pod.return_value = pod
+    handle.terminate()
+    handle.api_instance.delete_namespaced_pod.assert_not_called()
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    if matching_launch:
+        assert handle.pod_uid == "cj-uid"
+        handle.api_instance.delete_namespaced_pod.assert_called_once()
+        handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle)
+        handle.wait()
+        assert handle.poll() == JobReturnCode.EXCEPTION
+    else:
+        assert handle.pod_uid is None
+        handle.api_instance.delete_namespaced_pod.assert_not_called()
+
+
+def test_server_abort_keeps_real_cj_registration_until_late_settlement(tmp_path, monkeypatch):
+    from nvflare.private.fed.server.server_engine import ServerEngine
+
+    isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+    handle = _initialized_cj(tmp_path)
+    _credential_for(handle)
+    api = handle.api_instance
+    api.delete_namespaced_pod.side_effect = ConnectionError()
+    api.read_namespaced_pod.return_value = _make_pod_response(phase="Running")
+    engine = ServerEngine.__new__(ServerEngine)
+    engine.lock = __import__("threading").Lock()
+    engine.logger = Mock()
+    engine.engine_info = Mock()
+    engine.exception_run_processes = {}
+    info = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}
+    engine.run_processes = {"job-1": info}
+    engine._remove_run_processes("job-1", max_wait=0)
+    assert engine.run_processes["job-1"] is info
+    reconciled = []
+
+    def recover(_seconds):
+        reconciled.append(True)
+        assert engine.run_processes["job-1"] is info
+        api.delete_namespaced_secret.assert_not_called()
+        api.read_namespaced_pod.return_value = _exited_cj(handle)
+        api.delete_namespaced_pod.side_effect = None
+
+    with _launcher_clock(), patch("nvflare.private.fed.server.server_engine.time.sleep", side_effect=recover):
+        engine.wait_for_complete(str(tmp_path), "job-1", handle)
+    assert reconciled == [True]
+    assert "job-1" not in engine.run_processes
+    assert handle.poll() == JobReturnCode.ABORTED
+    api.delete_namespaced_secret.assert_called_once()

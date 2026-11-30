@@ -614,7 +614,7 @@ def test_remove_run_processes_terminates_job_handle_when_graceful_wait_expires()
     engine._remove_run_processes("job-1", max_wait=0.0)
 
     job_handle.terminate.assert_called_once()
-    assert "job-1" not in engine.run_processes
+    assert engine.run_processes["job-1"] is run_process_info
 
 
 def test_remove_run_processes_terminates_captured_handle_when_run_exits_gracefully():
@@ -640,8 +640,7 @@ def test_remove_run_processes_has_nothing_to_terminate_without_run_or_handle():
 
 def test_remove_run_processes_tolerates_terminate_failure():
     """A failure to delete the launcher resource (e.g. K8s API error) must not crash
-    abort cleanup; the run_processes entry is still popped so the engine state
-    stays consistent.
+    abort cleanup; the completion monitor retains the registration for reconciliation.
     """
     job_handle = MagicMock()
     job_handle.terminate.side_effect = RuntimeError("k8s api down")
@@ -651,7 +650,7 @@ def test_remove_run_processes_tolerates_terminate_failure():
     engine._remove_run_processes("job-1", max_wait=0.0)
 
     job_handle.terminate.assert_called_once()
-    assert "job-1" not in engine.run_processes
+    assert engine.run_processes["job-1"] is run_process_info
 
 
 def _basic_engine():
@@ -975,3 +974,32 @@ def test_launcher_return_code_io_does_not_hold_engine_lock():
     with patch("nvflare.private.fed.server.server_engine.get_return_code", side_effect=read_return_code):
         engine.wait_for_complete("/tmp", "job-1", MagicMock())
     assert not engine.run_processes
+
+
+def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monkeypatch):
+    from tests.timing_utils import isolate_time
+
+    isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+    info = {RunProcessKey.PROCESS_FINISHED: True}
+    engine = _make_wait_engine(info, {})
+    process = MagicMock()
+    attempts = []
+
+    def wait():
+        assert engine.run_processes["job-1"] is info
+        assert not info.get(RunProcessKey.PROCESS_EXITED, False)
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise TimeoutError("Kubernetes completion remains unconfirmed")
+
+    process.wait.side_effect = wait
+    with (
+        patch("nvflare.private.fed.server.server_engine.time.sleep") as sleep,
+        patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=0) as result,
+    ):
+        sleep.side_effect = lambda _seconds: result.assert_not_called()
+        engine.wait_for_complete("/tmp", "job-1", process)
+    assert len(attempts) == 2
+    sleep.assert_called_once_with(1.0)
+    assert "job-1" not in engine.run_processes
+    assert info[RunProcessKey.PROCESS_EXITED] is True

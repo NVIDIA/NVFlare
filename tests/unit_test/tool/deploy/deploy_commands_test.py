@@ -781,6 +781,7 @@ def test_prepare_k8s_parent_role_allows_reading_events(tmp_path, capsys, make_ki
 
     role = (output / "helm_chart" / "templates" / "role.yaml").read_text()
     assert '- apiGroups: [""]\n  resources: ["events"]\n  verbs: ["get", "list", "watch"]' in role
+    assert 'resources: ["pods"]\n  verbs: ["create", "delete", "get", "list", "watch", "patch"]' in role
 
 
 def test_prepare_k8s_server_uses_configured_service_name(tmp_path, capsys):

@@ -53,6 +53,21 @@ The normal job handle observes CJ lifecycle. A separate ten-second CJ observer
 backs it up without using the shorter worker polling interval. CJ shutdown makes
 bounded cleanup calls; CP keeps responsibility for unresolved workers.
 
+CJ Pods also carry ``nvflare.nvidia.com/cj-settlement``. Both client and server
+Kubernetes job handles use UID-preconditioned, graceful deletion and require
+shutdown evidence for every admitted container and the sandbox. A DELETE reply,
+404, replaced UID or API outage cannot complete cleanup. Each cleanup observation
+wait is bounded to 60 seconds, with API requests bounded to at most 10 seconds;
+the parent retains the handle and retries after that bound. Healthy execution
+can continue beyond this observation budget. Application return codes remain
+separate from cleanup: successful completion stays successful while cleanup is
+pending. Failed credential Secret deletion retains its exact name and UID for
+retry; parent registration, admission resources and workspace-transfer authority
+are released only after cleanup succeeds. Ordinary completion retains the inert
+Pod for diagnostics after removing only the CJ settlement finalizer. Existing
+server deployments must grant the parent service account ``patch`` on Pods; the
+shipped server Helm Role includes it.
+
 CP retains attempt identities to fence delayed requests and lost replies. The
 trusted task launcher ``max_attempts`` setting (positive integer, default 10,000)
 bounds all retained identities per job, including locally rejected launches.
@@ -351,12 +366,12 @@ If neither source specifies a CJ image, the launcher reports a configuration
 error. Images must contain the same reviewed framework source and the required
 application dependencies.
 
-Task cleanup and CJ recovery require kubelet ``PodReadyToStartContainers`` teardown
+Task cleanup, CJ completion and CJ recovery require kubelet ``PodReadyToStartContainers`` teardown
 evidence and terminal container statuses. The condition is
 `enabled by default since Kubernetes 1.29 <https://kubernetes.io/blog/2023/12/19/pod-ready-to-start-containers-condition-now-in-beta/>`_.
 If it is absent or disabled, cleanup cannot be confirmed and CJ recovery stops
-after its cleanup timeout (60 seconds by default). Unsettled workers remain
-owned by CP. Disable admission-injected long-lived containers for the
+after its cleanup timeout (60 seconds by default). Unsettled CJs and workers
+remain owned by the parent for reconciliation. Disable admission-injected long-lived containers for the
 qualified worker profile; the handle nevertheless checks every admitted main,
 init and ephemeral container before cleanup. No force deletion, in-place
 worker retry, Job controller or TTL deletion is used. See Kubernetes
@@ -716,14 +731,24 @@ unrelated launches still reject an existing job/site directory. The shutdown
 upload remains in place for CP's result archive. Abrupt CJ loss preserves the
 jobs-PVC files without depending on that upload running.
 
-Stop a job with the FLARE abort command, not by deleting its CJ Pod. A CJ Pod
-removed outside FLARE (``kubectl delete pod``, node drain, eviction or
-preemption) is reported as an infrastructure failure. CP replaces it only if it
-observed the Pod's confirmed shutdown before Kubernetes removed the Pod object;
-otherwise the job ends. Treat CJ resume after Pod removal as best effort, and
-keep CJ Pods on nodes that are not routinely drained or preempted. Task worker
-Pods are held by their finalizer until shutdown is confirmed, so their removal
-resumes through the normal CJ replacement path.
+Stop a job with the FLARE abort command. External CJ deletion, node drain,
+eviction or preemption is treated as lost infrastructure rather than a user
+abort. The CJ finalizer preserves the record while the parent observes shutdown;
+a replacement still requires confirmed shutdown and the existing durable-workspace
+and task-settlement checks. Missing records without previously observed shutdown
+remain unresolved and retain ownership. Automatic adoption after parent restart
+and ambiguous node-loss recovery are unsupported.
+
+After parent loss, preserve the namespace, Pod name and UID, launch annotation,
+credential Secret name/UID, task owners and workspace evidence. Restore API/node
+access and prove that every container and sandbox belonging to that exact Pod UID
+has stopped before removing only its settlement finalizer. If API evidence is
+missing or node loss is ambiguous, use node/runtime inspection for that UID;
+never infer shutdown from a timeout, DELETE acknowledgement or 404. Revalidate
+UIDs before each mutation and use UID-preconditioned deletion for its credential
+Secret after shutdown. A same-name replacement grants no authority over that Pod
+or its credentials. Keep workspaces and outstanding result/checkpoint readers
+under the retention policy above.
 
 Local reproduction and deployment qualification
 --------------------------------------------------
