@@ -24,6 +24,9 @@ _monotonic = time.monotonic
 _sleep = time.sleep
 WAIT_TIMEOUT = 10.0
 
+# Real processes need time for interpreter startup, imports, and transport setup.
+PROCESS_STARTUP_TIMEOUT = 30.0
+
 
 def isolate_time(monkeypatch, *modules):
     """Keep existing clock mocks local to a test's cooperating modules.
@@ -52,6 +55,41 @@ def wait_for(predicate, timeout=WAIT_TIMEOUT, message="condition did not become 
         if remaining <= 0:
             raise AssertionError(message)
         _sleep(min(0.01, remaining))
+
+
+def expire_deadline_when_ready(
+    monkeypatch,
+    module,
+    ready,
+    *,
+    readiness_timeout=WAIT_TIMEOUT,
+    message="child did not reach readiness before timeout injection",
+):
+    """Let a real child reach readiness before expiring its isolated policy clock.
+
+    The initial deadline starts at zero. Subsequent reads stay there until the
+    test observes readiness, then jump to the real monotonic clock. Cleanup uses
+    that advancing real clock. An independent real guard bounds missing readiness.
+    """
+    clock = isolate_time(monkeypatch, module)
+    started = _monotonic()
+    first_read = True
+    expired = False
+
+    def monotonic():
+        nonlocal first_read, expired
+        if first_read:
+            first_read = False
+            return 0.0
+        if expired or ready():
+            expired = True
+            return _monotonic()
+        if _monotonic() - started >= readiness_timeout:
+            expired = True
+            raise AssertionError(message)
+        return 0.0
+
+    monkeypatch.setattr(clock, "monotonic", monotonic)
 
 
 def join_thread(thread, timeout=WAIT_TIMEOUT):
@@ -91,7 +129,12 @@ class ThreadGroup:
     def start(self, target, *args, **kwargs):
         thread = CheckedThread(target=target, args=args, kwargs=kwargs)
         self.threads.append(thread)
-        thread.start()
+        try:
+            thread.start()
+        except BaseException:
+            if thread.ident is None:
+                self.threads.remove(thread)
+            raise
         return thread
 
     def __exit__(self, exc_type, exc_value, traceback):
