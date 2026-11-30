@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 import os
 import sys
 import threading
@@ -20,6 +21,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from docker.types.containers import DeviceRequest
+from requests.exceptions import ReadTimeout
 
 # ---------------------------------------------------------------------------
 # Stub Docker runtime calls while keeping the SDK's device request normalization.
@@ -412,6 +414,93 @@ class TestDockerJobHandleTerminate:
         h.terminal_state = JobReturnCode.SUCCESS
         h.terminate()
         assert h.terminal_state == JobReturnCode.SUCCESS
+
+
+class TestDockerJobHandleRemovalRace:
+    @pytest.fixture
+    def removal_race(self):
+        dc = _make_docker_client()
+        container = _make_container("exited", exit_code=0)
+        error = _APIError("removal conflict")
+        error.response = SimpleNamespace(status_code=409)
+        error.explanation = "removal of container cid-1 is already in progress"
+        container.remove.side_effect = error
+        dc.containers.get.return_value = container
+        # Unlimited startup waiting must not make cancellation cleanup unbounded.
+        return _make_handle(docker_client=dc, timeout=None), container, error
+
+    @pytest.mark.parametrize("status", ["created", "running", "exited"])
+    @pytest.mark.parametrize("already_removed", [False, True])
+    def test_conflict_is_benign_only_after_removal(self, removal_race, status, already_removed, caplog):
+        handle, container, _ = removal_race
+        container.status = status
+
+        def finish_removal(**kwargs):
+            handle.docker_client.containers.get.side_effect = _NotFound()
+            if already_removed:
+                raise _NotFound()
+            return {"StatusCode": 0}
+
+        container.wait.side_effect = finish_removal
+        with caplog.at_level(logging.WARNING):
+            handle.terminate()
+
+        container.wait.assert_called_once_with(condition="removed", timeout=30)
+        assert not caplog.records
+        assert handle.poll() == JobReturnCode.ABORTED
+        if status == "created":
+            container.stop.assert_not_called()
+        else:
+            container.stop.assert_called_once_with(timeout=0)
+
+    @pytest.mark.parametrize("status", ["created", "running"])
+    @pytest.mark.parametrize("failure", ["still_present", "api_error", "timeout", "inspect_error"])
+    def test_unconfirmed_removal_is_reported(self, removal_race, status, failure, caplog):
+        handle, container, _ = removal_race
+        container.status = status
+        if failure == "api_error":
+            container.wait.side_effect = _APIError("wait failed")
+        elif failure == "timeout":
+            container.wait.side_effect = ReadTimeout("removal timed out")
+        elif failure == "inspect_error":
+
+            def fail_inspection(**kwargs):
+                handle.docker_client.containers.get.side_effect = _APIError("inspect failed")
+                return {"StatusCode": 0}
+
+            container.wait.side_effect = fail_inspection
+        else:
+            # Even a successful wait response is insufficient if the container still exists.
+            container.wait.return_value = {"StatusCode": 0}
+
+        with caplog.at_level(logging.WARNING):
+            handle.terminate()
+
+        container.wait.assert_called_once_with(condition="removed", timeout=30)
+        assert any(record.levelno == logging.ERROR for record in caplog.records)
+        assert handle.terminal_state == (None if status == "created" else JobReturnCode.ABORTED)
+
+    @pytest.mark.parametrize("container_status", ["created", "running"])
+    @pytest.mark.parametrize(
+        "status, explanation",
+        [
+            (409, "container is running"),
+            (500, "removal of container cid-1 is already in progress"),
+            (403, "permission denied"),
+            (None, "removal of container cid-1 is already in progress"),
+        ],
+    )
+    def test_other_api_errors_are_reported(self, removal_race, container_status, status, explanation, caplog):
+        handle, container, error = removal_race
+        container.status = container_status
+        error.response = SimpleNamespace(status_code=status) if status is not None else None
+        error.explanation = explanation
+
+        with caplog.at_level(logging.WARNING):
+            handle.terminate()
+
+        container.wait.assert_not_called()
+        assert any(record.levelno == logging.ERROR for record in caplog.records)
 
 
 # ---------------------------------------------------------------------------

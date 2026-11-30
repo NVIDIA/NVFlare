@@ -1,4 +1,4 @@
-# Copyright (c) 2024, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2024-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -108,6 +108,7 @@ class DockerStatus:
 
 
 TERMINAL_STATUSES = {DockerStatus.EXITED, DockerStatus.DEAD}
+_CONTAINER_REMOVAL_TIMEOUT = 30
 # Docker tmpfs mounts are commonly owned by root; use sticky world-writable mode so the
 # non-root job-container user can initialize ephemeral top-level workspace directories.
 _WORKSPACE_TMPFS_MODE = 0o1777
@@ -413,6 +414,25 @@ class DockerJobHandle(JobHandleSpec):
     def can_restart(self):
         return self._exit_confirmed and not self._is_terminating()
 
+    def _remove_or_wait(self, container):
+        """Confirm removal when an explicit delete races Docker's automatic removal."""
+        try:
+            container.remove(force=True)
+        except docker.errors.APIError as e:
+            status_code = getattr(getattr(e, "response", None), "status_code", None)
+            explanation = str(getattr(e, "explanation", ""))
+            if status_code != 409 or not re.search(r"removal of container .* is already in progress", explanation):
+                raise
+            # AutoRemove may still be deleting the stopped container. A bounded
+            # wait avoids reporting this specific conflict as a cleanup failure.
+            container.wait(condition="removed", timeout=_CONTAINER_REMOVAL_TIMEOUT)
+            try:
+                self.docker_client.containers.get(self.container_id)
+            except docker.errors.NotFound:
+                return
+            # Preserve the error if Docker has not actually removed the container.
+            raise
+
     def _remove_container(self):
         """Remove the container after it has reached a terminal state."""
         try:
@@ -467,12 +487,12 @@ class DockerJobHandle(JobHandleSpec):
             if container is None:
                 return
             if container.status == DockerStatus.CREATED:
-                container.remove(force=True)
+                self._remove_or_wait(container)
                 self._set_terminal_state(JobReturnCode.ABORTED)
                 return
             container.stop(timeout=0)
             self._set_terminal_state(JobReturnCode.ABORTED)
-            container.remove(force=True)
+            self._remove_or_wait(container)
         except docker.errors.NotFound:
             self.logger.info(f"container {self.container_name} not found during termination; assuming terminated")
             self._set_terminal_state(JobReturnCode.ABORTED)
