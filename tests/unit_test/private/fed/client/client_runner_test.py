@@ -67,6 +67,7 @@ def _runner():
     runner.engine = MagicMock()
     runner.run_abort_signal = Signal()
     runner._run_abort_requested = False
+    runner._fatal_error_count = 0
     runner.task_lock = threading.Lock()
     runner.running_tasks = {}
     runner.task_check_timeout = 5.0

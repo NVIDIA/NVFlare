@@ -330,16 +330,17 @@ def test_local_failure_does_not_send_end_run_to_healthy_clients(
     assert runner.clients_failed_end_run == ({"site-1"} if end_run_for_all else set())
 
 
-@pytest.mark.parametrize("finalizer_fails", [False, True])
-def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boundary, finalizer_fails):
+@pytest.mark.parametrize("finalizer_outcome", ["success", "error", "earlier-fatal"])
+def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boundary, finalizer_outcome):
     runner, clients, lock, client, process, conn = client_task_boundary
     client.simulate_running = False
     runner.run_client_index = -1
     conn.send.side_effect = BrokenPipeError("task connection failed")
     connections = [Mock(), Mock(), Mock()]
     for name, connection in zip(("site-2", "site-3", "site-1"), connections):
-        failed = finalizer_fails and name == "site-1"
-        connection.recv.side_effect = [True, None if failed else name, failed]
+        shutdown_failed = finalizer_outcome == "error" and name == "site-1"
+        fatal_error = finalizer_outcome != "success" and name == "site-1"
+        connection.recv.side_effect = [True, None if shutdown_failed else name, fatal_error]
     runner._create_connection.side_effect = [conn, *connections]
 
     runner.run_client_thread(1, None, lock, True)
@@ -354,6 +355,7 @@ def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boun
         ("site-3", str(RunnerTask.END_RUN)),
         ("site-1", str(RunnerTask.END_RUN)),
     ]
+    finalizer_fails = finalizer_outcome == "error"
     assert runner.clients_finished_end_run == (
         {"site-2", "site-3"} if finalizer_fails else {"site-1", "site-2", "site-3"}
     )
@@ -1012,6 +1014,8 @@ class TestSimulatorRunner:
             "readiness-error",
             "end-run-not-ready",
             "earlier-fatal",
+            "end-run-panic",
+            "earlier-fatal-end-run-panic",
         ],
     )
     def test_worker_checks_actual_end_run_dispatch_context(self, monkeypatch, caplog, task_name, failure_event):
@@ -1031,6 +1035,11 @@ class TestSimulatorRunner:
                     raise OSError("could not write final artifact")
                 if event_type == EventType.END_RUN and failure_event == "end-run-not-ready":
                     raise NotReadyToEndRun("END_RUN handler did not finish")
+                if event_type == EventType.END_RUN and failure_event in (
+                    "end-run-panic",
+                    "earlier-fatal-end-run-panic",
+                ):
+                    self.system_panic("could not write final artifact", fl_ctx)
 
         clock = isolate_time(monkeypatch, tbi_module)
         clock.time = Mock(side_effect=[0, 6])
@@ -1040,6 +1049,7 @@ class TestSimulatorRunner:
         client_runner.running_tasks = {}
         client_runner.task_lock = threading.Lock()
         client_runner._run_abort_requested = True
+        client_runner._fatal_error_count = 0
         client_runner.get_positive_float_var = lambda name, default: default
         client_runner.log_info = Mock()
         client_runner.log_debug = Mock()
@@ -1052,7 +1062,7 @@ class TestSimulatorRunner:
             engine=engine,
             private_stickers={
                 FLContextKey.RUNNER: client_runner,
-                FLContextKey.FATAL_SYSTEM_ERROR: failure_event == "earlier-fatal",
+                FLContextKey.FATAL_SYSTEM_ERROR: failure_event in ("earlier-fatal", "earlier-fatal-end-run-panic"),
             },
         )
         contexts = []
@@ -1064,7 +1074,9 @@ class TestSimulatorRunner:
 
         engine.new_context.side_effect = new_context
         finalizer = Finalizer()
-        engine.fire_event.side_effect = lambda event, ctx: fire_event_to_components(event, [finalizer], ctx)
+        engine.fire_event.side_effect = lambda event, ctx: fire_event_to_components(
+            event, [client_runner, finalizer], ctx
+        )
         client = SimpleNamespace(client_name="site-1", run_manager=engine)
 
         _, stop_run, end_run_client, fatal_error = worker.do_one_task(client, Namespace(task_name=task_name))

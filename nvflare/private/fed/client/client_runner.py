@@ -186,6 +186,7 @@ class ClientRunner(TBI):
         # Unlike run_abort_signal (also triggered by normal END_RUN), this bit
         # identifies teardown initiated by an abort/fatal path.
         self._run_abort_requested = False
+        self._fatal_error_count = 0
         self.task_lock = threading.Lock()
         self.running_tasks = {}  # task_id => TaskAssignment
 
@@ -1174,7 +1175,9 @@ class ClientRunner(TBI):
         return make_reply(ReturnCode.OK)
 
     def end_run_events_sequence(self) -> bool:
-        """Run shutdown events and report whether their handlers completed without errors."""
+        """Run shutdown events and report whether handlers completed without errors or new panics."""
+        # The sticky fatal flag may already be set by an earlier task failure.
+        fatal_error_count = self._fatal_error_count
         with self.engine.new_context() as fl_ctx:
             self.log_info(fl_ctx, "started end-run events sequence")
 
@@ -1213,7 +1216,11 @@ class ClientRunner(TBI):
             # now ready to end run
             self.fire_event(EventType.END_RUN, fl_ctx)
             self.log_info(fl_ctx, "END_RUN fired")
-            return not handler_errors and not fl_ctx.get_prop(FLContextKey.EXCEPTIONS)
+            return (
+                not handler_errors
+                and not fl_ctx.get_prop(FLContextKey.EXCEPTIONS)
+                and self._fatal_error_count == fatal_error_count
+            )
 
     def abort(self, msg: str = ""):
         """To Abort the current run.
@@ -1249,6 +1256,7 @@ class ClientRunner(TBI):
                 )
         elif event_type == EventType.FATAL_SYSTEM_ERROR:
             # This happens when a task calls system_panic().
+            self._fatal_error_count += 1
             reason = fl_ctx.get_prop(key=FLContextKey.EVENT_DATA, default="")
             self.log_error(fl_ctx, "Stopped ClientRunner due to FATAL_SYSTEM_ERROR: {}".format(reason))
             fl_ctx.set_prop(key=FLContextKey.FATAL_SYSTEM_ERROR, value=True, private=True, sticky=True)

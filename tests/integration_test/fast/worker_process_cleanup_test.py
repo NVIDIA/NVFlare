@@ -144,6 +144,7 @@ def _exception_worker(workspace_root, failure, cooperative):
     runner.parent_target = "server"
     runner.run_abort_signal = Signal()
     runner._run_abort_requested = False
+    runner._fatal_error_count = 0
     runner.log_info = MagicMock()
     runner.log_debug = MagicMock()
     runner.get_positive_float_var = lambda var_name, default: 0.01
