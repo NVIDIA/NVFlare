@@ -117,7 +117,12 @@ class Group:
                     )
 
                     assert isinstance(self._app, App)
-                    waiter = ResultWaiter([p.name for p in self._proxies], retain_history=self._call_opt.blocking)
+                    waiter = ResultWaiter(
+                        [p.name for p in self._proxies],
+                        retain_history=self._call_opt.blocking,
+                        callback_delivery=self._app._callback_delivery(self._process_resp_cb),
+                        abort_signal=self._abort_signal,
+                    )
                     max_parallel = self._call_opt.parallel
                     if max_parallel <= 0:
                         max_parallel = len(self._proxies)
