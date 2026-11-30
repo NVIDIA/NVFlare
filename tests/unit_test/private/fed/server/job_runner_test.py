@@ -12,8 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gzip
 import json
 import os
+import shutil
 from contextlib import nullcontext
 from unittest.mock import ANY, MagicMock, call, patch
 
@@ -408,6 +410,75 @@ def _capture_archives(job_manager):
 
 def _no_link_folders_left(tmp_path):
     return sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".")) == []
+
+
+@pytest.mark.parametrize(
+    ("status", "job_folder"),
+    [
+        (RunStatus.FINISHED_COMPLETED, "nvflare_audit"),
+        (RunStatus.FINISHED_ABORTED, "NVFLARE_AUDIT"),
+        (RunStatus.FINISHED_COMPLETED, "nvflare_audit."),
+        (RunStatus.FINISHED_COMPLETED, "nvflare<audit"),
+        (RunStatus.FINISHED_COMPLETED, "nvflare_audit\\job-file"),
+    ],
+)
+def test_retained_audit_archive_excludes_outputs_and_survives_cleanup_retry(tmp_path, status, job_folder):
+    workspace = tmp_path / "site"
+    workspace.mkdir()
+    run_dir = _run_dir_with_model(workspace)
+    (run_dir / job_folder).mkdir()
+    (run_dir / job_folder / "metric").write_bytes(b"output")
+
+    retained = tmp_path / "retained"
+    retained.mkdir()
+    first = retained / f"audit.{'a' * 32}.1.jsonl"
+    second = retained / f"audit.{'a' * 32}.2.jsonl"
+    compressed = retained / (first.name + ".gz")
+    bad_copy = retained / (second.name + ".gz")
+    first.write_bytes(b"first\n")
+    second.write_bytes(b"second\n")
+    compressed.write_bytes(gzip.compress(first.read_bytes()))
+    bad_copy.write_bytes(gzip.compress(b"wrong segment"))
+    (retained / ".unfinished.gz").write_bytes(b"incomplete")
+    (retained / f"audit.{'a' * 32}.3.jsonl").symlink_to(run_dir / "log.txt")
+    contents = {p.name: p.read_bytes() for p in (first, second, compressed, bad_copy)}
+    config = MagicMock()
+    config.directory.return_value = retained
+
+    runner, fl_ctx, job_manager = _make_workspace_save_inputs(*([str(run_dir)] * 4))
+    fl_ctx.get_workspace().get_root_dir.return_value = str(workspace)
+    _deployed_job(job_manager)
+    archived = _capture_archives(job_manager)
+    finished = _FinishedJobState(status=status)
+    remove_tree = shutil.rmtree
+    failed_once = False
+
+    def fail_cleanup_once(path, *args, **kwargs):
+        nonlocal failed_once
+        if path == str(run_dir) and not failed_once:
+            failed_once = True
+            raise PermissionError("denied")
+        return remove_tree(path, *args, **kwargs)
+
+    with (
+        patch("nvflare.private.fed.server.job_runner.get_audit_retention_config", return_value=config),
+        patch("nvflare.private.fed.server.job_runner.shutil.rmtree", side_effect=fail_cleanup_once),
+    ):
+        with pytest.raises(PermissionError, match="denied"):
+            runner._save_workspace(fl_ctx, finished)
+        runner._save_workspace(fl_ctx, finished)
+
+    assert set(archived["outputs"]) == {"app_server/FL_global_model.pt", f"{job_folder}/metric"}
+    assert set(archived["workspace"]) == {
+        "log.txt",
+        f"nvflare_audit_1/{compressed.name}",
+        f"nvflare_audit_1/{second.name}",
+    }
+    assert finished.workspace_archive_sources == (str(run_dir),)
+    assert job_manager.save_workspace.call_count == 1
+    assert not run_dir.exists()
+    assert list(workspace.iterdir()) == []
+    assert {p.name: p.read_bytes() for p in (first, second, compressed, bad_copy)} == contents
 
 
 def test_save_workspace_stores_the_jobs_outputs_once_apart_from_the_rest(tmp_path):

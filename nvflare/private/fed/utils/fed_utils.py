@@ -35,6 +35,7 @@ from nvflare.apis.workspace import Workspace
 from nvflare.app_common.decomposers import common_decomposers
 from nvflare.app_common.widgets.component_path_authorizer import ComponentPathAuthorizer
 from nvflare.fuel.common.exit_codes import ProcessExitCode
+from nvflare.fuel.f3.mpm import MainProcessMonitor
 from nvflare.fuel.f3.stats_pool import CsvRecordHandler, StatsPoolManager
 from nvflare.fuel.sec.audit import AuditService
 from nvflare.fuel.sec.authz import AuthorizationService
@@ -43,6 +44,11 @@ from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.fobs.fobs import register_custom_folder
 from nvflare.private.defs import RequestHeader, SSLConstants
 from nvflare.private.event import fire_event
+from nvflare.private.fed.utils.audit_config import (
+    JOB_AUDIT_CONFIG_ENV,
+    get_audit_retention_config,
+    job_audit_config_fingerprint,
+)
 from nvflare.private.fed.utils.decomposers import private_decomposers
 from nvflare.private.fed.utils.job_cert_utils import NO_JOB_CREDENTIAL, JobCertError, find_job_cert
 from nvflare.private.privacy_manager import PrivacyManager, PrivacyService
@@ -221,8 +227,7 @@ def security_init(secure_train: bool, site_org: str, workspace: Workspace, app_v
 
     # initialize the AuditService, which is used by command processing.
     # The Audit Service can be used in other places as well.
-    audit_file_name = workspace.get_audit_file_path()
-    AuditService.initialize(audit_file_name)
+    _initialize_audit(workspace)
 
     if app_validator:
         AppAuthzService.initialize(app_validator)
@@ -286,8 +291,29 @@ def security_init_for_job(secure_train: bool, workspace: Workspace, site_type: s
 
     # initialize the AuditService, which is used by command processing.
     # The Audit Service can be used in other places as well.
-    audit_file_name = workspace.get_audit_file_path(job_id)
-    AuditService.initialize(audit_file_name)
+    _initialize_audit(workspace, job_id)
+
+
+def _initialize_audit(workspace: Workspace, job_id: str | None = None) -> None:
+    config = get_audit_retention_config(workspace)
+    if job_id is not None:
+        expected = os.environ.pop(JOB_AUDIT_CONFIG_ENV, None)
+        if expected is None and config is not None:
+            raise ValueError("audit log rotation requires startup by the built-in local process job launcher")
+        if expected is not None and expected != job_audit_config_fingerprint(config):
+            raise ValueError("site audit configuration changed after startup")
+
+    if config is None:
+        if job_id is None:
+            AuditService.initialize(workspace.get_audit_file_path())
+        else:
+            AuditService.initialize(workspace.get_audit_file_path(job_id))
+        return
+
+    audit_file = config.directory(job_id, create=True) / WorkspaceConstants.AUDIT_LOG
+    AuditService.initialize(str(audit_file), rotate_bytes=config.rotate_bytes, compress=config.compress)
+    if job_id is None:
+        MainProcessMonitor.add_cleanup_cb(security_close)
 
 
 def security_close():
@@ -648,7 +674,15 @@ def get_job_launcher(job_meta: dict, fl_ctx: FLContext) -> JobLauncherSpec:
     if not isinstance(launcher, JobLauncherSpec):
         raise RuntimeError(f"The job launcher must be JobLauncherSpec but got {type(launcher)}")
 
-    return job_launcher[0]
+    workspace = fl_ctx.get_prop(FLContextKey.WORKSPACE_OBJECT)
+    if get_audit_retention_config(workspace) is not None:
+        from nvflare.app_common.job_launcher.client_process_launcher import ClientProcessJobLauncher
+        from nvflare.app_common.job_launcher.server_process_launcher import ServerProcessJobLauncher
+
+        if type(launcher) not in (ClientProcessJobLauncher, ServerProcessJobLauncher):
+            raise ValueError("audit log rotation requires the built-in local process job launcher")
+
+    return launcher
 
 
 def execute_command_directly(args: List[str]) -> str:

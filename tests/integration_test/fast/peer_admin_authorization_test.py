@@ -16,11 +16,12 @@
 
 Real provisioning, server, enrollment, client entry points and admin login; separate
 processes/CWDs on a shared host filesystem (no OS user or mount isolation).
-The existing one-round job also verifies task, workflow and model audit observations;
+The existing one-round job and its evaluation workflow verify task, workflow and model audit observations;
 controlled component suites cover execution failures, duplicate/late results, and
 abort semantics without adding another federation startup here.
 """
 
+import gzip
 import json
 import os
 import re
@@ -34,9 +35,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from nvflare.apis.dxo import DataKind, from_file
 from nvflare.apis.fl_constant import AdminCommandNames, SiteType, WorkspaceConstants
 from nvflare.apis.storage import WORKSPACE_ZIP
 from nvflare.apis.workspace import Workspace
+from nvflare.app_common.app_constant import AppConstants
 from nvflare.fuel.f3.cellnet.defs import ReturnCode
 from nvflare.fuel.flare_api.flare_api import new_secure_session
 from nvflare.fuel.hci.server.constants import ConnProps
@@ -49,6 +52,11 @@ from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provision import prepare_project
 from nvflare.lighter.provisioner import Provisioner
 from nvflare.private.defs import CellChannel, RequestHeader
+from tests.evaluation_audit_test_utils import (
+    EVALUATION_LEARNER_PATH,
+    assert_evaluation_audit_records,
+    install_evaluation_audit_learner,
+)
 from tests.peer_admin_test_utils import _write_json
 from tests.process_test_utils import OwnedProcesses
 from tests.task_audit_test_utils import MODEL_SOURCE_VALUE, RESULT_MARKER, TASK_MARKER
@@ -74,9 +82,32 @@ def _one_task_record(records, action, **identity):
     return matches[0]
 
 
+def _audit_segments(directory, include_compressed=False):
+    def segment_order(path):
+        name = re.fullmatch(r"audit\.([0-9a-f]{32})\.([1-9][0-9]*)\.jsonl(?:\.gz)?", path.name)
+        assert name, path
+        writer, number = name.groups()
+        return writer, int(number)
+
+    pattern = "audit.*.jsonl*" if include_compressed else "audit.*.jsonl"
+    return sorted(directory.glob(pattern), key=segment_order)
+
+
+def _audit_segment_bytes(path):
+    data = path.read_bytes()
+    return gzip.decompress(data) if path.suffix == ".gz" else data
+
+
 @pytest.mark.timeout(180)
-@pytest.mark.parametrize("with_relay", [False, True], ids=["direct", "relay"])
-def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
+@pytest.mark.parametrize(
+    "with_relay, with_rotation",
+    [(False, False), (True, False), (False, True)],
+    ids=["direct", "relay", "direct-rotation"],
+)
+def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, with_rotation, monkeypatch):
+    # This test uses the default workspace layout so the locator can open
+    # the model saved by the preceding training workflow.
+    monkeypatch.delenv(WorkspaceConstants.ENV_VAR_RESULT_ROOT, raising=False)
     fed_port, admin_port, relay_port = get_open_ports(3)
     participants = [
         {"name": "localhost", "type": "server", "org": "test", "fed_learn_port": fed_port, "admin_port": admin_port},
@@ -109,11 +140,27 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
     ).provision(project)
     assert not ctx.get(CtxKey.BUILD_ERROR)
     prod = Path(ctx[CtxKey.CURRENT_PROD_DIR])
+    site_names = {"localhost": SiteType.SERVER, "site-1": "site-1", "site-2": "site-2"}
+    retained_root = tmp_path / "retained"
+    if with_rotation:
+        retained_root.mkdir(mode=0o700)
+        # Keep this case isolated from the developer's optional workspace overrides.
+        for variable in (
+            WorkspaceConstants.ENV_VAR_AUDIT_ROOT,
+            WorkspaceConstants.ENV_VAR_LOG_ROOT,
+            "NVFL_JOB_STORE_ROOT",
+        ):
+            monkeypatch.delenv(variable, raising=False)
     evidence = {}
-    for name in ("localhost", "site-1", "site-2"):
+    for name in site_names:
         evidence[name] = tmp_path / name
         evidence[name].mkdir()
         path = prod / name / "local" / "resources.json"
+        if with_rotation:
+            _write_json(
+                path.with_name("audit_config.json"),
+                {"retained_root": str(retained_root), "rotate_bytes": 2048, "compress": True},
+            )
         config = json.loads(path.with_suffix(".json.default").read_text())
         if name == "localhost":
             config["snapshot_persistor"]["args"]["storage"]["args"]["root_dir"] = str(tmp_path / "snapshots")
@@ -126,11 +173,13 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         config.setdefault("class_allow_list", []).extend(
             [
                 "tests.task_audit_test_utils.TaskAuditJobTrainer",
+                "tests.task_audit_test_utils.TaskAuditModelValidator",
                 "tests.task_audit_test_utils.TaskAuditDataFilter",
                 "tests.task_audit_test_utils.TaskAuditResultFilter",
             ]
         )
         config["components"].append({"id": "probe", "path": "tests.peer_admin_test_utils.PeerAdminProbe", "args": args})
+        config["class_allow_list"].append(EVALUATION_LEARNER_PATH)
         path.write_text(json.dumps(config))
 
     owner = OwnedProcesses()
@@ -203,21 +252,28 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         own_marker = json.loads((evidence["site-1"] / "ready.json").read_text())["marker"]
         assert marker != own_marker
         assert marker in admin.cat_target("site-2", file="peer-marker.txt")
-        # Inspect the actual fresh-install audit files through the authenticated
-        # admin API and real server/client command execution, not just a listing.
+        # Read the default audit files through the authenticated shell. With
+        # rotation the retained files live outside its workspace boundary.
         for target in ("server", "site-2"):
             for command in ("cat", "head", "tail", "grep"):
-                kwargs = {"file": WorkspaceConstants.AUDIT_LOG}
+                kwargs = {"file": "peer-marker.txt" if with_rotation else WorkspaceConstants.AUDIT_LOG}
                 if command == "grep":
-                    kwargs["pattern"] = "event_id"
+                    kwargs["pattern"] = "marker" if with_rotation else "event_id"
                 output = getattr(admin, f"{command}_target")(target, **kwargs)
-                records = [json.loads(line) for line in output.splitlines()]
-                assert records, (target, command, output)
-                assert all("event_id" in record and "timestamp" in record for record in records), output
+                if with_rotation:
+                    name = "localhost" if target == "server" else target
+                    assert ready[name]["marker"].strip() in output
+                else:
+                    records = [json.loads(line) for line in output.splitlines()]
+                    assert records, (target, command, output)
+                    assert all("event_id" in record and "timestamp" in record for record in records), output
 
         def audit_records(name):
-            path = prod / name / WorkspaceConstants.AUDIT_LOG
-            records = [json.loads(line) for line in path.read_text().splitlines()]
+            if with_rotation:
+                paths = _audit_segments(retained_root / site_names[name] / "site")
+            else:
+                paths = [prod / name / WorkspaceConstants.AUDIT_LOG]
+            records = [json.loads(line) for path in paths for line in path.read_bytes().splitlines()]
             for record in records:
                 assert set(record) <= {
                     "event_id",
@@ -336,6 +392,8 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         config = json.loads(config_path.read_text())
         model_source_name = "private-model-source-marker.npy"
         model_output_dir = "private-model-output-marker"
+        model_output_name = "private-saved-model-marker.npy"
+        model_lookup_name = "private-model-lookup-marker"
         model_source_dir = job / "app" / WorkspaceConstants.CUSTOM_FOLDER_NAME
         model_source_dir.mkdir(exist_ok=True)
         np.save(
@@ -345,9 +403,29 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         persistor["args"].update(
             source_ckpt_file_full_name=model_source_name,
             model_dir=model_output_dir,
+            model_name=model_output_name,
             model=[[7.0]],
         )
         config["workflows"][0]["args"].update(num_rounds=1, wait_time_after_min_received=0)
+        config["components"].append(
+            {
+                "id": "model_locator",
+                "path": "nvflare.app_common.np.np_model_locator.NPModelLocator",
+                "args": {"model_dir": model_output_dir, "model_name": {model_lookup_name: model_output_name}},
+            }
+        )
+        config["workflows"].append(
+            {
+                "id": "evaluate_saved_model",
+                "path": "nvflare.app_common.workflows.cross_site_model_eval.CrossSiteModelEval",
+                "args": {
+                    "model_locator_id": "model_locator",
+                    "submit_model_task_name": "",
+                    "wait_for_clients_timeout": 15,
+                    "validation_timeout": 15,
+                },
+            }
+        )
         children = tmp_path / "children"
         config["task_data_filters"] = [
             {"tasks": ["train"], "filters": [{"path": "tests.task_audit_test_utils.TaskAuditDataFilter"}]}
@@ -370,7 +448,14 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
             "path": "tests.task_audit_test_utils.TaskAuditJobTrainer",
             "args": {"directory": str(children)},
         }
+        config["executors"].append(
+            {
+                "tasks": [AppConstants.TASK_VALIDATION],
+                "executor": {"path": "tests.task_audit_test_utils.TaskAuditModelValidator"},
+            }
+        )
         config_path.write_text(json.dumps(config))
+        install_evaluation_audit_learner(config_path, config)
         job_id = admin.submit_job(str(job))
         for name in ("site-1", "site-2"):
             wait_for(lambda name=name: (children / f"{name}.json").exists())
@@ -403,11 +488,11 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         summary["job_commands"] = job_results
         children.joinpath("release").write_text("finish")
 
-        def finished():
-            status = admin.get_job_meta(job_id).get("status", "")
+        def finished(run_id):
+            status = admin.get_job_meta(run_id).get("status", "")
             return status if status.startswith("FINISHED") else None
 
-        summary["job_status"] = wait_for(finished, timeout=90)
+        summary["job_status"] = wait_for(lambda: finished(job_id), timeout=90)
 
         # The server archives and removes its job workspace before FINISHED.
         # Read its actual persisted audit file through the authenticated full
@@ -416,7 +501,7 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         assert downloaded
         archived_workspace = Path(downloaded) / Path(WORKSPACE_ZIP).stem
         assert archived_workspace.is_dir(), downloaded
-        saved_models = list(archived_workspace.rglob(f"{model_output_dir}/server.npy"))
+        saved_models = list(archived_workspace.rglob(f"{model_output_dir}/{model_output_name}"))
         assert len(saved_models) == 1, saved_models
         # Each client adds one to the supplied weight. Both contributions have
         # equal weight, so averaging preserves that increment.
@@ -424,32 +509,54 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         np.testing.assert_array_equal(np.load(saved_models[0], allow_pickle=False), [[expected_weight]])
         for name in ("site-1", "site-2"):
             assert json.loads((children / f"model-source-{name}.json").read_text()) == {"source_model_seen": True}
+            evaluations = list(archived_workspace.rglob(f"{name}_SRV_{model_lookup_name}"))
+            assert len(evaluations) == 1, evaluations
+            evaluation = from_file(str(evaluations[0]))
+            assert evaluation.data_kind == DataKind.METRICS
+            assert evaluation.data == {"accuracy": 1.0}
         job_audit_paths = {}
-        for name in ("localhost", "site-1", "site-2"):
-            site_name = SiteType.SERVER if name == "localhost" else name
-            workspace = Workspace(str(prod / name), site_name=site_name)
-            # Workspace honors the same environment-configured audit roots as
-            # the job processes. The full archive combines those source roots.
-            path = Path(workspace.get_audit_file_path(job_id))
-            if name == "localhost":
-                archived = list(archived_workspace.rglob(path.name))
-                assert len(archived) == 1, archived
-                path = archived[0]
-            job_audit_paths[name] = path
+        if with_rotation:
+            archived_audit = archived_workspace / "nvflare_audit"
+            archived_segments = _audit_segments(archived_audit, include_compressed=True)
+            job_audit_paths["localhost"] = archived_segments
+        else:
+            for name, site_name in site_names.items():
+                workspace = Workspace(str(prod / name), site_name=site_name)
+                path = Path(workspace.get_audit_file_path(job_id))
+                if name == "localhost":
+                    archived = list(archived_workspace.rglob(path.name))
+                    assert len(archived) == 1, archived
+                    path = archived[0]
+                job_audit_paths[name] = [path]
 
         def completed_job_audits():
             try:
+                if with_rotation:
+                    for name in ("site-1", "site-2"):
+                        job_audit_paths[name] = _audit_segments(retained_root / site_names[name] / "jobs" / job_id)
                 records = {
-                    name: [json.loads(line) for line in path.read_text().splitlines()]
-                    for name, path in job_audit_paths.items()
+                    name: [json.loads(line) for path in paths for line in _audit_segment_bytes(path).splitlines()]
+                    for name, paths in job_audit_paths.items()
                 }
+                if not all(
+                    any(event.get("action") == "evaluation.execution.returned" for event in records[name])
+                    for name in ("site-1", "site-2")
+                ):
+                    return None
             except (FileNotFoundError, json.JSONDecodeError):
                 # A different process may be finishing its last append/flush.
                 return None
-            if not any(event.get("action") == "workflow.finalization.returned" for event in records["localhost"]):
+            if not any(
+                event.get("action") == "workflow.finalization.returned"
+                and _task_details(event).get("workflow") == "evaluate_saved_model"
+                for event in records["localhost"]
+            ):
                 return None
             if not all(
-                any(event.get("action") == "task.publication.received" for event in records[name])
+                any(
+                    event.get("action") == "task.publication.received" and _task_details(event).get("task") == "train"
+                    for event in records[name]
+                )
                 for name in ("site-1", "site-2")
             ):
                 return None
@@ -461,7 +568,7 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
                 assert set(event) <= {"event_id", "reference", "timestamp", "user", "action", "job", "scope", "message"}
                 assert all(isinstance(value, str) for value in event.values()), event
                 assert event["timestamp"].endswith("+00:00"), event
-                if event.get("action", "").startswith(("task.", "workflow.")):
+                if event.get("action", "").startswith(("task.", "workflow.", "evaluation.")):
                     assert event["job"] == job_id, event
                     assert event["user"] == "unknown", event
                     serialized = json.dumps(event)
@@ -479,7 +586,7 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         records_by_site = {name: {event["event_id"]: event for event in events} for name, events in job_records.items()}
         for name, events in job_records.items():
             for event in events:
-                if event.get("action", "").startswith(("task.", "workflow.")) and event.get("reference"):
+                if event.get("action", "").startswith(("task.", "workflow.", "evaluation.")) and event.get("reference"):
                     assert event["reference"] in records_by_site[name], event
 
         server_job_audit = job_records["localhost"]
@@ -494,6 +601,8 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
             for forbidden in (
                 model_source_name,
                 model_output_dir,
+                model_output_name,
+                model_lookup_name,
                 str(MODEL_SOURCE_VALUE),
                 str(expected_weight),
                 str(tmp_path),
@@ -517,13 +626,38 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
             ], model_records
             if operation == "load":
                 assert "status=value_returned" in matching[-1].get("message", "").split(), matching[-1]
-        summary["model_audit_records"] = "verified source consumption, saved model, and private model data exclusion"
+        retrieval_records = [
+            (record["action"], record.get("message", ""))
+            for record in model_records
+            if record["action"].startswith("model.retrieve.")
+        ]
+        assert retrieval_records == [
+            ("model.retrieve.started", ""),
+            ("model.retrieve.stage_returned", "stage=file_read"),
+            ("model.retrieve.returned", "status=value_returned"),
+        ]
+        summary["model_audit_records"] = (
+            "verified training source, saved model, named retrieval, evaluation at both clients, and privacy"
+        )
         workflow_id = "scatter_and_gather"
         initialized = _one_task_record(server_job_audit, "workflow.execution.initialized", workflow=workflow_id)
         control = _one_task_record(server_job_audit, "workflow.control.returned", workflow=workflow_id)
         finalized = _one_task_record(server_job_audit, "workflow.finalization.returned", workflow=workflow_id)
         assert control["reference"] == finalized["reference"] == initialized["event_id"]
         assert server_job_audit.index(initialized) < server_job_audit.index(control) < server_job_audit.index(finalized)
+
+        selection_records = [
+            (record["action"], record.get("message", ""))
+            for record in model_records
+            if record["action"].startswith("model.selection.")
+        ]
+        assert selection_records == [
+            ("model.selection.started", ""),
+            ("model.selection.stage_returned", "stage=list_candidates"),
+            ("model.selection.stage_returned", "stage=prepare_candidate"),
+            ("model.selection.returned", "status=prepared"),
+        ]
+        summary["model_selection_audit_records"] = "verified candidate listing and preparation"
 
         for name in ("site-1", "site-2"):
             # These markers actually crossed both runtime boundaries. Merely
@@ -599,6 +733,8 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
         summary["task_workflow_audit_records"] = (
             "verified job-process records, legacy references and private payload exclusion"
         )
+        assert_evaluation_audit_records(job_records, _one_task_record)
+        summary["evaluation_audit_records"] = "verified both clients' execution and the server's result handling"
         for name in ("site-1", "site-2"):
             notifications = [json.loads(line) for line in (evidence[name] / "received.jsonl").read_text().splitlines()]
             prefix = "relay-1." if with_relay else ""
@@ -625,3 +761,77 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay):
             assert results[-1]["rc"] == ReturnCode.TIMEOUT, results[-1]
             assert results[-1]["origin"] is None
             assert not any(r["origin"] == "server" and r["topic"] == "sys.shell" for r in destination_records)
+
+        if with_rotation:
+
+            def retained_job_files():
+                snapshots = {}
+                for site_name in site_names.values():
+                    directory = retained_root / site_name / "jobs" / job_id
+                    originals = {path: path.read_bytes() for path in _audit_segments(directory)}
+                    copies = {path: path.read_bytes() for path in directory.glob("audit.*.jsonl.gz")}
+                    if len(originals) < 2 or not copies:
+                        return None
+                    for path, encoded in copies.items():
+                        assert gzip.decompress(encoded) == originals[path.with_suffix("")], path
+                    snapshots[site_name] = {**originals, **copies}
+                return snapshots
+
+            retained_job = wait_for(retained_job_files, timeout=30)
+            archive = {path.name.removesuffix(".gz"): _audit_segment_bytes(path) for path in archived_segments}
+            assert len(archive) == len(archived_segments), archived_segments
+            assert any(path.suffix == ".gz" for path in archived_segments), archived_segments
+            assert archive == {
+                path.name: contents
+                for path, contents in retained_job[SiteType.SERVER].items()
+                if path.suffix == ".jsonl"
+            }
+
+            outputs_download = admin.download_job_result(
+                job_id, destination=str(tmp_path / "outputs-download"), outputs_only=True
+            )
+            outputs_workspace = Path(outputs_download) / Path(WORKSPACE_ZIP).stem
+            assert len(list(outputs_workspace.rglob(f"{model_output_dir}/{model_output_name}"))) == 1
+            assert not list(outputs_workspace.rglob("audit.*.jsonl*"))
+            assert not (outputs_workspace / "nvflare_audit").exists()
+            server_workspace = Workspace(str(prod / "localhost"), SiteType.SERVER)
+            assert not Path(server_workspace.get_run_dir(job_id)).exists()
+
+            assert admin.delete_job(job_id)["job_id"] == job_id
+            assert not (tmp_path / "jobs" / job_id).exists()
+            for files in retained_job.values():
+                for path, contents in files.items():
+                    assert path.read_bytes() == contents, path
+
+            # Abort a second job only after both real trainers enter their gate.
+            # The gate remains closed so normal completion cannot satisfy this check.
+            aborted_children = tmp_path / "aborted-children"
+            client_config_path = job / "app/config/config_fed_client.json"
+            client_config = json.loads(client_config_path.read_text())
+            client_config["executors"][0]["executor"]["args"]["directory"] = str(aborted_children)
+            _write_json(client_config_path, client_config)
+            aborted_job_id = admin.submit_job(str(job))
+            for name in ("site-1", "site-2"):
+                wait_for(lambda name=name: (aborted_children / f"{name}.json").exists(), timeout=45)
+
+            before_abort = {}
+            for site_name in site_names.values():
+                directory = retained_root / site_name / "jobs" / aborted_job_id
+                files = _audit_segments(directory, include_compressed=True)
+                originals = [path for path in files if path.suffix == ".jsonl"]
+                assert any(path.stat().st_size for path in originals), directory
+                before_abort.update((path, path.read_bytes()) for path in files)
+
+            admin.abort_job(aborted_job_id)
+            assert wait_for(lambda: finished(aborted_job_id), timeout=45) == "FINISHED:ABORTED"
+            assert not Path(server_workspace.get_run_dir(aborted_job_id)).exists()
+            assert admin.delete_job(aborted_job_id)["job_id"] == aborted_job_id
+            assert not (tmp_path / "jobs" / aborted_job_id).exists()
+            for path, contents in before_abort.items():
+                retained = path.read_bytes()
+                if path.suffix == ".gz":
+                    assert retained == contents, path
+                else:
+                    # A writer can append final records during abort, preserving
+                    # the bytes initially observed while the trainers were gated.
+                    assert retained.startswith(contents), path

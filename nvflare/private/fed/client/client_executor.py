@@ -59,6 +59,7 @@ from nvflare.private.fed.resource_stats.handoff import (
 )
 from nvflare.private.fed.resource_stats.measurements import ordered_issues
 from nvflare.private.fed.resource_stats.message_traffic import retire_job_traffic
+from nvflare.private.fed.utils.audit_config import get_audit_retention_config
 from nvflare.private.fed.utils.fed_utils import get_job_launcher, get_return_code
 from nvflare.private.fed.utils.job_cert_utils import remove_job_cert
 from nvflare.security.logging import secure_format_exception, secure_log_traceback
@@ -423,6 +424,8 @@ def launch_job(launcher, job_meta, fl_ctx):
             or {}
         )
         if get_client_execution_lifetime(config) == ExecutionLifetime.TASK:
+            if get_audit_retention_config(workspace) is not None:
+                raise ValueError("audit log rotation requires job lifetime on local process sites")
             return launch_task_job(launcher, job_meta, fl_ctx, workspace)
     return launcher.launch_job(job_meta, fl_ctx)
 

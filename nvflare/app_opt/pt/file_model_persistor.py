@@ -418,7 +418,9 @@ class PTFileModelPersistor(ModelPersistor):
         try:
             # Use the "cpu" to load the global model weights, avoid GPU out of memory
             device = "cpu"
-            data = torch.load(location, map_location=device, weights_only=self.load_weights_only)
+            data = model_audit.retrieve_step(
+                self, "file_read", torch.load, location, map_location=device, weights_only=self.load_weights_only
+            )
             persistence_manager = PTModelPersistenceFormatManager(
                 data, default_train_conf=self.default_train_conf, allow_numpy_conversion=self._allow_numpy_conversion
             )
@@ -428,40 +430,42 @@ class PTFileModelPersistor(ModelPersistor):
             return None
 
     def get_model_inventory(self, fl_ctx: FLContext) -> Dict[str, ModelDescriptor]:
-        model_inventory = {}
+        with model_audit.operation("inventory", fl_ctx) as audit:
+            model_inventory = {}
 
-        # Include source checkpoint if provided (supports external/pre-trained models)
-        if self.source_ckpt_file_full_name and os.path.exists(self.source_ckpt_file_full_name):
-            _, tail = os.path.split(self.source_ckpt_file_full_name)
-            model_inventory[tail] = ModelDescriptor(
-                name=self.source_ckpt_file_full_name,
-                location=self.source_ckpt_file_full_name,
-                model_format=_get_inventory_model_format(self, fl_ctx),
-                props={"source": "initial_ckpt"},
-            )
+            # Include source checkpoint if provided (supports external/pre-trained models)
+            if self.source_ckpt_file_full_name and os.path.exists(self.source_ckpt_file_full_name):
+                _, tail = os.path.split(self.source_ckpt_file_full_name)
+                model_inventory[tail] = ModelDescriptor(
+                    name=self.source_ckpt_file_full_name,
+                    location=self.source_ckpt_file_full_name,
+                    model_format=_get_inventory_model_format(self, fl_ctx),
+                    props={"source": "initial_ckpt"},
+                )
 
-        # Include training artifacts
-        location = os.path.join(self.log_dir, self.global_model_file_name)
-        if os.path.exists(location):
-            _, tail = os.path.split(self.global_model_file_name)
-            model_inventory[tail] = ModelDescriptor(
-                name=self.global_model_file_name,
-                location=location,
-                model_format=_get_inventory_model_format(self, fl_ctx),
-                props={},
-            )
+            # Include training artifacts
+            location = os.path.join(self.log_dir, self.global_model_file_name)
+            if os.path.exists(location):
+                _, tail = os.path.split(self.global_model_file_name)
+                model_inventory[tail] = ModelDescriptor(
+                    name=self.global_model_file_name,
+                    location=location,
+                    model_format=_get_inventory_model_format(self, fl_ctx),
+                    props={},
+                )
 
-        location = os.path.join(self.log_dir, self.best_global_model_file_name)
-        if os.path.exists(location):
-            _, tail = os.path.split(self.best_global_model_file_name)
-            model_inventory[tail] = ModelDescriptor(
-                name=self.best_global_model_file_name,
-                location=location,
-                model_format=_get_inventory_model_format(self, fl_ctx),
-                props={},
-            )
+            location = os.path.join(self.log_dir, self.best_global_model_file_name)
+            if os.path.exists(location):
+                _, tail = os.path.split(self.best_global_model_file_name)
+                model_inventory[tail] = ModelDescriptor(
+                    name=self.best_global_model_file_name,
+                    location=location,
+                    model_format=_get_inventory_model_format(self, fl_ctx),
+                    props={},
+                )
 
-        return model_inventory
+            audit.record("returned", status="entries_returned" if model_inventory else "empty")
+            return model_inventory
 
 
 def _get_inventory_model_format(persistor: PTFileModelPersistor, fl_ctx: FLContext):

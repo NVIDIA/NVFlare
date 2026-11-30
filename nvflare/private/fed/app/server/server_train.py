@@ -29,6 +29,7 @@ from nvflare.fuel.utils.log_utils import configure_logging
 from nvflare.private.defs import AppFolderConstants
 from nvflare.private.fed.app.fl_conf import FLServerStarterConfiger, create_privacy_manager
 from nvflare.private.fed.app.utils import create_admin_server, version_check
+from nvflare.private.fed.server.job_audit_archive import validate_server_audit_storage
 from nvflare.private.fed.server.server_status import ServerStatus
 from nvflare.private.fed.utils.fed_utils import fobs_initialize, security_init
 from nvflare.private.privacy_manager import PrivacyService
@@ -78,6 +79,7 @@ def main(args):
         configure_logging(workspace)
 
         deployer = conf.deployer
+        validate_server_audit_storage(workspace, deployer.components)
         secure_train = conf.cmd_vars.get("secure_train", False)
 
         security_init(
