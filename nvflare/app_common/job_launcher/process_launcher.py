@@ -32,11 +32,7 @@ from nvflare.app_opt.job_launcher.study_runtime import (
     study_runtime_file_path,
 )
 from nvflare.private.fed.client.task_runtime import get_job_launch_options
-from nvflare.private.fed.utils.audit_config import (
-    JOB_AUDIT_CONFIG_ENV,
-    get_audit_retention_config,
-    job_audit_config_fingerprint,
-)
+from nvflare.private.fed.utils.audit_config import JOB_AUDIT_CONFIG_ENV, get_audit_retention_config
 from nvflare.utils.job_launcher_utils import add_custom_dir_to_path, get_credential_env
 from nvflare.utils.process_utils import ProcessAdapter, spawn_process
 
@@ -164,7 +160,11 @@ class ProcessJobLauncher(JobLauncherSpec):
             add_custom_dir_to_path(app_custom_folder, new_env)
 
         new_env.update(get_credential_env(fl_ctx.get_prop(FLContextKey.JOB_PROCESS_ARGS) or {}))
-        new_env[JOB_AUDIT_CONFIG_ENV] = job_audit_config_fingerprint(get_audit_retention_config(workspace_obj))
+        audit_config = get_audit_retention_config(workspace_obj)
+        if audit_config is not None:
+            new_env[JOB_AUDIT_CONFIG_ENV] = audit_config.fingerprint()
+        else:
+            new_env.pop(JOB_AUDIT_CONFIG_ENV, None)
         return new_env
 
     def _launch_job(self, job_meta, fl_ctx, new_env):
