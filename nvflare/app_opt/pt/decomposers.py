@@ -41,6 +41,15 @@ class SerializationModule(torch.nn.Module):
 
 
 class TensorDecomposer(ViaDownloaderDecomposer):
+    """FOBS decomposer for ``torch.Tensor``.
+
+    ``torch.nn.Parameter`` values are serialized as their tensor data. After
+    crossing a serialization boundary they are rebuilt as plain ``torch.Tensor``
+    objects with ``requires_grad=False``, not as ``nn.Parameter``. Callers that
+    need a Parameter on the receiving side should wrap the value again, for
+    example ``torch.nn.Parameter(received["weight"])``, or load it with
+    ``module.load_state_dict()``.
+    """
 
     def __init__(self):
         ViaDownloaderDecomposer.__init__(self, 1024 * 1024 * 2, "tensor_")
