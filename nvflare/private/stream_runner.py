@@ -23,6 +23,7 @@ from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectConsumer, ObjectProducer, StreamContext, StreamContextKey
+from nvflare.app_common.streamers.streamer_base import KEY_DATA
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.f3.cellnet.registry import Registry
 from nvflare.fuel.hci.proto import StreamChannel
@@ -91,11 +92,17 @@ class _ConsumerInfo:
             if self._closed:
                 return False, make_reply(CellReturnCode.INVALID_SESSION)
             self.last_msg_start_time = time.time()
-            reply = self.consumer.consume(msg, self.stream_ctx, fl_ctx)
+            result = self.consumer.consume(msg, self.stream_ctx, fl_ctx)
             self.last_msg_end_time = time.time()
             if self.consumed_cb:
-                self.consumed_cb(reply, self.stream_ctx, fl_ctx, **self.cb_kwargs)
-            return reply
+                self.consumed_cb(result, self.stream_ctx, fl_ctx, **self.cb_kwargs)
+            if self.upload_owner and msg.get(KEY_DATA):
+                _, reply = result
+                if not reply or reply.get_return_code() == ReturnCode.OK:
+                    manager, session = self.upload_owner
+                    if not manager.mark_upload_active(session, self.tx_id, self):
+                        return False, make_reply(CellReturnCode.INVALID_SESSION)
+            return result
 
     def stream_done(self, rc: str, fl_ctx: FLContext):
         with self._processing:
