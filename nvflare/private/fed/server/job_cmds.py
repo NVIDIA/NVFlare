@@ -80,7 +80,11 @@ from nvflare.fuel.utils.log_utils import get_obj_logger, read_log_tail
 from nvflare.private.admin_defs import MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.defs import RequestHeader, TrainingTopic
-from nvflare.private.fed.resource_stats.archive_reader import WorkspaceResourceStatsError, WorkspaceResourceStatsReader
+from nvflare.private.fed.resource_stats.archive_reader import (
+    ParticipantResourceStatsError,
+    WorkspaceResourceStatsError,
+    WorkspaceResourceStatsReader,
+)
 from nvflare.private.fed.resource_stats.measurements import (
     SCHEMA_VERSION,
     canonical_json_bytes,
@@ -779,7 +783,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                         if parsed.site:
                             result["participant_summary"] = reader.read_participant_summary(parsed.site)
             except (OSError, StorageException, WorkspaceResourceStatsError) as e:
-                detail = secure_format_exception(e)
+                detail = str(e) if isinstance(e, ParticipantResourceStatsError) else secure_format_exception(e)
                 conn.append_error(detail, meta=make_meta(MetaStatusValue.ERROR, detail))
                 return
             conn.append_dict(result, meta=make_meta(MetaStatusValue.OK))
