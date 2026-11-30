@@ -687,7 +687,6 @@ class SimulatorClientRunner(FLComponent):
 
         self.clients_finished_end_run = set()
         self.fatal_clients = set()
-        self.clients_finalized_by_failed_worker = set()
         self.clients_failed_end_run = set()
         self.unreaped_clients = set()
 
@@ -779,7 +778,7 @@ class SimulatorClientRunner(FLComponent):
         if name in self.clients_finished_end_run or name in self.unreaped_clients:
             return False
         if task_name == RunnerTask.END_RUN:
-            return name not in self.clients_failed_end_run and name not in self.clients_finalized_by_failed_worker
+            return name not in self.clients_failed_end_run
         return name not in self.fatal_clients
 
     def _client_available(self, client, task_name=RunnerTask.TASK_EXEC):
@@ -888,7 +887,7 @@ class SimulatorClientRunner(FLComponent):
                             if reported_end_run_client == client.client_name:
                                 # Preserve shutdown success without triggering the
                                 # healthy scheduler's transition to END_RUN.
-                                self.clients_finalized_by_failed_worker.add(client.client_name)
+                                self.clients_finished_end_run.add(client.client_name)
                     else:
                         # Commit the acknowledgment only after the entire reply has arrived.
                         end_run_client = reported_end_run_client

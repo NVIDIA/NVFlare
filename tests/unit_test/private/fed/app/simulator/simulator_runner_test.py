@@ -338,7 +338,8 @@ def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boun
     conn.send.side_effect = BrokenPipeError("task connection failed")
     connections = [Mock(), Mock(), Mock()]
     for name, connection in zip(("site-2", "site-3", "site-1"), connections):
-        connection.recv.side_effect = [True, name, finalizer_fails and name == "site-1"]
+        failed = finalizer_fails and name == "site-1"
+        connection.recv.side_effect = [True, None if failed else name, failed]
     runner._create_connection.side_effect = [conn, *connections]
 
     runner.run_client_thread(1, None, lock, True)
@@ -387,8 +388,7 @@ def test_failed_worker_end_run_ack_is_not_finalized_again(client_task_boundary):
         ("site-3", str(RunnerTask.END_RUN)),
     ]
     assert runner.fatal_clients == {"site-1"}
-    assert runner.clients_finalized_by_failed_worker == {"site-1"}
-    assert runner.clients_finished_end_run == {"site-2", "site-3"}
+    assert runner.clients_finished_end_run == {"site-1", "site-2", "site-3"}
     assert not runner.clients_failed_end_run
     assert process.wait.call_count == 3
     assert not any(c.simulate_running for c in clients)
@@ -405,13 +405,12 @@ def test_failed_worker_requires_complete_matching_end_run_ack(client_task_bounda
     runner.run_client_thread(2, None, lock, False)
 
     assert runner.fatal_clients == {"site-1"}
-    assert not runner.clients_finalized_by_failed_worker
     assert not runner.clients_finished_end_run
     assert not client.simulate_running
 
 
 @pytest.mark.parametrize("final_reply", [EOFError("truncated outcome"), True])
-def test_partial_or_fatal_worker_reply_is_not_completed(client_task_boundary, final_reply):
+def test_worker_end_run_ack_requires_complete_reply(client_task_boundary, final_reply):
     runner, clients, lock, client, process, conn = client_task_boundary
     runner.federated_clients = clients[:1]
     client.simulate_running = False
@@ -420,7 +419,7 @@ def test_partial_or_fatal_worker_reply_is_not_completed(client_task_boundary, fi
 
     runner.run_client_thread(2, None, lock, False)
 
-    assert not runner.clients_finished_end_run
+    assert runner.clients_finished_end_run == ({"site-1"} if final_reply is True else set())
     assert runner.fatal_clients == {"site-1"}
     assert not client.simulate_running
 
