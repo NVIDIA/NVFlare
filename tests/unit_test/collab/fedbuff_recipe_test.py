@@ -25,9 +25,12 @@ import numpy as np
 import pytest
 
 from examples.advanced.collab.numpy_async.job import NumpyModelOps
+from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
+from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP, SimulationPlanRuntime
 from nvflare.collab import FedBuffRecipe, collab
 from nvflare.collab.api.app import ClientApp, ServerApp
+from nvflare.collab.api.constants import FL_CONTEXT_PROP
 from nvflare.collab.api.context import get_call_context, set_call_context
 from nvflare.collab.api.group_call_context import ResultWaiter
 from nvflare.collab.api.proxy import Proxy
@@ -55,6 +58,7 @@ class _Observer:
 
     def on_finish(self, model, version):
         self.finished = True
+        self.finish_version = version
 
     def close(self):
         self.closed = True
@@ -69,15 +73,18 @@ class _Client:
         self.malformed = malformed
         self.increment = increment
         self.assignments = []
+        self.seeds = []
 
     @collab.publish
-    def train(self, assignment_ids, model_version, global_model, logical_assignments):
+    def train(self, assignment_ids, model_version, global_model, logical_assignments, train_seeds=None):
         if self.release:
             assert self.release.wait(timeout=2), "workflow waited for slow client before publishing"
         if self.failure:
             raise RuntimeError("training failed")
         name = collab.site_name
         self.assignments.append((assignment_ids[name], model_version))
+        if train_seeds is not None:
+            self.seeds.append((assignment_ids[name], train_seeds[name]))
         metadata = {
             "assignment_id": assignment_ids[name],
             "model_version": model_version,
@@ -96,13 +103,17 @@ class _ScaleUpdate:
         return {name: value * self.scale for name, value in update.delta.items()}
 
 
-def _execute(observer, clients, *, abort=None, **options):
+def _execute(observer, clients, *, abort=None, runtime=None, **options):
     signal = abort or Signal()
     settings = dict(num_rounds=2, concurrency=len(clients), call_timeout=0.5)
     settings.update(options)
     workflow = FedBuffWorkflow(_ModelLoader(), NumpyModelOps(), observer=observer, **settings)
     server = ServerApp(workflow)
     server._abort_signal = signal
+    if runtime is not None:
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(SIMULATION_PLAN_PROP, runtime)
+        server.set_prop(FL_CONTEXT_PROP, fl_ctx)
     previous = get_call_context()
     try:
         with ThreadPoolExecutor(max_workers=len(clients)) as workers:
@@ -166,6 +177,217 @@ def test_real_groups_sync_boundary():
     assert output["w"].item() == 2
     assert all([version for _, version in client.assignments] == [0, 1] for client in clients)
     assert app.closed and app.finished
+
+
+@pytest.mark.parametrize("physical_workers", [1, 2])
+def test_planned_replay_binds_bases_before_physical_dispatch(tmp_path, physical_workers):
+    plan = {
+        "format_version": 1,
+        "async_execution": {
+            "logical_sequence": ["client-0", "client-1", "client-2", "client-3"],
+            "arrival_sequence": [1, 0, 2, 3],
+        },
+    }
+    runtime = SimulationPlanRuntime(plan, tmp_path / str(physical_workers))
+    clients = [_Client() for _ in range(physical_workers)]
+    output = _execute(
+        _Observer(),
+        clients,
+        runtime=runtime,
+        num_rounds=4,
+        concurrency=2,
+        buffer_size=1,
+    )
+    runtime.assert_consumed()
+    runtime.finalize()
+    assert json.loads((runtime.trace_dir / "run.jsonl").read_text())["logical_trace_verified"] is True
+    assignments = [json.loads(line) for line in (runtime.trace_dir / "assignments.jsonl").read_text().splitlines()]
+    accepted = [json.loads(line) for line in (runtime.trace_dir / "accepted.jsonl").read_text().splitlines()]
+    assert [item["base_version"] for item in assignments] == [0, 0, 1, 2]
+    assert [item["assignment_id"] for item in accepted] == [1, 0, 2, 3]
+    assert output["w"].item() == 4
+
+
+def test_planned_replay_respects_explicit_physical_mapping(tmp_path):
+    plan = {
+        "format_version": 1,
+        "async_execution": {
+            "logical_sequence": ["a", "b"],
+            "arrival_sequence": [1, 0],
+            "physical_sites": ["site-2", "site-1"],
+        },
+    }
+    runtime = SimulationPlanRuntime(plan, tmp_path)
+    _execute(_Observer(), [_Client(), _Client()], runtime=runtime, num_rounds=2, concurrency=2, buffer_size=1)
+    dispatched = [json.loads(line) for line in (tmp_path / "dispatch.jsonl").read_text().splitlines()]
+    assert dispatched == [{"assignment_id": 1, "site": "site-1"}, {"assignment_id": 0, "site": "site-2"}]
+
+
+@pytest.mark.parametrize("physical_workers", [1, 2])
+def test_timed_plan_uses_virtual_events_independent_of_worker_pool(tmp_path, physical_workers):
+    plan = {
+        "format_version": 1,
+        "async_execution": {
+            "logical_sequence": ["a", "b", "c", "d"],
+            "train_seeds": [11, 12, 13, 14],
+            "timing": {
+                "starts": [0, 0, 2.1, 3.2],
+                "delays": [{"download": 0, "train": train, "upload": 1 - train} for train in (0, 0.5, 0, 0)],
+                "horizon": 10,
+            },
+        },
+    }
+    runtime = SimulationPlanRuntime(plan, tmp_path / str(physical_workers))
+    clients = [_Client() for _ in range(physical_workers)]
+    output = _execute(
+        _Observer(),
+        clients,
+        runtime=runtime,
+        num_rounds=4,
+        concurrency=2,
+        buffer_size=1,
+    )
+    runtime.assert_consumed()
+    assignments = [json.loads(line) for line in (runtime.trace_dir / "assignments.jsonl").read_text().splitlines()]
+    accepted = [json.loads(line) for line in (runtime.trace_dir / "accepted.jsonl").read_text().splitlines()]
+    assert [item["base_version"] for item in assignments] == [0, 0, 2, 3]
+    assert [item["train_seed"] for item in assignments] == [11, 12, 13, 14]
+    assert [item["assignment_id"] for item in accepted] == [0, 1, 2, 3]
+    assert [item["virtual_time"] for item in accepted] == [1.0, 1.0, 3.1, 4.2]
+    assert sorted(seed for client in clients for seed in client.seeds) == [(0, 11), (1, 12), (2, 13), (3, 14)]
+    assert output["w"].item() == 4
+
+
+def test_timed_plan_stops_acceptance_at_horizon_and_drains_started_results(tmp_path):
+    profile = {phase: {"distribution": "constant", "value": 1} for phase in ("download", "train", "upload")}
+    runtime = SimulationPlanRuntime(
+        {
+            "format_version": 1,
+            "async_execution": {
+                "logical_sequence": ["a", "b"],
+                "timing": {"starts": [0, 0], "seed": 1, "profiles": {"a": profile, "b": profile}, "horizon": 0.5},
+            },
+        },
+        tmp_path,
+    )
+    observer = _Observer()
+    output = _execute(observer, [_Client()], runtime=runtime, num_rounds=2, concurrency=2, buffer_size=1)
+    assert output["w"].item() == 0
+    assert observer.finish_version == 0
+    assert runtime.virtual_time == 0.5
+    assert len(list((tmp_path / "results").glob("*.pkl"))) == 1
+    assert not (tmp_path / "accepted.jsonl").exists()
+
+
+def test_transient_replay_keeps_a_base_until_its_last_planned_reservation(tmp_path):
+    delays = {"download": 0.25, "train": 0.5, "upload": 0.25}
+    plan = {
+        "format_version": 1,
+        "async_execution": {
+            "logical_sequence": ["a", "b"],
+            "timing": {"starts": [0, 2], "delays": [delays, delays], "horizon": 4},
+            "retain_artifacts": False,
+        },
+    }
+    observer = _Observer()
+    snapshot_between_assignments = []
+
+    def on_time(instant):
+        if instant == 2:
+            snapshot_between_assignments.extend(tmp_path.glob("work-*/models/00000000.pkl"))
+            assert not list(tmp_path.glob("work-*/results/*.pkl"))
+
+    observer.on_time = on_time
+    _execute(
+        observer, [_Client()], runtime=SimulationPlanRuntime(plan, tmp_path), num_rounds=1, concurrency=1, buffer_size=2
+    )
+    assert len(snapshot_between_assignments) == 1
+    assert not snapshot_between_assignments[0].exists()
+
+
+def test_planned_replay_rejects_repeated_active_logical_client(tmp_path):
+    runtime = SimulationPlanRuntime(
+        {
+            "format_version": 1,
+            "async_execution": {
+                "logical_sequence": ["a", "b", "a"],
+                "arrival_sequence": [1, 2, 0],
+            },
+        },
+        tmp_path,
+    )
+    clients = [_Client(), _Client()]
+    with pytest.raises(ValueError, match="preflight failed: logical clients already active: \\['a'\\]"):
+        _execute(_Observer(), clients, runtime=runtime, num_rounds=3, concurrency=2, buffer_size=1)
+    assert all(not client.assignments for client in clients)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("scenario", ["success", "wrong_base", "client_failure", "publication_drift"])
+def test_ordered_plan_releases_client_at_train_and_validates_refill_base(tmp_path, monkeypatch, scenario):
+    steps = [
+        (0, 0, "start"),
+        (0, 1, "start"),
+        (0, 0, "download"),
+        (0, 1, "download"),
+        (0, 0, "train"),
+        (0, 1, "train"),
+        (1, 1, "upload"),
+        (1, 2, "start"),
+        (1, 2, "download"),
+        (1, 2, "train"),
+        (2, 0, "upload"),
+    ]
+    plan = {
+        "format_version": 1,
+        "async_execution": {
+            "logical_sequence": ["a", "b", "a"],
+            "base_versions": [0, 0, 0 if scenario == "wrong_base" else 1],
+            "timing": {
+                "horizon": 2,
+                "release_on_train": True,
+                "speculative": True,
+                "events": [
+                    {"virtual_time": time, "assignment_id": identity, "phase": phase} for time, identity, phase in steps
+                ],
+            },
+            "retain_artifacts": False,
+        },
+    }
+    runtime = SimulationPlanRuntime(plan, tmp_path)
+    saved_uploads = []
+    save_result = runtime.save_result
+
+    def record_result(identity, result):
+        saved_uploads.append(identity)
+        save_result(identity, result)
+
+    monkeypatch.setattr(runtime, "save_result", record_result)
+    client = _Client(failure=scenario == "client_failure")
+    observer = _Observer()
+    if scenario == "wrong_base":
+        with pytest.raises(ValueError, match="preflight failed: assignment 2 has base version 1; plan expects 0"):
+            _execute(observer, [client], runtime=runtime, num_rounds=2, concurrency=2)
+        assert not client.assignments
+        return
+    if scenario == "publication_drift":
+        monkeypatch.setattr(FedBuffTrainingCoordinator, "accept", lambda *args: False)
+    if scenario in ("client_failure", "publication_drift"):
+        match = "assignment 1 failed" if scenario == "client_failure" else "async execution differs from preflight"
+        with pytest.raises(RuntimeError, match=match):
+            _execute(observer, [client], runtime=runtime, num_rounds=2, concurrency=2)
+        assert [version for version, _ in observer.versions] == [0]
+        assert not list(tmp_path.glob("work-*"))
+        return
+
+    _execute(observer, [client], runtime=runtime, num_rounds=2, concurrency=2)
+    assert client.assignments == [(0, 0), (1, 0), (2, 1)]
+    assert saved_uploads == [1]
+    assert observer.finish_version == 1 and runtime.virtual_time == 2
+    accepted = json.loads((tmp_path / "accepted.jsonl").read_text())
+    preflight = [json.loads(line) for line in (tmp_path / "preflight.jsonl").read_text().splitlines()]
+    assert [row for row in preflight if row["trace"] == "accepted.jsonl"] == [{"trace": "accepted.jsonl", **accepted}]
+    assert not list(tmp_path.glob("work-*"))
 
 
 def test_optional_transform_runs_through_collab_recipe_workflow():

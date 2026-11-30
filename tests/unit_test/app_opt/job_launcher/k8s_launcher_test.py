@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import sys
+from contextlib import contextmanager
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -676,6 +677,36 @@ class TestK8sJobHandle:
 
         assert handle._query_phase() == PodPhase.UNKNOWN.value
         assert handle.terminal_state == JobState.TERMINATED
+
+    def test_query_phase_tolerates_launched_pod_without_status(self):
+        api = _make_api_instance()
+        api.read_namespaced_pod.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(uid="cj-uid"), spec=SimpleNamespace(node_name="node-1"), status=None
+        )
+        handle = _make_handle(api=api)
+        handle.pod_uid = "cj-uid"
+
+        assert handle._query_phase() is None
+
+    def test_pod_removed_outside_flare_is_an_infrastructure_failure(self):
+        api = _make_api_instance()
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
+        handle = _make_handle(api=api)
+
+        assert handle.poll() == ProcessExitCode.INFRASTRUCTURE_ERROR
+
+    def test_pod_missing_during_requested_termination_stays_aborted(self):
+        # The monitor can read 404 while terminate() is still deleting the Pod.
+        api = _make_api_instance()
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
+        handle = _make_handle(api=api)
+        polled_during_delete = []
+        api.delete_namespaced_pod.side_effect = lambda **_kwargs: polled_during_delete.append(handle.poll())
+
+        handle.terminate()
+
+        assert polled_during_delete == [JobReturnCode.ABORTED]
+        assert handle.poll() == JobReturnCode.ABORTED
 
     def test_query_phase_uses_pod_name_when_supplied(self):
         api = _make_api_instance()
@@ -3750,15 +3781,7 @@ def _exited_cj(handle, sandbox_down=True, exit_code=137):
     )
 
 
-@pytest.mark.parametrize("lifetime", ["job", "task"])
-@pytest.mark.parametrize("extension", ["json", "json.default"])
-@pytest.mark.parametrize("budgets", ["defaults", "native_compute", "portable_compute", "cj_gpu"])
-@pytest.mark.parametrize("create_status, cleanup_status", [(None, None), (403, None), (500, None), (None, 503)])
-def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
-    tmp_path, monkeypatch, lifetime, extension, budgets, create_status, cleanup_status
-):
-    if lifetime == "task" and _k8s_quantity is None:
-        pytest.skip("Kubernetes quantity parser is required for the task backend binding")
+def _setup_cp_submission(tmp_path, monkeypatch, lifetime, extension="json"):
     (tmp_path / "startup").mkdir()
     (tmp_path / "local").mkdir()
     config = tmp_path / _TASK_JOB_ID / f"app_{_TASK_SITE}" / "config"
@@ -3806,6 +3829,7 @@ def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
                         "args": {
                             "namespace": "site",
                             "image": "site/worker",
+                            "environment": {"DATASET_DIR": "/fallback", "API_TOKEN": "fallback"},
                             "workspace_root": "/var/tmp/nvflare/workspace",
                             "workspace_pvc": "existing-pvc",
                             "worker_service_account": "task-no-api",
@@ -3820,10 +3844,6 @@ def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
     launcher._prepare_workspace_subpath = Mock(wraps=launcher._prepare_workspace_subpath)
     api = launcher.core_v1 = Mock()
     api.create_namespaced_pod.return_value.metadata.uid = "cj-uid-1"
-    if create_status:
-        from kubernetes.client.rest import ApiException
-
-        api.create_namespaced_pod.side_effect = ApiException(status=create_status)
     api.read_namespaced_pod.return_value = SimpleNamespace(status=SimpleNamespace(phase="Running"))
     launcher.startup_secret_name = "federation-a.site-1"
     launcher._ensure_job_credential_secret = Mock(return_value="cj-credentials")
@@ -3832,6 +3852,39 @@ def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
         JobConstants.JOB_ID: _TASK_JOB_ID,
         "launcher_spec": {_TASK_SITE: {"k8s": {"image": "site/image", "num_of_gpus": 2}}},
     }
+    return launcher, fl_ctx, meta, pvc_root
+
+
+def _launch_cp_job(launcher, meta, fl_ctx):
+    # Import the actual target explicitly; this test also runs without collecting task-service tests.
+    from nvflare.app_opt.task_launcher import k8s_task_service
+
+    with (
+        patch("nvflare.app_opt.job_launcher.k8s_launcher.WorkspaceTransferManager") as transfer,
+        patch.object(k8s_task_service, "K8sTaskService") as service,
+    ):
+        transfer.get_or_create.return_value.owner_fqcn = "site-parent"
+        transfer.get_or_create.return_value.add_job.return_value = "transfer-token"
+        service.get_or_create.return_value.add_job.return_value.lock = __import__("threading").Lock()
+        handle = launcher.launch_job(meta, fl_ctx)
+    return handle, service, transfer
+
+
+@pytest.mark.parametrize("lifetime", ["job", "task"])
+@pytest.mark.parametrize("extension", ["json", "json.default"])
+@pytest.mark.parametrize("budgets", ["defaults", "native_compute", "portable_compute", "cj_gpu"])
+@pytest.mark.parametrize("create_status, cleanup_status", [(None, None), (403, None), (500, None), (None, 503)])
+def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
+    tmp_path, monkeypatch, lifetime, extension, budgets, create_status, cleanup_status
+):
+    if lifetime == "task" and _k8s_quantity is None:
+        pytest.skip("Kubernetes quantity parser is required for the task backend binding")
+    launcher, fl_ctx, meta, pvc_root = _setup_cp_submission(tmp_path, monkeypatch, lifetime, extension)
+    api = launcher.core_v1
+    if create_status:
+        from kubernetes.client.rest import ApiException
+
+        api.create_namespaced_pod.side_effect = ApiException(status=create_status)
     if budgets != "defaults":
         if budgets == "portable_compute":
             meta["resource_spec"] = {"@default": {"num_of_cpus": 2, "memory": "4Gi", "num_of_gpus": 2}}
@@ -3846,17 +3899,7 @@ def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
             }
             normalize_cj_resource_spec(meta, {_TASK_SITE})
 
-    # Import the actual target explicitly; this test also runs without collecting task-service tests.
-    from nvflare.app_opt.task_launcher import k8s_task_service
-
-    with (
-        patch("nvflare.app_opt.job_launcher.k8s_launcher.WorkspaceTransferManager") as transfer,
-        patch.object(k8s_task_service, "K8sTaskService") as service,
-    ):
-        transfer.get_or_create.return_value.owner_fqcn = "site-parent"
-        transfer.get_or_create.return_value.add_job.return_value = "transfer-token"
-        service.get_or_create.return_value.add_job.return_value.lock = __import__("threading").Lock()
-        handle = launcher.launch_job(meta, fl_ctx)
+    handle, service, transfer = _launch_cp_job(launcher, meta, fl_ctx)
     manifest = api.create_namespaced_pod.call_args.kwargs["body"]
     assert handle.get_manifest() == manifest
     if create_status:
@@ -3964,8 +4007,224 @@ def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
     assert (job_dir / "committed-checkpoint").read_bytes() == b"persist across CJ deletion"
 
 
-@pytest.fixture
-def recoverable_cj(tmp_path):
+@pytest.mark.parametrize("lifetime, cj_image_override", [("job", True), ("task", True), ("task", False)])
+def test_cp_routes_study_runtime_to_the_pod_running_training(
+    tmp_path, monkeypatch, caplog, lifetime, cj_image_override
+):
+    from nvflare.apis.task_launcher_spec import TaskLaunchRequest
+    from nvflare.app_opt.task_launcher.k8s_launcher import SETTLEMENT_FINALIZER, WORKER_MODULE
+    from nvflare.private.fed.task_worker.config_vars import ENV_WORKER_CONFIG_VARS
+    from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity, WorkerBootstrap, write_bootstrap
+    from tests.k8s_task_test_utils import PodApi
+
+    if lifetime == "task" and _k8s_quantity is None:
+        pytest.skip("Kubernetes quantity parser is required for the task backend binding")
+    launcher, fl_ctx, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, lifetime)
+    if not cj_image_override:
+        del meta["launcher_spec"][_TASK_SITE]["k8s"]["image"]
+    meta[JobMetaKey.STUDY.value] = "study-a"
+    (tmp_path / "local" / "study_runtime.yaml").write_text(
+        """
+format_version: 2
+studies:
+  study-a:
+    container: {image: site/study-worker}
+    datasets:
+      training: {source: training-pvc, mode: ro}
+      output: {source: output-pvc, mode: rw}
+    env:
+      DATASET_DIR: /data/study-a/training
+      "LABEL$(DATASET_DIR)": custom-label
+    secret_env:
+      API_TOKEN: {source: study-auth, key: token}
+    secret_mounts:
+      bundle:
+        source: study-files
+        mount_path: /run/study
+        items: {ca.pem: trust.pem}
+    pod_template:
+      spec:
+        nodeSelector: {pool: coordinators}
+        containers: [{name: nvflare_job}]
+    worker_pod_template: worker.yaml
+"""
+    )
+    (tmp_path / "local" / "worker.yaml").write_text(
+        """
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unused-name
+  namespace: wrong-namespace
+  finalizers: [example.com/template-finalizer]
+  labels: {workload: training, nvflare.nvidia.com/attempt: unused-attempt}
+  annotations:
+    example.com/monitor: "true"
+    nvflare.nvidia.com/task-identity: unused-identity
+spec:
+  nodeSelector: {pool: gpu}
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          preference:
+            matchExpressions: [{key: capacity, operator: In, values: [spot]}]
+  tolerations: [{key: gpu, operator: Exists, effect: NoSchedule}]
+  priorityClassName: training
+  imagePullSecrets: [{name: training-registry}]
+  restartPolicy: Always
+  automountServiceAccountToken: true
+  serviceAccountName: unused-account
+  containers:
+    - name: template
+      image: unused-image
+      command: [unused-command]
+      workingDir: /unused-directory
+      ports: [{name: metrics, containerPort: 9090}]
+      securityContext: {privileged: true}
+"""
+    )
+    with caplog.at_level("INFO", logger=launcher.logger.name):
+        handle, service, _ = _launch_cp_job(launcher, meta, fl_ctx)
+    cj_spec = handle.pod_manifest["spec"]
+    cj = cj_spec["containers"][0]
+    assert cj_spec["nodeSelector"] == {"pool": "coordinators"}
+    assert "affinity" not in cj_spec and "tolerations" not in cj_spec
+    assert "workload" not in handle.pod_manifest["metadata"].get("labels", {})
+    assert cj["image"] == ("site/image" if cj_image_override else "site/study-worker")
+    assert ("Using study image site/study-worker for the task-mode CJ" in caplog.text) == (not cj_image_override)
+
+    if lifetime == "task":
+        assert {v["name"] for v in cj_spec["volumes"]} == {"workspace-job", "startup-kit"}
+        assert {m["name"] for m in cj["volumeMounts"]} == {"workspace-job", "startup-kit"}
+        cj_env = {e["name"]: e for e in cj["env"]}
+        assert set(cj_env).isdisjoint({"DATASET_DIR", "API_TOKEN"})
+        deferred_names = cj_env[ENV_WORKER_CONFIG_VARS]["value"]
+        assert "$(" not in deferred_names
+        assert json.loads(deferred_names) == ["DATASET_DIR", "LABEL$(DATASET_DIR)"]
+        backend = service.get_or_create.return_value.add_job.call_args.args[0]
+        api = backend.core_v1 = PodApi()
+        identity = TaskAttemptIdentity(_TASK_JOB_ID, _TASK_SITE, "task", "train", "attempt")
+        cwd = backend.workspace_root
+        bootstrap = WorkerBootstrap(identity, cwd + "/artifacts", cwd, {"path": "unused.Compute"})
+        os.mkdir(os.path.join(backend.storage_root, "artifacts"))
+        write_bootstrap(os.path.join(backend.storage_root, "bootstrap.json"), bootstrap)
+        request = TaskLaunchRequest(
+            identity.job_id,
+            identity.site_name,
+            identity.task_id,
+            identity.attempt_id,
+            ("/cj/python", "-m", WORKER_MODULE, "--bootstrap", cwd + "/bootstrap.json", "--parent_pid", "123"),
+            cwd=cwd,
+        )
+        backend.launch_task(request)
+        spec = api.manifest["spec"]
+        container = spec["containers"][0]
+        assert len(spec["containers"]) == 1
+        assert {"hostNetwork", "hostPID", "hostIPC", "initContainers", "ephemeralContainers"}.isdisjoint(spec)
+        assert spec["restartPolicy"] == "Never"
+        assert spec["automountServiceAccountToken"] is False
+        assert spec["serviceAccountName"] == "task-no-api"
+        metadata = api.manifest["metadata"]
+        assert metadata["name"].startswith("nvft-")
+        assert metadata["namespace"] == "site"
+        assert metadata["finalizers"] == [SETTLEMENT_FINALIZER]
+        assert metadata["labels"]["workload"] == "training"
+        assert metadata["labels"]["nvflare.nvidia.com/attempt"] != "unused-attempt"
+        assert metadata["annotations"]["example.com/monitor"] == "true"
+        assert json.loads(metadata["annotations"]["nvflare.nvidia.com/task-identity"]) == list(request.identity)
+        assert container["command"] == ["/usr/local/bin/python"]
+        assert container["workingDir"] == cwd
+        assert container["ports"] == [{"name": "metrics", "containerPort": 9090}]
+        assert not container["securityContext"].get("privileged")
+        assert spec["priorityClassName"] == "training"
+        assert spec["imagePullSecrets"] == [{"name": "training-registry"}]
+        subpath = job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+        assert {m["mountPath"]: m["subPath"] for m in container["volumeMounts"] if m["name"] == "workspace"} == {
+            cwd: subpath,
+            cwd + "/local": subpath + "/local",
+        }
+        assert container["image"] == "site/study-worker"
+        assert {"name": ENV_WORKER_CONFIG_VARS, "value": deferred_names} in container["env"]
+        assert spec["nodeSelector"] == {"pool": "gpu"}
+        preference = spec["affinity"]["nodeAffinity"]["preferredDuringSchedulingIgnoredDuringExecution"][0]
+        assert preference["preference"]["matchExpressions"] == [
+            {"key": "capacity", "operator": "In", "values": ["spot"]}
+        ]
+        assert spec["tolerations"] == [{"key": "gpu", "operator": "Exists", "effect": "NoSchedule"}]
+    else:
+        spec, container = cj_spec, cj
+        service.get_or_create.assert_not_called()
+
+    volumes = {v["name"]: v for v in spec["volumes"]}
+    mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
+    for name, read_only in (("training", True), ("output", False)):
+        mount = mounts[f"/data/study-a/{name}"]
+        assert mount["readOnly"] is read_only
+        claim = {"claimName": f"{name}-pvc"}
+        if lifetime == "task" and read_only:
+            claim["readOnly"] = True
+        assert volumes[mount["name"]]["persistentVolumeClaim"] == claim
+    secret_mount = mounts["/run/study"]
+    assert secret_mount["readOnly"] is True
+    assert volumes[secret_mount["name"]]["secret"] == {
+        "secretName": "study-files",
+        "items": [{"key": "ca.pem", "path": "trust.pem"}],
+    }
+    assert {"name": "DATASET_DIR", "value": "/data/study-a/training"} in container["env"]
+    assert [e for e in container["env"] if e["name"] == "API_TOKEN"] == [
+        {"name": "API_TOKEN", "valueFrom": {"secretKeyRef": {"name": "study-auth", "key": "token"}}}
+    ]
+
+
+@pytest.mark.parametrize(
+    "study_config, error",
+    [
+        ("datasets: {training: {source: existing-pvc, mode: ro}}", "jobs PVC"),
+        (
+            f"secret_mounts: {{bundle: {{source: data, mount_path: /{os.path.realpath('/var/tmp/nvflare/workspace/local')}}}}}",
+            "overlaps the worker workspace",
+        ),
+        ("secret_env: {NVIDIA_VISIBLE_DEVICES: {source: config, key: gpu}}", "reserved names"),
+        ("worker_pod_template: {spec: {hostNetwork: true}}", "one isolated container"),
+        ("worker_pod_template: {spec: {containers: [{}, {}]}}", "one isolated container"),
+        ("worker_pod_template: {spec: {containers: [{env: {}}]}}", "cannot configure spec.containers[0].env"),
+        (
+            "worker_pod_template: {metadata: {annotations: "
+            "{container.apparmor.security.beta.kubernetes.io/nvflare-task: unconfined}}}",
+            "cannot configure legacy security annotations",
+        ),
+        (
+            "worker_pod_template: {spec: {containers: [{ports: [{containerPort: 9090, hostPort: 9090}]}]}}",
+            "cannot publish ports on the host",
+        ),
+        (
+            "worker_pod_template: {spec: {volumes: [{name: extra, persistentVolumeClaim: {claimName: existing-pvc}}]}}",
+            "cannot configure spec.volumes",
+        ),
+        (
+            "worker_pod_template: {spec: {containers: [{volumeMounts: [{name: workspace, mountPath: /elsewhere}]}]}}",
+            "cannot configure spec.containers[0].volumeMounts",
+        ),
+    ],
+)
+def test_invalid_study_worker_settings_prevent_cj_submission(tmp_path, monkeypatch, caplog, study_config, error):
+    launcher, fl_ctx, meta, pvc_root = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    meta[JobMetaKey.STUDY.value] = "study-a"
+    (tmp_path / "local" / "study_runtime.yaml").write_text(
+        f"format_version: 2\nstudies:\n  study-a:\n    {study_config}\n"
+    )
+
+    handle, service, _ = _launch_cp_job(launcher, meta, fl_ctx)
+    assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+    assert error in caplog.text
+    launcher.core_v1.delete_namespaced_secret.assert_called_once_with(name="cj-credentials", namespace="site")
+    service.get_or_create.assert_not_called()
+    launcher.core_v1.create_namespaced_pod.assert_not_called()
+    assert not (pvc_root / job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)).exists()
+
+
+def _initialized_cj(tmp_path):
     from nvflare.app_opt.job_launcher.workspace_cell_transfer import WORKSPACE_READY_FILE
 
     handle = _make_handle(workspace_job_id="job-1")
@@ -3973,46 +4232,50 @@ def recoverable_cj(tmp_path):
     info = tmp_path.stat()
     handle.workspace_reservation = (str(tmp_path), info.st_dev, info.st_ino)
     (tmp_path / WORKSPACE_READY_FILE).touch()
-    handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle)
+    return handle
+
+
+def _monitored_cj(tmp_path, sandbox_down=True):
+    """A CJ whose monitor has observed its terminal Pod, with or without sandbox teardown."""
+    handle = _initialized_cj(tmp_path)
+    handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle, sandbox_down=sandbox_down)
     handle.wait()
     return handle
 
 
-@pytest.mark.parametrize("task_mode", [False, True], ids=["resident", "task"])
-@pytest.mark.parametrize(
-    "exit_code, cancelled, restart_expected",
-    [
-        (0, False, False),
-        (1, False, True),
-        (9, False, False),
-        (101, False, True),
-        (102, False, False),
-        (103, False, False),
-        (104, False, True),
-        (137, False, True),
-        (143, False, True),
-        (137, True, False),
-    ],
-)
-def test_cp_monitor_recovers_confirmed_cj_failures(tmp_path, task_mode, exit_code, cancelled, restart_expected):
+def _removed_after(*pods):
+    """Pod reads that return each observation once and 404 from then on."""
+    remaining = list(pods)
+
+    def read(**_kwargs):
+        if remaining:
+            return remaining.pop(0)
+        raise _FakeApiException(status=404, reason="Not Found")
+
+    return read
+
+
+@contextmanager
+def _launcher_clock(on_sleep=None):
+    """Replace the launcher's clock: time moves only when the launcher sleeps or a test sets clock.now."""
+    with patch("nvflare.app_opt.job_launcher.k8s_launcher.time") as clock:
+        clock.now = 0
+
+        def sleep(seconds):
+            clock.now += seconds
+            if on_sleep:
+                on_sleep(clock)
+
+        clock.monotonic.side_effect = lambda: clock.now
+        clock.sleep.side_effect = sleep
+        yield clock
+
+
+def _monitor_cj(handle, tmp_path):
+    """Run CP's CJ monitor to completion; return the replacement launches and the reported outcome."""
     from nvflare.apis.job_launcher_spec import JobHandleSpec
-    from nvflare.app_opt.job_launcher.workspace_cell_transfer import WORKSPACE_READY_FILE
-    from nvflare.private.defs import JobOutcomeMsgKey
     from nvflare.private.fed.client.client_executor import _RESTART_KEY, JobExecutor, _JobRestart
     from nvflare.private.fed.client.client_status import ClientStatus
-
-    handle = _make_handle(workspace_job_id="job-1")
-    handle.pod_uid = "cj-uid"
-    info = tmp_path.stat()
-    handle.workspace_reservation = (str(tmp_path), info.st_dev, info.st_ino)
-    (tmp_path / WORKSPACE_READY_FILE).touch()
-    handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle, exit_code=exit_code)
-    if task_mode:
-        handle.task_owner = Mock()
-        handle.task_owner.backend.cleanup_timeout = 1
-        handle.task_owner.thread.is_alive.return_value = False
-    if cancelled:
-        handle.terminate()
 
     client, ctx = MagicMock(), _make_launch_fl_ctx()
     executor = JobExecutor(client, "startup")
@@ -4032,16 +4295,128 @@ def test_cp_monitor_recovers_confirmed_cj_failures(tmp_path, task_mode, exit_cod
     executor._launch_job = Mock(side_effect=launch)
     # An abrupt CJ exit leaves no process.rc in CP's separate private workspace.
     executor._wait_child_process_finish(client, "job-1", None, None, None, str(tmp_path / "cp"), ctx)
-    assert executor._launch_job.call_count == int(restart_expected)
     assert not executor.run_processes
     assert ctx.get_prop(FLContextKey.JOB_RESTART_HANDLE) is None
-    outcome = client.send_request_before_shutdown.call_args.kwargs["request"].payload
+    return executor._launch_job.call_count, client.send_request_before_shutdown.call_args.kwargs["request"].payload
+
+
+@pytest.fixture
+def recoverable_cj(tmp_path):
+    return _monitored_cj(tmp_path)
+
+
+@pytest.mark.parametrize("task_mode", [False, True], ids=["resident", "task"])
+@pytest.mark.parametrize(
+    "exit_code, cancelled, restart_expected",
+    [
+        (0, False, False),
+        (1, False, True),
+        (9, False, False),
+        (101, False, True),
+        (102, False, False),
+        (103, False, False),
+        (104, False, True),
+        (137, False, True),
+        (143, False, True),
+        (137, True, False),
+    ],
+)
+def test_cp_monitor_recovers_confirmed_cj_failures(tmp_path, task_mode, exit_code, cancelled, restart_expected):
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    handle = _initialized_cj(tmp_path)
+    handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle, exit_code=exit_code)
+    if task_mode:
+        handle.task_owner = Mock()
+        handle.task_owner.backend.cleanup_timeout = 1
+        handle.task_owner.thread.is_alive.return_value = False
+    if cancelled:
+        handle.terminate()
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == int(restart_expected)
     assert outcome[JobOutcomeMsgKey.CODE] == (9 if cancelled else 0 if restart_expected else exit_code)
 
 
+@pytest.mark.parametrize("task_mode", [False, True], ids=["resident", "task"])
+@pytest.mark.parametrize("shutdown_observed", [True, False], ids=["shutdown-observed", "shutdown-unobserved"])
+def test_cp_monitor_replaces_a_removed_cj_only_after_observing_its_shutdown(tmp_path, task_mode, shutdown_observed):
+    # A Pod removed outside FLARE is never an abort. It is replaced only when CP
+    # observed the kubelet's shutdown evidence before the Pod object disappeared.
+    from nvflare.private.defs import JobOutcomeMsgKey
+    from nvflare.private.fed.client.client_executor import REPORTABLE_JOB_FAILURES
+
+    handle = _initialized_cj(tmp_path)
+    observed = [_exited_cj(handle)] if shutdown_observed else []
+    handle.api_instance.read_namespaced_pod.side_effect = _removed_after(*observed)
+    if task_mode:
+        handle.task_owner = Mock()
+        handle.task_owner.backend.cleanup_timeout = 1
+        handle.task_owner.thread.is_alive.return_value = False
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == int(shutdown_observed)
+    if shutdown_observed:
+        assert outcome[JobOutcomeMsgKey.CODE] == JobReturnCode.SUCCESS
+    else:
+        assert outcome[JobOutcomeMsgKey.CODE] == ProcessExitCode.INFRASTRUCTURE_ERROR
+        assert outcome[JobOutcomeMsgKey.REASON] == REPORTABLE_JOB_FAILURES[ProcessExitCode.INFRASTRUCTURE_ERROR]
+    handle.api_instance.delete_namespaced_pod.assert_not_called()
+
+
+def _evicted_cj(handle, sandbox_down=True, exit_code=137):
+    pod = _exited_cj(handle, sandbox_down=sandbox_down, exit_code=exit_code or 137)
+    pod.status.reason = "Evicted"
+    if exit_code is None:
+        running = SimpleNamespace(name=handle._job_container_name, state=SimpleNamespace(terminated=None))
+        pod.status.container_statuses = [running]
+    return pod
+
+
+@pytest.mark.parametrize("recoverable", [True, False], ids=["recoverable", "uninitialized-workspace"])
+@pytest.mark.parametrize("first_exit", [None, 137, 143], ids=["container-running", "sigkill", "sigterm"])
+def test_cp_monitor_treats_an_evicted_cj_as_lost_infrastructure(tmp_path, recoverable, first_exit):
+    # The kubelet reports Failed/Evicted before it stops the container, so CP's first
+    # read may or may not carry the signal exit. The outcome must not depend on which.
+    from itertools import chain, repeat
+
+    from nvflare.app_opt.job_launcher.workspace_cell_transfer import WORKSPACE_READY_FILE
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    handle = _initialized_cj(tmp_path)
+    first = _evicted_cj(handle, sandbox_down=False, exit_code=first_exit)
+    settled = _evicted_cj(handle, exit_code=first_exit or 137)
+    handle.api_instance.read_namespaced_pod.side_effect = chain([first], repeat(settled))
+    if not recoverable:
+        (tmp_path / WORKSPACE_READY_FILE).unlink()
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == int(recoverable)
+    assert outcome[JobOutcomeMsgKey.CODE] == (
+        JobReturnCode.SUCCESS if recoverable else ProcessExitCode.INFRASTRUCTURE_ERROR
+    )
+    handle.api_instance.delete_namespaced_pod.assert_not_called()
+
+
 @pytest.mark.parametrize(
-    "fault", ["ephemeral", "uninitialized", "node-lost", "missing", "api-error", "different-uid", "cancelled"]
+    "exit_code, cancelled, expected",
+    [(ProcessExitCode.CONFIG_ERROR, False, ProcessExitCode.CONFIG_ERROR), (137, True, JobReturnCode.ABORTED)],
+    ids=["flare-exit-code", "flare-stop"],
 )
+def test_cp_monitor_keeps_what_flare_knows_about_an_evicted_cj(tmp_path, exit_code, cancelled, expected):
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    handle = _initialized_cj(tmp_path)
+    handle.api_instance.read_namespaced_pod.return_value = _evicted_cj(handle, exit_code=exit_code)
+    if cancelled:
+        handle.terminate()
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == 0
+    assert outcome[JobOutcomeMsgKey.CODE] == expected
+
+
+@pytest.mark.parametrize("fault", ["ephemeral", "uninitialized", "node-lost", "different-uid", "cancelled"])
 def test_recovery_requires_durable_initialized_workspace_and_confirmed_cj(recoverable_cj, tmp_path, fault):
     from nvflare.app_opt.job_launcher.workspace_cell_transfer import WORKSPACE_READY_FILE
 
@@ -4055,34 +4430,79 @@ def test_recovery_requires_durable_initialized_workspace_and_confirmed_cj(recove
         pod.status.reason = "NodeLost"
     elif fault == "different-uid":
         pod.metadata.uid = "replacement"
-    elif fault == "cancelled":
-        handle.terminate()
     else:
-        handle.api_instance.read_namespaced_pod.side_effect = _FakeApiException(
-            status=404 if fault == "missing" else 503
-        )
+        handle.terminate()
     assert handle.can_restart() is False
+
+
+@pytest.mark.parametrize("shutdown_observed", [True, False])
+def test_recovery_after_pod_removal_requires_previously_observed_shutdown(tmp_path, shutdown_observed):
+    # The monitor saw the terminal Pod with or without sandbox teardown; the
+    # recovery reread then finds the Pod gone. A 404 alone must not authorize restart.
+    handle = _monitored_cj(tmp_path, sandbox_down=shutdown_observed)
+    handle.api_instance.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
+    assert handle.can_restart() is shutdown_observed
+
+
+@pytest.mark.parametrize("api_recovers", [True, False])
+def test_recovery_keeps_observing_through_api_errors_within_cleanup_bound(recoverable_cj, api_recovers):
+    # An API outage is neither proof of shutdown nor a reason to give up early.
+    # Evidence seen before the outage still needs a definitive read to be used.
+    handle = recoverable_cj
+    pod = handle.api_instance.read_namespaced_pod.return_value
+    outage = _FakeApiException(status=503, reason="Service Unavailable")
+    handle.api_instance.read_namespaced_pod.side_effect = [outage, pod] if api_recovers else outage
+    with _launcher_clock() as clock:
+        assert handle.can_restart() is api_recovers
+    # A resident CJ gets the default 60-second bound.
+    assert clock.now == (1 if api_recovers else 60)
+
+
+@pytest.mark.parametrize("second_read", ["late-success", "error"])
+def test_recovery_is_bounded_by_the_cleanup_timeout(recoverable_cj, second_read):
+    # Neither a Pod read nor a poll sleep may outlast the bound, and a read that
+    # only succeeds after it does not authorize replacement.
+    handle = recoverable_cj
+    owner = handle.task_owner = Mock()
+    owner.backend.cleanup_timeout = 1.5
+    owner.thread.is_alive.return_value = False
+    pod = handle.api_instance.read_namespaced_pod.return_value
+    request_timeouts = []
+    with _launcher_clock() as clock:
+
+        def read(_request_timeout, **_kwargs):
+            request_timeouts.append(_request_timeout)
+            if len(request_timeouts) == 1 or second_read == "error":
+                raise _FakeApiException(status=503, reason="Service Unavailable")
+            clock.now = 5
+            return pod
+
+        handle.api_instance.read_namespaced_pod.side_effect = read
+        assert handle.can_restart() is False
+    assert request_timeouts == [1.5, 0.5]
+    sleeps = [call.args[0] for call in clock.sleep.call_args_list]
+    assert sleeps == ([1] if second_read == "late-success" else [1, 0.5])
 
 
 @pytest.mark.parametrize("outcome", ["settled", "timeout", "cancelled"])
 @pytest.mark.parametrize("order", ["worker-first", "cj-first", "together"])
-def test_recovery_waits_for_cj_sandbox_and_cp_owned_tasks(recoverable_cj, monkeypatch, outcome, order):
-    handle = recoverable_cj
+def test_recovery_waits_for_cj_sandbox_and_cp_owned_tasks(tmp_path, outcome, order):
+    handle = _monitored_cj(tmp_path, sandbox_down=order == "cj-first")
     owner = handle.task_owner = Mock()
-    owner.backend.cleanup_timeout = 1
+    owner.backend.cleanup_timeout = 5
     owner.thread.is_alive.return_value = order != "worker-first"
-    pod = handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle, sandbox_down=order == "cj-first")
+    pod = handle.api_instance.read_namespaced_pod.return_value
 
-    def advance(_):
+    def advance(clock):
         if outcome == "settled":
             pod.status.conditions[0].status = "False"
             owner.thread.is_alive.return_value = False
         elif outcome == "cancelled":
             handle.terminate()
+        else:
+            clock.now = 60
 
-    with patch("nvflare.app_opt.job_launcher.k8s_launcher.time") as clock:
-        clock.monotonic.side_effect = [0, 0, 2]
-        clock.sleep.side_effect = advance
+    with _launcher_clock(on_sleep=advance) as clock:
         assert handle.can_restart() == (outcome == "settled")
         clock.sleep.assert_called_once()
 
