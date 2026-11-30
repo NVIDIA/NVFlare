@@ -61,10 +61,8 @@ These options configure task execution. A training script that retains local
 state across tasks must also implement checkpoint restoration, as described
 below.
 
-Task-lifetime export checks every configured server workflow and component,
-including unused components. Components declare restrictions through
-``FLComponent.task_lifetime_unsupported_reason()``. Remove job-only components
-from a task-lifetime job configuration.
+Task-lifetime export checks restrictions declared by configured server workflows
+and components through ``FLComponent.task_lifetime_unsupported_reason()``.
 
 .. list-table:: Recipe execution-lifetime options
    :header-rows: 1
