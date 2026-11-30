@@ -327,6 +327,9 @@ def test_heartbeat_after_server_restart_restores_org_from_direct_mtls_peer():
             "relay-1.site-a",
             lambda: _make_heartbeat_request("relay-1", _make_peer_cert("relay-1", "org_relay")),
         ),
+        # Each relay guard alone, with a peer certificate that would otherwise pass the CN check.
+        ("relay-1.site-a", lambda: _make_heartbeat_request("site-a", _make_peer_cert("site-a", "org_a"))),
+        ("site-a", lambda: _make_heartbeat_request("relay-1", _make_peer_cert("site-a", "org_a"))),
         ("site-a", lambda: _make_heartbeat_request("site-a", _make_peer_cert("site-b", "org_b"))),
         (
             "site-a",
@@ -343,7 +346,15 @@ def test_heartbeat_after_server_restart_restores_org_from_direct_mtls_peer():
         ),
         ("site-a", lambda: None),
     ],
-    ids=["relayed", "peer-cn-mismatch", "tls-without-client-cert", "insecure", "no-request"],
+    ids=[
+        "relayed",
+        "origin-not-the-client",
+        "endpoint-not-the-client",
+        "peer-cn-mismatch",
+        "tls-without-client-cert",
+        "insecure",
+        "no-request",
+    ],
 )
 def test_heartbeat_reactivation_takes_org_only_from_the_clients_own_mtls_cert(client_fqcn, request_factory):
     manager = ClientManager(project_name="project")
