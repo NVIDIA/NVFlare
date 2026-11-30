@@ -772,7 +772,7 @@ class SimulatorClientRunner(FLComponent):
             if client is not None:
                 with lock:
                     self.fatal_clients.add(client.client_name)
-                    if task_name == RunnerTask.END_RUN:
+                    if task_name == RunnerTask.END_RUN and client.client_name not in self.clients_finished_end_run:
                         self.clients_failed_end_run.add(client.client_name)
                     client.simulate_running = False
 

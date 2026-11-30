@@ -468,6 +468,34 @@ def test_bookkeeping_error_releases_reservation_and_is_logged(client_scheduler, 
     assert not any(c.simulate_running for c in clients)
 
 
+def test_outer_bookkeeping_error_preserves_confirmed_shutdown(client_scheduler, monkeypatch):
+    runner, clients, lock = client_scheduler
+
+    class FailsOnce(set):
+        def add(self, name):
+            if not self:
+                super().add(name)
+                raise RuntimeError("failure accounting interrupted")
+            super().add(name)
+
+    runner.fatal_clients = FailsOnce()
+
+    def task(client, *args, task_name, **kwargs):
+        if client is clients[0]:
+            return True, client.client_name
+        assert task_name == RunnerTask.END_RUN
+        runner.clients_finished_end_run.add(client.client_name)
+        return True, None
+
+    monkeypatch.setattr(runner, "do_one_task", task)
+    runner.run_client_thread(1, None, lock, True)
+
+    assert runner.clients_finished_end_run == {"site-1", "site-2"}
+    assert runner.fatal_clients == {"site-2"}
+    assert not runner.clients_failed_end_run
+    assert not any(c.simulate_running for c in clients)
+
+
 def test_busy_pool_keeps_current_worker_without_spinning(client_task_boundary):
     runner, clients, lock, client, process, conn = client_task_boundary
     for candidate in clients:

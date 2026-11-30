@@ -1176,7 +1176,11 @@ class ClientRunner(TBI):
         return make_reply(ReturnCode.OK)
 
     def end_run_events_sequence(self) -> bool:
-        """Run shutdown events and report whether handlers completed without errors or new panics."""
+        """Run shutdown events and report whether their handlers succeeded.
+
+        Handlers must wait for delegated finalization and report errors through
+        their supplied FLContext or by raising before returning.
+        """
         # Attribute panics by dispatch thread or the context supplied to shutdown handlers.
         self._end_run_state.panicked = False
         with self.engine.new_context() as fl_ctx:
@@ -1259,13 +1263,13 @@ class ClientRunner(TBI):
                 )
         elif event_type == EventType.FATAL_SYSTEM_ERROR:
             # Tasks, background monitors, and shutdown handlers can call system_panic().
-            self._end_run_state.panicked = True
-            fl_ctx.set_prop(_END_RUN_PANIC, True, private=True, sticky=False)
             reason = fl_ctx.get_prop(key=FLContextKey.EVENT_DATA, default="")
             self.log_error(fl_ctx, "Stopped ClientRunner due to FATAL_SYSTEM_ERROR: {}".format(reason))
             fl_ctx.set_prop(key=FLContextKey.FATAL_SYSTEM_ERROR, value=True, private=True, sticky=True)
             self._run_abort_requested = True
             self.run_abort_signal.trigger(True)
+            self._end_run_state.panicked = True
+            fl_ctx.set_prop(_END_RUN_PANIC, True, private=True, sticky=False)
 
     def _handle_end_run(self, topic: str, request: Shareable, fl_ctx: FLContext) -> Shareable:
         # This happens when the controller on server asks the client to end the job.
