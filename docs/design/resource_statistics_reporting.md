@@ -358,6 +358,50 @@ Status-only recovery without archive publication may leave no summary. This
 protocol does not implement automatic job recovery or durable report delivery.
 Unpublished child files cannot replace a committed server summary.
 
+### Completion and client cleanup lifecycle
+
+The normal startup path is shown below. Server finalization and client cleanup
+proceed independently after the parent selects the verdict.
+
+```mermaid
+flowchart TD
+    A[SUBMITTED] --> B[DISPATCHED]
+    B --> C[RUNNING]
+    C --> D[SJ reports terminal status or exits]
+    D --> E[CJ outcomes lose authority to change the verdict]
+    E --> F[After SJ exit, parent selects terminal verdict]
+
+    subgraph Server["Server finalization"]
+        G[Freeze statistics already received]
+        G --> H["Archive workspace<br/>Stored status remains RUNNING"]
+        H --> I["Publish FINISHED:* status"]
+        I --> J[Release scheduler slot]
+    end
+
+    subgraph Clients["Client cleanup"]
+        K{Selected verdict}
+        K -->|Successful| L[Allow local END_RUN cleanup]
+        L --> M{CJ exits within fixed 60-second window?}
+        M -->|Yes| N[Confirm cleanup and release client resources]
+        M -->|No| O[Resume normal orphan cancellation]
+        K -->|Failed or aborted| P[Cancel clients immediately]
+        O -->|Once cleanup confirmed| N
+        P -->|Once cleanup confirmed| N
+    end
+
+    F --> G
+    F --> K
+```
+
+- The cleanup deadline starts at the parent's first successful-completion
+  observation, which may precede verdict selection or running-job registration.
+  Repeated heartbeats and slow archival cannot extend it.
+- An administrative abort accepted before verdict selection is preserved. An
+  abort after selection, while archival/publication is pending, returns
+  `job_finishing` for bounded Session retries.
+- Reports received after statistics closure cannot reopen the verdict or archive.
+  The client cleanup window does not delay terminal publication.
+
 ## Authorized reads and derived totals
 
 The Session API exposes `Session.get_job_resources(job_id, site=None)` and
