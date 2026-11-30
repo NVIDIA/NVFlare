@@ -14,6 +14,7 @@
 
 """Workflow compatibility checks for task-lifetime job export."""
 
+from nvflare.app_common.aggregators.lazy import LazyAggregator
 from nvflare.app_common.workflows.cross_site_eval import CrossSiteEval
 from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.app_common.workflows.scaffold import Scaffold
@@ -30,6 +31,11 @@ def validate_task_workflows(server_app: ServerAppConfig):
         if isinstance(controller, ScatterAndGather):
             # ScatterAndGather resolves its aggregator from the server components at startup.
             aggregators.append(server_app.components.get(controller.aggregator_id))
+
+        # LazyAggregator resolves one underlying component and rejects nested wrappers.
+        for aggregator in aggregators.copy():
+            if isinstance(aggregator, LazyAggregator):
+                aggregators.append(server_app.components.get(aggregator.aggregator_id))
 
         reason = None
         if isinstance(controller, (Scaffold, ScatterAndGatherScaffold)):
