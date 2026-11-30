@@ -65,7 +65,7 @@ class TestCrossSiteModelEvalPaths:
         assert os.path.isdir(os.path.join(run_dir, AppConstants.CROSS_VAL_DIR, AppConstants.CROSS_VAL_RESULTS_DIR_NAME))
 
     @pytest.mark.parametrize("key", ["normal", "/../../outside"])
-    def test_collection_model_paths_stay_under_output_dir(self, tmp_path, key):
+    def test_collection_model_paths_stay_under_output_dir(self, tmp_path, key, isolated_fobs):
         models_dir = tmp_path / "models"
         # Traversal through the authenticated site prefix requires this existing directory.
         (models_dir / "site-1.").mkdir(parents=True)
@@ -91,7 +91,7 @@ _METRIC = "private-metric"
 
 
 @pytest.fixture
-def evaluation_result_audit(tmp_path, monkeypatch):
+def evaluation_result_audit(tmp_path, monkeypatch, isolated_fobs):
     path = tmp_path / "audit.jsonl"
     writer = Auditor(str(path))
     monkeypatch.setattr(AuditService, "the_auditor", writer)

@@ -36,7 +36,7 @@ def audit_path(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def evaluation_result(tmp_path, monkeypatch):
+def evaluation_result(tmp_path, monkeypatch, isolated_fobs):
     controller = CrossSiteEval()
     controller.fl_ctx = FLContextManager(identity_name="server", job_id="evaluation-job").new_context()
     monkeypatch.setattr(controller, "info", Mock())
