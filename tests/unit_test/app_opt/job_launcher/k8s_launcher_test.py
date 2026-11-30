@@ -3701,8 +3701,66 @@ class TestK8sCredentialTransport:
             handle = launcher.launch_job(_make_launch_job_meta(), _make_cred_fl_ctx())
             assert handle.terminal_state is JobState.TERMINATED
             mock_api.delete_namespaced_secret.assert_called_once_with(
-                name=_EXPECTED_CRED_SECRET_NAME, namespace="test-ns"
+                name=_EXPECTED_CRED_SECRET_NAME,
+                namespace="test-ns",
+                body={"preconditions": {"uid": "cred-uid"}},
+                _request_timeout=10.0,
             )
+        finally:
+            _exit_patches(patches)
+
+    @pytest.mark.parametrize("fault", ["python-path", "manifest"])
+    def test_pre_handle_validation_failure_never_creates_credentials(self, fault):
+        patches = _make_k8s_launcher_patches()
+        launcher, api = self._setup(patches)
+        meta = _make_launch_job_meta()
+        if fault == "python-path":
+            meta[JobMetaKey.JOB_LAUNCHER_SPEC.value]["site-1"]["k8s"]["python_path"] = ""
+        try:
+            with patch("nvflare.app_opt.job_launcher.k8s_launcher.build_pod_manifest") as manifest:
+                manifest.side_effect = ValueError("invalid Pod manifest")
+                expected = "python_path" if fault == "python-path" else "invalid Pod manifest"
+                with pytest.raises((RuntimeError, ValueError), match=expected):
+                    launcher.launch_job(meta, _make_cred_fl_ctx())
+            assert _cred_secret_bodies(api) == []
+            api.delete_namespaced_secret.assert_not_called()
+            api.create_namespaced_pod.assert_not_called()
+            self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
+        finally:
+            _exit_patches(patches)
+
+    def test_uncertain_secret_create_keeps_owner_without_guessing_secret_uid(self):
+        patches = _make_k8s_launcher_patches()
+        launcher, api = self._setup(patches)
+
+        def create_secret(namespace, body):
+            if body["metadata"]["name"] == _EXPECTED_CRED_SECRET_NAME:
+                raise ConnectionError("lost Secret create reply")
+            return SimpleNamespace(metadata=SimpleNamespace(uid="startup-secret"))
+
+        api.create_namespaced_secret.side_effect = create_secret
+        api.read_namespaced_secret.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(uid="unowned-secret", owner_references=[])
+        )
+        context = _make_cred_fl_ctx()
+        published = []
+        context.set_prop(FLContextKey.JOB_HANDLE_CALLBACK, published.append, private=True, sticky=False)
+        try:
+            handle = launcher.launch_job(_make_launch_job_meta(), context)
+            assert published == [handle]
+            assert handle.credential_secret_name == _EXPECTED_CRED_SECRET_NAME
+            assert handle.credential_secret_uid is None
+            with _launcher_clock(), pytest.raises(TimeoutError):
+                handle.wait()
+            api.delete_namespaced_secret.assert_not_called()
+            api.create_namespaced_pod.assert_not_called()
+            api.read_namespaced_pod.assert_not_called()
+            self.mock_transfer.remove_job.assert_not_called()
+            # Only confirmed absence can retire an unidentifiable Secret automatically.
+            api.read_namespaced_secret.side_effect = _FakeApiException(status=404)
+            handle.wait()
+            assert handle.poll() == JobReturnCode.EXCEPTION
+            self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
         finally:
             _exit_patches(patches)
 
@@ -4248,7 +4306,9 @@ def test_invalid_study_worker_settings_prevent_cj_submission(tmp_path, monkeypat
     handle, service, _ = _launch_cp_job(launcher, meta, fl_ctx)
     assert handle.terminal_return_code == JobReturnCode.EXCEPTION
     assert error in caplog.text
-    launcher.core_v1.delete_namespaced_secret.assert_called_once_with(name="cj-credentials", namespace="site")
+    launcher.core_v1.delete_namespaced_secret.assert_called_once_with(
+        name="cj-credentials", namespace="site", body={"preconditions": {"uid": "cred-uid"}}, _request_timeout=10.0
+    )
     service.get_or_create.assert_not_called()
     launcher.core_v1.create_namespaced_pod.assert_not_called()
     assert not (pvc_root / job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)).exists()
@@ -5331,3 +5391,136 @@ def test_server_abort_keeps_real_cj_registration_until_late_settlement(tmp_path,
     assert "job-1" not in engine.run_processes
     assert handle.poll() == JobReturnCode.ABORTED
     api.delete_namespaced_secret.assert_called_once()
+
+
+@pytest.mark.parametrize("create_status", [403, 422, 429])
+@pytest.mark.parametrize("cleanup_operation", ["read", "delete"])
+@pytest.mark.parametrize("cleanup_error", [_FakeApiException(status=503), ConnectionError("API outage")])
+def test_rejected_cj_create_retains_credential_cleanup_until_api_recovers(
+    tmp_path, monkeypatch, create_status, cleanup_operation, cleanup_error
+):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = _FakeApiException(status=create_status)
+    cleanup_api = getattr(api, f"{cleanup_operation}_namespaced_secret")
+    cleanup_api.side_effect = cleanup_error
+    published = []
+    context.set_prop(FLContextKey.JOB_HANDLE_CALLBACK, published.append, private=True, sticky=False)
+
+    handle, service, transfer = _launch_cp_job(launcher, meta, context)
+    owner = service.get_or_create.return_value.add_job.return_value
+    workspace_transfer = transfer.get_or_create.return_value
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert published == [handle]
+    assert handle.pod_uid is None
+    assert handle.credential_secret_name == "cj-credentials"
+    assert handle.credential_secret_uid == "cred-uid"
+    owner.close.assert_called()
+    owner.release.assert_not_called()
+    workspace_transfer.remove_job.assert_not_called()
+    with _launcher_clock() as clock, pytest.raises(TimeoutError):
+        handle.wait()
+    assert clock.now == 60
+    api.read_namespaced_pod.assert_not_called()
+    api.delete_namespaced_pod.assert_not_called()
+    api.patch_namespaced_pod.assert_not_called()
+    if cleanup_operation == "read":
+        api.delete_namespaced_secret.assert_not_called()
+    else:
+        assert all(
+            call.kwargs["body"] == {"preconditions": {"uid": "cred-uid"}}
+            for call in api.delete_namespaced_secret.call_args_list
+        )
+
+    cleanup_api.side_effect = None
+    handle.wait()
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    assert handle.credential_secret_name is None
+    owner.release.assert_called_once()
+    workspace_transfer.remove_job.assert_called_once_with(_TASK_JOB_ID)
+    deletes = api.delete_namespaced_secret.call_count
+    handle.wait()
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    assert api.delete_namespaced_secret.call_count == deletes
+    api.read_namespaced_pod.assert_not_called()
+    api.delete_namespaced_secret.assert_called_with(
+        name="cj-credentials", namespace="site", body={"preconditions": {"uid": "cred-uid"}}, _request_timeout=10.0
+    )
+
+
+def test_rejected_cj_create_does_not_delete_replacement_credentials(tmp_path, monkeypatch):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = _FakeApiException(status=403)
+    api.delete_namespaced_secret.side_effect = ConnectionError()
+    handle, service, transfer = _launch_cp_job(launcher, meta, context)
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    api.delete_namespaced_secret.assert_called_with(
+        name="cj-credentials", namespace="site", body={"preconditions": {"uid": "cred-uid"}}, _request_timeout=10.0
+    )
+    api.delete_namespaced_secret.reset_mock()
+    api.read_namespaced_secret.return_value.metadata.uid = "replacement-secret"
+    with _launcher_clock(), pytest.raises(TimeoutError):
+        handle.wait()
+    assert handle.credential_secret_uid == "cred-uid"
+    api.delete_namespaced_secret.assert_not_called()
+    service.get_or_create.return_value.add_job.return_value.release.assert_not_called()
+    transfer.get_or_create.return_value.remove_job.assert_not_called()
+    # A later authoritative absence can finish cleanup without deleting the replacement.
+    api.read_namespaced_secret.side_effect = _FakeApiException(status=404)
+    handle.wait()
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    api.delete_namespaced_secret.assert_not_called()
+    service.get_or_create.return_value.add_job.return_value.release.assert_called_once()
+    transfer.get_or_create.return_value.remove_job.assert_called_once_with(_TASK_JOB_ID)
+
+
+def test_cp_monitor_retains_rejected_cj_until_credential_cleanup_recovers(tmp_path, monkeypatch):
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = _FakeApiException(status=403)
+    api.delete_namespaced_secret.side_effect = ConnectionError()
+    handle, service, transfer = _launch_cp_job(launcher, meta, context)
+    owner = service.get_or_create.return_value.add_job.return_value
+    workspace_transfer = transfer.get_or_create.return_value
+    pending = []
+
+    def recover_api(executor):
+        pending.append(True)
+        assert executor.run_processes["job-1"][RunProcessKey.JOB_HANDLE] is handle
+        assert handle.credential_secret_uid == "cred-uid"
+        owner.release.assert_not_called()
+        workspace_transfer.remove_job.assert_not_called()
+        api.delete_namespaced_secret.side_effect = None
+
+    with _launcher_clock():
+        launches, outcome = _monitor_cj(handle, tmp_path, on_pending=recover_api)
+    assert pending == [True]
+    assert launches == 0
+    assert outcome[JobOutcomeMsgKey.CODE] == JobReturnCode.EXCEPTION
+    owner.release.assert_called_once()
+    workspace_transfer.remove_job.assert_called_once_with(_TASK_JOB_ID)
+    api.read_namespaced_pod.assert_not_called()
+
+
+@pytest.mark.parametrize("missing_at", ["read", "delete"])
+def test_rejected_cj_create_accepts_confirmed_missing_credentials(tmp_path, monkeypatch, missing_at):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = _FakeApiException(status=403)
+    getattr(api, f"{missing_at}_namespaced_secret").side_effect = _FakeApiException(status=404)
+    handle, service, transfer = _launch_cp_job(launcher, meta, context)
+    handle.wait()
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    assert handle.credential_secret_name is None
+    service.get_or_create.return_value.add_job.return_value.release.assert_called_once()
+    transfer.get_or_create.return_value.remove_job.assert_called_once_with(_TASK_JOB_ID)
+    api.read_namespaced_pod.assert_not_called()
+    if missing_at == "read":
+        api.delete_namespaced_secret.assert_not_called()
+    else:
+        api.delete_namespaced_secret.assert_called_once_with(
+            name="cj-credentials", namespace="site", body={"preconditions": {"uid": "cred-uid"}}, _request_timeout=10.0
+        )

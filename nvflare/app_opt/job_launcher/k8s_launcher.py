@@ -592,16 +592,21 @@ class K8sJobHandle(JobHandleSpec):
     def _poll(self, deadline=None):
         with self._lock:
             if not self._resources_released:
-                pod = self._query_pod(deadline)
-                if pod is not None:
-                    pod_phase = self._get_pod_phase(pod)
-                    if pod_phase in (PodPhase.SUCCEEDED.value, PodPhase.FAILED.value):
-                        self._record_terminal_state(pod, pod_phase)
-                    elif not self._termination_requested:
-                        self._handle_starting_pod(pod, pod_phase)
-                    if self._termination_requested:
-                        self._delete_pod(deadline)
-                    self._finish_cleanup(pod, deadline)
+                if self._shutdown_confirmed and self.pod_uid is None:
+                    # Definitive create rejection proves there is no Pod to observe,
+                    # but its unowned credential Secret can still need API retries.
+                    self._finish_cleanup(None, deadline)
+                else:
+                    pod = self._query_pod(deadline)
+                    if pod is not None:
+                        pod_phase = self._get_pod_phase(pod)
+                        if pod_phase in (PodPhase.SUCCEEDED.value, PodPhase.FAILED.value):
+                            self._record_terminal_state(pod, pod_phase)
+                        elif not self._termination_requested:
+                            self._handle_starting_pod(pod, pod_phase)
+                        if self._termination_requested:
+                            self._delete_pod(deadline)
+                        self._finish_cleanup(pod, deadline)
             if self._resources_released:
                 return self._get_return_code(self.terminal_state)
             return JobReturnCode.UNKNOWN
@@ -1075,9 +1080,10 @@ class K8sJobLauncher(JobLauncherSpec):
     def _ensure_job_credential_secret(self, pod_name: str, credential_env: dict) -> tuple[str, str]:
         """Create (or replace) the per-job Secret carrying bootstrap credentials.
 
-        Lifecycle: the job handle deletes it when the job reaches a terminal state; a
-        launch failure before pod creation deletes it immediately; the pod ownerReference
-        set after pod creation makes Kubernetes GC the backstop if the parent dies first.
+        The job handle retries UID-fenced deletion after confirmed shutdown or
+        definitive Pod creation rejection. The pod ownerReference set after creation
+        makes Kubernetes GC a backstop if the parent dies first; rejected creates
+        have no Pod owner, so their handle must retain credential cleanup ownership.
         """
         return self._create_or_replace_secret(
             f"nvflare-cred-{pod_name}", {"stringData": credential_env}, return_uid=True
@@ -1244,7 +1250,7 @@ class K8sJobLauncher(JobLauncherSpec):
                 # the pod's bootstrap cell needs the credential before the run dir is downloaded
                 credential_env[JobProcessEnv.JOB_CERT] = job_cert[0].decode("ascii")
                 credential_env[JobProcessEnv.JOB_KEY] = job_cert[1].decode("ascii")
-            credential_secret_name, credential_secret_uid = self._ensure_job_credential_secret(pod_name, credential_env)
+            planned_credential_secret_name = f"nvflare-cred-{pod_name}"
 
             env[ENV_WORKSPACE_OWNER_FQCN] = workspace_transfer.owner_fqcn
 
@@ -1270,7 +1276,9 @@ class K8sJobLauncher(JobLauncherSpec):
                 "module_args": self.get_module_args(job_id, fl_ctx),
                 "env": env,
             }
-            secret_env_refs = [{"name": name, "source": credential_secret_name, "key": name} for name in credential_env]
+            secret_env_refs = [
+                {"name": name, "source": planned_credential_secret_name, "key": name} for name in credential_env
+            ]
             secret_env_refs.extend(study_secret_env)
             if pod_manifest_template is not None:
                 # Credential secretKeyRefs attach to every job, so a multi-container
@@ -1324,9 +1332,13 @@ class K8sJobLauncher(JobLauncherSpec):
                 workspace_job_id=raw_job_id,
                 pod_name=pod_name,
                 pod_manifest_template=pod_manifest_template,
-                credential_secret_name=credential_secret_name,
-                credential_secret_uid=credential_secret_uid,
+                credential_secret_name=planned_credential_secret_name,
             )
+            # Validate/construct the cleanup owner before creating credentials.
+            # Even a Secret create with an uncertain reply now has a retained handle.
+            credential_secret_name, credential_secret_uid = self._ensure_job_credential_secret(pod_name, credential_env)
+            job_handle.credential_secret_name = credential_secret_name
+            job_handle.credential_secret_uid = credential_secret_uid
             pod_manifest = job_handle.get_manifest()
             if pod_manifest_template is not None:
                 self._replace_pod_manifest_template_namespace(pod_manifest)
@@ -1377,20 +1389,18 @@ class K8sJobLauncher(JobLauncherSpec):
                 job_handle.terminate()
                 self.logger.warning("job %s: Pod creation outcome uncertain; cleanup remains owned", job_id)
                 return job_handle
-            workspace_transfer.remove_job(raw_job_id)
-            if credential_secret_name and created_pod is None:
-                # No pod means no ownerReference, so GC would never collect the Secret.
-                self._delete_secret(credential_secret_name)
             if "job_handle" in locals():
-                if job_handle.task_owner is not None:
-                    job_handle.task_owner.release()
-                job_handle.workspace_transfer = None
-                self.logger.error(f"failed to launch job {job_id}: {e}")
+                # No runtime was admitted, but credential cleanup is still owned.
+                # Publish before cleanup so the parent can retain/retry this handle.
                 job_handle._shutdown_confirmed = True
-                job_handle._resources_released = True
                 job_handle.terminal_state = JobState.TERMINATED
                 job_handle.terminal_return_code = JobReturnCode.EXCEPTION
+                job_handle.terminate()
+                publish_job_handle(job_handle, fl_ctx)
+                job_handle.poll()
+                self.logger.error(f"failed to launch job {job_id}: {e}")
                 return job_handle
+            workspace_transfer.remove_job(raw_job_id)
             raise
         try:
             publish_job_handle(job_handle, fl_ctx)
