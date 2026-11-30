@@ -101,6 +101,7 @@ class Adapter:
         self.logger.debug(f"{stream_req_id=}: {headers=}, incoming data={result}")
         request = Message(headers, result)
         request.set_prop(MessagePropKey.ENDPOINT, future.receiving_endpoint)
+        request.set_prop(MessagePropKey.CONNECTION, getattr(future, "receiving_connection", None))
         grant = getattr(future, "receiving_admin_grant", None)
         request.set_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT, grant)
         target_peer = getattr(future, "reply_target_peer", None)

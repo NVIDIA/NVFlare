@@ -128,6 +128,9 @@ The ServerSideController's process logic is as follows:
     - Waits for the workflow to be completed. During this time, each client should periodically send its status update to the server. If a client fails to send an update for the specified amount of time (max_status_report_interval), the job is aborted. If there is no overall progress from any client for the configured amount of time (progress_timeout), the job is aborted. When a client reports the workflow is all done, the job ends normally.
     - When the job is ended (aborted or normally), send a message to all clients to end the workflow.
 
+Clients accept end-workflow requests from the verified server job cell for their current job and configured workflow.
+Peer learning requests and result exchanges still follow the workflow's participant roles.
+
 Client Side Controller
 ======================
 
