@@ -152,8 +152,10 @@ Researcher selects task lifetime
    ``execution_lifetime="task"`` directly. With the Job API, pass
    ``execution_lifetime="task"`` to ``FedJob`` or call
    ``job.set_execution_lifetime("task", target="site-1")`` for one site.
-   Handwritten client configs set ``"execution_lifetime": "task"`` at the
-   top level of ``config/config_fed_client.json``.
+   Handwritten client configs set both ``"execution_lifetime": "task"`` and
+   ``"format_version": 3`` at the top level of
+   ``config/config_fed_client.json``. Recipe and Job API exports supply the
+   format version automatically.
 
 4. Size workers with portable ``resource_spec`` or native ``launcher_spec``
    compute fields. Use ``cj_resource_spec`` for CJ's separate budget. For
@@ -233,10 +235,14 @@ backend guide's GPU probe and verify actual CUDA work in each worker.
 .. code-block:: bash
 
     export ADMIN_KIT=/path/to/admin/startup-kit
-    nvflare job submit -j "$JOB_ROOT/hello-pt" --startup-kit "$ADMIN_KIT"
+    export STUDY=default
+    nvflare job submit -j "$JOB_ROOT/hello-pt" --study "$STUDY" --startup-kit "$ADMIN_KIT"
     export JOB_ID='job-id-from-submit'
-    nvflare job wait "$JOB_ID" --timeout 1800 --startup-kit "$ADMIN_KIT"
-    nvflare job download "$JOB_ID" -o "$JOB_ROOT/results" --startup-kit "$ADMIN_KIT"
+    nvflare job wait "$JOB_ID" --study "$STUDY" --timeout 1800 --startup-kit "$ADMIN_KIT"
+    nvflare job download "$JOB_ID" --study "$STUDY" -o "$JOB_ROOT/results" --startup-kit "$ADMIN_KIT"
+
+Set ``STUDY`` to the study approved by Site IT. The value ``default`` selects
+the default study.
 
 Confirm ``FINISHED:COMPLETED``, contributions from both sites, the expected
 round count, and a valid final model. Check restoration of local state on
@@ -250,3 +256,47 @@ If it cannot connect to CJ, check the advertised address, dynamic listener,
 and compute-node routing. If it stays queued, inspect scheduler admission,
 resource requests, and queue deadlines. CP must stay alive through worker
 cleanup. Follow the backend guide's reconciliation procedure after CP loss.
+
+Monitor, abort, and recover
+---------------------------
+
+Use the same job ID, study, and admin kit to inspect logs or abort a run:
+
+.. code-block:: bash
+
+    nvflare job logs "$JOB_ID" --study "$STUDY" --site all --tail 200 --startup-kit "$ADMIN_KIT"
+    nvflare job abort "$JOB_ID" --study "$STUDY" --startup-kit "$ADMIN_KIT"
+
+An abort acknowledgement means the request was accepted. Site IT confirms
+physical worker shutdown and capacity release through the backend's native
+evidence. For Slurm, match allocation and step IDs in the task journal with
+controller and accounting records. For Kubernetes, inspect the owned Pod UID,
+container/sandbox shutdown evidence, and any retained finalizer.
+
+Automatic recovery depends on the coordinator profile:
+
+* **Native Slurm CJ.** Eligible worker or CJ infrastructure loss can trigger
+  coordinator replacement after CP confirms the old CJ and worker allocations
+  have settled. The application restores its committed checkpoint.
+* **Kubernetes CJ.** Recovery requires the persistent jobs PVC profile and
+  confirmed CJ/worker shutdown before replacement.
+* **Process or Docker CJ with Slurm workers.** Automatic CJ recovery is
+  disabled for these profiles. CP continues worker cleanup while alive.
+
+Site IT configures the recovery budget. Researchers implement checkpoint
+restoration and size task deadlines to include queueing and recovery. See
+:doc:`the recovery guide </design/client_job_recovery>` for failure eligibility,
+restart-budget behavior, and checkpoint requirements.
+
+After CP loss, preserve the workspace, task identities, and credentials while
+Site IT reconciles coordinators and workers. CP restart adoption is unsupported.
+Use the :doc:`Slurm cleanup procedure
+<../admin_guide/deployment/slurm_task_launcher>` or
+:doc:`Kubernetes operations guide
+<../admin_guide/deployment/kubernetes_task_launcher>` before restarting or
+resubmitting affected work.
+
+Kubernetes CJ cancellation has a known ownership issue after Pod API errors,
+tracked in `#5791 <https://github.com/NVIDIA/NVFlare/issues/5791>`_. In that
+case, Site IT must check the exact CJ Pod UID and its credential Secret as well
+as the task workers before treating cleanup as complete.
