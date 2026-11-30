@@ -34,9 +34,11 @@ Use the normal administrator startup kit and permissions for your deployment;
 see :ref:`CLI options and errors <resources_cli>`, or
 :ref:`Python API access <flare_api_resource_utilization>`.
 
-Reports become queryable after server finalization, not while training is
-running. For live training statistics use ``nvflare job stats``; for system
-monitoring see :ref:`monitoring`.
+Reports become queryable after server finalization. For running-job diagnostics,
+use ``nvflare job stats``. The optional
+:github_nvflare_link:`JobStatsReporter <nvflare/app_common/widgets/job_stats_reporter.py>`
+can sample client process memory (RSS) and GPU metrics during tasks.
+For system monitoring, see :ref:`monitoring`.
 
 Read the output
 ===============
