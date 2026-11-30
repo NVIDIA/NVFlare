@@ -1,7 +1,7 @@
 # NVIDIA FLARE plugin
 
 `nvidia-nvflare` is an NVIDIA Verified Plugin available for Claude Code, Codex, and Cursor.
-Version 1.0.0 bundles the nine NVIDIA FLARE 2.9 skills. Plugin versions are independent
+It bundles the nine NVIDIA FLARE 2.9 skills. Plugin versions are independent
 of the NVFlare Python package and individual skill versions.
 
 For installation commands, see the [NVIDIA/skills marketplace guide](https://github.com/NVIDIA/skills#quickstart).
@@ -109,7 +109,7 @@ obsolete bundle files explicitly; rebuilding does not silently delete them.
 Use an external evaluation output directory so private raw traces are not mixed
 into the distributable.
 
-The output contains `nvidia-nvflare/`, `nvidia-nvflare-1.0.0.zip`, `SHA256SUMS`, and
+The output contains `nvidia-nvflare/`, `nvidia-nvflare-<version>.zip`, `SHA256SUMS`, and
 `build-metadata.json`. The metadata records the source commit, skill tree, every
 packaged file's SHA-256 digest, and the archive digest. ZIP entries use fixed
 timestamps so identical inputs produce identical archives with the same toolchain.
