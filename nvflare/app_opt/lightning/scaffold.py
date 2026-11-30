@@ -44,6 +44,7 @@ class _ScaffoldHandler:
         self._c_local_para = None
         self._pending_lr = None
         self._lr_sum = 0.0
+        self._rollback_state = None
 
     @property
     def active(self) -> bool:
@@ -108,6 +109,7 @@ class _ScaffoldHandler:
         except StopIteration as e:
             raise RuntimeError("Automatic Lightning SCAFFOLD support requires a model with parameters.") from e
 
+        self._rollback_state = self._snapshot_state()
         if self._helper is None:
             self._helper = PTScaffoldHelper()
             self._helper.init(pl_module)
@@ -163,6 +165,7 @@ class _ScaffoldHandler:
         )
         self._pending_lr = None
         self._lr_sum += curr_lr
+        self._rollback_state = None
 
     def finish_round(self, pl_module: "pl.LightningModule") -> dict:
         if not self._active:
@@ -197,8 +200,53 @@ class _ScaffoldHandler:
         finally:
             self._clear_round_state()
 
+    def _snapshot_state(self) -> dict:
+        if self._helper is None:
+            return {"helper": None, "ever_activated": self._ever_activated}
+        return {
+            "helper": self._helper,
+            "ever_activated": self._ever_activated,
+            "cnt": self._helper.cnt,
+            "c_global": self._helper.c_global.state_dict() if self._helper.c_global is not None else None,
+            "c_local": self._helper.c_local.state_dict() if self._helper.c_local is not None else None,
+            "c_delta_para": self._helper.c_delta_para,
+            "device": self._helper.device,
+            "model_ref": self._helper._model_ref,
+            "previous_trainable_keys": (
+                set(self._helper._previous_trainable_keys)
+                if self._helper._previous_trainable_keys is not None
+                else None
+            ),
+            "round_trainable_keys": (
+                set(self._helper._round_trainable_keys) if self._helper._round_trainable_keys is not None else None
+            ),
+        }
+
+    def _restore_state(self) -> None:
+        state = self._rollback_state
+        if state is None:
+            return
+        self._ever_activated = state["ever_activated"]
+        helper = state["helper"]
+        if helper is None:
+            self._helper = None
+            return
+        self._helper = helper
+        helper.cnt = state["cnt"]
+        if helper.c_global is not None and state["c_global"] is not None:
+            helper.c_global.load_state_dict(state["c_global"])
+        if helper.c_local is not None and state["c_local"] is not None:
+            helper.c_local.load_state_dict(state["c_local"])
+        helper.c_delta_para = state["c_delta_para"]
+        helper.device = state["device"]
+        helper._model_ref = state["model_ref"]
+        helper._control_correction = {}
+        helper._previous_trainable_keys = state["previous_trainable_keys"]
+        helper._round_trainable_keys = state["round_trainable_keys"]
+
     def abort_round(self) -> None:
-        """Release state after another handler fails to start the round."""
+        """Release state and roll back persistent helper changes after round setup or zero-step abort."""
+        self._restore_state()
         self._clear_round_state()
 
     def _clear_round_state(self) -> None:
@@ -208,3 +256,4 @@ class _ScaffoldHandler:
         self._c_local_para = None
         self._pending_lr = None
         self._lr_sum = 0.0
+        self._rollback_state = None

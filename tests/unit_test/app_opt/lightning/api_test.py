@@ -2104,22 +2104,30 @@ def test_fit_per_round_recovers_across_zero_step_round_with_scaffold_and_fedprox
         callback = next(cb for cb in trainer.callbacks if isinstance(cb, FLCallback))
 
         trainer.fit(module, train_dataloaders=_loader(4))
-        c_local_before = {
-            k: v.clone()
-            for k, v in callback._algorithm_handler_manager._handlers[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL]
-            ._helper.c_local.state_dict()
-            .items()
-        }
+        scaffold_handler = callback._algorithm_handler_manager._handlers[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL]
+        c_local_before = {k: v.clone() for k, v in scaffold_handler._helper.c_local.state_dict().items()}
+        assert torch.count_nonzero(c_local_before["fc.bias"]) > 0
 
+        module.fc.bias.requires_grad_(False)
         stop_cb.armed = True
         trainer.fit(module, train_dataloaders=_loader(4))
-        c_local_after = callback._algorithm_handler_manager._handlers[
-            AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL
-        ]._helper.c_local.state_dict()
+        c_local_after = scaffold_handler._helper.c_local.state_dict()
         assert all(torch.equal(c_local_after[k], v) for k, v in c_local_before.items())
 
+        module.fc.bias.requires_grad_(True)
         stop_cb.armed = False
+        round3_c_local_at_start = {}
+
+        class _RecordCLocalOnTrainStart(pl.Callback):
+            def on_train_start(self, trainer, pl_module):
+                round3_c_local_at_start.update(
+                    {k: v.clone() for k, v in scaffold_handler._helper.c_local.state_dict().items()}
+                )
+
+        trainer.callbacks.append(_RecordCLocalOnTrainStart())
         trainer.fit(module, train_dataloaders=_loader(4))
+
+    assert torch.equal(round3_c_local_at_start["fc.bias"], c_local_before["fc.bias"])
 
     assert fake.steps() == [2, 0, 2]
     assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF in fake.sent[0].meta
