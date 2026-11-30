@@ -1018,6 +1018,7 @@ class TestSimulatorRunner:
             "earlier-fatal-end-run-panic",
             "background-panic",
             "end-run-panic-new-context",
+            "end-run-writer-panic",
         ],
     )
     def test_worker_checks_actual_end_run_dispatch_context(self, monkeypatch, caplog, task_name, failure_event):
@@ -1045,14 +1046,17 @@ class TestSimulatorRunner:
                 if event_type == EventType.END_RUN and failure_event == "end-run-panic-new-context":
                     with engine.new_context() as handler_ctx:
                         self.system_panic("could not write final artifact", handler_ctx)
-                if event_type == EventType.END_RUN and failure_event == "background-panic":
+                if event_type == EventType.END_RUN and failure_event in ("background-panic", "end-run-writer-panic"):
 
-                    def background_panic():
-                        with engine.new_context() as background_ctx:
-                            self.system_panic("training monitor failed", background_ctx)
+                    def delegated_panic():
+                        if failure_event == "end-run-writer-panic":
+                            self.system_panic("could not write final artifact", fl_ctx)
+                        else:
+                            with engine.new_context() as background_ctx:
+                                self.system_panic("training monitor failed", background_ctx)
 
                     with ThreadGroup() as workers:
-                        workers.start(background_panic)
+                        workers.start(delegated_panic)
 
         clock = isolate_time(monkeypatch, tbi_module)
         clock.time = Mock(side_effect=[0, 6])

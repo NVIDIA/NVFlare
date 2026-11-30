@@ -73,6 +73,7 @@ _TASK_CHECK_RESULT_TASK_GONE = 2
 _TASK_CHECK_RESULT_ABORTED = 3
 _TASK_AUDIT_CONTEXT = "_task_audit_context"
 _TASK_AUDIT_RESULT_REFERENCE = "_task_audit_result_reference"
+_END_RUN_PANIC = "_end_run_panic"
 _USE_STORED_AUDIT_CONTEXT = object()
 _publication_audit_snapshot = ContextVar("publication_audit_snapshot", default=_USE_STORED_AUDIT_CONTEXT)
 _auxiliary_task = ContextVar("auxiliary_task", default=False)
@@ -1176,9 +1177,10 @@ class ClientRunner(TBI):
 
     def end_run_events_sequence(self) -> bool:
         """Run shutdown events and report whether handlers completed without errors or new panics."""
-        # Only panics on the shutdown dispatch thread invalidate its acknowledgment.
+        # Attribute panics by dispatch thread or the context supplied to shutdown handlers.
         self._end_run_state.panicked = False
         with self.engine.new_context() as fl_ctx:
+            fl_ctx.set_prop(_END_RUN_PANIC, False, private=True, sticky=False)
             self.log_info(fl_ctx, "started end-run events sequence")
 
             with self.task_lock:
@@ -1217,7 +1219,10 @@ class ClientRunner(TBI):
             self.fire_event(EventType.END_RUN, fl_ctx)
             self.log_info(fl_ctx, "END_RUN fired")
             return (
-                not handler_errors and not fl_ctx.get_prop(FLContextKey.EXCEPTIONS) and not self._end_run_state.panicked
+                not handler_errors
+                and not fl_ctx.get_prop(FLContextKey.EXCEPTIONS)
+                and not self._end_run_state.panicked
+                and not fl_ctx.get_prop(_END_RUN_PANIC)
             )
 
     def abort(self, msg: str = ""):
@@ -1255,6 +1260,7 @@ class ClientRunner(TBI):
         elif event_type == EventType.FATAL_SYSTEM_ERROR:
             # Tasks, background monitors, and shutdown handlers can call system_panic().
             self._end_run_state.panicked = True
+            fl_ctx.set_prop(_END_RUN_PANIC, True, private=True, sticky=False)
             reason = fl_ctx.get_prop(key=FLContextKey.EVENT_DATA, default="")
             self.log_error(fl_ctx, "Stopped ClientRunner due to FATAL_SYSTEM_ERROR: {}".format(reason))
             fl_ctx.set_prop(key=FLContextKey.FATAL_SYSTEM_ERROR, value=True, private=True, sticky=True)
