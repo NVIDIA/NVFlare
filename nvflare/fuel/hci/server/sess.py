@@ -338,6 +338,20 @@ class SessionManager(CommandModule):
             self.uploads.setdefault(sess.sess_id, {})[(tx_id, transfer)] = cancel_cb
         return True
 
+    def mark_upload_active(self, sess: Session, tx_id: str, transfer) -> bool:
+        """Refresh a session after its live upload consumes data."""
+        with self.sess_update_lock:
+            uploads = self.uploads.get(sess.sess_id)
+            if (
+                self.sessions.get(sess.sess_id) is not sess
+                or not uploads
+                or (tx_id, transfer) not in uploads
+                or self._expiry_reason(sess, time.time())
+            ):
+                return False
+            sess.mark_active()
+        return True
+
     def end_upload(self, sess: Session, tx_id: str, transfer):
         with self.sess_update_lock:
             uploads = self.uploads.get(sess.sess_id)
