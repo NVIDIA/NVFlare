@@ -356,7 +356,7 @@ class ExternalProcessBackend(CellBackendBase):
                     executor.log_error(fl_ctx, f"no established trainer session; failing task '{task_name}'")
                     return make_reply(ReturnCode.EXECUTION_EXCEPTION)
                 liveness_error = self._trainer_liveness_error(trainer)
-                if liveness_error and not self._process_group_alive(trainer) and self._trainer_finished(trainer):
+                if liveness_error and self._trainer_finished(trainer):
                     return self._finished_trainer_reply(task_name, shareable, fl_ctx)
                 if liveness_error:
                     self._latch_abort(liveness_error)
@@ -1176,11 +1176,7 @@ class ExternalProcessBackend(CellBackendBase):
             if send_status == _SEND_ABORTED:
                 self._send_abort(trainer, f"'{task_name}' is aborted, abort_signal_triggered")
                 return make_reply(ReturnCode.TASK_ABORTED)
-            if (
-                send_status in (_SEND_PROCESS_DEAD, _SEND_SESSION_DEAD)
-                and not self._process_group_alive(trainer)
-                and self._trainer_finished(trainer)
-            ):
+            if send_status in (_SEND_PROCESS_DEAD, _SEND_SESSION_DEAD) and self._trainer_finished(trainer):
                 return self._finished_trainer_reply(task_name, shareable, fl_ctx)
             if send_status == _SEND_PROCESS_DEAD:
                 reason = "trainer process exited while TASK_READY was pending"
@@ -1203,6 +1199,8 @@ class ExternalProcessBackend(CellBackendBase):
                 and self._trainer_finished(trainer, wait_for_exit=True, abort_signal=abort_signal)
             ):
                 return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+            if abort_signal.triggered:
+                return make_reply(ReturnCode.TASK_ABORTED)
             if reject_reason:
                 executor.log_error(fl_ctx, f"trainer did not accept task '{task_name}': {reject_reason}")
                 return make_reply(ReturnCode.EXECUTION_EXCEPTION)
@@ -1221,7 +1219,7 @@ class ExternalProcessBackend(CellBackendBase):
 
                 liveness_error = self._trainer_liveness_error(trainer)
                 if liveness_error:
-                    if launch_once and not self._process_group_alive(trainer) and self._trainer_finished(trainer):
+                    if launch_once and self._trainer_finished(trainer):
                         return self._finished_trainer_reply(task_name, shareable, fl_ctx)
                     self._send_abort(trainer, liveness_error)
                     self._latch_abort(liveness_error)

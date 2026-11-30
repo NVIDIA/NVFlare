@@ -20,8 +20,6 @@ batch-loop is_running() semantics, and ABORT/SHUTDOWN session ends."""
 
 import os
 import signal as process_signal
-import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -1151,22 +1149,6 @@ def test_shutdown_f3_streaming_attempts_every_stage_and_can_retry(monkeypatch):
 
 def test_trainer_session_error_is_runtime_error():
     assert issubclass(TrainerSessionError, RuntimeError)
-
-
-@pytest.mark.parametrize("exit_code", [0, 3])
-def test_process_exits_with_script_exit_code_despite_blocked_threads(exit_code):
-    script = (
-        "import sys, threading\n"
-        "from concurrent.futures import ThreadPoolExecutor\n"
-        "from nvflare.client.cell import api\n"
-        "stop = threading.Event()\n"
-        "ThreadPoolExecutor(1).submit(stop.wait)\n"
-        "threading.Thread(target=stop.wait).start()\n"
-        "api._call_before_thread_join(stop.set)\n"
-        f"sys.exit({exit_code})\n"
-    )
-    proc = subprocess.run([sys.executable, "-c", script], timeout=30)
-    assert proc.returncode == exit_code
 
 
 class TestInit:

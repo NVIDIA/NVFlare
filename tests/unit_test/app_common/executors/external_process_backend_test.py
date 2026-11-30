@@ -2044,6 +2044,49 @@ class TestFinishedTrainer:
         finally:
             backend.finalize(FLContext())
 
+    def test_abort_during_exit_wait_returns_task_aborted(self, env):
+        backend, fl_ctx = _initialized_backend(env)
+        try:
+            _install_auto_result(env)
+            assert backend.execute("train", Shareable(), fl_ctx, Signal()).get_return_code() == ReturnCode.OK
+
+            proc = env.harness.processes[0]
+            abort_signal = Signal()
+            wait_started = threading.Event()
+            orig_wait = proc.wait
+
+            def _wait_and_signal(timeout=None):
+                wait_started.set()
+                return orig_wait(timeout=timeout)
+
+            proc.wait = _wait_and_signal
+
+            def _stopping_reply(topic, _target, request):
+                if topic == Topic.TASK_READY:
+                    return make_cell_reply(
+                        CellReturnCode.OK,
+                        body={
+                            MsgKey.REPLY_TOPIC: Topic.TASK_FAILED,
+                            MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                            MsgKey.REASON: "session stopped",
+                        },
+                    )
+                return make_cell_reply(CellReturnCode.OK)
+
+            env.cell.on_request = _stopping_reply
+
+            def _trigger_abort():
+                assert wait_started.wait(WAIT_TIMEOUT)
+                abort_signal.trigger("cancelled")
+
+            with ThreadGroup(wait_started) as threads:
+                threads.start(_trigger_abort)
+                result = backend.execute("train", Shareable(), fl_ctx, abort_signal)
+
+            assert result.get_return_code() == ReturnCode.TASK_ABORTED
+        finally:
+            backend.finalize(FLContext())
+
     def test_clean_exit_preserves_diff_transfer_type_and_current_round(self, env):
         backend, fl_ctx = _initialized_backend(env, params_transfer_type=TransferType.DIFF)
         try:
