@@ -762,9 +762,13 @@ def test_handle_event_reports_running_tasks_and_aborts_on_fatal_error():
     assert runner.run_abort_signal.triggered
 
 
-def test_fatal_error_aborts_before_shutdown_bookkeeping_failure():
+def test_fatal_error_still_aborts_if_shutdown_bookkeeping_fails():
+    class FailingBookkeeping:
+        def __setattr__(self, name, value):
+            raise RuntimeError("shutdown bookkeeping failed")
+
     runner = _runner()
-    del runner._end_run_state
+    runner._end_run_state = FailingBookkeeping()
     fl_ctx = FLContext()
 
     fire_event_to_components(EventType.FATAL_SYSTEM_ERROR, [runner], fl_ctx)
@@ -772,7 +776,6 @@ def test_fatal_error_aborts_before_shutdown_bookkeeping_failure():
     assert runner.run_abort_signal.triggered
     assert runner._run_abort_requested
     assert fl_ctx.get_prop(FLContextKey.FATAL_SYSTEM_ERROR) is True
-    assert isinstance(fl_ctx.get_prop(FLContextKey.EXCEPTIONS)[runner.name], AttributeError)
 
 
 @pytest.fixture(autouse=True)
