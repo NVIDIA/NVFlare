@@ -117,10 +117,16 @@ Site IT follows the :doc:`Kubernetes task deployment guide
 * **Dataset access.** Verify a real sample in a worker Pod using the intended
   image and UID/GID. A dataset mounted only in CJ also needs a worker mount.
   Site IT configures worker dataset PVCs and Secret references through the
-  selected study in ``local/study_runtime.yaml``.
+  selected study in ``local/study_runtime.yaml``. In task mode, those study
+  datasets and Secrets are supplied to the worker.
 * **Worker connectivity.** Allow worker-to-CJ Pod traffic on the dynamic Cell
   listener through cluster routing and NetworkPolicy. Workers also need
   access to the configured images and shared job artifacts.
+
+Configure study-specific worker placement, labels, and image pull settings in
+``studies.<study>.worker_pod_template``. The study's ``pod_template`` configures
+CJ separately. Follow the backend guide's supported template fields and
+launcher-owned security and workspace settings.
 
 After changing the prepared kit, stage it with ``nvflare deploy k8s stage``
 and apply the Helm upgrade. Verify the settings mounted in the running CP.
