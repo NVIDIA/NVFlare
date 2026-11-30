@@ -1,4 +1,4 @@
-# Copyright (c) 2023, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2023-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,6 +17,7 @@ from typing import Dict, Optional
 
 from nvflare.apis.analytix import AnalyticsDataType, LogWriterName
 from nvflare.app_common.metrics_exchange.metrics_sender import MetricsSender
+from nvflare.app_common.tracking._tb_args import UNSET, resolve_argument
 
 from . import api as client_api
 from .api_context import APIContext
@@ -90,18 +91,37 @@ class SummaryWriter(_BaseWriter):
     rather than auto-incrementing on the server side.
     """
 
-    def add_scalar(self, tag: str, scalar: float, global_step: Optional[int] = None, **kwargs):
+    def add_scalar(
+        self,
+        tag: str,
+        scalar_value: float = UNSET,
+        global_step: Optional[int] = None,
+        walltime: Optional[float] = None,
+        new_style: bool = False,
+        double_precision: bool = False,
+        **kwargs,
+    ):
         """Sends a scalar.
 
         Args:
             tag (str): Data identifier.
-            scalar (float): Value to send.
+            scalar_value (float): Value to send. The legacy keyword ``scalar`` is also accepted.
             global_step (optional, int): Global step value. If omitted, TensorBoard records this at step 0.
+            walltime (optional, float): Override the event timestamp in seconds since the epoch.
+            new_style (bool): Store the scalar in a tensor summary instead of simple_value.
+            double_precision (bool): Use float64 when new_style is True.
             **kwargs: Additional arguments to pass to the receiver side.
         """
+        scalar_value = resolve_argument(scalar_value, "scalar_value", "scalar", kwargs)
+        if walltime is not None:
+            kwargs["walltime"] = walltime
+        if new_style:
+            kwargs["new_style"] = new_style
+        if double_precision:
+            kwargs["double_precision"] = double_precision
         log(
             key=tag,
-            value=scalar,
+            value=scalar_value,
             data_type=AnalyticsDataType.SCALAR,
             global_step=global_step,
             writer=LogWriterName.TORCH_TB,
@@ -109,18 +129,30 @@ class SummaryWriter(_BaseWriter):
             **kwargs,
         )
 
-    def add_scalars(self, tag: str, scalars: dict, global_step: Optional[int] = None, **kwargs):
+    def add_scalars(
+        self,
+        main_tag: str = UNSET,
+        tag_scalar_dict: dict = UNSET,
+        global_step: Optional[int] = None,
+        walltime: Optional[float] = None,
+        **kwargs,
+    ):
         """Sends scalars.
 
         Args:
-            tag (str): The parent name for the tags.
-            scalars (dict): Key-value pair storing the tag and corresponding values.
+            main_tag (str): The parent name for the tags. The legacy keyword ``tag`` is also accepted.
+            tag_scalar_dict (dict): Tag/value pairs. The legacy keyword ``scalars`` is also accepted.
             global_step (optional, int): Global step value. If omitted, TensorBoard records these at step 0.
+            walltime (optional, float): Override the event timestamp in seconds since the epoch.
             **kwargs: Additional arguments to pass to the receiver side.
         """
+        main_tag = resolve_argument(main_tag, "main_tag", "tag", kwargs)
+        tag_scalar_dict = resolve_argument(tag_scalar_dict, "tag_scalar_dict", "scalars", kwargs)
+        if walltime is not None:
+            kwargs["walltime"] = walltime
         log(
-            key=tag,
-            value=scalars,
+            key=main_tag,
+            value=tag_scalar_dict,
             data_type=AnalyticsDataType.SCALARS,
             global_step=global_step,
             writer=LogWriterName.TORCH_TB,

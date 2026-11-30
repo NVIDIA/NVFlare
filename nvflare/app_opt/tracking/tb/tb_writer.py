@@ -1,4 +1,4 @@
-# Copyright (c) 2023, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2023-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
 from typing import Optional
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType, LogWriterName
+from nvflare.app_common.tracking._tb_args import UNSET, resolve_argument
 from nvflare.app_common.tracking.log_writer import LogWriter
 
 
@@ -33,27 +34,60 @@ class TBWriter(LogWriter):
     def get_default_metric_data_type(self) -> AnalyticsDataType:
         return AnalyticsDataType.SCALARS
 
-    def add_scalar(self, tag: str, scalar: float, global_step: Optional[int] = None, **kwargs):
+    def add_scalar(
+        self,
+        tag: str,
+        scalar_value: float = UNSET,
+        global_step: Optional[int] = None,
+        walltime: Optional[float] = None,
+        new_style: bool = False,
+        double_precision: bool = False,
+        **kwargs,
+    ):
         """Sends a scalar.
 
         Args:
             tag (str): Data identifier.
-            scalar (float): Value to send.
+            scalar_value (float): Value to send. The legacy keyword ``scalar`` is also accepted.
             global_step (optional, int): Global step value.
+            walltime (optional, float): Override the event timestamp in seconds since the epoch.
+            new_style (bool): Store the scalar in a tensor summary instead of simple_value.
+            double_precision (bool): Use float64 when new_style is True.
             **kwargs: Additional arguments to pass to the receiver side.
         """
-        self.write(tag=tag, value=scalar, data_type=AnalyticsDataType.SCALAR, global_step=global_step, **kwargs)
+        scalar_value = resolve_argument(scalar_value, "scalar_value", "scalar", kwargs)
+        if walltime is not None:
+            kwargs["walltime"] = walltime
+        if new_style:
+            kwargs["new_style"] = new_style
+        if double_precision:
+            kwargs["double_precision"] = double_precision
+        self.write(tag=tag, value=scalar_value, data_type=AnalyticsDataType.SCALAR, global_step=global_step, **kwargs)
 
-    def add_scalars(self, tag: str, scalars: dict, global_step: Optional[int] = None, **kwargs):
+    def add_scalars(
+        self,
+        main_tag: str = UNSET,
+        tag_scalar_dict: dict = UNSET,
+        global_step: Optional[int] = None,
+        walltime: Optional[float] = None,
+        **kwargs,
+    ):
         """Sends scalars.
 
         Args:
-            tag (str): The parent name for the tags.
-            scalars (dict): Key-value pair storing the tag and corresponding values.
+            main_tag (str): The parent name for the tags. The legacy keyword ``tag`` is also accepted.
+            tag_scalar_dict (dict): Tag/value pairs. The legacy keyword ``scalars`` is also accepted.
             global_step (optional, int): Global step value.
+            walltime (optional, float): Override the event timestamp in seconds since the epoch.
             **kwargs: Additional arguments to pass to the receiver side.
         """
-        self.write(tag=tag, value=scalars, data_type=AnalyticsDataType.SCALARS, global_step=global_step, **kwargs)
+        main_tag = resolve_argument(main_tag, "main_tag", "tag", kwargs)
+        tag_scalar_dict = resolve_argument(tag_scalar_dict, "tag_scalar_dict", "scalars", kwargs)
+        if walltime is not None:
+            kwargs["walltime"] = walltime
+        self.write(
+            tag=main_tag, value=tag_scalar_dict, data_type=AnalyticsDataType.SCALARS, global_step=global_step, **kwargs
+        )
 
     def flush(self):
         """Flushes out the message.

@@ -1,4 +1,4 @@
-# Copyright (c) 2023, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2023-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -131,10 +131,17 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
                 return
 
             func = getattr(writer, func_name)
+            # Forward only supported scalar options, not transport metadata such as global_step.
+            option_names = ()
+            if func_name == "add_scalar":
+                option_names = ("walltime", "new_style", "double_precision")
+            elif func_name == "add_scalars":
+                option_names = ("walltime",)
+            options = {name: data_record.kwargs[name] for name in option_names if name in data_record.kwargs}
             if data_record.step is not None:
-                func(data_record.tag, data_record.value, data_record.step)
+                func(data_record.tag, data_record.value, data_record.step, **options)
             else:
-                func(data_record.tag, data_record.value)
+                func(data_record.tag, data_record.value, **options)
 
     def finalize(self, fl_ctx: FLContext):
         for writer in self.writers_table.values():
