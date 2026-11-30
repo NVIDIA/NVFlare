@@ -29,8 +29,10 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
+from PIL import Image
 
 from ci.check_relative_doc_links import check_relative_doc_links
 from dev_tools.agent import package_plugin
@@ -126,8 +128,37 @@ def validate_evaluation_cases(files):
     return len(launch)
 
 
+def validate_codex_interface(package, interface):
+    """Check portal listing fields and their icon inside the extracted plugin."""
+    require(isinstance(interface, dict), "Missing Codex interface")
+    subtitle = interface.get("shortDescription")
+    require(
+        isinstance(subtitle, str) and subtitle.strip() and len(subtitle) <= 30, "Invalid Codex subtitle (1–30 chars)"
+    )
+    for field in ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"):
+        url = interface.get(field)
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        require(parsed and parsed.scheme == "https" and parsed.hostname, f"Codex {field} requires an HTTPS URL")
+    capabilities = interface.get("capabilities")
+    require(
+        isinstance(capabilities, list)
+        and len(capabilities) <= 20
+        and all(isinstance(label, str) and label.strip() and len(label) <= 120 for label in capabilities),
+        "Invalid Codex capabilities",
+    )
+    for field in ("logo", "composerIcon"):
+        require(interface.get(field) == f"./{package_plugin.PLUGIN_ICON}", f"Incorrect Codex {field} path")
+    icon = package / package_plugin.PLUGIN_ICON
+    require(0 < icon.stat().st_size <= 5 * 1024 * 1024, "Portal icon must be at most 5 MiB")
+    with Image.open(icon, formats=["PNG"]) as image:
+        require(image.width == image.height and 48 <= image.width <= 4096, "Portal icon must be square and 48–4096 px")
+        image.verify()
+
+
 def validate_contained_package(package, schema):
     """Check discovery, signed resources and links inside the extracted boundary."""
+    paths = sorted(package.rglob("*"))
+    require(not any(path.is_symlink() for path in paths), "Extracted plugin contains a symlink")
     manifests = {path: json.loads((package / path).read_text()) for path in package_plugin.MANIFESTS}
     canonical = manifests["plugin.json"]
     Draft202012Validator(schema).validate(canonical)
@@ -138,6 +169,7 @@ def validate_contained_package(package, schema):
         )
         require(not manifest.get("mcpServers") and not manifest.get("hooks"), f"Unexpected MCP or hooks in {path}")
     codex = manifests[".codex-plugin/plugin.json"]
+    validate_codex_interface(package, codex.get("interface"))
     require(codex.get("requires_local_executor") is True, "Codex local executor requirement is missing")
     require(codex.get("skills") == "./skills/", "Codex skill discovery path differs")
     require(
@@ -147,8 +179,6 @@ def validate_contained_package(package, schema):
         manifests[".claude-plugin/plugin.json"].get("skills", "./skills/") in ("./skills/", ["./skills/"]),
         "Claude skill discovery path differs",
     )
-    paths = sorted(package.rglob("*"))
-    require(not any(path.is_symlink() for path in paths), "Extracted plugin contains a symlink")
     inventory = {path.parent.name for path in (package / "skills").glob("*/SKILL.md")}
     require(inventory == set(package_plugin.SKILLS), "Incomplete or unexpected component inventory")
     files = {

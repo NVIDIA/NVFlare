@@ -24,6 +24,7 @@ import stat
 import zipfile
 
 import pytest
+from PIL import Image, UnidentifiedImageError
 
 from dev_tools.agent import package_plugin
 from dev_tools.agent.plugin_validation import ci_check
@@ -33,6 +34,38 @@ def test_root_suite_cannot_shadow_the_default(tmp_path):
     (tmp_path / "evals.json").write_text('{"evals": []}')
     with pytest.raises(ValueError, match="Ambiguous evaluation suite"):
         package_plugin.collect_files(tmp_path)
+
+
+def test_codex_subtitle_accepts_30_characters_and_rejects_31():
+    package = package_plugin.bundle_path(ci_check.ROOT)
+    interface = json.loads((package / ".codex-plugin/plugin.json").read_text())["interface"]
+    ci_check.validate_codex_interface(package, {**interface, "shortDescription": "x" * 30})
+    with pytest.raises(ValueError, match="subtitle"):
+        ci_check.validate_codex_interface(package, {**interface, "shortDescription": "x" * 31})
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL", "logo", "composerIcon", "capabilities"],
+)
+def test_codex_listing_rejects_missing_required_fields(field):
+    package = package_plugin.bundle_path(ci_check.ROOT)
+    interface = json.loads((package / ".codex-plugin/plugin.json").read_text())["interface"]
+    del interface[field]
+    with pytest.raises(ValueError, match=field):
+        ci_check.validate_codex_interface(package, interface)
+
+
+def test_codex_icon_must_be_a_square_png(tmp_path):
+    interface = json.loads((ci_check.ROOT / ".codex-plugin/plugin.json").read_text())["interface"]
+    icon = tmp_path / package_plugin.PLUGIN_ICON
+    icon.parent.mkdir()
+    icon.write_bytes(b"<svg/>")
+    with pytest.raises(UnidentifiedImageError):
+        ci_check.validate_codex_interface(tmp_path, interface)
+    Image.new("RGB", (48, 49)).save(icon)
+    with pytest.raises(ValueError, match="square"):
+        ci_check.validate_codex_interface(tmp_path, interface)
 
 
 def test_nested_launch_suite_stages_the_member_fixture_bytes():

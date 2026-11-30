@@ -54,14 +54,16 @@ are relative to the generated plugin directory.
 | Cursor | `plugin.json` or `.cursor-plugin/plugin.json` | Portable discovery or the native `./skills/` path |
 
 Shared identity fields must agree in all four manifests. The Codex compatibility
-manifest supplies the display label **NVIDIA FLARE**. There is no inline
+manifest supplies the display label **NVIDIA FLARE**, marketplace links, and the
+[NVIDIA catalog icon](https://github.com/NVIDIA/skills/blob/ed890e549c0c7840eb4f207968ea50e278fde19e/plugins/nvidia-skills/assets/nvidia.png)
+at `assets/nvidia.png`. There is no inline
 `extensions.com.openai` override in the portable manifest.
 It also declares `requires_local_executor: true`, because these workflows use
 local Python programs and workspaces. The OpenAI marketplace entry is intended
 for desktop execution.
 
 The build copies real files and preserves executable permissions. It packages
-only tracked skill files, the four manifests, this guide as `README.md`,
+only tracked skill files, the four manifests, the catalog icon, this guide as `README.md`,
 the plugin-level `evals/evals.json` and `regression-evals.json`, `evals/config.json`, evaluation fixtures, `LICENSE`, `LICENSE-CC-BY-4.0`,
 `SKILLS-LICENSE.md`, and `CONTRIBUTING.md` with the DCO text.
 The maintainer-authored root `plugin-card.md` is preparation material, excluded
@@ -134,7 +136,7 @@ in an isolated Python 3.12 environment:
 ```bash
 python3.12 -m venv /tmp/nvidia-nvflare-validation
 /tmp/nvidia-nvflare-validation/bin/python -m pip install \
-  'PyYAML==6.0.3' 'jsonschema==4.25.1'
+  'PyYAML==6.0.3' 'jsonschema==4.25.1' 'Pillow==12.2.0'
 curl --fail --location --silent --show-error --max-time 30 \
   https://agent-plugins.org/schemas/1.0.0/plugin.schema.json \
   --output /tmp/nvidia-nvflare-plugin.schema.json
