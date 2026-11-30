@@ -164,13 +164,10 @@ def prepare_for_remote_call(cell, app, logger, executor, participants: dict[str,
 
 def _submit_app_method(request: Message, app: App, logger, executor, *, wait_key=None, deadline=None, copy_value=None):
     """Queue validated user work off the shared Cell/stream callback executor."""
-    prepared = _prepare_app_method(request, app, logger, deadline, copy_value)
-    if isinstance(prepared, Message):
+    prepared = _prepare_app_method(request, app, logger, deadline, copy_value, wait_key)
+    if prepared is None or isinstance(prepared, Message):
         return prepared
-    owner, invoke = prepared
-    delivery = app._delivery_for(owner)
-    if wait_key is not None and delivery is not wait_key.origin_delivery:
-        return None
+    delivery, invoke = prepared
     future = delivery.submit(executor, invoke, wait_key=wait_key)
     if future.cancelled():
         return _error_reply(
@@ -215,7 +212,7 @@ def _preprocess(app: App, caller, target_obj_name, func_name, func, args, kwargs
     return ctx, call_args, kwargs
 
 
-def _prepare_app_method(request: Message, app: App, logger, deadline=None, copy_value=None):
+def _prepare_app_method(request: Message, app: App, logger, deadline=None, copy_value=None, wait_key=None):
     logger.debug("got a remote call")
     payload = request.payload
     if not isinstance(payload, dict):
@@ -272,15 +269,28 @@ def _prepare_app_method(request: Message, app: App, logger, deadline=None, copy_
 
     try:
         owner, method = app._get_published_method(obj_name, method_name)
+        if method is None:
+            return _error_reply(f"no method named '{method_name}' or it is not collab", logger)
+
+        delivery = app._delivery_for(owner)
+        if wait_key is not None and delivery is not wait_key.origin_delivery:
+            return None
+        if copy_value is not None:
+            if _expired(deadline):
+                return _timeout_reply()
+            # Capture the caller's inputs before the call waits in the queue.
+            method_kwargs = copy_value(method_kwargs)
+            if _expired(deadline):
+                return _timeout_reply()
     except Exception as ex:
+        if not isinstance(ex, RunAborted) and _expired(deadline):
+            return _timeout_reply()
         traceback_text = secure_format_traceback()
         return _error_reply(
             secure_format_exception(ex), logger, error_type=type(ex).__name__, traceback_text=traceback_text
         )
-    if method is None:
-        return _error_reply(f"no method named '{method_name}' or it is not collab", logger)
 
-    return owner, partial(
+    return delivery, partial(
         _invoke_app_method,
         app,
         caller,
@@ -296,14 +306,12 @@ def _prepare_app_method(request: Message, app: App, logger, deadline=None, copy_
 
 
 def _invoke_app_method(
-    app, caller, obj_name, method_name, method, method_args, method_kwargs, logger, deadline, copy_value
+    app, caller, obj_name, method_name, method, method_args, method_kwargs, logger, deadline, copy_result
 ):
     previous_ctx = get_call_context()
     try:
         if _expired(deadline):
-            return new_cell_message(headers={MessageHeaderKey.RETURN_CODE: ReturnCode.TIMEOUT}, payload={})
-        if copy_value is not None:
-            method_kwargs = copy_value(method_kwargs)
+            return _timeout_reply()
         ctx, method_args, method_kwargs = _preprocess(
             app, caller, obj_name, method_name, method, method_args, method_kwargs
         )
@@ -311,8 +319,8 @@ def _invoke_app_method(
             raise RunAborted("run was aborted before call delivery")
         if not _expired(deadline):
             result = method(*method_args, **method_kwargs)
-            if copy_value is not None:
-                result = copy_value(result)
+            if copy_result is not None:
+                result = copy_result(result)
             if not _expired(deadline):
                 return new_cell_message(
                     headers={MessageHeaderKey.RETURN_CODE: ReturnCode.OK}, payload={CallReplyKey.RESULT: result}
@@ -329,6 +337,10 @@ def _invoke_app_method(
             )
     finally:
         set_call_context(previous_ctx)
+    return _timeout_reply()
+
+
+def _timeout_reply():
     return new_cell_message(headers={MessageHeaderKey.RETURN_CODE: ReturnCode.TIMEOUT}, payload={})
 
 

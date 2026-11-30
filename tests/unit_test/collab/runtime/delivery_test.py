@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import threading
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import pytest
@@ -361,15 +361,47 @@ def test_direct_self_call_keeps_arguments_and_results_isolated(runtime):
 
 
 class _AsyncSelfCaller(_SelfCaller):
-    def __init__(self):
+    def __init__(self, timeout=5):
         super().__init__()
         self.ready = threading.Event()
+        self.model = [1]
+        self.timeout = timeout
 
     @collab.publish
     def start(self):
-        self.results = collab.clients(blocking=False, timeout=5).change_model([1])
+        self.results = collab.clients(blocking=False, timeout=self.timeout).change_model(self.model)
         self.ready.set()
         self.release.wait()
+
+
+def test_queued_self_call_uses_arguments_from_admission(runtime, monkeypatch):
+    target = _AsyncSelfCaller(timeout=None)
+    app = runtime.add_site("site-1", target)
+    app._client_proxies = [runtime.proxy(app, app)]
+    queued = threading.Event()
+    submit = cell_dispatcher._submit_app_method
+
+    def observe_submission(*args, **kwargs):
+        future = submit(*args, **kwargs)
+        if isinstance(future, Future):
+            queued.set()
+        return future
+
+    monkeypatch.setattr(cell_dispatcher, "_submit_app_method", observe_submission)
+
+    try:
+        invocation = runtime.submit(app, "start")
+        assert target.ready.wait(WAIT_TIMEOUT)
+        assert queued.wait(WAIT_TIMEOUT)
+        assert not target.round_state
+        target.model.append(3)
+    finally:
+        target.release.set()
+
+    _result(invocation)
+    assert runtime.outbound.submit(list, target.results).result(timeout=WAIT_TIMEOUT) == [("site-1", [1, 2])]
+    assert target.model == [1, 3]
+    assert target.round_state == [1, 2]
 
 
 def test_unstarted_self_call_times_out_while_object_is_busy(runtime, monkeypatch):
