@@ -72,6 +72,7 @@ from nvflare.private.fed.simulator.simulator_audit import SimulatorAuditor
 from nvflare.private.fed.simulator.simulator_const import SimulatorConstants
 from nvflare.private.fed.utils.fed_utils import (
     custom_fobs_initialize,
+    extract_participants,
     get_simulator_app_root,
     nvflare_fobs_initialize,
     register_ext_decomposers,
@@ -89,6 +90,53 @@ SIMULATOR_POOL_STATS = "simulator_cell_stats.json"
 
 class _SimulationJobMetaValidator(JobMetaValidator):
     """Allow an async plan to use fewer physical sites than logical concurrency."""
+
+    # Recognize existing FedBuff exports and explicit declarations by custom
+    # Collab workflows without importing or instantiating job code.
+    _ASYNC_CONTROLLERS = {
+        "nvflare.collab.runtime.controller.CollabController": {
+            "nvflare.collab.fedbuff_recipe.FedBuffWorkflow",
+        }
+    }
+
+    def _validate_app(self, job_name, meta, zip_file):
+        super()._validate_app(job_name, meta, zip_file)
+
+        def class_path(component):
+            path = component.get("path", component.get("class_path", component.get("name")))
+            return path if isinstance(path, str) else None
+
+        workflows = []
+        for app, deployments in meta[JobMetaKey.DEPLOY_MAP].items():
+            sites = extract_participants(deployments)
+            if SiteType.SERVER not in sites and not any(site.casefold() == ALL_SITES.casefold() for site in sites):
+                continue
+            config = self._load_config(zip_file, f"{job_name}/{app}/config/", JobConstants.SERVER_JOB_CONFIG)
+            if not isinstance(config, dict):
+                continue
+            components = {
+                component.get("id"): component
+                for component in config.get("components", [])
+                if isinstance(component, dict) and component.get("disabled") is not True
+            }
+            for workflow in config.get("workflows", []):
+                if not isinstance(workflow, dict) or workflow.get("disabled") is True:
+                    continue
+                path = class_path(workflow)
+                args = workflow.get("args") or {}
+                component = components.get(args.get("server_obj_id"), {}) if isinstance(args, dict) else {}
+                server_path = class_path(component)
+                workflows.append(server_path or path or workflow.get("id") or "<unknown>")
+                if path not in self._ASYNC_CONTROLLERS or not server_path:
+                    continue
+                sections = args.get("simulation_plan_sections")
+                if server_path in self._ASYNC_CONTROLLERS[path] or (
+                    isinstance(sections, list) and ASYNC_EXECUTION in sections
+                ):
+                    return
+
+        names = ", ".join(str(name) for name in workflows) or "<none>"
+        raise ValueError(f"simulation plan section '{ASYNC_EXECUTION}' is not supported by workflow(s): {names}")
 
     def _validate_min_clients(self, job_name, meta, clients):
         original = meta.get(JobMetaKey.MIN_CLIENTS)

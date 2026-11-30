@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import importlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -248,3 +249,12 @@ def test_exported_module_package_imports_in_clean_process(tmp_path, monkeypatch)
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_recipe_exports_simulation_plan_sections(tmp_path):
+    recipe = CollabRecipe(job_name="plan_support", simulation_plan_sections=["async_execution"])
+    recipe.export(str(tmp_path))
+    config_path = next(tmp_path.rglob("config_fed_server.json"))
+    config = json.loads(config_path.read_text())
+    controller = next(w for w in config["workflows"] if w["id"] == "controller")
+    assert controller["args"]["simulation_plan_sections"] == ["async_execution"]

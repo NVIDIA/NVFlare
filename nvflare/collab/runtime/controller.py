@@ -57,6 +57,7 @@ class CollabController(Controller, CollabAdaptor):
         max_call_threads=100,
         max_inbound_call_threads=None,
         max_outbound_call_threads=None,
+        simulation_plan_sections: List[str] = None,
     ):
         Controller.__init__(self)
         CollabAdaptor.__init__(
@@ -65,6 +66,7 @@ class CollabController(Controller, CollabAdaptor):
             collab_obj_ids=collab_obj_ids,
         )
         self.server_obj_id = server_obj_id  # component name
+        self.simulation_plan_sections = simulation_plan_sections
         self.sync_task_timeout = sync_task_timeout
         self.max_call_threads = max_call_threads
         self.server_app = None

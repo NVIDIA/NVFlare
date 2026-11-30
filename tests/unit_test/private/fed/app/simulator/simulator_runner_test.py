@@ -551,9 +551,80 @@ def test_async_plan_allows_explicit_site_job_with_smaller_physical_pool(tmp_path
         "format_version": 1,
         "async_execution": {"logical_sequence": ["a", "b"], "arrival_sequence": [1, 0]},
     }
+    with pytest.raises(RuntimeError, match="async_execution.*ScatterAndGather"):
+        runner.validate_job_data(plan)
+
+    # An unused FedBuff component cannot opt an unrelated workflow into the plan.
+    config_path = job / "sag" / "config" / "config_fed_server.json"
+    config = json.loads(config_path.read_text())
+    config["components"].append({"id": "_server", "path": "nvflare.collab.fedbuff_recipe.FedBuffWorkflow", "args": {}})
+    config_path.write_text(json.dumps(config))
+    with pytest.raises(RuntimeError, match="async_execution.*ScatterAndGather"):
+        runner.validate_job_data(plan)
+
+    config["workflows"] = [
+        {
+            "id": "controller",
+            "path": "nvflare.collab.runtime.controller.CollabController",
+            "args": {"server_obj_id": "_server"},
+        }
+    ]
+    config_path.write_text(json.dumps(config))
     _, _, validated_meta = runner.validate_job_data(plan)
     assert validated_meta[JobMetaKey.MIN_CLIENTS] == 2
     assert json.loads(meta_path.read_text())[JobMetaKey.MIN_CLIENTS] == 2
+
+    config["components"][-1]["path"] = "custom.AsyncWorkflow"
+    config_path.write_text(json.dumps(config))
+    with pytest.raises(RuntimeError, match="async_execution.*AsyncWorkflow"):
+        runner.validate_job_data(plan)
+
+    config["workflows"][0]["args"]["simulation_plan_sections"] = ["async_execution"]
+    config_path.write_text(json.dumps(config))
+    _, _, validated_meta = runner.validate_job_data(plan)
+    assert validated_meta[JobMetaKey.MIN_CLIENTS] == 2
+
+    config["components"][-1]["disabled"] = True
+    config_path.write_text(json.dumps(config))
+    with pytest.raises(RuntimeError, match="async_execution.*CollabController"):
+        runner.validate_job_data(plan)
+
+
+def test_async_plan_rejects_scatter_and_gather_before_server_start(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[4] / "data" / "jobs" / "valid_job"
+    job = tmp_path / "unsupported_job"
+    shutil.copytree(source, job)
+    meta_path = job / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta[JobMetaKey.MIN_CLIENTS] = 5
+    meta[JobMetaKey.DEPLOY_MAP] = {"sag": ["server", "site-1", "site-2"]}
+    meta_path.write_text(json.dumps(meta))
+    plan = tmp_path / "plan.json"
+    plan.write_text(
+        json.dumps(
+            {
+                "format_version": 1,
+                "async_execution": {"logical_sequence": ["a", "b"], "arrival_sequence": [1, 0]},
+            }
+        )
+    )
+    monkeypatch.chdir(tmp_path)
+    runner = SimulatorRunner(str(job), str(tmp_path / "workspace"), n_clients=2, threads=1, simulation_plan=str(plan))
+    create_server = Mock(side_effect=AssertionError("must reject before server startup"))
+    deploy_apps = Mock(side_effect=AssertionError("must reject before deployment"))
+    monkeypatch.setattr(runner.deployer, "create_fl_server", create_server)
+    monkeypatch.setattr(runner, "_deploy_apps", deploy_apps)
+    monkeypatch.setattr(simulator_runner_module, "dynamic_log_config", Mock())
+    error = Mock()
+    monkeypatch.setattr(runner.logger, "error", error)
+
+    assert runner.setup() is False
+    error.assert_called_once()
+    message = error.call_args.args[0]
+    assert "async_execution" in message and "ScatterAndGather" in message
+    create_server.assert_not_called()
+    deploy_apps.assert_not_called()
+    assert json.loads(meta_path.read_text())[JobMetaKey.MIN_CLIENTS] == 5
 
 
 @pytest.fixture

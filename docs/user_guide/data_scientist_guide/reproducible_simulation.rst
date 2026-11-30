@@ -178,7 +178,12 @@ storage and unused-plan checks. ``PlannedAsyncEvents`` supplies virtual events.
 For another asynchronous Collab workflow, import ``AsyncExecutionAdapter`` and
 ``run_async_execution`` from ``nvflare.collab.replayable_execution``. Supply
 the algorithm's state, its existing live loop, Collab submit/receive calls,
-result normalization and optional event callbacks:
+result normalization and optional event callbacks. Declare support when
+constructing the custom ``CollabRecipe`` with
+``simulation_plan_sections=["async_execution"]`` so the simulator can validate
+the exported job before starting its services. Existing FedBuff jobs are
+recognized automatically. The declaration does not replace runtime plan
+consumption checks.
 
 .. code-block:: python
 

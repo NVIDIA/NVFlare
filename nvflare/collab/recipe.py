@@ -44,6 +44,7 @@ class CollabRecipe(Recipe):
         max_outbound_call_threads_for_server=None,
         max_inbound_call_threads_for_client=None,
         max_outbound_call_threads_for_client=None,
+        simulation_plan_sections: Optional[List[str]] = None,
     ):
         """Create a recipe for collaborative training."""
         check_non_empty_str("job_name", job_name)
@@ -106,6 +107,7 @@ class CollabRecipe(Recipe):
             else max_outbound_call_threads_for_client
         )
         self.min_clients = min_clients
+        self.simulation_plan_sections = simulation_plan_sections
         job = FedJob(name=self.job_name, min_clients=self.min_clients)
         self._finalized = False
         self._per_site_config: Dict[str, dict] = {}
@@ -145,6 +147,7 @@ class CollabRecipe(Recipe):
             max_inbound_call_threads=self.max_inbound_call_threads_for_server,
             max_outbound_call_threads=self.max_outbound_call_threads_for_server,
             props=self.server_app.get_props(),
+            simulation_plan_sections=self.simulation_plan_sections,
         )
 
         job.to_server(controller, id="controller")
