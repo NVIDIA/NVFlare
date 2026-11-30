@@ -103,11 +103,31 @@ class TestInTimeAccumulateWeightedAggregator:
         old_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
         assert not aggregator.accept(late, old_ctx)
 
-        # Reinitialization starts a fresh run, which may use the same round numbers.
-        aggregator._initialize({}, None, kinds)
+        # Sequential workflows can share an aggregator and restart their round numbers.
+        aggregator.handle_event(EventType.START_WORKFLOW, fl_ctx)
         fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
         assert aggregator.accept(contribution("site-2", 0, 7.0), fl_ctx)
         assert_value(aggregator.aggregate(fl_ctx), 7.0)
+
+    @pytest.mark.parametrize("bad_round", ["1", [], {}])
+    def test_malformed_round_cookie_is_rejected_after_aggregation(self, bad_round):
+        aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+        fl_ctx = FLContext()
+        aggregator.handle_event(EventType.START_RUN, fl_ctx)
+
+        def contribution(round_number):
+            result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_number)
+            return result
+
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+        assert aggregator.accept(contribution(0), fl_ctx)
+        aggregator.aggregate(fl_ctx)
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 1)
+        assert not aggregator.accept(contribution(bad_round), fl_ctx)
+        assert aggregator.accept(contribution(1), fl_ctx)
+        result = from_shareable(aggregator.aggregate(fl_ctx))
+        np.testing.assert_allclose(result.data["w"], [1.0])
 
     def test_unnumbered_aggregation_batches_remain_supported(self):
         aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)

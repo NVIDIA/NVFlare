@@ -97,6 +97,9 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         # parameters when re-construct the object creation configuration.
         if event_type == EventType.START_RUN:
             self._initialize(self.aggregation_weights, self.exclude_vars, self.expected_data_kind)
+        elif event_type == EventType.START_WORKFLOW:
+            with self._lock:
+                self._last_aggregation_round = None
 
     def _initialize(self, aggregation_weights, exclude_vars, expected_data_kind):
         self._last_aggregation_round = None
@@ -228,6 +231,7 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         with self._lock:
             if (
                 contribution_round is not None
+                and contribution_round == fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
                 and self._last_aggregation_round is not None
                 and contribution_round <= self._last_aggregation_round
             ):
