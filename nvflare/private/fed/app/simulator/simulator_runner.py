@@ -50,6 +50,7 @@ from nvflare.apis.simulation_plan import (
 )
 from nvflare.apis.utils.job_utils import convert_legacy_zipped_app_to_job
 from nvflare.apis.workspace import Workspace
+from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
@@ -59,8 +60,10 @@ from nvflare.fuel.utils import log_utils
 from nvflare.fuel.utils.argument_utils import parse_vars
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.gpu_utils import get_host_gpu_ids
+from nvflare.fuel.utils.json_scanner import JsonScanner
 from nvflare.fuel.utils.log_utils import FL_LOG_LEVEL, dynamic_log_config
 from nvflare.fuel.utils.network_utils import get_open_ports
+from nvflare.fuel.utils.wfconf import resolve_var_refs
 from nvflare.fuel.utils.zip_utils import split_path, unzip_all_from_bytes, zip_directory_to_bytes
 from nvflare.private.defs import AppFolderConstants
 from nvflare.private.fed.app.deployer.simulator_deployer import SimulatorDeployer
@@ -99,6 +102,22 @@ class _SimulationJobMetaValidator(JobMetaValidator):
         }
     }
 
+    def __init__(self, workspace):
+        # The simulator supplies these same values to the server configurator.
+        server_workspace = os.path.join(workspace, SiteType.SERVER)
+        job_id = SimulatorConstants.JOB_NAME
+        self._sys_vars = {
+            SystemVarName.JOB_ID: job_id,
+            SystemVarName.SITE_NAME: SiteType.SERVER,
+            SystemVarName.WORKSPACE: server_workspace,
+            SystemVarName.SECURE_MODE: False,
+            SystemVarName.JOB_CUSTOM_DIR: os.path.join(
+                Workspace.run_dir_path(server_workspace, job_id),
+                WorkspaceConstants.APP_PREFIX + SiteType.SERVER,
+                WorkspaceConstants.CUSTOM_FOLDER_NAME,
+            ),
+        }
+
     def _validate_app(self, job_name, meta, zip_file):
         super()._validate_app(job_name, meta, zip_file)
 
@@ -114,20 +133,40 @@ class _SimulationJobMetaValidator(JobMetaValidator):
             config = self._load_config(zip_file, f"{job_name}/{app}/config/", JobConstants.SERVER_JOB_CONFIG)
             if not isinstance(config, dict):
                 continue
+            # Use the same variable resolver as JsonConfigurator, without
+            # building components. Keep parameterized definitions available as
+            # references, but do not expand them until they are invoked.
+            variables = copy.deepcopy(config)
+            variables.update(self._sys_vars)
+            config = {key: value for key, value in config.items() if not key.startswith("@")}
+            try:
+                resolve_var_refs(JsonScanner(config, [JobConstants.SERVER_JOB_CONFIG]), variables)
+            except ConfigError as e:
+                raise ValueError(
+                    f"cannot resolve server configuration for simulation plan section '{ASYNC_EXECUTION}'"
+                ) from e
+
+            component_list = config.get("components", [])
+            workflow_list = config.get("workflows", [])
+            if not isinstance(component_list, list) or not isinstance(workflow_list, list):
+                raise ValueError("server components and workflows must be lists")
             components = {
-                component.get("id"): component
-                for component in config.get("components", [])
-                if isinstance(component, dict) and component.get("disabled") is not True
+                component["id"]: component
+                for component in component_list
+                if isinstance(component, dict)
+                and isinstance(component.get("id"), str)
+                and component.get("disabled") is not True
             }
-            for workflow in config.get("workflows", []):
+            for workflow in workflow_list:
                 if not isinstance(workflow, dict) or workflow.get("disabled") is True:
                     continue
                 path = class_path(workflow)
                 args = workflow.get("args") or {}
-                component = components.get(args.get("server_obj_id"), {}) if isinstance(args, dict) else {}
+                server_id = args.get("server_obj_id") if isinstance(args, dict) else None
+                component = components.get(server_id, {}) if isinstance(server_id, str) else {}
                 server_path = class_path(component)
                 workflows.append(server_path or path or workflow.get("id") or "<unknown>")
-                if path not in self._ASYNC_CONTROLLERS or not server_path:
+                if path not in self._ASYNC_CONTROLLERS or not server_path or not isinstance(args, dict):
                     continue
                 sections = args.get("simulation_plan_sections")
                 if server_path in self._ASYNC_CONTROLLERS[path] or (
@@ -438,7 +477,9 @@ class SimulatorRunner(FLComponent):
         data = zip_directory_to_bytes("", self.args.job_folder)
         data_bytes = convert_legacy_zipped_app_to_job(data)
         job_validator = (
-            _SimulationJobMetaValidator() if plan is not None and ASYNC_EXECUTION in plan else JobMetaValidator()
+            _SimulationJobMetaValidator(self.workspace)
+            if plan is not None and ASYNC_EXECUTION in plan
+            else JobMetaValidator()
         )
         valid, error, meta = job_validator.validate(job_name, data_bytes)
         if not valid:
