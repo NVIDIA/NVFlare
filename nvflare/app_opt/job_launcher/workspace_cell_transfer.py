@@ -645,7 +645,12 @@ def _initialize_workspace_config(workspace_root: str) -> None:
     """Use site communication settings for both downloaded and retained workspaces."""
     # A job's comm_config.json must not override the site, even if the site has no config.
     site_config_dir = os.path.join(workspace_root, "local")
-    config_path = [site_config_dir, workspace_root] if os.path.isdir(site_config_dir) else [workspace_root]
+    # A minimal downloaded workspace can have neither site directory yet.
+    os.makedirs(site_config_dir, exist_ok=True)
+    config_path = [site_config_dir]
+    startup_dir = os.path.join(workspace_root, "startup")
+    if os.path.isdir(startup_dir):
+        config_path.append(startup_dir)
     CommConfigurator.reload_from_dir(site_config_dir)
     # Clear scalar values last so bootstrap reads during reload cannot leave cached defaults.
     ConfigService.refresh_config_path(config_path)

@@ -24,6 +24,7 @@ from nvflare.apis.fl_constant import ConnectionSecurity, ConnPropKey, FilterKey,
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.data_event.utils import set_scope_property
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.utils.argument_utils import parse_vars
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.json_scanner import Node
@@ -203,10 +204,12 @@ class FLServerStarterConfiger(JsonConfigurator):
                 SystemConfigs.STARTUP_CONF: os.path.basename(self.server_config_file_names[0]),
                 SystemConfigs.RESOURCES_CONF: os.path.basename(self.server_config_file_names[1]),
             },
-            config_path=[self.args.workspace],
+            config_path=[self.workspace.get_site_config_dir(), self.workspace.get_startup_kit_dir()],
             parsed_args=self.args,
             var_dict=self.cmd_vars,
         )
+        # Communication settings belong to local/, even when that directory has no config.
+        CommConfigurator.reload_from_dir(self.workspace.get_site_config_dir())
 
 
 class FLClientStarterConfiger(JsonConfigurator):
@@ -455,10 +458,12 @@ class FLClientStarterConfiger(JsonConfigurator):
                 SystemConfigs.STARTUP_CONF: os.path.basename(self.client_config_file_names[0]),
                 SystemConfigs.RESOURCES_CONF: os.path.basename(self.client_config_file_names[1]),
             },
-            config_path=[self.args.workspace],
+            config_path=[self.workspace.get_site_config_dir(), self.workspace.get_startup_kit_dir()],
             parsed_args=self.args,
             var_dict=self.cmd_vars,
         )
+        # Communication settings belong to local/, even when that directory has no config.
+        CommConfigurator.reload_from_dir(self.workspace.get_site_config_dir())
 
 
 class PrivacyConfiger(JsonConfigurator):
