@@ -203,6 +203,87 @@ def test_request_origin_is_checked_at_every_hop(channel, receiver, peer, origin,
         assert reply.get_header(MessageHeaderKey.DESTINATION) == peer
 
 
+@pytest.mark.parametrize(
+    "mode,security,next_hop",
+    [
+        (Mode.PASSIVE, "mtls", "site-1.job-a"),
+        (Mode.PASSIVE, "tls", "server"),
+        (Mode.PASSIVE, "clear", "server"),
+        (Mode.ACTIVE, "mtls", "server"),
+    ],
+)
+@pytest.mark.parametrize("root_is_local", [False, True], ids=["network-root", "in-process-root"])
+def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(mode, security, next_hop, root_is_local):
+    cell = _cell("server.job-a")
+    cell.agents["site-1.job-a"] = SimpleNamespace(endpoint=Endpoint("site-1.job-a"))
+    if root_is_local:
+        cell.ALL_CELLS["server"] = object()
+    else:
+        cell.agents["server"] = SimpleNamespace(endpoint=Endpoint("server"))
+    connector = SimpleNamespace(mode=mode, params={"scheme": "stcp", "connection_security": security})
+    cell.communicator = MagicMock()
+    cell.communicator.conn_manager.get_connections.return_value = [
+        SimpleNamespace(conn=SimpleNamespace(connector=connector))
+    ]
+
+    error, endpoint = cell._find_endpoint("site-1.job-a", Message())
+
+    assert not error
+    assert endpoint.name == next_hop
+
+
+@pytest.mark.parametrize(
+    "peer,mode,handle,security,allowed",
+    [
+        ("server.job-a", Mode.PASSIVE, "listener", "clear", False),
+        ("server.job-a", Mode.PASSIVE, "listener", "tls", False),
+        ("server", Mode.ACTIVE, "ad-hoc", "tls", False),
+        ("relay.site-1", Mode.ACTIVE, "ad-hoc", "clear", False),
+        ("server", Mode.ACTIVE, "backbone", "tls", True),
+        ("relay.site-1", Mode.ACTIVE, "parent", "clear", True),
+        ("server.job-a", Mode.PASSIVE, "listener", "mtls", True),
+    ],
+)
+def test_server_requests_require_mtls_or_configured_upstream_before_forwarding(peer, mode, handle, security, allowed):
+    cell = _cell("relay.site-1.job-b")
+    cell.received_msg_counter_pool = MagicMock()
+    cell.sent_msg_counter_pool = MagicMock()
+    cell.in_filter_reg = Registry()
+    cell.message_interceptor = None
+    cell.bb_ext_connector = SimpleNamespace(handle="backbone")
+    cell.bb_int_connector = SimpleNamespace(handle="parent")
+    cell._forward = MagicMock()
+    cell._send_reply = MagicMock()
+    cell._record_traffic = MagicMock()
+    request = Message(
+        {
+            MessageHeaderKey.MSG_TYPE: MessageType.REQ,
+            MessageHeaderKey.CHANNEL: STREAM_CHANNEL,
+            MessageHeaderKey.TOPIC: "data",
+            MessageHeaderKey.ORIGIN: "server.job-a",
+            MessageHeaderKey.DESTINATION: "relay.site-1.job-b.child",
+            MessageHeaderKey.REPLY_EXPECTED: True,
+            MessageHeaderKey.REQ_ID: "request-1",
+        }
+    )
+    connection = SimpleNamespace(
+        connector=SimpleNamespace(mode=mode, handle=handle, params={"scheme": "stcp", "connection_security": security}),
+        get_conn_properties=lambda: {},
+    )
+
+    cell._process_received_msg(Endpoint(peer), connection, request)
+
+    if allowed:
+        cell._forward.assert_called_once()
+        cell._send_reply.assert_not_called()
+    else:
+        cell._forward.assert_not_called()
+        reply, target = cell._send_reply.call_args.args
+        assert target.name == peer
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.UNAUTHENTICATED
+        assert reply.get_header(MessageHeaderKey.DESTINATION) == peer
+
+
 @pytest.fixture
 def clean_core_cells():
     original_cells = dict(CoreCell.ALL_CELLS)

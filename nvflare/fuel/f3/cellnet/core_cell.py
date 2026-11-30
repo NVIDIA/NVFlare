@@ -46,6 +46,7 @@ from nvflare.fuel.f3.cellnet.identity import (
     get_cert_common_name_from_file,
     get_param,
     is_mtls_config,
+    is_mtls_connection,
     is_unverified_inbound_connection,
     load_job_ca_cert,
 )
@@ -54,6 +55,7 @@ from nvflare.fuel.f3.cellnet.utils import buffer_len, decode_payload, encode_pay
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.communicator import Communicator, MessageReceiver
 from nvflare.fuel.f3.connection import Connection
+from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import enhance_credential_info
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointMonitor, EndpointState
@@ -1187,6 +1189,8 @@ class CoreCell(MessageReceiver, EndpointMonitor):
 
         try:
             ep = self._try_find_ep(target_fqcn, for_msg)
+            if ep and self._server_job_needs_backbone(ep):
+                ep = self._try_find_ep(FQCN.ROOT_SERVER, for_msg)
             if not ep:
                 return ReturnCode.TARGET_UNREACHABLE, None
             if (
@@ -1209,6 +1213,25 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         except:
             self.log_error(msg=for_msg, log_text=f"Error when finding {target_fqcn}", log_except=True)
             return ReturnCode.TARGET_UNREACHABLE, None
+
+    def _server_job_needs_backbone(self, endpoint: Endpoint) -> bool:
+        if (
+            not self.my_info.is_on_server
+            or self.my_info.is_root
+            or endpoint.name == FQCN.ROOT_SERVER
+            or FQCN.is_ancestor(FQCN.ROOT_SERVER, endpoint.name)
+            or endpoint.name in self.ALL_CELLS
+        ):
+            return False
+
+        # In the direct server-job path the client connects to the job's ad
+        # hoc listener. Keep requests on the backbone when that link does not
+        # authenticate both peers.
+        connections = self.communicator.conn_manager.get_connections(endpoint.name) or ()
+        return not any(
+            link.conn.connector.mode == Mode.PASSIVE and is_mtls_connection(link.conn.connector.params)
+            for link in connections
+        )
 
     @staticmethod
     def _already_visited(fqcn: str, msg: Union[None, Message]) -> bool:
@@ -2069,6 +2092,17 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             msg_size = 0
         return msg_size / _ONE_MB
 
+    def _is_trusted_server_connection(self, connection: Connection, from_upstream: bool) -> bool:
+        if connection is None or is_mtls_connection(connection.connector.params):
+            return True
+
+        # For a non-mTLS hop, only a locally configured upstream connector
+        # can vouch for a server origin. A peer's claimed name is insufficient.
+        return from_upstream and any(
+            connector is not None and connector.handle == connection.connector.handle
+            for connector in (self.bb_int_connector, self.bb_ext_connector)
+        )
+
     def _process_received_msg(self, endpoint: Endpoint, connection: Connection, message: Message):
         # Direct in-process delivery has no transport connection.
         if connection is not None:
@@ -2135,9 +2169,25 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             )
             unverified_upstream = upstream_peer and is_unverified_inbound_connection(connection)
             from_upstream = upstream_peer and not unverified_upstream
-            if unverified_upstream or (
-                (channel == CellChannel.SERVER_PARENT_LISTENER or not from_upstream)
-                and (FQCN.validate(origin) or (origin != endpoint.name and not FQCN.is_ancestor(endpoint.name, origin)))
+            # The root validates server jobs with their signed job tokens.
+            # Other cells must preserve that trust boundary before forwarding
+            # a server request on a connection their downstream trusts.
+            unverified_server_origin = (
+                self.my_info.fqcn != FQCN.ROOT_SERVER
+                and isinstance(origin, str)
+                and FQCN.is_ancestor(FQCN.ROOT_SERVER, origin)
+                and not self._is_trusted_server_connection(connection, from_upstream)
+            )
+            if (
+                unverified_upstream
+                or unverified_server_origin
+                or (
+                    (channel == CellChannel.SERVER_PARENT_LISTENER or not from_upstream)
+                    and (
+                        FQCN.validate(origin)
+                        or (origin != endpoint.name and not FQCN.is_ancestor(endpoint.name, origin))
+                    )
+                )
             ):
                 # Check each hop before forwarding: a job child must not claim a sibling job or the server.
                 reply = make_reply(ReturnCode.UNAUTHENTICATED, "origin does not belong to sending peer")
