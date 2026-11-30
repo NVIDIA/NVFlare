@@ -1691,3 +1691,144 @@ def test_client_failure_cannot_override_finished_server_outcome(
         assert not engine.exception_run_processes
         runner._stop_run.assert_not_called()
     assert not runner.is_client_outcome_pending("job-1", "site-1")
+
+
+def _make_cleanup_grace_server(monkeypatch):
+    from threading import Lock
+
+    from nvflare.apis.fl_context import FLContextManager
+    from nvflare.private.fed.server import job_runner as runner_module
+    from tests.timing_utils import ManualClock
+
+    server = object.__new__(FederatedServer)
+    server.logger = MagicMock()
+    server._job_reported_clients_lock = Lock()
+    server._job_reported_clients = {}
+    client = SimpleNamespace(name="site-1")
+    server.client_manager = SimpleNamespace(clients={"token-1": client}, is_from_authorized_client=lambda _: True)
+    engine = MagicMock()
+    engine.lock = Lock()
+    engine.run_processes = {}
+    engine.exception_run_processes = {}
+    server.engine = engine
+    runner = JobRunner("/tmp")
+    engine.job_runner = runner
+    runner.log_info = MagicMock()
+    runner.log_debug = MagicMock()
+    runner.fire_event = MagicMock()
+    runner._save_workspace = MagicMock()
+    runner.abort_client_run = MagicMock()
+    engine.client_manager = server.client_manager
+    ctx = FLContextManager(engine=engine).new_context()
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
+    runner._pending_client_outcomes = {"job-1": {"site-1"}}
+    clock = ManualClock()
+    clock.sleep = lambda _: runner.stop()
+    monkeypatch.setattr(runner_module, "time", clock)
+    return server, runner, job, clock, ctx
+
+
+@pytest.mark.parametrize("terminal_metadata", [False, True])
+def test_successful_client_cleanup_survives_immediate_terminal_publication(monkeypatch, terminal_metadata):
+    server, runner, job, clock, ctx = _make_cleanup_grace_server(monkeypatch)
+    request = new_cell_message({CellMessageHeaderKeys.JOB_IDS: ["job-1"]}, Shareable())
+    if terminal_metadata:
+        server.engine.exception_run_processes["job-1"] = {
+            RunProcessKey.PROCESS_FINISHED: True,
+            RunProcessKey.PARTICIPANTS: {"token-1": server.client_manager.clients["token-1"]},
+        }
+    # SJ has exited before startup registration. Heartbeat must not interrupt
+    # normal client END_RUN work even in this early window.
+    assert server._sync_client_jobs(request, "token-1") == []
+    clock.advance(10)
+    runner.running_jobs = {"job-1": job}
+    during_archive = []
+    runner._save_workspace.side_effect = lambda *_: during_archive.append(server._sync_client_jobs(request, "token-1"))
+    runner._job_complete_process(server.engine)
+
+    assert during_archive == [[]]
+    server.engine.get_component.return_value.set_status.assert_called_once_with(
+        "job-1", RunStatus.FINISHED_COMPLETED, ctx
+    )
+    runner._save_workspace.assert_called_once()
+    runner.abort_client_run.assert_not_called()
+    assert not runner.running_jobs
+    assert not runner._pending_client_outcomes
+    assert server._sync_client_jobs(request, "token-1") == []
+    # A real authenticated late failure cannot reopen the selected verdict or
+    # resource ledger merely because local client cleanup is still allowed.
+    reply = server.process_job_outcome(
+        new_cell_message(
+            {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "site-1"},
+            {
+                JobOutcomeMsgKey.JOB_ID: "job-1",
+                JobOutcomeMsgKey.CODE: ProcessExitCode.EXCEPTION,
+                JobOutcomeMsgKey.RESOURCE_REPORT: {"participant_summary": b"{}"},
+            },
+        )
+    )
+    assert reply.payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == "not_expected"
+    server.engine.get_component.return_value.set_status.assert_called_once()
+    clock.advance(49)
+    assert server._sync_client_jobs(request, "token-1") == []
+    clock.advance(1)
+    assert server._sync_client_jobs(request, "token-1") == ["job-1"]
+    assert not runner._client_cleanup_deadlines
+    clock.advance(1)
+    assert server._sync_client_jobs(request, "token-1") == ["job-1"]
+
+
+@pytest.mark.parametrize("aborted", [False, True])
+def test_failed_or_aborted_client_cleanup_is_immediate(monkeypatch, aborted):
+    server, runner, job, _clock, ctx = _make_cleanup_grace_server(monkeypatch)
+    job.run_aborted = aborted
+    runner.running_jobs = {"job-1": job}
+    server.engine.exception_run_processes = {
+        "job-1": {
+            RunProcessKey.PARTICIPANTS: {"token-1": server.client_manager.clients["token-1"]},
+            RunProcessKey.PROCESS_RETURN_CODE: ProcessExitCode.EXCEPTION,
+        }
+    }
+    request = new_cell_message({CellMessageHeaderKeys.JOB_IDS: ["job-1"]}, Shareable())
+    assert server._sync_client_jobs(request, "token-1") == ["job-1"]
+    runner._job_complete_process(server.engine)
+    expected = RunStatus.FINISHED_ABORTED if aborted else RunStatus.FINISHED_EXECUTION_EXCEPTION
+    server.engine.get_component.return_value.set_status.assert_called_once_with("job-1", expected, ctx)
+    assert not runner._client_cleanup_deadlines
+    if not aborted:
+        runner.abort_client_run.assert_called_once_with("job-1", ["site-1"], ctx)
+
+
+def test_client_cleanup_deadline_is_not_extended_by_slow_archival(monkeypatch):
+    server, runner, job, clock, _ctx = _make_cleanup_grace_server(monkeypatch)
+    runner.running_jobs = {"job-1": job}
+    request = new_cell_message({CellMessageHeaderKeys.JOB_IDS: ["job-1"]}, Shareable())
+    aborts = []
+
+    def archive(*_):
+        clock.advance(60)
+        aborts.append(server._sync_client_jobs(request, "token-1"))
+        clock.advance(10)
+        aborts.append(server._sync_client_jobs(request, "token-1"))
+
+    runner._save_workspace.side_effect = archive
+    runner._job_complete_process(server.engine)
+    assert aborts == [["job-1"], ["job-1"]]
+    assert server._sync_client_jobs(request, "token-1") == ["job-1"]
+    assert not runner._client_cleanup_deadlines
+
+
+def test_accepted_abort_revokes_provisional_client_cleanup(monkeypatch):
+    server, runner, job, _clock, ctx = _make_cleanup_grace_server(monkeypatch)
+    runner.running_jobs = {"job-1": job}
+    runner._stop_run = MagicMock()
+    request = new_cell_message({CellMessageHeaderKeys.JOB_IDS: ["job-1"]}, Shareable())
+    assert server._sync_client_jobs(request, "token-1") == []
+    assert runner.stop_run("job-1", ctx) == ""
+    assert server._sync_client_jobs(request, "token-1") == ["job-1"]
+    assert not runner._client_cleanup_deadlines
+    runner._job_complete_process(server.engine)
+    server.engine.get_component.return_value.set_status.assert_called_once_with(
+        "job-1", RunStatus.FINISHED_ABORTED, ctx
+    )

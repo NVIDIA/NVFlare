@@ -80,6 +80,7 @@ from nvflare.private.fed.utils.job_cert_utils import (
 from nvflare.security.logging import secure_format_exception
 
 WORKSPACE_SAVE_RETRY_GRACE_TIME = 60
+SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME = 60
 
 
 @dataclass
@@ -141,9 +142,14 @@ class JobRunner(FLComponent):
         self._finished_job_states = {}
         self._server_resource_generations = {}
         self._pending_client_outcomes = {}
+        self._client_cleanup_deadlines = {}
         self.resource_stats = ResourceStatsCoordinator()
-        application_config = ConfigService.get_section(SystemConfigs.APPLICATION_CONF)
-        if isinstance(application_config, dict) and ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT in application_config:
+        if (
+            ConfigService.get_str_var(
+                name=ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT, conf=SystemConfigs.APPLICATION_CONF, default=None
+            )
+            is not None
+        ):
             warn_deprecated(
                 "client_outcome_wait_timeout is deprecated and ignored; completion no longer waits for client reports.",
                 stacklevel=3,
@@ -158,6 +164,41 @@ class JobRunner(FLComponent):
         self.lock = threading.Lock()
         self._start_lock = threading.Lock()
         self._starting_jobs = set()
+
+    def _prune_client_cleanup(self, now):
+        """Called under self.lock; retain expired entries while startup/archival owns the job."""
+        for job_id, deadline in list(self._client_cleanup_deadlines.items()):
+            if deadline <= now and job_id not in self.running_jobs and job_id not in self._pending_client_outcomes:
+                self._client_cleanup_deadlines.pop(job_id, None)
+
+    def _record_client_cleanup(self, job_id, status, now):
+        """Called under self.lock; a heartbeat must never extend an existing deadline."""
+        if status == RunStatus.FINISHED_COMPLETED:
+            self._client_cleanup_deadlines.setdefault(job_id, now + SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME)
+        else:
+            self._client_cleanup_deadlines.pop(job_id, None)
+
+    def get_client_cleanup_jobs(self, engine):
+        """Protect successful CJs' local finalization without delaying SJ publication or accepting reports."""
+        with self.lock:
+            now = time.monotonic()
+            self._prune_client_cleanup(now)
+            # Cover the gap between SJ exit and verdict selection, including a
+            # fast SJ exiting before startup registers it in running_jobs.
+            with engine.lock:
+                for job_id in self.running_jobs.keys() | self._pending_client_outcomes.keys():
+                    if job_id in engine.run_processes:
+                        continue
+                    job = self.running_jobs.get(job_id)
+                    finished = self._finished_job_states.get(job_id)
+                    if finished:
+                        status = finished.status
+                    elif job and job.run_aborted:
+                        status = RunStatus.FINISHED_ABORTED
+                    else:
+                        status = self._classify_finished_job_status(engine.exception_run_processes.get(job_id))
+                    self._record_client_cleanup(job_id, status, now)
+            return {job_id for job_id, deadline in self._client_cleanup_deadlines.items() if deadline > now}
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:
@@ -604,6 +645,8 @@ class JobRunner(FLComponent):
     def _job_complete_process(self, engine):
         job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
         while not self.ask_to_stop:
+            with self.lock:
+                self._prune_client_cleanup(time.monotonic())
             for job_id in list(self.running_jobs.keys()):
                 if job_id not in engine.run_processes.keys():
                     job = self.running_jobs.get(job_id)
@@ -625,8 +668,9 @@ class JobRunner(FLComponent):
                                         )
                                     finished_state = _FinishedJobState(status=status)
                                     self._finished_job_states[job_id] = finished_state
+                                    self._record_client_cleanup(job_id, status, time.monotonic())
                             status = finished_state.status
-                            if first_completion and not job.run_aborted:
+                            if first_completion and status != RunStatus.FINISHED_COMPLETED and not job.run_aborted:
                                 self._abort_clients_after_server_failure(engine, job, completion_ctx)
                             # Publish terminal status only after artifacts are ready for download.
                             if not finished_state.workspace_archival_complete:
@@ -1070,6 +1114,7 @@ class JobRunner(FLComponent):
         """Discard startup bookkeeping and prevent a late waiter from recreating it."""
         with self.lock:
             job = self.running_jobs.pop(job_id, None)
+            self._client_cleanup_deadlines.pop(job_id, None)
             self._pending_client_outcomes.pop(job_id, None)
             with engine.lock:
                 run_process = engine.run_processes.get(job_id)
@@ -1223,6 +1268,7 @@ class JobRunner(FLComponent):
             return f"Job {job_id} is not running."
         if job is not None:
             job.run_aborted = True
+        self._client_cleanup_deadlines.pop(job_id, None)
         if run_process is not None:
             # The process exists before running_jobs registration. Preserve the
             # accepted abort there so a clean SJ exit cannot erase a startup abort.
@@ -1268,6 +1314,7 @@ class JobRunner(FLComponent):
             # Remaining client reports cannot change this failure; _stop_run
             # drives their cleanup independently of terminal publication.
             self._pending_client_outcomes.pop(job_id, None)
+            self._client_cleanup_deadlines.pop(job_id, None)
         self._stop_run(job_id, fl_ctx)
 
         job = self.running_jobs.get(job_id)
@@ -1294,4 +1341,5 @@ class JobRunner(FLComponent):
                 del self.running_jobs[job_id]
             self._pending_client_outcomes.pop(job_id, None)
             self._server_resource_generations.pop(job_id, None)
+            self._client_cleanup_deadlines.pop(job_id, None)
         self.scheduler.remove_scheduled_job(job_id)

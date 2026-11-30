@@ -30,6 +30,14 @@ status and releasing the scheduler slot. Successful, failed and aborted jobs
 all proceed without waiting for client outcomes or outstanding statistics.
 Missing participants remain gaps; reports received after closure are rejected.
 
+Successful client jobs have up to 60 seconds to finish local END_RUN cleanup,
+such as saving or flushing files, after the parent observes successful SJ
+completion. Failed and aborted jobs cancel clients immediately. The cleanup
+window does not delay server archival, final status or scheduler-slot release,
+and does not reopen statistics collection. Repeated heartbeats and slow archival
+do not extend the deadline. Normal orphan cancellation resumes after expiry;
+outputs essential to workflow success must still be confirmed before SJ ends.
+
 Client jobs normally finish after the server workflow ends and send their
 statistics only after exiting. As a result, client statistics may be unavailable
 for all clients even on routine successful jobs. Do not rely on the archived
@@ -38,7 +46,8 @@ must be confirmed before the server job completes.
 
 The former 900-second outcome wait and 20-second statistics grace are removed.
 ``client_outcome_wait_timeout`` is deprecated and ignored; configuring it emits
-a warning once per server process.
+a warning once per server process, including when supplied through ``--set``
+or ``NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT``.
 
 An abort during archival preserves the selected verdict. The admin API retries
 while terminal publication is pending, for up to 90 seconds (an in-flight

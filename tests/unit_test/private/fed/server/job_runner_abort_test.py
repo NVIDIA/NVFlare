@@ -245,7 +245,9 @@ def test_short_job_cannot_finish_before_running_status_is_persisted(admission, m
         a.runner.ask_to_stop = False
         try:
             with monkeypatch.context() as local:
-                local.setattr(runner_module, "time", SimpleNamespace(sleep=lambda _: a.runner.stop()))
+                local.setattr(
+                    runner_module, "time", SimpleNamespace(sleep=lambda _: a.runner.stop(), monotonic=lambda: 0.0)
+                )
                 JobRunner._job_complete_process(a.runner, a.engine)
         finally:
             a.runner.stop()

@@ -48,6 +48,7 @@ from nvflare.private.fed.server.job_runner import JobRunner, _FinishedJobState
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.utils.job_cert_utils import write_job_cert
 from tests.resource_stats_report_test_utils import _participant_summary
+from tests.timing_utils import ManualClock
 
 
 def _patch_job_runner_sleep(side_effect):
@@ -1003,19 +1004,20 @@ def test_job_complete_process_publishes_status_after_persistent_cleanup_failure(
     runner.running_jobs = {"job-1": job}
 
     sleep_count = 0
+    clock = ManualClock(now=0)
 
     def _stop_after_second_pass(_):
         nonlocal sleep_count
         sleep_count += 1
         if sleep_count == 2:
             runner.ask_to_stop = True
+        else:
+            clock.advance(60)
 
+    clock.sleep = _stop_after_second_pass
     with (
         patch("nvflare.private.fed.server.job_runner.shutil.rmtree", side_effect=PermissionError("denied")) as rmtree,
-        patch(
-            "nvflare.private.fed.server.job_runner.time",
-            **{"sleep.side_effect": _stop_after_second_pass, "monotonic.side_effect": [0.0, 60.0]},
-        ),
+        patch("nvflare.private.fed.server.job_runner.time", clock),
     ):
         runner._job_complete_process(engine)
 
@@ -1935,17 +1937,18 @@ def test_job_complete_process_publishes_terminal_status_after_workspace_save_gra
     runner.running_jobs = {"job-1": job}
 
     sleep_count = 0
+    clock = ManualClock(now=0)
 
     def _stop_after_second_pass(_):
         nonlocal sleep_count
         sleep_count += 1
         if sleep_count == 2:
             runner.ask_to_stop = True
+        else:
+            clock.advance(60)
 
-    with patch(
-        "nvflare.private.fed.server.job_runner.time",
-        **{"sleep.side_effect": _stop_after_second_pass, "monotonic.side_effect": [0.0, 60.0]},
-    ):
+    clock.sleep = _stop_after_second_pass
+    with patch("nvflare.private.fed.server.job_runner.time", clock):
         runner._job_complete_process(engine)
 
     assert runner._save_workspace.call_args_list == [call(first_ctx, ANY, "job-1"), call(second_ctx, ANY, "job-1")]
@@ -2431,22 +2434,44 @@ def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requeste
     assert not engine.exception_run_processes
 
 
-def test_removed_outcome_timeout_warns_once_only_when_configured(monkeypatch):
+@pytest.mark.parametrize("source", ["absent", "application", "var_dict", "cmd_args", "environment"])
+def test_removed_outcome_timeout_warns_once_across_config_sources(monkeypatch, tmp_path, source):
     import warnings
+    from argparse import Namespace
 
     import nvflare.fuel.utils.deprecated as deprecated_utils
 
+    for name, value in (
+        ("_sections", {}),
+        ("_config_path", []),
+        ("_cmd_args", None),
+        ("_var_dict", None),
+        ("_var_values", {}),
+    ):
+        monkeypatch.setattr(ConfigService, name, value)
     monkeypatch.setattr(deprecated_utils, "_WARNED_DEPRECATION_MESSAGES", set())
-    with patch.object(ConfigService, "get_section", return_value={}):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            JobRunner("/tmp")
-        assert not caught
-    with patch.object(ConfigService, "get_section", return_value={ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT: 42}):
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            JobRunner("/tmp")
-            JobRunner("/tmp")
-        assert len(caught) == 1
+    monkeypatch.delenv("NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT", raising=False)
+    key = ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT
+    for filename in ("startup.json", "resources.json"):
+        (tmp_path / filename).write_text("{}")
+    ConfigService.initialize(
+        section_files={SystemConfigs.STARTUP_CONF: "startup.json", SystemConfigs.RESOURCES_CONF: "resources.json"},
+        config_path=[str(tmp_path)],
+        parsed_args=Namespace(**({key: "120"} if source == "cmd_args" else {})),
+        var_dict={key: "120"} if source == "var_dict" else {},
+    )
+    if source == "application":
+        ConfigService.add_section(SystemConfigs.APPLICATION_CONF, {key: 120})
+    else:
+        assert ConfigService.get_section(SystemConfigs.APPLICATION_CONF) is None
+    if source == "environment":
+        monkeypatch.setenv("NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT", "120")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        JobRunner(str(tmp_path))
+        JobRunner(str(tmp_path))
+    assert len(caught) == (0 if source == "absent" else 1)
+    if caught:
         assert caught[0].category is DeprecationWarning
         assert "deprecated and ignored" in str(caught[0].message)

@@ -1119,9 +1119,11 @@ class FederatedServer(BaseServer):
 
         client_jobs = set(client_jobs)
         outcome_jobs = self.engine.job_runner.get_client_outcome_jobs()
-        # Client shutdown is cleanup once SJ exits, even if a terminal report is pending.
         server_jobs = set(self.engine.run_processes)
-        jobs_need_abort = list(client_jobs.difference(server_jobs))
+        # Successful CJs may still be saving/flushing local artifacts. This
+        # bounded grace changes only orphan cancellation, never SJ publication.
+        cleanup_jobs = self.engine.job_runner.get_client_cleanup_jobs(self.engine)
+        jobs_need_abort = list(client_jobs.difference(server_jobs, cleanup_jobs))
 
         require_previous_report = ConfigService.get_bool_var(
             name=ConfigVarName.SYNC_CLIENT_JOBS_REQUIRE_PREVIOUS_REPORT,

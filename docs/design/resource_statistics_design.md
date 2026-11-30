@@ -147,6 +147,11 @@ server job exits, the parent archives the reports already received and records
 gaps without waiting for outstanding client reports, for every terminal outcome.
 Reports arriving after summary closure are rejected and cannot change the job
 verdict or its archived statistics. Scheduler-slot release follows archival.
+Successful clients have a separate fixed 60-second window for local END_RUN
+cleanup before heartbeat orphan cancellation resumes. Failed and aborted jobs
+cancel clients immediately. This window does not delay server terminal
+publication or permit reports to change the frozen verdict or archive.
+
 Client jobs normally exit after the server workflow ends and report statistics
 only after that exit. Thus routine successful jobs can archive with every client
 marked missing; client statistics should generally be treated as unavailable

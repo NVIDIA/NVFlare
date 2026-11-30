@@ -1343,7 +1343,9 @@ class JobExecutor(ClientExecutor):
                     self.logger.error(f"could not report terminal outcome of job {job_id}")
                 elif isinstance(reply.payload, dict):
                     report_status = reply.payload.get(JobOutcomeMsgKey.RESOURCE_REPORT_STATUS)
-                    if report_status in ("accepted", "duplicate"):
+                    if report_status in ("accepted", "duplicate", "too_late", "not_expected"):
+                        # Closed or retired server ledgers cannot accept this attempt's
+                        # report. Normal SJ-first completion needs no further history.
                         if _remove_cpu_attempt_marker(workspace, job_id):
                             with self.lock:
                                 self._cpu_seen_job_launches.discard(job_id)

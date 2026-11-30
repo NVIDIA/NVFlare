@@ -85,7 +85,9 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
     )
     ctx = FLContextManager(engine=engine).new_context()
     engine.new_context = lambda: nullcontext(ctx)
-    monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=lambda _: setattr(runner, "ask_to_stop", True)))
+    runner_clock = ManualClock(now=0)
+    runner_clock.sleep = lambda _: setattr(runner, "ask_to_stop", True)
+    monkeypatch.setattr(job_runner, "time", runner_clock)
     monkeypatch.setattr(job_cmds, "record", MagicMock())
 
     def archive(*_args):
@@ -131,7 +133,7 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
             release_archive.set()
             assert published.wait(WAIT_TIMEOUT), "completion did not publish after archival was released"
 
-    # Only the Session policy clock is virtual; thread readiness and cleanup use real waits.
+    # Policy clocks are isolated; thread readiness and cleanup use real waits.
     clock.sleep = retry_sleep
     with ThreadGroup(release_archive) as workers:
         workers.start(runner._job_complete_process, engine)

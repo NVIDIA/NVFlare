@@ -278,6 +278,15 @@ client-outcome wait and 20-second failed-job statistics grace are removed;
 `client_outcome_wait_timeout` is retained as a deprecated name and has no effect;
 configuring it emits a warning once per server process.
 
+Successful CJs may finish local END_RUN work for up to 60 seconds after the
+parent first observes successful SJ completion. Heartbeat reconciliation defers
+orphan cancellation during that fixed window, including before running-job
+registration; repeated heartbeats and slow archival do not extend it. Failed or
+administratively aborted jobs cancel clients immediately. This grace protects
+local saves/flushes only: it does not delay verdict selection, archival, terminal
+publication or scheduler-slot release, and it does not reopen report acceptance.
+After the window, ordinary orphan cancellation resumes.
+
 Client jobs normally exit after the server workflow ends and report statistics
 only after that exit. Thus routine successful jobs can archive with every client
 marked missing; client statistics should generally be treated as unavailable

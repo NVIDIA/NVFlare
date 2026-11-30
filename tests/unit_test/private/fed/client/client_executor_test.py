@@ -1429,13 +1429,14 @@ def test_wait_child_process_reports_terminal_outcome_to_server(return_code, reas
     engine.fire_event.assert_called_once_with(EventType.JOB_COMPLETED, fl_ctx)
 
 
-@pytest.mark.parametrize("report_status", ["accepted", "duplicate", "invalid", "too_late", None])
-def test_wait_child_process_retires_credentials_and_acknowledged_attempt_marker(tmp_path, report_status):
+@pytest.mark.parametrize("report_status", ["accepted", "duplicate", "invalid", "too_late", "not_expected", None])
+def test_wait_child_process_retires_credentials_and_terminal_attempt_marker(tmp_path, report_status):
     client = MagicMock()
     client.client_name = "site-1"
     client.send_request_before_shutdown.return_value.get_header.return_value = ReturnCode.OK
     client.send_request_before_shutdown.return_value.payload = {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: report_status}
     job_executor = JobExecutor(client=client, startup="startup")
+    job_executor.logger = MagicMock()
     job_executor._cpu_seen_job_launches.add("job-1")
     marker = tmp_path / _CPU_ATTEMPT_DIR / "job-1"
     marker.parent.mkdir()
@@ -1468,9 +1469,15 @@ def test_wait_child_process_retires_credentials_and_acknowledged_attempt_marker(
     assert find_job_cert(str(run_dir)) is None
     assert (run_dir / "app_site-1").is_dir()
 
-    acknowledged = report_status in {"accepted", "duplicate"}
-    assert marker.exists() is not acknowledged
-    assert ("job-1" in job_executor._cpu_seen_job_launches) is not acknowledged
+    terminal = report_status in {"accepted", "duplicate", "too_late", "not_expected"}
+    assert marker.exists() is not terminal
+    assert ("job-1" in job_executor._cpu_seen_job_launches) is not terminal
+    rejected_report_warnings = [
+        c.args[0]
+        for c in job_executor.logger.warning.call_args_list
+        if "resource statistics for job job-1 were not accepted" in c.args[0]
+    ]
+    assert bool(rejected_report_warnings) is (report_status == "invalid")
 
 
 def test_wait_child_process_retains_job_credential_when_wait_raises(tmp_path):
