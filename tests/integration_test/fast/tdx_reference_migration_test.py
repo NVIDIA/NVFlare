@@ -17,13 +17,13 @@
 import json
 import os
 import shutil
-import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-COCO = Path(__file__).resolve().parents[5] / "examples/devops/coco"
+from tests.coco_test_utils.process import run_coco_command
+from tests.coco_test_utils.shell import ROOT
+
 STAGE = "02-install-platform-reference-values.sh"
 FIELDS = ("mr_td", "rtmr_0", "rtmr_1", "rtmr_2", "rtmr_3", "xfam", "tdvfkernel", "tdvfkernelparams")
 STUB_COMMON = r"""
@@ -52,9 +52,9 @@ def service(tmp_path):
     role = tmp_path / "service"
     library = role / "lib"
     library.mkdir(parents=True)
-    shutil.copyfile(COCO / "service" / STAGE, role / STAGE)
-    shutil.copyfile(COCO / "service/lib/platform-reference-values.py", library / "platform-reference-values.py")
-    shutil.copyfile(COCO / "shared/platform-reference-values.py", library / "platform-reference-schema.py")
+    shutil.copyfile(ROOT / "service" / STAGE, role / STAGE)
+    shutil.copyfile(ROOT / "service/lib/platform-reference-values.py", library / "platform-reference-values.py")
+    shutil.copyfile(ROOT / "shared/platform-reference-values.py", library / "platform-reference-schema.py")
     (library / "common.sh").write_text(STUB_COMMON)
     old_local = role / "approved-platform-reference-values.json"
     old_local.write_text(json.dumps(reference_values("rtmr_0", "rtmr_3")))
@@ -88,6 +88,8 @@ def service(tmp_path):
         + r"""
 import base64, importlib.util, json, os, sys
 from pathlib import Path
+with Path(os.environ["TEST_CALLS"]).open("a") as calls:
+    calls.write("python3 " + " ".join(sys.argv[1:3]) + "\n")
 if len(sys.argv) > 2 and sys.argv[2] == "install-references":
     spec = importlib.util.spec_from_file_location("live_reference_installer", sys.argv[1])
     module = importlib.util.module_from_spec(spec)
@@ -127,7 +129,7 @@ def run_update(role, env, values, mode=None):
     arguments = ["bash", str(role / STAGE), str(values)]
     if mode is not None:
         arguments.append(mode)
-    return subprocess.run(arguments, env=env, capture_output=True, text=True, timeout=10)
+    return run_coco_command(arguments, env=env, capture_output=True, text=True, diagnostic_paths=(env["TEST_CALLS"],))
 
 
 def test_reference_update_preserves_other_tee_and_local_installation_configuration(tmp_path, service):
@@ -185,12 +187,11 @@ def test_verify_only_reads_existing_references_without_api_writes(tmp_path, serv
 def test_removed_approval_flags_fail_before_reading_values_or_service_configuration(tmp_path, script, option):
     role = tmp_path / "service"
     role.mkdir()
-    shutil.copyfile(COCO / "service" / script, role / script)
-    result = subprocess.run(
+    shutil.copyfile(ROOT / "service" / script, role / script)
+    result = run_coco_command(
         ["bash", str(role / script), str(tmp_path / "missing-values.json"), option],
         capture_output=True,
         text=True,
-        timeout=10,
     )
     assert result.returncode == 2
     assert "Usage:" in result.stderr
