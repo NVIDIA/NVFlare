@@ -12,10 +12,37 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import subprocess
 import sys
+import threading
+import time
+import uuid
 
 import pytest
+
+from nvflare.client.cell.bootstrap import (
+    BOOTSTRAP_SCHEMA_VERSION,
+    EXTERNAL_PROCESS_EXECUTION_MODE,
+    BootstrapKey,
+    write_bootstrap_config,
+)
+from nvflare.client.cell.defs import CHANNEL, MsgKey, Topic
+from nvflare.fuel.f3.cellnet.cell import Cell
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
+from nvflare.fuel.f3.cellnet.utils import make_reply as make_cell_reply
+from nvflare.fuel.utils.network_utils import get_open_ports
+from tests.timing_utils import PROCESS_STARTUP_TIMEOUT
+
+
+def _wait_for_listener(cell: Cell, timeout: float = 10.0) -> str:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        url = cell.get_internal_listener_url()
+        if url:
+            return url.replace("localhost", "127.0.0.1")
+        time.sleep(0.05)
+    raise AssertionError(f"Cell {cell.get_fqcn()} did not create an internal listener")
 
 
 @pytest.mark.parametrize("exit_code", [0, 3])
@@ -32,3 +59,98 @@ def test_process_exits_with_script_exit_code_despite_blocked_threads(exit_code):
     )
     proc = subprocess.run([sys.executable, "-c", script], timeout=30)
     assert proc.returncode == exit_code
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_launched_cell_client_api_exits_without_shutdown(exit_code, tmp_path):
+    identity = uuid.uuid4().hex[:8]
+    server_url = f"tcp://127.0.0.1:{get_open_ports(1)[0]}"
+    cj_fqcn = f"site-1_{identity}.job-1"
+    trainer_fqcn = f"{cj_fqcn}.client_api_trainer_1"
+
+    session_ready = threading.Event()
+
+    def _handle_hello(_request):
+        return make_cell_reply(
+            CellReturnCode.OK,
+            body={
+                MsgKey.REPLY_TOPIC: Topic.HELLO_ACCEPTED,
+                MsgKey.SESSION_ID: "session-exit-test",
+                MsgKey.JOB_ID: "job-1",
+                MsgKey.SITE_NAME: "site-1",
+                MsgKey.HEARTBEAT_INTERVAL: 5.0,
+                MsgKey.HEARTBEAT_TIMEOUT: 0.0,
+                MsgKey.SECURE_MODE: False,
+            },
+        )
+
+    def _handle_session_ready(_request):
+        session_ready.set()
+        return make_cell_reply(
+            CellReturnCode.OK,
+            body={MsgKey.REPLY_TOPIC: Topic.SESSION_READY, MsgKey.SESSION_ID: "session-exit-test"},
+        )
+
+    cells = []
+    try:
+        server = Cell(
+            fqcn=f"server-{identity}",
+            root_url=server_url,
+            secure=False,
+            credentials={},
+        )
+        server.start()
+        cells.append(server)
+        cj_cell = Cell(
+            fqcn=cj_fqcn,
+            root_url=server_url,
+            secure=False,
+            credentials={},
+            create_internal_listener=True,
+        )
+        cj_cell.register_request_cb(channel=CHANNEL, topic=Topic.HELLO, cb=_handle_hello)
+        cj_cell.register_request_cb(channel=CHANNEL, topic=Topic.SESSION_READY, cb=_handle_session_ready)
+        cj_cell.start()
+        cells.append(cj_cell)
+        connect_url = _wait_for_listener(cj_cell)
+        bootstrap_path = str(tmp_path / "bootstrap.json")
+        write_bootstrap_config(
+            bootstrap_path,
+            {
+                BootstrapKey.SCHEMA_VERSION: BOOTSTRAP_SCHEMA_VERSION,
+                BootstrapKey.EXECUTION_MODE: EXTERNAL_PROCESS_EXECUTION_MODE,
+                BootstrapKey.CONNECT_URL: connect_url,
+                BootstrapKey.CJ_FQCN: cj_fqcn,
+                BootstrapKey.TRAINER_FQCN: trainer_fqcn,
+                BootstrapKey.LAUNCH_TOKEN: "test-token",
+                BootstrapKey.JOB_ID: "job-1",
+                BootstrapKey.SITE_NAME: "site-1",
+            },
+        )
+        script = (
+            "import sys\n"
+            "from nvflare.client.cell.api import CellClientAPI\n"
+            f"client_api = CellClientAPI({bootstrap_path!r})\n"
+            "client_api.init()\n"
+            f"sys.exit({exit_code})\n"
+        )
+        env = os.environ.copy()
+        env.pop("RANK", None)
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=PROCESS_STARTUP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            pytest.fail(f"trainer subprocess timed out\nstdout:\n{stdout}\nstderr:\n{stderr}")
+        assert proc.returncode == exit_code, f"stdout:\n{stdout}\nstderr:\n{stderr}"
+        assert session_ready.is_set()
+    finally:
+        for cell in reversed(cells):
+            cell.stop()
