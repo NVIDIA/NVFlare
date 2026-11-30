@@ -519,7 +519,16 @@ class ScatterAndGather(Controller):
         fl_ctx.set_prop(AppConstants.TRAINING_RESULT, result, private=True, sticky=False)
         self.fire_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, fl_ctx)
 
-        accepted = False if self._is_round_closed() else self.aggregator.accept(result, fl_ctx)
+        if self._is_round_closed():
+            accepted = False
+        else:
+            if is_unknown_task:
+                fl_ctx.set_prop(AppConstants.IS_UNKNOWN_TASK, True, private=True, sticky=False)
+            try:
+                accepted = self.aggregator.accept(result, fl_ctx)
+            finally:
+                if is_unknown_task:
+                    fl_ctx.remove_prop(AppConstants.IS_UNKNOWN_TASK)
         accepted_msg = "ACCEPTED" if accepted else "REJECTED"
         self.log_info(
             fl_ctx, f"Contribution from {client_name} {accepted_msg} by the aggregator at round {self._current_round}."

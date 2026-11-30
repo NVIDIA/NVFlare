@@ -961,3 +961,95 @@ def test_mixed_rejected_and_zero_step_round_panics_and_resets(monkeypatch, rejec
         assert aggregator.accept(zero_dxo, fl_ctx) is False
     result = aggregator.aggregate(fl_ctx)
     assert result["DXO"]["data"] == {}
+
+
+def test_late_reply_from_retired_task_does_not_fail_all_zero_round(monkeypatch):
+    clients, fl_ctx, _, persistor, controller, comm, panic = _setup_sag_controller(
+        monkeypatch, expected_data_kind=DataKind.WEIGHT_DIFF, num_rounds=2
+    )
+    controller._min_clients = 1
+    saved_rounds = []
+
+    def record_save(learnable, ctx):
+        saved_rounds.append(copy.deepcopy(learnable[ModelLearnableKey.WEIGHTS]))
+
+    persistor.save.side_effect = record_save
+    retired_assignment = None
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
+        nonlocal retired_assignment
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        assignments = [comm.process_task_request(client, fl_ctx) for client in clients]
+        round_idx = controller._current_round
+        if round_idx == 0:
+            task_name, task_id, task_data = assignments[0]
+            result = DXO(
+                DataKind.WEIGHT_DIFF, {"w": np.array([2.0, 4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+            ).to_shareable()
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: clients[0].name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            comm.process_submission(clients[0], task_name, task_id, result, fl_ctx)
+            retired_assignment = assignments[1]
+            comm.check_tasks()
+            return
+
+        late_name, late_id, late_data = retired_assignment
+        late_result = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([99.0, 99.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 3}
+        ).to_shareable()
+        late_result.set_peer_props({ReservedKey.IDENTITY_NAME: clients[1].name})
+        late_result.set_cookie_jar(dict(late_data.get_cookie_jar()))
+        late_result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        controller.process_result_of_unknown_task(clients[1], late_name, late_id, late_result, fl_ctx)
+
+        for client, (task_name, task_id, task_data) in zip(clients, assignments):
+            result = DXO(
+                DataKind.WEIGHT_DIFF, {"w": np.array([50.0, 60.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+            ).to_shareable()
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_idx)
+            comm.process_submission(client, task_name, task_id, result, fl_ctx)
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert controller._current_round == 2
+    assert len(saved_rounds) == 2
+    np.testing.assert_allclose(saved_rounds[0]["w"], [12.0, 24.0])
+    np.testing.assert_allclose(saved_rounds[1]["w"], [12.0, 24.0])
+
+
+def test_all_error_round_with_ignore_result_error_keeps_model(monkeypatch):
+    clients, fl_ctx, _, persistor, controller, comm, panic = _setup_sag_controller(
+        monkeypatch, expected_data_kind=DataKind.WEIGHT_DIFF, num_rounds=1, ignore_result_error=True
+    )
+    saved_rounds = []
+
+    def record_save(learnable, ctx):
+        saved_rounds.append(copy.deepcopy(learnable[ModelLearnableKey.WEIGHTS]))
+
+    persistor.save.side_effect = record_save
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        assignments = [comm.process_task_request(client, fl_ctx) for client in clients]
+        for client, (task_name, task_id, task_data) in zip(clients, assignments):
+            result = Shareable()
+            result.set_return_code(ReturnCode.EXECUTION_EXCEPTION)
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            comm.process_submission(client, task_name, task_id, result, fl_ctx)
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert controller._current_round == 1
+    assert len(saved_rounds) == 1
+    np.testing.assert_allclose(saved_rounds[0]["w"], [10.0, 20.0])

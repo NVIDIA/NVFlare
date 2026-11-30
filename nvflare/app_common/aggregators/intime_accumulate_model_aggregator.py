@@ -191,12 +191,14 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             Whether this shareable is accepted. Collection eligibility and exposed shapes are
             checked for all present expected DXOs before any member is accumulated.
         """
+        is_unknown_task = bool(fl_ctx.get_prop(AppConstants.IS_UNKNOWN_TASK, False))
         try:
             dxo = from_shareable(shareable)
         except Exception:
             self.log_exception(fl_ctx, "shareable data is not a valid DXO")
-            with self._lock:
-                self._rejected_nonzero = True
+            if not is_unknown_task:
+                with self._lock:
+                    self._rejected_nonzero = True
             return False
 
         if dxo.data_kind not in (DataKind.WEIGHT_DIFF, DataKind.WEIGHTS, DataKind.METRICS, DataKind.COLLECTION):
@@ -205,8 +207,9 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                 f"cannot handle data kind {dxo.data_kind}, "
                 f"expecting DataKind.WEIGHT_DIFF, DataKind.WEIGHTS, or DataKind.COLLECTION.",
             )
-            with self._lock:
-                self._rejected_nonzero = True
+            if not is_unknown_task:
+                with self._lock:
+                    self._rejected_nonzero = True
             return False
 
         contributor_name = shareable.get_peer_prop(key=ReservedKey.IDENTITY_NAME, default="?")
@@ -215,8 +218,9 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         rc = shareable.get_return_code()
         if rc and rc != ReturnCode.OK:
             self.log_warning(fl_ctx, f"Contributor {contributor_name} returned rc: {rc}. Disregarding contribution.")
-            with self._lock:
-                self._rejected_nonzero = True
+            if not is_unknown_task:
+                with self._lock:
+                    self._rejected_nonzero = True
             return False
 
         # Preserve partial collections: only present expected DXOs are considered.
@@ -233,8 +237,9 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
 
         if not dxos:
             self.log_warning(fl_ctx, f"Did not accept any DXOs from {contributor_name} in round {contribution_round}!")
-            with self._lock:
-                self._rejected_nonzero = True
+            if not is_unknown_task:
+                with self._lock:
+                    self._rejected_nonzero = True
             return False
 
         # Keep the collection preflight and accumulation atomic with respect to other accepts and aggregation.
@@ -248,7 +253,8 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                 elif status == "zero_steps":
                     has_zero_steps = True
             if has_rejected:
-                self._rejected_nonzero = True
+                if not is_unknown_task:
+                    self._rejected_nonzero = True
                 return False
             if has_zero_steps:
                 self._zero_step_skipped = True
@@ -257,10 +263,12 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                 try:
                     accepted = self.dxo_aggregators[key].accept(sub_dxo, contributor_name, contribution_round, fl_ctx)
                 except Exception:
-                    self._rejected_nonzero = True
+                    if not is_unknown_task:
+                        self._rejected_nonzero = True
                     raise
                 if not accepted:
-                    self._rejected_nonzero = True
+                    if not is_unknown_task:
+                        self._rejected_nonzero = True
                     return False
             return True
 
@@ -284,7 +292,9 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                 self.dxo_aggregators[key].aggregation_helper.get_len() for key in self.expected_data_kind
             )
             if total_accepted == 0:
-                rejected = self._rejected_nonzero or bool(fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0))
+                rejected = self._rejected_nonzero or (
+                    self._zero_step_skipped and bool(fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0))
+                )
                 if rejected:
                     raise RuntimeError("no accepted contributions to aggregate")
                 if self._zero_step_skipped:
