@@ -1016,6 +1016,8 @@ class TestSimulatorRunner:
             "earlier-fatal",
             "end-run-panic",
             "earlier-fatal-end-run-panic",
+            "background-panic",
+            "end-run-panic-new-context",
         ],
     )
     def test_worker_checks_actual_end_run_dispatch_context(self, monkeypatch, caplog, task_name, failure_event):
@@ -1040,6 +1042,17 @@ class TestSimulatorRunner:
                     "earlier-fatal-end-run-panic",
                 ):
                     self.system_panic("could not write final artifact", fl_ctx)
+                if event_type == EventType.END_RUN and failure_event == "end-run-panic-new-context":
+                    with engine.new_context() as handler_ctx:
+                        self.system_panic("could not write final artifact", handler_ctx)
+                if event_type == EventType.END_RUN and failure_event == "background-panic":
+
+                    def background_panic():
+                        with engine.new_context() as background_ctx:
+                            self.system_panic("training monitor failed", background_ctx)
+
+                    with ThreadGroup() as workers:
+                        workers.start(background_panic)
 
         clock = isolate_time(monkeypatch, tbi_module)
         clock.time = Mock(side_effect=[0, 6])
@@ -1049,7 +1062,7 @@ class TestSimulatorRunner:
         client_runner.running_tasks = {}
         client_runner.task_lock = threading.Lock()
         client_runner._run_abort_requested = True
-        client_runner._fatal_error_count = 0
+        client_runner._end_run_state = threading.local()
         client_runner.get_positive_float_var = lambda name, default: default
         client_runner.log_info = Mock()
         client_runner.log_debug = Mock()
@@ -1081,10 +1094,16 @@ class TestSimulatorRunner:
 
         _, stop_run, end_run_client, fatal_error = worker.do_one_task(client, Namespace(task_name=task_name))
 
-        handler_fails = failure_event not in (None, "readiness-flag", "readiness-exception", "earlier-fatal")
+        handler_fails = failure_event not in (
+            None,
+            "readiness-flag",
+            "readiness-exception",
+            "earlier-fatal",
+            "background-panic",
+        )
         assert stop_run
         assert end_run_client == (None if handler_fails else "site-1")
-        assert fatal_error is (handler_fails or failure_event == "earlier-fatal")
+        assert fatal_error is (handler_fails or failure_event in ("earlier-fatal", "background-panic"))
         if failure_event == "earlier-fatal":
             assert "END_RUN event handlers failed" not in caplog.text
         assert not contexts[0].get_prop(FLContextKey.EXCEPTIONS)  # The worker's outer context cannot see the failure.
