@@ -2761,6 +2761,61 @@ def test_step_sync_with_train_with_evaluation_requires_validation_metrics(module
     assert fake.sent == []
 
 
+@pytest.mark.skipif(
+    not (hasattr(torch, "mps") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available()),
+    reason="MPS not available",
+)
+def test_step_sync_global_model_validation_preserves_mps_rng_state():
+    class MpsRngNet(TinyLightningNet):
+        def validation_step(self, batch, batch_idx):
+            torch.rand(4, device="mps")
+            return super().validation_step(batch, batch_idx)
+
+    torch.mps.manual_seed(0)
+    expected_state = torch.mps.get_rng_state()
+    _fit_with_step_sync(
+        _FakeFlare(_train_tasks(2)),
+        MpsRngNet(),
+        _loader(4),
+        sync_every_n_steps=2,
+        val_loader=_loader(2),
+        config=_TRAIN_WITH_EVAL,
+        max_epochs=1,
+        check_val_every_n_epoch=None,
+        val_check_interval=100,
+    )
+    assert torch.equal(torch.mps.get_rng_state(), expected_state)
+
+
+def test_step_sync_global_model_validation_snapshots_and_restores_mps_rng_when_available():
+    events = []
+    saved_state = torch.tensor([1, 2, 3], dtype=torch.uint8)
+
+    class MpsTraceNet(TinyLightningNet):
+        def validation_step(self, batch, batch_idx):
+            events.append("val_step")
+            return super().validation_step(batch, batch_idx)
+
+    with (
+        patch.object(torch.backends.mps, "is_available", return_value=True),
+        patch.object(torch.mps, "get_rng_state", side_effect=lambda: events.append("get") or saved_state),
+        patch.object(torch.mps, "set_rng_state", side_effect=lambda state: events.append(("set", state))),
+    ):
+        _fit_with_step_sync(
+            _FakeFlare(_train_tasks(1)),
+            MpsTraceNet(),
+            _loader(2),
+            sync_every_n_steps=2,
+            val_loader=_loader(2),
+            config=_TRAIN_WITH_EVAL,
+            max_epochs=1,
+            check_val_every_n_epoch=None,
+            val_check_interval=100,
+        )
+
+    assert events == ["get", "val_step", "val_step", ("set", saved_state)]
+
+
 def test_lightning_keeps_the_private_attributes_global_model_validation_relies_on():
     with _flare(_FakeFlare(_train_tasks(1))):
         trainer = _pl_trainer(max_epochs=1)

@@ -674,6 +674,11 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
     python_rng, numpy_rng = random.getstate(), np.random.get_state()
     dl_generators = _collect_dataloader_generators(trainer.train_dataloader)
     rng_devices = [torch.cuda.current_device()] if torch.cuda.is_available() and torch.cuda.is_initialized() else []
+    mps_rng = (
+        torch.mps.get_rng_state()
+        if hasattr(torch, "mps") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
+        else None
+    )
     trainer.callbacks = [cb for cb in callbacks if not isinstance(cb, _excluded_global_eval_callbacks())]
     connector.log_metrics = lambda *args, **kwargs: None
     connector._callback_metrics = {}
@@ -683,7 +688,25 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
             with torch.random.fork_rng(devices=rng_devices):
                 loop.setup_data()
                 _collect_dataloader_generators(loop._combined_loader, dl_generators)
-                loop.run()
+                persistent_iters = {}
+                for dl in getattr(getattr(loop, "_combined_loader", None), "flattened", ()) or ():
+                    if (
+                        id(dl) not in persistent_iters
+                        and getattr(dl, "persistent_workers", False)
+                        and getattr(dl, "num_workers", 0) > 0
+                    ):
+                        persistent_iters[id(dl)] = (dl, getattr(dl, "_iterator", None))
+                        dl._iterator = None
+                try:
+                    loop.run()
+                finally:
+                    for dl, stashed_iter in persistent_iters.values():
+                        temp_iter = getattr(dl, "_iterator", None)
+                        dl._iterator = stashed_iter
+                        if temp_iter is not None and temp_iter is not stashed_iter:
+                            shutdown = getattr(temp_iter, "_shutdown_workers", None)
+                            if callable(shutdown):
+                                shutdown()
         metrics = dict(connector.callback_metrics)
         if not metrics:
             raise RuntimeError(
@@ -711,6 +734,8 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
         loop._has_run, loop._seen_batches_per_dataloader = has_run, seen_batches
         random.setstate(python_rng)
         np.random.set_state(numpy_rng)
+        if mps_rng is not None:
+            torch.mps.set_rng_state(mps_rng)
         for gen, state in dl_generators.values():
             gen.set_state(state)
 
