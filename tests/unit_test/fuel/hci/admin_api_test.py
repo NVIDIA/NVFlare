@@ -12,16 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from unittest.mock import Mock, patch
 
 import pytest
 
 from nvflare.apis.fl_constant import ConnectionSecurity
+from nvflare.fuel.f3.cellnet.defs import CellChannel
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.fuel.f3.message import Message
 from nvflare.fuel.hci.client.api import AdminAPI, ResultKey, _LoginReplyProcessor, _ServerReplyJsonProcessor
 from nvflare.fuel.hci.client.api_spec import AdminConfigKey, CommandContext
 from nvflare.fuel.hci.client.api_status import APIStatus
-from nvflare.fuel.hci.proto import ProtoKey
+from nvflare.fuel.hci.proto import InternalCommands, ProtoKey, ReplyKeyword
 from nvflare.tool import cli_output
 
 
@@ -173,3 +176,124 @@ def test_login_logs_status_without_dumping_result(capsys, monkeypatch, status):
     diagnostic = captured.out + captured.err
     assert f"login status: {status}" in diagnostic
     assert "signed-session-secret" not in diagnostic
+
+
+@pytest.fixture
+def session_status_api():
+    api = AdminAPI(
+        user_name="admin@nvidia.com",
+        admin_config={
+            AdminConfigKey.CA_CERT: "rootCA.pem",
+            AdminConfigKey.CLIENT_CERT: "client.crt",
+            AdminConfigKey.CLIENT_KEY: "client.key",
+        },
+        cmd_modules=[],
+    )
+    api.cell = Mock()
+    api.token = "signed-session-token"
+    api.server_sess_active = True
+    return api
+
+
+def test_session_status_uses_current_cell_without_recovery(session_status_api, monkeypatch):
+    api = session_status_api
+    status = {
+        "state": "active",
+        "certificate_expires_at": 200,
+        "idle_expires_at": 230,
+        "expires_at": 200,
+    }
+    unexpected = Mock(side_effect=AssertionError("session status must not execute a normal command"))
+    for name in ("_recover_cell_session", "ensure_client_cert_valid", "fire_event"):
+        monkeypatch.setattr(api, name, unexpected)
+    api.cell.send_request.return_value = Message(
+        payload=json.dumps(
+            {
+                ProtoKey.DATA: [
+                    {ProtoKey.TYPE: ProtoKey.DICT, ProtoKey.DATA: {**status, "session_token": "unapproved-field"}}
+                ]
+            }
+        )
+    )
+
+    assert api.get_session_status() == status
+    request = api.cell.send_request.call_args.kwargs
+    assert request["channel"] == CellChannel.HCI
+    assert request["target"] == FQCN.ROOT_SERVER
+    assert json.loads(request["request"].payload)[ProtoKey.DATA] == [
+        {ProtoKey.TYPE: ProtoKey.COMMAND, ProtoKey.DATA: InternalCommands.SESSION_STATUS},
+        {ProtoKey.TYPE: ProtoKey.TOKEN, ProtoKey.DATA: api.token},
+    ]
+    unexpected.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reply_data,expected_state,expected_reason",
+    [
+        ('Unknown command "_session_status"', "unavailable", "unsupported_server"),
+        (ReplyKeyword.SESSION_INACTIVE, "inactive", None),
+        ("unexpected private server reply", "unavailable", "invalid_reply"),
+        (None, "unavailable", "server_unreachable"),
+    ],
+)
+def test_session_status_handles_older_server_or_unavailable_response(
+    session_status_api, reply_data, expected_state, expected_reason
+):
+    api = session_status_api
+    api.cell.send_request.return_value = Message(
+        payload=(
+            json.dumps({ProtoKey.DATA: [{ProtoKey.TYPE: ProtoKey.ERROR, ProtoKey.DATA: reply_data}]})
+            if reply_data
+            else None
+        )
+    )
+
+    status = api.get_session_status()
+
+    assert status["state"] == expected_state
+    assert status.get("reason") == expected_reason
+    assert status["expires_at"] is None
+
+
+@pytest.mark.parametrize("deadline", [True, -1, float("nan"), float("inf"), 253402300800, 200, "120"])
+def test_session_status_rejects_unusable_deadlines(session_status_api, deadline):
+    api = session_status_api
+    api.cell.send_request.return_value = Message(
+        payload=json.dumps(
+            {
+                ProtoKey.DATA: [
+                    {
+                        ProtoKey.TYPE: ProtoKey.DICT,
+                        ProtoKey.DATA: {
+                            "state": "active",
+                            "certificate_expires_at": 120,
+                            "idle_expires_at": 200,
+                            "expires_at": deadline,
+                        },
+                    }
+                ]
+            }
+        )
+    )
+
+    status = api.get_session_status()
+
+    assert status["state"] == "unavailable"
+    assert status["reason"] == "invalid_reply"
+    assert status["expires_at"] is None
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_session_status_does_not_send_without_session(session_status_api, expired):
+    api = session_status_api
+    api.token = None
+    if expired:
+        api.session_expired_reason = "internal server detail"
+
+    assert api.get_session_status() == {
+        "state": "expired" if expired else "inactive",
+        "certificate_expires_at": None,
+        "idle_expires_at": None,
+        "expires_at": None,
+    }
+    api.cell.send_request.assert_not_called()

@@ -128,9 +128,10 @@ class InternalCommands(object):
     LOGOUT = "_logout"
     GET_CMD_LIST = "_commands"
     CHECK_SESSION = "_check_session"
+    SESSION_STATUS = "_session_status"
     LIST_SESSIONS = "list_sessions"
 
-    commands = [CERT_LOGIN, LOGOUT, GET_CMD_LIST, CHECK_SESSION, LIST_SESSIONS]
+    commands = [CERT_LOGIN, LOGOUT, GET_CMD_LIST, CHECK_SESSION, SESSION_STATUS, LIST_SESSIONS]
 
     @classmethod
     def contains_command(cls, command: str):

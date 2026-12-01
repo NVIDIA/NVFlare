@@ -255,7 +255,10 @@ class LoginModule(CommandModule, CommandFilter):
 
     def pre_command(self, conn: Connection, args: List[str]):
         if args[0] in [InternalCommands.CERT_LOGIN, InternalCommands.CHECK_SESSION]:
-            # skip login and check session commands
+            return True
+        entry = conn.get_prop(ConnProps.CMD_ENTRY)
+        if entry and entry.handler == self.session_mgr.handle_session_status:
+            # The status handler verifies the token without recreating or refreshing a session.
             return True
 
         # validate token
