@@ -79,6 +79,19 @@ def _server_cert(workspace):
     return load_crt(str(_kit_dir(workspace, "server1") / "server.crt"))
 
 
+def test_new_certificate_state_is_private(tmp_path):
+    previous_umask = os.umask(0o022)
+    try:
+        ctx = _provision(tmp_path, CertBuilder())
+    finally:
+        os.umask(previous_umask)
+
+    assert ctx[CtxKey.PROVISION_SUCCESS], ctx.get_errors()
+    state_dir = tmp_path / "test-project" / "state"
+    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE((state_dir / "cert.json").stat().st_mode) == 0o600
+
+
 def test_default_root_validity_is_reported(tmp_path, capsys):
     workspace = tmp_path / "workspace"
 

@@ -14,15 +14,17 @@
 import json
 import os
 import sys
+from contextlib import suppress
 from typing import List, Optional, Union
 
 import yaml
 
 import nvflare.lighter as prov
+from nvflare.fuel.utils.archive_source import open_archive_entry
 from nvflare.lighter import utils
 from nvflare.lighter.utils import load_yaml
 
-from .constants import CtxKey, PropKey, ProvisionMode
+from .constants import CtxKey, PropKey, ProvFileName, ProvisionMode
 from .entity import Entity, Project
 
 
@@ -34,8 +36,13 @@ class ProvisionContext(dict):
         wip_dir = os.path.join(workspace_root_dir, "wip")
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
-        dirs = [workspace_root_dir, wip_dir, state_dir]
-        utils.make_dirs(dirs)
+        utils.make_dirs([workspace_root_dir, wip_dir])
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        # Repair legacy permissions before any builder runs, without reading keys or following links.
+        with open_archive_entry(state_dir, directory=True) as (state_fd, _):
+            os.fchmod(state_fd, 0o700)
+            with suppress(FileNotFoundError), open_archive_entry(ProvFileName.CERT_STATE, dir_fd=state_fd) as (fd, _):
+                os.fchmod(fd, 0o600)
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project

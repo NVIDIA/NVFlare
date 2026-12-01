@@ -48,7 +48,7 @@ DEFAULT_CERT_VALID_DAYS = 360
 
 class _CertState:
 
-    CERT_STATE_FILE = "cert.json"
+    CERT_STATE_FILE = ProvFileName.CERT_STATE
 
     PROP_ROOT_CERT = CtxKey.ROOT_CERT
     PROP_ROOT_PRI_KEY = CtxKey.ROOT_PRI_KEY
@@ -107,7 +107,8 @@ class _CertState:
 
     def persist(self):
         cert_file = os.path.join(self.state_dir, self.CERT_STATE_FILE)
-        with open(cert_file, "wt") as f:
+        with open(cert_file, "wt", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o600)) as f:
+            os.fchmod(f.fileno(), 0o600)
             json.dump(self.content, f)
 
 

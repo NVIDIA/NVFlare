@@ -12,6 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import stat
+
+import pytest
+
 from nvflare.lighter.ctx import ProvisionContext
 from nvflare.lighter.entity import Participant, Project
 from nvflare.tool import cli_output
@@ -24,6 +28,23 @@ def _make_ctx(tmp_path):
         [Participant(name="server", org="org", type="server")],
     )
     return ProvisionContext(str(tmp_path), project)
+
+
+@pytest.mark.parametrize("entry", ["state", "state/cert.json"])
+def test_state_permissions_do_not_follow_symlinks(tmp_path, entry):
+    target = tmp_path / "other"
+    link = tmp_path / entry
+    if entry == "state":
+        target.mkdir()
+    else:
+        link.parent.mkdir()
+        target.touch()
+    target.chmod(0o755)
+    link.symlink_to(target)
+
+    with pytest.raises(OSError):
+        _make_ctx(tmp_path)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
 def test_error_and_warning_are_captured_and_suppressed_in_json_mode(tmp_path, monkeypatch, capsys):

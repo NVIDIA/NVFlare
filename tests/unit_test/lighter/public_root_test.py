@@ -14,6 +14,7 @@
 
 import datetime
 import json
+import stat
 from pathlib import Path
 from unittest.mock import patch
 
@@ -68,6 +69,7 @@ def provision(tmp_path, project):
 
 def test_public_root_distributed_without_issuance_or_reading_previous_keys(tmp_path, project):
     p, _, root = project
+    legacy_state = tmp_path / "workspace/demo/state/cert.json"
     with (
         patch("nvflare.lighter.impl.cert.generate_keys", side_effect=AssertionError("generated a key")),
         patch("nvflare.lighter.impl.cert._CertState", side_effect=AssertionError("read private-key state")),
@@ -95,7 +97,12 @@ def test_public_root_distributed_without_issuance_or_reading_previous_keys(tmp_p
             if stage == 0:
                 # Deployment-installed credentials and old legacy state are never imported.
                 (prod / "server/startup/server.key").write_text("deployment-owned key")
-                (tmp_path / "workspace/demo/state/cert.json").write_text("invalid legacy state")
+                legacy_state.write_text("invalid legacy state")
+                legacy_state.chmod(0o644)
+                legacy_state.parent.chmod(0o755)
+    assert stat.S_IMODE(legacy_state.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(legacy_state.stat().st_mode) == 0o600
+    assert legacy_state.read_text() == "invalid legacy state"
 
 
 @pytest.mark.parametrize(
