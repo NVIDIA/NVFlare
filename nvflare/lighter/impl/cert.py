@@ -107,7 +107,7 @@ class _CertState:
 
     def persist(self):
         cert_file = os.path.join(self.state_dir, self.CERT_STATE_FILE)
-        with open(cert_file, "wt", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW, 0o600)) as f:
+        with open(cert_file, "wt", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
             os.fchmod(f.fileno(), 0o600)
             json.dump(self.content, f)
 

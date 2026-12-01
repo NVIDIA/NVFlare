@@ -19,24 +19,11 @@ from typing import List, Optional, Union
 import yaml
 
 import nvflare.lighter as prov
-from nvflare.fuel.utils.archive_source import open_archive_entry
 from nvflare.lighter import utils
 from nvflare.lighter.utils import load_yaml
 
 from .constants import CtxKey, PropKey, ProvFileName, ProvisionMode
 from .entity import Entity, Project
-
-
-def _prepare_state_dir(state_dir: str):
-    """Restrict the state directory and any existing certificate state to the provisioning user."""
-    os.makedirs(state_dir, mode=0o700, exist_ok=True)
-    with open_archive_entry(state_dir, directory=True) as (state_fd, _):
-        os.fchmod(state_fd, 0o700)
-        try:
-            with open_archive_entry(ProvFileName.CERT_STATE, dir_fd=state_fd) as (cert_fd, _):
-                os.fchmod(cert_fd, 0o600)
-        except FileNotFoundError:
-            pass  # A new workspace has no certificate state yet.
 
 
 class ProvisionContext(dict):
@@ -48,7 +35,12 @@ class ProvisionContext(dict):
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
         os.makedirs(wip_dir, exist_ok=True)
-        _prepare_state_dir(state_dir)
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        # Creation modes do not change an existing provisioning workspace.
+        os.chmod(state_dir, 0o700)
+        cert_state = os.path.join(state_dir, ProvFileName.CERT_STATE)
+        if os.path.isfile(cert_state):
+            os.chmod(cert_state, 0o600)
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project
