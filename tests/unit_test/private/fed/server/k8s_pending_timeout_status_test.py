@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""End-to-end verification: when a K8s job pod is stuck Pending past the
+"""Component-chain verification: when a K8s job pod is stuck Pending past the
 launcher's pending_timeout (e.g. cluster resources unavailable), list_jobs
 must show FINISHED:EXECUTION_EXCEPTION — both for the server's SJ pod and
 for a client's CJ pod.
@@ -34,6 +34,8 @@ chains them so a single regression test covers the full pipeline:
 """
 
 import threading
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -41,7 +43,7 @@ import pytest
 from nvflare.apis.fl_constant import RunProcessKey
 from nvflare.apis.job_def import RunStatus
 from nvflare.apis.job_launcher_spec import JobReturnCode
-from nvflare.app_opt.job_launcher.k8s_launcher import K8sJobHandle, PodPhase
+from nvflare.app_opt.job_launcher.k8s_launcher import CJ_SETTLEMENT_FINALIZER, JobState, K8sJobHandle, PodPhase
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.private.fed.client.client_executor import REPORTABLE_JOB_FAILURES
 from nvflare.private.fed.server.job_runner import JobRunner
@@ -49,26 +51,54 @@ from nvflare.private.fed.server.server_engine import ServerEngine
 from tests.timing_utils import isolate_time
 
 
-def _stuck_pending_handle(pending_timeout=0):
-    """Build a real K8sJobHandle whose pod waits for cluster resources forever.
+def _stuck_pending_handle(pending_timeout=0, *, confirm_delete=True):
+    """Model an owned, unbound Pod and its subsequent confirmed deletion.
 
     Using pending_timeout=0 makes the resource-wait path fail fast, so the
     test doesn't have to wait the default 120s. We patch time.sleep at the call
-    site to keep the loop tight.
+    site to keep the loop tight. A finite read guard makes stale fixture state
+    fail promptly even when the test has disabled polling sleeps.
     """
     api = MagicMock()
-    resp = MagicMock()
-    resp.status.phase = PodPhase.PENDING.value
-    resp.status.node_name = None
-    condition = MagicMock()
-    condition.type = "PodScheduled"
-    condition.status = "False"
-    condition.reason = "Unschedulable"
-    condition.message = "0/1 nodes are available: 1 Insufficient nvidia.com/gpu."
-    resp.status.conditions = [condition]
-    resp.status.container_statuses = []
-    resp.status.init_container_statuses = []
+    condition = SimpleNamespace(
+        type="PodScheduled",
+        status="False",
+        reason="Unschedulable",
+        message="0/1 nodes are available: 1 Insufficient nvidia.com/gpu.",
+    )
+    resp = SimpleNamespace(
+        metadata=SimpleNamespace(
+            uid="pending-pod-uid",
+            resource_version="1",
+            deletion_timestamp=None,
+            finalizers=[CJ_SETTLEMENT_FINALIZER],
+        ),
+        spec=SimpleNamespace(
+            node_name=None, containers=[SimpleNamespace(name="ctr")], init_containers=[], ephemeral_containers=[]
+        ),
+        status=SimpleNamespace(
+            phase=PodPhase.PENDING.value,
+            node_name=None,
+            reason=None,
+            conditions=[condition],
+            container_statuses=[],
+            init_container_statuses=[],
+            ephemeral_container_statuses=[],
+        ),
+    )
     api.read_namespaced_pod.return_value = resp
+
+    def read_pod(**_kwargs):
+        if api.read_namespaced_pod.call_count > 16:
+            pytest.fail("pending-timeout fixture did not reach confirmed cleanup within its read budget")
+        return resp
+
+    def delete_pod(**_kwargs):
+        if confirm_delete:
+            resp.metadata.deletion_timestamp = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    api.read_namespaced_pod.side_effect = read_pod
+    api.delete_namespaced_pod.side_effect = delete_pod
 
     job_config = {
         "name": "stuck-pod",
@@ -79,12 +109,15 @@ def _stuck_pending_handle(pending_timeout=0):
         "volume_list": [],
         "module_args": {},
     }
-    return K8sJobHandle(
+    handle = K8sJobHandle(
         job_id="job-1",
         api_instance=api,
         job_config=job_config,
         pending_timeout=pending_timeout,
     )
+    # Production captures this UID from the accepted create response.
+    handle.pod_uid = resp.metadata.uid
+    return handle
 
 
 @patch("nvflare.app_opt.job_launcher.k8s_launcher.time.sleep")
@@ -92,10 +125,28 @@ def test_k8s_launcher_returns_exception_when_pod_stuck_pending(_mock_sleep):
     """Sanity: the K8s launcher's contract is that stuck-pending → EXCEPTION."""
     handle = _stuck_pending_handle(pending_timeout=0)
 
-    from nvflare.app_opt.job_launcher.k8s_launcher import JobState
-
     assert handle.enter_states([JobState.RUNNING]) is False
     assert handle.poll() == JobReturnCode.EXCEPTION
+
+
+@patch("nvflare.app_opt.job_launcher.k8s_launcher.time.sleep")
+def test_pending_timeout_retains_unknown_until_owned_pod_deletion_is_confirmed(_mock_sleep):
+    handle = _stuck_pending_handle(confirm_delete=False)
+
+    assert handle.enter_states([JobState.RUNNING]) is False
+    assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    api = handle.api_instance
+    assert api.delete_namespaced_pod.call_args.kwargs["body"] == {"preconditions": {"uid": handle.pod_uid}}
+    api.patch_namespaced_pod.assert_not_called()
+
+    # An unbound Pod can settle only after deletion prevents future scheduling.
+    pod = api.read_namespaced_pod.return_value
+    pod.metadata.deletion_timestamp = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    handle.wait()
+
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    api.patch_namespaced_pod.assert_called_once()
 
 
 @patch("nvflare.app_opt.job_launcher.k8s_launcher.time.sleep")
@@ -107,8 +158,6 @@ def test_server_side_pending_timeout_reports_finished_execution_exception(_mock_
     """
     # 1. K8s pod stuck pending → poll() = EXCEPTION (101).
     handle = _stuck_pending_handle(pending_timeout=0)
-    from nvflare.app_opt.job_launcher.k8s_launcher import JobState
-
     handle.enter_states([JobState.RUNNING])
     assert handle.poll() == JobReturnCode.EXCEPTION
 
