@@ -49,6 +49,19 @@ def test_pidfd_error_still_escalates_live_child_and_keeps_deadline(owned_child, 
     assert clock.monotonic() == pytest.approx(1000.1)
 
 
+def test_short_terminate_grace_allows_time_to_observe_killed_child(owned_child, monkeypatch):
+    owner, child, clock = owned_child
+    monkeypatch.setattr(processes.psutil, "wait_procs", Mock(side_effect=OSError(errno.EINVAL, "pidfd")))
+    child.kill.side_effect = None
+    exit_at = clock.monotonic() + 0.5
+    child.is_running.side_effect = lambda: not child.kill.called or clock.monotonic() < exit_at
+
+    owner.close()
+
+    child.kill.assert_called_once()
+    assert exit_at <= clock.monotonic() < exit_at + 0.1
+
+
 def test_survivor_is_reported_and_other_children_are_stopped(owned_child, monkeypatch):
     owner, child, _ = owned_child
     other = Mock(pid=5678)

@@ -64,6 +64,7 @@ TESTS = (
     "tests/integration_test/fast/task_execution_process_test.py",
     "tests/integration_test/fast/task_supervisor_process_test.py",
     "tests/integration_test/fast/task_worker_descendants_test.py",
+    "tests/integration_test/fast/tdx_reference_migration_test.py",
     "tests/integration_test/fast/traffic_stats_process_test.py",
     "tests/integration_test/fast/vault_supervisor_test.py",
     "tests/integration_test/fast/worker_process_cleanup_test.py",
