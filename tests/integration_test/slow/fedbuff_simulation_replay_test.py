@@ -38,7 +38,8 @@ def _read_trace(path):
 def _run_replay(tmp_path, workers):
     workspace = tmp_path / f"workers-{workers}"
     env = os.environ.copy()
-    env["PYTHONPATH"] = os.pathsep.join((str(ROOT), str(EXAMPLES), env.get("PYTHONPATH", "")))
+    # Keep the repository importable, but require simulator workers to load the bundled example.
+    env["PYTHONPATH"] = str(ROOT)
     env["CUDA_VISIBLE_DEVICES"] = ""
     env["FL_LOG_LEVEL"] = "concise"
     env.pop("NVFLARE_HOME", None)
@@ -55,7 +56,7 @@ def _run_replay(tmp_path, workers):
         str(workspace),
     ]
     try:
-        result = run_owned_process(command, cwd=tmp_path, env=env, timeout=180)
+        result = run_owned_process(command, cwd=EXAMPLES, env=env, timeout=180)
     except subprocess.TimeoutExpired as exc:
         pytest.fail(f"Replay with {workers} workers timed out:\n{exc.output[-12000:]}\n{exc.stderr[-12000:]}")
     output = result.stdout + result.stderr
@@ -80,6 +81,7 @@ def _run_replay(tmp_path, workers):
     weights = np.load(run_dir / "final_weights.npy", allow_pickle=False)
     assert weights.shape == (3,)
     assert np.isfinite(weights).all()
+    assert np.any(weights != 0), "Replay did not update the initial zero weights"
     return assignments, accepted, weights
 
 
