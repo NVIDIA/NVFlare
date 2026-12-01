@@ -86,7 +86,7 @@ from nvflare.app_opt.job_launcher.docker_launcher import (
     _sanitize_container_name,
 )
 from nvflare.utils.job_launcher_utils import get_resource_manager_spec
-from tests.timing_utils import isolate_time
+from tests.timing_utils import ThreadGroup, isolate_time
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -501,6 +501,178 @@ class TestDockerJobHandleRemovalRace:
 
         container.wait.assert_not_called()
         assert any(record.levelno == logging.ERROR for record in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# DockerJobHandle — natural-exit cleanup
+# ---------------------------------------------------------------------------
+
+
+class TestDockerJobHandleNaturalRemovalRace:
+    @pytest.fixture
+    def removal(self):
+        dc = _make_docker_client()
+        container = _make_container("exited", exit_code=0)
+        conflict = _APIError("removal conflict")
+        conflict.response = SimpleNamespace(status_code=409)
+        conflict.explanation = "removal of container cid-1 is already in progress"
+        container.remove.side_effect = conflict
+        dc.containers.get.return_value = container
+        return _make_handle(docker_client=dc, timeout=None), container, conflict
+
+    @pytest.fixture
+    def worker_factory(self, monkeypatch):
+        # Keep the fake Thread factory local to the launcher, leaving pytest's
+        # and the test harness's real threading primitives untouched.
+        local_threading = SimpleNamespace(**vars(threading))
+        factory = MagicMock()
+        local_threading.Thread = factory
+        monkeypatch.setattr(docker_module, "threading", local_threading)
+        return factory
+
+    @staticmethod
+    def observe(handle, operation):
+        if operation == "startup":
+            assert handle.enter_states(["running"]) is False
+        else:
+            getattr(handle, operation)()
+        assert handle.poll() == JobReturnCode.SUCCESS
+
+    @pytest.mark.parametrize("operation", ["poll", "wait", "startup"])
+    @pytest.mark.parametrize(
+        "outcome", ["removed", "already_gone", "still_present", "api_error", "timeout", "inspect_error"]
+    )
+    def test_confirmation_runs_in_background(self, removal, worker_factory, operation, outcome, caplog):
+        handle, container, _ = removal
+        with caplog.at_level(logging.WARNING):
+            self.observe(handle, operation)
+            worker_factory.return_value.start.assert_called_once_with()
+            container.wait.assert_not_called()
+            assert not caplog.records
+            # Even overlapping cleanup observations must start only one watcher.
+            handle._remove_container()
+            worker_factory.assert_called_once()
+
+            def confirm(**kwargs):
+                if outcome == "already_gone":
+                    raise _NotFound()
+                if outcome == "api_error":
+                    raise _APIError("wait failed")
+                if outcome == "timeout":
+                    raise ReadTimeout("removal timed out")
+                if outcome == "removed":
+                    handle.docker_client.containers.get.side_effect = _NotFound()
+                elif outcome == "inspect_error":
+                    handle.docker_client.containers.get.side_effect = _APIError("inspect failed")
+                return {"StatusCode": 0}
+
+            container.wait.side_effect = confirm
+            kwargs = worker_factory.call_args.kwargs
+            assert kwargs["daemon"] is True
+            kwargs["target"](*kwargs["args"])
+
+        container.wait.assert_called_once_with(condition="removed", timeout=30)
+        assert bool(caplog.records) is (outcome not in ("removed", "already_gone"))
+        assert all(record.levelno == logging.WARNING for record in caplog.records)
+        assert handle.poll() == JobReturnCode.SUCCESS
+
+    @pytest.mark.parametrize("operation", ["poll", "wait", "startup"])
+    @pytest.mark.parametrize(
+        "status, explanation",
+        [
+            (409, "container is running"),
+            (500, "removal of container cid-1 is already in progress"),
+            (403, "permission denied"),
+            (None, "unknown error"),
+        ],
+    )
+    def test_other_errors_still_warn(self, removal, worker_factory, operation, status, explanation, caplog):
+        handle, container, conflict = removal
+        conflict.response = SimpleNamespace(status_code=status) if status is not None else None
+        conflict.explanation = explanation
+        with caplog.at_level(logging.WARNING):
+            self.observe(handle, operation)
+        worker_factory.assert_not_called()
+        container.wait.assert_not_called()
+        assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+    def test_worker_start_failure_still_warns(self, removal, worker_factory, caplog):
+        handle, container, _ = removal
+        worker_factory.return_value.start.side_effect = RuntimeError("cannot start thread")
+        with caplog.at_level(logging.WARNING):
+            assert handle.poll() == JobReturnCode.SUCCESS
+        container.wait.assert_not_called()
+        assert any("cannot start thread" in record.getMessage() for record in caplog.records)
+
+    def test_concurrent_cleanup_starts_one_watcher(self, removal, worker_factory):
+        handle, container, conflict = removal
+        deleting = threading.Barrier(2)
+
+        def remove(**kwargs):
+            deleting.wait(timeout=5)
+            raise conflict
+
+        container.remove.side_effect = remove
+        with ThreadGroup() as workers:
+            workers.start(handle._remove_container)
+            workers.start(handle._remove_container)
+        worker_factory.assert_called_once()
+        worker_factory.return_value.start.assert_called_once_with()
+        container.wait.assert_not_called()
+
+    def test_poll_returns_while_confirmation_and_exit_watcher_are_pending(self, removal, caplog):
+        handle, container, _ = removal
+        exit_entered = threading.Event()
+        removal_entered = threading.Event()
+        finish_exit = threading.Event()
+        finish_removal = threading.Event()
+        observed = threading.Event()
+        callback_errors = []
+        result = []
+
+        def wait_for_container(**kwargs):
+            try:
+                if kwargs.get("condition") == "removed":
+                    assert kwargs == {"condition": "removed", "timeout": 30}
+                    removal_entered.set()
+                    finish_removal.wait()
+                    handle.docker_client.containers.get.side_effect = _NotFound()
+                else:
+                    exit_entered.set()
+                    finish_exit.wait()
+                return {"StatusCode": 0}
+            except BaseException as error:
+                callback_errors.append(error)
+                raise
+
+        def poll():
+            result.append(handle.poll())
+            observed.set()
+
+        container.wait.side_effect = wait_for_container
+        try:
+            with ThreadGroup(finish_exit, finish_removal) as workers, caplog.at_level(logging.WARNING):
+                handle._start_exit_watcher(container)
+                assert exit_entered.wait(5)
+                workers.start(poll)
+                assert removal_entered.wait(5)
+                assert observed.wait(5), "poll waited for container removal"
+                assert result == [JobReturnCode.SUCCESS]
+                assert not finish_exit.is_set() and not finish_removal.is_set()
+                assert handle._state_lock.acquire(blocking=False), "state lock held during Docker I/O"
+                handle._state_lock.release()
+                # Re-observation uses the cached outcome while confirmation waits.
+                assert handle.poll() == JobReturnCode.SUCCESS
+                handle.wait()
+                assert not caplog.records
+        finally:
+            finish_exit.set()
+            finish_removal.set()
+            for watcher in (handle._exit_watcher, getattr(handle, "_removal_watcher", None)):
+                if watcher is not None:
+                    watcher.join(5)
+                    assert not watcher.is_alive()
+        assert not callback_errors
 
 
 # ---------------------------------------------------------------------------

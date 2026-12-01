@@ -287,6 +287,7 @@ class DockerJobHandle(JobHandleSpec):
         self._create_absence_deadline = time.monotonic() + docker_client.api.timeout if create_pending else None
         self._exit_watch_done = threading.Event()
         self._exit_watcher = None
+        self._removal_watcher = None
         self._terminating = False
         self._exit_confirmed = False
         if watch_exit and container is not None:
@@ -414,8 +415,45 @@ class DockerJobHandle(JobHandleSpec):
     def can_restart(self):
         return self._exit_confirmed and not self._is_terminating()
 
-    def _remove_or_wait(self, container):
-        """Confirm removal when an explicit delete races Docker's automatic removal."""
+    def _wait_for_removal(self, container, conflict):
+        """Bound removal observation and require Docker to confirm absence."""
+        try:
+            container.wait(condition="removed", timeout=_CONTAINER_REMOVAL_TIMEOUT)
+            self.docker_client.containers.get(self.container_id)
+        except docker.errors.NotFound:
+            self.logger.debug(f"removed container {self.container_name}")
+            return
+        raise conflict
+
+    def _watch_container_removal(self, container, conflict):
+        try:
+            self._wait_for_removal(container, conflict)
+        except Exception as e:
+            self.logger.warning(f"error confirming removal of container {self.container_name}: {e}")
+
+    def _start_removal_watcher(self, container, conflict):
+        """Confirm a pending removal once, without blocking status callers."""
+        watcher = None
+        try:
+            with self._state_lock:
+                if self._removal_watcher is not None:
+                    return
+                watcher = threading.Thread(
+                    target=self._watch_container_removal,
+                    args=(container, conflict),
+                    name=f"docker-job-remove-{self.container_name}",
+                    daemon=True,
+                )
+                self._removal_watcher = watcher
+            watcher.start()
+        except Exception as e:
+            with self._state_lock:
+                if self._removal_watcher is watcher:
+                    self._removal_watcher = None
+            self.logger.warning(f"error starting removal confirmation for container {self.container_name}: {e}")
+
+    def _remove_or_wait(self, container, wait_for_removal=True):
+        """Confirm a delete conflict inline for cancellation, or off-thread for status calls."""
         try:
             container.remove(force=True)
         except docker.errors.APIError as e:
@@ -423,22 +461,18 @@ class DockerJobHandle(JobHandleSpec):
             explanation = str(getattr(e, "explanation", ""))
             if status_code != 409 or not re.search(r"removal of container .* is already in progress", explanation):
                 raise
-            # AutoRemove may still be deleting the stopped container. A bounded
-            # wait avoids reporting this specific conflict as a cleanup failure.
-            container.wait(condition="removed", timeout=_CONTAINER_REMOVAL_TIMEOUT)
-            try:
-                self.docker_client.containers.get(self.container_id)
-            except docker.errors.NotFound:
-                return
-            # Preserve the error if Docker has not actually removed the container.
-            raise
+            if wait_for_removal:
+                self._wait_for_removal(container, e)
+            else:
+                self._start_removal_watcher(container, e)
+        else:
+            self.logger.debug(f"removed container {self.container_name}")
 
     def _remove_container(self):
         """Remove the container after it has reached a terminal state."""
         try:
             container = self.docker_client.containers.get(self.container_id)
-            container.remove(force=True)
-            self.logger.debug(f"removed container {self.container_name}")
+            self._remove_or_wait(container, wait_for_removal=False)
         except docker.errors.NotFound:
             pass  # already gone
         except docker.errors.APIError as e:
