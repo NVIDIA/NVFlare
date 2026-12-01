@@ -13,6 +13,7 @@
 # limitations under the License.
 
 
+import errno
 import json
 import os
 import signal
@@ -21,6 +22,7 @@ import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -29,10 +31,403 @@ from nvflare.apis.fl_constant import ReturnCode, TaskResultReceipt
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.task_launcher_spec import TaskExecutionInterrupted, TaskLaunchError, TaskSettlementError
 from nvflare.private.fed.resource_stats import task_rollup
+from nvflare.private.fed.task_worker import protocol
+from nvflare.private.fed.task_worker import supervisor as supervisor_module
 from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore, IncompleteTaskArtifactError
 from nvflare.private.fed.task_worker.protocol import read_bootstrap
 from nvflare.private.fed.task_worker.supervisor import TaskSupervisor, TaskSupervisorOptions
 from tests.task_supervisor_test_utils import RUNNING, SETTLED, UNSETTLED, _attempt, _payload, _records
+from tests.timing_utils import isolate_time
+
+
+@pytest.fixture
+def polling(tmp_path, monkeypatch):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    state = SimpleNamespace(
+        supervisor=supervisor, attempt=attempt, handle=handle, now=100.0, waits=[], reads=0, on_wait=None
+    )
+    clock = isolate_time(monkeypatch, protocol, supervisor_module)
+    monkeypatch.setattr(clock, "monotonic", lambda: state.now)
+
+    def advance(seconds):
+        state.now += seconds
+
+    def wait(seconds):
+        # A broken retry window must fail promptly with a controlled clock.
+        assert len(state.waits) < 200
+        state.waits.append(seconds)
+        advance(seconds)
+        if state.on_wait:
+            state.on_wait()
+
+    monkeypatch.setattr(clock, "sleep", advance)
+    original_wait = supervisor._wait
+
+    def controlled_wait(owned, *args, **kwargs):
+        monkeypatch.setattr(owned.cancel_requested, "wait", wait)
+        return original_wait(owned, *args, **kwargs)
+
+    monkeypatch.setattr(supervisor, "_wait", controlled_wait)
+    return state
+
+
+def test_poll_read_grace_recovers_after_the_fixed_open_retry_window(polling, tmp_path, monkeypatch):
+    marker = tmp_path / "progress"
+    marker.write_bytes(b"progress")
+    real_open = os.open
+
+    def transient_open(name, flags, *args, **kwargs):
+        if name == marker.name:
+            polling.reads += 1
+            assert polling.reads < 200
+            if polling.now < 100.6:
+                raise BlockingIOError(errno.EAGAIN, "try again", name)
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(protocol.os, "open", transient_open)
+
+    def deadline_provider():
+        with protocol._open_regular(str(marker)) as stream:
+            assert stream.read() == b"progress"
+
+    polling.attempt["deadline_provider"] = deadline_provider
+    assert polling.supervisor.run(**polling.attempt).result["value"] == 2
+    assert polling.now >= 100.6
+    assert len(polling.waits) >= 2
+    polling.handle.cancel.assert_not_called()
+    polling.attempt["launcher"].launch_task.assert_called_once()
+
+
+@pytest.mark.parametrize("grace", [0, 0.5, 30.0])
+@pytest.mark.parametrize("path", ["progress", "completion"])
+def test_poll_read_grace_expires_even_when_other_reads_succeed(polling, grace, path):
+    error = BlockingIOError(errno.EAGAIN, "still unavailable", path)
+
+    def unreadable(*args):
+        polling.reads += 1
+        polling.now += 0.25
+        raise error
+
+    if path == "progress":
+        polling.attempt["deadline_provider"] = unreadable
+    else:
+        polling.attempt["deadline_provider"] = Mock(return_value=None)
+        polling.attempt["store"].read_completion = Mock(side_effect=unreadable)
+        polling.attempt["launcher"].completion_requires_settlement = False
+        polling.attempt["launcher"].cleanup_owned_by_parent = True
+        polling.handle.poll.return_value = RUNNING
+    polling.attempt["options"] = TaskSupervisorOptions(poll_read_retry_timeout=grace)
+    with pytest.raises(BlockingIOError) as raised:
+        polling.supervisor.run(**polling.attempt)
+    assert raised.value is error
+    assert grace <= polling.now - 100 < grace + 0.3
+    assert bool(polling.waits) is (grace > 0)
+    polling.handle.cancel.assert_called_once()
+
+
+@pytest.mark.parametrize("deadline", ["worker", "result"])
+def test_poll_read_grace_cannot_extend_known_execution_deadlines(polling, deadline):
+    def deadline_provider():
+        polling.reads += 1
+        if polling.reads == 1:
+            return 100.6 if deadline == "result" else None
+        polling.now += 0.25
+        raise BlockingIOError(errno.EAGAIN, "unreadable progress")
+
+    polling.attempt["deadline_provider"] = deadline_provider
+    polling.handle.poll.return_value = RUNNING
+    polling.attempt["options"] = TaskSupervisorOptions(worker_timeout=0.6 if deadline == "worker" else None)
+    with pytest.raises(TimeoutError, match="task worker timed out"):
+        polling.supervisor.run(**polling.attempt)
+    assert 100.6 <= polling.now < 100.9
+    polling.handle.poll.assert_called_once()
+    polling.handle.cancel.assert_called_once()
+
+
+def test_poll_read_grace_does_not_start_another_read_after_expiry(polling):
+    error = BlockingIOError(errno.EAGAIN, "unreadable progress")
+
+    def deadline_provider():
+        polling.reads += 1
+        if polling.reads == 1:
+            polling.now += 0.25
+            raise error
+
+    polling.attempt["deadline_provider"] = deadline_provider
+    polling.attempt["options"] = TaskSupervisorOptions(poll_read_retry_timeout=0.3)
+    with pytest.raises(BlockingIOError) as raised:
+        polling.supervisor.run(**polling.attempt)
+    assert raised.value is error
+    assert polling.reads == 1
+    assert polling.now == pytest.approx(100.3)
+
+
+@pytest.mark.parametrize("deadline", ["worker", "result"])
+@pytest.mark.parametrize("completion_state", ["readable", "missing", "busy"])
+def test_completion_available_after_slow_scheduler_poll_crosses_deadline(polling, deadline, completion_state):
+    attempt, handle = polling.attempt, polling.handle
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    attempt["options"] = TaskSupervisorOptions(worker_timeout=0.5 if deadline == "worker" else None)
+    attempt["deadline_provider"] = lambda: 100.5 if deadline == "result" else None
+    handle.result_received = Mock()
+    completion = Path(attempt["store"].attempt_dir(attempt["bootstrap"].identity), "completion.json")
+    if completion_state == "busy":
+        attempt["store"].read_completion = Mock(side_effect=BlockingIOError(errno.EAGAIN, "completion is busy"))
+
+    def slow_poll():
+        assert completion.is_file()
+        if completion_state == "missing":
+            completion.unlink()
+        polling.now += 0.7
+        return RUNNING
+
+    handle.poll.side_effect = slow_poll
+    if completion_state == "readable":
+        assert polling.supervisor.run(**attempt).result["value"] == 2
+        handle.result_received.assert_called_once()
+        handle.cancel.assert_not_called()
+    else:
+        with pytest.raises(TimeoutError, match="task worker timed out"):
+            polling.supervisor.run(**attempt)
+        handle.result_received.assert_not_called()
+        handle.cancel.assert_called_once()
+    handle.poll.assert_called_once()
+    assert polling.now > 100.5
+
+
+@pytest.mark.parametrize("deadline", ["worker", "result"])
+def test_readable_completion_recovered_near_execution_deadline_is_preserved(polling, deadline):
+    store = polling.attempt["store"]
+    read_completion = store.read_completion
+
+    def observed_completion(identity):
+        polling.reads += 1
+        polling.now += 0.25
+        if polling.reads == 1:
+            raise BlockingIOError(errno.EAGAIN, "completion temporarily unreadable")
+        return read_completion(identity)
+
+    store.read_completion = observed_completion
+    polling.attempt["launcher"].completion_requires_settlement = False
+    polling.attempt["launcher"].cleanup_owned_by_parent = True
+    polling.attempt["deadline_provider"] = lambda: 100.4 if deadline == "result" else None
+    polling.attempt["options"] = TaskSupervisorOptions(worker_timeout=0.4 if deadline == "worker" else None)
+    polling.handle.poll.return_value = RUNNING
+    polling.handle.result_received = Mock()
+    assert polling.supervisor.run(**polling.attempt).result["value"] == 2
+    assert polling.reads >= 2
+    assert polling.now > 100.4
+    polling.handle.result_received.assert_called_once()
+    polling.handle.cancel.assert_not_called()
+
+
+@pytest.mark.parametrize("grace", [0, 30.0])
+def test_abort_is_observed_during_an_unreadable_poll(polling, grace):
+    def deadline_provider():
+        polling.reads += 1
+        polling.now += 0.25
+        if polling.reads == 2:
+            polling.attempt["abort_signal"].trigger(True)
+            raise BlockingIOError(errno.EAGAIN, "unreadable progress")
+
+    polling.attempt["deadline_provider"] = deadline_provider
+    polling.attempt["options"] = TaskSupervisorOptions(poll_read_retry_timeout=grace)
+    polling.handle.poll.return_value = RUNNING
+    assert polling.supervisor.run(**polling.attempt).aborted
+    assert polling.reads == 2
+    polling.handle.cancel.assert_called_once()
+    assert polling.now < 101
+
+
+def test_abort_between_read_retries_does_not_wait_for_the_grace_period(polling):
+    def deadline_provider():
+        polling.reads += 1
+        polling.now += 0.25
+        raise BlockingIOError(errno.EAGAIN, "unreadable progress")
+
+    polling.attempt["deadline_provider"] = deadline_provider
+    polling.on_wait = lambda: polling.attempt["abort_signal"].trigger(True)
+    assert polling.supervisor.run(**polling.attempt).aborted
+    assert polling.reads == 1
+    assert len(polling.waits) == 1
+    polling.handle.cancel.assert_called_once()
+    assert polling.now < 100.4
+
+
+def test_successful_polling_pass_resets_the_read_grace_period(polling):
+    def deadline_provider():
+        polling.reads += 1
+        polling.now += 0.25
+        if polling.reads in (1, 3):
+            raise BlockingIOError(errno.EAGAIN, "unreadable progress")
+
+    polling.attempt["deadline_provider"] = deadline_provider
+    polling.attempt["options"] = TaskSupervisorOptions(poll_read_retry_timeout=0.5)
+    polling.handle.poll.side_effect = [RUNNING, UNSETTLED]
+    assert polling.supervisor.run(**polling.attempt).result["value"] == 2
+    assert polling.reads == 4
+    assert polling.now > 101
+    polling.handle.cancel.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", [PermissionError(errno.EACCES, "denied"), ValueError("invalid marker")])
+def test_poll_read_grace_does_not_hide_permanent_errors(polling, failure):
+    polling.attempt["deadline_provider"] = Mock(side_effect=failure)
+    with pytest.raises(type(failure)) as raised:
+        polling.supervisor.run(**polling.attempt)
+    assert raised.value is failure
+    assert not polling.waits
+    polling.attempt["deadline_provider"].assert_called_once()
+    polling.handle.cancel.assert_called_once()
+
+
+def test_launcher_poll_errors_do_not_use_the_filesystem_grace_period(polling):
+    error = BlockingIOError(errno.EAGAIN, "launcher unavailable")
+    polling.handle.poll.side_effect = error
+    with pytest.raises(BlockingIOError) as raised:
+        polling.supervisor.run(**polling.attempt)
+    assert raised.value is error
+    assert not polling.waits
+    polling.handle.poll.assert_called_once()
+
+
+@pytest.mark.parametrize("settlement", ["timeout", "settled"])
+def test_completion_read_can_retry_after_a_settlement_wait(polling, settlement):
+    store = polling.attempt["store"]
+    read_completion = store.read_completion
+
+    def observed_completion(identity):
+        polling.reads += 1
+        if polling.reads == 1:
+            raise IncompleteTaskArtifactError("not yet published") from FileNotFoundError()
+        if polling.reads == 2:
+            polling.now += 0.25
+            raise BlockingIOError(errno.EAGAIN, "completion temporarily unreadable")
+        return read_completion(identity)
+
+    store.read_completion = observed_completion
+    polling.attempt["launcher"].completion_requires_settlement = False
+    polling.attempt["launcher"].cleanup_owned_by_parent = True
+    polling.handle.result_received = Mock()
+    polling.attempt["options"] = TaskSupervisorOptions(poll_read_retry_timeout=0.5)
+
+    def settle(**kwargs):
+        # Work before the first failing read must not consume its grace period.
+        polling.now += 1
+        if settlement == "timeout":
+            raise TimeoutError("accounting unavailable")
+        return SETTLED
+
+    polling.handle.wait_for_settlement.side_effect = settle
+    assert polling.supervisor.run(**polling.attempt).result["value"] == 2
+    assert polling.waits
+    assert not polling.supervisor.settlement_unconfirmed
+    polling.handle.result_received.assert_called_once()
+    polling.handle.cancel.assert_not_called()
+
+
+@pytest.mark.parametrize("deadline", ["worker", "result"])
+@pytest.mark.parametrize("settlement", ["timeout", "settled"])
+def test_completion_published_during_deadline_shortened_settlement_is_preserved(polling, deadline, settlement):
+    attempt, handle = polling.attempt, polling.handle
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    attempt["options"] = TaskSupervisorOptions(worker_timeout=1.0 if deadline == "worker" else None)
+    attempt["deadline_provider"] = lambda: 101.0 if deadline == "result" else None
+    handle.result_received = Mock()
+    launch = attempt["launcher"].launch_task.side_effect
+    completion = Path(attempt["store"].attempt_dir(attempt["bootstrap"].identity), "completion.json")
+    saved = []
+
+    def delay_completion(request):
+        result = launch(request)
+        saved.append(completion.read_bytes())
+        completion.unlink()
+        return result
+
+    waits = []
+
+    def settle(*, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            assert timeout == pytest.approx(0.1)
+            assert not completion.exists()
+            polling.now = 100.95
+            completion.write_bytes(saved[0])
+            polling.now = 101.0
+            if settlement == "timeout":
+                raise TimeoutError("settlement wait reached execution deadline")
+            return SETTLED
+        return UNSETTLED if settlement == "timeout" else SETTLED
+
+    attempt["launcher"].launch_task.side_effect = delay_completion
+    handle.poll.side_effect = [RUNNING, UNSETTLED]
+    polling.on_wait = lambda: setattr(polling, "now", 100.9)
+    handle.wait_for_settlement.side_effect = settle
+    outcome = polling.supervisor.run(**attempt)
+    assert outcome.result["value"] == 2
+    assert not outcome.aborted
+    assert len(waits) == 2  # Initial settlement wait, then CP-owned cleanup handoff.
+    handle.result_received.assert_called_once()
+    handle.cancel.assert_not_called()
+    assert not polling.supervisor.settlement_unconfirmed
+    assert not polling.supervisor.owns_execution
+    assert polling.supervisor.read_saved_result(outcome.identity)["value"] == 2
+
+
+@pytest.mark.parametrize("outcome", ["result", "worker_timeout", "result_timeout", "abort"])
+def test_transient_deadline_read_preserves_result_timeout_and_cancellation(tmp_path, monkeypatch, outcome):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    marker = tmp_path / "progress"
+    marker.write_bytes(b"progress")
+    now, opens = [100.0], []
+    clock = isolate_time(monkeypatch, protocol, supervisor_module)
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+
+    def sleep(seconds):
+        assert len(opens) < 100
+        now[0] += seconds
+        if outcome == "abort":
+            attempt["abort_signal"].trigger(True)
+
+    monkeypatch.setattr(clock, "sleep", sleep)
+    real_open = os.open
+
+    def transient_open(name, flags, *args, **kwargs):
+        if name == marker.name:
+            opens.append(name)
+            if len(opens) == 1:
+                raise BlockingIOError(errno.EAGAIN, "try again", name)
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(protocol.os, "open", transient_open)
+
+    def deadline_provider():
+        with protocol._open_regular(str(marker)) as stream:
+            assert stream.read() == b"progress"
+        return 100.005 if outcome == "result_timeout" else None
+
+    attempt["deadline_provider"] = deadline_provider
+    if outcome == "worker_timeout":
+        attempt["options"] = TaskSupervisorOptions(worker_timeout=0.005)
+    if outcome.endswith("timeout"):
+        with pytest.raises(TimeoutError, match="task worker timed out"):
+            supervisor.run(**attempt)
+    else:
+        result = supervisor.run(**attempt)
+        assert result.aborted == (outcome == "abort")
+        if outcome == "result":
+            assert result.result["value"] == 2
+    assert len(opens) == 2
+    attempt["launcher"].launch_task.assert_called_once()
+    if outcome == "result":
+        handle.cancel.assert_not_called()
+    else:
+        handle.cancel.assert_called_once()
+        handle.poll.assert_not_called()
 
 
 def test_resources_register_before_launch_and_fold_once_before_result_receipts(tmp_path):
@@ -843,7 +1238,7 @@ def test_attempt_cannot_relaunch_through_different_launcher_or_task_name(tmp_pat
     second["launcher"].launch_task.assert_not_called()
 
 
-@pytest.mark.parametrize("name", ["worker_timeout", "settlement_timeout", "poll_interval"])
+@pytest.mark.parametrize("name", ["worker_timeout", "settlement_timeout", "poll_interval", "poll_read_retry_timeout"])
 @pytest.mark.parametrize("value", [True, False, "1", -1, float("inf"), float("nan")])
 def test_options_reject_invalid_timeouts(name, value):
     with pytest.raises(ValueError, match=name):
