@@ -154,3 +154,39 @@ def test_launched_cell_client_api_exits_without_shutdown(exit_code, tmp_path):
     finally:
         for cell in reversed(cells):
             cell.stop()
+
+
+def test_fork_worker_exits_without_touching_parent_api_or_deadlocking():
+    script = (
+        "import os, sys, threading\n"
+        "from nvflare.client.cell import api\n"
+        "class ParentAPI:\n"
+        "    def shutdown(self):\n"
+        "        raise SystemExit(99)\n"
+        "parent_api = ParentAPI()\n"
+        "api._register_launched_api(parent_api)\n"
+        "locked = threading.Event()\n"
+        "release = threading.Event()\n"
+        "def hold_lock():\n"
+        "    with api._active_launched_apis_lock:\n"
+        "        locked.set()\n"
+        "        release.wait(timeout=10.0)\n"
+        "t = threading.Thread(target=hold_lock, daemon=True)\n"
+        "t.start()\n"
+        "assert locked.wait(timeout=5.0)\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    child_calls = []\n"
+        "    class ChildAPI:\n"
+        "        def shutdown(self):\n"
+        "            child_calls.append('shutdown')\n"
+        "    api._register_launched_api(ChildAPI())\n"
+        "    sys.exit(0)\n"
+        "release.set()\n"
+        "t.join(timeout=5.0)\n"
+        "_, status = os.waitpid(pid, 0)\n"
+        "api._unregister_launched_api(parent_api)\n"
+        "assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], timeout=10, capture_output=True, text=True)
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

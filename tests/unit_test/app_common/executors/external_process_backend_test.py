@@ -4343,3 +4343,126 @@ def test_delayed_shutdown_cannot_downgrade_settled_traffic_during_cleanup(env, n
         assert snapshot_message_traffic(env.cell) == expected
     finally:
         backend.finalize(FLContext())
+
+
+def test_liveness_fallback_preserves_concurrently_accepted_result(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+
+    accepted_result = Shareable()
+    accepted_result["marker"] = "real-result"
+    accepted_result.set_return_code(ReturnCode.OK)
+
+    task_id_holder = {}
+    deliver_replies = []
+
+    def accept_task(topic, target, request):
+        task_id_holder["task_id"] = request.payload[MsgKey.TASK_ID]
+        return _task_accepted_reply()
+
+    env.cell.on_request = accept_task
+
+    orig_trainer_finished = backend._trainer_finished
+
+    def interleave_result_before_fallback(target_trainer, *args, **kwargs):
+        if target_trainer is trainer and not deliver_replies:
+            reply = env.cell.deliver(
+                Topic.RESULT_READY,
+                trainer.trainer_fqcn,
+                {
+                    MsgKey.SESSION_ID: trainer.session_id,
+                    MsgKey.TASK_ID: task_id_holder["task_id"],
+                    MsgKey.RESULT: accepted_result,
+                },
+            )
+            deliver_replies.append(reply)
+        return orig_trainer_finished(target_trainer, *args, **kwargs)
+
+    monkeypatch.setattr(backend, "_trainer_finished", interleave_result_before_fallback)
+    monkeypatch.setattr(backend, "_trainer_liveness_error", lambda _trainer: "trainer exited")
+    trainer.process.exit(0)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert deliver_replies[0].payload[MsgKey.REPLY_TOPIC] == Topic.RESULT_ACCEPTED
+        assert result is accepted_result
+        assert result.get("marker") == "real-result"
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_task_ready_death_fallback_preserves_already_accepted_result(env):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+
+    accepted_result = Shareable()
+    accepted_result["marker"] = "task-ready-race-result"
+    accepted_result.set_return_code(ReturnCode.OK)
+
+    deliver_replies = []
+
+    def deliver_result_then_die(topic, target, request):
+        reply = env.cell.deliver(
+            Topic.RESULT_READY,
+            trainer.trainer_fqcn,
+            {
+                MsgKey.SESSION_ID: trainer.session_id,
+                MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                MsgKey.RESULT: accepted_result,
+            },
+        )
+        deliver_replies.append(reply)
+        trainer.process.exit(0)
+        return None
+
+    env.cell.on_request = deliver_result_then_die
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert deliver_replies[0].payload[MsgKey.REPLY_TOPIC] == Topic.RESULT_ACCEPTED
+        assert result is accepted_result
+        assert result.get("marker") == "task-ready-race-result"
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_finished_fallback_rejects_late_result_under_task_lock(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+
+    task_id_holder = {}
+    late_replies = []
+
+    def accept_task(topic, target, request):
+        task_id_holder["task_id"] = request.payload[MsgKey.TASK_ID]
+        return _task_accepted_reply()
+
+    env.cell.on_request = accept_task
+
+    orig_finished_reply = backend._finished_trainer_reply
+
+    def deliver_late_result_after_fallback(task_name, shareable, ctx):
+        late_result = Shareable()
+        late_result.set_return_code(ReturnCode.OK)
+        reply = env.cell.deliver(
+            Topic.RESULT_READY,
+            trainer.trainer_fqcn,
+            {
+                MsgKey.SESSION_ID: trainer.session_id,
+                MsgKey.TASK_ID: task_id_holder["task_id"],
+                MsgKey.RESULT: late_result,
+            },
+        )
+        late_replies.append(reply)
+        return orig_finished_reply(task_name, shareable, ctx)
+
+    monkeypatch.setattr(backend, "_finished_trainer_reply", deliver_late_result_after_fallback)
+    monkeypatch.setattr(backend, "_trainer_liveness_error", lambda _trainer: "trainer exited")
+    trainer.process.exit(0)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert late_replies[0].payload[MsgKey.REPLY_TOPIC] == Topic.RESULT_REJECTED
+        assert result.get_return_code() == ReturnCode.OK
+    finally:
+        backend.finalize(FLContext())

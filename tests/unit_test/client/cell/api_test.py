@@ -1263,6 +1263,26 @@ class TestInit:
         finally:
             api.shutdown()
 
+    def test_atexit_cleanup_skips_inherited_registry_in_child_pid(self, bootstrap_path, env, monkeypatch):
+        hooks = []
+        parent_pid = os.getpid()
+        monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+        monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+        monkeypatch.setattr(cell_api, "_active_launched_apis_owner_pid", parent_pid)
+        monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+        api = _init_api(bootstrap_path, env)
+        shutdown_spy = MagicMock()
+        monkeypatch.setattr(api, "shutdown", shutdown_spy)
+        try:
+            monkeypatch.setattr(cell_api.os, "getpid", lambda: parent_pid + 1)
+            hooks[0]()
+            cell_api._unregister_launched_api(api)
+            shutdown_spy.assert_not_called()
+            assert api in cell_api._active_launched_apis
+        finally:
+            monkeypatch.setattr(cell_api.os, "getpid", lambda: parent_pid)
+            api.shutdown()
+
     def test_init_does_hello_handshake(self, bootstrap_path, env):
         api = _init_api(bootstrap_path, env)
         try:

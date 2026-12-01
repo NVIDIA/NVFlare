@@ -1176,8 +1176,15 @@ class ExternalProcessBackend(CellBackendBase):
             if send_status == _SEND_ABORTED:
                 self._send_abort(trainer, f"'{task_name}' is aborted, abort_signal_triggered")
                 return make_reply(ReturnCode.TASK_ABORTED)
-            if send_status in (_SEND_PROCESS_DEAD, _SEND_SESSION_DEAD) and self._trainer_finished(trainer):
-                return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+            if send_status in (_SEND_PROCESS_DEAD, _SEND_SESSION_DEAD):
+                with self._task_lock:
+                    has_accepted_result = task.result_ready.is_set()
+                if has_accepted_result:
+                    return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
+                if self._trainer_finished(trainer):
+                    if self._claim_finished_trainer_fallback(task):
+                        return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+                    return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
             if send_status == _SEND_PROCESS_DEAD:
                 reason = "trainer process exited while TASK_READY was pending"
                 self._latch_abort(reason)
@@ -1198,7 +1205,9 @@ class ExternalProcessBackend(CellBackendBase):
                 and self._is_stopping_rejection(reject_reason)
                 and self._trainer_finished(trainer, wait_for_exit=True, abort_signal=abort_signal)
             ):
-                return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+                if self._claim_finished_trainer_fallback(task):
+                    return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+                return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
             if abort_signal.triggered:
                 return make_reply(ReturnCode.TASK_ABORTED)
             if reject_reason:
@@ -1220,7 +1229,13 @@ class ExternalProcessBackend(CellBackendBase):
                 liveness_error = self._trainer_liveness_error(trainer)
                 if liveness_error:
                     if launch_once and self._trainer_finished(trainer):
-                        return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+                        if self._claim_finished_trainer_fallback(task):
+                            return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+                        break
+                    with self._task_lock:
+                        has_accepted_result = task.result_ready.is_set()
+                    if has_accepted_result:
+                        break
                     self._send_abort(trainer, liveness_error)
                     self._latch_abort(liveness_error)
                     executor.log_error(fl_ctx, f"{liveness_error} before task '{task_name}' produced a result")
@@ -1242,24 +1257,39 @@ class ExternalProcessBackend(CellBackendBase):
                     wait_time = min(wait_time, wait_deadline - now)
                 task.result_ready.wait(wait_time)
 
-            # Preserve lazy references for ClientRunner forwarding.
-            with self._task_lock:
-                result = task.result
-            if not isinstance(result, Shareable):
-                executor.log_error(fl_ctx, f"bad task result from trainer: expect Shareable but got {type(result)}")
-                return make_reply(ReturnCode.EXECUTION_EXCEPTION)
-
-            if task_name == context.train_task_name and result.get_return_code() == ReturnCode.OK:
-                trainer.train_result_accepted.set()
-
-            current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
-            if current_round is not None:
-                result.set_header(AppConstants.CURRENT_ROUND, current_round)
-            return result
+            return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
         finally:
             with self._task_lock:
                 if self._current_task is task:
                     self._current_task = None
+
+    def _claim_finished_trainer_fallback(self, task: CellTask) -> bool:
+        with self._task_lock:
+            if task.result_ready.is_set():
+                return False
+            if self._current_task is task:
+                self._current_task = None
+            return True
+
+    def _finalize_task_result(
+        self, trainer: _TrainerSession, task: CellTask, task_name: str, shareable: Shareable, fl_ctx: FLContext
+    ) -> Shareable:
+        context = self._context
+        executor = context.executor
+        # Preserve lazy references for ClientRunner forwarding.
+        with self._task_lock:
+            result = task.result
+        if not isinstance(result, Shareable):
+            executor.log_error(fl_ctx, f"bad task result from trainer: expect Shareable but got {type(result)}")
+            return make_reply(ReturnCode.EXECUTION_EXCEPTION)
+
+        if task_name == context.train_task_name and result.get_return_code() == ReturnCode.OK:
+            trainer.train_result_accepted.set()
+
+        current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
+        if current_round is not None:
+            result.set_header(AppConstants.CURRENT_ROUND, current_round)
+        return result
 
     @staticmethod
     def _get_result_receiver_ids(shareable: Shareable, fl_ctx: FLContext) -> tuple[str, ...]:

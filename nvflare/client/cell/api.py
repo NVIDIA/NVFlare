@@ -89,6 +89,18 @@ def _shutdown_f3_streaming() -> None:
 _active_launched_apis_lock = threading.Lock()
 _active_launched_apis: set["CellClientAPI"] = set()
 _atexit_hook_registered = False
+_active_launched_apis_owner_pid = os.getpid()
+
+
+def _reset_launched_api_registry() -> None:
+    global _active_launched_apis_lock, _active_launched_apis, _active_launched_apis_owner_pid
+    _active_launched_apis_lock = threading.Lock()
+    _active_launched_apis = set()
+    _active_launched_apis_owner_pid = os.getpid()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_launched_api_registry)
 
 
 def _call_before_thread_join(fn) -> None:
@@ -97,8 +109,11 @@ def _call_before_thread_join(fn) -> None:
 
 
 def _shutdown_active_launched_apis() -> None:
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        return
     with _active_launched_apis_lock:
-        apis = list(_active_launched_apis)
+        apis = [api for api in _active_launched_apis if getattr(api, "_owner_pid", None) == current_pid]
         _active_launched_apis.clear()
     for api in apis:
         try:
@@ -109,6 +124,10 @@ def _shutdown_active_launched_apis() -> None:
 
 def _register_launched_api(api: "CellClientAPI") -> None:
     global _atexit_hook_registered
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        _reset_launched_api_registry()
+    api._owner_pid = current_pid
     with _active_launched_apis_lock:
         _active_launched_apis.add(api)
         if not _atexit_hook_registered:
@@ -117,6 +136,11 @@ def _register_launched_api(api: "CellClientAPI") -> None:
 
 
 def _unregister_launched_api(api: "CellClientAPI") -> None:
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        return
+    if getattr(api, "_owner_pid", current_pid) != current_pid:
+        return
     with _active_launched_apis_lock:
         _active_launched_apis.discard(api)
 
