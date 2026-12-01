@@ -278,16 +278,6 @@ At expiry it archives the available reports and records any gaps. Terminal statu
 and scheduler-slot release follow archival. Successful jobs use the normal
 client-outcome wait.
 
-SJ terminal reporting or observed process exit ends client authority to change the
-workflow verdict, including during the existing client-outcome wait. Late client
-failure envelopes may still contribute resource reports and resolve pending
-outcomes, but cannot turn SJ success into failure. Missing client outcomes also
-cannot synthesize a new failure after SJ completion. These verdict rules do not
-change report acceptance, collection timeouts, summary closure or archive format.
-`client_outcome_wait_timeout` remains supported, with its existing 900-second
-default. Administrative aborts accepted before final verdict selection remain
-effective; the parent records that intent before issuing cancellation requests.
-
 At closure, each roster entry contains either an accepted value or a gap. An
 accepted entry contains `participant_name`, the original `reported_at`,
 server-owned `role` and `received_at`, optional `duration_seconds`,
@@ -329,48 +319,6 @@ observations partial. Participants without a new report remain missing.
 Status-only recovery without archive publication may leave no summary. This
 protocol does not implement automatic job recovery or durable report delivery.
 Unpublished child files cannot replace a committed server summary.
-
-### Completion and client cleanup lifecycle
-
-END labels are stored job statuses. Stored status remains `RUNNING` during the
-existing outcome wait, statistics grace and archival. Client failures lose their
-authority at SJ terminal reporting or observed exit, before those waits.
-
-```mermaid
-flowchart TD
-    A[SUBMITTED] --> B[DISPATCHED]
-    B --> C[RUNNING]
-    C --> D[SJ reports terminal status or exits]
-    D --> E[CJ outcomes lose authority to change the verdict]
-    E --> F{After SJ exit: failed or aborted?}
-    F -->|No| G[Existing client-outcome wait: default 900 seconds]
-    G -->|Outcomes resolved or timeout| H[Select terminal verdict, preserving accepted admin aborts]
-    F -->|Yes| H
-    H --> I{Selected verdict}
-    I -->|Successful| J[Freeze statistics and record gaps]
-    I -->|Failed or aborted| K[Cancel clients immediately]
-    K --> L[Existing statistics grace: up to 20 seconds, capped by outcome deadline]
-    L -->|Reports complete or timeout| J
-    J --> M["Archive workspace<br/>Stored status still RUNNING"]
-    M --> N{Publish selected verdict}
-    N -->|SJ succeeded| O(["END: FINISHED:COMPLETED"])
-    N -->|Accepted abort| P(["END: FINISHED:ABORTED"])
-    N -->|Execution error| Q(["END: FINISHED:EXECUTION_EXCEPTION"])
-    N -->|Abnormal exit| R(["END: FINISHED:ABNORMAL"])
-    O --> S[Release scheduler slot]
-    P --> S
-    Q --> S
-    R --> S
-```
-
-- Successful CJs retain the existing heartbeat protection while outcomes are
-  tracked. Local ABOUT_TO_END_RUN / END_RUN work and parent report delivery use
-  their existing paths. No separate 60-second cleanup or report-drain clock is added.
-- Administrative aborts retain the existing command response and shutdown behavior.
-  An accepted abort during the outcome wait affects final verdict selection;
-  an abort during archival cannot rewrite the already selected verdict.
-- Startup/scheduling failures and recovery have their own terminal statuses outside
-  this execution diagram.
 
 ## Authorized reads and derived totals
 
