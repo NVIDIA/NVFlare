@@ -1,5 +1,6 @@
 {
   "name": "nvidia-nvflare",
+  "displayName": "NVIDIA FLARE",
   "version": "1.0.2",
   "icon": "./.claude-plugin/icon.png",
   "description": "NVIDIA FLARE skills for federated learning conversion, job diagnosis, federated statistics, and Auto-FL optimization and reporting.",
