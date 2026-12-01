@@ -842,7 +842,10 @@ class SimulatorClientRunner(FLComponent):
                                 self.clients_finished_end_run.add(client.client_name)
                             elif stop_run:
                                 self.fatal_clients.add(client.client_name)
-                                if task_name == RunnerTask.END_RUN:
+                                if (
+                                    task_name == RunnerTask.END_RUN
+                                    and client.client_name not in self.clients_finished_end_run
+                                ):
                                     self.clients_failed_end_run.add(client.client_name)
                         finally:
                             client.simulate_running = False
@@ -858,7 +861,7 @@ class SimulatorClientRunner(FLComponent):
             if client is not None:
                 with lock:
                     self.fatal_clients.add(client.client_name)
-                    if task_name == RunnerTask.END_RUN:
+                    if task_name == RunnerTask.END_RUN and client.client_name not in self.clients_finished_end_run:
                         self.clients_failed_end_run.add(client.client_name)
                     client.simulate_running = False
 
@@ -973,6 +976,10 @@ class SimulatorClientRunner(FLComponent):
                         )
                         with lock:
                             self.fatal_clients.add(client.client_name)
+                            if reported_end_run_client == client.client_name:
+                                # Preserve shutdown success without triggering the
+                                # healthy scheduler's transition to END_RUN.
+                                self.clients_finished_end_run.add(client.client_name)
                     else:
                         # Commit the acknowledgment only after the entire reply has arrived.
                         end_run_client = reported_end_run_client
