@@ -82,6 +82,7 @@ class AppConstants(object):
     METRICS_SELECTION_INFO = "metrics_selection_info"
     AGGREGATION_TRIGGERED = "_aggregation_triggered"
     AGGREGATION_ACCEPTED = "_aggregation_accepted"
+    NUM_REJECTED_RESULTS = "_num_rejected_results"
     TRAIN_SHAREABLE = "_train_shareable_"
     TRAINING_RESULT = "_training_result_"
     PROGRESS_OWNER = "_progress_owner_"
@@ -175,6 +176,7 @@ class StatisticsConstants(AppConstants):
     STATS_MAX = "max"
     STATS_MIN = "min"
     STATS_FEATURES = "stats_features"
+    STATS_WITHHELD_FEATURES = "stats_withheld_features"
 
     STATS_GLOBAL_MEAN = "global_mean"
     STATS_GLOBAL_COUNT = "global_count"

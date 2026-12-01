@@ -12,12 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
+import json
 import logging
+import os
 import sys
-from types import ModuleType
+from contextlib import contextmanager
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+
+try:
+    import kubernetes.utils.quantity as _k8s_quantity
+except ImportError:
+    _k8s_quantity = None
 
 _k8s_mock = ModuleType("kubernetes")
 _k8s_client = ModuleType("kubernetes.client")
@@ -42,32 +51,49 @@ _k8s_api.core_v1_api = _k8s_core
 _k8s_mock.config = _k8s_config
 _k8s_mock.client = _k8s_client
 
-for _mod_name, _mod_obj in [
-    ("kubernetes", _k8s_mock),
-    ("kubernetes.config", _k8s_config),
-    ("kubernetes.client", _k8s_client),
-    ("kubernetes.client.rest", _k8s_rest),
-    ("kubernetes.client.api", _k8s_api),
-    ("kubernetes.client.api.core_v1_api", _k8s_core),
-]:
-    sys.modules[_mod_name] = _mod_obj
+_K8S_MODULES = {
+    "kubernetes": _k8s_mock,
+    "kubernetes.config": _k8s_config,
+    "kubernetes.client": _k8s_client,
+    "kubernetes.client.rest": _k8s_rest,
+    "kubernetes.client.api": _k8s_api,
+    "kubernetes.client.api.core_v1_api": _k8s_core,
+}
+
+if _k8s_quantity is not None:
+    _K8S_MODULES["kubernetes.utils.quantity"] = _k8s_quantity
+
+
+@pytest.fixture(autouse=True)
+def _isolate_kubernetes_modules(monkeypatch):
+    # The SDK is imported lazily by the resident launcher. Keep these stubs
+    # local to its tests so other backends can use the real SDK utilities.
+    # Restore only SDK entries: restoring all of sys.modules evicts lazily
+    # imported NVFlare modules but leaves stale references on their packages.
+    for name, module in _K8S_MODULES.items():
+        monkeypatch.setitem(sys.modules, name, module)
+
 
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey, JobConstants, ReservedKey
+from nvflare.apis.fl_constant import FLContextKey, JobConstants, ReservedKey, RunProcessKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_launcher_spec import JobProcessArgs, JobProcessEnv, JobReturnCode
+from nvflare.apis.workspace import Workspace
 from nvflare.app_opt.job_launcher.k8s_launcher import (
     JOB_RETURN_CODE_MAPPING,
     POD_STATE_MAPPING,
     WORKSPACE_MOUNT_PATH,
+    ClientK8sJobLauncher,
     JobState,
     K8sJobHandle,
     PodPhase,
     _job_args_dict,
     job_pod_name,
+    job_workspace_subpath,
     site_name_to_rfc1123,
     study_dataset_volume_name,
+    task_security_context,
     uuid4_to_rfc1123,
 )
 from nvflare.app_opt.job_launcher.workspace_cell_transfer import ENV_WORKSPACE_OWNER_FQCN, ENV_WORKSPACE_TRANSFER_TOKEN
@@ -84,7 +110,7 @@ _DEFAULT_VOLUME_MOUNT_LIST = [
 
 _DEFAULT_VOLUME_LIST = [
     {"name": "workspace-job", "emptyDir": {}},
-    {"name": "startup-kit", "secret": {"secretName": f"nvflare-startup-{site_name_to_rfc1123('site1')}"}},
+    {"name": "startup-kit", "secret": {"secretName": f"nvflare-job-startup-{site_name_to_rfc1123('site1')}"}},
     {"name": _DEFAULT_DATA_VOLUME_NAME, "persistentVolumeClaim": {"claimName": "data-pvc"}},
 ]
 
@@ -467,7 +493,13 @@ class TestK8sJobHandle:
         cfg = _make_job_config()
         cfg["module_args"] = None
         handle = K8sJobHandle("job-1", _make_api_instance(), cfg)
-        assert handle.container_args_module_args_dict_as_list == []
+        assert handle.get_manifest()["spec"]["containers"][0]["args"] == [
+            "-u",
+            "-m",
+            cfg["command"],
+            "--set",
+            *cfg["set_list"],
+        ]
 
     def test_manifest_gpu_resources(self):
         cfg = _make_job_config()
@@ -646,6 +678,36 @@ class TestK8sJobHandle:
         assert handle._query_phase() == PodPhase.UNKNOWN.value
         assert handle.terminal_state == JobState.TERMINATED
 
+    def test_query_phase_tolerates_launched_pod_without_status(self):
+        api = _make_api_instance()
+        api.read_namespaced_pod.return_value = SimpleNamespace(
+            metadata=SimpleNamespace(uid="cj-uid"), spec=SimpleNamespace(node_name="node-1"), status=None
+        )
+        handle = _make_handle(api=api)
+        handle.pod_uid = "cj-uid"
+
+        assert handle._query_phase() is None
+
+    def test_pod_removed_outside_flare_is_an_infrastructure_failure(self):
+        api = _make_api_instance()
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
+        handle = _make_handle(api=api)
+
+        assert handle.poll() == ProcessExitCode.INFRASTRUCTURE_ERROR
+
+    def test_pod_missing_during_requested_termination_stays_aborted(self):
+        # The monitor can read 404 while terminate() is still deleting the Pod.
+        api = _make_api_instance()
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
+        handle = _make_handle(api=api)
+        polled_during_delete = []
+        api.delete_namespaced_pod.side_effect = lambda **_kwargs: polled_during_delete.append(handle.poll())
+
+        handle.terminate()
+
+        assert polled_during_delete == [JobReturnCode.ABORTED]
+        assert handle.poll() == JobReturnCode.ABORTED
+
     def test_query_phase_uses_pod_name_when_supplied(self):
         api = _make_api_instance()
         resp = Mock()
@@ -772,7 +834,12 @@ class TestK8sJobHandle:
 
     @pytest.mark.parametrize(
         "exit_code",
-        [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT, ProcessExitCode.CONFIG_ERROR],
+        [
+            ProcessExitCode.EXCEPTION,
+            ProcessExitCode.UNSAFE_COMPONENT,
+            ProcessExitCode.CONFIG_ERROR,
+            ProcessExitCode.INFRASTRUCTURE_ERROR,
+        ],
     )
     def test_wait_preserves_deliberate_process_exit_code(self, exit_code):
         api = _make_api_instance()
@@ -787,7 +854,7 @@ class TestK8sJobHandle:
 
         assert handle.poll() == exit_code
 
-    def test_wait_keeps_sigkill_exit_aborted(self):
+    def test_wait_reports_sigkill_as_execution_error(self):
         api = _make_api_instance()
         resp = _make_pod_response(
             phase=PodPhase.FAILED.value,
@@ -798,7 +865,7 @@ class TestK8sJobHandle:
 
         handle.wait()
 
-        assert handle.poll() == JobReturnCode.ABORTED
+        assert handle.poll() == JobReturnCode.EXECUTION_ERROR
 
     def test_wait_poll_consistent_after_wait(self):
         api = _make_api_instance()
@@ -838,6 +905,7 @@ class TestK8sJobHandle:
         api = _make_api_instance()
         ws_transfer = Mock()
         handle = _make_handle(api=api, workspace_transfer=ws_transfer, workspace_job_id="job-raw")
+        handle.terminate()
         handle.terminate()
         ws_transfer.remove_job.assert_called_once_with("job-raw")
 
@@ -1399,14 +1467,12 @@ class TestJobArgsDict:
 # ---------------------------------------------------------------------------
 def _make_k8s_launcher_patches(patch_open=True):
     # kubernetes is imported inside launch_job (not at module level), so we rely
-    # on the sys.modules stubs injected at the top of this file.  The only
-    # YAML dependency we need to intercept is in the shared study_data helper,
-    # plus builtins.open for reading the study-data file. CoreV1Api on the
+    # on the sys.modules stubs scoped by this module's fixture. builtins.open is
+    # patched so no file is read. CoreV1Api on the
     # already-stubbed _k8s_core module is patched with patch.object so each
     # test gets a fresh, controllable mock and the original stub is restored.
     # WorkspaceTransferManager is patched so tests don't register real CellNet handlers.
     patches = [
-        patch("nvflare.app_opt.job_launcher.study_data.yaml"),
         patch.object(_k8s_core, "CoreV1Api"),
         patch("nvflare.app_opt.job_launcher.k8s_launcher.WorkspaceTransferManager"),
     ]
@@ -1426,11 +1492,10 @@ def _exit_patches(patches):
 
 
 def _setup_launcher(launcher_cls):
-    # K8sJobLauncher.__init__ only stores parameters; kubernetes config and the
-    # PVC file are loaded lazily inside launch_job, so no mocks are needed here.
+    # K8sJobLauncher.__init__ only stores parameters; kubernetes config is
+    # loaded lazily inside launch_job, so no mocks are needed here.
     return launcher_cls(
         config_file_path="/fake/kube/config",
-        study_data_pvc_file_path="/fake/study_data.yaml",
     )
 
 
@@ -1439,7 +1504,7 @@ class TestK8sJobLauncherHandleEvent:
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
         patches = _make_k8s_launcher_patches()
-        _mock_open, _mock_yaml, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
+        _mock_open, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
         try:
             launcher = _setup_launcher(ClientK8sJobLauncher)
             fl_ctx = FLContext()
@@ -1461,7 +1526,7 @@ class TestK8sJobLauncherHandleEvent:
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
         patches = _make_k8s_launcher_patches()
-        _mock_open, _mock_yaml, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
+        _mock_open, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
         try:
             launcher = _setup_launcher(ClientK8sJobLauncher)
             fl_ctx = FLContext()
@@ -1483,32 +1548,27 @@ class TestK8sJobLauncherHandleEvent:
 # ---------------------------------------------------------------------------
 class TestK8sJobLauncherInit:
     def test_init_stores_parameters(self):
-        # __init__ only stores params; kubernetes config and PVC file are loaded
+        # __init__ only stores params; kubernetes config is loaded
         # lazily inside launch_job, so no mocks are needed.
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
         launcher = ClientK8sJobLauncher(
             config_file_path="/fake/kube/config",
-            study_data_pvc_file_path="/fake/study_data.yaml",
             timeout=60,
             namespace="test-ns",
             image_pull_secrets=["job-regcred"],
         )
 
-        assert launcher.study_data_pvc_file_path == "/fake/study_data.yaml"
         assert launcher.timeout == 60
         assert launcher.namespace == "test-ns"
         assert launcher.workspace_mount_path == WORKSPACE_MOUNT_PATH
         assert launcher.image_pull_secrets == ["job-regcred"]
-        # study_data.yaml is populated lazily
-        assert launcher.study_data_pvc_dict is None
 
     def test_init_stores_custom_workspace_mount_path(self):
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
         launcher = ClientK8sJobLauncher(
             config_file_path="/fake/kube/config",
-            study_data_pvc_file_path="/fake/study_data.yaml",
             workspace_mount_path="/mnt/data/nvflare",
         )
 
@@ -1520,7 +1580,6 @@ class TestK8sJobLauncherInit:
         with pytest.raises(ValueError, match="workspace_mount_path"):
             ClientK8sJobLauncher(
                 config_file_path="/fake/kube/config",
-                study_data_pvc_file_path="/fake/study_data.yaml",
                 workspace_mount_path="",
             )
 
@@ -1530,18 +1589,16 @@ class TestK8sJobLauncherInit:
         with pytest.raises(ValueError, match="workspace_mount_path"):
             ClientK8sJobLauncher(
                 config_file_path="/fake/kube/config",
-                study_data_pvc_file_path="/fake/study_data.yaml",
                 workspace_mount_path=1,
             )
 
-    @pytest.mark.parametrize("study_data_pvc_file_path", ["", 1, False])
-    def test_init_rejects_invalid_study_data_pvc_file_path(self, study_data_pvc_file_path):
+    def test_init_rejects_removed_study_data_pvc_file_path(self):
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
-        with pytest.raises(ValueError, match="study_data_pvc_file_path"):
+        with pytest.raises(TypeError, match="study_data_pvc_file_path"):
             ClientK8sJobLauncher(
                 config_file_path="/fake/kube/config",
-                study_data_pvc_file_path=study_data_pvc_file_path,
+                study_data_pvc_file_path="/fake/study_data.yaml",
             )
 
     def test_init_rejects_empty_ephemeral_storage(self):
@@ -1550,7 +1607,6 @@ class TestK8sJobLauncherInit:
         with pytest.raises(ValueError, match="ephemeral_storage"):
             ClientK8sJobLauncher(
                 config_file_path="/fake/kube/config",
-                study_data_pvc_file_path="/fake/study_data.yaml",
                 ephemeral_storage="",
             )
 
@@ -1560,7 +1616,6 @@ class TestK8sJobLauncherInit:
         with pytest.raises(ValueError, match="ephemeral_storage"):
             ClientK8sJobLauncher(
                 config_file_path="/fake/kube/config",
-                study_data_pvc_file_path="/fake/study_data.yaml",
                 ephemeral_storage=1,
             )
 
@@ -1571,7 +1626,6 @@ class TestK8sJobLauncherInit:
         with pytest.raises(ValueError, match="pending_timeout"):
             ClientK8sJobLauncher(
                 config_file_path="/fake/kube/config",
-                study_data_pvc_file_path="/fake/study_data.yaml",
                 pending_timeout=pending_timeout,
             )
 
@@ -1585,7 +1639,6 @@ class TestK8sJobLauncherInit:
         with pytest.raises(ValueError, match="image_pull_secrets"):
             ClientK8sJobLauncher(
                 config_file_path="/fake/kube/config",
-                study_data_pvc_file_path="/fake/study_data.yaml",
                 image_pull_secrets=image_pull_secrets,
             )
 
@@ -1598,7 +1651,7 @@ class TestClientK8sJobLauncherGetModuleArgs:
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
         patches = _make_k8s_launcher_patches()
-        _mock_open, _mock_yaml, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
+        _mock_open, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
         try:
             launcher = _setup_launcher(ClientK8sJobLauncher)
             fl_ctx = FLContext()
@@ -1622,7 +1675,7 @@ class TestClientK8sJobLauncherGetModuleArgs:
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
         patches = _make_k8s_launcher_patches()
-        _mock_open, _mock_yaml, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
+        _mock_open, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
         try:
             launcher = _setup_launcher(ClientK8sJobLauncher)
             fl_ctx = FLContext()
@@ -1640,7 +1693,7 @@ class TestServerK8sJobLauncherGetModuleArgs:
         from nvflare.app_opt.job_launcher.k8s_launcher import ServerK8sJobLauncher
 
         patches = _make_k8s_launcher_patches()
-        _mock_open, _mock_yaml, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
+        _mock_open, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
         try:
             launcher = _setup_launcher(ServerK8sJobLauncher)
             fl_ctx = FLContext()
@@ -1665,7 +1718,7 @@ class TestServerK8sJobLauncherGetModuleArgs:
         from nvflare.app_opt.job_launcher.k8s_launcher import ServerK8sJobLauncher
 
         patches = _make_k8s_launcher_patches()
-        _mock_open, _mock_yaml, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
+        _mock_open, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
         try:
             launcher = _setup_launcher(ServerK8sJobLauncher)
             fl_ctx = FLContext()
@@ -1748,7 +1801,6 @@ class TestK8sJobLauncherLaunchJob:
         self,
         patches,
         namespace="test-ns",
-        study_data_pvc_dict=None,
         default_python_path=None,
         ephemeral_storage=None,
         workspace_mount_path=None,
@@ -1758,12 +1810,8 @@ class TestK8sJobLauncherLaunchJob:
     ):
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
-        mock_open, mock_yaml, mock_core_cls, mock_transfer_cls, *_ = _enter_patches(patches)
-        if study_data_pvc_dict is None:
-            study_data_pvc_dict = {"study-a": {"training": {"source": "data-pvc", "mode": "ro"}}}
-        mock_yaml.safe_load.return_value = study_data_pvc_dict
+        mock_open, mock_core_cls, mock_transfer_cls, *_ = _enter_patches(patches)
         self.mock_open = mock_open
-        self.mock_yaml = mock_yaml
         mock_api = MagicMock()
         mock_core_cls.return_value = mock_api
         self.mock_transfer_cls = mock_transfer_cls
@@ -1774,7 +1822,6 @@ class TestK8sJobLauncherLaunchJob:
         self.mock_transfer = mock_transfer
         launcher_kwargs = {
             "config_file_path": config_file_path,
-            "study_data_pvc_file_path": "/fake/study_data.yaml",
             "namespace": namespace,
             "default_python_path": default_python_path,
         }
@@ -1828,11 +1875,8 @@ class TestK8sJobLauncherLaunchJob:
                 patch.object(_k8s_client, "Configuration", FakeConfiguration),
             ]
         )
-        _mock_open, mock_yaml, mock_core_cls, mock_transfer_cls, mock_load_incluster_config, *_ = _enter_patches(
-            patches
-        )
+        _mock_open, mock_core_cls, mock_transfer_cls, mock_load_incluster_config, *_ = _enter_patches(patches)
         try:
-            mock_yaml.safe_load.return_value = {"study-a": {"training": {"source": "data-pvc", "mode": "ro"}}}
             mock_api = MagicMock()
             mock_core_cls.return_value = mock_api
             mock_transfer = MagicMock()
@@ -1843,7 +1887,6 @@ class TestK8sJobLauncherLaunchJob:
 
             launcher = ClientK8sJobLauncher(
                 config_file_path=None,
-                study_data_pvc_file_path="/fake/study_data.yaml",
                 namespace="test-ns",
             )
             launcher.launch_job(_make_launch_job_meta(), _make_launch_fl_ctx())
@@ -1967,6 +2010,52 @@ class TestK8sJobLauncherLaunchJob:
         finally:
             _exit_patches(patches)
 
+    @pytest.mark.parametrize("abort_before_publish", [False, True], ids=["pending", "before_publish"])
+    @patch("nvflare.app_opt.job_launcher.k8s_launcher.time")
+    def test_abort_deletes_unscheduled_cj_before_pending_timeout(self, mock_time, abort_before_publish):
+        from nvflare.private.fed.client.client_engine import ClientEngine
+        from nvflare.private.fed.client.client_executor import JobExecutor, _PendingJobHandle
+        from nvflare.private.fed.client.client_status import ClientStatus
+
+        patches = _make_k8s_launcher_patches()
+        launcher, mock_api = self._setup(patches, pending_timeout=120)
+        mock_api.read_namespaced_pod.return_value = _make_resource_pending_pod()
+        mock_time.time.return_value = 0.0
+        executor = JobExecutor(client=MagicMock(), startup="startup")
+        pending = _PendingJobHandle()
+        executor.run_processes[_JOB_UUID] = {
+            RunProcessKey.JOB_HANDLE: pending,
+            RunProcessKey.STATUS: ClientStatus.STARTING,
+        }
+
+        def abort(_seconds=None):
+            ClientEngine.abort_app(SimpleNamespace(client_executor=executor), _JOB_UUID)
+            mock_api.delete_namespaced_pod.assert_called_once()
+
+        def register(handle):
+            heartbeat_cleanup = pending.attach(handle)
+            if heartbeat_cleanup is not None:
+                executor.abort_app(_JOB_UUID, heartbeat_cleanup=heartbeat_cleanup)
+
+        context = _make_launch_fl_ctx()
+        context.set_prop(FLContextKey.JOB_HANDLE_CALLBACK, register, private=True, sticky=False)
+        mock_time.sleep.side_effect = abort
+        try:
+            if abort_before_publish:
+                executor.abort_app(_JOB_UUID)
+            handle = launcher.launch_job(_make_launch_job_meta(), context)
+            assert handle.poll() == JobReturnCode.ABORTED
+            mock_api.delete_namespaced_pod.assert_called_once_with(
+                name=_EXPECTED_POD_NAME, namespace="test-ns", grace_period_seconds=0
+            )
+            self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
+            if abort_before_publish:
+                mock_time.sleep.assert_not_called()
+            else:
+                mock_time.sleep.assert_called_once()
+        finally:
+            _exit_patches(patches)
+
     # -- pod manifest: identity fields ----------------------------------------
 
     def test_pod_manifest_name_includes_site_to_avoid_namespace_collisions(self):
@@ -2084,7 +2173,7 @@ spec:
         )
 
         patches = _make_k8s_launcher_patches(patch_open=False)
-        _mock_study_data_yaml, mock_core_cls, mock_transfer_cls, *_ = _enter_patches(patches)
+        mock_core_cls, mock_transfer_cls, *_ = _enter_patches(patches)
         try:
             mock_api = MagicMock()
             mock_core_cls.return_value = mock_api
@@ -2120,7 +2209,7 @@ spec:
             training_volume = study_dataset_volume_name("study-a", "training")
             assert "template-volume" in volume_map
             assert volume_map["workspace-job"]["emptyDir"]["sizeLimit"] == "8Gi"
-            assert volume_map["startup-kit"]["secret"]["secretName"] == "nvflare-startup-site-1-f505dccd"
+            assert volume_map["startup-kit"]["secret"]["secretName"] == "nvflare-job-startup-site-1-f505dccd"
             assert volume_map[training_volume]["persistentVolumeClaim"]["claimName"] == "study-train-pvc"
 
             job_container = manifest["spec"]["containers"][0]
@@ -2154,7 +2243,6 @@ spec:
             assert resources["limits"]["cpu"] == "2"
             assert resources["limits"]["memory"] == "8Gi"
             assert resources["requests"]["ephemeral-storage"] == "8Gi"
-            _mock_study_data_yaml.safe_load.assert_not_called()
         finally:
             _exit_patches(patches)
 
@@ -2168,7 +2256,7 @@ spec:
             template_path = local_dir / rel_path
             template_path.parent.mkdir(parents=True, exist_ok=True)
             template_path.write_text(text, encoding="utf-8")
-        self._mock_study_data_yaml, mock_core_cls, mock_transfer_cls, *_ = _enter_patches(patches)
+        mock_core_cls, mock_transfer_cls, *_ = _enter_patches(patches)
         mock_api = MagicMock()
         mock_core_cls.return_value = mock_api
         self.mock_transfer_cls = mock_transfer_cls
@@ -2208,7 +2296,6 @@ spec:
             mount_names = {m["name"] for m in manifest["spec"]["containers"][0]["volumeMounts"]}
             assert volume_names == {"workspace-job", "startup-kit"}
             assert mount_names == {"workspace-job", "startup-kit"}
-            self._mock_study_data_yaml.safe_load.assert_not_called()
         finally:
             _exit_patches(patches)
 
@@ -2491,45 +2578,24 @@ spec:
                 "mountPath": "/data/study-a/training",
                 "readOnly": True,
             }
-            self._mock_study_data_yaml.safe_load.assert_not_called()
         finally:
             _exit_patches(patches)
 
-    def test_study_runtime_conflicts_with_v1_file(self, tmp_path):
+    @pytest.mark.parametrize("with_runtime_file", [False, True])
+    def test_rejects_legacy_study_data_file(self, tmp_path, with_runtime_file):
         patches = _make_k8s_launcher_patches(patch_open=False)
-        launcher, mock_api = self._setup_v2(patches, tmp_path, "format_version: 2\nstudies: {}\n")
+        launcher, mock_api = self._setup_v2(
+            patches, tmp_path, "format_version: 2\nstudies: {}\n" if with_runtime_file else "format_version: 2\n"
+        )
+        if not with_runtime_file:
+            (tmp_path / "local" / "study_runtime.yaml").unlink()
         (tmp_path / "local" / "study_data.yaml").write_text("study-a: {}\n", encoding="utf-8")
         try:
-            with pytest.raises(RuntimeError, match="cannot be combined"):
+            with pytest.raises(RuntimeError, match="no longer supported"):
                 launcher.launch_job(
                     _make_launch_job_meta(study="study-a"), _make_launch_fl_ctx(workspace=str(tmp_path))
                 )
             mock_api.create_namespaced_pod.assert_not_called()
-        finally:
-            _exit_patches(patches)
-
-    def test_study_runtime_conflicts_with_existing_pvc_file_arg(self, tmp_path):
-        legacy_file = tmp_path / "pvc_map.yaml"
-        legacy_file.write_text("study-a: {}\n", encoding="utf-8")
-        patches = _make_k8s_launcher_patches(patch_open=False)
-        launcher, mock_api = self._setup_v2(patches, tmp_path, "format_version: 2\nstudies: {}\n")
-        launcher.study_data_pvc_file_path = str(legacy_file)
-        try:
-            with pytest.raises(RuntimeError, match="cannot be combined"):
-                launcher.launch_job(
-                    _make_launch_job_meta(study="study-a"), _make_launch_fl_ctx(workspace=str(tmp_path))
-                )
-            mock_api.create_namespaced_pod.assert_not_called()
-        finally:
-            _exit_patches(patches)
-
-    def test_study_runtime_allows_pvc_file_arg_pointing_to_missing_file(self, tmp_path):
-        patches = _make_k8s_launcher_patches(patch_open=False)
-        launcher, mock_api = self._setup_v2(patches, tmp_path, "format_version: 2\nstudies: {}\n")
-        launcher.study_data_pvc_file_path = str(tmp_path / "does-not-exist.yaml")
-        try:
-            launcher.launch_job(_make_launch_job_meta(study="study-a"), _make_launch_fl_ctx(workspace=str(tmp_path)))
-            mock_api.create_namespaced_pod.assert_called_once()
         finally:
             _exit_patches(patches)
 
@@ -2733,13 +2799,14 @@ spec:
         launcher, mock_api = self._setup(patches)
         self._prime_running(mock_api)
         try:
-            fl_ctx = _make_launch_fl_ctx(set_items=["lr=0.01", "epochs=5"])
+            fl_ctx = _make_launch_fl_ctx(set_items=["lr=0.01", "epochs=5", "cj_launch_id=physical-1"])
             launcher.launch_job(_make_launch_job_meta(), fl_ctx)
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
             args = manifest["spec"]["containers"][0]["args"]
             assert "--set" in args
             assert "lr=0.01" in args
             assert "epochs=5" in args
+            assert "cj_launch_id=physical-1" in args
         finally:
             _exit_patches(patches)
 
@@ -2881,20 +2948,20 @@ spec:
         finally:
             _exit_patches(patches)
 
-    def test_pod_manifest_uses_study_dataset_pvcs(self):
-        patches = _make_k8s_launcher_patches()
-        launcher, mock_api = self._setup(
+    def test_pod_manifest_uses_study_dataset_pvcs(self, tmp_path):
+        patches = _make_k8s_launcher_patches(patch_open=False)
+        launcher, mock_api = self._setup_v2(
             patches,
-            study_data_pvc_dict={
-                "study-a": {
-                    "training": {"source": "study-train-pvc", "mode": "ro"},
-                    "output": {"source": "study-output-pvc", "mode": "rw"},
-                }
-            },
+            tmp_path,
+            "format_version: 2\n"
+            "studies:\n"
+            "  study-a:\n"
+            "    datasets:\n"
+            "      training: {source: study-train-pvc, mode: ro}\n"
+            "      output: {source: study-output-pvc, mode: rw}\n",
         )
-        self._prime_running(mock_api)
         try:
-            launcher.launch_job(_make_launch_job_meta(study="study-a"), _make_launch_fl_ctx())
+            launcher.launch_job(_make_launch_job_meta(study="study-a"), _make_launch_fl_ctx(workspace=str(tmp_path)))
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
             vol_map = {v["name"]: v for v in manifest["spec"]["volumes"]}
             mount_map = {m["mountPath"]: m for m in manifest["spec"]["containers"][0]["volumeMounts"]}
@@ -2929,30 +2996,19 @@ spec:
         finally:
             _exit_patches(patches)
 
-    def test_pod_manifest_omits_data_pvc_for_default_study(self):
-        patches = _make_k8s_launcher_patches()
-        launcher, mock_api = self._setup(patches)
-        self._prime_running(mock_api)
-        try:
-            launcher.launch_job(_make_launch_job_meta(study="default"), _make_launch_fl_ctx())
-            manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
-            vol_names = {v["name"] for v in manifest["spec"]["volumes"]}
-            mount_names = {m["name"] for m in manifest["spec"]["containers"][0]["volumeMounts"]}
-            assert vol_names == {"workspace-job", "startup-kit"}
-            assert mount_names == {"workspace-job", "startup-kit"}
-            self.mock_open.assert_called_once_with("/fake/study_data.yaml", "rt")
-        finally:
-            _exit_patches(patches)
-
-    def test_pod_manifest_uses_default_study_mapping_when_present(self):
-        patches = _make_k8s_launcher_patches()
-        launcher, mock_api = self._setup(
+    def test_pod_manifest_uses_default_study_mapping_when_present(self, tmp_path):
+        patches = _make_k8s_launcher_patches(patch_open=False)
+        launcher, mock_api = self._setup_v2(
             patches,
-            study_data_pvc_dict={"default": {"training": {"source": "default-train-pvc", "mode": "ro"}}},
+            tmp_path,
+            "format_version: 2\n"
+            "studies:\n"
+            "  default:\n"
+            "    datasets:\n"
+            "      training: {source: default-train-pvc, mode: ro}\n",
         )
-        self._prime_running(mock_api)
         try:
-            launcher.launch_job(_make_launch_job_meta(study="default"), _make_launch_fl_ctx())
+            launcher.launch_job(_make_launch_job_meta(study="default"), _make_launch_fl_ctx(workspace=str(tmp_path)))
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
             vol_map = {v["name"]: v for v in manifest["spec"]["volumes"]}
             mount_map = {m["mountPath"]: m for m in manifest["spec"]["containers"][0]["volumeMounts"]}
@@ -2966,26 +3022,9 @@ spec:
         finally:
             _exit_patches(patches)
 
-    def test_pod_manifest_omits_data_pvc_when_study_mapping_is_missing(self, caplog):
-        patches = _make_k8s_launcher_patches()
-        launcher, mock_api = self._setup(patches, study_data_pvc_dict={"other-study": {}})
-        self._prime_running(mock_api)
-        try:
-            with caplog.at_level(logging.WARNING):
-                launcher.launch_job(_make_launch_job_meta(study="study-a"), _make_launch_fl_ctx())
-            manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
-            vol_names = {v["name"] for v in manifest["spec"]["volumes"]}
-            mount_names = {m["name"] for m in manifest["spec"]["containers"][0]["volumeMounts"]}
-            assert vol_names == {"workspace-job", "startup-kit"}
-            assert mount_names == {"workspace-job", "startup-kit"}
-            assert "has no entry for study 'study-a'" in caplog.text
-        finally:
-            _exit_patches(patches)
-
-    def test_pod_manifest_omits_data_pvc_when_study_data_file_missing_for_study_job(self):
+    def test_pod_manifest_omits_data_pvc_without_study_runtime_file(self):
         patches = _make_k8s_launcher_patches()
         launcher, mock_api = self._setup(patches)
-        self.mock_open.side_effect = FileNotFoundError("/fake/study_data.yaml")
         self._prime_running(mock_api)
         try:
             launcher.launch_job(_make_launch_job_meta(study="study-a"), _make_launch_fl_ctx())
@@ -2994,23 +3033,6 @@ spec:
             mount_names = {m["name"] for m in manifest["spec"]["containers"][0]["volumeMounts"]}
             assert vol_names == {"workspace-job", "startup-kit"}
             assert mount_names == {"workspace-job", "startup-kit"}
-            self.mock_yaml.safe_load.assert_not_called()
-        finally:
-            _exit_patches(patches)
-
-    def test_pod_manifest_omits_data_pvc_when_study_data_file_missing_without_study(self):
-        patches = _make_k8s_launcher_patches()
-        launcher, mock_api = self._setup(patches)
-        self.mock_open.side_effect = FileNotFoundError("/fake/study_data.yaml")
-        self._prime_running(mock_api)
-        try:
-            launcher.launch_job(_make_launch_job_meta(), _make_launch_fl_ctx())
-            manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
-            vol_names = {v["name"] for v in manifest["spec"]["volumes"]}
-            mount_names = {m["name"] for m in manifest["spec"]["containers"][0]["volumeMounts"]}
-            assert vol_names == {"workspace-job", "startup-kit"}
-            assert mount_names == {"workspace-job", "startup-kit"}
-            self.mock_open.assert_not_called()
         finally:
             _exit_patches(patches)
 
@@ -3023,7 +3045,7 @@ spec:
         try:
             launcher.launch_job(_make_launch_job_meta(gpu=2), _make_launch_fl_ctx())
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
-            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == 2
+            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == "2"
         finally:
             _exit_patches(patches)
 
@@ -3036,7 +3058,7 @@ spec:
             meta[JobMetaKey.RESOURCE_SPEC.value] = {"site-1": {"num_of_gpus": 2}}
             launcher.launch_job(meta, _make_launch_fl_ctx())
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
-            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == 2
+            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == "2"
         finally:
             _exit_patches(patches)
 
@@ -3066,7 +3088,7 @@ spec:
             }
             launcher.launch_job(meta, _make_launch_fl_ctx())
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
-            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == 2
+            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == "2"
         finally:
             _exit_patches(patches)
 
@@ -3079,7 +3101,7 @@ spec:
             meta[JobMetaKey.RESOURCE_SPEC.value] = {"site-1": {"num_of_gpus": 2}}
             launcher.launch_job(meta, _make_launch_fl_ctx())
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
-            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == 3
+            assert manifest["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] == "3"
         finally:
             _exit_patches(patches)
 
@@ -3153,7 +3175,7 @@ spec:
             launcher.launch_job(meta, _make_launch_fl_ctx())
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
             limits = manifest["spec"]["containers"][0]["resources"]["limits"]
-            assert limits["nvidia.com/gpu"] == 2
+            assert limits["nvidia.com/gpu"] == "2"
             assert limits["cpu"] == "1000m"
             assert limits["memory"] == "4Gi"
         finally:
@@ -3205,8 +3227,8 @@ spec:
             launcher.launch_job(_make_launch_job_meta(gpu=2), _make_launch_fl_ctx())
             manifest = mock_api.create_namespaced_pod.call_args.kwargs["body"]
             resources = manifest["spec"]["containers"][0]["resources"]
-            assert resources["requests"]["nvidia.com/gpu"] == 2
-            assert resources["limits"]["nvidia.com/gpu"] == 2
+            assert resources["requests"]["nvidia.com/gpu"] == "2"
+            assert resources["limits"]["nvidia.com/gpu"] == "2"
         finally:
             _exit_patches(patches)
 
@@ -3382,42 +3404,17 @@ spec:
         try:
             launcher.core_v1 = mock_api
             mock_api.create_namespaced_secret.side_effect = _FakeApiException(status=409, reason="Conflict")
+            mock_api.read_namespaced_secret.return_value = SimpleNamespace(
+                metadata=SimpleNamespace(labels={}, resource_version="7"), data={}
+            )
 
             secret_name = launcher._ensure_startup_secret("site-1", "/fake/startup")
 
-            assert secret_name == f"nvflare-startup-{site_name_to_rfc1123('site-1')}"
+            assert secret_name == f"nvflare-job-startup-{site_name_to_rfc1123('site-1')}"
             mock_api.create_namespaced_secret.assert_called_once()
             mock_api.replace_namespaced_secret.assert_called_once()
-            mock_api.read_namespaced_secret.assert_not_called()
-        finally:
-            _exit_patches(patches)
-
-    # -- PVC file validation (lazy-loaded in launch_job) ----------------------
-
-    def test_raises_on_non_dict_pvc_file(self):
-        from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
-
-        patches = _make_k8s_launcher_patches()
-        mock_open, mock_yaml, _mock_core_cls, _mock_ws_cls, *_ = _enter_patches(patches)
-        try:
-            mock_yaml.safe_load.return_value = "not-a-dict"
-            launcher = ClientK8sJobLauncher(
-                config_file_path="/fake/kube/config",
-                study_data_pvc_file_path="/fake/study_data.yaml",
-            )
-            with pytest.raises(ValueError, match="dictionary"):
-                launcher.launch_job(_make_launch_job_meta(study="study-a"), _make_launch_fl_ctx())
-        finally:
-            _exit_patches(patches)
-
-    def test_raises_on_flat_study_data_map(self):
-        patches = _make_k8s_launcher_patches()
-        launcher, mock_api = self._setup(patches, study_data_pvc_dict={"study-a": "pvc-a"})
-        self._prime_running(mock_api)
-        try:
-            with pytest.raises(ValueError, match="study -> dataset"):
-                launcher.launch_job(_make_launch_job_meta(study="study-a"), _make_launch_fl_ctx())
-            mock_api.create_namespaced_pod.assert_not_called()
+            mock_api.read_namespaced_secret.assert_called_once()
+            assert mock_api.replace_namespaced_secret.call_args.kwargs["body"]["metadata"]["resourceVersion"] == "7"
         finally:
             _exit_patches(patches)
 
@@ -3515,13 +3512,14 @@ class TestK8sCredentialTransport:
         return launcher, mock_api
 
     @pytest.mark.parametrize(("cert_name", "key_name"), [("client.crt", "client.key"), ("server.crt", "server.key")])
-    def test_startup_secret_never_ships_private_keys(self, tmp_path, cert_name, key_name):
+    def test_startup_secret_never_ships_private_keys(self, tmp_path, cert_name, key_name, startup_ca):
         from nvflare.app_opt.job_launcher.k8s_launcher import ClientK8sJobLauncher
 
         startup_dir = tmp_path / "startup"
         startup_dir.mkdir()
         for name in ("rootCA.pem", cert_name, key_name, "job_ca.key", "fed_client.json"):
             (startup_dir / name).write_text(name)
+        (startup_dir / "rootCA.pem").write_bytes(startup_ca)
         launcher = ClientK8sJobLauncher(config_file_path=None)
         launcher.core_v1 = MagicMock()
 
@@ -3533,7 +3531,7 @@ class TestK8sCredentialTransport:
     def test_job_credential_rides_credential_secret(self):
         patches = _make_k8s_launcher_patches()
         launcher, mock_api = self._setup(patches)
-        launcher._ensure_startup_secret = MagicMock(return_value="nvflare-startup-site-1")
+        launcher._ensure_startup_secret = MagicMock(return_value="nvflare-job-startup-site-1")
         try:
             with (
                 patch(
@@ -3578,7 +3576,7 @@ class TestK8sCredentialTransport:
     def test_non_secure_job_launches_without_credential(self):
         patches = _make_k8s_launcher_patches()
         launcher, mock_api = self._setup(patches)
-        launcher._ensure_startup_secret = MagicMock(return_value="nvflare-startup-site-1")
+        launcher._ensure_startup_secret = MagicMock(return_value="nvflare-job-startup-site-1")
         try:
             launcher.launch_job(_make_launch_job_meta(), _make_cred_fl_ctx())
 
@@ -3708,6 +3706,9 @@ class TestK8sCredentialTransport:
         try:
             mock_api.create_namespaced_secret.side_effect = _FakeApiException(status=409, reason="Conflict")
             mock_api.patch_namespaced_secret.side_effect = _FakeApiException(status=403, reason="Forbidden")
+            mock_api.read_namespaced_secret.return_value = SimpleNamespace(
+                metadata=SimpleNamespace(labels={}, resource_version="1"), data={}
+            )
 
             handle = launcher.launch_job(_make_launch_job_meta(), _make_cred_fl_ctx())
 
@@ -3725,3 +3726,1274 @@ def _isolate_module_clocks(monkeypatch):
         monkeypatch,
         "nvflare.app_opt.job_launcher.k8s_launcher",
     )
+
+
+_TASK_JOB_ID = "4df684c0-d73d-4e7e-83d6-e4e8d0171532"
+_TASK_SITE = "site-1"
+
+
+def _task_profile(pvc_root, persist_resident_workspaces=True):
+    return ClientK8sJobLauncher(
+        config_file_path=None,
+        namespace="site",
+        job_workspace_pvc="existing-pvc",
+        job_workspace_pvc_root=str(pvc_root),
+        persist_resident_workspaces=persist_resident_workspaces,
+        run_as_user=max(os.getuid(), 1),
+        run_as_group=max(os.getgid(), 1),
+    )
+
+
+def _mock_job_workspace_owner(monkeypatch, launcher, job_id=_TASK_JOB_ID):
+    # Unit-test the valid PVC profile independently of the host runner's UID.
+    # The separate ownership-guard tests continue to use real filesystem IDs.
+    real_stat = os.stat
+    directory = os.path.join(launcher.job_workspace_pvc_root, job_workspace_subpath(job_id, _TASK_SITE))
+
+    def stat(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        if os.fspath(path) == directory:
+            fields = list(info)
+            fields[4] = launcher.job_security_context["runAsUser"]
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def _exited_cj(handle, sandbox_down=True, exit_code=137):
+    return SimpleNamespace(
+        metadata=SimpleNamespace(uid=handle.pod_uid, deletion_timestamp=None),
+        spec=SimpleNamespace(
+            node_name="node-1",
+            containers=[SimpleNamespace(name=handle._job_container_name)],
+            init_containers=[],
+            ephemeral_containers=[],
+        ),
+        status=SimpleNamespace(
+            phase="Succeeded" if exit_code == 0 else "Failed",
+            reason="Error",
+            conditions=[SimpleNamespace(type="PodReadyToStartContainers", status="False" if sandbox_down else "True")],
+            container_statuses=[_make_terminated_container_status(handle._job_container_name, exit_code)],
+            init_container_statuses=[],
+            ephemeral_container_statuses=[],
+        ),
+    )
+
+
+def _setup_cp_submission(tmp_path, monkeypatch, lifetime, extension="json"):
+    (tmp_path / "startup").mkdir()
+    (tmp_path / "local").mkdir()
+    config = tmp_path / _TASK_JOB_ID / f"app_{_TASK_SITE}" / "config"
+    config.mkdir(parents=True)
+    (config / f"config_fed_client.{extension}").write_text(json.dumps({"execution_lifetime": lifetime}))
+    workspace = Workspace(str(tmp_path), site_name=_TASK_SITE)
+    fl_ctx = FLContext()
+    fl_ctx.set_prop(ReservedKey.IDENTITY_NAME, _TASK_SITE, private=False, sticky=True)
+    fl_ctx.set_prop(ReservedKey.ENGINE, SimpleNamespace(cell=Mock()), private=True, sticky=False)
+    fl_ctx.set_prop(FLContextKey.SECURE_MODE, False, private=True, sticky=False)
+    fl_ctx.set_prop(FLContextKey.WORKSPACE_OBJECT, workspace, private=True, sticky=False)
+    fl_ctx.set_prop(FLContextKey.ARGS, SimpleNamespace(workspace=str(tmp_path), set=[]), private=True, sticky=False)
+    fl_ctx.set_prop(
+        FLContextKey.JOB_PROCESS_ARGS,
+        {
+            JobProcessArgs.EXE_MODULE: ("-m", "nvflare.private.fed.app.client.worker_process"),
+            JobProcessArgs.WORKSPACE: ("-w", "/var/tmp/nvflare/workspace"),
+            JobProcessArgs.JOB_ID: ("-n", _TASK_JOB_ID),
+        },
+        private=True,
+        sticky=False,
+    )
+    pvc_root = tmp_path / "mounted-pvc"
+    pvc_root.mkdir()
+    launcher = _task_profile(pvc_root)
+    _mock_job_workspace_owner(monkeypatch, launcher)
+    (tmp_path / "local" / "resources.json").write_text(
+        json.dumps(
+            {
+                "components": [
+                    {
+                        "path": "nvflare.app_opt.job_launcher.k8s_launcher.ClientK8sJobLauncher",
+                        "args": {
+                            "namespace": "site",
+                            "job_workspace_pvc": "existing-pvc",
+                            "job_workspace_pvc_root": str(pvc_root),
+                            "run_as_user": max(os.getuid(), 1),
+                            "run_as_group": max(os.getgid(), 1),
+                        },
+                    }
+                ],
+                "task_execution": {
+                    "launcher": {
+                        "path": "nvflare.app_opt.task_launcher.k8s_launcher.K8sTaskLauncher",
+                        "args": {
+                            "namespace": "site",
+                            "image": "site/worker",
+                            "environment": {"DATASET_DIR": "/fallback", "API_TOKEN": "fallback"},
+                            "workspace_root": "/var/tmp/nvflare/workspace",
+                            "workspace_pvc": "existing-pvc",
+                            "worker_service_account": "task-no-api",
+                            "run_as_user": max(os.getuid(), 1),
+                            "run_as_group": max(os.getgid(), 1),
+                        },
+                    }
+                },
+            }
+        )
+    )
+    launcher._prepare_workspace_subpath = Mock(wraps=launcher._prepare_workspace_subpath)
+    api = launcher.core_v1 = Mock()
+    api.create_namespaced_pod.return_value.metadata.uid = "cj-uid-1"
+    api.read_namespaced_pod.return_value = SimpleNamespace(status=SimpleNamespace(phase="Running"))
+    launcher.startup_secret_name = "federation-a.site-1"
+    launcher._ensure_job_credential_secret = Mock(return_value="cj-credentials")
+    launcher._own_credential_secret = Mock()
+    meta = {
+        JobConstants.JOB_ID: _TASK_JOB_ID,
+        "launcher_spec": {_TASK_SITE: {"k8s": {"image": "site/image", "num_of_gpus": 2}}},
+    }
+    return launcher, fl_ctx, meta, pvc_root
+
+
+def _launch_cp_job(launcher, meta, fl_ctx):
+    # Import the actual target explicitly; this test also runs without collecting task-service tests.
+    from nvflare.app_opt.task_launcher import k8s_task_service
+
+    with (
+        patch("nvflare.app_opt.job_launcher.k8s_launcher.WorkspaceTransferManager") as transfer,
+        patch.object(k8s_task_service, "K8sTaskService") as service,
+    ):
+        transfer.get_or_create.return_value.owner_fqcn = "site-parent"
+        transfer.get_or_create.return_value.add_job.return_value = "transfer-token"
+        service.get_or_create.return_value.add_job.return_value.lock = __import__("threading").Lock()
+        handle = launcher.launch_job(meta, fl_ctx)
+    return handle, service, transfer
+
+
+@pytest.mark.parametrize("lifetime", ["job", "task"])
+@pytest.mark.parametrize("extension", ["json", "json.default"])
+@pytest.mark.parametrize("budgets", ["defaults", "native_compute", "portable_compute", "cj_gpu"])
+@pytest.mark.parametrize("create_status, cleanup_status", [(None, None), (403, None), (500, None), (None, 503)])
+def test_cp_submission_uses_shared_jobs_pvc_for_both_lifetimes(
+    tmp_path, monkeypatch, lifetime, extension, budgets, create_status, cleanup_status
+):
+    if lifetime == "task" and _k8s_quantity is None:
+        pytest.skip("Kubernetes quantity parser is required for the task backend binding")
+    launcher, fl_ctx, meta, pvc_root = _setup_cp_submission(tmp_path, monkeypatch, lifetime, extension)
+    api = launcher.core_v1
+    if create_status:
+        from kubernetes.client.rest import ApiException
+
+        api.create_namespaced_pod.side_effect = ApiException(status=create_status)
+    if budgets != "defaults":
+        if budgets == "portable_compute":
+            meta["resource_spec"] = {"@default": {"num_of_cpus": 2, "memory": "4Gi", "num_of_gpus": 2}}
+            del meta["launcher_spec"][_TASK_SITE]["k8s"]["num_of_gpus"]
+        else:
+            meta["launcher_spec"][_TASK_SITE]["k8s"].update(cpu="2", memory="4Gi")
+        if lifetime == "task":
+            from nvflare.utils.job_launcher_utils import normalize_cj_resource_spec
+
+            meta["cj_resource_spec"] = {
+                "@default": {"num_of_cpus": 0.5, "memory": "1Gi", "num_of_gpus": 1 if budgets == "cj_gpu" else 0}
+            }
+            normalize_cj_resource_spec(meta, {_TASK_SITE})
+
+    handle, service, transfer = _launch_cp_job(launcher, meta, fl_ctx)
+    manifest = api.create_namespaced_pod.call_args.kwargs["body"]
+    assert handle.get_manifest() == manifest
+    if create_status:
+        directory = pvc_root / job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+        assert directory.exists() == (create_status == 500)
+        assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+        return
+    assert (handle.task_owner is not None) == (lifetime == "task")
+    # An active CJ cannot authorize replacement, even on a persistent volume.
+    assert handle.can_restart() is False
+    spec = manifest["spec"]
+    container = spec["containers"][0]
+    assert (
+        next(volume for volume in spec["volumes"] if volume["name"] == "startup-kit")["secret"]["secretName"]
+        == "federation-a.site-1"
+    )
+    workspace_volume = next(volume for volume in spec["volumes"] if volume["name"] == "workspace-job")
+    workspace_mount = next(mount for mount in container["volumeMounts"] if mount["name"] == "workspace-job")
+    assert workspace_volume == {"name": "workspace-job", "persistentVolumeClaim": {"claimName": "existing-pvc"}}
+    assert workspace_mount["subPath"] == job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+    assert spec["automountServiceAccountToken"] is False
+    assert spec["securityContext"] == task_security_context(max(os.getuid(), 1), max(os.getgid(), 1))
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    if lifetime == "job":
+        assert container["resources"]["requests"]["nvidia.com/gpu"] == "2"
+        assert "serviceAccountName" not in spec
+    else:
+        from nvflare.app_opt.job_launcher.k8s_launcher import ENV_CJ_POD_IP
+
+        address = [item for item in container["env"] if item["name"] == ENV_CJ_POD_IP]
+        assert address == [
+            {
+                "name": ENV_CJ_POD_IP,
+                "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "status.podIP"}},
+            }
+        ]
+        cj_requests = container["resources"]["requests"]
+        assert cj_requests["cpu"] == ("0.25" if budgets == "defaults" else "0.5")
+        assert cj_requests["memory"] == ("512Mi" if budgets == "defaults" else "1Gi")
+        if budgets == "cj_gpu":
+            assert cj_requests["nvidia.com/gpu"] == "1"
+        else:
+            assert "nvidia.com/gpu" not in cj_requests
+            assert "nvidia.com/gpu" not in container["resources"]["limits"]
+            environment = {item["name"]: item.get("value") for item in container["env"]}
+            assert environment["CUDA_VISIBLE_DEVICES"] == ""
+            assert environment["NVIDIA_VISIBLE_DEVICES"] == "none"
+        backend = service.get_or_create.return_value.add_job.call_args.args[0]
+        assert backend.startup_secret_name == "federation-a.site-1"
+        compute_requests = backend._job_binding[2]["requests"]
+        assert compute_requests["nvidia.com/gpu"] == "2"
+        if budgets != "defaults":
+            assert compute_requests["cpu"] == "2"
+            assert compute_requests["memory"] == "4Gi"
+        assert spec["serviceAccountName"] == "task-no-api"
+    # Existing credential ownership and workspace-transfer mechanisms are retained.
+    launcher._own_credential_secret.assert_called_once()
+    transfer.get_or_create.return_value.add_job.assert_called_once_with(_TASK_JOB_ID, str(tmp_path))
+    launcher._prepare_workspace_subpath.assert_called_once_with(_TASK_JOB_ID, _TASK_SITE, None)
+    job_dir = pvc_root / workspace_mount["subPath"]
+    (job_dir / "committed-checkpoint").write_bytes(b"persist across CJ deletion")
+    (tmp_path / "cp-private-state").write_bytes(b"private")
+    assert not (job_dir / "cp-private-state").exists()
+    from nvflare.app_opt.job_launcher.workspace_cell_transfer import ENV_PERSISTENT_WORKSPACE, WORKSPACE_READY_FILE
+
+    assert {item["name"]: item.get("value") for item in container["env"]}[ENV_PERSISTENT_WORKSPACE] == "1"
+    (job_dir / WORKSPACE_READY_FILE).touch()
+    api.read_namespaced_pod.return_value = _exited_cj(handle)
+    if handle.task_owner is not None:
+        handle.task_owner.backend.cleanup_timeout = 0.01
+        handle.task_owner.thread.is_alive.return_value = False
+    handle.wait()
+    assert handle.can_restart()
+    old_handle = handle
+    fl_ctx.set_prop(FLContextKey.JOB_RESTART_HANDLE, old_handle, private=True, sticky=False)
+    api.read_namespaced_pod.return_value = SimpleNamespace(status=SimpleNamespace(phase="Running"))
+    api.create_namespaced_pod.return_value.metadata.uid = "cj-uid-2"
+    if cleanup_status:
+        api.delete_namespaced_pod.side_effect = _FakeApiException(status=cleanup_status)
+    with (
+        patch("nvflare.app_opt.job_launcher.k8s_launcher.WorkspaceTransferManager", transfer),
+        patch("nvflare.app_opt.task_launcher.k8s_task_service.K8sTaskService", service),
+    ):
+        handle = launcher.launch_job(meta, fl_ctx)
+    assert handle.pod_uid == "cj-uid-2"
+    assert handle.pod_name != old_handle.pod_name
+    api.delete_namespaced_pod.assert_called_once_with(
+        name=old_handle.pod_name,
+        namespace=old_handle.namespace,
+        body={"preconditions": {"uid": old_handle.pod_uid}},
+        _request_timeout=10.0,
+    )
+    assert handle.workspace_reservation == old_handle.workspace_reservation
+    assert handle.pod_manifest["spec"]["volumes"] == spec["volumes"]
+    assert handle.pod_manifest["spec"]["containers"][0]["volumeMounts"] == container["volumeMounts"]
+    assert launcher._ensure_job_credential_secret.call_args_list[0].args[0] != (
+        launcher._ensure_job_credential_secret.call_args_list[1].args[0]
+    )
+    assert (job_dir / "committed-checkpoint").read_bytes() == b"persist across CJ deletion"
+    api.delete_namespaced_pod.side_effect = None
+    handle.terminate()
+    assert (job_dir / "committed-checkpoint").read_bytes() == b"persist across CJ deletion"
+    with pytest.raises(ValueError, match="already exists"):
+        launcher._prepare_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+    assert (job_dir / "committed-checkpoint").read_bytes() == b"persist across CJ deletion"
+
+
+@pytest.mark.parametrize("lifetime, cj_image_override", [("job", True), ("task", True), ("task", False)])
+def test_cp_routes_study_runtime_to_the_pod_running_training(
+    tmp_path, monkeypatch, caplog, lifetime, cj_image_override
+):
+    from nvflare.apis.task_launcher_spec import TaskLaunchRequest
+    from nvflare.app_opt.task_launcher.k8s_launcher import SETTLEMENT_FINALIZER, WORKER_MODULE
+    from nvflare.private.fed.task_worker.config_vars import ENV_WORKER_CONFIG_VARS
+    from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity, WorkerBootstrap, write_bootstrap
+    from tests.k8s_task_test_utils import PodApi
+
+    if lifetime == "task" and _k8s_quantity is None:
+        pytest.skip("Kubernetes quantity parser is required for the task backend binding")
+    launcher, fl_ctx, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, lifetime)
+    if not cj_image_override:
+        del meta["launcher_spec"][_TASK_SITE]["k8s"]["image"]
+    meta[JobMetaKey.STUDY.value] = "study-a"
+    (tmp_path / "local" / "study_runtime.yaml").write_text(
+        """
+format_version: 2
+studies:
+  study-a:
+    container: {image: site/study-worker}
+    datasets:
+      training: {source: training-pvc, mode: ro}
+      output: {source: output-pvc, mode: rw}
+    env:
+      DATASET_DIR: /data/study-a/training
+      "LABEL$(DATASET_DIR)": custom-label
+    secret_env:
+      API_TOKEN: {source: study-auth, key: token}
+    secret_mounts:
+      bundle:
+        source: study-files
+        mount_path: /run/study
+        items: {ca.pem: trust.pem}
+    pod_template:
+      spec:
+        nodeSelector: {pool: coordinators}
+        containers: [{name: nvflare_job}]
+    worker_pod_template: worker.yaml
+"""
+    )
+    (tmp_path / "local" / "worker.yaml").write_text(
+        """
+apiVersion: v1
+kind: Pod
+metadata:
+  name: unused-name
+  namespace: wrong-namespace
+  finalizers: [example.com/template-finalizer]
+  labels: {workload: training, nvflare.nvidia.com/attempt: unused-attempt}
+  annotations:
+    example.com/monitor: "true"
+    nvflare.nvidia.com/task-identity: unused-identity
+spec:
+  nodeSelector: {pool: gpu}
+  affinity:
+    nodeAffinity:
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 1
+          preference:
+            matchExpressions: [{key: capacity, operator: In, values: [spot]}]
+  tolerations: [{key: gpu, operator: Exists, effect: NoSchedule}]
+  priorityClassName: training
+  imagePullSecrets: [{name: training-registry}]
+  restartPolicy: Always
+  automountServiceAccountToken: true
+  serviceAccountName: unused-account
+  containers:
+    - name: template
+      image: unused-image
+      command: [unused-command]
+      workingDir: /unused-directory
+      ports: [{name: metrics, containerPort: 9090}]
+      securityContext: {privileged: true}
+"""
+    )
+    with caplog.at_level("INFO", logger=launcher.logger.name):
+        handle, service, _ = _launch_cp_job(launcher, meta, fl_ctx)
+    cj_spec = handle.pod_manifest["spec"]
+    cj = cj_spec["containers"][0]
+    assert cj_spec["nodeSelector"] == {"pool": "coordinators"}
+    assert "affinity" not in cj_spec and "tolerations" not in cj_spec
+    assert "workload" not in handle.pod_manifest["metadata"].get("labels", {})
+    assert cj["image"] == ("site/image" if cj_image_override else "site/study-worker")
+    assert ("Using study image site/study-worker for the task-mode CJ" in caplog.text) == (not cj_image_override)
+
+    if lifetime == "task":
+        assert {v["name"] for v in cj_spec["volumes"]} == {"workspace-job", "startup-kit"}
+        assert {m["name"] for m in cj["volumeMounts"]} == {"workspace-job", "startup-kit"}
+        cj_env = {e["name"]: e for e in cj["env"]}
+        assert set(cj_env).isdisjoint({"DATASET_DIR", "API_TOKEN"})
+        deferred_names = cj_env[ENV_WORKER_CONFIG_VARS]["value"]
+        assert "$(" not in deferred_names
+        assert json.loads(deferred_names) == ["DATASET_DIR", "LABEL$(DATASET_DIR)"]
+        backend = service.get_or_create.return_value.add_job.call_args.args[0]
+        api = backend.core_v1 = PodApi()
+        identity = TaskAttemptIdentity(_TASK_JOB_ID, _TASK_SITE, "task", "train", "attempt")
+        cwd = backend.workspace_root
+        bootstrap = WorkerBootstrap(identity, cwd + "/artifacts", cwd, {"path": "unused.Compute"})
+        os.mkdir(os.path.join(backend.storage_root, "artifacts"))
+        write_bootstrap(os.path.join(backend.storage_root, "bootstrap.json"), bootstrap)
+        request = TaskLaunchRequest(
+            identity.job_id,
+            identity.site_name,
+            identity.task_id,
+            identity.attempt_id,
+            ("/cj/python", "-m", WORKER_MODULE, "--bootstrap", cwd + "/bootstrap.json", "--parent_pid", "123"),
+            cwd=cwd,
+        )
+        backend.launch_task(request)
+        spec = api.manifest["spec"]
+        container = spec["containers"][0]
+        assert len(spec["containers"]) == 1
+        assert {"hostNetwork", "hostPID", "hostIPC", "initContainers", "ephemeralContainers"}.isdisjoint(spec)
+        assert spec["restartPolicy"] == "Never"
+        assert spec["automountServiceAccountToken"] is False
+        assert spec["serviceAccountName"] == "task-no-api"
+        metadata = api.manifest["metadata"]
+        assert metadata["name"].startswith("nvft-")
+        assert metadata["namespace"] == "site"
+        assert metadata["finalizers"] == [SETTLEMENT_FINALIZER]
+        assert metadata["labels"]["workload"] == "training"
+        assert metadata["labels"]["nvflare.nvidia.com/attempt"] != "unused-attempt"
+        assert metadata["annotations"]["example.com/monitor"] == "true"
+        assert json.loads(metadata["annotations"]["nvflare.nvidia.com/task-identity"]) == list(request.identity)
+        assert container["command"] == ["/usr/local/bin/python"]
+        assert container["workingDir"] == cwd
+        assert container["ports"] == [{"name": "metrics", "containerPort": 9090}]
+        assert not container["securityContext"].get("privileged")
+        assert spec["priorityClassName"] == "training"
+        assert spec["imagePullSecrets"] == [{"name": "training-registry"}]
+        subpath = job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+        assert {m["mountPath"]: m["subPath"] for m in container["volumeMounts"] if m["name"] == "workspace"} == {
+            cwd: subpath,
+            cwd + "/local": subpath + "/local",
+        }
+        assert container["image"] == "site/study-worker"
+        assert {"name": ENV_WORKER_CONFIG_VARS, "value": deferred_names} in container["env"]
+        assert spec["nodeSelector"] == {"pool": "gpu"}
+        preference = spec["affinity"]["nodeAffinity"]["preferredDuringSchedulingIgnoredDuringExecution"][0]
+        assert preference["preference"]["matchExpressions"] == [
+            {"key": "capacity", "operator": "In", "values": ["spot"]}
+        ]
+        assert spec["tolerations"] == [{"key": "gpu", "operator": "Exists", "effect": "NoSchedule"}]
+    else:
+        spec, container = cj_spec, cj
+        service.get_or_create.assert_not_called()
+
+    volumes = {v["name"]: v for v in spec["volumes"]}
+    mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
+    for name, read_only in (("training", True), ("output", False)):
+        mount = mounts[f"/data/study-a/{name}"]
+        assert mount["readOnly"] is read_only
+        claim = {"claimName": f"{name}-pvc"}
+        if lifetime == "task" and read_only:
+            claim["readOnly"] = True
+        assert volumes[mount["name"]]["persistentVolumeClaim"] == claim
+    secret_mount = mounts["/run/study"]
+    assert secret_mount["readOnly"] is True
+    assert volumes[secret_mount["name"]]["secret"] == {
+        "secretName": "study-files",
+        "items": [{"key": "ca.pem", "path": "trust.pem"}],
+    }
+    assert {"name": "DATASET_DIR", "value": "/data/study-a/training"} in container["env"]
+    assert [e for e in container["env"] if e["name"] == "API_TOKEN"] == [
+        {"name": "API_TOKEN", "valueFrom": {"secretKeyRef": {"name": "study-auth", "key": "token"}}}
+    ]
+
+
+@pytest.mark.parametrize(
+    "study_config, error",
+    [
+        ("datasets: {training: {source: existing-pvc, mode: ro}}", "jobs PVC"),
+        (
+            f"secret_mounts: {{bundle: {{source: data, mount_path: /{os.path.realpath('/var/tmp/nvflare/workspace/local')}}}}}",
+            "overlaps the worker workspace",
+        ),
+        ("secret_env: {NVIDIA_VISIBLE_DEVICES: {source: config, key: gpu}}", "reserved names"),
+        ("worker_pod_template: {spec: {hostNetwork: true}}", "one isolated container"),
+        ("worker_pod_template: {spec: {containers: [{}, {}]}}", "one isolated container"),
+        ("worker_pod_template: {spec: {containers: [{env: {}}]}}", "cannot configure spec.containers[0].env"),
+        (
+            "worker_pod_template: {metadata: {annotations: "
+            "{container.apparmor.security.beta.kubernetes.io/nvflare-task: unconfined}}}",
+            "cannot configure legacy security annotations",
+        ),
+        (
+            "worker_pod_template: {spec: {containers: [{ports: [{containerPort: 9090, hostPort: 9090}]}]}}",
+            "cannot publish ports on the host",
+        ),
+        (
+            "worker_pod_template: {spec: {volumes: [{name: extra, persistentVolumeClaim: {claimName: existing-pvc}}]}}",
+            "cannot configure spec.volumes",
+        ),
+        (
+            "worker_pod_template: {spec: {containers: [{volumeMounts: [{name: workspace, mountPath: /elsewhere}]}]}}",
+            "cannot configure spec.containers[0].volumeMounts",
+        ),
+    ],
+)
+def test_invalid_study_worker_settings_prevent_cj_submission(tmp_path, monkeypatch, caplog, study_config, error):
+    launcher, fl_ctx, meta, pvc_root = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    meta[JobMetaKey.STUDY.value] = "study-a"
+    (tmp_path / "local" / "study_runtime.yaml").write_text(
+        f"format_version: 2\nstudies:\n  study-a:\n    {study_config}\n"
+    )
+
+    handle, service, _ = _launch_cp_job(launcher, meta, fl_ctx)
+    assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+    assert error in caplog.text
+    launcher.core_v1.delete_namespaced_secret.assert_called_once_with(name="cj-credentials", namespace="site")
+    service.get_or_create.assert_not_called()
+    launcher.core_v1.create_namespaced_pod.assert_not_called()
+    assert not (pvc_root / job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)).exists()
+
+
+def _initialized_cj(tmp_path):
+    from nvflare.app_opt.job_launcher.workspace_cell_transfer import WORKSPACE_READY_FILE
+
+    handle = _make_handle(workspace_job_id="job-1")
+    handle.pod_uid = "cj-uid"
+    info = tmp_path.stat()
+    handle.workspace_reservation = (str(tmp_path), info.st_dev, info.st_ino)
+    (tmp_path / WORKSPACE_READY_FILE).touch()
+    return handle
+
+
+def _monitored_cj(tmp_path, sandbox_down=True):
+    """A CJ whose monitor has observed its terminal Pod, with or without sandbox teardown."""
+    handle = _initialized_cj(tmp_path)
+    handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle, sandbox_down=sandbox_down)
+    handle.wait()
+    return handle
+
+
+def _removed_after(*pods):
+    """Pod reads that return each observation once and 404 from then on."""
+    remaining = list(pods)
+
+    def read(**_kwargs):
+        if remaining:
+            return remaining.pop(0)
+        raise _FakeApiException(status=404, reason="Not Found")
+
+    return read
+
+
+@contextmanager
+def _launcher_clock(on_sleep=None):
+    """Replace the launcher's clock: time moves only when the launcher sleeps or a test sets clock.now."""
+    with patch("nvflare.app_opt.job_launcher.k8s_launcher.time") as clock:
+        clock.now = 0
+
+        def sleep(seconds):
+            clock.now += seconds
+            if on_sleep:
+                on_sleep(clock)
+
+        clock.monotonic.side_effect = lambda: clock.now
+        clock.sleep.side_effect = sleep
+        yield clock
+
+
+def _monitor_cj(handle, tmp_path):
+    """Run CP's CJ monitor to completion; return the replacement launches and the reported outcome."""
+    from nvflare.apis.job_launcher_spec import JobHandleSpec
+    from nvflare.private.fed.client.client_executor import _RESTART_KEY, JobExecutor, _JobRestart
+    from nvflare.private.fed.client.client_status import ClientStatus
+
+    client, ctx = MagicMock(), _make_launch_fl_ctx()
+    executor = JobExecutor(client, "startup")
+    executor.max_cj_restart_failures = 3
+    executor.run_processes["job-1"] = {
+        RunProcessKey.JOB_HANDLE: handle,
+        RunProcessKey.STATUS: ClientStatus.STARTED,
+        _RESTART_KEY: _JobRestart(Mock(), {}, {}),
+    }
+    replacement = MagicMock(spec=JobHandleSpec)
+    replacement.poll.return_value = JobReturnCode.SUCCESS
+
+    def launch(_job_id, _restart, pending, fl_ctx):
+        assert fl_ctx.get_prop(FLContextKey.JOB_RESTART_HANDLE) is handle
+        pending.attach(replacement)
+
+    executor._launch_job = Mock(side_effect=launch)
+    # An abrupt CJ exit leaves no process.rc in CP's separate private workspace.
+    executor._wait_child_process_finish(client, "job-1", None, None, None, str(tmp_path / "cp"), ctx)
+    assert not executor.run_processes
+    assert ctx.get_prop(FLContextKey.JOB_RESTART_HANDLE) is None
+    return executor._launch_job.call_count, client.send_request_before_shutdown.call_args.kwargs["request"].payload
+
+
+@pytest.fixture
+def recoverable_cj(tmp_path):
+    return _monitored_cj(tmp_path)
+
+
+@pytest.mark.parametrize("task_mode", [False, True], ids=["resident", "task"])
+@pytest.mark.parametrize(
+    "exit_code, cancelled, restart_expected",
+    [
+        (0, False, False),
+        (1, False, True),
+        (9, False, False),
+        (101, False, True),
+        (102, False, False),
+        (103, False, False),
+        (104, False, True),
+        (137, False, True),
+        (143, False, True),
+        (137, True, False),
+    ],
+)
+def test_cp_monitor_recovers_confirmed_cj_failures(tmp_path, task_mode, exit_code, cancelled, restart_expected):
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    handle = _initialized_cj(tmp_path)
+    handle.api_instance.read_namespaced_pod.return_value = _exited_cj(handle, exit_code=exit_code)
+    if task_mode:
+        handle.task_owner = Mock()
+        handle.task_owner.backend.cleanup_timeout = 1
+        handle.task_owner.thread.is_alive.return_value = False
+    if cancelled:
+        handle.terminate()
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == int(restart_expected)
+    assert outcome[JobOutcomeMsgKey.CODE] == (9 if cancelled else 0 if restart_expected else exit_code)
+
+
+@pytest.mark.parametrize("task_mode", [False, True], ids=["resident", "task"])
+@pytest.mark.parametrize("shutdown_observed", [True, False], ids=["shutdown-observed", "shutdown-unobserved"])
+def test_cp_monitor_replaces_a_removed_cj_only_after_observing_its_shutdown(tmp_path, task_mode, shutdown_observed):
+    # A Pod removed outside FLARE is never an abort. It is replaced only when CP
+    # observed the kubelet's shutdown evidence before the Pod object disappeared.
+    from nvflare.private.defs import JobOutcomeMsgKey
+    from nvflare.private.fed.client.client_executor import REPORTABLE_JOB_FAILURES
+
+    handle = _initialized_cj(tmp_path)
+    observed = [_exited_cj(handle)] if shutdown_observed else []
+    handle.api_instance.read_namespaced_pod.side_effect = _removed_after(*observed)
+    if task_mode:
+        handle.task_owner = Mock()
+        handle.task_owner.backend.cleanup_timeout = 1
+        handle.task_owner.thread.is_alive.return_value = False
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == int(shutdown_observed)
+    if shutdown_observed:
+        assert outcome[JobOutcomeMsgKey.CODE] == JobReturnCode.SUCCESS
+    else:
+        assert outcome[JobOutcomeMsgKey.CODE] == ProcessExitCode.INFRASTRUCTURE_ERROR
+        assert outcome[JobOutcomeMsgKey.REASON] == REPORTABLE_JOB_FAILURES[ProcessExitCode.INFRASTRUCTURE_ERROR]
+    handle.api_instance.delete_namespaced_pod.assert_not_called()
+
+
+def _evicted_cj(handle, sandbox_down=True, exit_code=137):
+    pod = _exited_cj(handle, sandbox_down=sandbox_down, exit_code=exit_code or 137)
+    pod.status.reason = "Evicted"
+    if exit_code is None:
+        running = SimpleNamespace(name=handle._job_container_name, state=SimpleNamespace(terminated=None))
+        pod.status.container_statuses = [running]
+    return pod
+
+
+@pytest.mark.parametrize("recoverable", [True, False], ids=["recoverable", "uninitialized-workspace"])
+@pytest.mark.parametrize("first_exit", [None, 137, 143], ids=["container-running", "sigkill", "sigterm"])
+def test_cp_monitor_treats_an_evicted_cj_as_lost_infrastructure(tmp_path, recoverable, first_exit):
+    # The kubelet reports Failed/Evicted before it stops the container, so CP's first
+    # read may or may not carry the signal exit. The outcome must not depend on which.
+    from itertools import chain, repeat
+
+    from nvflare.app_opt.job_launcher.workspace_cell_transfer import WORKSPACE_READY_FILE
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    handle = _initialized_cj(tmp_path)
+    first = _evicted_cj(handle, sandbox_down=False, exit_code=first_exit)
+    settled = _evicted_cj(handle, exit_code=first_exit or 137)
+    handle.api_instance.read_namespaced_pod.side_effect = chain([first], repeat(settled))
+    if not recoverable:
+        (tmp_path / WORKSPACE_READY_FILE).unlink()
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == int(recoverable)
+    assert outcome[JobOutcomeMsgKey.CODE] == (
+        JobReturnCode.SUCCESS if recoverable else ProcessExitCode.INFRASTRUCTURE_ERROR
+    )
+    handle.api_instance.delete_namespaced_pod.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "exit_code, cancelled, expected",
+    [(ProcessExitCode.CONFIG_ERROR, False, ProcessExitCode.CONFIG_ERROR), (137, True, JobReturnCode.ABORTED)],
+    ids=["flare-exit-code", "flare-stop"],
+)
+def test_cp_monitor_keeps_what_flare_knows_about_an_evicted_cj(tmp_path, exit_code, cancelled, expected):
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    handle = _initialized_cj(tmp_path)
+    handle.api_instance.read_namespaced_pod.return_value = _evicted_cj(handle, exit_code=exit_code)
+    if cancelled:
+        handle.terminate()
+
+    launches, outcome = _monitor_cj(handle, tmp_path)
+    assert launches == 0
+    assert outcome[JobOutcomeMsgKey.CODE] == expected
+
+
+@pytest.mark.parametrize("fault", ["ephemeral", "uninitialized", "node-lost", "different-uid", "cancelled"])
+def test_recovery_requires_durable_initialized_workspace_and_confirmed_cj(recoverable_cj, tmp_path, fault):
+    from nvflare.app_opt.job_launcher.workspace_cell_transfer import WORKSPACE_READY_FILE
+
+    handle = recoverable_cj
+    pod = handle.api_instance.read_namespaced_pod.return_value
+    if fault == "ephemeral":
+        handle.workspace_reservation = None
+    elif fault == "uninitialized":
+        (tmp_path / WORKSPACE_READY_FILE).unlink()
+    elif fault == "node-lost":
+        pod.status.reason = "NodeLost"
+    elif fault == "different-uid":
+        pod.metadata.uid = "replacement"
+    else:
+        handle.terminate()
+    assert handle.can_restart() is False
+
+
+@pytest.mark.parametrize("shutdown_observed", [True, False])
+def test_recovery_after_pod_removal_requires_previously_observed_shutdown(tmp_path, shutdown_observed):
+    # The monitor saw the terminal Pod with or without sandbox teardown; the
+    # recovery reread then finds the Pod gone. A 404 alone must not authorize restart.
+    handle = _monitored_cj(tmp_path, sandbox_down=shutdown_observed)
+    handle.api_instance.read_namespaced_pod.side_effect = _FakeApiException(status=404, reason="Not Found")
+    assert handle.can_restart() is shutdown_observed
+
+
+@pytest.mark.parametrize("api_recovers", [True, False])
+def test_recovery_keeps_observing_through_api_errors_within_cleanup_bound(recoverable_cj, api_recovers):
+    # An API outage is neither proof of shutdown nor a reason to give up early.
+    # Evidence seen before the outage still needs a definitive read to be used.
+    handle = recoverable_cj
+    pod = handle.api_instance.read_namespaced_pod.return_value
+    outage = _FakeApiException(status=503, reason="Service Unavailable")
+    handle.api_instance.read_namespaced_pod.side_effect = [outage, pod] if api_recovers else outage
+    with _launcher_clock() as clock:
+        assert handle.can_restart() is api_recovers
+    # A resident CJ gets the default 60-second bound.
+    assert clock.now == (1 if api_recovers else 60)
+
+
+@pytest.mark.parametrize("second_read", ["late-success", "error"])
+def test_recovery_is_bounded_by_the_cleanup_timeout(recoverable_cj, second_read):
+    # Neither a Pod read nor a poll sleep may outlast the bound, and a read that
+    # only succeeds after it does not authorize replacement.
+    handle = recoverable_cj
+    owner = handle.task_owner = Mock()
+    owner.backend.cleanup_timeout = 1.5
+    owner.thread.is_alive.return_value = False
+    pod = handle.api_instance.read_namespaced_pod.return_value
+    request_timeouts = []
+    with _launcher_clock() as clock:
+
+        def read(_request_timeout, **_kwargs):
+            request_timeouts.append(_request_timeout)
+            if len(request_timeouts) == 1 or second_read == "error":
+                raise _FakeApiException(status=503, reason="Service Unavailable")
+            clock.now = 5
+            return pod
+
+        handle.api_instance.read_namespaced_pod.side_effect = read
+        assert handle.can_restart() is False
+    assert request_timeouts == [1.5, 0.5]
+    sleeps = [call.args[0] for call in clock.sleep.call_args_list]
+    assert sleeps == ([1] if second_read == "late-success" else [1, 0.5])
+
+
+@pytest.mark.parametrize("outcome", ["settled", "timeout", "cancelled"])
+@pytest.mark.parametrize("order", ["worker-first", "cj-first", "together"])
+def test_recovery_waits_for_cj_sandbox_and_cp_owned_tasks(tmp_path, outcome, order):
+    handle = _monitored_cj(tmp_path, sandbox_down=order == "cj-first")
+    owner = handle.task_owner = Mock()
+    owner.backend.cleanup_timeout = 5
+    owner.thread.is_alive.return_value = order != "worker-first"
+    pod = handle.api_instance.read_namespaced_pod.return_value
+
+    def advance(clock):
+        if outcome == "settled":
+            pod.status.conditions[0].status = "False"
+            owner.thread.is_alive.return_value = False
+        elif outcome == "cancelled":
+            handle.terminate()
+        else:
+            clock.now = 60
+
+    with _launcher_clock(on_sleep=advance) as clock:
+        assert handle.can_restart() == (outcome == "settled")
+        clock.sleep.assert_called_once()
+
+
+@pytest.mark.parametrize("runner_uid", [0, 1000], ids=["root-runner", "nonroot-runner"])
+def test_recovery_cannot_adopt_a_replaced_workspace(tmp_path, monkeypatch, recoverable_cj, runner_uid):
+    with patch.object(os, "getuid", return_value=runner_uid), patch.object(os, "getgid", return_value=runner_uid):
+        launcher = _task_profile(tmp_path)
+    _mock_job_workspace_owner(monkeypatch, launcher, job_id="job-1")
+    subpath = launcher._prepare_workspace_subpath("job-1", _TASK_SITE)
+    directory = tmp_path / subpath
+    info = directory.stat()
+    recoverable_cj.workspace_reservation = (str(directory), info.st_dev, info.st_ino)
+    assert launcher._prepare_workspace_subpath("job-1", _TASK_SITE, recoverable_cj) == subpath
+    directory.rename(directory.with_name("old"))
+    directory.mkdir()
+    with pytest.raises(ValueError, match="differs"):
+        launcher._prepare_workspace_subpath("job-1", _TASK_SITE, recoverable_cj)
+
+
+@pytest.mark.parametrize("fault", ["sidecar", "host", "missing-volume", "wrong-mount", "unknown-lifetime"])
+def test_unsupported_cj_profiles_fail_before_submission(tmp_path, fault):
+    path = tmp_path / "client.json"
+    path.write_text(json.dumps({"execution_lifetime": "other" if fault == "unknown-lifetime" else "task"}))
+    workspace = SimpleNamespace(get_client_app_config_file_path=lambda _: str(path))
+    manifest = {
+        "spec": {
+            "volumes": [{"name": "workspace-job", "emptyDir": {}}],
+            "containers": [
+                {"name": "cj", "volumeMounts": [{"name": "workspace-job", "mountPath": "/var/tmp/nvflare/workspace"}]}
+            ],
+        }
+    }
+    if fault == "sidecar":
+        manifest["spec"]["containers"].append({"name": "sidecar"})
+    elif fault == "host":
+        manifest["spec"]["hostPID"] = True
+    elif fault == "missing-volume":
+        manifest["spec"]["volumes"] = []
+    elif fault == "wrong-mount":
+        manifest["spec"]["containers"][0]["volumeMounts"][0]["mountPath"] = "/other"
+    with pytest.raises(ValueError):
+        launcher = _task_profile(tmp_path)
+        context = Mock()
+        context.get_prop.return_value = workspace
+        lifetime = launcher.get_execution_lifetime({JobConstants.JOB_ID: _TASK_JOB_ID}, context)
+        launcher.prepare_job_manifest(
+            copy.deepcopy(manifest), _TASK_JOB_ID, _TASK_SITE, workspace, execution_lifetime=lifetime
+        )
+
+
+def test_subpaths_are_site_and_job_scoped_without_raw_path_components():
+    paths = {
+        job_workspace_subpath(job, site) for job in (_TASK_JOB_ID, "../other") for site in (_TASK_SITE, "site/other")
+    }
+    assert len(paths) == 4
+    assert all(path.startswith("nvflare-tasks/") and ".." not in path for path in paths)
+
+
+@pytest.mark.parametrize("uid,gid", [(0, 1000), (1000, 0), (True, 1000), (1000, "1000")])
+def test_profile_requires_numeric_nonroot_filesystem_identity(uid, gid):
+    with pytest.raises(ValueError, match="explicit positive numeric ID"):
+        task_security_context(uid, gid)
+
+
+def test_cp_creates_fresh_owned_subpath_without_reusing_retained_workspace(tmp_path):
+    launcher = _task_profile(tmp_path)
+    if os.getuid() == 0:
+        with pytest.raises(ValueError, match="same nonroot numeric UID"):
+            launcher._prepare_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+        return
+    subpath = launcher._prepare_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+    directory = tmp_path / subpath
+    assert directory.is_dir()
+    assert directory.stat().st_uid == os.getuid()
+    (directory / "retained-result").write_bytes(b"do not discard")
+    with pytest.raises(ValueError, match="retained job/site data cannot be reused"):
+        launcher._prepare_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+    assert (directory / "retained-result").read_bytes() == b"do not discard"
+
+
+def test_cp_rejects_unmounted_pvc_or_replaced_parent(tmp_path):
+    launcher = _task_profile(tmp_path / "unmounted")
+    with pytest.raises(ValueError, match="already be mounted"):
+        launcher._prepare_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "nvflare-tasks").symlink_to(tmp_path / "outside")
+    with pytest.raises(ValueError, match="real directory"):
+        _task_profile(tmp_path)._prepare_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["job_workspace_pvc", "job_workspace_pvc_root", "run_as_user", "run_as_group"],
+)
+def test_client_task_settings_must_be_complete(missing):
+    settings = {
+        "job_workspace_pvc": "existing-pvc",
+        "job_workspace_pvc_root": "/cp/task-pvc",
+        "run_as_user": 1000,
+        "run_as_group": 1000,
+    }
+    settings.pop(missing)
+    with pytest.raises(ValueError, match="together"):
+        ClientK8sJobLauncher(config_file_path=None, **settings)
+
+
+@pytest.mark.parametrize("phase", ["Unknown", "Pending"])
+def test_never_started_task_cj_is_terminated_and_cp_owner_retains_cleanup(phase):
+    api = Mock()
+    api.read_namespaced_pod.return_value = SimpleNamespace(
+        status=SimpleNamespace(
+            phase=phase,
+            conditions=[SimpleNamespace(type="PodScheduled", status="True")],
+            container_statuses=[
+                SimpleNamespace(
+                    state=SimpleNamespace(waiting=SimpleNamespace(reason="ImagePullBackOff", message="pull failed"))
+                )
+            ],
+        )
+    )
+    handle = _make_handle(api=api)
+    owner = handle.task_owner = Mock()
+    handle.wait()
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    owner.close.assert_called()
+    owner.release.assert_called()
+    api.delete_namespaced_pod.assert_called_once()
+
+
+def test_resident_persistence_is_an_explicit_site_choice(tmp_path):
+    launcher = _task_profile(tmp_path, persist_resident_workspaces=False)
+    manifest = {"spec": {"volumes": [{"name": "workspace-job", "emptyDir": {}}]}}
+    launcher.prepare_job_manifest(manifest, _TASK_JOB_ID, _TASK_SITE, None, execution_lifetime="job")
+    assert manifest["spec"]["volumes"][0] == {"name": "workspace-job", "emptyDir": {}}
+    assert not (tmp_path / job_workspace_subpath(_TASK_JOB_ID, _TASK_SITE)).exists()
+
+
+def test_persistent_profile_preserves_site_security_context(tmp_path, monkeypatch):
+    launcher = _task_profile(tmp_path)
+    _mock_job_workspace_owner(monkeypatch, launcher)
+    manifest = {
+        "spec": {
+            "securityContext": {
+                "seccompProfile": {"type": "RuntimeDefault"},
+                "supplementalGroups": [2000],
+                "runAsUser": 0,
+            },
+            "volumes": [{"name": "workspace-job", "emptyDir": {}}],
+            "containers": [
+                {
+                    "name": "cj",
+                    "securityContext": {"readOnlyRootFilesystem": True, "privileged": True},
+                    "volumeMounts": [{"name": "workspace-job", "mountPath": launcher.workspace_mount_path}],
+                }
+            ],
+        }
+    }
+    launcher.prepare_job_manifest(manifest, _TASK_JOB_ID, _TASK_SITE, None, execution_lifetime="job")
+    assert manifest["spec"]["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert manifest["spec"]["securityContext"]["supplementalGroups"] == [2000]
+    assert manifest["spec"]["securityContext"]["runAsUser"] == launcher.job_security_context["runAsUser"]
+    security = manifest["spec"]["containers"][0]["securityContext"]
+    assert security["readOnlyRootFilesystem"] is True
+    assert security["privileged"] is False
+
+
+@pytest.mark.parametrize("replacement", ["empty", "data", "symlink", "other-inode"])
+def test_failed_submission_cleanup_only_removes_the_fresh_empty_directory(tmp_path, replacement):
+    launcher = _task_profile(tmp_path)
+    directory = tmp_path / "fresh"
+    directory.mkdir()
+    info = directory.stat()
+    if replacement == "data":
+        (directory / "checkpoint").write_text("retain")
+    elif replacement == "symlink":
+        directory.rmdir()
+        target = tmp_path / "target"
+        target.mkdir()
+        directory.symlink_to(target, target_is_directory=True)
+    elif replacement == "other-inode":
+        directory.rename(tmp_path / "original")
+        directory.mkdir()
+    launcher._discard_empty_workspace(str(directory), info.st_dev, info.st_ino)
+    assert directory.exists() == (replacement != "empty")
+
+
+@pytest.fixture
+def startup_ca():
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test-federation")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .sign(key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+    )
+
+
+@pytest.mark.parametrize("name", [None, "federation-a.site-1", "a" * 253])
+@pytest.mark.parametrize("launcher_name", ["ClientK8sJobLauncher", "ServerK8sJobLauncher"])
+def test_startup_secret_name_defaults_or_uses_site_override(tmp_path, startup_ca, name, launcher_name):
+    from nvflare.app_opt.job_launcher.k8s_launcher import _STARTUP_FEDERATION_LABEL
+
+    (tmp_path / "rootCA.pem").write_bytes(startup_ca)
+    import nvflare.app_opt.job_launcher.k8s_launcher as launchers
+
+    launcher = getattr(launchers, launcher_name)(config_file_path=None, startup_secret_name=name)
+    launcher.core_v1 = Mock()
+    actual = launcher._ensure_startup_secret("server", str(tmp_path))
+    assert actual == (name or f"nvflare-job-startup-{site_name_to_rfc1123('server')}")
+    body = launcher.core_v1.create_namespaced_secret.call_args.kwargs["body"]
+    assert body["metadata"]["name"] == actual
+    assert len(body["metadata"]["labels"][_STARTUP_FEDERATION_LABEL]) == 52
+
+
+@pytest.mark.parametrize("name", ["", "Bad", "-bad", "bad-", "a..b", ".bad", "bad.", "a_b", "a/b", "a" * 254, 3])
+def test_startup_secret_name_rejects_invalid_dns_names(name):
+    with pytest.raises(ValueError, match="startup_secret_name"):
+        ClientK8sJobLauncher(config_file_path=None, startup_secret_name=name)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("same_federation", [False, True])
+def test_startup_secret_replacement_checks_federation_and_resource_version(
+    tmp_path, startup_ca, legacy, same_federation
+):
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    (startup / "rootCA.pem").write_bytes(startup_ca)
+    launcher = ClientK8sJobLauncher(config_file_path=None)
+    api = launcher.core_v1 = Mock()
+    launcher._ensure_startup_secret("server", str(startup))
+    first = copy.deepcopy(api.create_namespaced_secret.call_args.kwargs["body"])
+    api.create_namespaced_secret.side_effect = _FakeApiException(status=409)
+    labels = {} if legacy else first["metadata"]["labels"]
+    api.read_namespaced_secret.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(labels=labels, resource_version="42"), data=first["data"]
+    )
+    # A new trust root is a different federation even with identical participant names.
+    if not same_federation:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        original = x509.load_pem_x509_certificate(startup_ca)
+        key = ec.generate_private_key(ec.SECP256R1())
+        import datetime
+
+        now = datetime.datetime.now(datetime.timezone.utc)
+        other = (
+            x509.CertificateBuilder()
+            .subject_name(original.subject)
+            .issuer_name(original.issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now)
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256())
+            .public_bytes(serialization.Encoding.PEM)
+        )
+        (startup / "rootCA.pem").write_bytes(other)
+        with pytest.raises(ValueError, match="different federation"):
+            launcher._ensure_startup_secret("server", str(startup))
+        api.replace_namespaced_secret.assert_not_called()
+    else:
+        (startup / "fed_client.json").write_text('{"changed":true}')
+        launcher._ensure_startup_secret("server", str(startup))
+        replacement = api.replace_namespaced_secret.call_args.kwargs["body"]
+        assert replacement["metadata"]["resourceVersion"] == "42"
+        assert replacement["metadata"]["labels"] == first["metadata"]["labels"]
+        assert "fed_client.json" in replacement["data"]
+
+
+@pytest.mark.parametrize("race", ["read_404", "replace_404", "replace_409"])
+def test_startup_secret_conflicts_do_not_bypass_ownership_checks(tmp_path, race):
+    launcher = ClientK8sJobLauncher(config_file_path=None)
+    api = launcher.core_v1 = Mock()
+    api.create_namespaced_secret.side_effect = [_FakeApiException(status=409), None]
+    api.read_namespaced_secret.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(labels={}, resource_version="1"),
+        data={},
+    )
+    if race == "read_404":
+        api.read_namespaced_secret.side_effect = _FakeApiException(status=404)
+    else:
+        api.replace_namespaced_secret.side_effect = _FakeApiException(status=404 if race == "replace_404" else 409)
+        if race == "replace_404":
+            api.read_namespaced_secret.side_effect = [
+                api.read_namespaced_secret.return_value,
+                _FakeApiException(status=404),
+            ]
+    if race == "replace_409":
+        with pytest.raises(_FakeApiException):
+            launcher._ensure_startup_secret("server", str(tmp_path))
+        assert api.create_namespaced_secret.call_count == 1
+    else:
+        launcher._ensure_startup_secret("server", str(tmp_path))
+        assert api.create_namespaced_secret.call_count == 2
+        assert "resourceVersion" not in api.create_namespaced_secret.call_args.kwargs["body"]["metadata"]
+
+
+def test_kubernetes_cj_profile_uses_shared_resource_lifetime_classifier(tmp_path):
+    launcher = _task_profile(tmp_path)
+    context = Mock()
+    context.get_identity_name.return_value = "site-1"
+    workspace = context.get_prop.return_value
+    workspace.get_client_app_config_file_path.return_value = "unused.json"
+    with (
+        patch(
+            "nvflare.app_opt.job_launcher.k8s_launcher.ConfigService.load_config_dict",
+            return_value={"execution_lifetime": "task"},
+        ),
+        patch(
+            "nvflare.app_opt.job_launcher.k8s_launcher.get_client_execution_lifetime", return_value="job"
+        ) as classify,
+    ):
+        assert launcher.get_execution_lifetime({JobConstants.JOB_ID: "job"}, context) == "job"
+    classify.assert_called_once_with({"execution_lifetime": "task"})
+
+
+def test_startup_secret_without_observed_version_cannot_be_overwritten(tmp_path):
+    launcher = ClientK8sJobLauncher(config_file_path=None)
+    api = launcher.core_v1 = Mock()
+    api.create_namespaced_secret.side_effect = _FakeApiException(status=409)
+    api.read_namespaced_secret.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(labels={}, resource_version=None), data={}
+    )
+    with pytest.raises(ValueError, match="resourceVersion"):
+        launcher._ensure_startup_secret("server", str(tmp_path))
+    api.replace_namespaced_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", ["unchanged", "legacy", "changed"])
+def test_concurrent_same_federation_launches_share_the_startup_secret(tmp_path, startup_ca, profile):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    (tmp_path / "rootCA.pem").write_bytes(startup_ca)
+    launcher = ClientK8sJobLauncher(config_file_path=None)
+    api = launcher.core_v1 = Mock()
+    launcher._ensure_startup_secret("server", str(tmp_path))
+    stored = copy.deepcopy(api.create_namespaced_secret.call_args.kwargs["body"])
+    stored["metadata"]["resourceVersion"] = "1"
+    if profile == "legacy":
+        stored["metadata"]["labels"] = {}
+    elif profile == "changed":
+        (tmp_path / "fed_server.json").write_text('{"updated":true}')
+    api.create_namespaced_secret.side_effect = _FakeApiException(status=409)
+    barrier = threading.Barrier(2)
+    lock = threading.Lock()
+    reads = 0
+
+    def read(**kwargs):
+        nonlocal reads
+        with lock:
+            snapshot = copy.deepcopy(stored)
+            reads += 1
+            initial = reads <= 2
+        if initial:
+            barrier.wait(timeout=5)
+        return SimpleNamespace(
+            metadata=SimpleNamespace(
+                labels=snapshot["metadata"]["labels"], resource_version=snapshot["metadata"]["resourceVersion"]
+            ),
+            data=snapshot["data"],
+        )
+
+    def replace(*, body, **kwargs):
+        nonlocal stored
+        with lock:
+            if body["metadata"]["resourceVersion"] != stored["metadata"]["resourceVersion"]:
+                raise _FakeApiException(status=409)
+            stored = copy.deepcopy(body)
+            stored["metadata"]["resourceVersion"] = str(int(stored["metadata"]["resourceVersion"]) + 1)
+
+    api.read_namespaced_secret.side_effect = read
+    api.replace_namespaced_secret.side_effect = replace
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(launcher._ensure_startup_secret, "server", str(tmp_path)) for _ in range(2)]
+        names = [future.result(timeout=10) for future in futures]
+    assert names[0] == names[1]
+    assert stored["metadata"]["resourceVersion"] == ("1" if profile == "unchanged" else "2")
+    if profile == "unchanged":
+        api.replace_namespaced_secret.assert_not_called()
+    else:
+        assert api.replace_namespaced_secret.call_count == 2
+
+
+def test_startup_secret_conflict_revalidates_federation_before_retry(tmp_path):
+    from nvflare.app_opt.job_launcher.k8s_launcher import _STARTUP_FEDERATION_LABEL
+
+    launcher = ClientK8sJobLauncher(config_file_path=None)
+    api = launcher.core_v1 = Mock()
+    api.create_namespaced_secret.side_effect = _FakeApiException(status=409)
+    api.read_namespaced_secret.side_effect = [
+        SimpleNamespace(metadata=SimpleNamespace(labels={}, resource_version="1"), data={}),
+        SimpleNamespace(
+            metadata=SimpleNamespace(labels={_STARTUP_FEDERATION_LABEL: "another-federation"}, resource_version="2"),
+            data={},
+        ),
+    ]
+    api.replace_namespaced_secret.side_effect = _FakeApiException(status=409)
+    with pytest.raises(ValueError, match="different federation"):
+        launcher._ensure_startup_secret("server", str(tmp_path))
+    api.replace_namespaced_secret.assert_called_once()
+
+
+@pytest.mark.parametrize("launcher_name", ["ClientK8sJobLauncher", "ServerK8sJobLauncher"])
+@pytest.mark.parametrize("site_name", ["site-1", "Site-1"])
+def test_public_job_startup_secret_preserves_deployment_staged_kit(tmp_path, startup_ca, launcher_name, site_name):
+    import nvflare.app_opt.job_launcher.k8s_launcher as launchers
+    from nvflare.tool.deploy.k8s_stage import _build_volume_bundle, _default_k8_stage_resource_names, _secret_manifest
+
+    (tmp_path / "rootCA.pem").write_bytes(startup_ca)
+    (tmp_path / "fed_client.json").write_text("{}")
+    (tmp_path / "client.key").write_bytes(b"site-private-key-canary")
+    staged = _build_volume_bundle(tmp_path)
+    _, cp_secret_name = _default_k8_stage_resource_names(tmp_path, {"siteName": site_name})
+    cp_secret = _secret_manifest(cp_secret_name, "site", staged["data"])
+    original = copy.deepcopy(cp_secret)
+    secrets = {cp_secret_name: cp_secret}
+
+    def create(namespace, body):
+        name = body["metadata"]["name"]
+        if name in secrets:
+            raise _FakeApiException(status=409)
+        secrets[name] = copy.deepcopy(body)
+
+    launcher = getattr(launchers, launcher_name)(config_file_path=None, namespace="site")
+    api = launcher.core_v1 = Mock()
+    api.create_namespaced_secret.side_effect = create
+    job_secret_name = launcher._ensure_startup_secret(site_name, str(tmp_path))
+
+    assert job_secret_name != cp_secret_name
+    assert secrets[cp_secret_name] == original
+    # CP's projected keys and private kit are unchanged; jobs mount only public files.
+    for item in staged["items"]:
+        assert secrets[cp_secret_name]["data"][item["key"]] == original["data"][item["key"]]
+    assert set(secrets[job_secret_name]["data"]) == {"rootCA.pem", "fed_client.json"}
+    api.read_namespaced_secret.assert_not_called()
+    api.replace_namespaced_secret.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["handle_cleanup", "launch_cleanup", "owner_reference"])
+def test_secret_failure_logs_omit_api_response_contents(caplog, operation):
+    canary = "credential-body-canary"
+    api = Mock()
+    api.delete_namespaced_secret.side_effect = RuntimeError(canary)
+    api.patch_namespaced_secret.side_effect = RuntimeError(canary)
+    if operation == "handle_cleanup":
+        handle = _make_handle(api=api)
+        handle.credential_secret_name = "credential-name-canary"
+        handle._delete_credential_secret()
+    else:
+        launcher = ClientK8sJobLauncher(config_file_path=None)
+        launcher.core_v1 = api
+        if operation == "launch_cleanup":
+            launcher._delete_secret("credential-name-canary")
+        else:
+            launcher._own_credential_secret("credential-name-canary", "pod", Mock())
+    assert "Secret" in caplog.text
+    assert canary not in caplog.text
+    assert "credential-name-canary" not in caplog.text
+
+
+def test_startup_override_refuses_deployment_private_kit(tmp_path, startup_ca):
+    from nvflare.tool.deploy.k8s_stage import _build_volume_bundle
+
+    (tmp_path / "rootCA.pem").write_bytes(startup_ca)
+    (tmp_path / "client.key").write_bytes(b"site-private-key-canary")
+    staged = _build_volume_bundle(tmp_path)
+    launcher = ClientK8sJobLauncher(config_file_path=None, startup_secret_name="cp-private-kit")
+    api = launcher.core_v1 = Mock()
+    api.create_namespaced_secret.side_effect = _FakeApiException(status=409)
+    api.read_namespaced_secret.return_value = SimpleNamespace(
+        metadata=SimpleNamespace(labels={}, resource_version="42"), data=staged["data"]
+    )
+    with pytest.raises(ValueError, match="unique startup_secret_name"):
+        launcher._ensure_startup_secret(_TASK_SITE, str(tmp_path))
+    api.replace_namespaced_secret.assert_not_called()

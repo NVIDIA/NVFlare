@@ -29,6 +29,112 @@ see :ref:`recipe_api`.
    otherwise read the secret directly inside your training code. See
    :ref:`recipe_secrets` for the supported locations.
 
+.. _recipe_execution_lifetime:
+
+Client Execution Lifetime
+=========================
+
+NVFlare 2.10 adds the task-lifetime options below. With the default
+``execution_lifetime="job"`` setting, client compute stays alive across tasks.
+With ``execution_lifetime="task"``, each client task runs in a fresh worker on
+a configured Kubernetes or Slurm site. The server workflow and its
+aggregation state continue across rounds.
+
+Use task lifetime when releasing worker memory between tasks is worth the
+repeated process startup, data loading, and checkpoint I/O. Use job lifetime
+when retaining that state in memory is preferable. Job-lifetime deployments
+also support GPU training.
+
+Restarting workers adds overhead. The site backend manages CPU and GPU
+allocation independently of the recipe's lifetime choice.
+
+The table below lists how to select task lifetime for the built-in recipe
+catalog. Names match ``nvflare recipe list``. For rows marked **Constructor**,
+pass ``execution_lifetime="task"`` to the recipe constructor. For rows marked
+**Client config**, call the common helper before exporting the job:
+
+.. code-block:: python
+
+    recipe.add_client_config({"execution_lifetime": "task"})
+
+These options configure task execution. A training script that retains local
+state across tasks must also implement checkpoint restoration, as described
+below.
+
+.. list-table:: Recipe execution-lifetime options
+   :header-rows: 1
+   :widths: 58 42
+
+   * - Recipe catalog names
+     - Task-lifetime selection
+   * - ``fedavg``, ``fedavg-pt``
+     - Constructor
+   * - ``fedopt-pt``, ``fedprox-pt``
+     - Constructor
+   * - ``fedavg-numpy``
+     - Constructor
+   * - ``fedavg-sklearn``
+     - Constructor; the sklearn-linear client restores a native classifier checkpoint
+   * - ``kmeans-sklearn``
+     - Constructor; the shipped client derives cluster count from each received model
+   * - ``svm-sklearn``
+     - Constructor
+   * - ``fedce-pt``
+     - Use job lifetime; previous local model and score history are not restored between workers
+   * - ``fedavg-tf``, ``fedopt-tf``
+     - Client config
+   * - ``lr``
+     - Client config
+   * - ``fedeval-pt``, ``fed-task``
+     - Client config
+   * - ``cyclic``, ``cyclic-pt``, ``cyclic-tf``
+     - Client config
+   * - ``fedstats``
+     - Client config; the statistics generator is recreated for each stage
+   * - ``fedavg-he-pt``
+     - Client config; requires provisioned HE contexts and a supported HE
+       deployment
+   * - ``scaffold-pt``, ``scaffold-tf``
+     - Use job lifetime; client control variates are not restored between workers
+   * - ``swarm-pt``
+     - Use job lifetime
+   * - ``xgb-bagging``, ``xgb-horizontal``, ``xgb-vertical``
+     - Use job lifetime
+
+Export task-lifetime recipes with ``--export`` or ``recipe.export(...)`` and submit
+the exported job to sites configured for
+:doc:`Kubernetes <../admin_guide/deployment/kubernetes_task_launcher>` or
+:doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>`.
+Local simulation and sites using the local Process or Docker launcher require
+job lifetime. Client API recipes in task mode must use in-process script
+execution (``launch_external_process=False``). Attach execution and custom or
+legacy Learner executors require job lifetime, as do Collab, Flower, PSI, and
+edge recipes.
+
+Application State And Evaluation
+--------------------------------
+
+Selecting task lifetime does not automatically preserve optimizer, scheduler,
+estimator, data-loader, or random-number state from the previous task. Scripts
+that need that state must save and restore it with their framework's native
+checkpoint APIs. Client API scripts receive ``flare.system_info()["task_checkpoint"]``
+with an ``input`` path for the last successfully committed local checkpoint
+(``None`` initially) and an ``output`` path for the new candidate checkpoint.
+The runtime promotes the candidate on successful local task completion. The
+server still supplies the global model for the next training task.
+
+See the :github_nvflare_link:`PyTorch hello-world client
+<examples/hello-world/hello-pt/client.py>` for an example using native PyTorch
+checkpoints. State held inside persistent data-loader workers or external
+trainer sessions needs additional application integration. Lightning's default
+in-memory ``restore_state=True`` mode is unsupported with task lifetime.
+
+Evaluation of server-provided global models can use task lifetime. For PyTorch
+recipes that support ``add_final_global_evaluation()``, the client script must
+handle evaluation-only tasks. Cross-site evaluation that asks clients to submit
+their previous local models is unsupported with task lifetime; use job lifetime
+for that workflow. See :ref:`recipe_api` for evaluation helpers.
+
 Fed Task
 ==============
 
@@ -79,7 +185,7 @@ PyTorch FedAvg
 
 For large PyTorch model updates, ``FedAvgRecipe`` also supports
 ``enable_tensor_disk_offload=True`` to reduce server memory use by materializing
-incoming streamed tensors to temporary files. See
+incoming streamed tensors to temporary files. Aggregation and the global model remain in memory. See
 :ref:`Starting Federated Learning Servers <starting_fl_servers>` for deployment
 notes about configuring the server temporary directory.
 
@@ -87,6 +193,27 @@ notes about configuring the server temporary directory.
 
 - `examples/hello-world/hello-pt <https://github.com/NVIDIA/NVFlare/tree/main/examples/hello-world/hello-pt>`_
 - `examples/advanced/cifar10/pt/cifar10-sim/cifar10_fedavg <https://github.com/NVIDIA/NVFlare/tree/main/examples/advanced/cifar10/pt/cifar10-sim/cifar10_fedavg>`_
+
+.. _disk_backed_fedavg:
+
+Disk-backed aggregation
+~~~~~~~~~~~~~~~~~~~~~~~
+
+To also keep aggregation and global model weights on disk, start from a safetensors checkpoint:
+
+.. code-block:: python
+
+    from nvflare.app_opt.pt.recipes import FedAvgRecipe
+
+    recipe = FedAvgRecipe(
+        min_clients=2,
+        train_script="client.py",
+        initial_ckpt="/models/initial.safetensors",
+        enable_disk_aggregation=True,
+    )
+
+The recipe enables incoming tensor offload and PyTorch exchange automatically. Omit ``model`` and custom
+server model components. Checkpoints contain model weights only. For storage setup, see :ref:`starting_fl_servers`.
 
 TensorFlow FedAvg
 -----------------
@@ -323,6 +450,7 @@ FedProx
 FedProx is FedAvg with a proximal term added to client optimization to handle data heterogeneity.
 PyTorch provides a concrete ``FedProxRecipe`` with a finite positive ``fedprox_mu`` (default ``0.01``).
 It inherits the aggregation, persistence, transfer, and memory options of PyTorch ``FedAvgRecipe``.
+See :ref:`disk_backed_fedavg` for the same option in ``FedProxRecipe``.
 
 .. warning::
 

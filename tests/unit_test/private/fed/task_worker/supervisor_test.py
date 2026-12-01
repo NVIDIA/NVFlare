@@ -12,123 +12,284 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+
 import json
 import os
 import signal
-import sys
 import threading
-import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from nvflare.apis.fl_constant import ReturnCode, TaskResultReceipt
 from nvflare.apis.shareable import Shareable
-from nvflare.apis.signal import Signal
-from nvflare.apis.task_launcher_spec import (
-    TaskExecutionPhase,
-    TaskExecutionStatus,
-    TaskLaunchError,
-    TaskLauncherSpec,
-    TaskLaunchRequest,
-    TaskSettlementError,
-)
-from nvflare.app_common.task_launcher.process_launcher import ProcessTaskLauncher
+from nvflare.apis.task_launcher_spec import TaskExecutionInterrupted, TaskLaunchError, TaskSettlementError
+from nvflare.private.fed.resource_stats import task_rollup
 from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore, IncompleteTaskArtifactError
-from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity, WorkerBootstrap, read_bootstrap
+from nvflare.private.fed.task_worker.protocol import read_bootstrap
 from nvflare.private.fed.task_worker.supervisor import TaskSupervisor, TaskSupervisorOptions
-
-SETTLED = TaskExecutionStatus(TaskExecutionPhase.TERMINAL, exit_code=0, settled=True)
-UNSETTLED = TaskExecutionStatus(TaskExecutionPhase.TERMINAL, exit_code=0)
-RUNNING = TaskExecutionStatus(TaskExecutionPhase.RUNNING)
+from tests.task_supervisor_test_utils import RUNNING, SETTLED, UNSETTLED, _attempt, _payload, _records
 
 
-class RecordingLauncher(TaskLauncherSpec):
-    launch_mode = "test"
+def test_resources_register_before_launch_and_fold_once_before_result_receipts(tmp_path):
+    reducer = Mock(register=Mock(return_value=True))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, _ = _attempt(tmp_path)
+    launch = attempt["launcher"].launch_task.side_effect
+    read_result = attempt["store"].read_result
+    record = {"cpu_consumed": {"cpu_seconds": 2}}
 
-    def __init__(self, on_launch):
-        super().__init__()
-        self.launch_task = Mock(side_effect=on_launch)
+    def with_resources(identity):
+        result, completion = read_result(identity)
+        return result, replace(completion, diagnostics={"resource_stats": record})
 
-    def launch_task(self, request):
-        raise NotImplementedError()
+    attempt["store"].read_result = Mock(side_effect=with_resources)
+
+    def checked_launch(request):
+        reducer.register.assert_called_once_with(attempt["bootstrap"].identity)
+        return launch(request)
+
+    attempt["launcher"].launch_task.side_effect = checked_launch
+    outcome = supervisor.run(**attempt)
+    reducer.settle.assert_called_once_with(outcome.identity, record, started=True, settled=True)
+    assert supervisor.read_saved_result(outcome.identity)["value"] == 2
+    supervisor.record_receipt(outcome.identity, TaskResultReceipt.RECEIVED)
+    supervisor.end_run()
+    assert reducer.settle.call_count == 1
 
 
-def _attempt(tmp_path, *, attempt_id="attempt-1"):
-    identity = TaskAttemptIdentity("job", "owner", "task", "compute", attempt_id)
-    store = FileTaskArtifactStore(str(tmp_path / "artifacts"))
-    bootstrap = WorkerBootstrap(
-        identity=identity,
-        artifact_root=store.root_dir,
-        workspace_root=str(tmp_path),
-        executor={"path": "unused.Compute", "args": {}},
+def test_statistics_memory_budget_disables_reporting_without_blocking_the_next_task(tmp_path, monkeypatch):
+    monkeypatch.setattr(task_rollup, "_MAX_SCOPES", 1)
+    reducer = task_rollup.TaskResourceReducer()
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    first, _ = _attempt(tmp_path)
+    assert supervisor.run(**first).result["value"] == 2
+
+    second, _ = _attempt(tmp_path, attempt_id="attempt-2")
+    launch = second["launcher"].launch_task.side_effect
+
+    def without_reporting(request):
+        assert not read_bootstrap(request.argv[-1]).resource_reporting
+        return launch(request)
+
+    second["launcher"].launch_task.side_effect = without_reporting
+    assert supervisor.run(**second).result["value"] == 2
+    second["launcher"].launch_task.assert_called_once()
+    assert len(reducer._scopes) == 1
+
+
+def test_resource_collection_failure_cannot_invalidate_a_valid_result(tmp_path):
+    reducer = Mock(register=Mock(side_effect=OSError("statistics unavailable")))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, _ = _attempt(tmp_path)
+    outcome = supervisor.run(**attempt)
+    assert outcome.result["value"] == 2
+    reducer.mark_incomplete.assert_called_once_with()
+    reducer.settle.assert_not_called()
+
+
+def test_unreadable_training_result_leaves_statistics_gap(tmp_path):
+    reducer = Mock(register=Mock(return_value=True))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, _ = _attempt(tmp_path)
+    attempt["store"].read_result = Mock(side_effect=ValueError("bad training payload"))
+    with pytest.raises(ValueError, match="bad training payload"):
+        supervisor.run(**attempt)
+    reducer.settle.assert_called_once_with(attempt["bootstrap"].identity, None, started=True, settled=True)
+
+
+@pytest.mark.parametrize("diagnostics", [None, [], {"resource_stats": 42}])
+def test_malformed_failure_statistics_preserve_the_training_error(tmp_path, diagnostics):
+    reducer = task_rollup.TaskResourceReducer()
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, _ = _attempt(tmp_path)
+    attempt["store"].read_result = Mock(side_effect=IncompleteTaskArtifactError("no result"))
+    attempt["store"].read_failure = Mock(
+        return_value={"error_type": "ValueError", "message": "training failed", "diagnostics": diagnostics}
     )
-    handle = SimpleNamespace(
-        execution_id=f"test:{attempt_id}",
-        poll=Mock(return_value=UNSETTLED),
-        cancel=Mock(return_value=replace(SETTLED, cancel_requested=True)),
-        wait_for_settlement=Mock(return_value=SETTLED),
-    )
+    with pytest.raises(RuntimeError, match="ValueError: training failed"):
+        supervisor.run(**attempt)
+    assert not supervisor.owns_execution
+    assert reducer.snapshot()["cpu_consumed"]["status"] == "unavailable"
 
-    def on_launch(request):
+
+def test_accepted_launch_failure_folds_only_after_normal_owner_cancels(tmp_path):
+    reducer = Mock(register=Mock(return_value=True))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, handle = _attempt(tmp_path)
+
+    def launch_error(request):
         handle.request = request
-        store.commit_result(identity, Shareable({"value": 2}))
+        raise TaskLaunchError("post-spawn failure", handle)
+
+    attempt["launcher"].launch_task.side_effect = launch_error
+    with pytest.raises(TaskLaunchError, match="post-spawn failure"):
+        supervisor.run(**attempt)
+    handle.cancel.assert_called_once_with()
+    reducer.settle.assert_called_once_with(attempt["bootstrap"].identity, None, started=True, settled=True)
+
+
+def test_ambiguous_launch_error_is_not_reported_as_observed_zero_work(tmp_path):
+    reducer = Mock(register=Mock(return_value=True))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, _ = _attempt(tmp_path)
+    attempt["launcher"].launch_task.side_effect = OSError("lost launch response")
+    with pytest.raises(OSError, match="lost launch response"):
+        supervisor.run(**attempt)
+    reducer.settle.assert_called_once_with(attempt["bootstrap"].identity, None, started=None, settled=False)
+
+
+def test_late_cleanup_proof_folds_resources_without_clearing_the_runtime_fence(tmp_path):
+    reducer = Mock(register=Mock(return_value=True))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, handle = _attempt(tmp_path)
+
+    def aborted_launch(request):
+        handle.request = request
+        attempt["abort_signal"].trigger(True)
         return handle
 
-    def request_factory(actual_identity, bootstrap_path):
-        assert actual_identity == identity
-        assert read_bootstrap(bootstrap_path).identity == identity
-        return TaskLaunchRequest(
-            identity.job_id,
-            identity.site_name,
-            identity.task_id,
-            identity.attempt_id,
-            ("trusted-worker", bootstrap_path),
-            environment={},
-        )
-
-    return {
-        "bootstrap": bootstrap,
-        "store": store,
-        "input_payload": Shareable({"value": 1}),
-        "runtime_root": str(tmp_path / "runtime"),
-        "launcher": RecordingLauncher(on_launch),
-        "abort_signal": Signal(),
-        "request_factory": request_factory,
-    }, handle
+    attempt["launcher"].launch_task.side_effect = aborted_launch
+    handle.cancel.side_effect = [TaskSettlementError("still alive", UNSETTLED), SETTLED]
+    with pytest.raises(TaskSettlementError, match="still alive"):
+        supervisor.run(**attempt)
+    reducer.settle.assert_called_once_with(attempt["bootstrap"].identity, None, started=True, settled=False)
+    supervisor.end_run()
+    assert reducer.settle.call_count == 2
+    assert reducer.settle.call_args.kwargs == {"started": True, "settled": True}
+    assert supervisor.settlement_unconfirmed
 
 
-def _payload(attempt):
-    return Path(attempt["store"].attempt_dir(attempt["bootstrap"].identity)) / "result.fobs"
+def test_cancelled_staging_is_known_never_started_not_a_missing_worker(tmp_path):
+    reducer = Mock(register=Mock(return_value=True))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, _ = _attempt(tmp_path)
+    make_request = attempt["request_factory"]
+
+    def cancel_before_launch(identity, path):
+        request = make_request(identity, path)
+        attempt["abort_signal"].trigger(True)
+        return request
+
+    attempt["request_factory"] = cancel_before_launch
+    assert supervisor.run(**attempt).aborted
+    attempt["launcher"].launch_task.assert_not_called()
+    reducer.settle.assert_called_once_with(attempt["bootstrap"].identity, None, started=False, settled=False)
 
 
-def _records(attempt):
-    return [json.loads(line) for line in (Path(attempt["runtime_root"]) / "diagnostics.jsonl").read_text().splitlines()]
-
-
-def test_result_and_analytics_reads_follow_confirmed_settlement(tmp_path):
-    supervisor = TaskSupervisor()
+@pytest.mark.parametrize("cleanup", ["timeout", "unsettled", "error", "settled"])
+def test_parent_owned_completion_survives_unconfirmed_cleanup(tmp_path, cleanup):
+    reducer = Mock(register=Mock(return_value=True))
+    supervisor = TaskSupervisor(resource_reducer=reducer)
     attempt, handle = _attempt(tmp_path)
-    store = attempt["store"]
-    events = []
-    read_result, read_analytics = store.read_result, store.read_analytics
-    handle.wait_for_settlement.side_effect = lambda **_: events.append("settled") or SETTLED
-    store.read_result = lambda identity: (events.append("result"), read_result(identity))[1]
-    store.read_analytics = lambda *args: (events.append("analytics"), read_analytics(*args))[1]
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    handle.result_received = Mock()
+    if cleanup == "timeout":
+        handle.wait_for_settlement.side_effect = TimeoutError("accounting unavailable")
+    elif cleanup == "error":
+        handle.wait_for_settlement.side_effect = RuntimeError("controller unavailable")
+    else:
+        handle.wait_for_settlement.return_value = SETTLED if cleanup == "settled" else UNSETTLED
 
-    outcome = supervisor.run(**attempt)
+    outcome = supervisor.run(**attempt, options=TaskSupervisorOptions(settlement_timeout=0.01))
 
     assert outcome.result["value"] == 2
-    assert outcome.completion.identity == outcome.identity
     assert not outcome.aborted
-    assert events == ["settled", "result", "analytics"]
-    assert [r["event"] for r in _records(attempt)] == ["launched", "settled", "validated"]
-    assert supervisor._active is None
+    assert outcome.execution_status.settled is (cleanup == "settled")
+    reducer.settle.assert_called_once_with(
+        attempt["bootstrap"].identity, None, started=True, settled=cleanup == "settled"
+    )
+    assert not supervisor.settlement_unconfirmed
+    assert not supervisor.owns_execution
+    handle.result_received.assert_called_once_with()
+    handle.wait_for_settlement.assert_called_once_with(timeout=0.01)
+    assert supervisor.read_saved_result(outcome.identity)["value"] == 2
+    issues = supervisor.take_issues()
+    assert bool(issues) is (cleanup != "settled")
+    if issues:
+        assert all(level == "warning" and handle.execution_id in message for level, message in issues)
+    supervisor.record_receipt(outcome.identity, TaskResultReceipt.RECEIVED)
+    assert _payload(attempt).exists() is (cleanup != "settled")
+    second, next_handle = _attempt(tmp_path, attempt_id="attempt-2")
+    second["launcher"].completion_requires_settlement = False
+    second["launcher"].cleanup_owned_by_parent = True
+    next_handle.result_received = Mock()
+    assert supervisor.run(**second).result["value"] == 2
+    supervisor.end_run()
+    handle.cancel.assert_not_called()
+
+
+def test_parent_owned_result_requires_verified_payload_before_cleanup_handoff(tmp_path):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    handle.result_received = Mock()
+    launch = attempt["launcher"].launch_task.side_effect
+
+    def corrupt(request):
+        result = launch(request)
+        _payload(attempt).write_bytes(b"corrupt")
+        return result
+
+    attempt["launcher"].launch_task.side_effect = corrupt
+    with pytest.raises((ValueError, IncompleteTaskArtifactError)):
+        supervisor.run(**attempt)
+    handle.result_received.assert_not_called()
+
+
+def test_completion_published_during_cleanup_wait_preserves_the_result(tmp_path):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    handle.result_received = Mock()
+    launch = attempt["launcher"].launch_task.side_effect
+    saved = []
+    path = Path(attempt["store"].attempt_dir(attempt["bootstrap"].identity), "completion.json")
+
+    def delay_completion(request):
+        result = launch(request)
+        saved.append(path.read_bytes())
+        path.unlink()
+        return result
+
+    def complete_during_wait(**kwargs):
+        path.write_bytes(saved[0])
+        raise TimeoutError("accounting is unavailable after completion")
+
+    attempt["launcher"].launch_task.side_effect = delay_completion
+    handle.wait_for_settlement.side_effect = complete_during_wait
+    assert supervisor.run(**attempt).result["value"] == 2
+    assert not supervisor.settlement_unconfirmed
+    handle.result_received.assert_called_once_with()
+
+
+def test_lost_result_acknowledgement_does_not_fail_verified_completion(tmp_path):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    handle.result_received = Mock(side_effect=TimeoutError("reply lost"))
+    handle.wait_for_settlement.side_effect = TimeoutError("cleanup unavailable")
+    outcome = supervisor.run(**attempt)
+    assert outcome.result["value"] == 2
+    assert not supervisor.owns_execution and not supervisor.settlement_unconfirmed
+    assert supervisor.read_saved_result(outcome.identity)["value"] == 2
+    assert all(level == "warning" for level, _ in supervisor.take_issues())
+
+
+def test_completion_before_cleanup_requires_parent_ownership_before_launch(tmp_path):
+    attempt, _ = _attempt(tmp_path)
+    attempt["launcher"].completion_requires_settlement = False
+    with pytest.raises(ValueError, match="parent cleanup owner"):
+        TaskSupervisor().run(**attempt)
+    attempt["launcher"].launch_task.assert_not_called()
 
 
 @pytest.mark.parametrize("fault", ["none", "payload", "completion", "released", "unknown"])
@@ -174,9 +335,27 @@ def test_worker_failure_reports_original_type_message_and_diagnostics(tmp_path):
         return handle
 
     attempt["launcher"].launch_task.side_effect = fail
+    handle.wait_for_settlement.return_value = replace(SETTLED, exit_code=1, retryable=True)
     with pytest.raises(RuntimeError, match="ValueError: trainer rejected its input.*diagnostics:"):
         supervisor.run(**attempt)
     assert (_payload(attempt).parent / "failure.json").exists()
+
+
+def test_native_rejection_without_worker_artifacts_reports_scheduler_reason(tmp_path):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+
+    def reject(request):
+        handle.request = request
+        return handle
+
+    reason = "Slurm task submission failed: Invalid partition name specified"
+    attempt["launcher"].launch_task.side_effect = reject
+    handle.wait_for_settlement.return_value = replace(SETTLED, exit_code=1, failure_reason=reason)
+    with pytest.raises(RuntimeError, match="Invalid partition name specified.*diagnostics:"):
+        supervisor.run(**attempt)
+    assert not supervisor.settlement_unconfirmed
+    assert reason in _records(attempt)[-1]["message"]
 
 
 def test_launch_error_without_handle_preserves_original_exception(tmp_path):
@@ -431,7 +610,7 @@ def test_cancellation_failure_is_terminal_ownership_problem(tmp_path, cancel_fai
     assert _payload(attempt).exists()
 
 
-@pytest.mark.parametrize("corruption", ["digest", "identity", "pid", "analytics", "missing_completion"])
+@pytest.mark.parametrize("corruption", ["digest", "identity", "pid", "missing_completion"])
 def test_completion_validation_failures_preserve_evidence(tmp_path, corruption):
     supervisor = TaskSupervisor()
     attempt, handle = _attempt(tmp_path)
@@ -448,9 +627,6 @@ def test_completion_validation_failures_preserve_evidence(tmp_path, corruption):
             completion_path.write_text(json.dumps(record))
         elif corruption == "pid":
             handle.process_group_id = record["worker_pid"] + 1
-        elif corruption == "analytics":
-            record["diagnostics"]["analytics"] = record["result"]
-            completion_path.write_text(json.dumps(record))
         else:
             completion_path.unlink()
         return handle
@@ -674,127 +850,6 @@ def test_options_reject_invalid_timeouts(name, value):
         TaskSupervisorOptions(**{name: value})
 
 
-@pytest.mark.skipif(
-    os.name != "posix" or not all(hasattr(os, name) for name in ("waitid", "WNOWAIT", "P_PID")),
-    reason="Process launcher requires supported POSIX waitid/WNOWAIT (macOS Python >= 3.13)",
-)
-@pytest.mark.parametrize("fault", ["none", "exit", "signal", "fsync", "cancel"])
-def test_real_p3_worker_p2_launcher_completion_and_settlement(tmp_path, fault):
-    supervisor = TaskSupervisor()
-    attempt, _ = _attempt(tmp_path)
-    workspace = tmp_path / "workspace"
-    (workspace / "startup").mkdir(parents=True)
-    (workspace / "local").mkdir()
-    custom = workspace / "job" / "app_owner" / "custom"
-    custom.mkdir(parents=True)
-    (custom.parent / "config").mkdir()
-    (workspace / "job" / "meta.json").write_text(json.dumps({"byoc": True}))
-    (custom / "p4_probe.py").write_text(
-        "import os, nvflare\n"
-        "from nvflare.apis.executor import Executor\n"
-        "from nvflare.apis.shareable import Shareable\n"
-        "class Probe(Executor):\n"
-        "    def execute(self, task_name, shareable, fl_ctx, abort_signal):\n"
-        "        return Shareable({'value': shareable['value'] + 1, 'pid': os.getpid(), 'source': nvflare.__file__})\n"
-    )
-    attempt["bootstrap"] = replace(
-        attempt["bootstrap"],
-        workspace_root=str(workspace),
-        executor={"path": "p4_probe.Probe", "args": {}},
-    )
-    attempt["launcher"] = ProcessTaskLauncher(stop_grace_period=1.0, poll_interval=0.01)
-    attempt["options"] = TaskSupervisorOptions(worker_timeout=30, poll_interval=0.01)
-    repo_root = Path(__file__).resolve().parents[5]
-    marker = tmp_path / "completed"
-    # Inject failures at the actual completion boundary without replacing the
-    # real worker entry, authorization, or Process launcher.
-    injected_entry = f"""
-import os, signal, stat, time
-from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore
-original = FileTaskArtifactStore.commit_staged_result
-def commit(self, identity, *args, **kwargs):
-    if {fault!r} == 'fsync':
-        sync = os.fsync
-        def fail_once(fd):
-            if stat.S_ISDIR(os.fstat(fd).st_mode) and os.path.exists(
-                os.path.join(self.attempt_dir(identity), 'completion.json')
-            ):
-                os.fsync = sync
-                raise OSError('injected directory fsync failure after completion')
-            return sync(fd)
-        os.fsync = fail_once
-    result = original(self, identity, *args, **kwargs)
-    if {fault!r} == 'exit':
-        os._exit(7)
-    if {fault!r} == 'signal':
-        os.kill(os.getpid(), signal.SIGKILL)
-    if {fault!r} == 'cancel':
-        with open({str(marker)!r}, 'w') as stream:
-            stream.write('completed')
-        while True:
-            time.sleep(0.01)
-    return result
-FileTaskArtifactStore.commit_staged_result = commit
-from nvflare.private.fed.app.client.task_worker_process import main
-main()
-"""
-
-    def request_factory(identity, bootstrap_path):
-        argv = (
-            (sys.executable, "-m", "nvflare.private.fed.app.client.task_worker_process")
-            if fault == "none"
-            else (sys.executable, "-c", injected_entry)
-        )
-        return TaskLaunchRequest(
-            identity.job_id,
-            identity.site_name,
-            identity.task_id,
-            identity.attempt_id,
-            (*argv, "--bootstrap", bootstrap_path),
-            environment={"PYTHONPATH": str(repo_root)},
-            cwd=str(repo_root),
-        )
-
-    attempt["request_factory"] = request_factory
-    if fault == "cancel":
-        with ThreadPoolExecutor() as pool:
-            running = pool.submit(supervisor.run, **attempt)
-            try:
-                deadline = time.monotonic() + 20
-                while not marker.exists() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                assert marker.exists(), "worker did not publish completion"
-                supervisor.cancel_active()
-                outcome = running.result(timeout=10)
-            finally:
-                supervisor.end_run()
-        assert outcome.aborted and outcome.result is None
-        assert outcome.execution_status.settled
-        assert supervisor._active is None
-        assert _payload(attempt).exists()
-        assert (_payload(attempt).parent / "completion.json").exists()
-        return
-    outcome = supervisor.run(**attempt)
-    assert outcome.result["value"] == 2
-    assert outcome.result["pid"] != os.getpid()
-    assert outcome.result["pid"] == outcome.completion.worker_pid
-    assert Path(outcome.result["source"]).resolve() == repo_root / "nvflare" / "__init__.py"
-    assert outcome.execution_status.settled
-    if fault == "exit":
-        assert outcome.execution_status.exit_code == 7
-    elif fault == "signal":
-        assert outcome.execution_status.termination_signal == signal.SIGKILL
-    elif fault == "fsync":
-        assert outcome.execution_status.exit_code == 1
-        assert (_payload(attempt).parent / "failure.json").exists()
-    else:
-        assert outcome.execution_status.succeeded
-    assert supervisor._active is None
-    supervisor.record_receipt(outcome.identity, TaskResultReceipt.RECEIVED)
-    supervisor.end_run()
-    assert _payload(attempt).exists() is (fault != "none")
-
-
 def test_released_attempts_drop_owned_handles_but_cannot_be_relaunched(tmp_path):
     supervisor = TaskSupervisor()
     released = []
@@ -843,3 +898,106 @@ def test_tensor_resend_retains_files_and_closed_receipt_preserves_active_mapping
         assert torch.equal(load(sender.produce_item(0))["w"], torch.arange(4.0))
     finally:
         sender.release()
+
+
+def test_result_read_follows_confirmed_settlement(tmp_path):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    store = attempt["store"]
+    events = []
+    read_result = store.read_result
+    handle.wait_for_settlement.side_effect = lambda **_: events.append("settled") or SETTLED
+    store.read_result = lambda identity: (events.append("result"), read_result(identity))[1]
+
+    outcome = supervisor.run(**attempt)
+
+    assert outcome.result["value"] == 2
+    assert outcome.completion.identity == outcome.identity
+    assert not outcome.aborted
+    assert events == ["settled", "result"]
+    assert [r["event"] for r in _records(attempt)] == ["launched", "settled", "validated"]
+    assert supervisor._active is None
+
+
+@pytest.mark.parametrize("receipt", [TaskResultReceipt.RECEIVED, TaskResultReceipt.TASK_CLOSED])
+@pytest.mark.parametrize("readers", [1, 2])
+@pytest.mark.parametrize("read_failure", [False, True])
+def test_saved_result_readers_hold_payloads_without_holding_compute(tmp_path, receipt, readers, read_failure):
+    supervisor = TaskSupervisor()
+    first, _ = _attempt(tmp_path)
+    outcome = supervisor.run(**first)
+    reading, proceed = threading.Barrier(readers + 1), threading.Event()
+    read_result = first["store"].read_result
+
+    def blocked_read(identity):
+        reading.wait(timeout=5)
+        assert proceed.wait(5)
+        if read_failure:
+            raise OSError("saved result read failed")
+        return read_result(identity)
+
+    first["store"].read_result = Mock(side_effect=blocked_read)
+    with ThreadPoolExecutor(max_workers=readers) as pool:
+        replays = [pool.submit(supervisor.read_saved_result, outcome.identity) for _ in range(readers)]
+        try:
+            reading.wait(timeout=5)
+            assert supervisor.record_receipt(outcome.identity, receipt)
+            supervisor.cleanup_job_payloads()
+            assert _payload(first).exists()
+            second, _ = _attempt(tmp_path, attempt_id="attempt-2")
+            next_outcome = supervisor.run(**second)
+            supervisor.record_receipt(next_outcome.identity, TaskResultReceipt.RECEIVED)
+            assert not _payload(second).exists()
+            assert _payload(first).exists()
+        finally:
+            proceed.set()
+        for replay in replays:
+            if read_failure:
+                with pytest.raises(OSError, match="saved result read failed"):
+                    replay.result(timeout=5)
+            else:
+                assert replay.result(timeout=5)["value"] == 2
+    assert _payload(first).exists() is read_failure
+
+
+@pytest.mark.parametrize("case", ["interrupted", "rejected", "cancelled", "unsettled", "completed"])
+@pytest.mark.parametrize("collect_resources", [False, True])
+def test_only_settled_worker_loss_without_a_result_requests_cj_recovery(tmp_path, case, collect_resources):
+    reducer = task_rollup.TaskResourceReducer() if collect_resources else None
+    supervisor = TaskSupervisor(resource_reducer=reducer)
+    attempt, handle = _attempt(tmp_path)
+    status = replace(
+        SETTLED,
+        exit_code=137,
+        failure_reason="runtime timeout",
+        retryable=case != "rejected",
+        cancel_requested=case == "cancelled",
+        settled=case != "unsettled",
+    )
+    handle.wait_for_settlement.return_value = status
+    if case != "completed":
+
+        def launch(request):
+            handle.request = request
+            return handle
+
+        attempt["launcher"].launch_task.side_effect = launch
+    if case == "completed":
+        assert supervisor.run(**attempt).result["value"] == 2
+    else:
+        error = (
+            TaskExecutionInterrupted
+            if case == "interrupted"
+            else TaskSettlementError if case == "unsettled" else IncompleteTaskArtifactError
+        )
+        with pytest.raises(error):
+            supervisor.run(**attempt)
+    assert attempt["launcher"].launch_task.call_count == 1
+    assert supervisor.settlement_unconfirmed == (case == "unsettled")
+    if reducer is not None:
+        # This launcher produces no optional statistics artifact. Recovery must
+        # preserve that gap without changing the result/settlement decision.
+        snapshot = reducer.snapshot()
+        assert snapshot["duration_contained"] is (case != "unsettled")
+        for field in ("resource_time", "cpu_consumed", "message_traffic"):
+            assert snapshot[field]["status"] == "unavailable"

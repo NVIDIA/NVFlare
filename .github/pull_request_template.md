@@ -1,8 +1,14 @@
+<!-- External contributors must link an existing NVIDIA/NVFlare GitHub issue below.
+Repository collaborators with write, maintain, or admin access may remove the issue reference when it does not apply. -->
 Fixes # .
 
 ### Description
 
-A few sentences describing the changes proposed in this pull request.
+Describe what changes and why the change is needed.
+Follow the [PR description guidance](https://github.com/NVIDIA/NVFlare/blob/main/CONTRIBUTING.md#pull-request-description-guidance) for the relevant change types.
+
+<!-- Scale detail to scope and impact. Link existing design documents and summarize key decisions.
+Include architecture and alternatives where relevant. Report validation below. -->
 
 ### Types of changes
 <!--- Put an `x` in all the boxes that apply, and remove the not applicable items -->
@@ -20,7 +26,3 @@ A few sentences describing the changes proposed in this pull request.
 ### Risk
 
 <!-- Describe affected users/components, likely failure modes, and compatibility impact. -->
-
-### How to revert
-
-<!-- Explain rollback steps, including configuration or saved-state constraints. -->

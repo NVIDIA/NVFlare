@@ -18,8 +18,9 @@ import logging
 import os
 import resource
 import sys
-import tempfile
 import time
+from collections.abc import Mapping
+from functools import partial
 
 from nvflare.apis.executor import Executor
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey
@@ -43,12 +44,17 @@ from nvflare.job_config.task_execution import (
     STATISTICS_EXECUTOR_PATH,
     task_constructor_args,
 )
+from nvflare.private.fed.resource_stats.collector import ExecutionResourceCollector
+from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes, ordered_issues, scoped_measurement
+from nvflare.private.fed.resource_stats.task_rollup import MAX_WORKER_RECORD_BYTES
 from nvflare.private.fed.utils.fed_utils import fobs_initialize, get_job_meta_from_workspace
 from nvflare.security.logging import secure_format_exception
 from nvflare.utils.job_launcher_utils import refresh_custom_dir_import_path
 
 from .artifacts import ArtifactReference, FileTaskArtifactStore, TaskCompletion
-from .protocol import WorkerBootstrap, _thaw_json, read_bootstrap
+from .cell_session import CellWorkerTransport
+from .config_vars import CJ_EXECUTOR_ARGS, resolve_worker_config_env
+from .protocol import WorkerBootstrap, _load_json, _thaw_json, read_bootstrap
 from .runtime import TaskRuntime
 
 _PROTECTED_CONTEXT_KEYS = {
@@ -159,7 +165,9 @@ def _build_executor(config):
     executor = (
         None
         if config.get("disabled") is True
-        else instantiate_class(_class_path(config), task_constructor_args(config))
+        else instantiate_class(
+            _class_path(config), resolve_worker_config_env(task_constructor_args(config), exclude=CJ_EXECUTOR_ARGS)
+        )
     )
     if not isinstance(executor, Executor):
         raise TypeError(f"worker executor config built {type(executor)} instead of Executor")
@@ -178,11 +186,9 @@ def _execute(
     bootstrap: WorkerBootstrap,
     data: Shareable,
     workspace: Workspace,
-    store: FileTaskArtifactStore,
     *,
     context_binding=None,
     protected_context_keys=(),
-    analytics=None,
 ):
     components = {}
     for original in bootstrap.components:
@@ -191,7 +197,7 @@ def _execute(
             component = (
                 None
                 if spec.get("disabled") is True
-                else instantiate_class(_class_path(spec), task_constructor_args(spec))
+                else instantiate_class(_class_path(spec), resolve_worker_config_env(task_constructor_args(spec)))
             )
             if not isinstance(component, Statistics):
                 raise TypeError(f"statistics generator {spec['id']!r} must implement Statistics")
@@ -199,7 +205,7 @@ def _execute(
     runtime, fl_ctx = _new_context(bootstrap, workspace, protected_context_keys, components=components or None)
     adapt_executor = None
     if context_binding is not None:
-        adapt_executor = context_binding(fl_ctx, bootstrap.identity, store, analytics)
+        adapt_executor = context_binding(fl_ctx)
     executor = _build_executor(bootstrap.executor)
     if adapt_executor is not None:
         executor = adapt_executor(executor)
@@ -236,6 +242,50 @@ def _execute(
     return result, runtime
 
 
+def _stop_resources(collection):
+    try:
+        snapshot = collection.stop() if collection is not None else None
+        if isinstance(snapshot, Mapping):
+            return snapshot
+    except Exception:
+        pass
+    return {
+        "resource_capacity": {"status": "unavailable"},
+        "cpu_consumed": {"status": "unavailable"},
+        "issues": [
+            {"metric": name, "code": "observation_incomplete"} for name in ("resource_capacity", "cpu_consumed")
+        ],
+    }
+
+
+def _resource_diagnostics(snapshot, transport):
+    """Attach bounded JSON to existing artifacts without adding statistics I/O."""
+    try:
+        traffic = (
+            transport.traffic_snapshot(incomplete=True)
+            if transport is not None
+            else {"sent_bytes": 0, "received_bytes": 0}
+        )
+    except Exception:
+        traffic = {"status": "unavailable", "issues": ["observation_incomplete"]}
+    try:
+        issues = list(snapshot.get("issues", []))
+        traffic = scoped_measurement("message_traffic", traffic, issues)
+        record = {
+            **snapshot,
+            "message_traffic": traffic,
+            "issues": ordered_issues(issues),
+        }
+        encoded = canonical_json_bytes({"diagnostics": {"resource_stats": record}})
+        if len(encoded) <= MAX_WORKER_RECORD_BYTES:
+            # Apply the existing artifact JSON/depth rules before attaching
+            # optional data, so it cannot invalidate a successful completion.
+            return _load_json(encoded)["diagnostics"]
+    except Exception:
+        pass
+    return {}
+
+
 def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_keys=()) -> TaskCompletion:
     """Run one bootstrap and commit its result after successful finalization."""
 
@@ -254,7 +304,9 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
     # Failure to acquire the claim must not modify an existing attempt's records.
     store.claim_worker(identity)
     owns_auditor = False
-    analytics = None
+    transport = None
+    collection = None
+    resource_snapshot = None
     try:
         # Record policy decisions even before application logging or imports.
         if AuditService.get_auditor() is None:
@@ -263,6 +315,12 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
         # Policy preflight precedes logging factories, custom decomposers and payload decoding.
         _runtime, fl_ctx = _new_context(bootstrap, workspace, protected_context_keys)
         _authorize_bootstrap(bootstrap, workspace, fl_ctx)
+        if bootstrap.resource_reporting:
+            try:
+                collection = ExecutionResourceCollector()
+            except Exception:
+                # Resource statistics are optional; execution remains authoritative.
+                pass
         if workspace.get_log_config_file_path():
             configure_logging(workspace, identity.job_id, file_prefix=f"task_{identity.attempt_id}")
         else:
@@ -281,26 +339,25 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
             spec = _thaw_json(original)
             if _class_path(spec) == DECOMPOSER_REGISTER_PATH and spec.get("disabled") is not True:
                 instantiate_class(_class_path(spec), task_constructor_args(spec))
+        # Records travel FOBS-encoded, so the session opens only once every codec is registered.
+        if bootstrap.cell_session is not None:
+            transport = CellWorkerTransport(bootstrap.cell_session)
+            transport.open()
+        if context_binding is not None:
+            log = None if transport is None else transport.log
+            context_binding = partial(context_binding, identity=identity, store=store, log=log)
         data = store.read_input(identity)
-        if context_binding is None:
-            result, runtime = _execute(bootstrap, data, workspace, store)
-        else:
-            analytics = tempfile.TemporaryFile(dir=store.attempt_dir(identity))
-            result, runtime = _execute(
-                bootstrap,
-                data,
-                workspace,
-                store,
-                context_binding=context_binding,
-                protected_context_keys=protected_context_keys,
-                analytics=analytics,
-            )
+        result, runtime = _execute(
+            bootstrap, data, workspace, context_binding=context_binding, protected_context_keys=protected_context_keys
+        )
         reference = result if isinstance(result, ArtifactReference) else store.stage_result(identity, result)
         # Serialization can invoke application decomposers. Fail early here;
         # the publication guard makes the final decision after verification.
         runtime.raise_if_failed()
+        checkpoint = store.stage_checkpoint(identity)
+        if bootstrap.resource_reporting:
+            resource_snapshot = _stop_resources(collection)
         usage = resource.getrusage(resource.RUSAGE_SELF)
-        completed_at = time.time()
         diagnostics = {
             "elapsed_seconds": time.monotonic() - started_monotonic,
             "user_cpu_seconds": usage.ru_utime,
@@ -308,13 +365,11 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
             "max_rss_native_units": usage.ru_maxrss,
             "max_rss_unit": "bytes" if sys.platform == "darwin" else "kibibytes",
         }
-        checkpoint = store.stage_checkpoint(identity)
+        if bootstrap.resource_reporting:
+            diagnostics.update(_resource_diagnostics(resource_snapshot, transport))
+        completed_at = time.time()
         if checkpoint is not None:
             diagnostics["checkpoint"] = checkpoint.to_dict()
-        if analytics is not None:
-            analytics_reference = store.write_analytics(identity, analytics)
-            if analytics_reference is not None:
-                diagnostics["analytics"] = analytics_reference.to_dict()
         return store.commit_staged_result(
             identity,
             reference,
@@ -326,6 +381,8 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
             publication_guard=runtime.completion_guard,
         )
     except BaseException as e:
+        if bootstrap.resource_reporting and resource_snapshot is None:
+            resource_snapshot = _stop_resources(collection)
         try:
             store.record_failure(
                 identity,
@@ -335,16 +392,21 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
                 failed_at=time.time(),
                 error_type=type(e).__name__,
                 message=secure_format_exception(e),
+                diagnostics=(_resource_diagnostics(resource_snapshot, transport) if resource_snapshot else None),
             )
         except Exception:
             pass
         raise
     finally:
-        if analytics is not None:
-            analytics.close()
         sys.path[:] = old_sys_path
         if owns_auditor:
             AuditService.close()
+        if transport is not None:
+            # The outcome is already on disk; a session that will not close cleanly must not replace it.
+            try:
+                transport.close()
+            except Exception as e:
+                logging.getLogger(__name__).warning("could not close the cell session: %s", secure_format_exception(e))
 
 
 def main():

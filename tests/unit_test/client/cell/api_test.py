@@ -57,7 +57,7 @@ from nvflare.fuel.f3.streaming import shutdown as streaming_shutdown
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC, StreamHeaderKey
 from nvflare.fuel.f3.streaming.transfer_progress import TransferProgressState
 from nvflare.fuel.utils.fobs import FOBSContextKey
-from tests.timing_utils import ManualClock, isolate_time, join_thread, wait_for
+from tests.timing_utils import WAIT_TIMEOUT, ManualClock, ThreadGroup, isolate_time, join_thread, wait_for
 
 # Keep a broken policy wait bounded independently of its controlled clock.
 pytestmark = pytest.mark.timeout(60)
@@ -127,6 +127,9 @@ class FakeCell:
 
     def get_fqcn(self):
         return self.fqcn
+
+    def get_traffic_stats(self):
+        return {}
 
     def start(self):
         self.started = True
@@ -1107,11 +1110,14 @@ def test_shutdown_f3_streaming_is_ordered_and_safe_to_repeat(monkeypatch):
     monkeypatch.setattr(streaming_shutdown.ByteStreamer, "shutdown", lambda: calls.append("byte"))
     monkeypatch.setattr(streaming_shutdown.reliable_retry_scheduler, "shutdown", lambda: calls.append("retry"))
     monkeypatch.setattr(streaming_shutdown, "stream_shutdown", lambda: calls.append("stream"))
+    monkeypatch.setattr(
+        streaming_shutdown, "RxTask", SimpleNamespace(shutdown=lambda: calls.append("receive")), raising=False
+    )
 
     cell_api._shutdown_f3_streaming()
     cell_api._shutdown_f3_streaming()
 
-    assert calls == ["download", "byte", "retry", "stream", "download", "byte", "retry", "stream"]
+    assert calls == ["download", "byte", "retry", "stream", "receive"] * 2
 
 
 def test_shutdown_f3_streaming_attempts_every_stage_and_can_retry(monkeypatch):
@@ -1129,13 +1135,16 @@ def test_shutdown_f3_streaming_attempts_every_stage_and_can_retry(monkeypatch):
     monkeypatch.setattr(streaming_shutdown.ByteStreamer, "shutdown", lambda: calls.append("byte"))
     monkeypatch.setattr(streaming_shutdown.reliable_retry_scheduler, "shutdown", lambda: calls.append("retry"))
     monkeypatch.setattr(streaming_shutdown, "stream_shutdown", lambda: calls.append("stream"))
+    monkeypatch.setattr(
+        streaming_shutdown, "RxTask", SimpleNamespace(shutdown=lambda: calls.append("receive")), raising=False
+    )
 
     with pytest.raises(RuntimeError, match="download service"):
         cell_api._shutdown_f3_streaming()
-    assert calls == ["download", "byte", "retry", "stream"]
+    assert calls == ["download", "byte", "retry", "stream", "receive"]
 
     cell_api._shutdown_f3_streaming()
-    assert calls == ["download", "byte", "retry", "stream", "download", "byte", "retry", "stream"]
+    assert calls == ["download", "byte", "retry", "stream", "receive"] * 2
 
 
 def test_trainer_session_error_is_runtime_error():
@@ -1527,6 +1536,23 @@ class TestInit:
 
 
 class TestReceiveSend:
+    def test_existing_settlement_request_carries_totals_without_peer_identities(self, bootstrap_path, env):
+        api = _init_api(bootstrap_path, env)
+        env.get_traffic_stats = lambda: {
+            "server.job-1": {"sent": 123, "received": 456},
+            "site-1.job-1": {"sent": 7, "received": 11},
+        }
+        try:
+            api._notify_result_source_settled("task-1")
+            payload = [value for topic, _, value in env.requests if topic == Topic.RESULT_SOURCE_SETTLED][-1]
+            assert payload == {
+                MsgKey.SESSION_ID: SESSION_ID,
+                MsgKey.TASK_ID: "task-1",
+                MsgKey.MESSAGE_TRAFFIC: {"sent_bytes": 130, "received_bytes": 467},
+            }
+        finally:
+            api.shutdown()
+
     def test_receive_gets_direct_cell_shareable(self, bootstrap_path, env):
         api = _init_api(bootstrap_path, env)
         try:
@@ -2046,7 +2072,13 @@ class TestReceiveSend:
             assert api._current_task is None
             assert api._result_receiver_ids is None
             settled = [payload for topic, _, payload in env.requests if topic == Topic.RESULT_SOURCE_SETTLED]
-            assert settled == [{MsgKey.SESSION_ID: SESSION_ID, MsgKey.TASK_ID: task_id}]
+            assert settled == [
+                {
+                    MsgKey.SESSION_ID: SESSION_ID,
+                    MsgKey.TASK_ID: task_id,
+                    MsgKey.MESSAGE_TRAFFIC: {"sent_bytes": 0, "received_bytes": 0},
+                }
+            ]
             with pytest.raises(RuntimeError, match='"receive" needs to be called'):
                 api.send(sent_model)
         finally:
@@ -2113,7 +2145,8 @@ class TestReceiveSend:
 
             reply = env.deliver(Topic.SHUTDOWN, CJ_FQCN, {MsgKey.SESSION_ID: SESSION_ID})
 
-            assert reply.payload == {MsgKey.RESULT_SOURCE_LIVE: False}
+            assert reply.payload[MsgKey.RESULT_SOURCE_LIVE] is False
+            assert MsgKey.MESSAGE_TRAFFIC in reply.payload
             assert sender.is_alive()
             assert env.stopped is False
             release_settlement.set()
@@ -2207,7 +2240,8 @@ class TestReceiveSend:
                 result_cancel = env.request_kwargs[index]["abort_signal"]
                 assert result_cancel is api._result_abort_signal
                 shutdown_reply = env.deliver(Topic.SHUTDOWN, CJ_FQCN, {MsgKey.SESSION_ID: SESSION_ID})
-                assert shutdown_reply.payload == {MsgKey.RESULT_SOURCE_LIVE: True}
+                assert shutdown_reply.payload[MsgKey.RESULT_SOURCE_LIVE] is True
+                assert MsgKey.MESSAGE_TRAFFIC in shutdown_reply.payload
                 assert api._abort_signal.triggered is True
                 assert result_cancel.triggered is False
                 assert env.stopped is False, "SHUTDOWN must not close Cell while send is active"
@@ -2236,7 +2270,8 @@ class TestReceiveSend:
 
             reply = env.deliver(Topic.SHUTDOWN, CJ_FQCN, {MsgKey.SESSION_ID: SESSION_ID})
 
-            assert reply.payload == {MsgKey.RESULT_SOURCE_LIVE: False}
+            assert reply.payload[MsgKey.RESULT_SOURCE_LIVE] is False
+            assert MsgKey.MESSAGE_TRAFFIC in reply.payload
             assert env.stopped is False
         finally:
             api.shutdown()
@@ -2396,16 +2431,26 @@ class TestSessionEnd:
         assert env.stop_calls == 1
         assert env.shutdown_f3_streaming.call_count == 2
 
-    def test_abort_raises_from_blocked_receive(self, bootstrap_path, env):
+    def test_abort_raises_from_blocked_receive(self, bootstrap_path, env, monkeypatch):
         api = _init_api(bootstrap_path, env)
+        receive_entered = threading.Event()
+        get_task = api._task_queue.get
+
+        def observe_receive(*args, **kwargs):
+            receive_entered.set()
+            return get_task(*args, **kwargs)
+
+        monkeypatch.setattr(api._task_queue, "get", observe_receive)
         try:
-            # abort arrives while receive() is blocked waiting for a task
-            def deliver_abort_soon():
+
+            def deliver_abort():
+                assert receive_entered.wait(WAIT_TIMEOUT), "receive did not enter the task wait"
                 env.deliver(Topic.ABORT, CJ_FQCN, {MsgKey.SESSION_ID: SESSION_ID, MsgKey.REASON: "controller abort"})
 
-            threading.Timer(0.2, deliver_abort_soon).start()
-            with pytest.raises(TrainerSessionError, match="aborted"):
-                api.receive(timeout=5.0)
+            with ThreadGroup(receive_entered) as workers:
+                workers.start(deliver_abort)
+                with pytest.raises(TrainerSessionError, match="aborted"):
+                    api.receive(timeout=WAIT_TIMEOUT)
             assert env.stopped is True
             # is_running() returns False on abort (loop exits) rather than raising
             assert api.is_running() is False

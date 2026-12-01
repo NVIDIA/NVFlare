@@ -21,7 +21,6 @@ import os
 import time
 from functools import partial
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DataKind, from_shareable
 from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
@@ -60,21 +59,31 @@ def _read_progress(store, identity, name):
     return value
 
 
-def result_wait_deadline(store, identity, timeout, finalization_timeout=30.0):
-    """Bound application execution, excluding framework-owned artifact I/O."""
+def result_wait_deadline(store, identity, timeout, finalization_timeout=30.0, *, observed_progress):
+    """Bound phases on the CJ's clock, excluding worker-local artifact staging time.
+
+    Worker monotonic timestamps have a different origin on another host. Keep
+    first observations on the CJ for this attempt; only subtract timestamps
+    from the same worker when computing its staging duration.
+    """
     if _read_progress(store, identity, "script_finalized.json") is not None:
         return None
     started = _read_progress(store, identity, "result_wait_started.json")
     sent = _read_progress(store, identity, "script_result_sent.json")
     staging = _read_progress(store, identity, "result_staging_started.json")
+    now = time.monotonic()
+    if started is not None:
+        started_here = observed_progress.setdefault("started", now)
+    if sent is not None:
+        sent_here = observed_progress.setdefault("sent", now)
     if staging is not None and sent is None:
         return None
     staging_seconds = sent - staging if staging is not None and sent is not None else 0
     deadlines = []
     if started is not None and timeout is not None:
-        deadlines.append(started + timeout + staging_seconds)
+        deadlines.append(started_here + timeout + staging_seconds)
     if sent is not None:
-        deadlines.append(sent + finalization_timeout)
+        deadlines.append(sent_here + finalization_timeout)
     return min(deadlines) if deadlines else None
 
 
@@ -186,16 +195,13 @@ class _ClientAPITaskRunner:
             on_finished()
 
 
-def bind_client_task_context(fl_ctx, identity, store, analytics):
+def bind_client_task_context(fl_ctx, identity, store, log):
     fl_ctx.set_prop(FLContextKey.CLIENT_NAME, identity.site_name, private=True, sticky=True)
     fl_ctx.set_prop(FLContextKey.PROCESS_TYPE, "client_task_worker", private=True, sticky=True)
 
     def capture_analytics(dxo):
         with fl_ctx.get_engine().operation():
-            store.write_analytics_record(
-                analytics,
-                {"event_type": ANALYTIC_EVENT_TYPE, "data": dxo.to_shareable(), "federated": False},
-            )
+            log(dxo.to_shareable())
 
     def save_result(shareable):
         with fl_ctx.get_engine().operation():
@@ -207,6 +213,8 @@ def bind_client_task_context(fl_ctx, identity, store, analytics):
     def adapt_executor(executor):
         if type(executor) is not ClientAPIExecutor:
             return executor
+        if log is None:
+            raise RuntimeError("a Client API task worker requires a cell session to its Client Job")
         return _ClientAPITaskRunner(
             executor,
             on_started=partial(_mark_progress, store, identity, "result_wait_started.json"),

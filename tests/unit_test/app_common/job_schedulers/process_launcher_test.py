@@ -29,6 +29,81 @@ from nvflare.apis.job_launcher_spec import JobProcessArgs, JobProcessEnv, JobRet
 from nvflare.app_common.job_launcher.client_process_launcher import ClientProcessJobLauncher
 from nvflare.app_common.job_launcher.process_launcher import ProcessHandle, ProcessJobLauncher
 from nvflare.app_common.job_launcher.server_process_launcher import ServerProcessJobLauncher
+from nvflare.client.cell.bootstrap import bootstrap_file_name
+from tests.timing_utils import isolate_time
+
+
+@pytest.mark.parametrize("group_state", ["gone", "alive", "unknown"])
+def test_restart_requires_confirmed_empty_owned_group(group_state):
+    adapter = mock.Mock()
+    adapter.poll.return_value = -signal.SIGKILL
+    handle = ProcessHandle(process_adapter=adapter, owns_process_group=True)
+    error = {"gone": ProcessLookupError(), "alive": None, "unknown": PermissionError()}[group_state]
+    with mock.patch("nvflare.app_common.job_launcher.process_launcher.os.killpg", side_effect=error):
+        assert handle.can_restart() is (group_state == "gone")
+
+
+@pytest.mark.parametrize("bootstrap", [False, True])
+def test_restart_requires_no_uncleared_external_trainer(tmp_path, bootstrap):
+    adapter = mock.Mock()
+    adapter.poll.return_value = -signal.SIGKILL
+    handle = ProcessHandle(process_adapter=adapter, owns_process_group=True, app_dir=str(tmp_path))
+    (tmp_path / "checkpoint.json").write_text("checkpoint")
+    if bootstrap:
+        (tmp_path / bootstrap_file_name(1)).write_text("launch in progress")
+    with mock.patch("nvflare.app_common.job_launcher.process_launcher.os.killpg", side_effect=ProcessLookupError):
+        assert handle.can_restart() is not bootstrap
+
+
+def test_restart_requires_readable_trainer_launch_directory(tmp_path):
+    adapter = mock.Mock()
+    adapter.poll.return_value = -signal.SIGKILL
+    handle = ProcessHandle(process_adapter=adapter, owns_process_group=True, app_dir=str(tmp_path))
+    with (
+        mock.patch("nvflare.app_common.job_launcher.process_launcher.os.killpg", side_effect=ProcessLookupError),
+        mock.patch("nvflare.app_common.job_launcher.process_launcher.os.listdir", side_effect=PermissionError),
+    ):
+        assert not handle.can_restart()
+
+
+@pytest.mark.parametrize("cleanup", ["delayed", "forced", "stuck", "unknown", "cancelled"])
+def test_failed_process_waits_for_owned_group_cleanup(monkeypatch, cleanup):
+    adapter = mock.Mock(pid=4321)
+    adapter.poll.return_value = -signal.SIGKILL
+    handle = ProcessHandle(process_adapter=adapter, owns_process_group=True)
+    clock = isolate_time(monkeypatch, "nvflare.app_common.job_launcher.process_launcher")
+    elapsed = [0.0]
+    kills = []
+
+    def killpg(pgid, sig):
+        assert pgid == adapter.pid
+        if cleanup == "unknown":
+            raise PermissionError("group cannot be inspected")
+        if sig == signal.SIGKILL:
+            kills.append(elapsed[0])
+        elif (cleanup == "delayed" and elapsed[0] >= 0.3) or (kills and cleanup != "stuck"):
+            raise ProcessLookupError()
+
+    def sleep(seconds):
+        elapsed[0] += seconds
+        if cleanup == "cancelled" and not kills:
+            handle.terminate()
+
+    clock.monotonic = lambda: elapsed[0]
+    clock.sleep = sleep
+    monkeypatch.setattr("nvflare.app_common.job_launcher.process_launcher.os.killpg", killpg)
+    handle.wait()
+    adapter.wait.assert_called_once()
+    assert handle.can_restart() is (cleanup not in ("stuck", "unknown"))
+    if cleanup == "delayed":
+        assert elapsed[0] == pytest.approx(0.3)
+        assert not kills
+    elif cleanup == "cancelled":
+        assert kills == [0.1]
+        assert elapsed[0] == pytest.approx(0.1)
+    else:
+        assert elapsed[0] == pytest.approx(10.0 if cleanup == "forced" else 20.0)
+        assert kills == ([] if cleanup == "unknown" else [10.0])
 
 
 class DummyWorkspace:
@@ -39,6 +114,12 @@ class DummyWorkspace:
 
     def get_root_dir(self):
         return self.root_dir
+
+    def get_app_dir(self, job_id):
+        return os.path.join(self.root_dir, job_id, "app")
+
+    def get_client_app_config_file_path(self, job_id):
+        return os.path.join(self.get_app_dir(job_id), "config", "config_fed_client.json")
 
     def get_app_custom_dir(self, job_id):
         self.calls.append(job_id)
@@ -58,6 +139,39 @@ def _build_fl_ctx(workspace):
     fl_ctx = FLContext()
     fl_ctx.set_prop(FLContextKey.WORKSPACE_OBJECT, workspace, private=True, sticky=False)
     return fl_ctx
+
+
+@pytest.mark.parametrize("launcher_class", [ClientProcessJobLauncher, ServerProcessJobLauncher])
+@pytest.mark.parametrize(
+    "executable, workspace_name",
+    [
+        ("venv space/python", "workspace"),
+        ("venv#hash/python", "workspace"),
+        ("venv space#hash/python", "workspace"),
+        ("venv/python", "workspace space"),
+        ("venv/python", "workspace#hash"),
+        ("venv's/python", "workspace space#hash'quote"),
+    ],
+)
+def test_generated_job_command_preserves_launch_arguments(
+    tmp_path, monkeypatch, launcher_class, executable, workspace_name
+):
+    executable = str(tmp_path / executable)
+    workspace = tmp_path / workspace_name
+    options = ["data_dir=/data/train set#1", "label=Alice's model", r"path=C:\data\train", "empty="]
+    context = _build_fl_ctx(DummyWorkspace(workspace))
+    context.set_prop(
+        FLContextKey.JOB_PROCESS_ARGS,
+        {
+            JobProcessArgs.EXE_MODULE: ("-m", "probe.worker"),
+            JobProcessArgs.WORKSPACE: ("-m", str(workspace)),
+            JobProcessArgs.OPTIONS: ("--set", shlex.join(options)),
+        },
+    )
+    monkeypatch.setattr(sys, "executable", executable)
+    with mock.patch("nvflare.app_common.job_launcher.process_launcher.spawn_process") as spawn:
+        launcher_class().launch_job({JobConstants.JOB_ID: "job-1"}, context)
+    assert spawn.call_args.args[0] == [executable, "-m", "probe.worker", "-m", str(workspace), "--set", *options]
 
 
 def _write_runtime(tmp_path, studies):
@@ -257,6 +371,7 @@ def test_launch_job_uses_posix_spawn_when_supported(monkeypatch, tmp_path):
     # Access via adapter
     assert handle.adapter.process is None
     assert handle.adapter.pid == 4321
+    assert handle.app_dir == workspace.get_app_dir("job-posix")
     assert spawned["setsid"] is True
     assert spawned["argv"][0].endswith("python")
     popen_mock.assert_not_called()
@@ -286,6 +401,7 @@ def test_launch_job_falls_back_when_spawn_fails(monkeypatch, tmp_path):
     # Access via adapter
     assert handle.adapter.process is popen_instance
     assert handle.adapter.pid == popen_instance.pid
+    assert handle.app_dir == workspace.get_app_dir("job-fallback")
 
 
 def test_process_handle_with_pid_wait_and_poll(monkeypatch):
@@ -352,3 +468,13 @@ def test_process_launcher_handle_event_always_adds_launcher(monkeypatch):
 
     assert recorded["launcher"] is launcher
     assert recorded["ctx"] is fl_ctx
+
+
+def test_physical_cleanup_does_not_require_restart_eligibility(tmp_path):
+    adapter = mock.Mock()
+    adapter.poll.return_value = 0
+    handle = ProcessHandle(process_adapter=adapter, owns_process_group=True, app_dir=str(tmp_path))
+    (tmp_path / bootstrap_file_name(1)).write_text("uncleared application marker")
+    with mock.patch("nvflare.app_common.job_launcher.process_launcher.os.killpg", side_effect=ProcessLookupError):
+        assert handle._is_cleanup_complete()
+        assert not handle.can_restart()

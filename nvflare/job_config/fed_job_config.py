@@ -29,9 +29,15 @@ from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.validation_utils import check_job_name, check_object_type
 from nvflare.job_config.base_app_config import BaseAppConfig
 from nvflare.job_config.fed_app_config import FedAppConfig
-from nvflare.job_config.task_execution import prepare_task_execution, validate_task_resources, validate_task_workflows
+from nvflare.job_config.task_execution import (
+    get_client_execution_lifetime,
+    prepare_task_execution,
+    validate_task_resources,
+)
+from nvflare.job_config.task_workflows import validate_task_workflows
 from nvflare.private.fed.app.fl_conf import FL_PACKAGES
 from nvflare.private.fed.app.utils import kill_child_processes
+from nvflare.utils.job_launcher_utils import normalize_cj_resource_spec
 from nvflare.utils.process_utils import popen_in_new_session
 
 CONFIG = "config"
@@ -143,17 +149,27 @@ class FedJobConfig:
         if self.meta_props:
             meta_json.update(self.meta_props)
 
+        task_sites = {
+            site
+            for site, app_name in self.deploy_map.items()
+            if site != "server"
+            and self.fed_apps[app_name].client_app
+            and get_client_execution_lifetime(self.fed_apps[app_name].client_app.additional_params) == "task"
+        }
+        normalize_cj_resource_spec(meta_json, task_sites)
+
         if any(
             app.client_app and app.client_app.additional_params.get("execution_lifetime", "job") == "task"
             for app in self.fed_apps.values()
         ):
-            for app in self.fed_apps.values():
-                if app.server_app:
-                    validate_task_workflows(app.server_app.workflows)
+            for fed_app in self.fed_apps.values():
+                server_app = fed_app.server_app
+                if server_app is not None:
+                    validate_task_workflows(server_app)
 
         for site, app_name in self.deploy_map.items():
             app = self.fed_apps[app_name].client_app
-            if app and app.additional_params.get("execution_lifetime", "job") == "task":
+            if app and get_client_execution_lifetime(app.additional_params) == "task":
                 # ALL_SITES also receives any site-specific overrides in meta.
                 sites = {site}
                 if site == "@ALL":
@@ -161,6 +177,8 @@ class FedJobConfig:
                     sites.update(meta_json.get("launcher_spec", {}))
                     sites.difference_update({"server", "@default", "default"})
                 for receiving_site in sites:
+                    # Export cannot know the receiving site's trusted backend
+                    # or admission policy. Enforce resource capability there.
                     validate_task_resources(meta_json, receiving_site)
 
         return json.dumps(meta_json, indent=4)
@@ -281,12 +299,16 @@ class FedJobConfig:
         self._remove_backup_root_if_empty(os.path.dirname(backup_job_dir))
         shutil.rmtree(cleanup_dir, ignore_errors=True)
 
-    def simulator_run(self, workspace, clients=None, n_clients=None, threads=None, gpu=None, log_config=None):
-        if gpu and any(
+    def simulator_run(
+        self, workspace, clients=None, n_clients=None, threads=None, gpu=None, log_config=None, simulation_plan=None
+    ):
+        if any(
             app.client_app and app.client_app.additional_params.get("execution_lifetime", "job") == "task"
             for app in self.fed_apps.values()
         ):
-            raise ValueError("task lifetime currently supports CPU Process execution without simulator GPU assignments")
+            raise ValueError(
+                "local Process task execution is deferred; simulator requires job lifetime. Export task jobs for a Kubernetes/Slurm site"
+            )
         with TemporaryDirectory() as job_root:
             self.generate_job_config(job_root)
             warn_on_potential_secrets_in_job_dir(job_root, job_name=self.job_name)
@@ -312,6 +334,8 @@ class FedJobConfig:
                     args += ["-gpu", str(gpu)]
                 if log_config:
                     args.append("-l" + str(log_config))
+                if simulation_plan:
+                    args += ["--simulation-plan", os.path.abspath(simulation_plan)]
 
                 new_env = os.environ.copy()
                 process = popen_in_new_session(args, shell=False, env=new_env)

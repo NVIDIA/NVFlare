@@ -1,10 +1,18 @@
 # Kubernetes Job Workspaces Without a Shared PVC
 
-This document describes the production no-shared-PVC workspace model used by
-the Kubernetes launcher. The data plane is CellNet/F3 streaming over the
-existing NVFlare communication stack. The parent participant does not expose a
-separate HTTP service for workspace transfer, and dynamically launched job pods
-do not mount the shared workspace PVC.
+This document describes the default ephemeral workspace profile for resident
+Kubernetes jobs. The data plane is CellNet/F3 streaming over the existing
+NVFlare communication stack. The parent participant does not expose a separate
+HTTP service for workspace transfer, and job Pods do not mount the parent's
+private workspace PVC.
+
+An optional persistent jobs profile uses a separate jobs PVC and assigned
+job/site subPaths, while still withholding the parent's private claim. Task mode
+requires that profile; resident jobs opt in with `persist_resident_workspaces`.
+Workspace download, startup Secrets and result upload remain in use. The
+[Kubernetes operator guide](../user_guide/admin_guide/deployment/kubernetes_task_launcher.rst)
+configures persistence; the emptyDir behavior below describes the default resident
+profile. Persistent files alone do not implement CJ resume.
 
 ## Goal
 
@@ -43,7 +51,7 @@ Secret at `/var/tmp/nvflare/workspace/startup`.
 | `local/` | Included in the per-job workspace bundle | Bundled whole so local config, resources, and custom code remain available |
 | `<job_id>/` | Included in the per-job workspace bundle | Private runnable job state for exactly one job |
 
-The job pod still mounts study-data PVCs separately at `/data/<study>/<dataset>` when `study_data.yaml` contains dataset mappings for the job study.
+The job pod still mounts study-data PVCs separately at `/data/<study>/<dataset>` when `study_runtime.yaml` contains dataset mappings for the job study.
 The shared workspace PVC is not mounted into the job pod.
 
 ## Kubernetes Resources
