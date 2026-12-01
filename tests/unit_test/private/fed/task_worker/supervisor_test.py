@@ -13,6 +13,7 @@
 # limitations under the License.
 
 
+import errno
 import json
 import os
 import signal
@@ -29,10 +30,66 @@ from nvflare.apis.fl_constant import ReturnCode, TaskResultReceipt
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.task_launcher_spec import TaskExecutionInterrupted, TaskLaunchError, TaskSettlementError
 from nvflare.private.fed.resource_stats import task_rollup
+from nvflare.private.fed.task_worker import protocol
+from nvflare.private.fed.task_worker import supervisor as supervisor_module
 from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore, IncompleteTaskArtifactError
 from nvflare.private.fed.task_worker.protocol import read_bootstrap
 from nvflare.private.fed.task_worker.supervisor import TaskSupervisor, TaskSupervisorOptions
 from tests.task_supervisor_test_utils import RUNNING, SETTLED, UNSETTLED, _attempt, _payload, _records
+from tests.timing_utils import isolate_time
+
+
+@pytest.mark.parametrize("outcome", ["result", "worker_timeout", "result_timeout", "abort"])
+def test_transient_deadline_read_preserves_result_timeout_and_cancellation(tmp_path, monkeypatch, outcome):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    marker = tmp_path / "progress"
+    marker.write_bytes(b"progress")
+    now, opens = [100.0], []
+    clock = isolate_time(monkeypatch, protocol, supervisor_module)
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+
+    def sleep(seconds):
+        assert len(opens) < 100
+        now[0] += seconds
+        if outcome == "abort":
+            attempt["abort_signal"].trigger(True)
+
+    monkeypatch.setattr(clock, "sleep", sleep)
+    real_open = os.open
+
+    def transient_open(name, flags, *args, **kwargs):
+        if name == marker.name:
+            opens.append(name)
+            if len(opens) == 1:
+                raise BlockingIOError(errno.EAGAIN, "try again", name)
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(protocol.os, "open", transient_open)
+
+    def deadline_provider():
+        with protocol._open_regular(str(marker)) as stream:
+            assert stream.read() == b"progress"
+        return 100.005 if outcome == "result_timeout" else None
+
+    attempt["deadline_provider"] = deadline_provider
+    if outcome == "worker_timeout":
+        attempt["options"] = TaskSupervisorOptions(worker_timeout=0.005)
+    if outcome.endswith("timeout"):
+        with pytest.raises(TimeoutError, match="task worker timed out"):
+            supervisor.run(**attempt)
+    else:
+        result = supervisor.run(**attempt)
+        assert result.aborted == (outcome == "abort")
+        if outcome == "result":
+            assert result.result["value"] == 2
+    assert len(opens) == 2
+    attempt["launcher"].launch_task.assert_called_once()
+    if outcome == "result":
+        handle.cancel.assert_not_called()
+    else:
+        handle.cancel.assert_called_once()
+        handle.poll.assert_not_called()
 
 
 def test_resources_register_before_launch_and_fold_once_before_result_receipts(tmp_path):

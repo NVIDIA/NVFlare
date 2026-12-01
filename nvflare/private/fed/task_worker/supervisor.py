@@ -441,7 +441,7 @@ class TaskSupervisor:
         while True:
             if self._aborted(attempt, abort_signal):
                 return self._cancel(attempt)
-            remaining = None if deadline is None else deadline - time.monotonic()
+            execution_deadline = deadline
             if deadline_provider is not None:
                 caller_deadline = deadline_provider()
                 if caller_deadline is not None:
@@ -451,8 +451,12 @@ class TaskSupervisor:
                         or not math.isfinite(caller_deadline)
                     ):
                         raise ValueError("caller execution deadline must be finite or None")
-                    caller_remaining = caller_deadline - time.monotonic()
-                    remaining = caller_remaining if remaining is None else min(remaining, caller_remaining)
+                    execution_deadline = caller_deadline if deadline is None else min(deadline, caller_deadline)
+            # Reading deadline markers may briefly retry a transient file open.
+            # Account for that time, and observe cancellation before polling.
+            if self._aborted(attempt, abort_signal):
+                return self._cancel(attempt)
+            remaining = None if execution_deadline is None else execution_deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
                 self._cancel(attempt)
                 raise TimeoutError("task worker timed out")
