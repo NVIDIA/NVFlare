@@ -161,7 +161,9 @@ class TestProdEnvValidation:
 class TestRecipeConfigMethods:
     """Test add_server_config and add_client_config methods in Recipe."""
 
-    @pytest.mark.parametrize("kwargs, expected", [({}, ["*"]), ({"tasks": ["train"]}, ["train"])])
+    @pytest.mark.parametrize(
+        "kwargs, expected", [({}, ["*"]), ({"tasks": "train"}, ["train"]), ({"tasks": ["train"]}, ["train"])]
+    )
     def test_export_filter_tasks(self, tmp_path, kwargs, expected):
         from nvflare.recipe.spec import Recipe
 

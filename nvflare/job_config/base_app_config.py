@@ -13,19 +13,21 @@
 # limitations under the License.
 import os.path
 from abc import ABC
-from typing import Dict, List, Optional
+from typing import Dict
 
 from nvflare.apis.filter import Filter
 from nvflare.apis.fl_component import FLComponent
 
 
-def normalize_tasks(tasks: Optional[List[str]]) -> List[str]:
+def normalize_tasks(tasks: str | list[str] | None) -> list[str]:
     if tasks is None:
         return ["*"]
+    if isinstance(tasks, str):
+        tasks = [tasks]
     if not isinstance(tasks, list) or not all(isinstance(name, str) for name in tasks):
-        raise TypeError('tasks must be a list of task names, e.g. ["train"]')
-    if not tasks:
-        raise ValueError("tasks must not be empty")
+        raise TypeError("tasks must be a task name or a list of task names")
+    if not tasks or "" in tasks:
+        raise ValueError("tasks must not be empty or contain an empty task name")
     return tasks
 
 
@@ -57,10 +59,10 @@ class BaseAppConfig(ABC):
         if isinstance(component, FLComponent):
             self.handlers.append(component)
 
-    def add_task_data_filter(self, tasks: Optional[List[str]], filter: Filter):
+    def add_task_data_filter(self, tasks: str | list[str] | None, filter: Filter):
         self._add_task_filter(tasks, filter, self.task_data_filters)
 
-    def add_task_result_filter(self, tasks: Optional[List[str]], filter: Filter):
+    def add_task_result_filter(self, tasks: str | list[str] | None, filter: Filter):
         self._add_task_filter(tasks, filter, self.task_result_filters)
 
     def add_ext_script(self, ext_script: str):

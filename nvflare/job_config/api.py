@@ -58,10 +58,10 @@ class FedApp:
     def get_app_config(self):
         return self.app_config
 
-    def add_task_result_filter(self, tasks: Optional[List[str]], task_filter: Filter):
+    def add_task_result_filter(self, tasks: str | list[str] | None, task_filter: Filter):
         self.app_config.add_task_result_filter(tasks, task_filter)
 
-    def add_task_data_filter(self, tasks: Optional[List[str]], task_filter: Filter):
+    def add_task_data_filter(self, tasks: str | list[str] | None, task_filter: Filter):
         self.app_config.add_task_data_filter(tasks, task_filter)
 
     def add_component(self, component, comp_id=None):
@@ -164,7 +164,7 @@ class ClientApp(FedApp):
         """Wrapper around `ClientAppConfig`."""
         super().__init__(ClientAppConfig())
 
-    def add_executor(self, executor: Executor, tasks=None):
+    def add_executor(self, executor: Executor, tasks: str | list[str] | None = None):
         if isinstance(tasks, list) and not tasks:
             tasks = ["*"]  # An empty executor task list historically selects all tasks.
         self.app_config.add_executor(tasks, executor)
@@ -479,12 +479,12 @@ class FedJob:
         else:
             app.add_controller(obj, ctx.comp_id)
 
-    def add_executor(self, obj: Executor, tasks: Optional[List[str]], ctx: JobCtx):
+    def add_executor(self, obj: Executor, tasks: str | list[str] | None, ctx: JobCtx):
         """Add an executor to the job. To be used by executor programmer.
 
         Args:
             obj: Executor to be added to job.
-            tasks: List of tasks that should be handled. If `None`, all tasks will be handled using `[*]`.
+            tasks: A task name or list of names. None or an empty list selects the ``*`` wildcard.
             ctx: JobCtx for contextual information.
 
         Returns:
@@ -493,13 +493,13 @@ class FedJob:
         app = self._get_app(ctx)
         app.add_executor(obj, tasks=tasks)
 
-    def add_filter(self, obj: Filter, filter_type: str, tasks, ctx: JobCtx):
+    def add_filter(self, obj: Filter, filter_type: str, tasks: str | list[str] | None, ctx: JobCtx):
         """Add a filter to the job. To be used by filter programmer.
 
         Args:
             obj: Filter to be added to job.
             filter_type: The type of filter used. Either `FilterType.TASK_RESULT` or `FilterType.TASK_DATA`.
-            tasks: List of task names. None selects the ``["*"]`` wildcard. Exact task names take precedence.
+            tasks: A task name or list of names. None selects the ``*`` wildcard. Exact task names take precedence.
             ctx: JobCtx for contextual information.
 
         Returns:

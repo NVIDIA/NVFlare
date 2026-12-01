@@ -121,15 +121,15 @@ class TestFedJob:
                 assert key in client_config
                 assert client_config[key] == value
 
-    @pytest.mark.parametrize("tasks", ["train", "", ["train", 1]])
-    def test_rejects_invalid_filter_tasks_at_registration(self, tasks):
-        with pytest.raises(TypeError, match="tasks must be a list of task names"):
+    @pytest.mark.parametrize("tasks, error", [("", ValueError), (["train", ""], ValueError), (["train", 1], TypeError)])
+    def test_rejects_invalid_filter_tasks_at_registration(self, tasks, error):
+        with pytest.raises(error, match="tasks"):
             FedJob().to_clients(ExcludeVars(["private"]), tasks=tasks, filter_type=FilterType.TASK_RESULT)
 
-    @pytest.mark.parametrize("tasks", ["train", "", ["train", 1]])
-    def test_rejects_invalid_executor_tasks_at_registration(self, tasks):
+    @pytest.mark.parametrize("tasks, error", [("", ValueError), (["train", ""], ValueError), (["train", 1], TypeError)])
+    def test_rejects_invalid_executor_tasks_at_registration(self, tasks, error):
         executor = ClientAPIExecutor(execution_mode="external_process", command="python train.py")
-        with pytest.raises(TypeError, match="tasks must be a list of task names"):
+        with pytest.raises(error, match="tasks"):
             FedJob().to_clients(executor, tasks=tasks)
 
     def test_rejects_empty_filter_tasks_at_registration(self):
@@ -144,12 +144,13 @@ class TestFedJob:
         client_config = json.loads((tmp_path / job.name / "app/config/config_fed_client.json").read_text())
         assert client_config["executors"][0]["tasks"] == ["*"]
 
-    def test_same_executor_instance_exports_combined_task_routes(self, tmp_path):
+    @pytest.mark.parametrize("train_task", ["train", ["train"]])
+    def test_same_executor_instance_exports_combined_task_routes(self, tmp_path, train_task):
         job = FedJob(name="same_executor_multiple_tasks")
         job.to_server(FedAvg())
         executor = ClientAPIExecutor(execution_mode="external_process", command="python train.py")
 
-        job.to_clients(executor, tasks=["train"])
+        job.to_clients(executor, tasks=train_task)
         job.to_clients(executor, tasks=["evaluate", "submit_model"])
         job.export_job(str(tmp_path))
 
