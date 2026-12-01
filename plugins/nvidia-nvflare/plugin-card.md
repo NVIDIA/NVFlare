@@ -158,4 +158,4 @@ Static validation: Incomplete coverage; 177 files represented; 3,148 check recor
 ## Ethical Considerations:
 NVIDIA FLARE Team (NVIDIA Corporation) believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications.  Developers should work with their internal team to ensure this plugin meets requirements for the relevant industry and use case and addresses unforeseen product misuse.
 
-Please report quality, risk, security vulnerabilities or AI Concerns through the issue tracker of the NVIDIA skills repository listed as the support link, or to the NVIDIA FLARE Team email listed in the plugin manifests.
+For ordinary bugs and product feedback, use the NVIDIA/skills issue tracker. Report potential security vulnerabilities privately to NVIDIA PSIRT at psirt@nvidia.com.
