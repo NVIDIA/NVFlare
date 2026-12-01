@@ -8,7 +8,9 @@
 .. note::
 
    Upcoming in FLARE 2.10: a server job's final report or observed process exit
-   closes the job-result decision. Late client failures, heartbeats, and admin
+   closes the job-result decision. The isolated server job sends that report
+   after required workspace-result uploads succeed; upload failure remains a
+   job failure. Late client failures, heartbeats, and admin
    aborts cannot rewrite that result. An admin abort during the remaining
    client-outcome or statistics wait ends the wait and cancels remaining client
    jobs while preserving the server result. The reply says that execution has
