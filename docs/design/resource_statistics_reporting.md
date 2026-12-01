@@ -286,6 +286,11 @@ administratively aborted jobs cancel clients immediately. This grace protects
 local saves/flushes only: it does not delay verdict selection, archival, terminal
 publication or scheduler-slot release, and it does not reopen report acceptance.
 After the window, ordinary orphan cancellation resumes.
+The parent records the earliest monotonic timestamp at authenticated SJ terminal
+reporting or observed process exit and retains it after removing the live process.
+Reconciliation uses that timestamp plus 60 seconds, so a delayed first heartbeat
+or a completion loop busy archiving another job cannot grant a fresh window.
+Missing completion-time metadata does not grant a new grace period.
 
 Client jobs normally exit after the server workflow ends and report statistics
 only after that exit. Thus routine successful jobs can archive with every client

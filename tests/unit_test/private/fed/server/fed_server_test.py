@@ -1724,6 +1724,7 @@ def _make_cleanup_grace_server(monkeypatch):
     job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
     runner._pending_client_outcomes = {"job-1": {"site-1"}}
     clock = ManualClock()
+    engine.job_completion_times = {"job-1": clock.monotonic()}
     clock.sleep = lambda _: runner.stop()
     monkeypatch.setattr(runner_module, "time", clock)
     return server, runner, job, clock, ctx
@@ -1832,3 +1833,61 @@ def test_accepted_abort_revokes_provisional_client_cleanup(monkeypatch):
     server.engine.get_component.return_value.set_status.assert_called_once_with(
         "job-1", RunStatus.FINISHED_ABORTED, ctx
     )
+
+
+@pytest.mark.parametrize("first_event", ["status-report", "process-exit"])
+@pytest.mark.parametrize("first_heartbeat_at", [30, 61])
+@pytest.mark.parametrize("registered", [False, True])
+def test_cleanup_deadline_uses_first_observation_despite_delayed_reconciliation(
+    monkeypatch, first_event, first_heartbeat_at, registered
+):
+    from nvflare.private.fed.server import fed_server as server_module
+    from nvflare.private.fed.server import server_engine as engine_module
+    from nvflare.private.fed.server.server_engine import ServerEngine
+
+    server, runner, job, clock, ctx = _make_cleanup_grace_server(monkeypatch)
+    # All observers share one isolated monotonic clock, starting at a valid zero.
+    clock.advance(-clock.monotonic())
+    monkeypatch.setattr(server_module, "time", clock)
+    monkeypatch.setattr(engine_module, "time", clock)
+    clock.sleep = clock.advance
+    info = {RunProcessKey.PARTICIPANTS: server.client_manager.clients}
+    engine = server.engine
+    engine.job_completion_times = {}
+    engine.run_processes = {"job-1": info}
+    if first_event == "status-report":
+        reply = server._listen_command(
+            _parent_command("server.job-1", "server.job-1", ServerCommandNames.UPDATE_RUN_STATUS, job_id="job-1")
+        )
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+        clock.advance(10)
+    with (
+        patch.object(engine_module, "get_return_code", return_value=0),
+        patch.object(engine_module.glob, "glob", return_value=[]),
+    ):
+        ServerEngine.wait_for_complete(engine, "/tmp", "job-1", MagicMock())
+    assert not engine.run_processes
+    # Neither a heartbeat nor completion scan runs until this point.
+    clock.advance(first_heartbeat_at - clock.monotonic())
+    if registered:
+        runner.running_jobs["job-1"] = job
+    request = new_cell_message({CellMessageHeaderKeys.JOB_IDS: ["job-1"]}, Shareable())
+    expected = [] if first_heartbeat_at < 60 else ["job-1"]
+    assert server._sync_client_jobs(request, "token-1") == expected
+    if first_heartbeat_at < 60:
+        clock.advance(60 - clock.monotonic())
+        assert server._sync_client_jobs(request, "token-1") == ["job-1"]
+    # Delayed registration/archival must not reset an already-expired window.
+    runner.running_jobs["job-1"] = job
+    clock.sleep = lambda _: runner.stop()
+    runner._job_complete_process(engine)
+    engine.get_component.return_value.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_COMPLETED, ctx)
+    assert server._sync_client_jobs(request, "token-1") == ["job-1"]
+
+
+def test_missing_completion_timestamp_does_not_grant_a_fresh_cleanup_window(monkeypatch):
+    server, runner, job, _clock, _ctx = _make_cleanup_grace_server(monkeypatch)
+    server.engine.job_completion_times = {}
+    runner.running_jobs["job-1"] = job
+    request = new_cell_message({CellMessageHeaderKeys.JOB_IDS: ["job-1"]}, Shareable())
+    assert server._sync_client_jobs(request, "token-1") == ["job-1"]

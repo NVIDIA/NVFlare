@@ -37,6 +37,8 @@ window does not delay server archival, final status or scheduler-slot release,
 and does not reopen statistics collection. Repeated heartbeats and slow archival
 do not extend the deadline. Normal orphan cancellation resumes after expiry;
 outputs essential to workflow success must still be confirmed before SJ ends.
+The deadline uses the first terminal-report or process-exit timestamp recorded
+by the parent, so delayed heartbeats or completion processing do not restart it.
 
 Client jobs normally finish after the server workflow ends and send their
 statistics only after exiting. As a result, client statistics may be unavailable

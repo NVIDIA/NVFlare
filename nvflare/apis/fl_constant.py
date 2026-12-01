@@ -400,6 +400,7 @@ class RunProcessKey:
     PARTICIPANTS = "_participants"
     PROCESS_FINISHED = "_process_finished"
     PROCESS_EXITED = "_process_exited"
+    COMPLETION_OBSERVED_AT = "_completion_observed_at"
     ABORT_REQUESTED = "_abort_requested"
     STARTUP_FAILED = "_startup_failed"
     PROCESS_EXE_ERROR = "_process_exe_error"

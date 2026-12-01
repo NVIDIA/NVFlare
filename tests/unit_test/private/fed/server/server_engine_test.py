@@ -349,6 +349,7 @@ def _make_wait_engine(run_process_info, exception_run_processes):
     engine.lock = threading.Lock()
     engine.run_processes = {"job-1": run_process_info}
     engine.exception_run_processes = exception_run_processes
+    engine.job_completion_times = {}
     engine.engine_info = MagicMock()
     engine.logger = MagicMock()
     return engine
@@ -883,15 +884,18 @@ def test_blocked_child_command_does_not_block_authenticated_sj_failure(timeout):
 def test_failed_start_waiter_does_not_recreate_exception_entry(return_code):
     info = {RunProcessKey.PARTICIPANTS: {}, RunProcessKey.PROCESS_FINISHED: True}
     engine = _make_wait_engine(info, {})
+    engine.job_completion_times["job-1"] = 12
     runner = JobRunner("/tmp")
     runner._pending_client_outcomes["job-1"] = {"site-1"}
     engine.exception_run_processes["job-1"] = info
     info[RunProcessKey.ABORT_REQUESTED] = True
     assert runner._discard_failed_start("job-1", engine)
+    assert not engine.job_completion_times
     assert not engine.exception_run_processes
     assert not runner._pending_client_outcomes
     with patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=return_code):
         engine.wait_for_complete("/tmp", "job-1", MagicMock())
+    assert not engine.job_completion_times
     assert not engine.exception_run_processes
     assert not engine.run_processes
 
@@ -907,4 +911,87 @@ def test_launcher_return_code_io_does_not_hold_engine_lock():
 
     with patch("nvflare.private.fed.server.server_engine.get_return_code", side_effect=read_return_code):
         engine.wait_for_complete("/tmp", "job-1", MagicMock())
+    assert not engine.run_processes
+
+
+@pytest.mark.parametrize("report_first", [False, True])
+def test_first_completion_timestamp_survives_later_reports_exit_and_slow_cleanup(monkeypatch, report_first):
+    from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
+    from nvflare.private.defs import CellMessageHeaderKeys, new_cell_message
+    from nvflare.private.fed.server import fed_server as server_module
+    from nvflare.private.fed.server import job_runner as runner_module
+    from nvflare.private.fed.server import server_engine as engine_module
+    from tests.timing_utils import ManualClock
+
+    clock = ManualClock(now=0)
+    monkeypatch.setattr(server_module, "time", clock)
+    monkeypatch.setattr(engine_module, "time", clock)
+    monkeypatch.setattr(runner_module, "time", clock)
+    info = {RunProcessKey.PARTICIPANTS: {}}
+    engine = _make_wait_engine(info, {})
+    server = server_module.FederatedServer.__new__(server_module.FederatedServer)
+    server.engine = engine
+    request = new_cell_message(
+        {
+            MessageHeaderKey.ORIGIN: "server.job-1",
+            MessageHeaderKey.TOPIC: ServerCommandNames.UPDATE_RUN_STATUS,
+            CellMessageHeaderKeys.JOB_ID: "job-1",
+        },
+        {"execution_error": False},
+    )
+    request.set_prop(MessagePropKey.ENDPOINT, SimpleNamespace(name="server.job-1"))
+    if report_first:
+        server._listen_command(request)
+        assert info[RunProcessKey.COMPLETION_OBSERVED_AT] == 0
+        clock.advance(10)
+        server._listen_command(request)
+
+    def cleanup(_pattern):
+        # The exit observer must have recorded time before any cleanup I/O.
+        assert info[RunProcessKey.COMPLETION_OBSERVED_AT] == 0
+        clock.advance(20)
+        server._listen_command(request)
+        clock.advance(5)
+        server._listen_command(request)
+        return []
+
+    def read_return_code(*_args):
+        clock.advance(70)
+        return 0
+
+    monkeypatch.setattr(engine_module.glob, "glob", cleanup)
+    monkeypatch.setattr(engine_module, "get_return_code", read_return_code)
+    engine.wait_for_complete("/tmp", "job-1", MagicMock())
+    assert engine.job_completion_times == {"job-1": 0}
+    assert not engine.run_processes
+    runner = JobRunner("/tmp")
+    runner.running_jobs["job-1"] = SimpleNamespace(run_aborted=False)
+    assert runner.get_client_cleanup_jobs(engine) == set()
+    clock.advance(5)
+    server._listen_command(request)  # A late report after process retirement must not reset the time.
+    assert engine.job_completion_times == {"job-1": 0}
+    engine.remove_exception_process("job-1")
+    assert not engine.job_completion_times
+
+
+def test_paused_run_does_not_recreate_completion_timestamp_from_late_waiter():
+    info = {
+        RunProcessKey.PARTICIPANTS: {},
+        RunProcessKey.PROCESS_FINISHED: True,
+        RunProcessKey.COMPLETION_OBSERVED_AT: 0,
+    }
+    engine = _make_wait_engine(info, {})
+    engine.job_completion_times["job-1"] = 0
+    engine.job_runner = SimpleNamespace(remove_running_job=MagicMock())
+    engine.abort_app_on_server = MagicMock()
+    engine.pause_server_jobs()
+    assert not engine.job_completion_times
+    engine.job_runner.remove_running_job.assert_called_once_with("job-1")
+    engine.abort_app_on_server.assert_called_once_with("job-1", turn_to_cold=True)
+    with (
+        patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=0),
+        patch("nvflare.private.fed.server.server_engine.glob.glob", return_value=[]),
+    ):
+        engine.wait_for_complete("/tmp", "job-1", MagicMock())
+    assert not engine.job_completion_times
     assert not engine.run_processes

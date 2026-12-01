@@ -672,6 +672,7 @@ class FederatedServer(BaseServer):
                     if execution_error:
                         run_process_info[RunProcessKey.PROCESS_EXE_ERROR] = True
                         self.engine.exception_run_processes[job_id] = run_process_info
+                    run_process_info.setdefault(RunProcessKey.COMPLETION_OBSERVED_AT, time.monotonic())
                     run_process_info[RunProcessKey.PROCESS_FINISHED] = True
                 reply = make_cellnet_reply(F3ReturnCode.OK, "", None)
                 return reply

@@ -171,10 +171,12 @@ class JobRunner(FLComponent):
             if deadline <= now and job_id not in self.running_jobs and job_id not in self._pending_client_outcomes:
                 self._client_cleanup_deadlines.pop(job_id, None)
 
-    def _record_client_cleanup(self, job_id, status, now):
-        """Called under self.lock; a heartbeat must never extend an existing deadline."""
-        if status == RunStatus.FINISHED_COMPLETED:
-            self._client_cleanup_deadlines.setdefault(job_id, now + SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME)
+    def _record_client_cleanup(self, engine, job_id, status):
+        """Called under runner/engine locks; reconciliation never starts a fresh clock."""
+        completion_times = getattr(engine, "job_completion_times", {})
+        observed_at = completion_times.get(job_id) if isinstance(completion_times, dict) else None
+        if status == RunStatus.FINISHED_COMPLETED and observed_at is not None:
+            self._client_cleanup_deadlines.setdefault(job_id, observed_at + SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME)
         else:
             self._client_cleanup_deadlines.pop(job_id, None)
 
@@ -197,7 +199,7 @@ class JobRunner(FLComponent):
                         status = RunStatus.FINISHED_ABORTED
                     else:
                         status = self._classify_finished_job_status(engine.exception_run_processes.get(job_id))
-                    self._record_client_cleanup(job_id, status, now)
+                    self._record_client_cleanup(engine, job_id, status)
             return {job_id for job_id, deadline in self._client_cleanup_deadlines.items() if deadline > now}
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
@@ -666,9 +668,9 @@ class JobRunner(FLComponent):
                                             if job.run_aborted
                                             else self._get_finished_job_status(engine, job, completion_ctx)
                                         )
+                                        self._record_client_cleanup(engine, job_id, status)
                                     finished_state = _FinishedJobState(status=status)
                                     self._finished_job_states[job_id] = finished_state
-                                    self._record_client_cleanup(job_id, status, time.monotonic())
                             status = finished_state.status
                             if first_completion and status != RunStatus.FINISHED_COMPLETED and not job.run_aborted:
                                 self._abort_clients_after_server_failure(engine, job, completion_ctx)
@@ -1119,6 +1121,7 @@ class JobRunner(FLComponent):
             with engine.lock:
                 run_process = engine.run_processes.get(job_id)
                 exception = engine.exception_run_processes.pop(job_id, None)
+                getattr(engine, "job_completion_times", {}).pop(job_id, None)
                 aborted = bool(job and job.run_aborted) or bool(
                     (exception or run_process or {}).get(RunProcessKey.ABORT_REQUESTED)
                 )
