@@ -44,6 +44,7 @@ SKILLS = (
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json")
 IDENTITY_FIELDS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords")
 BUNDLE_PATH = Path("plugins/nvidia-nvflare")
+PLUGIN_ICON = "assets/nvidia.png"
 PLUGIN_SIGNATURE = "plugin.oms.sig"
 LIGHTNING_EVAL_CHECKPOINT = "evals/files/lightning-eval-only/litnet-eval.pt"
 DICOM_EVAL_DIR = "evals/files/fedstats-image-dicom-dependency"
@@ -128,7 +129,7 @@ def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
     if inventory != set(SKILLS):
         raise ValueError(f"Expected the nine catalog skill directories; found: {sorted(inventory)}")
     files = {p: read_file(root, p) for p in tracked}
-    for path in MANIFESTS:
+    for path in (*MANIFESTS, PLUGIN_ICON):
         files[path] = read_file(root, path)
     files["README.md"] = read_file(root, "PLUGIN.md")
     eval_inputs = [
@@ -164,6 +165,7 @@ def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
     count = verify_resources(files)
     packaging_paths = [
         *MANIFESTS,
+        PLUGIN_ICON,
         "PLUGIN.md",
         *eval_inputs,
         "LICENSE",
