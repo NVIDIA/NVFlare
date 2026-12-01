@@ -470,7 +470,7 @@ class FeatureElectionExecutor(Executor):
             columns = [str(i) for i in range(n_features)]
             model.fit(pd.DataFrame(self.X_train, columns=columns), self.y_train)
             selected_features = [int(c) for c in (model.MB or [])]
-            # ``feat_imp_scores`` is aligned with ``MB``: log(1 / p-value), sorted descending.
+            # ``feat_imp_scores`` is aligned with ``MB``: log(1 / p-value).
             importances = np.asarray(model.feat_imp_scores[: len(selected_features)], dtype=float)
             # A p-value of 0 gives an infinite importance; map it just above the largest
             # finite one so the feature keeps its rank and the scores stay finite.
@@ -481,7 +481,10 @@ class FeatureElectionExecutor(Executor):
             scores[selected_features] = importances
             # Without "k", every feature PyImpetus selects is kept.
             if k_raw is not None:
-                selected_features = selected_features[: max(1, int(k_raw))]
+                # PyImpetus does not order NaN importances reliably, so rank by the
+                # sanitized scores before keeping the top k.
+                order = np.argsort(-importances, kind="stable")[: max(1, int(k_raw))]
+                selected_features = [selected_features[i] for i in order]
             mask = np.zeros(n_features, dtype=bool)
             mask[selected_features] = True
             return mask, scores

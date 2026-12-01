@@ -137,6 +137,8 @@ The `freedom_degree` parameter controls how features are selected across clients
 
 `fs_params={"k": n}` sets how many features a site votes for. For `mutual_info` and `random_forest` it is the number of top-scored features kept (default: half). For `pyimpetus` it caps the selection at the `n` most important features (default: no cap).
 
+Note: PyImpetus 4.1.2 returns no features when its search ends with a single feature, so that site does not vote.
+
 ## Client
 
 The client code (`client.py`) is responsible for local feature selection. It loads local data, runs the configured feature selection method, and sends the resulting feature mask and scores to the server — **no raw data is ever shared**.
