@@ -421,7 +421,7 @@ class Recipe(ABC):
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: List of task names. None selects the ``["*"]`` wildcard. Exact task names take precedence.
             clients: client names to add, if None, all clients will be added.
 
         Returns: None
@@ -436,7 +436,7 @@ class Recipe(ABC):
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: List of task names. None selects the ``["*"]`` wildcard. Exact task names take precedence.
             clients: client names to add, if None, all clients will be added.
 
         Returns: None
@@ -496,7 +496,7 @@ class Recipe(ABC):
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: List of task names. None selects the ``["*"]`` wildcard. Exact task names take precedence.
 
         Returns: None
 
@@ -508,7 +508,7 @@ class Recipe(ABC):
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: List of task names. None selects the ``["*"]`` wildcard. Exact task names take precedence.
 
         Returns: None
 

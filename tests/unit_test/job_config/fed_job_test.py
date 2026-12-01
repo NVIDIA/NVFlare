@@ -23,9 +23,11 @@ from nvflare.apis.fl_constant import ConfigVarName
 from nvflare.app_common.abstract.model_learner import _MODEL_LEARNER_DEPRECATION_MSG, ModelLearner
 from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
 from nvflare.app_common.executors.model_learner_executor import ModelLearnerExecutor
+from nvflare.app_common.filters.exclude_vars import ExcludeVars
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.fuel.utils.deprecated import _WARNED_DEPRECATION_MESSAGES
 from nvflare.job_config.api import FedApp, FedJob
+from nvflare.job_config.defs import FilterType
 from nvflare.job_config.fed_app_config import ClientAppConfig
 
 
@@ -118,6 +120,29 @@ class TestFedJob:
             for key, value in client_params.items():
                 assert key in client_config
                 assert client_config[key] == value
+
+    @pytest.mark.parametrize("tasks", ["train", "", ["train", 1]])
+    def test_rejects_invalid_filter_tasks_at_registration(self, tasks):
+        with pytest.raises(TypeError, match="tasks must be a list of task names"):
+            FedJob().to_clients(ExcludeVars(["private"]), tasks=tasks, filter_type=FilterType.TASK_RESULT)
+
+    @pytest.mark.parametrize("tasks", ["train", "", ["train", 1]])
+    def test_rejects_invalid_executor_tasks_at_registration(self, tasks):
+        executor = ClientAPIExecutor(execution_mode="external_process", command="python train.py")
+        with pytest.raises(TypeError, match="tasks must be a list of task names"):
+            FedJob().to_clients(executor, tasks=tasks)
+
+    def test_rejects_empty_filter_tasks_at_registration(self):
+        with pytest.raises(ValueError, match="tasks must not be empty"):
+            FedJob().to_clients(ExcludeVars(["private"]), tasks=[], filter_type=FilterType.TASK_RESULT)
+
+    def test_empty_executor_task_list_still_exports_wildcard(self, tmp_path):
+        job = FedJob()
+        job.to_server(FedAvg())
+        job.to_clients(ClientAPIExecutor(execution_mode="external_process", command="python train.py"), tasks=[])
+        job.export_job(str(tmp_path))
+        client_config = json.loads((tmp_path / job.name / "app/config/config_fed_client.json").read_text())
+        assert client_config["executors"][0]["tasks"] == ["*"]
 
     def test_same_executor_instance_exports_combined_task_routes(self, tmp_path):
         job = FedJob(name="same_executor_multiple_tasks")

@@ -58,10 +58,10 @@ class FedApp:
     def get_app_config(self):
         return self.app_config
 
-    def add_task_result_filter(self, tasks: List[str], task_filter: Filter):
+    def add_task_result_filter(self, tasks: Optional[List[str]], task_filter: Filter):
         self.app_config.add_task_result_filter(tasks, task_filter)
 
-    def add_task_data_filter(self, tasks: List[str], task_filter: Filter):
+    def add_task_data_filter(self, tasks: Optional[List[str]], task_filter: Filter):
         self.app_config.add_task_data_filter(tasks, task_filter)
 
     def add_component(self, component, comp_id=None):
@@ -165,8 +165,8 @@ class ClientApp(FedApp):
         super().__init__(ClientAppConfig())
 
     def add_executor(self, executor: Executor, tasks=None):
-        if not tasks:
-            tasks = ["*"]  # Add executor for any task by default
+        if isinstance(tasks, list) and not tasks:
+            tasks = ["*"]  # An empty executor task list historically selects all tasks.
         self.app_config.add_executor(tasks, executor)
 
 
@@ -479,7 +479,7 @@ class FedJob:
         else:
             app.add_controller(obj, ctx.comp_id)
 
-    def add_executor(self, obj: Executor, tasks: List[str], ctx: JobCtx):
+    def add_executor(self, obj: Executor, tasks: Optional[List[str]], ctx: JobCtx):
         """Add an executor to the job. To be used by executor programmer.
 
         Args:
@@ -499,7 +499,7 @@ class FedJob:
         Args:
             obj: Filter to be added to job.
             filter_type: The type of filter used. Either `FilterType.TASK_RESULT` or `FilterType.TASK_DATA`.
-            tasks: List of tasks that Filter applies to.
+            tasks: List of task names. None selects the ``["*"]`` wildcard. Exact task names take precedence.
             ctx: JobCtx for contextual information.
 
         Returns:
