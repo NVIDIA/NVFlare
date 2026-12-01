@@ -32,10 +32,12 @@ from nvflare.fuel.f3.cellnet.credential_manager import CredentialManager
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessageType, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN, FqcnInfo
 from nvflare.fuel.f3.cellnet.registry import Registry
+from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
+from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL
 
 
 def _cell(fqcn="site-1"):
@@ -130,6 +132,75 @@ def test_cell_agent_validates_fqcn():
     assert agent.get_fqcn() == "SITE-1"
     with pytest.raises(ValueError, match="Invalid FQCN"):
         CellAgent("bad name", Endpoint("bad"))
+
+
+@pytest.mark.parametrize(
+    "channel,receiver,peer,origin,allowed",
+    [
+        (CellChannel.CLIENT_MAIN, "site-2", "server", "server", True),
+        (CellChannel.CLIENT_MAIN, "relay-1.relay-2", "relay-1", "server", True),
+        (CellChannel.CLIENT_MAIN, "relay", "relay.site-1", "server", False),
+        (CellChannel.CLIENT_MAIN, "relay.site-2", "relay.site-1", "server", False),
+        (CellChannel.CLIENT_COMMAND, "site-2", "server", "server", True),
+        (CellChannel.CLIENT_COMMAND, "relay-1.relay-2", "relay-1", "server", True),
+        (CellChannel.CLIENT_COMMAND, "relay", "relay.site-1", "server", False),
+        (CellChannel.CLIENT_COMMAND, "relay.site-2", "relay.site-1", "server", False),
+        (CellChannel.CLIENT_COMMAND, "relay", "relay.site-1", "relay.site-2", False),
+        (CellChannel.CLIENT_COMMAND, "relay", "relay.site-1", "relay.site-1", True),
+        (CellChannel.CLIENT_COMMAND, "relay", "relay.site-1", "relay.site-1.job", True),
+        (STREAM_CHANNEL, "site-1", "site-1.job-b", "server.job-a", False),
+        (STREAM_CHANNEL, "site-1", "site-1.job-b", "site-1.job-a", False),
+        (STREAM_CHANNEL, "site-1", "site-1.job-b", "site-1.job-b", True),
+        (STREAM_CHANNEL, "site-1", "server", "server.job-a", True),
+        ("custom", "site-1", "site-1.job-b", "server.job-a", False),
+        ("custom", "site-1", "site-1.job-b", "site-1.job-b.child", True),
+    ],
+)
+@pytest.mark.parametrize("security", [None, "mtls", "tls", "clear"])
+def test_request_origin_is_checked_at_every_hop(channel, receiver, peer, origin, allowed, security):
+    cell = _cell(receiver)
+    cell.received_msg_counter_pool = MagicMock()
+    cell.sent_msg_counter_pool = MagicMock()
+    cell.in_filter_reg = Registry()
+    cell.message_interceptor = None
+    cell._forward = MagicMock()
+    cell._send_reply = MagicMock()
+    cell._record_traffic = MagicMock()
+    request = Message(
+        {
+            MessageHeaderKey.MSG_TYPE: MessageType.REQ,
+            MessageHeaderKey.CHANNEL: channel,
+            MessageHeaderKey.TOPIC: "admin",
+            MessageHeaderKey.ORIGIN: origin,
+            MessageHeaderKey.DESTINATION: "relay.site-2.child",
+            MessageHeaderKey.REPLY_EXPECTED: True,
+            MessageHeaderKey.REQ_ID: "request-1",
+            # A forged route/marker cannot substitute for the actual transport endpoint.
+            MessageHeaderKey.ROUTE: [("server", 0)],
+            MessageHeaderKey.SERVER_TRANSIT_REQUIRED: True,
+        }
+    )
+    cell.msg_travel_stats_pool = MagicMock()
+
+    connection = None
+    if security:
+        connection = SimpleNamespace(
+            connector=SimpleNamespace(mode=Mode.PASSIVE, params={"scheme": "stcp", "connection_security": security}),
+            get_conn_properties=lambda: {},
+        )
+        if peer == "server" or peer == FQCN.get_parent(receiver):
+            allowed = allowed and security == "mtls"
+    cell._process_received_msg(Endpoint(peer), connection, request)
+
+    if allowed:
+        cell._forward.assert_called_once()
+        cell._send_reply.assert_not_called()
+    else:
+        cell._forward.assert_not_called()
+        reply, target = cell._send_reply.call_args.args
+        assert target.name == peer
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.UNAUTHENTICATED
+        assert reply.get_header(MessageHeaderKey.DESTINATION) == peer
 
 
 @pytest.fixture

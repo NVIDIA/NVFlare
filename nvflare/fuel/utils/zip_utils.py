@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import io
+import ntpath
 import os
 import stat
 from pathlib import Path
@@ -140,12 +141,17 @@ def ls_zip_from_bytes(zip_data: bytes):
         return z.infolist()
 
 
-def _validate_zip_entry_name(name: str, real_out: str) -> None:
-    """Reject a zip entry name with an absolute path or ".." component."""
-    if os.path.isabs(name) or name.startswith("/") or name.startswith("\\"):
+def validate_zip_member_name(name: str, *, portable: bool = True) -> None:
+    """Check member paths for any platform when writing, or the host when extracting."""
+    path = ntpath if portable else os.path
+    if name.startswith(("/", "\\")) or path.splitdrive(name)[0]:
         raise ValueError(f"unsafe absolute path in zip entry: {name!r}")
     if ".." in name.replace("\\", "/").split("/"):
         raise ValueError(f"unsafe '..' component in zip entry: {name!r}")
+
+
+def _validate_zip_entry_name(name: str, real_out: str) -> None:
+    validate_zip_member_name(name, portable=False)
     resolved = os.path.realpath(os.path.join(real_out, name))
     if resolved != real_out and not resolved.startswith(real_out + os.sep):
         raise ValueError(f"zip entry escapes output dir: {name!r}")
@@ -177,7 +183,7 @@ def _validate_zip_entries(z: ZipFile, output_dir_name: str) -> None:
 
 
 def unzip_single_file_from_bytes(zip_data: bytes, output_dir_name: str, file_path: str):
-    """Decompresses a zip and extracts single specified file to the specified output directory.
+    """Extract a single ZIP entry under the output directory, preserving its relative path.
 
     Args:
         zip_data: the input zip data
@@ -189,19 +195,22 @@ def unzip_single_file_from_bytes(zip_data: bytes, output_dir_name: str, file_pat
     # outside output_dir_name.
     _validate_zip_entry_name(file_path, os.path.realpath(output_dir_name))
 
-    path_to_file, _ = split_path(file_path)
-    output_dir_name = os.path.join(output_dir_name, path_to_file)
-    os.makedirs(output_dir_name)
-    if not os.path.exists(output_dir_name):
-        raise FileNotFoundError(f'output directory "{output_dir_name}" does not exist')
-
-    if not os.path.isdir(output_dir_name):
-        raise NotADirectoryError(f'"{output_dir_name}" is not a valid directory')
+    # ZipFile.extract creates the member's subdirectories relative to this root.
+    os.makedirs(output_dir_name, exist_ok=True)
 
     with ZipFile(io.BytesIO(zip_data), "r") as z:
         info = z.getinfo(file_path)
         if _is_symlink_entry(info):
             raise ValueError(f"unsafe symlink entry in zip: {file_path!r}")
+        # Writing through a hard link could modify a file outside this directory.
+        destination = os.path.join(output_dir_name, file_path)
+        try:
+            destination_stat = os.stat(destination)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISREG(destination_stat.st_mode) and destination_stat.st_nlink > 1:
+                raise ValueError(f"unsafe hard link destination: {destination!r}")
         z.extract(file_path, path=output_dir_name)
 
 

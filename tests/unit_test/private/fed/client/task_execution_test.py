@@ -40,6 +40,11 @@ from tests.task_execution_test_utils import _config, _configure, _statistics_con
 from tests.timing_utils import isolate_time
 
 
+def test_unknown_launcher_pairing_is_rejected_instead_of_using_native_fallback():
+    with pytest.raises(ValueError, match="unsupported client-job/task launcher pairing"):
+        policy_module._prepare_cp_host_cj(SimpleNamespace(), SimpleNamespace(), {}, None)
+
+
 def test_alias_timeout_and_specs_are_inert_snapshots():
     config = _config(result_wait_timeout=12)
     spec = config["executors"][0]["executor"]
@@ -236,26 +241,56 @@ def test_task_profile_rejects_nested_compute_before_application_import(tmp_path,
     assert "never_imported" not in sys.modules
 
 
-def test_result_deadline_pauses_only_during_framework_staging(tmp_path, monkeypatch):
+@pytest.mark.parametrize("worker_origin,cj_origin", [(100.0, 100.0), (100.0, 10000.0), (10000.0, 100.0)])
+def test_result_deadline_pauses_only_during_framework_staging(tmp_path, monkeypatch, worker_origin, cj_origin):
     from nvflare.private.fed.client import client_api_task_runner as runner
     from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity
 
     identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
     store = FileTaskArtifactStore(str(tmp_path / "artifacts"))
     store.create_attempt(identity)
-    clock = [100.0]
+    clock = [worker_origin]
+    observed = {}
+    isolate_time(monkeypatch, runner)
     monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
     runner._mark_progress(store, identity, "result_wait_started.json")
-    clock[0] = 102
+    clock[0] = cj_origin
+    assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) == cj_origin + 10
+    clock[0] = worker_origin + 2
     runner._mark_progress(store, identity, "result_staging_started.json")
-    clock[0] = 200
-    assert runner.result_wait_deadline(store, identity, 10, 30) is None
+    clock[0] = cj_origin + 100
+    assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) is None
+    clock[0] = worker_origin + 100
     runner._mark_progress(store, identity, "script_result_sent.json")
-    assert runner.result_wait_deadline(store, identity, 10, 30) == 208
-    clock[0] = 209
-    assert runner.result_wait_deadline(store, identity, 10, 30) < clock[0]
+    clock[0] = cj_origin + 100
+    assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) == cj_origin + 108
+    clock[0] = cj_origin + 109
+    assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) < clock[0]
     runner._mark_progress(store, identity, "script_finalized.json")
-    assert runner.result_wait_deadline(store, identity, 10, 30) is None
+    assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) is None
+
+
+@pytest.mark.parametrize("worker_clock,cj_clock", [(100.0, 10000.0), (10000.0, 100.0)])
+def test_result_finalization_uses_observer_clock_and_does_not_reset_on_poll(
+    tmp_path, monkeypatch, worker_clock, cj_clock
+):
+    from nvflare.private.fed.client import client_api_task_runner as runner
+    from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity
+
+    identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
+    store = FileTaskArtifactStore(str(tmp_path / "artifacts"))
+    store.create_attempt(identity)
+    clock = [worker_clock]
+    isolate_time(monkeypatch, runner)
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    runner._mark_progress(store, identity, "script_result_sent.json")
+    clock[0] = cj_clock
+    observed = {}
+    deadline = runner.result_wait_deadline(store, identity, None, 30, observed_progress=observed)
+    assert deadline == cj_clock + 30
+    clock[0] += 31
+    assert runner.result_wait_deadline(store, identity, None, 30, observed_progress=observed) == deadline
+    assert deadline < clock[0]
 
 
 @pytest.mark.parametrize("scoped", [False, True])
@@ -469,6 +504,75 @@ def test_script_arguments_do_not_relocate_resident_services(tmp_path):
     adapter = configurator.executors[0].executor
     assert adapter.component_specs == ()
     assert adapter.executor_spec["args"]["task_script_args"] == ["--metric_writer", "client_receiver"]
+
+
+def test_study_env_in_task_arguments_is_resolved_only_in_worker(tmp_path, monkeypatch):
+    from nvflare.apis.fl_component import FLComponent
+    from nvflare.app_common.executors.task_script_runner import TaskScriptRunner
+    from nvflare.private.fed.task_worker.config_vars import ENV_WORKER_CONFIG_VARS
+    from nvflare.private.fed.task_worker.worker import _build_executor
+
+    class SharedArgsObserver(FLComponent):
+        def __init__(self, task_script_args, **kwargs):
+            super().__init__()
+            self.script_args = task_script_args
+
+    monkeypatch.setattr(sys.modules[__name__], "SharedArgsObserver", SharedArgsObserver, raising=False)
+    config = _config(task_script_args="{train_args}", task_script_path="{$SCRIPT_PATH}")
+    executor = config["executors"][0]["executor"]
+    config["shared_args"] = executor["args"]
+    executor["args"] = "{shared_args}"
+    config["train_args"] = [
+        "--data",
+        "{$TRAINING-DIR}",
+        "--tag",
+        "job-{JOB_ID}-{$WORKER_TAG}",
+        "--token",
+        "${secret:API_TOKEN}",
+    ]
+    config["components"] = [
+        {
+            "id": "receiver",
+            "path": f"{__name__}.SharedArgsObserver",
+            "args": "{shared_args}",
+        }
+    ]
+    monkeypatch.setenv(ENV_WORKER_CONFIG_VARS, json.dumps(["SCRIPT_PATH", "TRAINING-DIR", "WORKER_TAG"]))
+    monkeypatch.setenv("TRAINING-DIR", "cj-directory")
+    monkeypatch.setenv("SCRIPT_PATH", "train.py")
+    monkeypatch.setenv("WORKER_TAG", "cj-tag")
+    monkeypatch.delenv("API_TOKEN", raising=False)
+
+    cj = _configure(tmp_path, config)
+    spec = cj.executors[0].executor.executor_spec
+    assert cj.components["receiver"].script_args[1] == "cj-directory"
+    assert spec["args"]["task_script_path"] == "train.py"
+    assert spec["args"]["task_script_args"] == [
+        "--data",
+        "{$TRAINING-DIR}",
+        "--tag",
+        "job-job-1-{$WORKER_TAG}",
+        "--token",
+        "${secret:API_TOKEN}",
+    ]
+
+    monkeypatch.setenv("TRAINING-DIR", "/data/study-a/training")
+    monkeypatch.setenv("SCRIPT_PATH", "unvetted.py")
+    monkeypatch.setenv("WORKER_TAG", "worker-tag")
+    monkeypatch.setenv("API_TOKEN", "dummy-${secret:WORKER_TAG}")
+    executor = _build_executor(spec)
+    assert executor._task_script_args == [
+        "--data",
+        "/data/study-a/training",
+        "--tag",
+        "job-job-1-worker-tag",
+        "--token",
+        "${secret:API_TOKEN}",
+    ]
+    (tmp_path / "train.py").touch()
+    runner = TaskScriptRunner(str(tmp_path), executor._task_script_path, executor._task_script_args)
+    assert runner.get_sys_argv()[-1] == "dummy-${secret:WORKER_TAG}"
+    assert "dummy-" not in json.dumps(spec)
 
 
 @pytest.mark.parametrize("kind", ["fifo", "symlink"])
@@ -741,6 +845,7 @@ def test_shared_native_selection_is_exact_lazy_and_delegates_site_validation(
 ):
     class NativeLauncher(TaskLauncherSpec):
         launch_mode = mode
+        cj_runtime = "slurm"
 
         def launch_task(self, request):
             raise NotImplementedError()
@@ -773,16 +878,6 @@ def test_shared_native_selection_is_exact_lazy_and_delegates_site_validation(
         policy.task_resources({"resource_spec": {"site": {"num_of_gpus": 1}}}, "site")
     with pytest.raises(ValueError, match="environment_variables is not supported"):
         TaskExecutionPolicy.from_config({**config, "environment_variables": ["APP_DATA"]})
-
-    job_module, job_class_name = policy_module._NATIVE_JOB_LAUNCHERS[mode]
-
-    class NativeJobLauncher:
-        pass
-
-    monkeypatch.setitem(sys.modules, job_module, SimpleNamespace(**{job_class_name: NativeJobLauncher}))
-    policy.validate_job_launcher(NativeJobLauncher())
-    with pytest.raises(ValueError, match="supported Kubernetes or Slurm client-job launcher"):
-        policy.validate_job_launcher(SimpleNamespace())
 
     class Impersonator(NativeLauncher):
         pass
