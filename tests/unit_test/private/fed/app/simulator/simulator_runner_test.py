@@ -330,15 +330,17 @@ def test_local_failure_does_not_send_end_run_to_healthy_clients(
     assert runner.clients_failed_end_run == ({"site-1"} if end_run_for_all else set())
 
 
-@pytest.mark.parametrize("finalizer_fails", [False, True])
-def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boundary, finalizer_fails):
+@pytest.mark.parametrize("finalizer_outcome", ["success", "error", "earlier-fatal"])
+def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boundary, finalizer_outcome):
     runner, clients, lock, client, process, conn = client_task_boundary
     client.simulate_running = False
     runner.run_client_index = -1
     conn.send.side_effect = BrokenPipeError("task connection failed")
     connections = [Mock(), Mock(), Mock()]
     for name, connection in zip(("site-2", "site-3", "site-1"), connections):
-        connection.recv.side_effect = [True, name, finalizer_fails and name == "site-1"]
+        shutdown_failed = finalizer_outcome == "error" and name == "site-1"
+        fatal_error = finalizer_outcome != "success" and name == "site-1"
+        connection.recv.side_effect = [True, None if shutdown_failed else name, fatal_error]
     runner._create_connection.side_effect = [conn, *connections]
 
     runner.run_client_thread(1, None, lock, True)
@@ -353,6 +355,7 @@ def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boun
         ("site-3", str(RunnerTask.END_RUN)),
         ("site-1", str(RunnerTask.END_RUN)),
     ]
+    finalizer_fails = finalizer_outcome == "error"
     assert runner.clients_finished_end_run == (
         {"site-2", "site-3"} if finalizer_fails else {"site-1", "site-2", "site-3"}
     )
@@ -362,8 +365,54 @@ def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boun
     assert not any(c.simulate_running for c in clients)
 
 
+def test_failed_worker_end_run_ack_is_not_finalized_again(client_task_boundary):
+    runner, clients, lock, client, process, conn = client_task_boundary
+    client.simulate_running = False
+    runner.run_client_index = -1
+    conn.recv.side_effect = [True, "site-1", True]
+    connections = [Mock(), Mock(), Mock()]
+    for name, connection in zip(("site-2", "site-3", "site-1"), connections):
+        connection.recv.side_effect = [True, name, False]
+    # The last connection makes a duplicate launch complete on the buggy code,
+    # so the regression fails on the launch sequence rather than timing out.
+    runner._create_connection.side_effect = [conn, *connections]
+
+    runner.run_client_thread(2, None, lock, True)
+
+    launches = simulator_runner_module.popen_in_new_session.call_args_list
+    assert [
+        (call.args[0][call.args[0].index("--client") + 1], call.args[0][call.args[0].index("--task_name") + 1])
+        for call in launches
+    ] == [
+        ("site-1", str(RunnerTask.TASK_EXEC)),
+        # A fatal worker's shutdown ack must not put healthy sites in END_RUN.
+        ("site-2", str(RunnerTask.TASK_EXEC)),
+        ("site-3", str(RunnerTask.END_RUN)),
+    ]
+    assert runner.fatal_clients == {"site-1"}
+    assert runner.clients_finished_end_run == {"site-1", "site-2", "site-3"}
+    assert not runner.clients_failed_end_run
+    assert process.wait.call_count == 3
+    assert not any(c.simulate_running for c in clients)
+
+
+@pytest.mark.parametrize("reported_client", [None, "site-2", EOFError("truncated outcome")])
+def test_failed_worker_requires_complete_matching_end_run_ack(client_task_boundary, reported_client):
+    runner, clients, lock, client, process, conn = client_task_boundary
+    runner.federated_clients = clients[:1]
+    client.simulate_running = False
+    runner.run_client_index = -1
+    conn.recv.side_effect = [True, reported_client, True]
+
+    runner.run_client_thread(2, None, lock, False)
+
+    assert runner.fatal_clients == {"site-1"}
+    assert not runner.clients_finished_end_run
+    assert not client.simulate_running
+
+
 @pytest.mark.parametrize("final_reply", [EOFError("truncated outcome"), True])
-def test_partial_or_fatal_worker_reply_is_not_completed(client_task_boundary, final_reply):
+def test_worker_end_run_ack_requires_complete_reply(client_task_boundary, final_reply):
     runner, clients, lock, client, process, conn = client_task_boundary
     runner.federated_clients = clients[:1]
     client.simulate_running = False
@@ -372,7 +421,7 @@ def test_partial_or_fatal_worker_reply_is_not_completed(client_task_boundary, fi
 
     runner.run_client_thread(2, None, lock, False)
 
-    assert not runner.clients_finished_end_run
+    assert runner.clients_finished_end_run == ({"site-1"} if final_reply is True else set())
     assert runner.fatal_clients == {"site-1"}
     assert not client.simulate_running
 
@@ -416,6 +465,34 @@ def test_bookkeeping_error_releases_reservation_and_is_logged(client_scheduler, 
     runner.run_client_thread(1, None, lock, False)
     assert "completion bookkeeping failed" in caplog.text
     assert runner.fatal_clients == {"site-1"}
+    assert not any(c.simulate_running for c in clients)
+
+
+def test_outer_bookkeeping_error_preserves_confirmed_shutdown(client_scheduler, monkeypatch):
+    runner, clients, lock = client_scheduler
+
+    class FailsOnce(set):
+        def add(self, name):
+            if not self:
+                super().add(name)
+                raise RuntimeError("failure accounting interrupted")
+            super().add(name)
+
+    runner.fatal_clients = FailsOnce()
+
+    def task(client, *args, task_name, **kwargs):
+        if client is clients[0]:
+            return True, client.client_name
+        assert task_name == RunnerTask.END_RUN
+        runner.clients_finished_end_run.add(client.client_name)
+        return True, None
+
+    monkeypatch.setattr(runner, "do_one_task", task)
+    runner.run_client_thread(1, None, lock, True)
+
+    assert runner.clients_finished_end_run == {"site-1", "site-2"}
+    assert runner.fatal_clients == {"site-2"}
+    assert not runner.clients_failed_end_run
     assert not any(c.simulate_running for c in clients)
 
 
@@ -965,6 +1042,11 @@ class TestSimulatorRunner:
             "readiness-error",
             "end-run-not-ready",
             "earlier-fatal",
+            "end-run-panic",
+            "earlier-fatal-end-run-panic",
+            "background-panic",
+            "end-run-panic-new-context",
+            "end-run-writer-panic",
         ],
     )
     def test_worker_checks_actual_end_run_dispatch_context(self, monkeypatch, caplog, task_name, failure_event):
@@ -984,6 +1066,25 @@ class TestSimulatorRunner:
                     raise OSError("could not write final artifact")
                 if event_type == EventType.END_RUN and failure_event == "end-run-not-ready":
                     raise NotReadyToEndRun("END_RUN handler did not finish")
+                if event_type == EventType.END_RUN and failure_event in (
+                    "end-run-panic",
+                    "earlier-fatal-end-run-panic",
+                ):
+                    self.system_panic("could not write final artifact", fl_ctx)
+                if event_type == EventType.END_RUN and failure_event == "end-run-panic-new-context":
+                    with engine.new_context() as handler_ctx:
+                        self.system_panic("could not write final artifact", handler_ctx)
+                if event_type == EventType.END_RUN and failure_event in ("background-panic", "end-run-writer-panic"):
+
+                    def delegated_panic():
+                        if failure_event == "end-run-writer-panic":
+                            self.system_panic("could not write final artifact", fl_ctx)
+                        else:
+                            with engine.new_context() as background_ctx:
+                                self.system_panic("training monitor failed", background_ctx)
+
+                    with ThreadGroup() as workers:
+                        workers.start(delegated_panic)
 
         clock = isolate_time(monkeypatch, tbi_module)
         clock.time = Mock(side_effect=[0, 6])
@@ -993,6 +1094,7 @@ class TestSimulatorRunner:
         client_runner.running_tasks = {}
         client_runner.task_lock = threading.Lock()
         client_runner._run_abort_requested = True
+        client_runner._end_run_state = threading.local()
         client_runner.get_positive_float_var = lambda name, default: default
         client_runner.log_info = Mock()
         client_runner.log_debug = Mock()
@@ -1005,7 +1107,7 @@ class TestSimulatorRunner:
             engine=engine,
             private_stickers={
                 FLContextKey.RUNNER: client_runner,
-                FLContextKey.FATAL_SYSTEM_ERROR: failure_event == "earlier-fatal",
+                FLContextKey.FATAL_SYSTEM_ERROR: failure_event in ("earlier-fatal", "earlier-fatal-end-run-panic"),
             },
         )
         contexts = []
@@ -1017,15 +1119,23 @@ class TestSimulatorRunner:
 
         engine.new_context.side_effect = new_context
         finalizer = Finalizer()
-        engine.fire_event.side_effect = lambda event, ctx: fire_event_to_components(event, [finalizer], ctx)
+        engine.fire_event.side_effect = lambda event, ctx: fire_event_to_components(
+            event, [client_runner, finalizer], ctx
+        )
         client = SimpleNamespace(client_name="site-1", run_manager=engine)
 
         _, stop_run, end_run_client, fatal_error = worker.do_one_task(client, Namespace(task_name=task_name))
 
-        handler_fails = failure_event not in (None, "readiness-flag", "readiness-exception", "earlier-fatal")
+        handler_fails = failure_event not in (
+            None,
+            "readiness-flag",
+            "readiness-exception",
+            "earlier-fatal",
+            "background-panic",
+        )
         assert stop_run
         assert end_run_client == (None if handler_fails else "site-1")
-        assert fatal_error is (handler_fails or failure_event == "earlier-fatal")
+        assert fatal_error is (handler_fails or failure_event in ("earlier-fatal", "background-panic"))
         if failure_event == "earlier-fatal":
             assert "END_RUN event handlers failed" not in caplog.text
         assert not contexts[0].get_prop(FLContextKey.EXCEPTIONS)  # The worker's outer context cannot see the failure.
