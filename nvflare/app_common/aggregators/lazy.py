@@ -53,6 +53,10 @@ class LazyAggregator(Aggregator):
         Using the LazyAggregator, the updates from clients are simply added to a queue quickly.
         The actual "accept" processing is done in a separate thread that processes the queued updates sequentially.
 
+        After an aggregation wait raises TimeoutError or RuntimeError, this instance cannot be reused.
+        Terminate the workflow and discard the instance; do not reset it to resume training. An accept
+        already executing in the worker can still finish and mutate the underlying aggregator.
+
         Args:
             aggregator_id: component ID of the real aggregator
             accept_timeout: max amount of time to wait for queued accepts to finish. Expiry raises

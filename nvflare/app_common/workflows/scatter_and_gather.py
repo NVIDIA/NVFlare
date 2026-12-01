@@ -36,6 +36,13 @@ from nvflare.widgets.info_collector import GroupInfoCollector, InfoCollector
 
 
 class ScatterAndGather(Controller):
+    """Collect and aggregate training results with explicit round closure.
+
+    Subclasses overriding control_flow must call _open_round() before dispatching each round,
+    _aggregate_train_results(fl_ctx, abort_signal) to wait for active acceptance and close the round,
+    and _close_round() on exit. Closing for abort, stop, or cleanup does not wait for acceptance.
+    """
+
     def __init__(
         self,
         min_clients: int = 1000,
@@ -154,7 +161,7 @@ class ScatterAndGather(Controller):
         self._global_weights = make_model_learnable({}, {})
         self._current_round = None
         self._train_result_lock = RLock()
-        self._closed_round = None
+        self._round_open = True
 
         # Track failed clients for dynamic ignore_result_error mode
         self._current_failed_clients = set()
@@ -170,7 +177,7 @@ class ScatterAndGather(Controller):
 
     def start_controller(self, fl_ctx: FLContext) -> None:
         with self._train_result_lock:
-            self._closed_round = None
+            self._round_open = True
         self.log_info(fl_ctx, "Initializing ScatterAndGather workflow for Federated Averaging.")
         self._phase = AppConstants.PHASE_INIT
 
@@ -303,7 +310,9 @@ class ScatterAndGather(Controller):
                     return
 
                 self.log_info(fl_ctx, "Start aggregation.")
-                aggr_result = self._aggregate_train_results(fl_ctx)
+                aggr_result = self._aggregate_train_results(fl_ctx, abort_signal)
+                if self._check_abort_signal(fl_ctx, abort_signal):
+                    return
                 self.fire_event_with_data(
                     AppEventType.AFTER_AGGREGATION, fl_ctx, AppConstants.AGGREGATION_RESULT, aggr_result
                 )
@@ -359,32 +368,45 @@ class ScatterAndGather(Controller):
 
     def _open_round(self):
         with self._train_result_lock:
-            self._closed_round = None
+            self._round_open = True
 
     def _close_round(self):
-        # Wait for the complete acceptance callback, including its extension events.
-        with self._train_result_lock:
-            self._closed_round = self._current_round if self._current_round is not None else self._start_round
+        # Abort/stop must not wait for an acceptance function or event handler stalled on I/O.
+        self._round_open = False
 
     def _is_round_closed(self):
-        return self._phase == AppConstants.PHASE_FINISHED or self._closed_round is not None
+        return self._phase == AppConstants.PHASE_FINISHED or not self._round_open
 
-    def _aggregate_train_results(self, fl_ctx: FLContext) -> Shareable:
+    def _aggregate_train_results(self, fl_ctx: FLContext, abort_signal: Signal = None) -> Shareable:
         """Close result acceptance before aggregation events or accumulator reset.
 
         Workflows overriding control_flow should call _open_round before dispatching each round
         and use this method to aggregate training results.
         Extension callbacks and aggregation run without holding the acceptance lock.
+        On abort or stop, return an empty Shareable; callers must check _check_abort_signal
+        immediately afterward and exit before processing the result.
         """
-        self._close_round()
+        abort_signal = abort_signal or fl_ctx.get_run_abort_signal()
+        while True:
+            if self._check_abort_signal(fl_ctx, abort_signal):
+                return Shareable()
+            if self._train_result_lock.acquire(timeout=0.1):
+                break
+        try:
+            if self._check_abort_signal(fl_ctx, abort_signal):
+                return Shareable()
+            self._close_round()
+        finally:
+            self._train_result_lock.release()
         fl_ctx.set_prop(AppConstants.NUM_REJECTED_RESULTS, self._current_num_rejected, private=True, sticky=False)
         self.fire_event(AppEventType.BEFORE_AGGREGATION, fl_ctx)
+        if self._check_abort_signal(fl_ctx, abort_signal):
+            return Shareable()
         return self.aggregator.aggregate(fl_ctx)
 
     def stop_controller(self, fl_ctx: FLContext):
-        with self._train_result_lock:
-            self._close_round()
-            self._phase = AppConstants.PHASE_FINISHED
+        self._phase = AppConstants.PHASE_FINISHED
+        self._close_round()
 
     def handle_event(self, event_type: str, fl_ctx: FLContext):
         super().handle_event(event_type, fl_ctx)
@@ -439,6 +461,9 @@ class ScatterAndGather(Controller):
         Returns:
             True if the result was accepted, False if it was rejected (error ignored or panic triggered).
         """
+        if self._is_round_closed():
+            fl_ctx.set_prop(AppConstants.AGGREGATION_ACCEPTED, False, private=True, sticky=False)
+            return False
         with self._train_result_lock:
             if self._is_round_closed():
                 self.log_info(
@@ -491,7 +516,9 @@ class ScatterAndGather(Controller):
 
         contribution_round = result.get_cookie(AppConstants.CONTRIBUTION_ROUND)
         if contribution_round != self._current_round:
-            self.log_info(
+            if not is_unknown_task:
+                self._current_num_rejected += 1
+            self.log_warning(
                 fl_ctx,
                 f"Ignoring contribution from {client_name} for round {contribution_round}: "
                 f"current round is {self._current_round}.",
@@ -516,10 +543,10 @@ class ScatterAndGather(Controller):
         return accepted
 
     def _check_abort_signal(self, fl_ctx, abort_signal: Signal):
-        if abort_signal.triggered:
-            self._close_round()
+        if self._phase == AppConstants.PHASE_FINISHED or (abort_signal and abort_signal.triggered):
             self._phase = AppConstants.PHASE_FINISHED
-            self.log_info(fl_ctx, f"Abort signal received. Exiting at round {self._current_round}.")
+            self._close_round()
+            self.log_info(fl_ctx, f"Training stopped. Exiting at round {self._current_round}.")
             return True
         return False
 

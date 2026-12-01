@@ -17,9 +17,22 @@ round starts, and only results with that round's contribution cookie can reach t
 This behavior applies to every aggregator configured with ``ScatterAndGather`` and
 ``ScatterAndGatherScaffold``.
 
+Abort, stop, and exception cleanup close acceptance without waiting for an active callback.
+Only normal aggregation waits for the workflow's acceptance lock, and that wait responds to abort or stop.
+Already executing acceptance functions and event handlers must finish or handle their own cancellation.
+
 Subclasses that override ``control_flow`` should call ``_open_round()`` before dispatching each round,
-use ``_aggregate_train_results(fl_ctx)`` to close the round and aggregate, and call ``_close_round()``
+use ``_aggregate_train_results(fl_ctx, abort_signal)`` to close the round and aggregate, and call ``_close_round()``
 when leaving the workflow, including on abort or exception.
+The aggregation helper returns an empty ``Shareable`` on abort or stop; check ``_check_abort_signal``
+immediately afterward and exit before processing the result.
+
+The research controllers
+:github_nvflare_link:`ScatterAndGatherFedSM <research/fed-sm/jobs/fedsm_prostate/app/custom/workflows/scatter_and_gather_fedsm.py>`
+and
+:github_nvflare_link:`ScatterAndGatherAutoFedRL <research/auto-fed-rl/src/autofedrl/autofedrl_scatter_and_gather.py>`
+override their training loops and have not adopted these helpers. They retain their existing
+late-result limitation; the round-closure guarantees above require adopting the helper contract.
 
 Trainer
 ^^^^^^^

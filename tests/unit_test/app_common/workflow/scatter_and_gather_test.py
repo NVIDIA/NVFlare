@@ -67,6 +67,99 @@ class _MeanAggregator(Aggregator):
 
 
 @pytest.mark.parametrize("controller_type", [ScatterAndGather, ScatterAndGatherScaffold])
+@pytest.mark.parametrize("pause_at", ["accept", "before_contribution", "after_contribution"])
+@pytest.mark.parametrize("exit_path", ["abort_in_broadcast", "abort_in_aggregation", "stop", "exception"])
+def test_stalled_accept_does_not_block_workflow_exit(monkeypatch, controller_type, pause_at, exit_path):
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = [Client("site-1", "token")]
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    controller = controller_type(min_clients=1, num_rounds=1)
+    controller._engine = engine
+    controller._global_weights = make_model_learnable({"w": np.zeros(1)}, {})
+    controller._global_ctrl_weights = {"w": np.zeros(1)}
+    controller.shareable_gen = FullModelShareableGenerator()
+    controller.aggregator = Mock(spec=Aggregator)
+    controller.persistor = Mock(spec=LearnablePersistor)
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+    lock = ObservedLock(RLock())
+    monkeypatch.setattr(controller, "_train_result_lock", lock)
+    entered, release, broadcast_release, done, stopped, late_done = (Event() for _ in range(6))
+    signal = Signal()
+    result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
+    result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+    client_task = ClientTask(Client("site-1", "token"), Task("train", result))
+    client_task.result = result
+    late_accepted = []
+
+    def pause():
+        entered.set()
+        release.wait()
+
+    def accept(*args):
+        if pause_at == "accept":
+            pause()
+        return True
+
+    def event(event_type, ctx):
+        if (pause_at == "before_contribution" and event_type == AppEventType.BEFORE_CONTRIBUTION_ACCEPT) or (
+            pause_at == "after_contribution" and event_type == AppEventType.AFTER_CONTRIBUTION_ACCEPT
+        ):
+            pause()
+
+    controller.aggregator.accept.side_effect = accept
+    engine.fire_event.side_effect = event
+
+    with ThreadGroup(release, broadcast_release) as workers:
+
+        def broadcast(**kwargs):
+            workers.start(controller._process_train_result, client_task, fl_ctx)
+            assert entered.wait(5), "acceptance did not reach the blocked operation"
+            if exit_path == "abort_in_broadcast":
+                broadcast_release.wait()
+            elif exit_path == "exception":
+                raise RuntimeError("broadcast failed")
+
+        def run():
+            try:
+                controller.control_flow(signal, fl_ctx)
+            finally:
+                done.set()
+
+        def stop():
+            controller.stop_controller(fl_ctx)
+            stopped.set()
+
+        def late():
+            late_accepted.append(controller._accept_train_result("site-2", result, fl_ctx, is_unknown_task=True))
+            late_done.set()
+
+        monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+        workers.start(run)
+        assert entered.wait(5), "acceptance never started"
+        if exit_path in ("abort_in_aggregation", "stop"):
+            assert lock.blocked.wait(5), "aggregation did not wait for the active acceptance"
+        if exit_path.startswith("abort"):
+            signal.trigger(True)
+            broadcast_release.set()
+        elif exit_path == "stop":
+            workers.start(stop)
+            assert stopped.wait(5), "stop waited for the stalled acceptance"
+
+        assert done.wait(5), "workflow exit waited for the stalled acceptance"
+        assert not release.is_set(), "test released acceptance before observing workflow exit"
+        controller.aggregator.aggregate.assert_not_called()
+        controller.persistor.save.assert_not_called()
+        workers.start(late)
+        assert late_done.wait(5), "a closed-round result waited for the stalled acceptance"
+        assert late_accepted == [False]
+
+    assert panic.call_count == (1 if exit_path == "exception" else 0)
+    if pause_at == "before_contribution":
+        controller.aggregator.accept.assert_not_called()
+
+
+@pytest.mark.parametrize("controller_type", [ScatterAndGather, ScatterAndGatherScaffold])
 @pytest.mark.parametrize("timed_out", [False, True])
 def test_lazy_aggregation_requires_completed_acceptance(monkeypatch, controller_type, timed_out):
     from nvflare.app_common.aggregators import lazy as lazy_module
@@ -330,7 +423,8 @@ def test_aggregation_waits_for_in_flight_result_callback(monkeypatch, pause_at):
 
 
 @pytest.mark.parametrize("bad_round", [0, 2, None, "1"])
-def test_workflow_rejects_wrong_round_before_custom_aggregator(bad_round):
+@pytest.mark.parametrize("unknown", [False, True])
+def test_workflow_rejects_wrong_round_before_custom_aggregator(bad_round, unknown, caplog):
     engine = Mock(spec=ServerEngineSpec)
     fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
     controller = ScatterAndGather()
@@ -343,14 +437,18 @@ def test_workflow_rejects_wrong_round_before_custom_aggregator(bad_round):
     result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
     result.add_cookie(AppConstants.CONTRIBUTION_ROUND, bad_round)
 
-    assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=True)
+    assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
     controller.aggregator.accept.assert_not_called()
     assert fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED) is False
+    assert controller._current_num_rejected == int(not unknown)
+    assert any(record.levelname == "WARNING" and "current round is 1" in record.message for record in caplog.records)
 
     result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
     controller.aggregator.accept.return_value = True
     assert controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=True)
     controller.aggregator.accept.assert_called_once()
+    controller._aggregate_train_results(fl_ctx)
+    assert fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS) == int(not unknown)
 
 
 def test_closed_round_stays_closed_until_next_round_opens():
@@ -429,6 +527,7 @@ def test_closed_round_ignores_results_and_errors(monkeypatch, return_code, unkno
 
 def test_scaffold_closes_round_before_aggregation(monkeypatch):
     engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = [Client("site-1", "token-1"), Client("site-2", "token-2")]
     fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
     persistor = Mock(spec=LearnablePersistor)
     persistor.load.return_value = make_model_learnable({"w": np.zeros(1)}, {})
@@ -491,6 +590,67 @@ def test_scaffold_closes_round_before_aggregation(monkeypatch):
     assert accept.call_count == 3
     np.testing.assert_allclose(np.array(saved).reshape(2), [1.0, 5.0])
     assert controller._phase == AppConstants.PHASE_FINISHED
+
+
+def test_scaffold_resets_rejected_results_and_failed_clients_each_round(monkeypatch):
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = [Client("site-1", "token-1"), Client("site-2", "token-2")]
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    persistor = Mock(spec=LearnablePersistor)
+    persistor.load.return_value = make_model_learnable({"w": np.zeros(1)}, {})
+    aggregator = InTimeAccumulateWeightedAggregator(
+        expected_data_kind={
+            AppConstants.MODEL_WEIGHTS: DataKind.WEIGHTS,
+            AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DataKind.WEIGHT_DIFF,
+        }
+    )
+    aggregator.handle_event(EventType.START_RUN, fl_ctx)
+    components = {
+        "aggregator": aggregator,
+        "persistor": persistor,
+        "shareable_generator": FullModelShareableGenerator(),
+    }
+    engine.get_component.side_effect = components.get
+    controller = ScatterAndGatherScaffold(
+        min_clients=1, num_rounds=2, persistor_id="persistor", snapshot_every_n_rounds=0
+    )
+    controller.initialize(fl_ctx)
+    controller._current_num_targets = 2
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+    rejected, failed = [], []
+
+    def broadcast(**kwargs):
+        current = controller._current_round
+        if current == 0:
+            error = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
+            error.set_return_code(ReturnCode.EXECUTION_EXCEPTION)
+            assert not controller._accept_train_result("site-2", error, fl_ctx)
+        result = DXO(
+            DataKind.COLLECTION,
+            {
+                AppConstants.MODEL_WEIGHTS: DXO(DataKind.WEIGHTS, {"w": np.ones(1)}),
+                AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DXO(DataKind.WEIGHT_DIFF, {"w": np.zeros(1)}),
+            },
+        ).to_shareable()
+        result.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        result.add_cookie(AppConstants.CONTRIBUTION_ROUND, current)
+        assert controller._accept_train_result("site-1", result, fl_ctx)
+
+    def event(event_type, ctx):
+        if event_type == AppEventType.BEFORE_AGGREGATION:
+            rejected.append(ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS))
+            failed.append(set(controller._current_failed_clients))
+
+    engine.fire_event.side_effect = event
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert rejected == [1, 0]
+    assert failed == [{"site-2"}, set()]
+    assert controller._current_num_targets == 2
+    assert persistor.save.call_count == 2
 
 
 def test_shape_rejection_keeps_broadcast_open_for_later_valid_result(monkeypatch):

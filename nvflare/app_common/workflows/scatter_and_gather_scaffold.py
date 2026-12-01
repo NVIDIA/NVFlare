@@ -160,6 +160,10 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                     result_received_cb=self._process_train_result,
                 )
 
+                self._current_failed_clients = set()
+                self._current_num_targets = len(self._engine.get_clients())
+                self._current_num_rejected = 0
+
                 self.broadcast_and_wait(
                     task=train_task,
                     min_responses=self._min_clients,
@@ -171,7 +175,9 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
-                aggr_result = self._aggregate_train_results(fl_ctx)
+                aggr_result = self._aggregate_train_results(fl_ctx, abort_signal)
+                if self._check_abort_signal(fl_ctx, abort_signal):
+                    return
 
                 # extract aggregated weights and controls
                 collection_dxo = from_shareable(aggr_result)
