@@ -21,7 +21,7 @@ from nvflare.apis.fl_constant import ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.abstract.aggregator import Aggregator
-from nvflare.app_common.aggregators.dxo_aggregator import DXOAggregator
+from nvflare.app_common.aggregators.dxo_aggregator import DXOAggregator, _AcceptStatus
 from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey
 from nvflare.app_common.app_constant import AppConstants
 
@@ -248,9 +248,9 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             has_rejected = False
             for key, sub_dxo in dxos.items():
                 status = self.dxo_aggregators[key]._check_accept(sub_dxo, contributor_name, contribution_round, fl_ctx)
-                if status == "rejected":
+                if status == _AcceptStatus.REJECTED:
                     has_rejected = True
-                elif status == "zero_steps":
+                elif status == _AcceptStatus.ZERO_STEPS:
                     has_zero_steps = True
             if has_rejected:
                 if not is_unknown_task:
