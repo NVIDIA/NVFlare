@@ -19,8 +19,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 
-from nvflare.apis.client import Client
+from nvflare.apis.client import Client, ClientPropKey
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import (
     ConnPropKey,
@@ -1229,6 +1230,45 @@ class TestFederatedServer:
             assert result.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
             assert "disabled" in result.get_header(MessageHeaderKey.ERROR)
             assert "token" not in server.client_manager.clients
+
+    def test_heartbeat_after_restart_restores_org_from_direct_mtls_peer(self):
+        with patch("nvflare.private.fed.server.fed_server.ServerEngine"):
+            server = FederatedServer(
+                project_name="project_name",
+                min_num_clients=1,
+                max_num_clients=10,
+                cmd_modules=None,
+                heart_beat_timeout=600,
+                args=MagicMock(),
+                secure_train=False,
+                snapshot_persistor=MagicMock(),
+            )
+            server.server_state = HotState()
+            private_key, public_key = generate_keys()
+            cert = generate_cert(Identity("site-a", org="org_a"), Identity("root"), private_key, public_key)
+            connection = MagicMock()
+            connection.connector.params = {DriverParams.SCHEME.value: "grpcs"}
+            connection.get_conn_properties.return_value = {
+                DriverParams.PEER_CERT.value: cert.public_bytes(serialization.Encoding.DER)
+            }
+            request = new_cell_message(
+                {
+                    MessageHeaderKey.ORIGIN: "site-a",
+                    CellMessageHeaderKeys.TOKEN: "token-from-before-restart",
+                    CellMessageHeaderKeys.SSID: "ssid",
+                    CellMessageHeaderKeys.CLIENT_NAME: "site-a",
+                    CellMessageHeaderKeys.PROJECT_NAME: "project_name",
+                    CellMessageHeaderKeys.JOB_IDS: [],
+                },
+                Shareable(),
+            )
+            request.set_prop(MessagePropKey.ENDPOINT, Endpoint("site-a"))
+            request.set_prop(MessagePropKey.CONNECTION, connection)
+
+            server.client_heartbeat(request)
+
+            client = server.client_manager.clients["token-from-before-restart"]
+            assert client.get_prop(ClientPropKey.ORG) == "org_a"
 
     def test_process_job_failure_compatibility_entry_point(self):
         server = object.__new__(FederatedServer)
