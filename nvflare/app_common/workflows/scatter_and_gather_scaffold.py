@@ -130,6 +130,7 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 self.log_info(fl_ctx, f"Round {self._current_round} started.")
                 fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
                 fl_ctx.set_prop(AppConstants.CURRENT_ROUND, self._current_round, private=True, sticky=True)
+                self._open_round()
                 self.fire_event(AppEventType.ROUND_STARTED, fl_ctx)
 
                 # Create train_task
@@ -170,8 +171,7 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
-                self.fire_event(AppEventType.BEFORE_AGGREGATION, fl_ctx)
-                aggr_result = self.aggregator.aggregate(fl_ctx)
+                aggr_result = self._aggregate_train_results(fl_ctx)
 
                 # extract aggregated weights and controls
                 collection_dxo = from_shareable(aggr_result)
@@ -237,3 +237,5 @@ class ScatterAndGatherScaffold(ScatterAndGather):
             error_msg = f"Exception in ScatterAndGatherScaffold control_flow: {secure_format_exception(e)}"
             self.log_exception(fl_ctx, error_msg)
             self.system_panic(error_msg, fl_ctx)
+        finally:
+            self._close_round()

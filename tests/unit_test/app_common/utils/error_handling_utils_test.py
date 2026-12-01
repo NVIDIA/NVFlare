@@ -529,6 +529,7 @@ class TestScatterAndGatherUnknownTaskHandling:
         controller.fire_event = MagicMock()
 
         result = self._create_mock_result(ReturnCode.OK)
+        result.get_cookie.return_value = 1
         fl_ctx = self._create_mock_fl_ctx()
 
         accepted = controller._accept_train_result(

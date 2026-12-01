@@ -1107,6 +1107,7 @@ class TestScatterAndGatherResultAdmission:
         task = Task(name=AppConstants.TASK_TRAIN, data=Shareable())
         client_task = ClientTask(client=Client("site-1", "token"), task=task)
         result = Shareable({"model": "unchanged"})
+        result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
         client_task.result = result
 
         assert controller._process_train_result(client_task, fl_ctx) is None

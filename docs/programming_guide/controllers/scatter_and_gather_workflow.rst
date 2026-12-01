@@ -10,6 +10,17 @@ At the core, the ``control_flow`` of :class:`nvflare.app_common.workflows.scatte
 .. image:: ../../resources/fed_sag_round.png
     :height: 400px
 
+At the end of result collection, the workflow waits for any active contribution-acceptance callback
+to finish and closes the round before firing ``BEFORE_AGGREGATION``. Results arriving after closure
+are ignored, including during aggregation, persistence, and reset. Acceptance reopens when the next
+round starts, and only results with that round's contribution cookie can reach the aggregator.
+This behavior applies to every aggregator configured with ``ScatterAndGather`` and
+``ScatterAndGatherScaffold``.
+
+Subclasses that override ``control_flow`` should call ``_open_round()`` before dispatching each round,
+use ``_aggregate_train_results(fl_ctx)`` to close the round and aggregate, and call ``_close_round()``
+when leaving the workflow, including on abort or exception.
+
 Trainer
 ^^^^^^^
 A :class:`Trainer<nvflare.app_common.executors.trainer.Trainer>` is a type of :class:`Executor<nvflare.apis.executor.Executor>` in NVIDIA FLARE.
