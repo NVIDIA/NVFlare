@@ -29,6 +29,32 @@ Exit code ``4`` means the package path or package format is invalid.
 Below are the scripts to run the preflight check on each type of site and the possible problems that may be reported.
 
 
+.. _pki_doctor:
+
+Check startup-kit credentials with PKI Doctor
+---------------------------------------------
+
+Run PKI Doctor before starting a server, client, or admin console. Pass the
+package directory containing ``startup/``.
+
+.. code-block:: shell
+
+    nvflare pki doctor -p /path/to/startup_kit
+    nvflare pki doctor -p /path/to/startup_kit --format json
+
+Doctor shares credential validation with preflight. It reports the affected
+material, what failed, and how to correct it. For a server package, look for
+the separate job CA check to see whether the server can use it to issue job
+credentials. A job CA warning flags secure job deployment separately from
+startup credential readiness. For a provider-backed admin package, Doctor checks local
+configuration and trust material without opening a browser or requesting
+a certificate.
+
+Doctor checks local credentials only. Port binding, server connectivity, and
+startup readiness require a full preflight check. Doctor exits with code
+``0`` when the required credential checks pass, ``1`` when one fails,
+and ``4`` for an invalid package path or format.
+
 Preflight check on server site
 ------------------------------
 

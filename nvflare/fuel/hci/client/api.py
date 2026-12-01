@@ -39,7 +39,7 @@ from nvflare.apis.signal import Signal
 from nvflare.apis.streaming import ConsumerFactory, ObjectProducer, StreamableEngine, StreamContext
 from nvflare.apis.utils.decomposers import flare_decomposers
 from nvflare.app_common.streamers.file_streamer import FileStreamer
-from nvflare.fuel.common.excepts import ConfigError
+from nvflare.fuel.common.excepts import AdminCertAcquisitionError, ConfigError
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
@@ -65,6 +65,7 @@ from nvflare.fuel.hci.proto import (
 from nvflare.fuel.hci.reg import CommandEntry, CommandModule, CommandRegister
 from nvflare.fuel.hci.table import Table
 from nvflare.fuel.sec.admin_cert_provider import (
+    AdminCertProviderError,
     get_admin_cert_renewal_window,
     obtain_admin_cert_files,
     validate_admin_cert_provider_config,
@@ -431,7 +432,10 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
                 root_ca_file=self.ca_cert,
             )
         except Exception as ex:
-            raise ConfigError(f"failed to obtain admin certificate: {secure_format_exception(ex)}") from ex
+            reason = ex.code if isinstance(ex, AdminCertProviderError) else "issuance_failed"
+            raise AdminCertAcquisitionError(
+                f"failed to obtain admin certificate: {secure_format_exception(ex)}", reason
+            ) from ex
 
         self.admin_cert_files = new_files
         self.client_cert = new_files.client_cert

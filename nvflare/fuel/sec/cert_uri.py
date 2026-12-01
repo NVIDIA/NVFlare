@@ -41,6 +41,10 @@ CELL_URI_KIND = "cell"  # leaf: an FQCN the certificate may claim in cellnet (wi
 JOB_CA_URI_VALUE = "job"
 
 
+class CertURIValidationError(ValueError):
+    """Invalid NVFlare URI SAN, with a reason safe to report without the URI."""
+
+
 def cert_uri(kind: str, value: str) -> str:
     return f"{_V1_PREFIX}{kind}/{quote(value, safe='')}"
 
@@ -56,12 +60,12 @@ def uri_general_names(uris: Iterable[str]) -> List[x509.UniformResourceIdentifie
 def parse_admin_study_uri(uri: str) -> str:
     """Validate a study URI and return its study; the project label is informational."""
     if not uri.startswith(ADMIN_STUDY_URI_PREFIX):
-        raise ValueError("unsupported study URI")
+        raise CertURIValidationError("unsupported study URI")
     project, separator, study = uri[len(ADMIN_STUDY_URI_PREFIX) :].partition("/study/")
     if not separator or not re.fullmatch(r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+", project):
-        raise ValueError("malformed study URI: invalid project URI segment")
+        raise CertURIValidationError("malformed study URI: invalid project URI segment")
     if study == DEFAULT_STUDY or name_check(study, "study")[0]:
-        raise ValueError("malformed study URI: invalid study name")
+        raise CertURIValidationError("malformed study URI: invalid study name")
     return study
 
 
@@ -80,13 +84,13 @@ def cert_uri_values(cert: x509.Certificate, kind: str) -> List[str]:
         if not uri.startswith(NVFLARE_CERT_URI_ROOT):
             continue
         if not uri.startswith(_V1_PREFIX):
-            raise ValueError(f"unsupported NVFlare certificate URI: {uri}")
+            raise CertURIValidationError("unsupported NVFlare certificate URI")
         if uri.startswith(ADMIN_STUDY_URI_PREFIX):
             parse_admin_study_uri(uri)
             continue
         uri_kind, separator, encoded_value = uri[len(_V1_PREFIX) :].partition("/")
         if not separator or not uri_kind or not encoded_value or "/" in encoded_value:
-            raise ValueError(f"malformed NVFlare certificate URI: {uri}")
+            raise CertURIValidationError("malformed NVFlare certificate URI")
         if uri_kind == kind:
             values.append(unquote(encoded_value))
     return values

@@ -19,6 +19,7 @@ from collections import defaultdict
 from enum import Enum, auto
 from subprocess import TimeoutExpired
 
+from nvflare.tool.cli_output import print_human
 from nvflare.tool.package_checker.check_rule import CHECK_PASSED, CheckResult, CheckRule
 from nvflare.tool.package_checker.utils import run_command_in_subprocess, split_by_len
 
@@ -33,6 +34,7 @@ class CheckStatus(Enum):
 class PackageChecker(ABC):
     def __init__(self):
         self.report = defaultdict(list)
+        self.diagnostics = []
         self.check_len = len("Checks")
         self.problem_len = 80
         self.fix_len = len("How to fix")
@@ -64,8 +66,6 @@ class PackageChecker(ABC):
         return None
 
     def stop_dry_run(self, force: bool = True):
-        from nvflare.tool.cli_output import print_human
-
         # todo: add gracefully shutdown command
         print_human("killing dry run process")
         command = self.get_dry_run_command()
@@ -75,7 +75,7 @@ class PackageChecker(ABC):
         print_human(f"killed dry run process output: {out}")
         print_human(f"killed dry run process err: {err}")
 
-    def check(self) -> CheckStatus:
+    def check(self, *, credentials_only: bool = False) -> CheckStatus:
         """Checks if the package is runnable on the current system.
 
         Returns:
@@ -87,27 +87,34 @@ class PackageChecker(ABC):
         status = CheckStatus.PASS
         try:
             all_passed = True
-            for rule in self.rules:
-                if isinstance(rule, CheckRule):
-                    result: CheckResult = rule(self.package_path, data=None)
+            for entry in self.rules:
+                rules = entry if isinstance(entry, list) else [entry]
+                result = CheckResult()
+                for rule in rules:
+                    if not isinstance(rule, CheckRule) or (credentials_only and not rule.credential_check):
+                        continue
+                    result = rule(self.package_path, data=result.data)
                     self.add_report(rule.name, result.problem, result.solution)
-                    if rule.required and result.problem != CHECK_PASSED:
+                    passed = result.problem == CHECK_PASSED
+                    if result.code:
+                        severity = "info" if passed else ("error" if rule.required else "warning")
+                        self.diagnostics.append(
+                            {
+                                "check": rule.name,
+                                "code": result.code,
+                                "severity": severity,
+                                "message": result.problem,
+                                "hint": result.solution,
+                            }
+                        )
+                    if rule.required and not passed:
                         all_passed = False
-                elif isinstance(rule, list):
-                    result = CheckResult()
-                    # ordered rules
-                    for r in rule:
-                        result = r(self.package_path, data=result.data)
-                        self.add_report(r.name, result.problem, result.solution)
-                        if r.required and result.problem != CHECK_PASSED:
-                            all_passed = False
-                            break
+                        break
 
-            # check dry run
-            if all_passed:
-                status = self.check_dry_run()
-            else:
+            if not all_passed:
                 status = CheckStatus.FAIL
+            elif not credentials_only:
+                status = self.check_dry_run()
         except Exception as e:
             self.add_report(
                 "Package Error",
@@ -178,13 +185,9 @@ class PackageChecker(ABC):
         self.fix_len = max(self.fix_len, len(fix_text))
 
     def _print_line(self):
-        from nvflare.tool.cli_output import print_human
-
         print_human("|" + "-" * (self.check_len + self.problem_len + self.fix_len + 8) + "|")
 
     def _print_row(self, check, problem, fix):
-        from nvflare.tool.cli_output import print_human
-
         print_human(
             "| {check:<{width1}s} | {problems:<{width2}s} | {fix:<{width3}s} |".format(
                 check=check,
@@ -197,8 +200,6 @@ class PackageChecker(ABC):
         )
 
     def print_report(self):
-        from nvflare.tool.cli_output import print_human
-
         total_width = self.check_len + self.problem_len + self.fix_len + 10
         for package_path, results in self.report.items():
             print_human("Checking Package: " + package_path)

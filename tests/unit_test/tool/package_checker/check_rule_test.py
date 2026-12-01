@@ -20,6 +20,7 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
+from nvflare.fuel.sec.cert_uri import job_ca_marker_uri
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 from nvflare.tool.package_checker import ClientPackageChecker, ServerPackageChecker
 from nvflare.tool.package_checker.check_rule import CHECK_PASSED, CheckEndpointCredentials, CheckServerAvailable
@@ -124,3 +125,43 @@ def test_server_accepts_async_scheme_and_checks_credentials(tmp_path, scheme):
         assert checker.check() == CheckStatus.FAIL
     assert "startup/missing.pem" in checker.report[str(tmp_path)][0][1]
     dry_run.assert_not_called()
+
+
+@pytest.mark.parametrize("has_job_ca", [False, True])
+def test_job_ca_readiness_is_advisory_to_server_credentials(tmp_path, has_job_ca):
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    config = {"ssl_root_cert": "rootCA.pem", "ssl_cert": "server.crt", "ssl_private_key": "server.key"}
+    (startup / "fed_server.json").write_text(json.dumps({"servers": [config]}))
+    root_key, root_pub = generate_keys()
+    root = generate_cert(Identity("root"), Identity("root"), root_key, root_pub, ca=True)
+    server_key, server_pub = generate_keys()
+    server = generate_cert(Identity("server"), root.subject, root_key, server_pub)
+    (startup / "rootCA.pem").write_bytes(serialize_cert(root))
+    (startup / "server.crt").write_bytes(serialize_cert(server))
+    (startup / "server.key").write_bytes(serialize_pri_key(server_key))
+    if has_job_ca:
+        job_key, job_pub = generate_keys()
+        job_ca = generate_cert(
+            Identity("job_ca.test"),
+            root.subject,
+            root_key,
+            job_pub,
+            ca=True,
+            ca_path_length=0,
+            uri_names=[job_ca_marker_uri()],
+        )
+        (startup / "job_ca.crt").write_bytes(serialize_cert(job_ca))
+        (startup / "job_ca.key").write_bytes(serialize_pri_key(job_key))
+
+    checker = ServerPackageChecker()
+    checker.init(str(tmp_path))
+    assert checker.check(credentials_only=True) == CheckStatus.PASS
+    diagnostic = checker.diagnostics[0]
+    if has_job_ca:
+        assert diagnostic["code"] == "JOB_CA_READY"
+        assert diagnostic["severity"] == "info"
+    else:
+        assert diagnostic["code"] == "JOB_CA_UNAVAILABLE"
+        assert diagnostic["severity"] == "warning"
+        assert "job_ca.crt / job_ca.key" in diagnostic["message"]

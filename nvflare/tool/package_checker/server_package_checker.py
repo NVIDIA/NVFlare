@@ -17,8 +17,8 @@ import os
 import shutil
 import sys
 
-from .check_rule import CheckAddressBinding, CheckEndpointCredentials, CheckWriting
-from .package_checker import PackageChecker
+from .check_rule import CheckAddressBinding, CheckEndpointCredentials, CheckJobCA, CheckWriting
+from .package_checker import CheckStatus, PackageChecker
 from .utils import SUPPORTED_SCHEMES, NVFlareConfig, NVFlareRole, get_communication_scheme
 
 SERVER_SCRIPT = "nvflare.private.fed.app.server.server_train"
@@ -81,18 +81,9 @@ class ServerPackageChecker(PackageChecker):
 
     def init_rules(self, package_path):
         self.dry_run_timeout = 3
-
-        # Determine the communication scheme
-        scheme = get_communication_scheme(package_path, NVFlareConfig.SERVER)
-
-        if scheme not in SUPPORTED_SCHEMES:
-            raise RuntimeError(
-                f"Communication scheme '{scheme}' is not supported. "
-                f"Supported schemes: {', '.join(SUPPORTED_SCHEMES)}"
-            )
-
         self.rules = [
             CheckEndpointCredentials(NVFlareRole.SERVER),
+            CheckJobCA(),
             CheckAddressBinding(name="Check FL port binding", get_host_and_port_from_package=_get_fl_host_and_port),
             CheckAddressBinding(
                 name="Check admin port binding", get_host_and_port_from_package=_get_admin_host_and_port
@@ -100,6 +91,18 @@ class ServerPackageChecker(PackageChecker):
             CheckWriting(name="Check snapshot storage writable", get_filename_from_package=_get_snapshot_storage_root),
             CheckWriting(name="Check job storage writable", get_filename_from_package=_get_job_storage_root),
         ]
+
+    def check(self, *, credentials_only: bool = False) -> CheckStatus:
+        if not credentials_only:
+            scheme = get_communication_scheme(self.package_path, NVFlareConfig.SERVER)
+            if scheme not in SUPPORTED_SCHEMES:
+                self.add_report(
+                    "Check communication scheme",
+                    f"Communication scheme '{scheme}' is not supported.",
+                    f"Supported schemes: {', '.join(SUPPORTED_SCHEMES)}",
+                )
+                return CheckStatus.FAIL
+        return super().check(credentials_only=credentials_only)
 
     def should_be_checked(self) -> bool:
         startup = os.path.join(self.package_path, "startup")

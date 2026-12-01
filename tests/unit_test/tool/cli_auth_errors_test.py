@@ -21,6 +21,7 @@ import pytest
 
 from nvflare import cli as cli_mod
 from nvflare.cli_exception import CLIException
+from nvflare.fuel.common.excepts import AdminCertAcquisitionError
 from nvflare.fuel.flare_api.api_spec import AuthenticationError, AuthorizationError
 from nvflare.tool import cli_output, cli_schema
 from nvflare.tool.resources import resources_cli
@@ -80,6 +81,47 @@ def test_run_uses_study_specific_auth_hint_in_json_mode(capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["error_code"] == "AUTH_FAILED"
     assert payload["hint"].startswith("Verify the study name or create the study")
+    assert payload["data"]["auth_code"] == "AUTH_UNKNOWN_STUDY"
+
+
+@pytest.mark.parametrize(
+    "reason, code, guidance",
+    [
+        ("invalid_san", "AUTH_ADMIN_INVALID_SAN", "study URI SANs"),
+        ("key_mismatch", "AUTH_ADMIN_KEY_MISMATCH", "same issuance"),
+        ("unknown provider error", "AUTH_ADMIN_ISSUANCE_FAILED", "CA reachability"),
+    ],
+)
+def test_cli_uses_safe_acquisition_diagnostics(monkeypatch, capsys, reason, code, guidance):
+    def fail_acquisition(_args):
+        raise AdminCertAcquisitionError("provider returned sensitive raw output", reason)
+
+    monkeypatch.setattr("sys.argv", ["nvflare", "--format", "json", "system", "status"])
+    monkeypatch.setitem(cli_mod.handlers, "system", fail_acquisition)
+    monkeypatch.setattr(cli_output, "_output_format", "txt")
+    with pytest.raises(SystemExit) as exc:
+        cli_mod.run("nvflare")
+
+    output = capsys.readouterr()
+    payload = json.loads(output.out)
+    assert exc.value.code == 2
+    assert payload["error_code"] == "AUTH_FAILED"
+    assert payload["data"]["auth_code"] == code
+    assert guidance in payload["hint"]
+    assert "sensitive raw output" not in output.out + output.err
+
+
+def test_auth_status_schema_does_not_inspect_a_kit(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["nvflare", "auth", "status", "--schema"])
+    with patch("nvflare.tool.auth_cli.inspect_auth_status", side_effect=AssertionError("inspected a kit")):
+        with pytest.raises(SystemExit) as exc:
+            cli_mod.run("nvflare")
+
+    assert exc.value.code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["command"] == "nvflare auth status"
+    assert payload["mutating"] is False
+    assert {"--startup-kit", "--kit-id", "--study"}.issubset({arg["name"] for arg in payload["args"]})
 
 
 def test_run_uses_cert_specific_hint_for_error_cert_in_json_mode(capsys):

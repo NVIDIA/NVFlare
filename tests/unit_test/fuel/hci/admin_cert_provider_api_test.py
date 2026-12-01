@@ -17,11 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from nvflare.fuel.common.excepts import ConfigError
+from nvflare.fuel.common.excepts import AdminCertAcquisitionError, ConfigError
 from nvflare.fuel.hci.client.api import AdminAPI
 from nvflare.fuel.hci.client.api_spec import AdminConfigKey
 from nvflare.fuel.hci.proto import InternalCommands
-from nvflare.fuel.sec.admin_cert_provider import AdminCertFiles
+from nvflare.fuel.sec.admin_cert_provider import AdminCertFiles, AdminCertProviderError
 
 
 def test_admin_api_hydrates_missing_cert_pair_from_step_ca(monkeypatch, tmp_path):
@@ -60,6 +60,25 @@ def test_admin_api_hydrates_missing_cert_pair_from_step_ca(monkeypatch, tmp_path
     assert api.admin_cert_files is resolved_files
     assert "subject" not in captured["config"]
     assert captured["root_ca_file"] == "rootCA.pem"
+
+
+def test_admin_api_preserves_provider_failure_category_as_config_error(monkeypatch):
+    def fail_acquisition(config, root_ca_file):
+        raise AdminCertProviderError("issued admin certificate contains an invalid SAN", code="invalid_san")
+
+    monkeypatch.setattr("nvflare.fuel.hci.client.api.obtain_admin_cert_files", fail_acquisition)
+    with pytest.raises(AdminCertAcquisitionError) as exc:
+        AdminAPI(
+            user_name="alice@nvidia.com",
+            admin_config={
+                AdminConfigKey.CA_CERT: "rootCA.pem",
+                AdminConfigKey.ADMIN_CERT_PROVIDER: {"provider": "step_ca"},
+            },
+            cmd_modules=[],
+        )
+
+    assert isinstance(exc.value, ConfigError)
+    assert exc.value.reason == "invalid_san"
 
 
 def test_admin_api_reports_invalid_admin_cert_renewal_window_as_config_error():

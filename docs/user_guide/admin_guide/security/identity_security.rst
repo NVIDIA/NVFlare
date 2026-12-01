@@ -95,6 +95,41 @@ preserving the existing server and client trust model. Server and FL client
 startup kits still use their normal PKI credentials.
 
 
+.. _admin_credential_status:
+
+Inspect administrator credential status
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run ``nvflare auth status`` to inspect the active admin kit. You can also
+select a registered kit or pass a kit directory for one invocation.
+
+.. code-block:: shell
+
+    nvflare auth status --kit-id research-admin --study research
+    nvflare auth status --startup-kit /path/to/admin_kit --format json
+
+For a usable certificate, status reports its identity, organization, role, and
+study entitlements. It also reports the certificate serial number and expiry,
+the provider's renewal time, and the local cache state. Study entitlements come
+from the certificate. The server decides whether that identity may access the
+requested study.
+
+Status reads local files without signing in, renewing credentials, or
+creating a session. A standalone invocation has no session attached and
+cannot inspect a session in another process. A running session is limited by
+its own login certificate and the server's idle timeout. A newer certificate
+in the cache does not extend that session.
+
+If the identity provider removes a study grant, its issuance policy can
+block a new certificate for that study. A previously issued certificate
+can still be used until expiry while accepted by server policy. An existing
+session follows its own expiry rules. Running jobs use separate credentials
+and continue independently. Use ``nvflare job abort JOB_ID`` to stop a
+running job when you are authorized to do so.
+
+For endpoint and job CA material, run :ref:`PKI Doctor <pki_doctor>` on
+the server or client package. An admin kit does not carry the server's job CA.
+
 .. _federated_authorization:
 
 Authorization: Federated Authorization

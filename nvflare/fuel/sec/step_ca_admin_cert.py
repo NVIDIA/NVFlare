@@ -149,7 +149,10 @@ def _stop_step(process: subprocess.Popen):
 
 
 def _validate_step_ca_url(url: str):
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        raise AdminCertProviderError("step_ca provider_config.ca_url is not a valid URL") from None
     if parsed.scheme == "https" and parsed.netloc:
         return
     if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "::1", "localhost"}:

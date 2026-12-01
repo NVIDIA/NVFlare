@@ -23,9 +23,17 @@ from nvflare.fuel.f3.message import Message
 from nvflare.fuel.hci.security import IdentityKey
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.hci.server.login import LoginModule, SessionManager
+from nvflare.fuel.sec.admin_cert import MAX_ADMIN_STUDIES
 from nvflare.fuel.utils.admin_name_utils import new_admin_client_name
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, sign_content
-from nvflare.private.fed.utils.identity_utils import IdentityVerifier
+from nvflare.private.fed.utils.identity_utils import (
+    CNMismatch,
+    IdentityVerifier,
+    InvalidAsserterCert,
+    InvalidCNSignature,
+)
+
+_MALFORMED_STUDY_REPLY = "REJECT: AUTH_ADMIN_INVALID_SAN: malformed study URI: invalid study name"
 
 
 class _FakeConnection:
@@ -168,6 +176,53 @@ def test_handle_cert_login_rejects_missing_server_identity():
         ]
         assert conn.tokens == []
         assert session_mgr.sessions == {}
+    finally:
+        session_mgr.shutdown()
+
+
+@pytest.mark.parametrize("cert_data", [None, b"secret-invalid-cert"])
+def test_handle_cert_login_rejects_unreadable_certificate(cert_data):
+    session_mgr = SessionManager(_FakeCell(), idle_timeout=3600, monitor_interval=3600)
+    conn = _make_conn()
+    conn.get_prop(ConnProps.CMD_HEADERS)["cert"] = cert_data
+
+    try:
+        LoginModule(session_mgr).handle_cert_login(conn, ["CERT_LOGIN", "admin@nvidia.com"])
+        assert conn.strings == [
+            ("REJECT: AUTH_ADMIN_IDENTITY_REJECTED: Admin certificate is missing or malformed.", None)
+        ]
+        assert not conn.tokens
+        assert not session_mgr.sessions
+    finally:
+        session_mgr.shutdown()
+
+
+@pytest.mark.parametrize(
+    "verification_error, reply_code",
+    [
+        (CNMismatch("secret-error-detail"), "AUTH_ADMIN_IDENTITY_REJECTED"),
+        (InvalidAsserterCert("secret-error-detail"), "AUTH_ADMIN_IDENTITY_REJECTED"),
+        (InvalidCNSignature("secret-error-detail"), "AUTH_ADMIN_CERT_CHALLENGE_FAILED"),
+    ],
+)
+def test_handle_cert_login_categorizes_identity_failure(monkeypatch, verification_error, reply_code):
+    _patch_cert_login(monkeypatch)
+
+    def fail_verification(*args, **kwargs):
+        raise verification_error
+
+    monkeypatch.setattr(_FakeVerifier, "verify_common_name", fail_verification)
+    session_mgr = SessionManager(_FakeCell(), idle_timeout=3600, monitor_interval=3600)
+    conn = _make_conn()
+
+    try:
+        LoginModule(session_mgr).handle_cert_login(conn, ["CERT_LOGIN", "admin@nvidia.com"])
+        assert len(conn.strings) == 1
+        reply, _ = conn.strings[0]
+        assert reply.startswith(f"REJECT: {reply_code}: ")
+        assert "secret-error-detail" not in reply
+        assert not conn.tokens
+        assert not session_mgr.sessions
     finally:
         session_mgr.shutdown()
 
@@ -353,12 +408,24 @@ def test_handle_cert_login_rejects_non_default_study_without_registry(monkeypatc
             "REJECT: AUTH_STUDY_USER_NOT_MAPPED: user 'admin@nvidia.com' is not mapped to study 'study-a'",
         ),
         (DEFAULT_STUDY, False, "study-a", "OK"),
-        (DEFAULT_STUDY, False, "study-a\n", "REJECT"),
-        (DEFAULT_STUDY, False, "default\n", "REJECT"),
-        ("study-a", False, "study-a\n", "REJECT"),
-        ("study-a", True, "study-a\n", "REJECT"),
-        ("study-a", False, "default\n", "REJECT"),
-        ("study-a", True, "default\n", "REJECT"),
+        (DEFAULT_STUDY, False, "study-a\n", _MALFORMED_STUDY_REPLY),
+        (DEFAULT_STUDY, False, "default\n", _MALFORMED_STUDY_REPLY),
+        ("study-a", False, "study-a\n", _MALFORMED_STUDY_REPLY),
+        ("study-a", True, "study-a\n", _MALFORMED_STUDY_REPLY),
+        ("study-a", False, "default\n", _MALFORMED_STUDY_REPLY),
+        ("study-a", True, "default\n", _MALFORMED_STUDY_REPLY),
+        (
+            DEFAULT_STUDY,
+            False,
+            ("study-a", "study-a"),
+            "REJECT: AUTH_ADMIN_INVALID_SAN: invalid admin study entitlements: duplicate study name",
+        ),
+        (
+            "study-a",
+            True,
+            tuple(f"study-{i}" for i in range(MAX_ADMIN_STUDIES + 1)),
+            "REJECT: AUTH_ADMIN_INVALID_SAN: invalid admin study entitlements: too many studies",
+        ),
     ],
 )
 def test_handle_cert_login_with_real_study_certificate(
@@ -371,15 +438,16 @@ def test_handle_cert_login_with_real_study_certificate(
     root_path.write_bytes(serialize_cert(root_cert))
     admin_key, admin_pub = generate_keys()
     user = "admin@nvidia.com"
+    cert_studies = (cert_study,) if isinstance(cert_study, str) else cert_study
     cert = generate_cert(
         Identity(user, "nvidia", "lead"),
         root,
         root_key,
         admin_pub,
-        uri_names=[f"https://nvidia.com/nvflare/v1/project/demo-project/study/{cert_study}"],
+        uri_names=[f"https://nvidia.com/nvflare/v1/project/demo-project/study/{name}" for name in cert_studies],
     )
     origin = new_admin_client_name()
-    if expected_reply == "REJECT":
+    if expected_reply == _MALFORMED_STUDY_REPLY:
         with pytest.raises(ValueError, match="malformed study URI"):
             CellIdentityResolver().require_match(origin, user, "admin", peer_cert=cert)
     else:
@@ -404,7 +472,7 @@ def test_handle_cert_login_with_real_study_certificate(
             assert len(conn.tokens) == 1
             session = next(iter(session_mgr.sessions.values()))
             assert session.active_study == study
-            assert session.cert_studies == (cert_study,)
+            assert session.cert_studies == cert_studies
             assert session.user_role == "lead"
         else:
             assert conn.tokens == []
