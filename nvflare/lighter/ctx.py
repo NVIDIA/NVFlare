@@ -14,7 +14,6 @@
 import json
 import os
 import sys
-from contextlib import suppress
 from typing import List, Optional, Union
 
 import yaml
@@ -28,6 +27,18 @@ from .constants import CtxKey, PropKey, ProvFileName, ProvisionMode
 from .entity import Entity, Project
 
 
+def _prepare_state_dir(state_dir: str):
+    """Restrict the state directory and any existing certificate state to the provisioning user."""
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    with open_archive_entry(state_dir, directory=True) as (state_fd, _):
+        os.fchmod(state_fd, 0o700)
+        try:
+            with open_archive_entry(ProvFileName.CERT_STATE, dir_fd=state_fd) as (cert_fd, _):
+                os.fchmod(cert_fd, 0o600)
+        except FileNotFoundError:
+            pass  # A new workspace has no certificate state yet.
+
+
 class ProvisionContext(dict):
     def __init__(self, workspace_root_dir: str, project: Project):
         super().__init__()
@@ -36,13 +47,8 @@ class ProvisionContext(dict):
         wip_dir = os.path.join(workspace_root_dir, "wip")
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
-        utils.make_dirs([workspace_root_dir, wip_dir])
-        os.makedirs(state_dir, mode=0o700, exist_ok=True)
-        # Repair legacy permissions before any builder runs, without reading keys or following links.
-        with open_archive_entry(state_dir, directory=True) as (state_fd, _):
-            os.fchmod(state_fd, 0o700)
-            with suppress(FileNotFoundError), open_archive_entry(ProvFileName.CERT_STATE, dir_fd=state_fd) as (fd, _):
-                os.fchmod(fd, 0o600)
+        os.makedirs(wip_dir, exist_ok=True)
+        _prepare_state_dir(state_dir)
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project
