@@ -500,10 +500,8 @@ class TaskSupervisor:
                 status = attempt.handle.poll()
                 if parent_cleanup:
                     available = completion_available()
-                    # Bound active polling reads. After a settlement wait, the
-                    # checks below preserve a published completion even if that
-                    # wait consumed the remaining execution time.
-                    remaining = remaining_time()
+                    # Keep a readable completion when a slow poll crosses the
+                    # deadline. Failed read retries enforce deadlines below.
                     if available:
                         return status
                 if self._aborted(attempt, abort_signal):

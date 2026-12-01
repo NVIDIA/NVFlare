@@ -164,7 +164,41 @@ def test_poll_read_grace_does_not_start_another_read_after_expiry(polling):
 
 
 @pytest.mark.parametrize("deadline", ["worker", "result"])
-def test_completion_recovery_cannot_bypass_an_execution_deadline(polling, deadline):
+@pytest.mark.parametrize("completion_state", ["readable", "missing", "busy"])
+def test_completion_available_after_slow_scheduler_poll_crosses_deadline(polling, deadline, completion_state):
+    attempt, handle = polling.attempt, polling.handle
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    attempt["options"] = TaskSupervisorOptions(worker_timeout=0.5 if deadline == "worker" else None)
+    attempt["deadline_provider"] = lambda: 100.5 if deadline == "result" else None
+    handle.result_received = Mock()
+    completion = Path(attempt["store"].attempt_dir(attempt["bootstrap"].identity), "completion.json")
+    if completion_state == "busy":
+        attempt["store"].read_completion = Mock(side_effect=BlockingIOError(errno.EAGAIN, "completion is busy"))
+
+    def slow_poll():
+        assert completion.is_file()
+        if completion_state == "missing":
+            completion.unlink()
+        polling.now += 0.7
+        return RUNNING
+
+    handle.poll.side_effect = slow_poll
+    if completion_state == "readable":
+        assert polling.supervisor.run(**attempt).result["value"] == 2
+        handle.result_received.assert_called_once()
+        handle.cancel.assert_not_called()
+    else:
+        with pytest.raises(TimeoutError, match="task worker timed out"):
+            polling.supervisor.run(**attempt)
+        handle.result_received.assert_not_called()
+        handle.cancel.assert_called_once()
+    handle.poll.assert_called_once()
+    assert polling.now > 100.5
+
+
+@pytest.mark.parametrize("deadline", ["worker", "result"])
+def test_readable_completion_recovered_near_execution_deadline_is_preserved(polling, deadline):
     store = polling.attempt["store"]
     read_completion = store.read_completion
 
@@ -176,17 +210,17 @@ def test_completion_recovery_cannot_bypass_an_execution_deadline(polling, deadli
         return read_completion(identity)
 
     store.read_completion = observed_completion
-    store.read_result = Mock(side_effect=AssertionError("must not accept a result after the deadline"))
     polling.attempt["launcher"].completion_requires_settlement = False
     polling.attempt["launcher"].cleanup_owned_by_parent = True
     polling.attempt["deadline_provider"] = lambda: 100.4 if deadline == "result" else None
     polling.attempt["options"] = TaskSupervisorOptions(worker_timeout=0.4 if deadline == "worker" else None)
     polling.handle.poll.return_value = RUNNING
-    with pytest.raises(TimeoutError, match="task worker timed out"):
-        polling.supervisor.run(**polling.attempt)
-    assert polling.reads == 2
-    store.read_result.assert_not_called()
-    polling.handle.cancel.assert_called_once()
+    polling.handle.result_received = Mock()
+    assert polling.supervisor.run(**polling.attempt).result["value"] == 2
+    assert polling.reads >= 2
+    assert polling.now > 100.4
+    polling.handle.result_received.assert_called_once()
+    polling.handle.cancel.assert_not_called()
 
 
 @pytest.mark.parametrize("grace", [0, 30.0])
