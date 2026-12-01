@@ -46,6 +46,27 @@ def test_unknown_launcher_pairing_is_rejected_instead_of_using_native_fallback()
         policy_module._prepare_cp_host_cj(SimpleNamespace(), SimpleNamespace(), {}, None)
 
 
+@pytest.mark.parametrize(
+    "settings,expected", [({}, 30.0), ({"poll_read_retry_timeout": 0}, 0), ({"poll_read_retry_timeout": 60.0}, 60.0)]
+)
+def test_site_poll_read_retry_policy_reaches_the_supervisor(tmp_path, monkeypatch, settings, expected):
+    launcher = Mock(spec=TaskLauncherSpec, validate_site_config=Mock())
+    monkeypatch.setattr(policy_module._SiteBuilder, "build_component", lambda *_: launcher)
+    monkeypatch.setattr(policy_module, "_supported_native_launcher", lambda _: True)
+    path = tmp_path / "resources.json"
+    path.write_text(json.dumps({"task_execution": {"launcher": {"path": "site.Launcher"}, **settings}}))
+    policy = TaskExecutionPolicy.from_workspace(SimpleNamespace(get_resources_file_path=lambda: str(path)))
+    adapter = TaskWorkerExecutor({}, (), policy)
+    assert policy.poll_read_retry_timeout == expected
+    assert adapter.options.poll_read_retry_timeout == expected
+
+
+@pytest.mark.parametrize("value", [None, True, False, -1, float("inf"), float("nan"), "30"])
+def test_site_poll_read_retry_policy_rejects_invalid_limits(value):
+    with pytest.raises(ValueError, match="poll_read_retry_timeout"):
+        TaskExecutionPolicy.from_config({"poll_read_retry_timeout": value})
+
+
 def test_alias_timeout_and_specs_are_inert_snapshots():
     config = _config(result_wait_timeout=12)
     spec = config["executors"][0]["executor"]
