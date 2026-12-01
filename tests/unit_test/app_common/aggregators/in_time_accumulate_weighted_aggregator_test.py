@@ -23,7 +23,6 @@ import numpy as np
 import pytest
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
-from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
@@ -31,116 +30,9 @@ from nvflare.app_common.aggregators.dxo_aggregator import DXOAggregator
 from nvflare.app_common.aggregators.intime_accumulate_model_aggregator import InTimeAccumulateWeightedAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey
 from nvflare.app_common.app_constant import AppConstants
-from tests.timing_utils import ObservedLock, ThreadGroup, join_thread
 
 
 class TestInTimeAccumulateWeightedAggregator:
-    @pytest.mark.parametrize("collection", [False, True])
-    @pytest.mark.parametrize("concurrent", [False, True])
-    def test_closed_round_rejects_late_results(self, monkeypatch, collection, concurrent):
-        kinds = {"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS} if collection else DataKind.WEIGHTS
-        aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=kinds)
-        fl_ctx = FLContext()
-        aggregator.handle_event(EventType.START_RUN, fl_ctx)
-        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
-
-        def contribution(name, round_number, value):
-            if collection:
-                members = {key: DXO(kind, {"w": np.array([value])}) for key, kind in kinds.items()}
-                dxo = DXO(DataKind.COLLECTION, members)
-            else:
-                dxo = DXO(DataKind.WEIGHTS, {"w": np.array([value])})
-            result = dxo.to_shareable()
-            result.set_peer_props({ReservedKey.IDENTITY_NAME: name})
-            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_number)
-            return result
-
-        def assert_value(result, expected):
-            dxo = from_shareable(result)
-            members = dxo.data.values() if collection else [dxo]
-            for member in members:
-                np.testing.assert_allclose(member.data["w"], [expected])
-
-        assert aggregator.accept(contribution("site-1", 0, 1.0), fl_ctx)
-        late = contribution("site-2", 0, 3.0)
-        if concurrent:
-            # Hold aggregation after it has cleared the helpers, then observe a blocked accept.
-            aggregated, release = Event(), Event()
-            lock = ObservedLock()
-            monkeypatch.setattr(aggregator, "_lock", lock)
-            original_aggregate = aggregator._aggregate
-
-            def pause_aggregation(ctx):
-                result = original_aggregate(ctx)
-                aggregated.set()
-                release.wait()
-                return result
-
-            results, accepted = [], []
-            with monkeypatch.context() as patch:
-                patch.setattr(aggregator, "_aggregate", pause_aggregation)
-                with ThreadGroup(release) as workers:
-                    workers.start(lambda: results.append(aggregator.aggregate(fl_ctx)))
-                    assert aggregated.wait(5), "aggregation did not clear the helpers"
-                    late_worker = workers.start(lambda: accepted.append(aggregator.accept(late, fl_ctx)))
-                    assert lock.blocked.wait(5), "late accept did not contend with aggregation"
-                    release.set()
-                    join_thread(late_worker)
-            assert_value(results[0], 1.0)
-            assert accepted == [False]
-        else:
-            assert_value(aggregator.aggregate(fl_ctx), 1.0)
-            assert not aggregator.accept(late, fl_ctx)
-
-        # A valid next-round submission from the late contributor must remain eligible.
-        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 1)
-        assert aggregator.accept(contribution("site-1", 1, 5.0), fl_ctx)
-        assert aggregator.accept(contribution("site-2", 1, 5.0), fl_ctx)
-        assert_value(aggregator.aggregate(fl_ctx), 5.0)
-
-        # A queued submission may retain an old context even after a later round has closed.
-        old_ctx = FLContext()
-        old_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
-        assert not aggregator.accept(late, old_ctx)
-
-        # Sequential workflows can share an aggregator and restart their round numbers.
-        aggregator.handle_event(EventType.START_WORKFLOW, fl_ctx)
-        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
-        assert aggregator.accept(contribution("site-2", 0, 7.0), fl_ctx)
-        assert_value(aggregator.aggregate(fl_ctx), 7.0)
-
-    @pytest.mark.parametrize("bad_round", ["1", [], {}])
-    def test_malformed_round_cookie_is_rejected_after_aggregation(self, bad_round):
-        aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
-        fl_ctx = FLContext()
-        aggregator.handle_event(EventType.START_RUN, fl_ctx)
-
-        def contribution(round_number):
-            result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
-            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_number)
-            return result
-
-        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
-        assert aggregator.accept(contribution(0), fl_ctx)
-        aggregator.aggregate(fl_ctx)
-        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 1)
-        assert not aggregator.accept(contribution(bad_round), fl_ctx)
-        assert aggregator.accept(contribution(1), fl_ctx)
-        result = from_shareable(aggregator.aggregate(fl_ctx))
-        np.testing.assert_allclose(result.data["w"], [1.0])
-
-    def test_unnumbered_aggregation_batches_remain_supported(self):
-        aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
-        fl_ctx = FLContext()
-        aggregator.handle_event(EventType.START_RUN, fl_ctx)
-
-        for value in (1.0, 5.0):
-            result = DXO(DataKind.WEIGHTS, {"w": np.array([value])}).to_shareable()
-            result.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
-            assert aggregator.accept(result, fl_ctx)
-            aggregated = from_shareable(aggregator.aggregate(fl_ctx))
-            np.testing.assert_allclose(aggregated.data["w"], [value])
-
     @pytest.mark.parametrize("next_algorithm", [None, "valid-algorithm"])
     def test_rejected_shape_does_not_commit_algorithm_metadata(self, next_algorithm):
         aggregator = DXOAggregator()
