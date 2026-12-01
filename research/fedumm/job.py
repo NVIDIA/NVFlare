@@ -21,6 +21,8 @@ Run with the NVFlare simulator (single machine):
 
 import argparse
 
+from src.shared_a_lora_aggregator import SharedALoRAFedAvgAggregator
+
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe import SimEnv, set_per_site_config
 
@@ -56,6 +58,41 @@ def _parse_args():
         default="/tmp/nvflare/workspaces/fedumm",
         help="SimEnv workspace root. The recipe name (K{n}_alpha{a}) is used as the job subfolder.",
     )
+    # --- Shared-LoRA-A aggregation (opt-in; default preserves upstream FedAvg behavior) ---
+    p.add_argument(
+        "--shared_lora_a",
+        action="store_true",
+        help="Enable exact Shared-LoRA-A aggregation (50%% LoRA comm reduction + alignment-aware scaling).",
+    )
+    p.add_argument(
+        "--shared_lora_a_init",
+        type=str,
+        default="ortho_random",
+        choices=["ortho_random", "pretrained_svd", "kaiming"],
+        help="Deterministic initialization mode for shared frozen lora_A.",
+    )
+    p.add_argument("--shared_lora_a_scale", type=float, default=1.0, help="Row-norm scale for shared lora_A basis.")
+    p.add_argument(
+        "--scale_mode",
+        type=str,
+        default="sqrt_k",
+        choices=["none", "sqrt_k", "fixed"],
+        help="Non-IID alignment-aware delta scaling mode for SharedALoRAFedAvgAggregator.",
+    )
+    p.add_argument("--scale_power", type=float, default=0.75, help="Exponent on alignment ratio in sqrt_k scaling.")
+    p.add_argument("--scale_cap", type=float, default=2.5, help="Upper cap on per-tensor alignment scale factor.")
+    p.add_argument("--outer_lr", type=float, default=1.15, help="Server-side outer learning rate.")
+    p.add_argument(
+        "--outer_lr_schedule",
+        type=str,
+        default="cosine",
+        choices=["constant", "cosine"],
+        help="Server-side outer learning rate schedule.",
+    )
+    p.add_argument("--outer_lr_min", type=float, default=0.45, help="Minimum outer LR for cosine schedule.")
+    p.add_argument("--outer_momentum", type=float, default=0.6, help="Server-side Polyak outer momentum.")
+    p.add_argument("--use_swa", action="store_true", help="Emit merge-endpoint SWA weights on the final round.")
+    p.add_argument("--swa_start_round", type=int, default=7, help="First round included in merge-endpoint SWA.")
     return p.parse_args()
 
 
@@ -84,17 +121,44 @@ def main() -> None:
         script_args += f" --model_name_or_path {args.model_name_or_path}"
     if args.data_path:
         script_args += f" --data_path {args.data_path}"
+    if args.shared_lora_a:
+        script_args += (
+            f" --shared_lora_a"
+            f" --shared_lora_a_init {args.shared_lora_a_init}"
+            f" --shared_lora_a_scale {args.shared_lora_a_scale}"
+        )
 
     per_site_config = {site: {"train_args": script_args} for site in client_names}
 
+    model_args = {
+        "model_name_or_path": args.model_name_or_path,
+        "lora_r": args.lora_r,
+        "lora_alpha": args.lora_alpha,
+    }
+    if args.shared_lora_a:
+        model_args["lora_only"] = True
+        model_args["include_lora_a"] = False
+
     model = {
         "class_path": "src.blip_backend.BLIPLoRAModel",
-        "args": {
-            "model_name_or_path": args.model_name_or_path,
-            "lora_r": args.lora_r,
-            "lora_alpha": args.lora_alpha,
-        },
+        "args": model_args,
     }
+
+    recipe_kwargs = {}
+    if args.shared_lora_a:
+        recipe_kwargs["aggregator"] = SharedALoRAFedAvgAggregator(
+            shared_lora_a=True,
+            scale_mode=args.scale_mode,
+            scale_power=args.scale_power,
+            scale_cap=args.scale_cap,
+            outer_lr=args.outer_lr,
+            outer_lr_schedule=args.outer_lr_schedule,
+            outer_lr_min=args.outer_lr_min,
+            outer_momentum=args.outer_momentum,
+            use_swa=args.use_swa,
+            swa_start_round=args.swa_start_round,
+            total_rounds=args.num_rounds,
+        )
 
     recipe = FedAvgRecipe(
         name=f"K{args.num_clients}_alpha{args.dirichlet_alpha}",
@@ -104,6 +168,7 @@ def main() -> None:
         train_script="client.py",
         launch_external_process=False,
         key_metric="val_accuracy",
+        **recipe_kwargs,
     )
     set_per_site_config(recipe, per_site_config)
 
