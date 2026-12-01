@@ -122,7 +122,6 @@ def test_server_side_pending_timeout_reports_finished_execution_exception(_mock_
     }
     engine.run_processes = {"job-1": run_process_info}
     engine.exception_run_processes = {}
-    engine.job_completion_times = {}
     engine.engine_info = MagicMock()
     engine.logger = MagicMock()
     engine.client_manager = MagicMock()
@@ -198,7 +197,6 @@ def test_client_side_pending_timeout_reports_finished_execution_exception(_mock_
     engine = MagicMock()
     engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
     engine.exception_run_processes = {}
-    engine.job_completion_times = {}
     engine.client_manager.clients = {}
     fl_ctx = MagicMock()
     fl_ctx.get_engine.return_value = engine
@@ -248,7 +246,6 @@ def test_sj_exit_after_fail_run_does_not_clobber_exception_status(_mock_sleep, s
     run_process_info = {RunProcessKey.PARTICIPANTS: {}}
     engine.run_processes = {"job-1": run_process_info}
     engine.exception_run_processes = {}
-    engine.job_completion_times = {}
     engine.engine_info = MagicMock()
     engine.logger = MagicMock()
     engine.client_manager = MagicMock()

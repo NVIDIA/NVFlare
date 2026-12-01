@@ -269,71 +269,24 @@ OPEN: accept one record per trusted slot
   -> ARCHIVED: existing job archives saved
 ```
 
-After the server job exits, the parent selects and freezes its terminal verdict.
-**Temporary compatibility drain:** for successful jobs with missing client reports,
-keep the ledger open until all expected, enabled clients have supplied valid
-reports or the existing 60-second successful-client cleanup deadline expires.
-Disabled clients do not hold the drain open; invalid reports and resolved terminal
-outcomes without valid statistics do. The completion loop continues polling other
-jobs during collection. Failed and aborted jobs cancel clients immediately and
-archive reports already received without a report drain.
+After the server job exits on failure or abort, the server allows up to 20 seconds
+for outstanding client resource reports before archiving. Cancellation starts
+immediately. A shorter `client_outcome_wait_timeout` or an earlier outcome
+deadline caps the wait. On each completion check, the server proceeds once it
+has accepted reports from all expected clients except those marked disabled.
+At expiry it archives the available reports and records any gaps. Terminal status
+and scheduler-slot release follow archival. Successful jobs use the normal
+client-outcome wait.
 
-Successful CJs may finish local ABOUT_TO_END_RUN / END_RUN work during that same
-fixed window. Their parents report final resource measurements after CJ exit,
-using the existing authenticated REPORT_JOB_OUTCOME transport. These local hooks
-cannot guarantee receipt at the server parent; the temporary drain bridges that
-existing delivery order without adding a distributed end-run handshake.
-
-The deadline is the earliest parent-recorded monotonic timestamp from
-authenticated SJ terminal reporting or observed process exit, plus 60 seconds.
-It survives removal of the live process, including before running-job registration.
-Delayed polling, repeated heartbeats, reports and slow archival cannot restart it.
-Missing completion-time metadata grants no fresh window. Normal heartbeat orphan
-cancellation resumes after expiry, independently of archival progress.
-
-When reports are complete or the deadline has expired at a completion poll,
-freeze the summary, record remaining missing/invalid/disabled gaps, and archive
-before terminal publication and scheduler-slot release. Stored job status remains
-`RUNNING` throughout the drain and archival; the selected verdict is already
-immutable. Reports after closure are rejected and cannot update the archive.
-A missing client can therefore delay publication by the remaining cleanup window
-(up to 60 seconds, plus polling/archival time); valid reports allow earlier closure.
-
-This drain is temporary. [Follow-up #5925](https://github.com/NVIDIA/NVFlare/issues/5925)
-will store each participant report independently in the job store and accept
-reports after completion. It will remove the drain and pending-outcome tracking,
-so terminal publication never waits for telemetry. The former 900-second outcome
-wait and separate 20-second statistics grace remain removed;
-`client_outcome_wait_timeout` is deprecated and ignored, with a once-per-process
-warning when configured.
-
-SJ status reporting or observed process exit closes the authority of client
-terminal outcomes to change the workflow verdict. An administrative abort accepted
-before the parent selects the verdict is recorded before cancellation dispatch;
-it remains effective if SJ exits while an abort RPC is pending. A resource report may still be accepted while its
-job ledger is open, including when its envelope carries a late client failure,
-without changing that verdict. Once the summary closes, missing reports remain
-marked as gaps and new reports are rejected. The parent does not reopen a
-completed job or update its archive to incorporate a late report. Optional
-statistics can therefore be incomplete; any output required for workflow success
-must be confirmed before SJ completes.
-
-An abort received after verdict selection returns the distinct `job_finishing`
-admin response until archival and terminal publication complete. It is neither
-an accepted abort nor confirmation of a published terminal status. `Session.abort_job`
-retries this response within a 90-second budget measured from the call, allowing
-shutdown helpers to wait for publication while preserving the selected verdict.
-The budget does not cancel an in-flight transport request, which retains its own
-timeout. Persistent finishing raises `JobFinishing`; genuine abort errors are
-reported normally and do not authorize shutdown. The CLI reports persistent
-finishing as `JOB_FINISHING` with exit code 3. Explicit system shutdown waits through that retry budget, then may interrupt
-pending finalization without changing the selected verdict or claiming it was
-published. The server allows shutdown for jobs with a selected verdict or an
-accepted abort, and still rejects genuinely active jobs. Shutdown helpers continue
-aborting other active jobs and propagate genuine errors. Interrupted archival or
-publication can leave missing archives or stored `RUNNING` status; ordinary server
-startup recovery marks unfinished jobs `FINISHED:ABANDONED`. Recipe abort still
-reports pending completion without claiming an accepted abort.
+SJ terminal reporting or observed process exit ends client authority to change the
+workflow verdict, including during the existing client-outcome wait. Late client
+failure envelopes may still contribute resource reports and resolve pending
+outcomes, but cannot turn SJ success into failure. Missing client outcomes also
+cannot synthesize a new failure after SJ completion. These verdict rules do not
+change report acceptance, collection timeouts, summary closure or archive format.
+`client_outcome_wait_timeout` remains supported, with its existing 900-second
+default. Administrative aborts accepted before final verdict selection remain
+effective; the parent records that intent before issuing cancellation requests.
 
 At closure, each roster entry contains either an accepted value or a gap. An
 accepted entry contains `participant_name`, the original `reported_at`,
@@ -379,9 +332,9 @@ Unpublished child files cannot replace a committed server summary.
 
 ### Completion and client cleanup lifecycle
 
-The normal execution path is shown below; labels on END nodes are **stored job
-statuses**, published only after finalization. Drain and archive are internal
-phases with stored status still `RUNNING`.
+END labels are stored job statuses. Stored status remains `RUNNING` during the
+existing outcome wait, statistics grace and archival. Client failures lose their
+authority at SJ terminal reporting or observed exit, before those waits.
 
 ```mermaid
 flowchart TD
@@ -389,38 +342,42 @@ flowchart TD
     B --> C[RUNNING]
     C --> D[SJ reports terminal status or exits]
     D --> E[CJ outcomes lose authority to change the verdict]
-    E --> F[After SJ exit, select and freeze verdict]
-    F --> G{Selected verdict}
-    G -->|Successful| H["Temporary report drain until valid reports arrive<br/>or original cleanup deadline expires"]
-    G -->|Failed or aborted| I[Cancel clients immediately]
-    H --> J[Freeze statistics and record gaps]
-    I --> J
-    J --> K["Archive workspace<br/>Stored status still RUNNING"]
-    K --> L{Publish frozen verdict}
-    L -->|SJ succeeded| M(["END: FINISHED:COMPLETED"])
-    L -->|Accepted abort| N(["END: FINISHED:ABORTED"])
-    L -->|Execution error| O(["END: FINISHED:EXECUTION_EXCEPTION"])
-    L -->|Abnormal exit| P(["END: FINISHED:ABNORMAL"])
-    M --> Q[Release scheduler slot]
-    N --> Q
-    O --> Q
-    P --> Q
-    F -. Successful clients .-> R[Allow local END_RUN cleanup until fixed deadline]
-    R --> S{CJ exits within deadline?}
-    S -->|Yes| T[Release client resources and send final report]
-    S -->|No| U[Resume ordinary orphan cancellation]
-    U -->|Once cleanup confirmed| T
-    T -. While ledger open .-> H
+    E --> F{After SJ exit: failed or aborted?}
+    F -->|No| G[Existing client-outcome wait: default 900 seconds]
+    G -->|Outcomes resolved or timeout| H[Select terminal verdict, preserving accepted admin aborts]
+    F -->|Yes| H
+    H --> I{Selected verdict}
+    I -->|Successful| J[Freeze statistics and record gaps]
+    I -->|Failed or aborted| K[Cancel clients immediately]
+    K --> L[Existing statistics grace: up to 20 seconds, capped by outcome deadline]
+    L -->|Reports complete or timeout| J
+    J --> M["Archive workspace<br/>Stored status still RUNNING"]
+    M --> N{Publish selected verdict}
+    N -->|SJ succeeded| O(["END: FINISHED:COMPLETED"])
+    N -->|Accepted abort| P(["END: FINISHED:ABORTED"])
+    N -->|Execution error| Q(["END: FINISHED:EXECUTION_EXCEPTION"])
+    N -->|Abnormal exit| R(["END: FINISHED:ABNORMAL"])
+    O --> S[Release scheduler slot]
+    P --> S
+    Q --> S
+    R --> S
 ```
 
-- The cleanup/drain deadline starts at the first parent completion observation,
-  which may precede verdict selection or registration. Reports cannot extend it.
-- Aborts accepted before verdict selection are preserved. Later aborts return
-  `job_finishing` for bounded Session retries; explicit shutdown may interrupt
-  finalization after that budget, without rewriting the verdict.
-- Reports after closure cannot reopen the verdict or archive. Failed and aborted
-  jobs skip the drain. Startup/scheduling failures and recovery have their own
-  terminal statuses outside this execution diagram.
+- Successful CJs retain the existing heartbeat protection while outcomes are
+  tracked. Local ABOUT_TO_END_RUN / END_RUN work and parent report delivery use
+  their existing paths. No separate 60-second cleanup or report-drain clock is added.
+- An admin abort during the outcome wait still takes effect before verdict
+  selection. After selection, abort returns `job_finishing`; Session retries for
+  up to 90 seconds before raising `JobFinishing`. An in-flight request retains its
+  transport timeout.
+- Explicit system shutdown can interrupt finalization after that retry budget.
+  It continues aborting other active jobs, preserves genuine errors, and does not
+  claim the selected verdict was published. Interrupted archival/publication may
+  leave incomplete artifacts or stored `RUNNING` status for normal restart recovery
+  as `FINISHED:ABANDONED`.
+- Startup/scheduling failures and recovery have their own terminal statuses outside
+  this execution diagram. Independent late-report storage is a separate follow-up
+  ([#5925](https://github.com/NVIDIA/NVFlare/issues/5925)); this fix does not depend on it.
 
 ## Authorized reads and derived totals
 

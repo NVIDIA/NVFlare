@@ -130,7 +130,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         self.args = args
         self.run_processes = {}
         self.exception_run_processes = {}
-        self.job_completion_times = {}  # Guarded by self.lock; retained until job retirement.
         self.run_manager = None
         self.conf = None
         self.cell = None
@@ -230,7 +229,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         with self.lock:
             if job_id in self.exception_run_processes:
                 self.exception_run_processes.pop(job_id)
-            self.job_completion_times.pop(job_id, None)
 
     def wait_for_complete(self, workspace, job_id, process):
         process.wait()
@@ -239,7 +237,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             if run_process_info is not None:
                 # Close client failure authority before cleanup or the status-report grace.
                 run_process_info[RunProcessKey.PROCESS_EXITED] = True
-                run_process_info.setdefault(RunProcessKey.COMPLETION_OBSERVED_AT, time.monotonic())
         # A killed or fail-fast job process skips its own tensor offload cleanup.
         leftover = glob.escape(os.path.join(tempfile.gettempdir(), server_root_dir_prefix(workspace, job_id))) + "*"
         for root_dir in glob.glob(leftover):
@@ -262,7 +259,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             return_code = get_return_code(process, job_id, workspace, self.logger)
             with self.lock:
                 if run_process_info.get(RunProcessKey.STARTUP_FAILED):
-                    self.job_completion_times.pop(job_id, None)
                     self.exception_run_processes.pop(job_id, None)
                     self.run_processes.pop(job_id, None)
                     self.engine_info.status = MachineStatus.STOPPED
@@ -280,11 +276,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     else:
                         run_process_info[RunProcessKey.PROCESS_RETURN_CODE] = return_code
                         self.exception_run_processes[job_id] = run_process_info
-                # Preserve the first report/exit observation after the live entry
-                # disappears, even if archival or the next heartbeat is delayed.
-                observed_at = run_process_info[RunProcessKey.COMPLETION_OBSERVED_AT]
-                if observed_at is not None:
-                    self.job_completion_times[job_id] = observed_at
                 self.run_processes.pop(job_id, None)
         self.engine_info.status = MachineStatus.STOPPED
 
@@ -1232,13 +1223,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         running_jobs = list(self.run_processes.keys())
         for job_id in running_jobs:
             self.job_runner.remove_running_job(job_id)
-            with self.lock:
-                run_process = self.run_processes.get(job_id)
-                if run_process is not None:
-                    # This run is no longer owned by completion processing. A
-                    # late waiter/report must not recreate retired timing state.
-                    run_process[RunProcessKey.COMPLETION_OBSERVED_AT] = None
-                self.job_completion_times.pop(job_id, None)
             self.abort_app_on_server(job_id, turn_to_cold=True)
 
     def close(self):

@@ -142,24 +142,9 @@ Collection does not initialize application CUDA or retain a CUDA context.
 The parent supplies participant identity and attaches the report to the existing
 `REPORT_JOB_OUTCOME` request. It releases resources through the normal lifecycle
 even if statistics are missing, invalid, or delayed. An error during resource
-release is logged without suppressing the terminal outcome report. After the
-server job exits, the parent freezes the verdict. Successful jobs temporarily
-drain missing client reports within the existing fixed 60-second cleanup window,
-ending early when all expected, enabled clients have valid reports. The deadline
-uses the parent's first authenticated SJ terminal report or observed exit;
-delayed polling and duplicate reports cannot extend it. Missing timing metadata
-grants no fresh wait. Failed and aborted jobs cancel clients immediately and skip
-the drain. Local ABOUT_TO_END_RUN / END_RUN hooks still flush measurements, and
-the client parent sends them after process exit over REPORT_JOB_OUTCOME.
-
-Summary closure records gaps and rejects later reports. Archive publication
-precedes terminal status publication and scheduler-slot release; stored status
-remains RUNNING during the drain and archival, while the selected verdict stays
-immutable. [Follow-up #5925](https://github.com/NVIDIA/NVFlare/issues/5925) removes
-this temporary drain by storing participant reports independently after completion.
-The separate 900-second outcome wait and 20-second statistics grace remain removed;
-`client_outcome_wait_timeout` is deprecated and ignored.
-
+release is logged without suppressing the terminal outcome report. After an
+aborted or failed server job exits, the server allows up to 20 seconds for
+outstanding client reports before archiving and releasing the scheduler slot.
 The server atomically publishes
 `resource_stats/resource_summary.json` with each participant's measurements and
 original report timestamp stored once. Queries prefer WORKSPACE and consult

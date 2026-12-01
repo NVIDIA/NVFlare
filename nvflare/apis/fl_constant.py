@@ -400,7 +400,6 @@ class RunProcessKey:
     PARTICIPANTS = "_participants"
     PROCESS_FINISHED = "_process_finished"
     PROCESS_EXITED = "_process_exited"
-    COMPLETION_OBSERVED_AT = "_completion_observed_at"
     ABORT_REQUESTED = "_abort_requested"
     STARTUP_FAILED = "_startup_failed"
     PROCESS_EXE_ERROR = "_process_exe_error"
@@ -596,7 +595,7 @@ class ConfigVarName:
     # server: require prior positive job observation before reporting "missing job on client" as dead-job
     SYNC_CLIENT_JOBS_REQUIRE_PREVIOUS_REPORT = "sync_client_jobs_require_previous_report"
 
-    # Deprecated: no longer controls completion or resource-report collection.
+    # server: max time to wait for client terminal outcomes after the server process exits
     CLIENT_OUTCOME_WAIT_TIMEOUT = "client_outcome_wait_timeout"
 
     # server: validity in days of the per-job certificates issued at job deploy

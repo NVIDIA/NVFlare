@@ -23,47 +23,17 @@ handoff and checks its launch-generation token. It never substitutes a surviving
 report from an earlier launch. Missing earlier observations mark the available
 subtotal partial. Scheduling retries without execution do not create a gap.
 
-SJ terminal reporting or observed exit ends client authority to change the job
-verdict. After SJ exit, the server selects and freezes the verdict. For successful
-jobs, a **temporary report drain** collects missing client reports until every
-expected, enabled client has supplied valid statistics or the existing 60-second
-cleanup deadline expires. Invalid or missing reports do not end collection early;
-disabled clients do not hold it open. Failed and aborted jobs skip the drain and
-cancel clients immediately.
+If a job is aborted or the server job fails, cancellation starts immediately.
+After the server job exits, the server allows up to 20 seconds for outstanding
+client resource reports. A shorter ``client_outcome_wait_timeout`` or an earlier
+outcome deadline caps the wait. The server proceeds as soon as it has accepted
+reports from all expected clients other than those marked disabled.
 
-Successful clients may finish local ABOUT_TO_END_RUN / END_RUN work, such as
-saving and flushing files, during that same window. Their parents send final
-statistics after the client process exits. The deadline is the first authenticated
-SJ terminal-report or observed-exit timestamp recorded by the parent, plus 60
-seconds. Delayed heartbeats, polling and repeated reports cannot restart it;
-missing timing metadata grants no new window. Ordinary orphan cancellation
-resumes after expiry.
-
-Once reports are complete or the deadline expires at a completion poll, the server
-closes the summary, records remaining gaps, and archives before publishing terminal
-status and releasing the scheduler slot. Stored status remains ``RUNNING`` during
-collection and archival, although the verdict is frozen. Missing clients can delay
-publication by the remaining cleanup window, up to 60 seconds plus polling and
-archival time. Reports after closure are rejected. Essential outputs must still be
-confirmed before SJ completes.
-
-`Follow-up #5925 <https://github.com/NVIDIA/NVFlare/issues/5925>`_ will replace this
-temporary drain with independent participant-report storage that accepts reports
-after job completion. The former 900-second outcome wait and separate 20-second
-statistics grace remain removed. ``client_outcome_wait_timeout`` is deprecated and
-ignored, with a once-per-process warning, including when supplied through ``--set``
-or ``NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT``.
-
-An abort during finalization preserves the selected verdict. ``Session.abort_job``
-retries for up to 90 seconds, then raises ``JobFinishing`` if publication is still
-pending (an in-flight transport request retains its own timeout). The job-abort CLI
-reports ``JOB_FINISHING`` with exit code 3. Explicit system shutdown waits through
-that budget, then can interrupt pending finalization. It continues aborting other
-active jobs and propagates genuine errors; the server still rejects active jobs
-without an accepted abort. Interrupted finalization can leave an incomplete archive
-or stored ``RUNNING`` status, recovered as ``FINISHED:ABANDONED`` on server restart.
-Shutdown does not claim the selected verdict was published.
-
+Other jobs continue processing during the wait. When collection closes, the
+server archives the available reports, publishes the job's final status and
+releases its scheduler slot. A client without an accepted report has a gap,
+including for its startup capacity. Successful jobs use the usual client
+outcome timeout.
 
 Stored reports
 ==============

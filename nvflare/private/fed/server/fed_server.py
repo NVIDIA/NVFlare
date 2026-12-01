@@ -672,7 +672,6 @@ class FederatedServer(BaseServer):
                     if execution_error:
                         run_process_info[RunProcessKey.PROCESS_EXE_ERROR] = True
                         self.engine.exception_run_processes[job_id] = run_process_info
-                    run_process_info.setdefault(RunProcessKey.COMPLETION_OBSERVED_AT, time.monotonic())
                     run_process_info[RunProcessKey.PROCESS_FINISHED] = True
                 reply = make_cellnet_reply(F3ReturnCode.OK, "", None)
                 return reply
@@ -1120,11 +1119,12 @@ class FederatedServer(BaseServer):
 
         client_jobs = set(client_jobs)
         outcome_jobs = self.engine.job_runner.get_client_outcome_jobs()
-        server_jobs = set(self.engine.run_processes)
-        # Successful CJs may still be saving/flushing local artifacts. This
-        # bounded grace changes only orphan cancellation, never SJ publication.
-        cleanup_jobs = self.engine.job_runner.get_client_cleanup_jobs(self.engine)
-        jobs_need_abort = list(client_jobs.difference(server_jobs, cleanup_jobs))
+        # Keep normally completed jobs alive until clients report their outcomes, but do not
+        # protect client jobs after the server job has already failed.
+        server_jobs = set(self.engine.run_processes.keys()).union(
+            {job_id for job_id in outcome_jobs if job_id not in self.engine.exception_run_processes}
+        )
+        jobs_need_abort = list(client_jobs.difference(server_jobs))
 
         require_previous_report = ConfigService.get_bool_var(
             name=ConfigVarName.SYNC_CLIENT_JOBS_REQUIRE_PREVIOUS_REPORT,
