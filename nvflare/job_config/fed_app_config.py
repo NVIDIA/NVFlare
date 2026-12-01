@@ -11,12 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from typing import List
-
 from nvflare.apis.executor import Executor
 from nvflare.apis.impl.controller import Controller
 from nvflare.apis.impl.wf_comm_server import WFCommServer
-from nvflare.job_config.base_app_config import BaseAppConfig
+from nvflare.job_config.base_app_config import BaseAppConfig, normalize_tasks
 from nvflare.private.fed.client.client_json_config import _ExecutorDef
 from nvflare.private.fed.server.server_json_config import WorkFlow
 
@@ -31,10 +29,11 @@ class ClientAppConfig(BaseAppConfig):
         super().__init__()
         self.executors: [_ExecutorDef] = []
 
-    def add_executor(self, tasks: List[str], executor: Executor):
+    def add_executor(self, tasks: str | list[str] | None, executor: Executor):
         if not isinstance(executor, Executor):
             raise RuntimeError(f"workflow must be type of Executor, but got {executor.__class__}")
 
+        tasks = normalize_tasks(tasks)
         task_set = set(tasks)
         existing_def = None
         for item in self.executors:
@@ -50,7 +49,7 @@ class ClientAppConfig(BaseAppConfig):
             return
 
         e = _ExecutorDef()
-        e.tasks = tasks
+        e.tasks = tasks.copy()
         e.executor = executor
         self.executors.append(e)
 
