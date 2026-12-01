@@ -7,9 +7,9 @@
 .. _getting_started:
 .. _quick-start:
 
-#########################################
-Federated Learning in Python: Quick Start
-#########################################
+############################################
+Federated Learning with PyTorch: Quick Start
+############################################
 
 Run your first federated learning job in Python with NVIDIA FLARE and PyTorch.
 This guide trains a model with two simulated clients on your computer, explains
