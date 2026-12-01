@@ -42,13 +42,6 @@ local builds without that variable omit the canonical link. Use URL Inspection
 after deployment to compare the declared and Google-selected canonical URLs of
 the homepage, federated-learning introduction, and quickstart.
 
-Record deployment dates when comparing search performance. Export equal date
-windows with the same search type, country, and device filters. For the query
-`federated learning`, select **Query: Exact query**, then export the **Pages** tab
-to identify which landing pages receive those impressions. Track non-branded
-clicks and quickstart search clicks separately from branded queries; Search
-Console does not measure navigation within the site or outbound GitHub clicks.
-
 ## Project Structure
 
 ```
