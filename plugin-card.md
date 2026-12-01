@@ -1,8 +1,8 @@
 # NVIDIA FLARE Plugin Card
 
 This is the maintainer's historical preparation draft. For plugin 1.0.0, see the
-[signed plugin card](plugins/nvidia-nvflare/plugin-card.md) and its
-[evaluation benchmark](plugins/nvidia-nvflare/BENCHMARK.md).
+[signed plugin card](https://github.com/NVIDIA/NVFlare/blob/b58dd7cd90926a5a200ffa44be5c0bacdf0c645f/plugins/nvidia-nvflare/plugin-card.md) and its
+[evaluation benchmark](https://github.com/NVIDIA/NVFlare/blob/b58dd7cd90926a5a200ffa44be5c0bacdf0c645f/plugins/nvidia-nvflare/BENCHMARK.md).
 
 NVIDIA FLARE helps developers adapt machine learning workflows to federated
 learning. The `nvidia-nvflare` plugin brings its existing conversion, diagnosis,

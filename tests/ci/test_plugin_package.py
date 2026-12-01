@@ -20,6 +20,7 @@
 import base64
 import hashlib
 import json
+import shutil
 import stat
 import zipfile
 
@@ -66,6 +67,23 @@ def test_codex_icon_must_be_a_square_png(tmp_path):
     Image.new("RGB", (48, 49)).save(icon)
     with pytest.raises(ValueError, match="square"):
         ci_check.validate_codex_interface(tmp_path, interface)
+
+
+def test_claude_directory_requires_a_manifest_icon(tmp_path):
+    package = shutil.copytree(package_plugin.bundle_path(ci_check.ROOT), tmp_path / "plugin")
+    path = package / ".claude-plugin/plugin.json"
+    manifest = json.loads(path.read_bytes())
+    del manifest["icon"]
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="Claude directory icon path"):
+        ci_check.validate_contained_package(package, {})
+
+
+def test_claude_directory_rejects_a_256_pixel_icon(tmp_path):
+    package = shutil.copytree(package_plugin.bundle_path(ci_check.ROOT), tmp_path / "plugin")
+    Image.new("RGB", (256, 256)).save(package / package_plugin.CLAUDE_ICON)
+    with pytest.raises(ValueError, match="512–2048"):
+        ci_check.validate_contained_package(package, {})
 
 
 def test_nested_launch_suite_stages_the_member_fixture_bytes():

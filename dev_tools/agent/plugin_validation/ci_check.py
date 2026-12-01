@@ -128,6 +128,16 @@ def validate_evaluation_cases(files):
     return len(launch)
 
 
+def validate_png_icon(icon, min_side, max_side, max_bytes):
+    require(0 < icon.stat().st_size <= max_bytes, f"{icon.name} must be at most {max_bytes} bytes")
+    with Image.open(icon, formats=["PNG"]) as image:
+        require(
+            image.width == image.height and min_side <= image.width <= max_side,
+            f"{icon.name} must be square and {min_side}–{max_side} px",
+        )
+        image.verify()
+
+
 def validate_codex_interface(package, interface):
     """Check portal listing fields and their icon inside the extracted plugin."""
     require(isinstance(interface, dict), "Missing Codex interface")
@@ -148,11 +158,7 @@ def validate_codex_interface(package, interface):
     )
     for field in ("logo", "composerIcon"):
         require(interface.get(field) == f"./{package_plugin.PLUGIN_ICON}", f"Incorrect Codex {field} path")
-    icon = package / package_plugin.PLUGIN_ICON
-    require(0 < icon.stat().st_size <= 5 * 1024 * 1024, "Portal icon must be at most 5 MiB")
-    with Image.open(icon, formats=["PNG"]) as image:
-        require(image.width == image.height and 48 <= image.width <= 4096, "Portal icon must be square and 48–4096 px")
-        image.verify()
+    validate_png_icon(package / package_plugin.PLUGIN_ICON, min_side=48, max_side=4096, max_bytes=5 * 1024 * 1024)
 
 
 def validate_contained_package(package, schema):
@@ -175,10 +181,10 @@ def validate_contained_package(package, schema):
     require(
         manifests[".cursor-plugin/plugin.json"].get("skills", "./skills/") == "./skills/", "Cursor skill path differs"
     )
-    require(
-        manifests[".claude-plugin/plugin.json"].get("skills", "./skills/") in ("./skills/", ["./skills/"]),
-        "Claude skill discovery path differs",
-    )
+    claude = manifests[".claude-plugin/plugin.json"]
+    require(claude.get("icon") == f"./{package_plugin.CLAUDE_ICON}", "Incorrect Claude directory icon path")
+    validate_png_icon(package / package_plugin.CLAUDE_ICON, min_side=512, max_side=2048, max_bytes=2 * 1024 * 1024)
+    require(claude.get("skills", "./skills/") in ("./skills/", ["./skills/"]), "Claude skill discovery path differs")
     inventory = {path.parent.name for path in (package / "skills").glob("*/SKILL.md")}
     require(inventory == set(package_plugin.SKILLS), "Incomplete or unexpected component inventory")
     files = {
