@@ -510,6 +510,10 @@ restart an observed deadline. Tune the site setting for the shared filesystem.
 The longer grace period applies to progress/completion polling, not bootstrap
 or final payload reads, and does not qualify additional filesystem configurations.
 
+For parent-owned cleanup, a valid completion published during a settlement wait
+is preserved when that wait exhausts the execution deadline. Result validation
+continues while the parent retains any unconfirmed native cleanup.
+
 Exceeding a deadline does not prove settlement. The supervisor has no reset or
 automatic physical retry after unconfirmed settlement. CP crash/restart, permanent
 node loss or missing finalizer evidence requires operator reconciliation after

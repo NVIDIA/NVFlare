@@ -294,6 +294,55 @@ def test_completion_read_can_retry_after_a_settlement_wait(polling, settlement):
     polling.handle.cancel.assert_not_called()
 
 
+@pytest.mark.parametrize("deadline", ["worker", "result"])
+@pytest.mark.parametrize("settlement", ["timeout", "settled"])
+def test_completion_published_during_deadline_shortened_settlement_is_preserved(polling, deadline, settlement):
+    attempt, handle = polling.attempt, polling.handle
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    attempt["options"] = TaskSupervisorOptions(worker_timeout=1.0 if deadline == "worker" else None)
+    attempt["deadline_provider"] = lambda: 101.0 if deadline == "result" else None
+    handle.result_received = Mock()
+    launch = attempt["launcher"].launch_task.side_effect
+    completion = Path(attempt["store"].attempt_dir(attempt["bootstrap"].identity), "completion.json")
+    saved = []
+
+    def delay_completion(request):
+        result = launch(request)
+        saved.append(completion.read_bytes())
+        completion.unlink()
+        return result
+
+    waits = []
+
+    def settle(*, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            assert timeout == pytest.approx(0.1)
+            assert not completion.exists()
+            polling.now = 100.95
+            completion.write_bytes(saved[0])
+            polling.now = 101.0
+            if settlement == "timeout":
+                raise TimeoutError("settlement wait reached execution deadline")
+            return SETTLED
+        return UNSETTLED if settlement == "timeout" else SETTLED
+
+    attempt["launcher"].launch_task.side_effect = delay_completion
+    handle.poll.side_effect = [RUNNING, UNSETTLED]
+    polling.on_wait = lambda: setattr(polling, "now", 100.9)
+    handle.wait_for_settlement.side_effect = settle
+    outcome = polling.supervisor.run(**attempt)
+    assert outcome.result["value"] == 2
+    assert not outcome.aborted
+    assert len(waits) == 2  # Initial settlement wait, then CP-owned cleanup handoff.
+    handle.result_received.assert_called_once()
+    handle.cancel.assert_not_called()
+    assert not polling.supervisor.settlement_unconfirmed
+    assert not polling.supervisor.owns_execution
+    assert polling.supervisor.read_saved_result(outcome.identity)["value"] == 2
+
+
 @pytest.mark.parametrize("outcome", ["result", "worker_timeout", "result_timeout", "abort"])
 def test_transient_deadline_read_preserves_result_timeout_and_cancellation(tmp_path, monkeypatch, outcome):
     supervisor = TaskSupervisor()

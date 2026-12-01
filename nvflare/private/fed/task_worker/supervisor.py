@@ -474,9 +474,7 @@ class TaskSupervisor:
             return remaining
 
         def completion_available():
-            available = _read_for_poll(lambda: self._completion_available(attempt))
-            remaining_time()
-            return available
+            return _read_for_poll(lambda: self._completion_available(attempt))
 
         while True:
             if self._aborted(attempt, abort_signal):
@@ -500,8 +498,14 @@ class TaskSupervisor:
                     return self._cancel(attempt)
                 remaining = remaining_time()
                 status = attempt.handle.poll()
-                if parent_cleanup and completion_available():
-                    return status
+                if parent_cleanup:
+                    available = completion_available()
+                    # Bound active polling reads. After a settlement wait, the
+                    # checks below preserve a published completion even if that
+                    # wait consumed the remaining execution time.
+                    remaining = remaining_time()
+                    if available:
+                        return status
                 if self._aborted(attempt, abort_signal):
                     return self._cancel(attempt)
                 remaining = remaining_time()
