@@ -14,6 +14,7 @@
 
 """Test-only observers; the FedOpt algorithm and hello-pt trainer are unchanged."""
 
+import importlib.util
 import os
 from pathlib import Path
 
@@ -67,10 +68,12 @@ class FedOptObserver(FLComponent):
 
 
 def observe_client():
-    import client as trainer
-
     import nvflare.client as flare
 
+    # The integration suite also has a client.py on the simulator's import path.
+    spec = importlib.util.spec_from_file_location("fedopt_trainer", Path(__file__).with_name("client.py"))
+    trainer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trainer)
     original_receive, original_send = flare.receive, flare.send
     original_train = trainer.train_one_round
     training = {}
