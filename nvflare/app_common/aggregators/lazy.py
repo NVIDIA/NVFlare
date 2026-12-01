@@ -55,7 +55,8 @@ class LazyAggregator(Aggregator):
 
         Args:
             aggregator_id: component ID of the real aggregator
-            accept_timeout: max amount of time to wait for accept to finish
+            accept_timeout: max amount of time to wait for queued accepts to finish. Expiry raises
+                TimeoutError without aggregating or resetting state; the workflow must terminate.
         """
         Aggregator.__init__(self)
         check_str("aggregator_id", aggregator_id)
@@ -169,8 +170,13 @@ class LazyAggregator(Aggregator):
             self.log_info(fl_ctx, "skipped aggregation since job is aborted")
             return Shareable()
 
+        # Pending accepts can refill a consumed accumulator. Leave acceptance closed
+        # and fail the workflow if the worker has not finished successfully.
+        if rc == _AcceptWaitRC.TIMEOUT:
+            raise TimeoutError(f"Timed out after {self.accept_timeout} seconds waiting for contribution acceptance")
+
         if rc != _AcceptWaitRC.IS_SET:
-            self.log_warning(fl_ctx, f"abnormal result {rc} waiting for accept thread")
+            raise RuntimeError(f"Failed waiting for contribution acceptance: result {rc}")
 
         # we then call the aggregator to perform actual aggregation
         result = self.aggregator.aggregate(fl_ctx)

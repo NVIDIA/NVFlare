@@ -32,12 +32,14 @@ from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
 from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
 from nvflare.app_common.aggregators.collect_and_assemble_aggregator import CollectAndAssembleAggregator
 from nvflare.app_common.aggregators.intime_accumulate_model_aggregator import InTimeAccumulateWeightedAggregator
+from nvflare.app_common.aggregators.lazy import LazyAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey
 from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
 from nvflare.app_common.workflows.scatter_and_gather_scaffold import ScatterAndGatherScaffold
+from nvflare.fuel.utils.waiter_utils import WaiterRC
 from tests.timing_utils import ObservedLock, ThreadGroup, join_thread
 
 
@@ -62,6 +64,126 @@ class _MeanAggregator(Aggregator):
         }
         self.results.clear()
         return DXO(DataKind.WEIGHTS, weights).to_shareable()
+
+
+@pytest.mark.parametrize("controller_type", [ScatterAndGather, ScatterAndGatherScaffold])
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_lazy_aggregation_requires_completed_acceptance(monkeypatch, controller_type, timed_out):
+    from nvflare.app_common.aggregators import lazy as lazy_module
+
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = [Client("site-1", "token-1"), Client("site-2", "token-2")]
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    scaffold = controller_type is ScatterAndGatherScaffold
+    kinds = (
+        {AppConstants.MODEL_WEIGHTS: DataKind.WEIGHTS, AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DataKind.WEIGHT_DIFF}
+        if scaffold
+        else DataKind.WEIGHTS
+    )
+    underlying = InTimeAccumulateWeightedAggregator(expected_data_kind=kinds)
+    underlying.handle_event(EventType.START_RUN, fl_ctx)
+    lazy = LazyAggregator("underlying")
+    lazy.aggregator = underlying
+    persistor = Mock(spec=LearnablePersistor)
+    persistor.load.return_value = make_model_learnable({"w": np.zeros(1)}, {})
+    components = {"aggregator": lazy, "persistor": persistor, "shareable_generator": FullModelShareableGenerator()}
+    engine.get_component.side_effect = components.get
+    controller = controller_type(min_clients=1, num_rounds=2, persistor_id="persistor", snapshot_every_n_rounds=0)
+    controller._memory_gc_rounds = 0
+    controller.initialize(fl_ctx)
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+    first_done, blocked, release, late_done = Event(), Event(), Event(), Event()
+    original_accept = underlying.accept
+    worker_errors, saved = [], []
+    persistor.save.side_effect = lambda model, ctx: saved.append(model[ModelLearnableKey.WEIGHTS]["w"].copy())
+
+    def accept(result, ctx):
+        site = result.get_peer_prop(ReservedKey.IDENTITY_NAME, "?")
+        round_number = result.get_cookie(AppConstants.CONTRIBUTION_ROUND)
+        late = site == "site-2" and round_number == 0
+        if late:
+            blocked.set()
+            release.wait()
+        try:
+            return original_accept(result, ctx)
+        except BaseException as error:
+            worker_errors.append(error)
+            raise
+        finally:
+            if site == "site-1" and round_number == 0:
+                first_done.set()
+            if late:
+                late_done.set()
+
+    waits = []
+
+    def wait(**kwargs):
+        waits.append(kwargs)
+        if len(waits) == 1:
+            assert blocked.is_set() and not late_done.is_set(), "timeout requires an in-flight queued acceptance"
+            if timed_out:
+                return WaiterRC.TIMEOUT
+            release.set()
+        assert kwargs["waiter"].wait(5), "queued contribution acceptance did not finish"
+        return WaiterRC.IS_SET
+
+    def contribution(site, round_number, value):
+        dxo = DXO(DataKind.WEIGHTS, {"w": np.array([value])})
+        if scaffold:
+            dxo = DXO(
+                DataKind.COLLECTION,
+                {
+                    AppConstants.MODEL_WEIGHTS: dxo,
+                    AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DXO(DataKind.WEIGHT_DIFF, {"w": np.zeros(1)}),
+                },
+            )
+        result = dxo.to_shareable()
+        result.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+        result.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_number)
+        return result
+
+    def broadcast(**kwargs):
+        round_number = controller._current_round
+        assert controller._accept_train_result(
+            "site-1", contribution("site-1", round_number, 1.0 if round_number == 0 else 5.0), fl_ctx
+        )
+        assert first_done.wait(5), "first queued contribution was not accepted"
+        assert controller._accept_train_result(
+            "site-2", contribution("site-2", round_number, 3.0 if round_number == 0 else 5.0), fl_ctx
+        )
+        assert blocked.wait(5), "late queued contribution did not enter acceptance"
+
+    def event(event_type, ctx):
+        if event_type == AppEventType.AFTER_AGGREGATION and controller._current_round == 0:
+            # A broken implementation consumes the first round, then lets queued work refill it.
+            release.set()
+            assert late_done.wait(5), "late queued contribution did not finish"
+
+    monkeypatch.setattr(underlying, "accept", accept)
+    monkeypatch.setattr(lazy_module, "conditional_wait", wait)
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    engine.fire_event.side_effect = event
+
+    with ThreadGroup(release) as workers:
+        workers.start(lazy._do_accept)
+        try:
+            controller.control_flow(Signal(), fl_ctx)
+        finally:
+            lazy.run_ended = True
+
+    assert not worker_errors
+    if timed_out:
+        assert panic.call_count == 1, f"acceptance timeout completed the job and persisted {saved}"
+        assert "TimeoutError" in panic.call_args.args[0]
+        persistor.save.assert_not_called()
+        assert controller._current_round == 0
+        assert lazy.aggregating
+    else:
+        panic.assert_not_called()
+        np.testing.assert_allclose(np.array(saved).reshape(2), [2.0, 5.0])
+        assert controller._current_round == 2
+        assert not lazy.aggregating
 
 
 @pytest.mark.parametrize("aggregator_kind", ["intime", "custom", "kmeans"])
