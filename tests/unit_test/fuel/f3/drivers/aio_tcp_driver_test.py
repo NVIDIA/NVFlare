@@ -218,11 +218,11 @@ def test_shutdown_aborts_connection_when_peer_does_not_drain(active):
         writer.wait_closed = AsyncMock(side_effect=closed.wait)
         reader = MagicMock()
 
-        async def readexactly(count):
+        async def read(count):
             await closed.wait()
             raise asyncio.IncompleteReadError(b"", count)
 
-        reader.readexactly.side_effect = readexactly
+        reader.read = AsyncMock(side_effect=read)
         operation = driver._create_connection(reader, writer)
         connection = asyncio.create_task(driver._run_connect(connector, lambda: operation) if active else operation)
 

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import math
 import os
 import threading
 import time
@@ -406,9 +407,17 @@ class ConnManager(ConnMonitor):
                 if prefix.type == Types.HELLO:
                     sfm_conn.send_handshake(Types.READY)
 
+                # Older peers send PING only while receive-idle. They cannot keep
+                # our receive deadline alive during a long one-way DATA send.
+                peer_interval = data.get(HandshakeKeys.HEARTBEAT_INTERVAL)
+                sfm_conn.peer_heartbeat_interval = (
+                    peer_interval
+                    if type(peer_interval) in (int, float) and math.isfinite(peer_interval) and peer_interval > 0
+                    else 0.0
+                )
                 self.update_endpoint(sfm_conn, data)
             elif prefix.type == Types.PING:
-                sfm_conn.send_heartbeat(Types.PONG)
+                sfm_conn.send_heartbeat_async(Types.PONG)
             elif prefix.type == Types.PONG:
                 log.debug(f"PONG received for {sfm_conn.conn}")
                 # No action is needed for PONG. The last_activity is already updated
@@ -444,6 +453,23 @@ class ConnManager(ConnMonitor):
     def process_frame(self, sfm_conn: SfmConnection, frame: BytesAlike):
         if self.stopped:
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            return
+
+        try:
+            prefix = Prefix.from_bytes(frame)
+        except RuntimeError:
+            log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            return
+        except Exception:
+            # Keep malformed-frame reporting in process_frame_task, which owns
+            # the normal frame parser's exception handling.
+            prefix = None
+
+        if prefix is not None and prefix.type == Types.PING:
+            sfm_conn.send_heartbeat_async(Types.PONG)
+            return
+        if prefix is not None and prefix.type == Types.PONG:
+            log.debug(f"PONG received for {sfm_conn.conn}")
             return
 
         try:
@@ -598,13 +624,16 @@ class SfmFrameReceiver(FrameReceiver):
         self.conn = conn
 
     def process_frame(self, frame: BytesAlike):
-        self.conn.last_activity = time.time()
+        self.conn.record_receive_activity()
 
         try:
             self.conn_manager.process_frame(self.conn, frame)
         except Exception as ex:
             log.error(f"Error processing frame: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
+
+    def on_receive_progress(self):
+        self.conn.record_receive_activity()
 
 
 class NullConnection(Connection):
