@@ -2080,6 +2080,36 @@ def test_fit_per_round_zero_step_overrides_user_num_steps_meta_with_scaffold():
     assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF not in fake.sent[0].meta
 
 
+class ManualRawOptimizerNet(TinyLightningNet):
+    def __init__(self):
+        super().__init__()
+        self.automatic_optimization = False
+        self.__fl_meta__ = {}
+
+    def training_step(self, batch, batch_idx):
+        optimizer = self.optimizers(use_pl_optimizer=False)
+        optimizer.zero_grad()
+        loss = super().training_step(batch, batch_idx)
+        self.manual_backward(loss)
+        optimizer.step()
+        self.__fl_meta__[MetaKey.NUM_STEPS_CURRENT_ROUND] = self.__fl_meta__.get(MetaKey.NUM_STEPS_CURRENT_ROUND, 0) + 1
+        return loss
+
+
+def test_fit_per_round_preserves_explicit_num_steps_with_manual_raw_optimizer():
+    module = ManualRawOptimizerNet()
+    fake = _FakeFlare(_train_tasks(1))
+
+    with _flare(fake):
+        trainer = _pl_trainer(max_epochs=1)
+        lightning_patch(trainer)
+        trainer.fit(module, train_dataloaders=_loader(4))
+
+    assert trainer.global_step == 0
+    assert fake.steps() == [4]
+    assert not torch.equal(fake.sent_snapshots[0]["fc.weight"], fake.received[0].params["fc.weight"])
+
+
 class _StopWhenArmed(pl.Callback):
     def __init__(self):
         self.armed = False
