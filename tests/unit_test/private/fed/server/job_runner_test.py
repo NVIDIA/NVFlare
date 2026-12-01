@@ -1525,6 +1525,7 @@ def test_finished_jobs_archive_available_statistics_without_waiting(tmp_path, fa
     engine = completion_ctx.get_engine.return_value
     engine.run_processes = {}
     engine.client_manager.clients = {}
+    engine.job_completion_times = {"job-1": 0}
     failure_process = {RunProcessKey.PARTICIPANTS: {}}
     if failure == "server-error":
         failure_process.update({RunProcessKey.PROCESS_FINISHED: True, RunProcessKey.PROCESS_EXE_ERROR: True})
@@ -1625,7 +1626,7 @@ def test_aborted_launcher_and_missing_statistics_job_both_finish(tmp_path):
     ids=["clean-exit", "explicit-success-unknown-launcher-code"],
 )
 @pytest.mark.parametrize("missing_resource_report", [False, True])
-def test_job_complete_process_publishes_success_without_waiting_for_client_outcomes(
+def test_success_without_cleanup_timestamp_does_not_start_a_new_report_wait(
     tmp_path, server_process, missing_resource_report
 ):
     runner = JobRunner(workspace_root="/tmp")
@@ -1642,6 +1643,7 @@ def test_job_complete_process_publishes_success_without_waiting_for_client_outco
     engine = MagicMock()
     engine.run_processes = {}
     engine.exception_run_processes = {} if server_process is None else {"job-1": server_process}
+    engine.job_completion_times = {}  # No invented grace for unknown observation times.
     engine.new_context.side_effect = lambda: nullcontext(completion_ctx)
     job_manager = engine.get_component.return_value
     completion_ctx = MagicMock()
@@ -2475,3 +2477,101 @@ def test_removed_outcome_timeout_warns_once_across_config_sources(monkeypatch, t
     if caught:
         assert caught[0].category is DeprecationWarning
         assert "deprecated and ignored" in str(caught[0].message)
+
+
+@pytest.mark.parametrize("report_mode", ["valid", "missing", "invalid"])
+@pytest.mark.parametrize("first_poll", [0, 45, 61])
+@pytest.mark.parametrize("late_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])
+def test_temporary_report_drain_archives_late_reports_with_frozen_verdict(
+    monkeypatch, tmp_path, report_mode, first_poll, late_code
+):
+    from nvflare.private.fed.server import job_runner as runner_module
+
+    run_dir = tmp_path / "job-1"
+    archive = tmp_path / "workspace.zip"
+    runner, ctx, manager = _make_workspace_save_inputs(*([str(run_dir)] * 4))
+    manager.save_workspace.side_effect = lambda jid, folders, ctx: zip_directory_to_file(folders[0], "", archive)
+    runner._fire_job_lifecycle_event = MagicMock()
+    runner._accept_server_resource_report = MagicMock()
+    runner.abort_client_run = MagicMock()
+    runner._stop_run = MagicMock()
+    runner.resource_stats.start_job("job-1", ["site-1", "disabled"], run_dir)
+    runner.resource_stats.disable_clients("job-1", ["disabled"])
+    job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
+    runner.running_jobs = {"job-1": job, "other": SimpleNamespace(job_id="other", run_aborted=False, meta={})}
+    runner._pending_client_outcomes = {"job-1": {"site-1"}}
+    engine = ctx.get_engine.return_value
+    engine.run_processes = {}
+    engine.exception_run_processes = {}
+    engine.job_completion_times = {"job-1": 0}
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    # The other job has no resource ledger and must publish during the drain.
+    save_workspace = runner._save_workspace
+    runner._save_workspace = lambda context, state, jid: save_workspace(context, state, jid) if jid == "job-1" else None
+    clock = ManualClock(now=first_poll)
+    monkeypatch.setattr(runner_module, "time", clock)
+    polls = []
+
+    def poll(_):
+        polls.append(clock.monotonic())
+        assert len(polls) <= 3, "report collection exceeded its fixed deadline"
+        assert "other" not in runner.running_jobs
+        if len(polls) == 1 and first_poll < 60:
+            assert runner._finished_job_states["job-1"].status == RunStatus.FINISHED_COMPLETED
+            assert not archive.exists()
+            assert runner._client_cleanup_deadlines["job-1"] == 60
+            assert runner.stop_run("job-1", ctx) is JobRunner.FINISHING
+            # Late outcomes have no authority even while their reports can arrive.
+            assert not job.run_aborted
+            clock.advance(1)
+            data = b"{}" if report_mode == "invalid" else json.dumps(_participant_summary()).encode()
+            if report_mode != "missing":
+                expected = "invalid" if report_mode == "invalid" else "accepted"
+                server = object.__new__(FederatedServer)
+                server.engine = engine
+                server.logger = MagicMock()
+                engine.job_runner = runner
+                server.client_manager = MagicMock()
+                server.client_manager.is_from_authorized_client.return_value = True
+                server.client_manager.clients = {"token": SimpleNamespace(name="site-1")}
+                reply = server.process_job_outcome(
+                    new_cell_message(
+                        {MessageHeaderKey.ORIGIN: "site-1", CellMessageHeaderKeys.TOKEN: "token"},
+                        {
+                            JobOutcomeMsgKey.JOB_ID: "job-1",
+                            JobOutcomeMsgKey.CODE: late_code,
+                            JobOutcomeMsgKey.RESOURCE_REPORT: {"participant_summary": data},
+                        },
+                    )
+                )
+                assert reply.payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == expected
+                assert not job.run_aborted
+                assert runner._finished_job_states["job-1"].status == RunStatus.FINISHED_COMPLETED
+            # A resolved outcome without a valid report must not close the drain early.
+            runner.resolve_client_outcome("job-1", "site-1")
+            if report_mode != "valid":
+                clock.advance(60 - clock.monotonic() - 1)
+            return
+        if "job-1" in runner.running_jobs:
+            assert clock.monotonic() == 59
+            clock.advance(1)
+            return
+        runner.ask_to_stop = True
+
+    clock.sleep = poll
+    runner._job_complete_process(engine)
+    manager.set_status.assert_any_call("job-1", RunStatus.FINISHED_COMPLETED, ctx)
+    assert not runner.running_jobs
+    runner._stop_run.assert_not_called()
+    summary = WorkspaceResourceStatsReader(archive).read_resource_summary()
+    sites = {p["participant_name"]: p for p in summary["participants"]}
+    if report_mode == "valid" and first_poll < 60:
+        assert sites["site-1"]["resource_utilization"] == _participant_summary()["resource_utilization"]
+        assert polls[-1] < 60  # All valid reports release the slot early.
+    else:
+        assert sites["site-1"]["status"] == ("invalid" if report_mode == "invalid" and first_poll < 60 else "missing")
+        assert polls[-1] >= 60
+    assert sites["disabled"]["status"] == "disabled"
+    frozen = archive.read_bytes()
+    assert runner.accept_client_resource_report("job-1", "site-1", {"participant_summary": b"{}"}) == "not_expected"
+    assert archive.read_bytes() == frozen

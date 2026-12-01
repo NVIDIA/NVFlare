@@ -201,14 +201,14 @@ class TrainingCommandModule(CommandModule, CommandUtil):
         if not isinstance(engine, ServerEngine):
             raise TypeError("engine must be ServerEngine but got {}".format(type(engine)))
 
-        for _, job in engine.job_runner.running_jobs.items():
-            if not job.run_aborted:
-                record("admin.shutdown.rejected", reason="jobs_running")
-                conn.append_error(
-                    "There are still jobs running. Please let them finish or abort_job before shutdown.",
-                    meta=make_meta(MetaStatusValue.JOB_RUNNING, info=job.job_id),
-                )
-                return
+        blocking_jobs = engine.job_runner.get_jobs_blocking_shutdown()
+        if blocking_jobs:
+            record("admin.shutdown.rejected", reason="jobs_running")
+            conn.append_error(
+                "There are still jobs running. Please let them finish or abort_job before shutdown.",
+                meta=make_meta(MetaStatusValue.JOB_RUNNING, info=blocking_jobs[0]),
+            )
+            return
 
         if target_type == self.TARGET_TYPE_SERVER:
             if engine.get_clients():

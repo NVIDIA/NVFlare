@@ -151,7 +151,7 @@ class JobRunner(FLComponent):
             is not None
         ):
             warn_deprecated(
-                "client_outcome_wait_timeout is deprecated and ignored; completion no longer waits for client reports.",
+                "client_outcome_wait_timeout is deprecated and ignored; it does not control resource-report collection.",
                 stacklevel=3,
             )
         self.job_cert_valid_days = ConfigService.get_int_var(
@@ -181,7 +181,7 @@ class JobRunner(FLComponent):
             self._client_cleanup_deadlines.pop(job_id, None)
 
     def get_client_cleanup_jobs(self, engine):
-        """Protect successful CJs' local finalization without delaying SJ publication or accepting reports."""
+        """Protect successful CJs' local finalization until the fixed cleanup deadline."""
         with self.lock:
             now = time.monotonic()
             self._prune_client_cleanup(now)
@@ -201,6 +201,15 @@ class JobRunner(FLComponent):
                         status = self._classify_finished_job_status(engine.exception_run_processes.get(job_id))
                     self._record_client_cleanup(engine, job_id, status)
             return {job_id for job_id, deadline in self._client_cleanup_deadlines.items() if deadline > now}
+
+    def get_jobs_blocking_shutdown(self):
+        """Explicit shutdown may interrupt finalization, but must not abort an active job implicitly."""
+        with self.lock:
+            return [
+                job_id
+                for job_id, job in self.running_jobs.items()
+                if not job.run_aborted and job_id not in self._finished_job_states
+            ]
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:
@@ -658,7 +667,6 @@ class JobRunner(FLComponent):
                             with self.lock:
                                 # Select the verdict atomically with accepted aborts. No
                                 # client shutdown or statistics wait can change it afterward.
-                                self._pending_client_outcomes.pop(job_id, None)
                                 finished_state = self._finished_job_states.get(job_id)
                                 first_completion = finished_state is None
                                 if first_completion:
@@ -671,9 +679,22 @@ class JobRunner(FLComponent):
                                         self._record_client_cleanup(engine, job_id, status)
                                     finished_state = _FinishedJobState(status=status)
                                     self._finished_job_states[job_id] = finished_state
+                                report_deadline = self._client_cleanup_deadlines.get(job_id, 0)
                             status = finished_state.status
                             if first_completion and status != RunStatus.FINISHED_COMPLETED and not job.run_aborted:
                                 self._abort_clients_after_server_failure(engine, job, completion_ctx)
+                            # Temporary drain until participant reports are independent job-store
+                            # objects (https://github.com/NVIDIA/NVFlare/issues/5925). Reuse the
+                            # original cleanup deadline: delayed polling/reports cannot extend it.
+                            # Poll other jobs while collecting; the selected verdict stays frozen.
+                            if (
+                                status == RunStatus.FINISHED_COMPLETED
+                                and time.monotonic() < report_deadline
+                                and self.resource_stats.has_missing_client_reports(job_id)
+                            ):
+                                continue
+                            with self.lock:
+                                self._pending_client_outcomes.pop(job_id, None)
                             # Publish terminal status only after artifacts are ready for download.
                             if not finished_state.workspace_archival_complete:
                                 if not finished_state.resource_stats_finalized:

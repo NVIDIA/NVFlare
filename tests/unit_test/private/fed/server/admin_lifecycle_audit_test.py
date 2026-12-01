@@ -30,6 +30,7 @@ from nvflare.fuel.sec.audit import Auditor, AuditService
 from nvflare.private.admin_defs import Message, MsgHeader, error_reply, ok_reply
 from nvflare.private.fed.server.admin import FedAdminServer
 from nvflare.private.fed.server.client_manager import ClientManager
+from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.server.server_engine import ServerEngine
 from nvflare.private.fed.server.server_status import ServerStatus
@@ -289,10 +290,11 @@ def test_mixed_enable_results_preserve_failed_target_policy(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("operation", ["shutdown", "restart"])
-def test_running_jobs_reject_control_before_scheduling(operation, audit_records):
+def test_running_jobs_reject_control_before_scheduling(operation, audit_records, tmp_path):
     _, read = audit_records
     engine = ServerEngine.__new__(ServerEngine)
-    engine.job_runner = SimpleNamespace(running_jobs={"job-1": SimpleNamespace(run_aborted=False, job_id="job-1")})
+    engine.job_runner = JobRunner(str(tmp_path))
+    engine.job_runner.running_jobs = {"job-1": SimpleNamespace(run_aborted=False, job_id="job-1")}
     engine.shutdown_server = MagicMock()
     engine.restart_server = MagicMock()
     conn = MagicMock()

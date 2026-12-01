@@ -24,40 +24,46 @@ report from an earlier launch. Missing earlier observations mark the available
 subtotal partial. Scheduling retries without execution do not create a gap.
 
 SJ terminal reporting or observed exit ends client authority to change the job
-verdict. After SJ exit, the server selects the verdict, closes the statistics
-summary with reports already received, and archives it before publishing final
-status and releasing the scheduler slot. Successful, failed and aborted jobs
-all proceed without waiting for client outcomes or outstanding statistics.
-Missing participants remain gaps; reports received after closure are rejected.
+verdict. After SJ exit, the server selects and freezes the verdict. For successful
+jobs, a **temporary report drain** collects missing client reports until every
+expected, enabled client has supplied valid statistics or the existing 60-second
+cleanup deadline expires. Invalid or missing reports do not end collection early;
+disabled clients do not hold it open. Failed and aborted jobs skip the drain and
+cancel clients immediately.
 
-Successful client jobs have up to 60 seconds to finish local END_RUN cleanup,
-such as saving or flushing files, after the parent observes successful SJ
-completion. Failed and aborted jobs cancel clients immediately. The cleanup
-window does not delay server archival, final status or scheduler-slot release,
-and does not reopen statistics collection. Repeated heartbeats and slow archival
-do not extend the deadline. Normal orphan cancellation resumes after expiry;
-outputs essential to workflow success must still be confirmed before SJ ends.
-The deadline uses the first terminal-report or process-exit timestamp recorded
-by the parent, so delayed heartbeats or completion processing do not restart it.
+Successful clients may finish local ABOUT_TO_END_RUN / END_RUN work, such as
+saving and flushing files, during that same window. Their parents send final
+statistics after the client process exits. The deadline is the first authenticated
+SJ terminal-report or observed-exit timestamp recorded by the parent, plus 60
+seconds. Delayed heartbeats, polling and repeated reports cannot restart it;
+missing timing metadata grants no new window. Ordinary orphan cancellation
+resumes after expiry.
 
-Client jobs normally finish after the server workflow ends and send their
-statistics only after exiting. As a result, client statistics may be unavailable
-for all clients even on routine successful jobs. Do not rely on the archived
-summary containing client measurements. Outputs required for workflow success
-must be confirmed before the server job completes.
+Once reports are complete or the deadline expires at a completion poll, the server
+closes the summary, records remaining gaps, and archives before publishing terminal
+status and releasing the scheduler slot. Stored status remains ``RUNNING`` during
+collection and archival, although the verdict is frozen. Missing clients can delay
+publication by the remaining cleanup window, up to 60 seconds plus polling and
+archival time. Reports after closure are rejected. Essential outputs must still be
+confirmed before SJ completes.
 
-The former 900-second outcome wait and 20-second statistics grace are removed.
-``client_outcome_wait_timeout`` is deprecated and ignored; configuring it emits
-a warning once per server process, including when supplied through ``--set``
+`Follow-up #5925 <https://github.com/NVIDIA/NVFlare/issues/5925>`_ will replace this
+temporary drain with independent participant-report storage that accepts reports
+after job completion. The former 900-second outcome wait and separate 20-second
+statistics grace remain removed. ``client_outcome_wait_timeout`` is deprecated and
+ignored, with a once-per-process warning, including when supplied through ``--set``
 or ``NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT``.
 
-An abort during archival preserves the selected verdict. The admin API retries
-while terminal publication is pending, for up to 90 seconds (an in-flight
-transport request retains its own timeout). If still pending, it raises
-``JobFinishing``. The CLI reports ``JOB_FINISHING`` with exit code 3. System
-shutdown reports that a job is still archiving and does not send shutdown;
-wait for terminal status and retry. This coordination does not wait for client
-reports or extend their authority over the verdict.
+An abort during finalization preserves the selected verdict. ``Session.abort_job``
+retries for up to 90 seconds, then raises ``JobFinishing`` if publication is still
+pending (an in-flight transport request retains its own timeout). The job-abort CLI
+reports ``JOB_FINISHING`` with exit code 3. Explicit system shutdown waits through
+that budget, then can interrupt pending finalization. It continues aborting other
+active jobs and propagates genuine errors; the server still rejects active jobs
+without an accepted abort. Interrupted finalization can leave an incomplete archive
+or stored ``RUNNING`` status, recovered as ``FINISHED:ABANDONED`` on server restart.
+Shutdown does not claim the selected verdict was published.
+
 
 Stored reports
 ==============

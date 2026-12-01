@@ -26,13 +26,14 @@ from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.flare_api import flare_api
-from nvflare.fuel.flare_api.api_spec import InternalError, JobFinishing
+from nvflare.fuel.flare_api.api_spec import InternalError
 from nvflare.fuel.flare_api.flare_api import Session
 from nvflare.fuel.hci.client.api import APIStatus, ResultKey
 from nvflare.fuel.hci.proto import MetaKey, MetaStatusValue
-from nvflare.private.fed.server import job_cmds, job_runner
+from nvflare.private.fed.server import job_cmds, job_runner, training_cmds
 from nvflare.private.fed.server.job_cmds import JobCommandModule
 from nvflare.private.fed.server.job_runner import JobRunner
+from nvflare.private.fed.server.training_cmds import TrainingCommandModule
 from nvflare.tool.api_utils import shutdown_system_by_session
 from tests.timing_utils import WAIT_TIMEOUT, ManualClock, ThreadGroup
 
@@ -44,8 +45,8 @@ JOB_ID = "123e4567-e89b-42d3-a456-426614174000"
     "terminal_status",
     [RunStatus.FINISHED_COMPLETED, RunStatus.FINISHED_ABORTED, RunStatus.FINISHED_EXECUTION_EXCEPTION],
 )
-@pytest.mark.parametrize("stalled_archive", [False, True])
-def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, terminal_status, stalled_archive):
+@pytest.mark.parametrize("stall", [None, "archive", "publication"])
+def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, terminal_status, stall):
     job = SimpleNamespace(
         job_id=JOB_ID,
         run_aborted=terminal_status == RunStatus.FINISHED_ABORTED,
@@ -54,10 +55,14 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
     archive_entered, release_archive, published = Event(), Event(), Event()
     archived = []
     statuses = []
+    publication_attempts = []
 
     def publish(job_id, status, _ctx):
         assert archived, "terminal status must follow workspace archival"
         assert status == terminal_status
+        publication_attempts.append(status)
+        if stall == "publication" and not release_archive.is_set():
+            raise OSError("job store full")
         statuses.append(status)
         job.meta[JobMetaKey.STATUS] = status
         published.set()
@@ -82,17 +87,32 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
         get_component=lambda _: manager,
         get_cell=lambda: None,
         remove_exception_process=lambda _: None,
+        has_relays=lambda: False,
     )
     ctx = FLContextManager(engine=engine).new_context()
     engine.new_context = lambda: nullcontext(ctx)
     runner_clock = ManualClock(now=0)
-    runner_clock.sleep = lambda _: setattr(runner, "ask_to_stop", True)
+
+    def completion_sleep(_):
+        if stall == "publication" and not published.is_set():
+            if len(publication_attempts) >= 3:
+                archive_entered.set()
+                release_archive.wait()
+        else:
+            runner.ask_to_stop = True
+
+    runner_clock.sleep = completion_sleep
     monkeypatch.setattr(job_runner, "time", runner_clock)
     monkeypatch.setattr(job_cmds, "record", MagicMock())
+    monkeypatch.setattr(training_cmds, "ServerEngine", SimpleNamespace)
+    shutdown_module = TrainingCommandModule()
+    shutdown_module._shutdown_app_on_clients = MagicMock(return_value=True)
+    shutdown_module._shutdown_app_on_server = MagicMock(return_value="")
 
     def archive(*_args):
-        archive_entered.set()
-        release_archive.wait()  # ThreadGroup releases this even if an assertion or retry fails.
+        if stall != "publication":
+            archive_entered.set()
+            release_archive.wait()  # ThreadGroup releases this on failure too.
         archived.append(True)
 
     runner._save_workspace = archive
@@ -102,7 +122,7 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
         metadata = []
 
         def append_reply(_message, meta=None):
-            metadata.append(meta)
+            metadata.append(meta or {MetaKey.STATUS: MetaStatusValue.OK})
 
         conn = SimpleNamespace(
             app_ctx=engine,
@@ -111,7 +131,10 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
             append_success=append_reply,
             append_error=append_reply,
         )
-        JobCommandModule().abort_job(conn, command.split())
+        if command.startswith("shutdown "):
+            shutdown_module.shutdown(conn, command.split())
+        else:
+            JobCommandModule().abort_job(conn, command.split())
         replies.append(metadata[-1][MetaKey.STATUS])
         return {ResultKey.STATUS: APIStatus.SUCCESS, ResultKey.META: metadata[-1]}
 
@@ -119,17 +142,13 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
     session.api = SimpleNamespace(closed=False, session_expired_reason=None, do_command=dispatch)
     session.list_jobs = lambda: [{"job_id": JOB_ID, "status": job.meta[JobMetaKey.STATUS]}]
 
-    def shutdown(*_args, **_kwargs):
-        assert published.is_set()
-        assert archived
-
-    session.shutdown = MagicMock(side_effect=shutdown)
+    session._close_ignore_errors = MagicMock()
     clock = ManualClock(now=0)
     monkeypatch.setattr(flare_api, "time", clock)
 
     def retry_sleep(delay):
         clock.advance(delay)
-        if not stalled_archive:
+        if stall is None:
             release_archive.set()
             assert published.wait(WAIT_TIMEOUT), "completion did not publish after archival was released"
 
@@ -139,16 +158,21 @@ def test_shutdown_waits_for_selected_verdict_publication(monkeypatch, tmp_path, 
         workers.start(runner._job_complete_process, engine)
         assert archive_entered.wait(WAIT_TIMEOUT)
         assert job.meta[JobMetaKey.STATUS] == RunStatus.RUNNING
-        if stalled_archive:
-            with pytest.raises(JobFinishing, match="System shutdown was not sent.*still archiving"):
-                shutdown_system_by_session(session, wait=False, verbose=False)
+        result = shutdown_system_by_session(session, wait=False, verbose=False)
+        shutdown_module._shutdown_app_on_server.assert_called_once()
+        if stall:
             assert clock.monotonic() == 90
             assert not published.is_set()
-            session.shutdown.assert_not_called()
+            assert result["finishing_job_ids"] == [JOB_ID]
+            assert result["active_jobs_aborted"] is False
+            assert runner._finished_job_states[JOB_ID].status == terminal_status
+            if stall == "publication":
+                assert len(publication_attempts) == 3
         else:
-            shutdown_system_by_session(session, wait=False, verbose=False)
-            session.shutdown.assert_called_once()
-            assert replies == [MetaStatusValue.JOB_FINISHING, MetaStatusValue.OK]
+            assert published.is_set()
+            assert archived
+            assert result["finishing_job_ids"] == []
+            assert replies == [MetaStatusValue.JOB_FINISHING, MetaStatusValue.OK, MetaStatusValue.OK]
 
     assert statuses == [terminal_status]
     assert job.meta[JobMetaKey.STATUS] == terminal_status

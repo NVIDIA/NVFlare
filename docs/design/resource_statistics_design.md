@@ -143,20 +143,22 @@ The parent supplies participant identity and attaches the report to the existing
 `REPORT_JOB_OUTCOME` request. It releases resources through the normal lifecycle
 even if statistics are missing, invalid, or delayed. An error during resource
 release is logged without suppressing the terminal outcome report. After the
-server job exits, the parent archives the reports already received and records
-gaps without waiting for outstanding client reports, for every terminal outcome.
-Reports arriving after summary closure are rejected and cannot change the job
-verdict or its archived statistics. Scheduler-slot release follows archival.
-Successful clients have a separate fixed 60-second window for local END_RUN
-cleanup before heartbeat orphan cancellation resumes. Failed and aborted jobs
-cancel clients immediately. This window does not delay server terminal
-publication or permit reports to change the frozen verdict or archive.
+server job exits, the parent freezes the verdict. Successful jobs temporarily
+drain missing client reports within the existing fixed 60-second cleanup window,
+ending early when all expected, enabled clients have valid reports. The deadline
+uses the parent's first authenticated SJ terminal report or observed exit;
+delayed polling and duplicate reports cannot extend it. Missing timing metadata
+grants no fresh wait. Failed and aborted jobs cancel clients immediately and skip
+the drain. Local ABOUT_TO_END_RUN / END_RUN hooks still flush measurements, and
+the client parent sends them after process exit over REPORT_JOB_OUTCOME.
 
-Client jobs normally exit after the server workflow ends and report statistics
-only after that exit. Thus routine successful jobs can archive with every client
-marked missing; client statistics should generally be treated as unavailable
-unless received before closure. This is an intentional consequence of immediate
-closure, not limited to delayed networks or unusual failures.
+Summary closure records gaps and rejects later reports. Archive publication
+precedes terminal status publication and scheduler-slot release; stored status
+remains RUNNING during the drain and archival, while the selected verdict stays
+immutable. [Follow-up #5925](https://github.com/NVIDIA/NVFlare/issues/5925) removes
+this temporary drain by storing participant reports independently after completion.
+The separate 900-second outcome wait and 20-second statistics grace remain removed;
+`client_outcome_wait_timeout` is deprecated and ignored.
 
 The server atomically publishes
 `resource_stats/resource_summary.json` with each participant's measurements and
