@@ -37,6 +37,12 @@ Before you start, make sure you have:
   support.
 * An actively supported Kubernetes release. The generated chart uses stable
   Kubernetes APIs and does not depend on provider-specific extensions.
+* Kubelets that report the ``PodReadyToStartContainers`` condition, enabled by
+  default since Kubernetes 1.29. This is required for confirmed shutdown of all
+  Kubernetes client and server job Pods, including resident job mode and task
+  mode. If the condition is absent or disabled, job completion remains
+  unconfirmed and the parent retains cleanup ownership and resources. Verify
+  that the condition is reported before deploying either job launcher.
 * A default ``StorageClass`` or an explicit ``storageClassName`` for every PVC.
   Check with ``kubectl get storageclass``.
 * A container registry that every server and client cluster can pull from.

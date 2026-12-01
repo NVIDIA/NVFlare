@@ -528,8 +528,22 @@ class K8sJobHandle(JobHandleSpec):
                         ],
                         _request_timeout=self._request_budget(deadline),
                     )
-                except Exception:
-                    self.logger.warning("CJ settlement finalizer release failed; cleanup remains pending")
+                except Exception as error:
+                    status = getattr(error, "status", None)
+                    failure = f"HTTP {status}" if isinstance(status, int) else type(error).__name__
+                    rbac_hint = (
+                        "; check the parent service account's 'patch' permission on 'pods'" if status == 403 else ""
+                    )
+                    self.logger.warning(
+                        "job %s Pod %s/%s UID %s: settlement finalizer release failed (%s); "
+                        "cleanup remains pending%s",
+                        self.job_id,
+                        self.namespace,
+                        self.pod_name,
+                        self.pod_uid,
+                        failure,
+                        rbac_hint,
+                    )
                     return
         self._release_job_resources(deadline)
 
@@ -1088,17 +1102,6 @@ class K8sJobLauncher(JobLauncherSpec):
         return self._create_or_replace_secret(
             f"nvflare-cred-{pod_name}", {"stringData": credential_env}, return_uid=True
         )
-
-    def _delete_secret(self, secret_name: str) -> None:
-        from kubernetes.client.rest import ApiException
-
-        try:
-            self.core_v1.delete_namespaced_secret(name=secret_name, namespace=self.namespace)
-        except ApiException as e:
-            if getattr(e, "status", None) != 404:
-                self.logger.warning("failed to delete Secret")
-        except Exception:
-            self.logger.warning("failed to delete Secret")
 
     def _own_credential_secret(self, secret_name: str, pod_name: str, pod) -> None:
         """Patch the credential Secret with an ownerReference to its pod so K8s GC deletes it."""

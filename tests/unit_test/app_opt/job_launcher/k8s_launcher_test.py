@@ -5073,7 +5073,7 @@ def test_public_job_startup_secret_preserves_deployment_staged_kit(tmp_path, sta
     api.replace_namespaced_secret.assert_not_called()
 
 
-@pytest.mark.parametrize("operation", ["handle_cleanup", "launch_cleanup", "owner_reference"])
+@pytest.mark.parametrize("operation", ["handle_cleanup", "owner_reference"])
 def test_secret_failure_logs_omit_api_response_contents(caplog, operation):
     canary = "credential-body-canary"
     api = Mock()
@@ -5082,14 +5082,14 @@ def test_secret_failure_logs_omit_api_response_contents(caplog, operation):
     if operation == "handle_cleanup":
         handle = _make_handle(api=api)
         handle.credential_secret_name = "credential-name-canary"
+        handle.credential_secret_uid = "credential-uid"
+        api.read_namespaced_secret.return_value = SimpleNamespace(metadata=SimpleNamespace(uid="credential-uid"))
         handle._delete_credential_secret()
+        api.delete_namespaced_secret.assert_called_once()
     else:
         launcher = ClientK8sJobLauncher(config_file_path=None)
         launcher.core_v1 = api
-        if operation == "launch_cleanup":
-            launcher._delete_secret("credential-name-canary")
-        else:
-            launcher._own_credential_secret("credential-name-canary", "pod", Mock())
+        launcher._own_credential_secret("credential-name-canary", "pod", Mock())
     assert "Secret" in caplog.text
     assert canary not in caplog.text
     assert "credential-name-canary" not in caplog.text
@@ -5239,8 +5239,10 @@ def test_cj_cleanup_does_not_delete_replaced_or_foreign_credentials(tmp_path):
     api.delete_namespaced_secret.assert_not_called()
 
 
-@pytest.mark.parametrize("patch_error", [None, _FakeApiException(status=409), ConnectionError()])
-def test_cj_releases_only_its_finalizer_after_shutdown(tmp_path, patch_error):
+@pytest.mark.parametrize(
+    "patch_error", [None, _FakeApiException(status=403), _FakeApiException(status=409), ConnectionError()]
+)
+def test_cj_releases_only_its_finalizer_after_shutdown(tmp_path, caplog, patch_error):
     handle = _initialized_cj(tmp_path)
     transfer = handle.workspace_transfer = Mock()
     api = handle.api_instance
@@ -5248,6 +5250,8 @@ def test_cj_releases_only_its_finalizer_after_shutdown(tmp_path, patch_error):
     pod.metadata.finalizers = [CJ_SETTLEMENT_FINALIZER, "site.example/retain"]
     pod.metadata.resource_version = "42"
     api.read_namespaced_pod.return_value = pod
+    if patch_error is not None:
+        patch_error.args = ("sensitive-finalizer-response-canary",)
     api.patch_namespaced_pod.side_effect = patch_error
     assert handle.poll() == (JobReturnCode.UNKNOWN if patch_error else JobReturnCode.SUCCESS)
     body = api.patch_namespaced_pod.call_args.kwargs["body"]
@@ -5259,6 +5263,13 @@ def test_cj_releases_only_its_finalizer_after_shutdown(tmp_path, patch_error):
     ]
     if patch_error:
         transfer.remove_job.assert_not_called()
+        assert f"{handle.namespace}/{handle.pod_name}" in caplog.text
+        assert handle.pod_uid in caplog.text
+        assert "sensitive-finalizer-response-canary" not in caplog.text
+        status = getattr(patch_error, "status", None)
+        assert (f"HTTP {status}" if status is not None else type(patch_error).__name__) in caplog.text
+        if status == 403:
+            assert "parent service account's 'patch' permission on 'pods'" in caplog.text
         api.patch_namespaced_pod.side_effect = None
         handle.wait()
     assert handle.poll() == JobReturnCode.SUCCESS
