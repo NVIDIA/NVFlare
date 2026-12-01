@@ -197,7 +197,6 @@ def parent_command_server():
     server.engine = MagicMock()
     server.engine.run_processes = {"job-a": {RunProcessKey.PARTICIPANTS: server.client_manager.clients}}
     server.engine.exception_run_processes = {}
-    server._set_job_aborted = MagicMock()
     return server
 
 
@@ -282,7 +281,6 @@ def test_parent_commands_reject_wrong_job_or_peer_without_side_effects(
     assert set(server.engine.run_processes["job-a"]) == {RunProcessKey.PARTICIPANTS}
     assert server.engine.exception_run_processes == {}
     server.engine.abort_app_on_server.assert_not_called()
-    server._set_job_aborted.assert_not_called()
 
 
 @pytest.mark.parametrize("command", [ServerCommandNames.UPDATE_RUN_STATUS, ServerCommandNames.HEARTBEAT])
@@ -342,10 +340,8 @@ def test_parent_accepts_server_job_and_simulator_self_heartbeat(parent_command_s
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
     if active:
         server.engine.abort_app_on_server.assert_not_called()
-        server._set_job_aborted.assert_not_called()
     else:
         server.engine.abort_app_on_server.assert_called_once_with("job-a")
-        server._set_job_aborted.assert_called_once_with("job-a")
 
 
 class _TestServer(BaseServer):
@@ -1008,23 +1004,48 @@ class TestFederatedServer:
                 server.engine.job_runner.fail_run.assert_not_called()
                 server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job1", "C1")
 
-    def test_set_job_aborted_marks_runner_without_publishing_status(self):
+    @pytest.mark.parametrize("origin", ["server.job-1", "server"])
+    @pytest.mark.parametrize("stored_status", [RunStatus.RUNNING, RunStatus.FINISHED_COMPLETED])
+    def test_late_sj_heartbeat_preserves_outcome_wait_and_terminal_status(self, monkeypatch, origin, stored_status):
+        from nvflare.apis.fl_context import FLContextManager
+        from nvflare.private.fed.server import job_runner as runner_module
+        from tests.timing_utils import ManualClock
+
         server = object.__new__(FederatedServer)
         server.logger = MagicMock()
-        server.engine = MagicMock()
+        engine = server.engine = MagicMock()
+        engine.lock = Lock()
+        engine.run_processes, engine.exception_run_processes = {}, {}
+        job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={JobMetaKey.STATUS: stored_status})
+        manager = engine.get_component.return_value
+        manager.get_job.return_value = job
+        manager.set_status.side_effect = lambda _jid, status, _ctx: job.meta.update({JobMetaKey.STATUS: status})
+        ctx = FLContextManager(engine=engine).new_context()
+        engine.new_context.side_effect = lambda: nullcontext(ctx)
+        runner = engine.job_runner = JobRunner("/tmp")
+        runner._save_workspace = MagicMock()
+        runner._fire_job_lifecycle_event = MagicMock()
+        if stored_status == RunStatus.RUNNING:
+            runner.running_jobs["job-1"] = job
+            runner._pending_client_outcomes["job-1"] = {"site-1"}
 
-        job_manager = MagicMock()
-        server.engine.get_component.return_value = job_manager
-        job_manager.get_job.return_value = MagicMock(meta={JobMetaKey.STATUS: RunStatus.RUNNING})
+        # Authenticate a delayed message sent before SJ exit (or the simulator's
+        # parent-cell heartbeat), while the live process entry is already gone.
+        reply = server._listen_command(_parent_command(origin, origin, ServerCommandNames.HEARTBEAT, job_id="job-1"))
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+        engine.abort_app_on_server.assert_called_once_with("job-1")
+        clock = ManualClock(now=0)
+        clock.sleep = lambda _: setattr(runner, "ask_to_stop", True)
+        monkeypatch.setattr(runner_module, "time", clock)
+        runner._job_complete_process(engine)
 
-        fl_ctx = MagicMock()
-        server.engine.new_context.return_value = nullcontext(fl_ctx)
-        server.engine.job_runner.mark_run_aborted.return_value = ""
-
-        server._set_job_aborted("job-1")
-
-        server.engine.job_runner.mark_run_aborted.assert_called_once_with("job-1", fl_ctx)
-        job_manager.set_status.assert_not_called()
+        assert job.meta[JobMetaKey.STATUS] == stored_status
+        assert not job.run_aborted
+        manager.set_status.assert_not_called()
+        runner._save_workspace.assert_not_called()
+        if stored_status == RunStatus.RUNNING:
+            assert runner.is_client_outcome_pending("job-1", "site-1")
+            assert runner._client_outcome_deadlines["job-1"] == runner.client_outcome_wait_timeout
 
     def test_sync_client_jobs_legacy_reports_missing_immediately(self):
         with (

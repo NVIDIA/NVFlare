@@ -36,12 +36,10 @@ from nvflare.apis.fl_constant import (
     ServerCommandKey,
     ServerCommandNames,
     SiteType,
-    SystemComponents,
     SystemConfigs,
 )
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_exception import NotAuthenticated
-from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_launcher_spec import JobReturnCode
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.workspace import Workspace
@@ -681,23 +679,13 @@ class FederatedServer(BaseServer):
             if not is_server_job and not is_self_heartbeat:
                 return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED)
             if job_id not in self.engine.run_processes:
+                # A queued heartbeat can arrive after SJ exit. Request process
+                # cleanup without changing the verdict owned by completion handling.
                 self.engine.abort_app_on_server(job_id)
-                self._set_job_aborted(job_id)
-                self.logger.info(
-                    f"Job: {job_id} should not be running, but still sending the heartbeat calls. Abort the job."
-                )
+                self.logger.info(f"Received a heartbeat for untracked server job {job_id}; requested process cleanup.")
             return make_cellnet_reply(F3ReturnCode.OK, "", None)
         else:
             return make_cellnet_reply(F3ReturnCode.INVALID_REQUEST, "", None)
-
-    def _set_job_aborted(self, job_id):
-        job_manager = self.engine.get_component(SystemComponents.JOB_MANAGER)
-        with self.engine.new_context() as fl_ctx:
-            job = job_manager.get_job(job_id, fl_ctx)
-            if job.meta.get(JobMetaKey.STATUS) == RunStatus.RUNNING:
-                error = self.engine.job_runner.mark_run_aborted(job_id, fl_ctx)
-                if error:
-                    self.logger.warning(error)
 
     def _create_server_engine(self, args, snapshot_persistor):
         return ServerEngine(
