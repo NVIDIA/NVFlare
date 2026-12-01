@@ -362,6 +362,23 @@ class TestPyImpetusVoting:
 
         assert elected.tolist() == [True, False, True]
 
+    def test_k_keeps_highest_sanitized_importance(self):
+        """``k`` ranks by the sanitized scores, so leading NaNs cannot displace a real importance."""
+        ppimbc = mock.Mock()
+        ppimbc.return_value.MB = ["0", "1", "2"]
+        ppimbc.return_value.feat_imp_scores = [np.nan, np.nan, 31.19]
+        executor = FeatureElectionExecutor(fs_method="pyimpetus", fs_params={"k": 1})
+        executor.set_data(np.random.default_rng(0).normal(size=(20, 3)), np.arange(20) % 2)
+
+        with (
+            mock.patch(f"{self.EXECUTOR}.PYIMPETUS_AVAILABLE", True),
+            mock.patch(f"{self.EXECUTOR}.PPIMBC", ppimbc, create=True),
+        ):
+            mask, scores = executor.perform_feature_selection()
+
+        assert scores.tolist() == [0.0, 0.0, 31.19]
+        assert np.flatnonzero(mask).tolist() == [2]
+
 
 @pytest.mark.skipif(not PYIMPETUS_AVAILABLE, reason="PyImpetus not installed")
 class TestAdvancedFeatures:
