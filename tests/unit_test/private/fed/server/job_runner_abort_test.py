@@ -30,6 +30,7 @@ from nvflare.private.fed.server import job_runner as runner_module
 from nvflare.private.fed.server.job_cmds import JobCommandModule
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.server_state import HotState
+from tests.timing_utils import ThreadGroup
 
 
 @pytest.fixture
@@ -64,14 +65,21 @@ def admission(tmp_path, monkeypatch):
     sites = {"site-1": DispatchInfo("app", {"gpu": 1}, "reservation-1")}
 
     def schedule(**kwargs):
-        runner.stop()  # Execute exactly this admission; no polling sleeps or background leaks.
         return job, sites
 
     runner.scheduler.schedule_job.side_effect = schedule
     runner._deploy_job = MagicMock(return_value=(job.job_id, []))
     runner._start_run = MagicMock()
     runner._stop_run = MagicMock()
-    monkeypatch.setattr(runner_module, "time", SimpleNamespace(sleep=lambda _: None))
+    polls = []
+
+    def poll(_):
+        polls.append(None)
+        assert len(polls) <= 2, "scheduler exceeded its one-admission budget"
+        if len(polls) == 2:
+            runner.stop()
+
+    monkeypatch.setattr(runner_module, "time", SimpleNamespace(sleep=poll))
 
     def abort(jid=job.job_id):
         conn = Connection(app_ctx=engine)
@@ -132,27 +140,37 @@ def test_abort_while_slow_operation_is_outstanding(admission, stage, secure_logg
 
     def gated(*args, **kwargs):
         entered.set()
-        assert release.wait(5)
+        release.wait()
         return "job-1", []
 
     operation = {"deploy": a.runner._deploy_job, "metadata": a.manager.update_meta, "start": a.runner._start_run}[stage]
     operation.side_effect = gated
-    thread = threading.Thread(target=a.runner.run, args=(a.ctx,))
-    thread.start()
-    try:
+    responses, abort_done = [], threading.Event()
+
+    def request_aborts():
+        try:
+            responses.append(a.abort("other-job"))
+            responses.append(a.abort())
+        finally:
+            abort_done.set()
+
+    with ThreadGroup(release) as workers:
+        thread = workers.start(a.runner.run, a.ctx)
         assert entered.wait(5)
-        # This also proves a slow launch/deployment does not lock out unrelated aborts.
-        assert a.abort("other-job")["meta"]["status"] == "ok"
-        response = a.abort()
+        # Keep the abort on an owned worker so a lock regression fails within
+        # a bound and the main thread can still release the launch/deploy gate.
+        workers.start(request_aborts)
+        assert abort_done.wait(5), "abort blocked behind startup I/O"
+        assert len(responses) == 2
+        assert responses[0]["meta"]["status"] == "ok"
+        response = responses[1]
         if stage == "deploy":
             assert response["meta"]["status"] == "ok"
         else:
             assert response["meta"]["status"] == "error"
             assert "is starting; retry abort" in response["meta"]["info"]
-    finally:
-        release.set()
-        thread.join(5)
     assert not thread.is_alive()
+    a.runner.log_error.assert_not_called()
     assert a.statuses["job-1"] == (RunStatus.FINISHED_ABORTED if stage == "deploy" else RunStatus.RUNNING)
     if stage == "start":
         a.runner.stop_run = MagicMock(return_value="")
@@ -242,6 +260,7 @@ def test_short_job_cannot_finish_before_running_status_is_persisted(admission, m
     a.engine.client_manager.clients = {}
 
     def complete_once():
+        was_stopping = a.runner.ask_to_stop
         a.runner.ask_to_stop = False
         try:
             with monkeypatch.context() as local:
@@ -250,7 +269,7 @@ def test_short_job_cannot_finish_before_running_status_is_persisted(admission, m
                 )
                 JobRunner._job_complete_process(a.runner, a.engine)
         finally:
-            a.runner.stop()
+            a.runner.ask_to_stop = was_stopping
 
     def short_job(**kwargs):
         kwargs["job"].run_aborted = terminal_status == RunStatus.FINISHED_ABORTED
@@ -283,3 +302,62 @@ def test_short_job_cannot_finish_before_running_status_is_persisted(admission, m
     assert not a.runner.running_jobs
     assert not a.runner._finished_job_states
     a.runner.log_error.assert_not_called()
+
+
+def test_shutdown_wins_deployment_race_and_releases_reservations(admission):
+    a = admission
+
+    def deploy(*args):
+        assert a.runner.begin_shutdown(a.engine) is None
+        return "job-1", []
+
+    a.runner._deploy_job.side_effect = deploy
+    a.runner.run(a.ctx)
+    assert a.statuses["job-1"] == RunStatus.SUBMITTED
+    a.runner._start_run.assert_not_called()
+    a.engine.cancel_client_resources.assert_called_once_with(
+        {"site-1": (True, "reservation-1")}, {"site-1": {"gpu": 1}}, a.ctx
+    )
+    assert not a.runner._starting_jobs
+
+
+@pytest.mark.parametrize("stage", ["launch", "running_write"])
+def test_shutdown_rejects_start_claim_before_registration(admission, stage):
+    a = admission
+    blocked = []
+
+    def check():
+        assert not a.runner.running_jobs
+        blocked.append(a.runner.begin_shutdown(a.engine))
+        assert not a.runner._shutdown_requests
+
+    if stage == "launch":
+        a.runner._start_run.side_effect = lambda **_: check()
+    else:
+        original = a.manager.set_status.side_effect
+
+        def persist(jid, status, ctx):
+            if status == RunStatus.RUNNING:
+                check()
+            original(jid, status, ctx)
+
+        a.manager.set_status.side_effect = persist
+    a.runner.run(a.ctx)
+    assert blocked == ["job-1"]
+    assert a.statuses["job-1"] == RunStatus.RUNNING
+
+
+def test_shutdown_admission_gate_prevents_scheduler_work(admission):
+    a = admission
+    assert a.runner.begin_shutdown(a.engine) is None
+    a.runner.run(a.ctx)
+    a.runner.scheduler.schedule_job.assert_not_called()
+    a.runner._start_run.assert_not_called()
+
+
+def test_scheduler_stop_during_sleep_prevents_admission(admission, monkeypatch):
+    a = admission
+    monkeypatch.setattr(runner_module, "time", SimpleNamespace(sleep=lambda _: a.runner.stop()))
+    a.runner.run(a.ctx)
+    a.runner.scheduler.schedule_job.assert_not_called()
+    a.runner._start_run.assert_not_called()

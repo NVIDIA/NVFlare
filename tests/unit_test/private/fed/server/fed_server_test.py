@@ -1452,7 +1452,7 @@ class TestFederatedServer:
 
             server.process_job_outcome(request)
 
-            server.engine.job_runner.fail_run.assert_called_once_with("job-1", expected_code, fl_ctx, from_client=True)
+            server.engine.job_runner.fail_run.assert_called_once_with("job-1", expected_code, fl_ctx)
             server.engine.job_runner.stop_run.assert_not_called()
             server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job-1", "site-1")
 
@@ -1754,3 +1754,68 @@ def test_client_failure_cannot_override_finished_server_outcome(
         assert not engine.exception_run_processes
         runner._stop_run.assert_not_called()
     assert not runner.is_client_outcome_pending("job-1", "site-1")
+
+
+@pytest.mark.parametrize("first_error", [False, True])
+def test_duplicate_sj_final_report_cannot_change_result(parent_command_server, first_error):
+    server = parent_command_server
+    for execution_error in (first_error, not first_error):
+        reply = server._listen_command(
+            _parent_command(
+                "server.job-a", "server.job-a", ServerCommandNames.UPDATE_RUN_STATUS, execution_error=execution_error
+            )
+        )
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    info = server.engine.run_processes["job-a"]
+    assert info.get(RunProcessKey.PROCESS_EXE_ERROR, False) is first_error
+    assert ("job-a" in server.engine.exception_run_processes) is first_error
+
+
+@pytest.mark.parametrize("exit_code", [-9, JobReturnCode.ABORTED, ProcessExitCode.EXCEPTION])
+@pytest.mark.parametrize("prior_failure", [None, ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR])
+def test_sj_exit_after_success_report_keeps_selected_result(parent_command_server, exit_code, prior_failure):
+    server = parent_command_server
+    engine = server.engine
+    engine.lock = Lock()
+    if prior_failure:
+        info = engine.run_processes["job-a"]
+        info[RunProcessKey.PROCESS_RETURN_CODE] = prior_failure
+        engine.exception_run_processes["job-a"] = info
+    server._listen_command(_parent_command("server.job-a", "server.job-a", ServerCommandNames.UPDATE_RUN_STATUS))
+    with patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=exit_code):
+        ServerEngine.wait_for_complete(engine, workspace="/tmp", job_id="job-a", process=MagicMock())
+    expected = {
+        None: RunStatus.FINISHED_COMPLETED,
+        ProcessExitCode.EXCEPTION: RunStatus.FINISHED_EXECUTION_EXCEPTION,
+        ProcessExitCode.INFRASTRUCTURE_ERROR: RunStatus.FINISHED_ABNORMAL,
+    }[prior_failure]
+    assert JobRunner._classify_finished_job_status(engine.exception_run_processes.get("job-a")) == expected
+    assert not engine.run_processes
+
+
+def test_late_unsafe_client_does_not_cancel_other_clients_reports(parent_command_server):
+    server = parent_command_server
+    engine = server.engine
+    engine.lock = Lock()
+    runner = JobRunner("/tmp")
+    engine.job_runner = runner
+    runner.running_jobs["job-a"] = SimpleNamespace(job_id="job-a", run_aborted=False, meta={})
+    runner._pending_client_outcomes["job-a"] = {"site-1", "site-2"}
+    runner._stop_run = MagicMock()
+    runner.abort_client_run = MagicMock()
+    ctx = MagicMock()
+    ctx.get_engine.return_value = engine
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    server.client_manager.is_from_authorized_client = MagicMock(return_value=True)
+    server._listen_command(_parent_command("server.job-a", "server.job-a", ServerCommandNames.UPDATE_RUN_STATUS))
+    reply = server.process_job_outcome(
+        new_cell_message(
+            {MessageHeaderKey.ORIGIN: "site-1", CellMessageHeaderKeys.TOKEN: "test-token"},
+            {JobOutcomeMsgKey.JOB_ID: "job-a", JobOutcomeMsgKey.CODE: ProcessExitCode.UNSAFE_COMPONENT},
+        )
+    )
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    assert runner._pending_client_outcomes["job-a"] == {"site-2"}
+    assert not runner.running_jobs["job-a"].run_aborted
+    runner._stop_run.assert_not_called()
+    runner.abort_client_run.assert_not_called()

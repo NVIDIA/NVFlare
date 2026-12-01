@@ -417,7 +417,7 @@ def test_client_failure_after_sj_exit_preserves_server_outcome(failure_code, sj_
         if failure_code == ProcessExitCode.UNSAFE_COMPONENT:
             runner.stop_run("job-1", fl_ctx, from_client=True)
         else:
-            runner.fail_run("job-1", failure_code, fl_ctx, from_client=True)
+            runner.fail_run("job-1", failure_code, fl_ctx)
         reports.append(failure_code)
         return []
 

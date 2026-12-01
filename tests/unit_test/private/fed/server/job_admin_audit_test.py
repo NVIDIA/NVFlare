@@ -448,10 +448,12 @@ def test_abort_request_after_server_exit_does_not_claim_dispatch(audit_records, 
     manager = SimpleNamespace(get_job=lambda *args: make_job(RunStatus.RUNNING.value))
     engine = make_engine(manager)
     engine.run_processes = {}
+    engine.exception_run_processes = {}
+    engine.client_manager = SimpleNamespace(clients={})
     engine.abort_app_on_server = MagicMock()
     runner = JobRunner(str(tmp_path))
     runner.abort_client_run = MagicMock()
-    tracked_job = SimpleNamespace(job_id=JOB_ID, run_aborted=False)
+    tracked_job = SimpleNamespace(job_id=JOB_ID, run_aborted=False, meta={})
     runner.running_jobs[JOB_ID] = tracked_job
     runner._pending_client_outcomes[JOB_ID] = {"site-a"}
     engine.job_runner = runner
@@ -462,17 +464,16 @@ def test_abort_request_after_server_exit_does_not_claim_dispatch(audit_records, 
 
     JobCommandModule().abort_job(conn, ["abort_job", JOB_ID])
 
-    assert tracked_job.run_aborted
-    assert runner._pending_client_outcomes[JOB_ID] == {"site-a"}
+    assert not tracked_job.run_aborted
+    assert JOB_ID not in runner._pending_client_outcomes
     engine.abort_app_on_server.assert_not_called()
     runner.abort_client_run.assert_not_called()
     [event] = records()
-    assert event["action"] == "job.abort.requested"
-    assert event["message"] == "reason=abort_requested"
+    assert event["action"] == "job.abort.unchanged"
+    assert event["message"] == "reason=execution_ended"
     assert event["job"] == JOB_ID
     assert not conn.errors
-    # Preserve the existing command response; only the new audit evidence changes.
-    assert conn.strings == [("Abort signal has been sent to the server app.", None)]
+    assert conn.strings == [("Execution has ended; result is being finalized.", None)]
     assert conn.successes[0][1][MetaKey.STATUS] == MetaStatusValue.OK
 
 

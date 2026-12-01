@@ -909,7 +909,7 @@ def cmd_job_abort(cmd_args):
 
     try:
         with _job_session_for_args(cmd_args, study=study) as sess:
-            sess.abort_job(cmd_args.job_id)
+            message = sess.abort_job(cmd_args.job_id)
     except JobNotFound:
         output_error(
             "JOB_NOT_FOUND",
@@ -931,7 +931,7 @@ def cmd_job_abort(cmd_args):
         output_error("CONNECTION_FAILED", exit_code=2, detail=str(e))
         return
 
-    output_ok({"job_id": cmd_args.job_id, "status": "ABORTED"})
+    output_ok({"job_id": cmd_args.job_id, "status": "REQUESTED", "message": message})
 
 
 def cmd_job_clone(cmd_args):

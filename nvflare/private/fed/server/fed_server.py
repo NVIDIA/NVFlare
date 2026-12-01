@@ -666,7 +666,7 @@ class FederatedServer(BaseServer):
             execution_error = data.get("execution_error")
             with self.engine.lock:
                 run_process_info = self.engine.run_processes.get(job_id)
-                if run_process_info is not None:
+                if run_process_info is not None and not run_process_info.get(RunProcessKey.PROCESS_FINISHED):
                     if execution_error:
                         run_process_info[RunProcessKey.PROCESS_EXE_ERROR] = True
                         self.engine.exception_run_processes[job_id] = run_process_info
@@ -1042,7 +1042,7 @@ class FederatedServer(BaseServer):
                     f"Client {client_name} reported failure for job {job_id}: code={code}, reason={reason}"
                 )
                 failure_code = ProcessExitCode.EXCEPTION if code == ProcessExitCode.CONFIG_ERROR else code
-                job_runner.fail_run(job_id, failure_code, fl_ctx, from_client=True)
+                job_runner.fail_run(job_id, failure_code, fl_ctx)
         elif code == ProcessExitCode.UNSAFE_COMPONENT:
             with self.engine.new_context() as fl_ctx:
                 self.logger.info(f"Client {client_name} reported unsafe component for job {job_id}: {reason}")

@@ -264,7 +264,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     self.engine_info.status = MachineStatus.STOPPED
                     return
                 # if process exit but with Execution exception
-                if return_code and return_code != 0:
+                if return_code and return_code != 0 and not run_process_info.get(RunProcessKey.PROCESS_FINISHED):
                     self.logger.info(f"Job: {job_id} child process exit with return code {return_code}")
                     if job_id in self.exception_run_processes:
                         # An external path (e.g. fail_run from a client failure

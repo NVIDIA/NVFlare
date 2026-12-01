@@ -35,13 +35,16 @@ class TestJobAbort:
         args.force = force
         return args
 
-    def test_abort_with_force_no_prompt(self, capsys):
+    @pytest.mark.parametrize(
+        "message", ["Abort signal has been sent to the server app.", "Execution has ended; result is being finalized."]
+    )
+    def test_abort_with_force_no_prompt(self, capsys, message):
         """--force skips confirmation prompt; stdout is one JSON line."""
         from nvflare.tool.job.job_cli import cmd_job_abort
 
         args = self._make_args(force=True)
         mock_sess = MagicMock()
-        mock_sess.abort_job.return_value = None
+        mock_sess.abort_job.return_value = message
 
         with patch("nvflare.tool.job.job_cli._get_session", return_value=mock_sess):
             with patch("sys.stdin") as mock_stdin:
@@ -56,7 +59,8 @@ class TestJobAbort:
         data = json.loads(stdout_lines[0])
         assert data["status"] == "ok"
         assert data["exit_code"] == 0
-        assert data["data"]["status"] == "ABORTED"
+        assert data["data"]["status"] == "REQUESTED"
+        assert data["data"]["message"] == message
         # no JSON on stderr
         assert not captured.err.strip().startswith("{")
 
