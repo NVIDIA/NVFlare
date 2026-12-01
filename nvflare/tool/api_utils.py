@@ -19,7 +19,7 @@ from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import List, Optional
 
-from nvflare.fuel.flare_api.api_spec import JobFinishing, JobNotFound, NoConnection, TargetType
+from nvflare.fuel.flare_api.api_spec import JobNotFound, NoConnection, TargetType
 from nvflare.fuel.flare_api.flare_api import Session
 
 
@@ -72,19 +72,10 @@ def shutdown_system_by_session(
         print_human("checking running jobs")
     jobs = sess.list_jobs()
     active_job_ids = get_running_job_ids(jobs)
-    finishing_job_ids = []
     if len(active_job_ids) > 0:
         if verbose:
             print_human("Warning: current running jobs will be aborted")
-        for job_id in active_job_ids:
-            try:
-                abort_jobs(sess, [job_id])
-            except JobFinishing:
-                # Only explicit server metadata permits this escape after the
-                # Session retry budget. Shutdown rechecks for genuinely active jobs.
-                finishing_job_ids.append(job_id)
-        if finishing_job_ids and verbose:
-            print_human("Warning: shutdown may interrupt pending workspace archival or terminal status publication")
+        abort_jobs(sess, active_job_ids)
     if wait:
         if verbose:
             print_human("shutdown NVFLARE and wait for completion")
@@ -96,8 +87,7 @@ def shutdown_system_by_session(
         "server_reachable": True,
         "already_stopped": False,
         "active_job_ids": active_job_ids,
-        "active_jobs_aborted": bool(set(active_job_ids) - set(finishing_job_ids)),
-        "finishing_job_ids": finishing_job_ids,
+        "active_jobs_aborted": bool(active_job_ids),
         "wait": wait,
     }
 

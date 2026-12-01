@@ -131,7 +131,6 @@ def _get_active_job_participants(connected_clients: Dict[str, Client], participa
 
 class JobRunner(FLComponent):
     STARTING = object()
-    FINISHING = object()
 
     def __init__(self, workspace_root: str) -> None:
         super().__init__()
@@ -157,15 +156,6 @@ class JobRunner(FLComponent):
         self.lock = threading.Lock()
         self._start_lock = threading.Lock()
         self._starting_jobs = set()
-
-    def get_jobs_blocking_shutdown(self):
-        """Explicit shutdown may interrupt finalization, but must not abort an active job implicitly."""
-        with self.lock:
-            return [
-                job_id
-                for job_id, job in self.running_jobs.items()
-                if not job.run_aborted and job_id not in self._finished_job_states
-            ]
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:
@@ -1242,8 +1232,6 @@ class JobRunner(FLComponent):
             with engine.lock:
                 if from_client and not self._is_server_job_running(engine, job_id):
                     return ""
-                if job_id in self._finished_job_states:
-                    return self.FINISHING
                 result = self._mark_run_aborted(job_id, fl_ctx, engine)
         if not result:
             # Record the accepted abort before a slow RPC can race SJ exit and
@@ -1259,8 +1247,6 @@ class JobRunner(FLComponent):
 
     def _mark_run_aborted(self, job_id: str, fl_ctx: FLContext, engine):
         """Record abort intent under both lifecycle locks, including during startup."""
-        if job_id in self._finished_job_states:
-            return f"Job {job_id} is already finishing."
         job = self.running_jobs.get(job_id)
         run_process = engine.run_processes.get(job_id)
         if (job is None and run_process is None) or (

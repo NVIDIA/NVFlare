@@ -598,26 +598,3 @@ def _isolate_module_clocks(monkeypatch):
         monkeypatch,
         "nvflare.tool.api_utils",
     )
-
-
-@pytest.mark.parametrize("second_error", [None, "genuine error"])
-def test_shutdown_continues_aborting_other_jobs_after_explicit_finishing(second_error):
-    from nvflare.fuel.flare_api.api_spec import InternalError, JobFinishing, TargetType
-    from nvflare.tool.api_utils import shutdown_system_by_session
-
-    sess = MagicMock()
-    sess.list_jobs.return_value = [{"job_id": jid, "status": "RUNNING"} for jid in ["finishing", "active"]]
-    sess.abort_job.side_effect = [
-        JobFinishing("publication pending"),
-        InternalError(second_error) if second_error else None,
-    ]
-    if second_error:
-        with pytest.raises(InternalError, match=second_error):
-            shutdown_system_by_session(sess, wait=False, verbose=False)
-        sess.shutdown.assert_not_called()
-    else:
-        result = shutdown_system_by_session(sess, wait=False, verbose=False)
-        sess.shutdown.assert_called_once_with(TargetType.ALL, wait=False, timeout=20)
-        assert result["finishing_job_ids"] == ["finishing"]
-        assert result["active_jobs_aborted"] is True
-    assert [c.args[0] for c in sess.abort_job.call_args_list] == ["finishing", "active"]

@@ -366,18 +366,11 @@ flowchart TD
 - Successful CJs retain the existing heartbeat protection while outcomes are
   tracked. Local ABOUT_TO_END_RUN / END_RUN work and parent report delivery use
   their existing paths. No separate 60-second cleanup or report-drain clock is added.
-- An admin abort during the outcome wait still takes effect before verdict
-  selection. After selection, abort returns `job_finishing`; Session retries for
-  up to 90 seconds before raising `JobFinishing`. An in-flight request retains its
-  transport timeout.
-- Explicit system shutdown can interrupt finalization after that retry budget.
-  It continues aborting other active jobs, preserves genuine errors, and does not
-  claim the selected verdict was published. Interrupted archival/publication may
-  leave incomplete artifacts or stored `RUNNING` status for normal restart recovery
-  as `FINISHED:ABANDONED`.
+- Administrative aborts retain the existing command response and shutdown behavior.
+  An accepted abort during the outcome wait affects final verdict selection;
+  an abort during archival cannot rewrite the already selected verdict.
 - Startup/scheduling failures and recovery have their own terminal statuses outside
-  this execution diagram. Independent late-report storage is a separate follow-up
-  ([#5925](https://github.com/NVIDIA/NVFlare/issues/5925)); this fix does not depend on it.
+  this execution diagram.
 
 ## Authorized reads and derived totals
 

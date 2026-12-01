@@ -18,7 +18,7 @@ import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -1333,41 +1333,3 @@ def test_poc_env_session_manager_passes_study(mock_get_workspace, mock_get_prod_
 
         session_params = mock_session_manager.call_args[0][0]
         assert session_params["study"] == "cancer-research"
-
-
-@pytest.mark.parametrize("abort_error", ["finishing", "genuine error"])
-def test_recipe_stop_handles_finishing_via_coordinated_shutdown(tmp_path, monkeypatch, abort_error):
-    import nvflare.recipe.poc_env as poc_env_module
-    from nvflare.fuel.flare_api.api_spec import InternalError, JobFinishing
-    from nvflare.tool.api_utils import shutdown_system_by_session
-
-    monkeypatch.setattr(poc_env_module, "get_poc_workspace", lambda: str(tmp_path / "poc"))
-    env = PocEnv()
-    Path(env.poc_workspace).mkdir(parents=True)
-    env._services_may_have_started = True
-    session = MagicMock()
-    session.list_jobs.return_value = [{"job_id": "job", "status": "RUNNING"}]
-    session.abort_job.side_effect = (
-        JobFinishing("still publishing") if abort_error == "finishing" else InternalError("real failure")
-    )
-    running = ["server"]
-    session.shutdown.side_effect = lambda *_a, **_kw: running.clear()
-    monkeypatch.setattr(poc_env_module, "setup_service_config", lambda _: (PROJECT_CONFIG, SERVICE_CONFIG))
-    monkeypatch.setattr(poc_env_module, "is_poc_running", lambda *_a: True)
-    monkeypatch.setattr(env, "_running_services", lambda *_a: running)
-    monkeypatch.setattr(env, "_remove_docker_network", lambda **_kw: None)
-    monkeypatch.setattr(
-        poc_env_module, "_stop_poc", lambda **_kw: shutdown_system_by_session(session, wait=False, verbose=False)
-    )
-
-    env.stop(clean_up=True)
-
-    session.abort_job.assert_called_once_with("job")
-    if abort_error == "finishing":
-        session.shutdown.assert_called_once()
-        assert not Path(env.poc_workspace).exists()
-        assert not env._services_may_have_started
-    else:
-        session.shutdown.assert_not_called()
-        assert Path(env.poc_workspace).exists()
-        assert env._services_may_have_started

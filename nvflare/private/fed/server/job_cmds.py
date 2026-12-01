@@ -98,7 +98,6 @@ from nvflare.private.fed.resource_stats.report_reader import (
 from nvflare.private.fed.server.admin import new_message
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
 from nvflare.private.fed.server.job_outputs import outputs_only_refusal
-from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.server_engine import ServerEngine
 from nvflare.private.fed.server.server_engine_internal_spec import ServerEngineInternalSpec
 from nvflare.private.fed.utils.fed_utils import extract_participants
@@ -1472,13 +1471,8 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                     conn.append_success("", meta=make_meta(MetaStatusValue.OK, message))
                     return
                 if not (job_status or "").startswith("FINISHED:"):
-                    result = job_runner.stop_run(job_id, fl_ctx)
-                    if result is JobRunner.FINISHING:
-                        audit_action, audit_reason = "job.abort.retry_required", "job_finishing"
-                        message = f"Job {job_id} is already finishing."
-                        conn.append_error(message, meta=make_meta(MetaStatusValue.JOB_FINISHING, message))
-                        return
-                    if not result:
+                    error = job_runner.stop_run(job_id, fl_ctx)
+                    if not error:
                         audit_action, audit_reason = "job.abort.requested", "abort_requested"
                         message = "Abort signal has been sent to the server app."
                         conn.append_string(message)
@@ -1491,7 +1485,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                         job_status = job.meta.get(JobMetaKey.STATUS) if job else None
                     if not (job_status or "").startswith("FINISHED:"):
                         audit_action, audit_reason = "job.abort.error", "abort_request_failed"
-                        conn.append_error(result, meta=make_meta(MetaStatusValue.INTERNAL_ERROR, result))
+                        conn.append_error(error, meta=make_meta(MetaStatusValue.INTERNAL_ERROR, error))
                         return
 
                 audit_action, audit_reason = "job.abort.unchanged", "already_finished"

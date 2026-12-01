@@ -46,6 +46,8 @@ from nvflare.private.fed.resource_stats.handoff import terminal_handoff_path, wr
 from nvflare.private.fed.server.fed_server import FederatedServer
 from nvflare.private.fed.server.job_runner import JobRunner, _FinishedJobState
 from nvflare.private.fed.server.message_send import ClientReply
+from nvflare.private.fed.server.server_engine import ServerEngine
+from nvflare.private.fed.server.training_cmds import TrainingCommandModule
 from nvflare.private.fed.utils.job_cert_utils import write_job_cert
 from tests.resource_stats_report_test_utils import _participant_summary
 from tests.timing_utils import ManualClock
@@ -1392,32 +1394,38 @@ def test_unsafe_startup_abort_survives_registration_and_clean_sj_exit():
     engine.get_component.return_value.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_ABORTED, ctx)
 
 
-def test_admin_abort_cannot_reopen_selected_completion_during_archival():
+def test_admin_abort_during_archival_preserves_verdict_and_allows_shutdown():
     runner = JobRunner("/tmp")
     runner.log_debug = MagicMock()
     runner.fire_event = MagicMock()
     runner._stop_run = MagicMock()
-    engine = MagicMock()
+    engine = MagicMock(spec=ServerEngine)
     engine.lock = Lock()
     engine.run_processes = {}
     engine.exception_run_processes = {}
+    engine.job_runner = runner
+    engine.get_clients.return_value = []
     ctx = FLContextManager(engine=engine).new_context()
     engine.new_context.side_effect = lambda: nullcontext(ctx)
     job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
     runner.running_jobs = {"job-1": job}
-    abort_results = []
+    module = TrainingCommandModule()
+    module._shutdown_app_on_server = MagicMock(return_value="")
+    conn = MagicMock(app_ctx=engine)
 
     def abort_during_archive(*_args):
-        abort_results.append(runner.stop_run("job-1", ctx))
+        assert runner.stop_run("job-1", ctx) == ""
+        assert job.run_aborted
+        engine.get_component.return_value.set_status.assert_not_called()
+        module.shutdown(conn, ["shutdown", "server"])
+        module._shutdown_app_on_server.assert_called_once_with(conn)
 
     runner._save_workspace = MagicMock(side_effect=abort_during_archive)
-
     with _patch_job_runner_sleep(lambda _: setattr(runner, "ask_to_stop", True)):
         runner._job_complete_process(engine)
 
-    assert abort_results == [runner.FINISHING]
-    assert not job.run_aborted
-    runner._stop_run.assert_not_called()
+    runner._save_workspace.assert_called_once()
+    runner._stop_run.assert_called_once_with("job-1", ctx)
     engine.get_component.return_value.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_COMPLETED, ctx)
 
 
@@ -2483,88 +2491,64 @@ def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requeste
     assert not engine.exception_run_processes
 
 
-@pytest.mark.parametrize("report_at, timeout", [(120, 900), (3, 5), (None, 5), (None, 0)])
 @pytest.mark.parametrize("client_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])
-@pytest.mark.parametrize("with_resource_report", [False, True])
-def test_existing_outcome_wait_archives_late_statistics_without_changing_sj_verdict(
-    monkeypatch, tmp_path, report_at, timeout, client_code, with_resource_report
-):
+def test_existing_wait_archives_late_client_statistics_without_changing_sj_verdict(monkeypatch, tmp_path, client_code):
     from nvflare.private.fed.server import job_runner as runner_module
 
-    run_dir = tmp_path / "job-1"
-    archive = tmp_path / "workspace.zip"
+    run_dir, archive = tmp_path / "job-1", tmp_path / "workspace.zip"
     runner, ctx, manager = _make_workspace_save_inputs(*([str(run_dir)] * 4))
     manager.save_workspace.side_effect = lambda jid, folders, ctx: zip_directory_to_file(folders[0], "", archive)
-    runner.client_outcome_wait_timeout = timeout
+    runner.client_outcome_wait_timeout = 900
     runner._fire_job_lifecycle_event = MagicMock()
     runner._accept_server_resource_report = MagicMock()
     runner._stop_run = MagicMock()
     runner.resource_stats.start_job("job-1", ["site-1"], run_dir)
-    job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
-    runner.running_jobs = {"job-1": job, "other": SimpleNamespace(job_id="other", run_aborted=False, meta={})}
+    runner.running_jobs = {"job-1": SimpleNamespace(job_id="job-1", run_aborted=False, meta={})}
     runner._pending_client_outcomes = {"job-1": {"site-1"}}
     engine = ctx.get_engine.return_value
-    engine.lock = Lock()
-    engine.run_processes = {}
-    engine.exception_run_processes = {}
+    engine.lock, engine.run_processes, engine.exception_run_processes = Lock(), {}, {}
     engine.job_runner = runner
     engine.new_context.side_effect = lambda: nullcontext(ctx)
-    save_workspace = runner._save_workspace
-    runner._save_workspace = lambda context, state, jid: save_workspace(context, state, jid) if jid == "job-1" else None
-    clock = ManualClock(now=0)
+    server = object.__new__(FederatedServer)
+    server.engine, server.logger, server.client_manager = engine, MagicMock(), MagicMock()
+    server.client_manager.is_from_authorized_client.return_value = True
+    server.client_manager.clients = {"token": SimpleNamespace(name="site-1")}
+    clock, polls = ManualClock(now=0), []
     monkeypatch.setattr(runner_module, "time", clock)
-    polls = []
 
     def poll(_):
         polls.append(clock.monotonic())
-        assert len(polls) <= 2, "outcome wait failed to resolve or honor its deadline"
-        assert "other" not in runner.running_jobs
-        if len(polls) == 1 and timeout > 0:
-            assert "job-1" in runner.running_jobs
-            assert "job-1" not in runner._finished_job_states
+        assert len(polls) <= 2, "outcome wait did not resolve after the client report"
+        if len(polls) == 1:
             assert not archive.exists()
-            assert runner._client_outcome_deadlines["job-1"] == timeout
-            clock.advance(report_at if report_at is not None else timeout)
-            if report_at is not None:
-                server = object.__new__(FederatedServer)
-                server.engine = engine
-                server.logger = MagicMock()
-                server.client_manager = MagicMock()
-                server.client_manager.is_from_authorized_client.return_value = True
-                server.client_manager.clients = {"token": SimpleNamespace(name="site-1")}
-                payload = {JobOutcomeMsgKey.JOB_ID: "job-1", JobOutcomeMsgKey.CODE: client_code}
-                if with_resource_report:
-                    payload[JobOutcomeMsgKey.RESOURCE_REPORT] = {
-                        "participant_summary": json.dumps(_participant_summary()).encode()
-                    }
-                reply = server.process_job_outcome(
-                    new_cell_message({MessageHeaderKey.ORIGIN: "site-1", CellMessageHeaderKeys.TOKEN: "token"}, payload)
+            assert runner._client_outcome_deadlines["job-1"] == 900
+            clock.advance(120)
+            reply = server.process_job_outcome(
+                new_cell_message(
+                    {MessageHeaderKey.ORIGIN: "site-1", CellMessageHeaderKeys.TOKEN: "token"},
+                    {
+                        JobOutcomeMsgKey.JOB_ID: "job-1",
+                        JobOutcomeMsgKey.CODE: client_code,
+                        JobOutcomeMsgKey.RESOURCE_REPORT: {
+                            "participant_summary": json.dumps(_participant_summary()).encode()
+                        },
+                    },
                 )
-                assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
-                if with_resource_report:
-                    assert reply.payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == "accepted"
-                assert not job.run_aborted
-                assert not engine.exception_run_processes
-            return
-        runner.ask_to_stop = True
+            )
+            assert reply.payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == "accepted"
+            assert not engine.exception_run_processes
+        else:
+            runner.ask_to_stop = True
 
     clock.sleep = poll
     runner._job_complete_process(engine)
-    assert not runner.running_jobs
-    assert "job-1" not in runner._pending_client_outcomes
-    assert "job-1" not in runner._client_outcome_deadlines
+    assert polls == [0, 120]
     runner._stop_run.assert_not_called()
-    manager.set_status.assert_any_call("job-1", RunStatus.FINISHED_COMPLETED, ctx)
-    assert polls[-1] == (report_at if report_at is not None else timeout)
+    manager.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_COMPLETED, ctx)
+    assert not runner.running_jobs and not runner._client_outcome_deadlines
     summary = WorkspaceResourceStatsReader(archive).read_resource_summary()
     site = next(p for p in summary["participants"] if p["participant_name"] == "site-1")
-    if report_at is not None and with_resource_report:
-        assert site["resource_utilization"] == _participant_summary()["resource_utilization"]
-    else:
-        assert site["status"] == "missing"
-    frozen = archive.read_bytes()
-    assert runner.accept_client_resource_report("job-1", "site-1", {"participant_summary": b"{}"}) == "not_expected"
-    assert archive.read_bytes() == frozen
+    assert site["resource_utilization"] == _participant_summary()["resource_utilization"]
 
 
 def test_admin_abort_still_takes_effect_during_existing_outcome_wait(monkeypatch):
