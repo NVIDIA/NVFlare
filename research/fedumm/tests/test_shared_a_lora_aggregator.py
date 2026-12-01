@@ -25,8 +25,12 @@ if _FEDUMM_DIR not in sys.path:
     sys.path.insert(0, _FEDUMM_DIR)
 
 from src.shared_a_lora_aggregator import (  # noqa: E402
+    AppConstants,
+    AppEventType,
     FLMetaKey,
     FLModel,
+    ModelLearnableKey,
+    ParamsType,
     SharedALoRAFedAvgAggregator,
     compute_payload_bytes,
     freeze_lora_a_parameters,
@@ -248,6 +252,134 @@ class TestSharedALoRAFedAvgAggregator(unittest.TestCase):
         self.assertAlmostEqual(agg.history[0]["outer_lr_eff"], 1.15, places=5)
         self.assertAlmostEqual(agg.history[-1]["outer_lr_eff"], 0.45, places=5)
         self.assertAlmostEqual(agg.history[0]["mean_alignment_scale"], 2.0**0.75, places=4)
+
+    def test_restored_nonzero_initial_weights(self):
+        """Restored nonzero initial_ckpt weights stay unchanged with zero client training."""
+
+        class _DummyFLContext:
+            def __init__(self, props):
+                self._props = dict(props)
+
+            def get_prop(self, key, default=None):
+                return self._props.get(key, default)
+
+        b0 = np.array([[0.5, -1.25], [2.0, 0.75]], dtype=np.float32)
+
+        # Path A: seeded via NVFlare INITIAL_MODEL_LOADED / AppConstants.GLOBAL_MODEL
+        agg = SharedALoRAFedAvgAggregator(outer_lr=1.15, outer_lr_schedule="constant", outer_momentum=0.0)
+        fl_ctx = _DummyFLContext({AppConstants.GLOBAL_MODEL: {ModelLearnableKey.WEIGHTS: {"m.lora_B": b0.copy()}}})
+        agg.handle_event(AppEventType.INITIAL_MODEL_LOADED, fl_ctx)
+
+        for idx in range(2):
+            agg.accept_model(
+                FLModel(
+                    params={"m.lora_B": b0.copy()},
+                    params_type=ParamsType.FULL,
+                    meta={"client_name": f"site-{idx + 1}", FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+                )
+            )
+        out_r0 = agg.aggregate_model()
+        agg.reset_stats()
+        self.assertLess(float(np.max(np.abs(out_r0.params["m.lora_B"] - b0))), 1e-6)
+
+        # Round 1 with an actual client delta updates relative to b0 cleanly
+        delta = np.array([[0.1, -0.2], [0.05, 0.3]], dtype=np.float32)
+        for idx in range(2):
+            agg.accept_model(
+                FLModel(
+                    params={"m.lora_B": (b0 + delta).copy()},
+                    params_type=ParamsType.FULL,
+                    meta={"client_name": f"site-{idx + 1}", FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+                )
+            )
+        out_r1 = agg.aggregate_model()
+        agg.reset_stats()
+        expected_r1 = b0 + 1.15 * delta
+        self.assertLess(float(np.max(np.abs(out_r1.params["m.lora_B"] - expected_r1))), 1e-5)
+
+        # Path B: seeded directly via initial_params constructor hook
+        agg_direct = SharedALoRAFedAvgAggregator(
+            outer_lr=1.15,
+            outer_lr_schedule="constant",
+            outer_momentum=0.6,
+            initial_params={"m.lora_B": b0.copy()},
+        )
+        agg_direct.accept_model(
+            FLModel(
+                params={"m.lora_B": b0.copy()},
+                params_type=ParamsType.FULL,
+                meta={"client_name": "site-1", FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+            )
+        )
+        out_direct = agg_direct.aggregate_model()
+        self.assertLess(float(np.max(np.abs(out_direct.params["m.lora_B"] - b0))), 1e-6)
+
+    def test_diff_transfer_type(self):
+        """ParamsType.DIFF matches ParamsType.FULL across multiple rounds, momentum, and final SWA."""
+        b0 = np.array([[0.25, -0.5], [0.75, 1.0]], dtype=np.float32)
+        round_client_deltas = [
+            [
+                np.array([[1.0, 0.0], [0.0, 0.5]], dtype=np.float32),
+                np.array([[0.0, 1.0], [-0.5, 0.0]], dtype=np.float32),
+            ],
+            [
+                np.array([[0.4, -0.2], [0.3, 0.1]], dtype=np.float32),
+                np.array([[0.2, 0.6], [-0.1, 0.5]], dtype=np.float32),
+            ],
+            [
+                np.array([[-0.3, 0.2], [0.5, -0.4]], dtype=np.float32),
+                np.array([[0.1, 0.4], [0.2, 0.2]], dtype=np.float32),
+            ],
+        ]
+
+        common_kwargs = dict(
+            shared_lora_a=True,
+            scale_mode="sqrt_k",
+            scale_power=0.75,
+            outer_lr=1.15,
+            outer_lr_schedule="cosine",
+            outer_lr_min=0.45,
+            outer_momentum=0.6,
+            use_swa=True,
+            swa_start_round=1,
+            emit_swa_on_final_round=True,
+            total_rounds=3,
+            initial_params={"m.lora_B": b0.copy()},
+        )
+        agg_full = SharedALoRAFedAvgAggregator(**common_kwargs)
+        agg_diff = SharedALoRAFedAvgAggregator(**common_kwargs)
+
+        server_full = b0.copy()
+        server_diff = b0.copy()
+
+        for r_idx, client_deltas in enumerate(round_client_deltas):
+            for c_idx, d_k in enumerate(client_deltas):
+                meta = {"client_name": f"site-{c_idx + 1}", FLMetaKey.NUM_STEPS_CURRENT_ROUND: 10}
+                agg_full.accept_model(
+                    FLModel(params={"m.lora_B": (server_full + d_k).copy()}, params_type=ParamsType.FULL, meta=meta)
+                )
+                agg_diff.accept_model(
+                    FLModel(params={"m.lora_B": d_k.copy()}, params_type=ParamsType.DIFF, meta=meta)
+                )
+
+            out_full = agg_full.aggregate_model()
+            agg_full.reset_stats()
+            out_diff = agg_diff.aggregate_model()
+            agg_diff.reset_stats()
+
+            self.assertEqual(out_full.params_type, ParamsType.FULL)
+            self.assertEqual(out_diff.params_type, ParamsType.DIFF)
+
+            # Mirror NVFlare FLModelUtils.update_model semantics
+            server_full = out_full.params["m.lora_B"].copy()
+            server_diff = (server_diff + out_diff.params["m.lora_B"]).astype(np.float32)
+
+            self.assertLess(
+                float(np.max(np.abs(server_diff - server_full))),
+                1e-5,
+                msg=f"DIFF diverged from FULL at round {r_idx}",
+            )
+        self.assertTrue(agg_diff.history[-1]["emitted_swa"])
 
 
 if __name__ == "__main__":

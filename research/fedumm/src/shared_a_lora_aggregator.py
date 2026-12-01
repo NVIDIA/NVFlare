@@ -54,11 +54,27 @@ except ImportError:  # pragma: no cover
 try:
     from nvflare.apis.fl_constant import FLMetaKey
     from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+    from nvflare.app_common.abstract.model import ModelLearnableKey
     from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.app_common.app_event_type import AppEventType
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 except ImportError:  # pragma: no cover - enables standalone unit tests without nvflare installed
 
     class FLMetaKey:  # type: ignore[no-redef]
         NUM_STEPS_CURRENT_ROUND = "NUM_STEPS_CURRENT_ROUND"
+
+    class AppConstants:  # type: ignore[no-redef]
+        GLOBAL_MODEL = "__global_model__"
+        TRAIN_SHAREABLE = "__train_shareable__"
+
+    class AppEventType:  # type: ignore[no-redef]
+        INITIAL_MODEL_LOADED = "_initial_model_loaded"
+        BEFORE_TRAIN_TASK = "_before_train_task"
+
+    class ModelLearnableKey:  # type: ignore[no-redef]
+        WEIGHTS = "weights"
+        META = "meta"
 
     class ParamsType:  # type: ignore[no-redef]
         FULL = "FULL"
@@ -84,11 +100,16 @@ except ImportError:  # pragma: no cover - enables standalone unit tests without 
         def __init__(self):
             self.fl_ctx = None
 
+        def handle_event(self, event_type: str, fl_ctx: Any):
+            pass
+
         def info(self, message: str):
             pass
 
         def warning(self, message: str):
             pass
+
+    FLModelUtils = None  # type: ignore[assignment]
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -315,6 +336,7 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
         emit_swa_on_final_round: bool = True,
         total_rounds: Optional[int] = None,
         eps: float = 1e-8,
+        initial_params: Optional[Dict[str, Any]] = None,
     ):
         super().__init__()
         if scale_mode not in ("none", "sqrt_k", "fixed"):
@@ -355,6 +377,67 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
         self._contributions: List[Tuple[str, float, Dict[str, Any], Optional[Dict[str, Any]], int]] = []
         self._templates: Dict[str, Any] = {}
         self._params_type: Any = ParamsType.FULL
+
+        if initial_params:
+            self.seed_global_params(initial_params)
+
+    def seed_global_params(self, params: Optional[Dict[str, Any]], *, overwrite: bool = False) -> None:
+        """Seed internal global parameter baseline (e.g., when resuming from ``initial_ckpt``)."""
+        if not params:
+            return
+        for k, v in params.items():
+            if not overwrite and k in self._global_params:
+                continue
+            if torch is not None and isinstance(v, torch.Tensor):
+                self._global_params[k] = _to_numpy_fp32(v).copy()
+            elif isinstance(v, np.ndarray) and np.issubdtype(v.dtype, np.number):
+                self._global_params[k] = v.astype(np.float32, copy=True)
+
+    @staticmethod
+    def _extract_params_dict(obj: Any) -> Optional[Dict[str, Any]]:
+        if obj is None:
+            return None
+        if isinstance(obj, FLModel):
+            if isinstance(obj.params, dict) and obj.params_type in (None, ParamsType.FULL):
+                return obj.params
+            return None
+        if isinstance(obj, dict):
+            weights = obj.get(ModelLearnableKey.WEIGHTS)
+            if isinstance(weights, dict):
+                return weights
+            if type(obj) is dict:
+                return obj
+        return None
+
+    def _maybe_seed_global_params_from_fl_ctx(self, fl_ctx: Any) -> None:
+        if fl_ctx is None or not hasattr(fl_ctx, "get_prop"):
+            return
+        global_model = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL)
+        params = self._extract_params_dict(global_model)
+        if params:
+            self.seed_global_params(params, overwrite=False)
+
+    def handle_event(self, event_type: str, fl_ctx: Any):
+        super().handle_event(event_type, fl_ctx)
+        if event_type == AppEventType.INITIAL_MODEL_LOADED:
+            self._maybe_seed_global_params_from_fl_ctx(fl_ctx)
+        elif event_type == AppEventType.BEFORE_TRAIN_TASK and self._round_idx == 0 and not self._global_params:
+            if fl_ctx is None or not hasattr(fl_ctx, "get_prop"):
+                return
+            shareable = fl_ctx.get_prop(AppConstants.TRAIN_SHAREABLE)
+            if shareable is None:
+                return
+            params = None
+            if not isinstance(shareable, FLModel) and FLModelUtils is not None:
+                try:
+                    fl_model = FLModelUtils.from_shareable(shareable, fl_ctx)
+                except Exception:
+                    fl_model = None
+                params = self._extract_params_dict(fl_model)
+            if params is None:
+                params = self._extract_params_dict(shareable)
+            if params:
+                self.seed_global_params(params, overwrite=False)
 
     def _safe_info(self, message: str) -> None:
         if getattr(self, "fl_ctx", None) is not None:
@@ -462,6 +545,10 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
             raise RuntimeError("SharedALoRAFedAvgAggregator.aggregate_model called with 0 accepted contributions.")
 
         r_idx = self._round_idx
+        if r_idx == 0:
+            self._maybe_seed_global_params_from_fl_ctx(getattr(self, "fl_ctx", None))
+
+        is_diff = self._params_type == ParamsType.DIFF
         raw_weights = [c[1] for c in self._contributions]
         w_total = sum(raw_weights)
         weights = [w / max(w_total, self.eps) for w in raw_weights]
@@ -491,6 +578,8 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
         else:
             outer_lr_eff = self.outer_lr
 
+        prev_np: Dict[str, np.ndarray] = {}
+        step_np: Dict[str, np.ndarray] = {}
         aggr_np: Dict[str, np.ndarray] = {}
         cos_all: List[float] = []
         eta_all: List[float] = []
@@ -501,7 +590,11 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
                 self._global_params[k] = np.zeros_like(client_arrs[0], dtype=np.float32)
 
             g_prev = self._global_params[k]
-            deltas = [(arr - g_prev).astype(np.float32) for arr in client_arrs]
+            prev_np[k] = g_prev
+            if is_diff:
+                deltas = [arr.astype(np.float32) for arr in client_arrs]
+            else:
+                deltas = [(arr - g_prev).astype(np.float32) for arr in client_arrs]
             delta_bar = np.zeros_like(g_prev, dtype=np.float32)
             for d, w in zip(deltas, weights):
                 delta_bar += w * d
@@ -513,8 +606,10 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
             scaled_delta = (eta * delta_bar).astype(np.float32)
             if self.outer_momentum > 0.0:
                 v_prev = self._velocity.get(k)
-                v_new = scaled_delta.copy() if v_prev is None else (self.outer_momentum * v_prev + scaled_delta).astype(
-                    np.float32
+                v_new = (
+                    scaled_delta.copy()
+                    if v_prev is None
+                    else (self.outer_momentum * v_prev + scaled_delta).astype(np.float32)
                 )
                 self._velocity[k] = v_new
                 if self.nesterov:
@@ -527,6 +622,7 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
             g_next = (g_prev + step).astype(np.float32)
             self._global_params[k] = g_next
             aggr_np[k] = g_next
+            step_np[k] = step
 
         if self.use_swa and r_idx >= self.swa_start_round:
             n_prev = self._swa_count
@@ -541,11 +637,16 @@ class SharedALoRAFedAvgAggregator(ModelAggregator):
             self._swa_count += 1
 
         is_final_round = self.total_rounds is not None and (r_idx + 1) >= self.total_rounds
-        emit_np = aggr_np
-        emitted_swa = False
-        if self.use_swa and self.emit_swa_on_final_round and is_final_round and self._swa_count > 0:
-            emit_np = {k: self._swa_params[k] for k in aggr_np if k in self._swa_params}
-            emitted_swa = True
+        emitted_swa = bool(self.use_swa and self.emit_swa_on_final_round and is_final_round and self._swa_count > 0)
+        if is_diff:
+            if emitted_swa:
+                emit_np = {
+                    k: (self._swa_params[k] - prev_np[k]).astype(np.float32) for k in aggr_np if k in self._swa_params
+                }
+            else:
+                emit_np = step_np
+        else:
+            emit_np = {k: self._swa_params[k] for k in aggr_np if k in self._swa_params} if emitted_swa else aggr_np
 
         out_params: Dict[str, Any] = {}
         for k, arr in emit_np.items():
