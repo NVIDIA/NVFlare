@@ -16,6 +16,7 @@ import datetime
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -39,6 +40,7 @@ from nvflare.fuel.sec.step_ca_admin_cert import (
     DEFAULT_STEP_CA_REQUEST_NAME,
     _run_step,
     obtain_step_ca_admin_cert_files,
+    step_ca_stdout_to_stderr,
     validate_step_ca_admin_cert_config,
 )
 from nvflare.lighter.tool_consts import NVFLARE_SUBMITTER_CRT_FILE
@@ -169,6 +171,22 @@ def _fake_step(
 
 def _read_command_log(command_log):
     return [json.loads(line) for line in command_log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_step_ca_prompt_stream_can_be_scoped_for_json(capfd):
+    command = [sys.executable, "-c", "print('step prompt')"]
+    with step_ca_stdout_to_stderr():
+        _run_step(command)
+
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert captured.err == "step prompt\n"
+
+    _run_step(command)
+
+    captured = capfd.readouterr()
+    assert captured.out == "step prompt\n"
+    assert captured.err == ""
 
 
 def test_step_ca_source_invokes_step_and_cert_works_with_existing_flare_paths(monkeypatch, tmp_path):

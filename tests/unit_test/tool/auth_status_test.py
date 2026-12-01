@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import sys
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,7 +23,8 @@ import pytest
 from nvflare.fuel.sec.admin_cert_provider import AdminCertFiles, AdminCertProviderError, obtain_admin_cert_files
 from nvflare.fuel.sec.cert_uri import ADMIN_STUDY_URI_PREFIX
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
-from nvflare.tool.auth_status import inspect_auth_status
+from nvflare.tool.auth_status import AuthCacheClearError, clear_auth_cache, inspect_auth_status
+from nvflare.tool.kit.kit_config import StartupKitConfigError
 
 
 @pytest.fixture
@@ -210,3 +212,114 @@ def test_provider_rejects_invalid_study_sans_before_caching(kit, monkeypatch, tm
 
     assert caught.value.code == "invalid_san"
     assert inspect_auth_status(Namespace(startup_kit=str(startup)))["cache"]["state"] == "empty"
+
+
+def test_clear_auth_cache_uses_runtime_settings_and_clears_only_the_selected_bucket(kit, monkeypatch, tmp_path):
+    startup, root, root_key = kit
+    issued = tmp_path / "issued"
+    issued.mkdir()
+    _write_admin_material(issued, root, root_key)
+    provider_config = {"ca_url": "https://step.example.org", "provisioner": "oidc"}
+    provider = {"provider": "step_ca", "renewal_window": 3600, "provider_config": provider_config}
+    other_provider = {**provider, "provider_config": {**provider_config, "provisioner": "separate"}}
+    (startup / "fed_admin.json").write_text(
+        json.dumps(
+            {
+                "admin": {
+                    "ca_cert": "{project_root}",
+                    "admin_cert_provider": {**provider, "provider_config": {**provider_config, "ca_url": "{step_url}"}},
+                },
+                "handlers": [{"path": "unavailable.custom.AdminHandler"}],
+            }
+        )
+    )
+    local = startup.parent / "local"
+    custom = local / "custom"
+    custom.mkdir(parents=True)
+    (local / "resources.json").write_text(
+        json.dumps({"project_root": "rootCA.pem", "step_url": provider_config["ca_url"]})
+    )
+    output_dir = tmp_path / "uncreated-output"
+    monkeypatch.setenv("NVFL_RESULT_ROOT", str(output_dir))
+
+    def issue_cert(config, root_ca_file):
+        return AdminCertFiles(client_key=str(issued / "client.key"), client_cert=str(issued / "client.crt"))
+
+    monkeypatch.setattr("nvflare.fuel.sec.admin_cert_provider._load_provider", lambda _name: issue_cert)
+    files = obtain_admin_cert_files(provider, str(startup / "rootCA.pem"))
+    other_files = obtain_admin_cert_files(other_provider, str(startup / "rootCA.pem"))
+    cache_dir = Path(files.client_cert).parent.parent
+    lock = cache_dir / ".lock"
+    lock_inode = lock.stat().st_ino
+    (cache_dir / ".new-orphan").mkdir()
+    (cache_dir / "99999999999999999999").symlink_to(issued, target_is_directory=True)
+    (cache_dir / "notes").mkdir()
+    (cache_dir / "123").write_text("unrelated regular file")
+    _reject_provider_invocation(monkeypatch)
+
+    args = Namespace(startup_kit=str(startup))
+    assert inspect_auth_status(args)["cache"]["state"] == "ready"
+    result = clear_auth_cache(args)
+
+    assert result["startup_kit"]["path"] == str(startup.parent)
+    assert result["cache"]["state"] == "cleared"
+    assert result["cache"]["removed_entries"] == 3
+    assert {entry.name for entry in cache_dir.iterdir()} == {".lock", "notes", "123"}
+    assert lock.stat().st_ino == lock_inode
+    assert Path(other_files.client_key).is_file()
+    assert (issued / "client.key").is_file()
+    assert not output_dir.exists()
+    assert str(custom) not in sys.path
+    assert inspect_auth_status(args)["cache"]["state"] == "empty"
+    assert clear_auth_cache(args)["cache"]["state"] == "absent"
+
+
+def test_clear_auth_cache_static_and_absent_provider_are_noops(kit, monkeypatch):
+    startup, root, root_key = kit
+    args = Namespace(startup_kit=str(startup))
+    _write_config(startup, admin_cert_provider={"provider": "step_ca"})
+    _reject_provider_invocation(monkeypatch)
+
+    result = clear_auth_cache(args)
+    assert result["cache"]["state"] == "absent"
+    assert result["cache"]["removed_entries"] == 0
+    assert not (Path.home() / ".nvflare").exists()
+
+    _write_admin_material(startup, root, root_key)
+    key_path = startup / "client.key"
+    original_key = key_path.read_bytes()
+    _write_config(startup, client_cert="client.crt", client_key="client.key")
+    result = clear_auth_cache(args)
+    assert result["cache"]["state"] == "not_applicable"
+    assert result["cache"]["removed_entries"] == 0
+    assert key_path.read_bytes() == original_key
+    assert not (Path.home() / ".nvflare").exists()
+
+
+def test_clear_auth_cache_rejects_invalid_provider_without_config_details(kit, monkeypatch):
+    startup, _, _ = kit
+    _write_config(startup, admin_cert_provider={"provider": "private-value"})
+    _reject_provider_invocation(monkeypatch)
+
+    with pytest.raises(AuthCacheClearError, match="Unable to clear") as caught:
+        clear_auth_cache(Namespace(startup_kit=str(startup)))
+
+    assert "admin_cert_provider" in caught.value.hint
+    assert "private-value" not in str(caught.value)
+    assert not (Path.home() / ".nvflare").exists()
+
+
+def test_clear_auth_cache_rejects_malformed_local_resources(kit, monkeypatch):
+    startup, _, _ = kit
+    _write_config(startup, admin_cert_provider={"provider": "step_ca"})
+    local = startup.parent / "local"
+    local.mkdir()
+    (local / "resources.json").write_text('{"provider": "private-value"')
+    _reject_provider_invocation(monkeypatch)
+
+    with pytest.raises(StartupKitConfigError, match="Unable to load") as caught:
+        clear_auth_cache(Namespace(startup_kit=str(startup)))
+
+    assert "local resources configuration" in caught.value.hint
+    assert "private-value" not in str(caught.value)
+    assert not (Path.home() / ".nvflare").exists()

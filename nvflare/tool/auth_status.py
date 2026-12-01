@@ -19,7 +19,9 @@ from pathlib import Path
 
 from nvflare.apis.fl_constant import WorkspaceConstants
 from nvflare.apis.job_def import DEFAULT_STUDY
+from nvflare.apis.workspace import Workspace
 from nvflare.fuel.hci.client.api_spec import AdminConfigKey
+from nvflare.fuel.hci.client.config import secure_load_admin_config
 from nvflare.fuel.hci.security import IdentityKey, get_identity_info
 from nvflare.fuel.sec.admin_cert import get_admin_study_entitlements
 from nvflare.fuel.sec.admin_cert_provider import (
@@ -27,13 +29,14 @@ from nvflare.fuel.sec.admin_cert_provider import (
     PROVIDER_CONFIG_KEY,
     PROVIDER_KEY,
     AdminCertInspection,
+    AdminCertProviderError,
     cert_time,
+    clear_cached_admin_cert_files,
     get_admin_cert_renewal_window,
     inspect_admin_cert_files,
     inspect_cached_admin_cert,
     validate_admin_cert_provider_config,
 )
-from nvflare.fuel.sec.security_content_service import LoadResult, SecurityContentManager
 from nvflare.fuel.sec.step_ca_admin_cert import validate_step_ca_admin_cert_config
 from nvflare.lighter.utils import cert_to_dict
 from nvflare.tool.cli_session import resolve_startup_kit_info_for_args
@@ -64,19 +67,29 @@ _CACHE_PREREQUISITE_ISSUES = {
     "root_ca_missing",
     "root_ca_unreadable",
 }
+_CACHE_CLEAR_HINTS = {
+    "cache_clear_failed": "Check cache directory ownership and permissions, then retry.",
+    "cache_unsafe": "Use a regular local cache directory and lock file without symbolic or hard links.",
+    "cache_unsupported": "Clear the cache on the POSIX system that obtained the certificate.",
+    "provider_config_invalid": _CREDENTIAL_HINTS["provider_config_invalid"],
+    "root_ca_unreadable": _CREDENTIAL_HINTS["root_ca_missing"],
+}
+
+
+class AuthCacheClearError(StartupKitConfigError):
+    """The selected admin cache could not be cleared safely."""
 
 
 def inspect_auth_status(args) -> dict:
     """Build a status report without starting an admin session or invoking a provider."""
     kit = resolve_startup_kit_info_for_args(args)
-    startup_dir = Path(kit["path"]) / WorkspaceConstants.STARTUP_FOLDER_NAME
-    config = _read_admin_config(startup_dir)
+    config = _read_admin_config(kit["path"])
     renewal_window = None
     provider_config = config.get(AdminConfigKey.ADMIN_CERT_PROVIDER)
     provider = {"source": "static", "name": None, "configuration_issue": None}
-    cert_path = _credential_path(config, startup_dir, AdminConfigKey.CLIENT_CERT)
-    key_path = _credential_path(config, startup_dir, AdminConfigKey.CLIENT_KEY)
-    root_path = _credential_path(config, startup_dir, AdminConfigKey.CA_CERT)
+    cert_path = config.get(AdminConfigKey.CLIENT_CERT) or None
+    key_path = config.get(AdminConfigKey.CLIENT_KEY) or None
+    root_path = config.get(AdminConfigKey.CA_CERT) or None
 
     if provider_config:
         provider, inspection, renewal_window = _inspect_provider(
@@ -143,27 +156,59 @@ def inspect_auth_status(args) -> dict:
     }
 
 
-def _read_admin_config(startup_dir: Path) -> dict:
-    filename = WorkspaceConstants.ADMIN_STARTUP_CONFIG
+def clear_auth_cache(args) -> dict:
+    """Clear credentials cached for the selected admin kit's provider configuration."""
+    kit = resolve_startup_kit_info_for_args(args)
+    config = _read_admin_config(kit["path"])
+    provider_config = config.get(AdminConfigKey.ADMIN_CERT_PROVIDER)
+    removed = 0
+    state = "not_applicable"
+    if provider_config:
+        root_path = config.get(AdminConfigKey.CA_CERT)
+        if not root_path:
+            raise AuthCacheClearError(
+                "The selected provider kit has no configured project root certificate.",
+                hint=_CREDENTIAL_HINTS["root_ca_missing"],
+            )
+        try:
+            removed = clear_cached_admin_cert_files(provider_config, root_path)
+        except AdminCertProviderError as ex:
+            raise AuthCacheClearError(
+                "Unable to clear the selected administrator credential cache.",
+                hint=_CACHE_CLEAR_HINTS.get(ex.code, _CACHE_CLEAR_HINTS["cache_clear_failed"]),
+            ) from None
+        state = "cleared" if removed else "absent"
+
+    return {
+        "startup_kit": kit,
+        "cache": {
+            "state": state,
+            "removed_entries": removed,
+            "detail": (
+                "Kits with the same provider configuration and project CA share this local cache."
+                if provider_config
+                else "The selected kit uses static admin credentials."
+            ),
+        },
+        "lifecycle": {
+            "detail": "Issued certificates, server sessions, running jobs, and IdP sessions follow their own lifecycles."
+        },
+    }
+
+
+def _read_admin_config(kit_path: str) -> dict:
+    config_file = Path(kit_path) / WorkspaceConstants.STARTUP_FOLDER_NAME / WorkspaceConstants.ADMIN_STARTUP_CONFIG
     try:
-        manager = SecurityContentManager(content_folder=startup_dir)
-        config, result = manager.load_json(filename)
-    except (OSError, ValueError, TypeError, AttributeError) as ex:
-        raise StartupKitConfigError(f"Unable to read admin startup kit configuration: {startup_dir / filename}") from ex
-    if manager.valid_config and result != LoadResult.OK:
+        workspace = Workspace(root_dir=kit_path, read_only=True)
+        admin = secure_load_admin_config(workspace, load_handlers=False).get_admin_config()
+    except Exception:
         raise StartupKitConfigError(
-            f"Startup kit configuration failed signature verification: {startup_dir / filename}"
-        )
-
-    admin = config.get(AdminConfigKey.ADMIN) if isinstance(config, dict) else None
+            f"Unable to load admin startup kit configuration: {config_file}",
+            hint="Check the kit configuration, its signature, and any local resources configuration.",
+        ) from None
     if not isinstance(admin, dict):
-        raise StartupKitConfigError(f"Expected an admin configuration in {startup_dir / filename}")
+        raise StartupKitConfigError(f"Expected an admin configuration in {config_file}")
     return admin
-
-
-def _credential_path(config: dict, startup_dir: Path, key: str) -> str | None:
-    value = config.get(key)
-    return str(startup_dir / value) if isinstance(value, str) and value else None
 
 
 def _inspect_provider(config, root_path: str | None, static_files_configured: bool) -> tuple:

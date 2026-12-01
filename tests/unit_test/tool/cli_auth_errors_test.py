@@ -124,6 +124,89 @@ def test_auth_status_schema_does_not_inspect_a_kit(monkeypatch, capsys):
     assert {"--startup-kit", "--kit-id", "--study"}.issubset({arg["name"] for arg in payload["args"]})
 
 
+def test_auth_login_verifies_selected_study_and_closes_its_session(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "sys.argv",
+        ["nvflare", "auth", "login", "--study", "research", "--kit-id", "research-admin", "--format", "json"],
+    )
+    monkeypatch.setattr(cli_output, "_output_format", "txt")
+    session = MagicMock()
+    session.api.user_name = "alice@example.org"
+    session.api.token = "session-token-not-for-output"
+    session.get_session_status.return_value = {
+        "state": "active",
+        "certificate_expires_at": 1893456000,
+        "idle_expires_at": 1893455100,
+        "expires_at": 1893455100,
+    }
+
+    with (
+        patch("nvflare.tool.auth_cli.resolve_admin_user_and_dir_for_args", return_value=("generic-sso-kit", "/kit")),
+        patch("nvflare.tool.auth_cli.new_cli_session", return_value=session) as connect,
+        patch("nvflare.tool.auth_cli.step_ca_stdout_to_stderr") as route_step,
+    ):
+        cli_mod.run("nvflare")
+
+    connect.assert_called_once_with(
+        username="generic-sso-kit", startup_kit_location="/kit", timeout=5.0, study="research"
+    )
+    route_step.return_value.__enter__.assert_called_once()
+    session.close.assert_called_once()
+    output = capsys.readouterr()
+    report = json.loads(output.out)["data"]
+    assert report["identity"]["username"] == "alice@example.org"
+    assert report["study"] == {"selected": "research", "server_authorization": "verified"}
+    assert report["session_at_login"]["certificate_expires_at"] == "2030-01-01T00:00:00Z"
+    assert report["session_at_login"]["expires_at"] == "2029-12-31T23:45:00Z"
+    assert report["session"]["state"] == "local_connection_closed"
+    assert report["idp"]["state"] == "not_checked"
+    assert "session-token-not-for-output" not in output.out + output.err
+
+
+def test_auth_login_validates_study_before_connecting(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["nvflare", "auth", "login", "--study", "bad study", "--format", "json"])
+    with patch("nvflare.tool.auth_cli.new_cli_session") as connect, pytest.raises(SystemExit) as exc:
+        cli_mod.run("nvflare")
+
+    assert exc.value.code == 4
+    assert json.loads(capsys.readouterr().out)["error_code"] == "INVALID_ARGS"
+    connect.assert_not_called()
+
+
+def test_auth_login_closes_session_if_status_lookup_fails(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["nvflare", "auth", "login", "--format", "json"])
+    monkeypatch.setattr(cli_output, "_output_format", "txt")
+    session = MagicMock()
+    session.get_session_status.side_effect = RuntimeError("status unavailable")
+
+    with (
+        patch("nvflare.tool.auth_cli.resolve_admin_user_and_dir_for_args", return_value=("admin", "/kit")),
+        patch("nvflare.tool.auth_cli.new_cli_session", return_value=session),
+        pytest.raises(SystemExit) as exc,
+    ):
+        cli_mod.run("nvflare")
+
+    assert exc.value.code == 5
+    assert json.loads(capsys.readouterr().out)["error_code"] == "INTERNAL_ERROR"
+    session.close.assert_called_once()
+
+
+def test_auth_logout_dispatches_local_cache_operation(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["nvflare", "auth", "logout", "--kit-id", "research-admin", "--format", "json"])
+    monkeypatch.setattr(cli_output, "_output_format", "txt")
+    report = {"cache": {"state": "cleared"}}
+    clear = MagicMock(return_value=report)
+    with (
+        patch.dict("nvflare.tool.auth_cli._AUTH_HANDLERS", {"logout": clear}),
+        patch("nvflare.tool.auth_cli.new_cli_session") as connect,
+    ):
+        cli_mod.run("nvflare")
+
+    assert clear.call_args.args[0].kit_id == "research-admin"
+    assert json.loads(capsys.readouterr().out)["data"] == report
+    connect.assert_not_called()
+
+
 def test_run_uses_cert_specific_hint_for_error_cert_in_json_mode(capsys):
     auth_error = AuthenticationError("certificate validation failed")
 

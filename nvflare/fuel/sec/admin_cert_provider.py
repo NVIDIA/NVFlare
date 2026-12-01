@@ -19,6 +19,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
@@ -38,6 +39,11 @@ from nvflare.fuel.sec.admin_cert import (
     validate_admin_leaf_cert,
 )
 from nvflare.lighter.utils import load_crt, load_crt_chain, load_private_key_file, verify_cert_chain
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 PROVIDER_CONFIG_KEY = "provider_config"
 PROVIDER_KEY = "provider"
@@ -254,6 +260,45 @@ def inspect_cached_admin_cert(config: Mapping, root_ca_file: str) -> AdminCertIn
         return AdminCertInspection(state="invalid", issue="cache_unreadable")
 
 
+def clear_cached_admin_cert_files(config: Mapping, root_ca_file: str) -> int:
+    """Remove the selected provider cache's entries while retaining its lock inode."""
+    try:
+        config = validate_admin_cert_provider_config(config)
+    except ValueError as ex:
+        raise AdminCertProviderError(
+            "invalid admin certificate provider configuration", code="provider_config_invalid"
+        ) from ex
+    try:
+        cache_dir = _cache_directory(config, root_ca_file)
+    except OSError as ex:
+        raise AdminCertProviderError(
+            "cannot read the configured project root certificate", code="root_ca_unreadable"
+        ) from ex
+
+    try:
+        for path in (cache_dir.parent.parent, cache_dir.parent, cache_dir):
+            if path.is_symlink():
+                raise AdminCertProviderError("admin certificate cache path is a symbolic link", code="cache_unsafe")
+        if not cache_dir.exists():
+            return 0
+
+        removed = 0
+        with _cache_lock(cache_dir):
+            for entry in cache_dir.iterdir():
+                if not (_is_published_issuance_name(entry.name) or entry.name.startswith(".new-")):
+                    continue
+                if entry.is_symlink():
+                    entry.unlink()
+                elif entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    continue
+                removed += 1
+        return removed
+    except OSError as ex:
+        raise AdminCertProviderError("could not clear the admin certificate cache", code="cache_clear_failed") from ex
+
+
 def _load_admin_root_ca(root_ca_file: str) -> x509.Certificate:
     try:
         return load_crt(root_ca_file)
@@ -297,11 +342,16 @@ def _load_cached_admin_cert_files(
 def _published_issuance_dirs(cache_dir: Path) -> list[Path]:
     try:
         return sorted(
-            (path for path in cache_dir.iterdir() if path.is_dir() and not path.name.startswith(".")),
+            (path for path in cache_dir.iterdir() if _is_published_issuance_name(path.name) and path.is_dir()),
             reverse=True,
         )
     except FileNotFoundError:
         return []
+
+
+def _is_published_issuance_name(name: str) -> bool:
+    # Published cache directories are named using time.time_ns().
+    return name.isascii() and name.isdecimal()
 
 
 def _store_admin_cert_files(
@@ -335,8 +385,8 @@ def _store_admin_cert_files(
 
 def _remove_stale_cache_entries(cache_dir: Path, root_ca_file: str, keep: Path):
     now = time.time()
-    for issuance_dir in cache_dir.iterdir():
-        if not issuance_dir.is_dir() or issuance_dir == keep or issuance_dir.name.startswith("."):
+    for issuance_dir in _published_issuance_dirs(cache_dir):
+        if issuance_dir == keep:
             continue
         cert_path = issuance_dir / ADMIN_CERT_CLIENT_CERT
         key_path = issuance_dir / ADMIN_CERT_CLIENT_KEY
@@ -351,15 +401,19 @@ def _remove_stale_cache_entries(cache_dir: Path, root_ca_file: str, keep: Path):
 
 @contextmanager
 def _cache_lock(cache_dir: Path):
-    try:
-        import fcntl
-    except ImportError as ex:
-        raise AdminCertProviderError("admin certificate caching requires POSIX file locking") from ex
+    if fcntl is None:
+        raise AdminCertProviderError("admin certificate caching requires POSIX file locking", code="cache_unsupported")
 
     _ensure_private_dir(cache_dir)
     lock_path = cache_dir / ADMIN_CERT_CACHE_LOCK
-    with open(lock_path, "a+b") as lock_file:
-        os.chmod(lock_path, 0o600)
+    if lock_path.is_symlink():
+        raise AdminCertProviderError("admin certificate cache lock is a symbolic link", code="cache_unsafe")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "r+b") as lock_file:
+        lock_stat = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_nlink != 1:
+            raise AdminCertProviderError("admin certificate cache lock is not a regular file", code="cache_unsafe")
+        os.fchmod(lock_fd, 0o600)
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
             yield

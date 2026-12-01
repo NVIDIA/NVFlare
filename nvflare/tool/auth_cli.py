@@ -11,58 +11,127 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import argparse
+from contextlib import nullcontext
+from datetime import datetime, timezone
+
 from nvflare.apis.job_def import DEFAULT_STUDY
+from nvflare.apis.utils.format_check import name_check
 from nvflare.cli_unknown_cmd_exception import CLIUnknownCmdException
 from nvflare.fuel.common.excepts import AdminCertAcquisitionError
-from nvflare.tool.auth_status import inspect_auth_status
-from nvflare.tool.cli_output import is_json_mode, output_error, output_error_message, output_ok, print_human
+from nvflare.fuel.sec.step_ca_admin_cert import step_ca_stdout_to_stderr
+from nvflare.tool.auth_status import AuthCacheClearError, clear_auth_cache, inspect_auth_status
+from nvflare.tool.cli_output import (
+    get_validated_connect_timeout,
+    is_json_mode,
+    output_error,
+    output_error_message,
+    output_ok,
+    print_human,
+)
 from nvflare.tool.cli_schema import handle_schema_flag
-from nvflare.tool.cli_session import add_startup_kit_selection_args
+from nvflare.tool.cli_session import (
+    add_startup_kit_selection_args,
+    new_cli_session,
+    resolve_admin_user_and_dir_for_args,
+)
 from nvflare.tool.kit.kit_config import StartupKitConfigError
 
 CMD_AUTH = "auth"
-_status_parser = None
+_auth_parsers = {}
+
+
+def _study_name(value):
+    if name_check(value, "study")[0]:
+        raise argparse.ArgumentTypeError(
+            "use 1 to 63 lowercase letters, digits, underscores, or hyphens, starting and ending with a letter or digit"
+        )
+    return value
 
 
 def def_auth_cli_parser(sub_cmd):
-    global _status_parser
-    parser = sub_cmd.add_parser(CMD_AUTH, help="inspect administrator credentials")
+    parser = sub_cmd.add_parser(CMD_AUTH, help="sign in and manage local administrator credentials")
     commands = parser.add_subparsers(dest="auth_sub_cmd", metavar="", required=True)
-    _status_parser = commands.add_parser(
-        "status",
-        help="show local administrator credential and cache status",
-        description="Inspect local administrator credentials without signing in or renewing.",
-    )
-    add_startup_kit_selection_args(_status_parser)
-    _status_parser.add_argument(
-        "--study", default=DEFAULT_STUDY, help="study to show alongside certificate entitlements"
-    )
-    _status_parser.add_argument("--schema", action="store_true", help="print command schema as JSON and exit")
+    descriptions = {
+        "login": "Sign in to verify server access and obtain a certificate if needed.",
+        "status": "Inspect local administrator credentials and cache status.",
+        "logout": "Clear cached provider credentials for the selected kit.",
+    }
+    for name, description in descriptions.items():
+        command = commands.add_parser(name, help=description, description=description)
+        add_startup_kit_selection_args(command)
+        if name != "logout":
+            study_help = (
+                "study to sign in to" if name == "login" else "study to show alongside certificate entitlements"
+            )
+            command.add_argument("--study", type=_study_name, default=DEFAULT_STUDY, help=study_help)
+        command.add_argument("--schema", action="store_true", help="print command schema as JSON and exit")
+        _auth_parsers[name] = command
     return {CMD_AUTH: parser}
 
 
 def handle_auth_cli_cmd(args):
-    if args.auth_sub_cmd != "status":
-        raise CLIUnknownCmdException("expected 'nvflare auth status'")
+    subcommand = args.auth_sub_cmd
+    if subcommand not in _auth_parsers:
+        raise CLIUnknownCmdException("expected 'nvflare auth login', 'nvflare auth status', or 'nvflare auth logout'")
+    command = f"nvflare auth {subcommand}"
     handle_schema_flag(
-        _status_parser,
-        "nvflare auth status",
-        ["nvflare auth status --kit-id example --study research"],
+        _auth_parsers[subcommand],
+        command,
+        [f"{command} --kit-id example"],
         getattr(args, "_argv", []),
-        mutating=False,
-        idempotent=True,
+        mutating=subcommand != "status",
+        idempotent=subcommand != "login",
         output_modes=["txt", "json"],
     )
     try:
-        status = inspect_auth_status(args)
+        report = _AUTH_HANDLERS[subcommand](args)
+    except AuthCacheClearError as e:
+        output_error_message("AUTH_CACHE_CLEAR_FAILED", message=str(e), hint=e.hint, exit_code=1)
+        return
     except StartupKitConfigError as e:
         output_error("STARTUP_KIT_MISSING", exit_code=4, detail=str(e), hint=e.hint)
         return
 
     if is_json_mode():
-        output_ok(status)
+        output_ok(report)
     else:
-        _print_auth_status(status)
+        _print_auth_status(report)
+
+
+def _login(args):
+    username, kit = resolve_admin_user_and_dir_for_args(args)
+    timeout = get_validated_connect_timeout()
+    with step_ca_stdout_to_stderr() if is_json_mode() else nullcontext():
+        session = new_cli_session(username=username, startup_kit_location=kit, timeout=timeout, study=args.study)
+    try:
+        username = session.api.user_name
+        snapshot = session.get_session_status()
+    finally:
+        session.close()
+
+    for field in ("certificate_expires_at", "idle_expires_at", "expires_at"):
+        if snapshot.get(field) is not None:
+            value = datetime.fromtimestamp(snapshot[field], timezone.utc)
+            snapshot[field] = value.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    return {
+        "startup_kit": {"path": kit},
+        "identity": {"username": username},
+        "study": {"selected": args.study, "server_authorization": "verified"},
+        "session_at_login": snapshot,
+        "session": {
+            "state": "local_connection_closed",
+            "detail": "Each one-shot command opens its own server session.",
+        },
+        "idp": {
+            "state": "not_checked",
+            "detail": "Sign-in may reuse a cached certificate. Current IdP access is verified at issuance.",
+        },
+    }
+
+
+_AUTH_HANDLERS = {"login": _login, "status": inspect_auth_status, "logout": clear_auth_cache}
 
 
 def _print_auth_status(status):
