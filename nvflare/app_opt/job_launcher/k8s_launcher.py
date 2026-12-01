@@ -64,6 +64,7 @@ from nvflare.app_opt.job_launcher.workspace_cell_transfer import (
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.job_config.task_execution import get_client_execution_lifetime, reject_job_gpu_reservation
+from nvflare.private.fed.resource_stats.handoff import SERVER_HANDOFF_GENERATION
 from nvflare.private.fed.task_worker.config_vars import ENV_WORKER_CONFIG_VARS
 from nvflare.private.fed.utils.job_cert_utils import job_startup_files, read_job_cert, require_job_cert
 from nvflare.utils.job_launcher_utils import (
@@ -1102,7 +1103,9 @@ class K8sJobLauncher(JobLauncherSpec):
             raise RuntimeError("missing parent CellNet cell for workspace transfer")
 
         workspace_transfer = WorkspaceTransferManager.get_or_create(owner_cell)
-        workspace_transfer_token = workspace_transfer.add_job(raw_job_id, workspace_root)
+        workspace_transfer_token = workspace_transfer.add_job(
+            raw_job_id, workspace_root, server_generation=fl_ctx.get_prop(SERVER_HANDOFF_GENERATION)
+        )
         credential_secret_name = None
         created_pod = None
         pod_create_attempted = False

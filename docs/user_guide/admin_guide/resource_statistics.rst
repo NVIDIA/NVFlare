@@ -119,7 +119,7 @@ each row.
 Collection and availability
 ===========================
 
-These archived reports cover jobs using NVFlare's server/client job processes.
+These reports cover jobs using NVFlare's server/client job processes.
 Standalone simulator execution is outside this guide's scope. Collection uses
 existing process access and requires no additional service, privilege, mount,
 or operator configuration.

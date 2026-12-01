@@ -23,6 +23,24 @@ from nvflare.apis.job_def import Job, RunStatus, SubmitRecordState
 class JobDefManagerSpec(FLComponent, ABC):
     """Job Definition Management API."""
 
+    def start_resource_run(self, jid: str, generation: str, expected_names, fl_ctx: FLContext, *, disabled_names=()):
+        """Persist the expected resource participants before dispatch."""
+        raise NotImplementedError("resource reports are not supported by this JobDefManager")
+
+    def get_resource_generation(self, jid: str, fl_ctx: FLContext) -> str | None:
+        """Read the reporting generation when restoring an existing execution."""
+        return None
+
+    def accept_resource_report(
+        self, jid: str, generation: str, participant_name: str, report, fl_ctx: FLContext
+    ) -> str:
+        """Store a validated report in the authenticated participant's slot."""
+        raise NotImplementedError("resource reports are not supported by this JobDefManager")
+
+    def get_resource_summary(self, jid: str, fl_ctx: FLContext) -> dict:
+        """Compose a job resource summary from stored reports and the roster."""
+        raise NotImplementedError("resource reports are not supported by this JobDefManager")
+
     def job_exists(self, jid: str, fl_ctx: FLContext) -> bool:
         """Return authoritative job presence for interrupted log deletion.
 

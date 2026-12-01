@@ -398,6 +398,7 @@ class RunProcessKey:
     STATUS = "_status"
     JOB_ID = "_job_id"
     PARTICIPANTS = "_participants"
+    EXCLUDED_CLIENT_OUTCOMES = "_excluded_client_outcomes"
     PROCESS_FINISHED = "_process_finished"
     PROCESS_EXITED = "_process_exited"
     COMPLETION_OBSERVED_AT = "_completion_observed_at"

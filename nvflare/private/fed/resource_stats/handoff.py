@@ -34,6 +34,7 @@ from .measurements import canonical_json_bytes
 MAX_TERMINAL_HANDOFF_BYTES = 1024 * 1024
 
 LAUNCH_GENERATION_OPTION = "resource_launch_generation"
+SERVER_HANDOFF_GENERATION = "server_resource_launch_generation"
 _DIRECTORY_OPEN_FLAGS = (
     os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 )
@@ -74,6 +75,10 @@ def terminal_handoff_path(run_dir: str | Path, *, launch_generation: str) -> Pat
     return Path(run_dir) / _handoff_filename(launch_generation)
 
 
+def server_handoff_dir(workspace: str | Path) -> Path:
+    return Path(workspace) / ".resource_stats_server_handoffs"
+
+
 def _open_handoff_directory(run_dir: str | Path, *, create: bool = False) -> int:
     """Anchor file operations to the assigned run directory without following a symlink."""
 
@@ -81,9 +86,25 @@ def _open_handoff_directory(run_dir: str | Path, *, create: bool = False) -> int
     if not _SECURE_HANDOFF_DIR_FD or (create and not _SECURE_HANDOFF_WRITE_DIR_FD):
         raise OSError("resource handoff requires directory-relative filesystem operations")
     if create:
-        root.mkdir(parents=True, exist_ok=True)
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     return os.open(root, _DIRECTORY_OPEN_FLAGS)
+
+
+def stage_server_handoff(workspace: str, run_dir: str, launch_generation: str) -> None:
+    """Move the transferred SJ handoff out of the run before the workspace can be archived."""
+    filename = _handoff_filename(launch_generation)
+    if not _SECURE_HANDOFF_WRITE_DIR_FD:
+        raise OSError("resource handoff requires directory-relative filesystem operations")
+    source = _open_handoff_directory(run_dir)
+    try:
+        target = _open_handoff_directory(server_handoff_dir(workspace), create=True)
+        try:
+            os.replace(filename, filename, src_dir_fd=source, dst_dir_fd=target)
+        finally:
+            os.close(target)
+    finally:
+        os.close(source)
 
 
 def write_terminal_handoff(run_dir: str | Path, handoff: Mapping[str, Any], *, launch_generation: str) -> Path:

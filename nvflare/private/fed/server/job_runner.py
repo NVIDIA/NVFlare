@@ -18,6 +18,7 @@ import posixpath
 import shutil
 import threading
 import time
+import uuid
 import zipfile
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
@@ -52,17 +53,6 @@ from nvflare.lighter.tool_consts import NVFLARE_SIG_FILE
 from nvflare.lighter.utils import verify_folder_signature
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
 from nvflare.private.defs import RequestHeader, TrainingTopic
-from nvflare.private.fed.resource_stats.collector import assemble_participant_summary
-from nvflare.private.fed.resource_stats.coordinator import (
-    RESOURCE_REPORT_ACCEPTED,
-    RESOURCE_REPORT_DUPLICATE,
-    ResourceStatsCoordinator,
-)
-from nvflare.private.fed.resource_stats.handoff import (
-    canonical_json_bytes,
-    read_terminal_handoff,
-    remove_terminal_handoff,
-)
 from nvflare.private.fed.resource_stats.message_traffic import retire_job_traffic
 from nvflare.private.fed.server.admin import check_client_replies
 from nvflare.private.fed.server.job_outputs import link_job_outputs
@@ -86,7 +76,6 @@ SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME = 60
 @dataclass
 class _FinishedJobState:
     status: RunStatus
-    resource_stats_finalized: bool = False
     workspace_archival_complete: bool = False
     workspace_save_started_at: float | None = None
     workspace_archive_written: bool = False
@@ -140,10 +129,7 @@ class JobRunner(FLComponent):
         self.scheduler = None
         self.running_jobs = {}
         self._finished_job_states = {}
-        self._server_resource_generations = {}
-        self._pending_client_outcomes = {}
         self._client_cleanup_deadlines = {}
-        self.resource_stats = ResourceStatsCoordinator()
         if (
             ConfigService.get_str_var(
                 name=ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT, conf=SystemConfigs.APPLICATION_CONF, default=None
@@ -168,7 +154,7 @@ class JobRunner(FLComponent):
     def _prune_client_cleanup(self, now):
         """Called under self.lock; retain expired entries while startup/archival owns the job."""
         for job_id, deadline in list(self._client_cleanup_deadlines.items()):
-            if deadline <= now and job_id not in self.running_jobs and job_id not in self._pending_client_outcomes:
+            if deadline <= now and job_id not in self.running_jobs:
                 self._client_cleanup_deadlines.pop(job_id, None)
 
     def _record_client_cleanup(self, engine, job_id, status):
@@ -176,9 +162,11 @@ class JobRunner(FLComponent):
         completion_times = getattr(engine, "job_completion_times", {})
         observed_at = completion_times.get(job_id) if isinstance(completion_times, dict) else None
         if status == RunStatus.FINISHED_COMPLETED and observed_at is not None:
-            self._client_cleanup_deadlines.setdefault(job_id, observed_at + SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME)
-        else:
-            self._client_cleanup_deadlines.pop(job_id, None)
+            deadline = observed_at + SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME
+            if deadline > time.monotonic():
+                self._client_cleanup_deadlines.setdefault(job_id, deadline)
+                return
+        self._client_cleanup_deadlines.pop(job_id, None)
 
     def get_client_cleanup_jobs(self, engine):
         """Protect successful CJs' local finalization until the fixed cleanup deadline."""
@@ -188,7 +176,7 @@ class JobRunner(FLComponent):
             # Cover the gap between SJ exit and verdict selection, including a
             # fast SJ exiting before startup registers it in running_jobs.
             with engine.lock:
-                for job_id in self.running_jobs.keys() | self._pending_client_outcomes.keys():
+                for job_id in self.running_jobs.keys() | engine.job_completion_times.keys():
                     if job_id in engine.run_processes:
                         continue
                     job = self.running_jobs.get(job_id)
@@ -210,65 +198,6 @@ class JobRunner(FLComponent):
                 for job_id, job in self.running_jobs.items()
                 if not job.run_aborted and job_id not in self._finished_job_states
             ]
-
-    def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
-        with self.lock:
-            return client_name in self._pending_client_outcomes.get(job_id, set())
-
-    def resolve_client_outcome(self, job_id: str, client_name: str):
-        with self.lock:
-            self._pending_client_outcomes.get(job_id, set()).discard(client_name)
-
-    def get_client_outcome_jobs(self, client_name: str = None) -> set:
-        with self.lock:
-            if client_name is None:
-                return set(self._pending_client_outcomes)
-            return {job_id for job_id, clients in self._pending_client_outcomes.items() if client_name in clients}
-
-    def accept_client_resource_report(self, job_id: str, client_name: str, resource_report) -> str:
-        """Accept a report using the authenticated client name supplied by FedServer."""
-
-        return self.resource_stats.accept_resource_report(job_id, client_name, resource_report)
-
-    def bind_server_resource_generation(self, job_id: str, generation: str) -> None:
-        with self.lock:
-            self._server_resource_generations[job_id] = generation
-
-    def discard_server_resource_generation(self, job_id: str, generation: str) -> None:
-        with self.lock:
-            if self._server_resource_generations.get(job_id) == generation:
-                self._server_resource_generations.pop(job_id, None)
-
-    def _accept_server_resource_report(self, job_id: str, fl_ctx: FLContext) -> None:
-        """Use the parent-owned launch generation to consume the server-child report."""
-
-        workspace = fl_ctx.get_workspace()
-        with self.lock:
-            expected_generation = self._server_resource_generations.get(job_id) or ""
-
-        try:
-            run_dir = workspace.get_run_dir(job_id)
-            try:
-                handoff = read_terminal_handoff(run_dir, expected_generation=expected_generation)
-            finally:
-                remove_terminal_handoff(run_dir, expected_generation=expected_generation)
-            report = assemble_participant_summary(
-                job_id=job_id,
-                participant_name=SiteType.SERVER,
-                child_handoff=handoff,
-            )
-            status = self.resource_stats.accept_resource_report(
-                job_id,
-                SiteType.SERVER,
-                {"participant_summary": canonical_json_bytes(report)},
-            )
-            if status not in {RESOURCE_REPORT_ACCEPTED, RESOURCE_REPORT_DUPLICATE}:
-                self.log_warning(fl_ctx, f"Server resource report for job ({job_id}) was {status}")
-        except Exception as e:
-            # A failed server observation must not discard accepted client reports.
-            self.log_exception(
-                fl_ctx, f"Failed to collect server resource statistics for job ({job_id}): {secure_format_exception(e)}"
-            )
 
     def handle_event(self, event_type: str, fl_ctx: FLContext):
         if event_type == EventType.SYSTEM_START:
@@ -478,36 +407,20 @@ class JobRunner(FLComponent):
 
         # job_clients is a dict of: token => Client
         assert isinstance(job_clients, dict)
-        run_dir = fl_ctx.get_workspace().get_run_dir(job_id)
-        expected_names = list(client_sites.keys() if expected_client_names is None else expected_client_names)
+        expected_names = list(client_sites if expected_client_names is None else expected_client_names)
+        job.meta.pop(JobMetaKey.RESOURCE_GENERATION, None)
         try:
-            self.resource_stats.start_job(job_id, expected_names, run_dir)
-            expected_resource_participants = sorted(expected_names)
-            job.meta[JobMetaKey.RESOURCE_PARTICIPANTS] = expected_resource_participants
-            try:
-                job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
-                job_manager.update_meta(
-                    job_id,
-                    {JobMetaKey.RESOURCE_PARTICIPANTS.value: expected_resource_participants},
-                    fl_ctx,
-                )
-            except Exception as e:
-                # The report can still be produced in this server process.  A
-                # persistence failure only reduces roster fidelity if the root
-                # server itself restarts before finalization.
-                self.log_warning(
-                    fl_ctx,
-                    f"Could not persist the resource participant list for job ({job_id}): "
-                    f"{secure_format_exception(e)}",
-                )
+            generation = uuid.uuid4().hex
+            job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
+            job_manager.start_resource_run(
+                job_id,
+                generation,
+                expected_names,
+                fl_ctx,
+                disabled_names=set(expected_names).difference(client_sites),
+            )
+            job.meta[JobMetaKey.RESOURCE_GENERATION] = generation
         except Exception as e:
-            # Resource reporting is optional observability and must not prevent a job
-            # from starting when its local staging path cannot be prepared.
-            self.resource_stats.forget_job(job_id)
-            try:
-                self.resource_stats.discard_run_artifacts(run_dir)
-            except Exception:
-                pass
             self.log_warning(
                 fl_ctx,
                 f"Resource statistics are unavailable for job ({job_id}): {secure_format_exception(e)}",
@@ -520,8 +433,6 @@ class JobRunner(FLComponent):
         if err:
             raise RuntimeError(f"Could not start the server App for job: {job_id}.")
 
-        with self.lock:
-            self._pending_client_outcomes[job_id] = set(client_sites)
         replies = engine.start_client_job(job, client_sites, fl_ctx)
         all_client_sites = list(client_sites.keys())
         active_client_sites = list(all_client_sites)
@@ -571,8 +482,12 @@ class JobRunner(FLComponent):
         active_sites = set(active_client_sites)
         participating_clients = [c.to_dict() for c in job_clients.values() if c.name in active_sites]
         job.meta[JobMetaKey.JOB_CLIENTS] = participating_clients
-        with self.lock:
-            self._pending_client_outcomes[job_id].intersection_update(active_client_sites)
+        excluded = set(client_sites) - active_sites
+        if excluded:
+            with engine.lock:
+                run_process = engine.run_processes.get(job_id)
+                if run_process is not None:
+                    run_process[RunProcessKey.EXCLUDED_CLIENT_OUTCOMES] = excluded
         display_sites = ",".join(active_client_sites)
 
         self.log_info(fl_ctx, f"Started run: {job_id} for clients: {display_sites}")
@@ -679,49 +594,11 @@ class JobRunner(FLComponent):
                                         self._record_client_cleanup(engine, job_id, status)
                                     finished_state = _FinishedJobState(status=status)
                                     self._finished_job_states[job_id] = finished_state
-                                report_deadline = self._client_cleanup_deadlines.get(job_id, 0)
                             status = finished_state.status
                             if first_completion and status != RunStatus.FINISHED_COMPLETED and not job.run_aborted:
                                 self._abort_clients_after_server_failure(engine, job, completion_ctx)
-                            # Temporary drain until participant reports are independent job-store
-                            # objects (https://github.com/NVIDIA/NVFlare/issues/5925). Reuse the
-                            # original cleanup deadline: delayed polling/reports cannot extend it.
-                            # Poll other jobs while collecting; the selected verdict stays frozen.
-                            if (
-                                status == RunStatus.FINISHED_COMPLETED
-                                and time.monotonic() < report_deadline
-                                and self.resource_stats.has_missing_client_reports(job_id)
-                            ):
-                                continue
-                            with self.lock:
-                                self._pending_client_outcomes.pop(job_id, None)
-                            # Publish terminal status only after artifacts are ready for download.
+                            # Publish terminal status after the normal artifacts are ready for download.
                             if not finished_state.workspace_archival_complete:
-                                if not finished_state.resource_stats_finalized:
-                                    if self.resource_stats.has_job(job.job_id):
-                                        try:
-                                            self._accept_server_resource_report(
-                                                job.job_id,
-                                                completion_ctx,
-                                            )
-                                            self.resource_stats.finalize_job(job.job_id)
-                                        except Exception as e:
-                                            # Resource statistics are observability data. Never change the job outcome or
-                                            # suppress its normal workspace archive when this optional bundle cannot be built.
-                                            self.log_exception(
-                                                completion_ctx,
-                                                f"Failed to finalize resource statistics for job ({job.job_id}): "
-                                                f"{secure_format_exception(e)}",
-                                            )
-                                            try:
-                                                self.resource_stats.discard_job_artifacts(job.job_id)
-                                            except Exception as cleanup_error:
-                                                self.log_exception(
-                                                    completion_ctx,
-                                                    f"Failed to discard incomplete resource statistics for job "
-                                                    f"({job.job_id}): {secure_format_exception(cleanup_error)}",
-                                                )
-                                    finished_state.resource_stats_finalized = True
                                 try:
                                     self._save_workspace(completion_ctx, finished_state, job.job_id)
                                 except ArchivePlatformUnsupported as e:
@@ -771,9 +648,6 @@ class JobRunner(FLComponent):
                             with self.lock:
                                 del self.running_jobs[job_id]
                                 self._finished_job_states.pop(job_id, None)
-                                self._server_resource_generations.pop(job_id, None)
-                                self._pending_client_outcomes.pop(job_id, None)
-                            self.resource_stats.forget_job(job_id)
                             if status == RunStatus.FINISHED_ABORTED:
                                 self._fire_job_lifecycle_event(EventType.JOB_ABORTED, job_id, completion_ctx)
                             self._fire_job_lifecycle_event(EventType.JOB_COMPLETED, job_id, completion_ctx)
@@ -1060,12 +934,6 @@ class JobRunner(FLComponent):
                                 fl_ctx=fl_ctx,
                                 expected_client_names=client_sites.keys(),
                             )
-                            if failed_clients:
-                                # These sites are still registered as expected resource-statistics
-                                # participants (so their utilization roster stays complete), but they
-                                # never launch a worker process, so mark them "disabled" instead of
-                                # letting them render as "missing" for a reason the server already knows.
-                                self.resource_stats.disable_clients(job_id, failed_clients)
                             # Persist RUNNING before completion can select and publish a
                             # terminal verdict for a server job that has already exited.
                             job_manager.set_status(ready_job.job_id, RunStatus.RUNNING, fl_ctx)
@@ -1082,15 +950,6 @@ class JobRunner(FLComponent):
                                     self.log_error(
                                         fl_ctx, f"Failed to stop job {job_id}: {secure_format_exception(stop_error)}"
                                     )
-                                try:
-                                    self.resource_stats.discard_job_artifacts(job_id)
-                                except Exception as cleanup_error:
-                                    self.log_warning(
-                                        fl_ctx,
-                                        f"Failed to discard incomplete resource statistics for job ({job_id}): "
-                                        f"{secure_format_exception(cleanup_error)}",
-                                    )
-                                self.resource_stats.forget_job(job_id)
                                 try:
                                     retire_job_traffic(
                                         engine.get_cell(), job_id, ready_job.meta.get(JobMetaKey.JOB_CLIENTS, ())
@@ -1138,7 +997,6 @@ class JobRunner(FLComponent):
         with self.lock:
             job = self.running_jobs.pop(job_id, None)
             self._client_cleanup_deadlines.pop(job_id, None)
-            self._pending_client_outcomes.pop(job_id, None)
             with engine.lock:
                 run_process = engine.run_processes.get(job_id)
                 exception = engine.exception_run_processes.pop(job_id, None)
@@ -1175,24 +1033,12 @@ class JobRunner(FLComponent):
         try:
             job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
             job = job_manager.get_job(jid=job_id, fl_ctx=fl_ctx)
-            # Rebuild the trusted participant list before the restored server app can
-            # complete.  Otherwise every client report received after a server restart
-            # is rejected as not_expected because coordinator state is process-local.
-            run_dir = fl_ctx.get_workspace().get_run_dir(job_id)
-            expected_names = job.meta.get(JobMetaKey.RESOURCE_PARTICIPANTS)
-            if not isinstance(expected_names, list) or not all(
-                isinstance(name, str) and name for name in expected_names
-            ):
-                expected_names = [client.name for client in job_clients.values()]
+            job.meta.pop(JobMetaKey.RESOURCE_GENERATION, None)
             try:
-                self.resource_stats.start_job(
-                    job_id,
-                    expected_names,
-                    run_dir,
-                    reset_existing=True,
-                )
+                generation = job_manager.get_resource_generation(job_id, fl_ctx)
+                if generation:
+                    job.meta[JobMetaKey.RESOURCE_GENERATION] = generation
             except Exception as e:
-                self.resource_stats.forget_job(job_id)
                 self.log_warning(
                     fl_ctx,
                     f"Resource statistics are unavailable for restored job ({job_id}): {secure_format_exception(e)}",
@@ -1204,7 +1050,6 @@ class JobRunner(FLComponent):
                 raise RuntimeError(f"Could not restore the server App for job: {job_id}.")
             with self.lock:
                 self.running_jobs[job_id] = job
-                self._pending_client_outcomes[job_id] = {c.name for c in job_clients.values()}
             self.scheduler.restore_scheduled_job(job_id)
         except Exception as e:
             self.log_error(
@@ -1253,6 +1098,7 @@ class JobRunner(FLComponent):
         run_process = engine.run_processes.get(job_id)
         return (
             run_process is not None
+            and job_id not in engine.exception_run_processes
             and not run_process.get(RunProcessKey.PROCESS_FINISHED, False)
             and not run_process.get(RunProcessKey.PROCESS_EXITED, False)
             and not run_process.get(RunProcessKey.STARTUP_FAILED, False)
@@ -1335,9 +1181,6 @@ class JobRunner(FLComponent):
             if not job_is_active:
                 self.log_info(fl_ctx, f"Job {job_id} is not running. It can not be failed.")
                 return f"Job {job_id} is not running."
-            # Remaining client reports cannot change this failure; _stop_run
-            # drives their cleanup independently of terminal publication.
-            self._pending_client_outcomes.pop(job_id, None)
             self._client_cleanup_deadlines.pop(job_id, None)
         self._stop_run(job_id, fl_ctx)
 
@@ -1363,7 +1206,5 @@ class JobRunner(FLComponent):
         with self.lock:
             if job_id in self.running_jobs:
                 del self.running_jobs[job_id]
-            self._pending_client_outcomes.pop(job_id, None)
-            self._server_resource_generations.pop(job_id, None)
             self._client_cleanup_deadlines.pop(job_id, None)
         self.scheduler.remove_scheduled_job(job_id)

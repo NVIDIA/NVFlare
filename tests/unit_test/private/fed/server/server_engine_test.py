@@ -32,6 +32,7 @@ from nvflare.apis.fl_constant import (
     SiteType,
 )
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_launcher_spec import JobProcessArgs, JobReturnCode
 from nvflare.apis.shareable import ReturnCode, Shareable
 from nvflare.apis.workspace import Workspace
@@ -42,6 +43,11 @@ from nvflare.private.admin_defs import Message, MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.aux_runner import AuxMsgTarget
 from nvflare.private.defs import CellChannel
+from nvflare.private.fed.resource_stats.handoff import (
+    SERVER_HANDOFF_GENERATION,
+    server_handoff_dir,
+    write_terminal_handoff,
+)
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.server.server_engine import ServerEngine
@@ -52,7 +58,7 @@ from nvflare.private.fed.server.server_engine import ServerEngine
     [(None, True, True), (True, False, False)],
 )
 @pytest.mark.parametrize("restored_attempt", [False, True])
-@pytest.mark.parametrize("launch_failure", [None, "error", "stale-error", "no-handle"])
+@pytest.mark.parametrize("launch_failure", [None, "error", "no-handle"])
 def test_start_runner_process_uses_deployed_byoc_decision(
     tmp_path, stored_byoc, deployed_byoc, expected_byoc, restored_attempt, launch_failure
 ):
@@ -65,7 +71,10 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     with open(workspace.get_job_meta_path(job_id), "w") as f:
         json.dump({AppValidationKey.BYOC: deployed_byoc}, f)
 
-    job_meta = {"launcher_spec": {"default": {"docker": {"entrypoint": "/bin/sh"}}}}
+    job_meta = {
+        "launcher_spec": {"default": {"docker": {"entrypoint": "/bin/sh"}}},
+        JobMetaKey.RESOURCE_GENERATION: "a" * 32,
+    }
     if stored_byoc is not None:
         job_meta[AppValidationKey.BYOC] = stored_byoc
     job = SimpleNamespace(job_id=job_id, meta=job_meta)
@@ -93,13 +102,6 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     engine = ServerEngine.__new__(ServerEngine)
     engine.server = MagicMock()
     engine.server.sign_auth_token.return_value = "signature"
-    engine.job_runner = JobRunner(str(tmp_path))
-    engine.job_runner.bind_server_resource_generation = MagicMock(
-        wraps=engine.job_runner.bind_server_resource_generation
-    )
-    engine.job_runner.discard_server_resource_generation = MagicMock(
-        wraps=engine.job_runner.discard_server_resource_generation
-    )
     engine.client_manager = SimpleNamespace(clients={})
     engine.lock = threading.Lock()
     engine.run_processes = {}
@@ -109,14 +111,12 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     launcher.launch_job.return_value = MagicMock()
 
     def check_generation_binding(*_):
-        engine.job_runner.bind_server_resource_generation.assert_called_once()
-        _, generation = engine.job_runner.bind_server_resource_generation.call_args.args
+        generation = fl_ctx.get_prop(SERVER_HANDOFF_GENERATION)
+        assert generation
         assert f"resource_launch_generation={generation}" in fl_ctx.get_prop(FLContextKey.ARGS).set
         assert "resource_launch_generation=stale" not in fl_ctx.get_prop(FLContextKey.ARGS).set
         assert context_manager.new_context().get_prop(FLContextKey.ARGS) is args
-        if launch_failure == "stale-error":
-            engine.job_runner.bind_server_resource_generation(job_id, "newer-launch")
-        if launch_failure in {"error", "stale-error"}:
+        if launch_failure == "error":
             raise RuntimeError("launch failed")
         if launch_failure == "no-handle":
             return None
@@ -136,17 +136,12 @@ def test_start_runner_process_uses_deployed_byoc_decision(
 
     assert context_manager.new_context().get_prop(FLContextKey.ARGS) is args
     assert fl_ctx.get_prop(FLContextKey.ARGS) is args
+    assert fl_ctx.get_prop(SERVER_HANDOFF_GENERATION) is None
     assert args.set == original_options
     if launch_failure:
-        bound_job, generation = engine.job_runner.bind_server_resource_generation.call_args_list[0].args
-        engine.job_runner.discard_server_resource_generation.assert_called_once_with(bound_job, generation)
-        assert engine.job_runner._server_resource_generations == (
-            {job_id: "newer-launch"} if launch_failure == "stale-error" else {}
-        )
         assert engine.run_processes == {}
         thread_cls.return_value.start.assert_not_called()
         return
-    engine.job_runner.discard_server_resource_generation.assert_not_called()
     launch_meta = launcher.launch_job.call_args.args[0]
     assert launch_meta.get(AppValidationKey.BYOC, False) is expected_byoc
     assert get_launcher.call_args.args[0] == launch_meta
@@ -156,8 +151,10 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     options = job_args[JobProcessArgs.OPTIONS][1]
     assert shlex.split(options, comments=False)[:3] == original_options[1:]
     assert ("resource_prior_attempt_incomplete=True" in options) is restored_attempt
-    bound_job, generation = engine.job_runner.bind_server_resource_generation.call_args.args
+    _, bound_job, handle, (epoch, generation) = thread_cls.call_args.kwargs["args"]
     assert bound_job == job_id
+    assert handle is launcher.launch_job.return_value
+    assert epoch == job.meta[JobMetaKey.RESOURCE_GENERATION]
     assert f"resource_launch_generation={generation}" in options
     assert "resource_launch_generation=stale" not in options
 
@@ -396,6 +393,35 @@ def test_wait_for_complete_records_nonzero_return_code_for_first_failure():
     assert exception_run_processes["job-1"] is run_process_info
     assert run_process_info[RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
     assert "job-1" not in engine.run_processes
+
+
+def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, monkeypatch):
+    process = MagicMock()
+    info = {RunProcessKey.JOB_HANDLE: process, RunProcessKey.PROCESS_FINISHED: True}
+    engine = _make_wait_engine(info, {})
+    generation, launch_id = "a" * 32, "this-launch"
+    handoff = write_terminal_handoff(
+        server_handoff_dir(tmp_path),
+        {"resource_capacity": {}, "resource_time": {}, "resource_utilization": {}, "issues": []},
+        launch_generation=launch_id,
+    )
+    monkeypatch.setattr("nvflare.private.fed.server.server_engine.get_return_code", lambda *_: 0)
+
+    def put(job_id, received_generation, report):
+        assert job_id not in engine.run_processes
+        assert engine.lock.acquire(blocking=False)
+        engine.lock.release()
+        assert received_generation == generation
+        assert json.loads(report)["participant_name"] == SiteType.SERVER
+        return True
+
+    engine._resource_reports = MagicMock()
+    engine._resource_reports.put.side_effect = put
+    engine.wait_for_complete(str(tmp_path), "job-1", process, (generation, launch_id))
+
+    engine._resource_reports.put.assert_called_once()
+    assert not handoff.exists()
+    engine.logger.warning.assert_not_called()
 
 
 @pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])
@@ -886,13 +912,11 @@ def test_failed_start_waiter_does_not_recreate_exception_entry(return_code):
     engine = _make_wait_engine(info, {})
     engine.job_completion_times["job-1"] = 12
     runner = JobRunner("/tmp")
-    runner._pending_client_outcomes["job-1"] = {"site-1"}
     engine.exception_run_processes["job-1"] = info
     info[RunProcessKey.ABORT_REQUESTED] = True
     assert runner._discard_failed_start("job-1", engine)
     assert not engine.job_completion_times
     assert not engine.exception_run_processes
-    assert not runner._pending_client_outcomes
     with patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=return_code):
         engine.wait_for_complete("/tmp", "job-1", MagicMock())
     assert not engine.job_completion_times

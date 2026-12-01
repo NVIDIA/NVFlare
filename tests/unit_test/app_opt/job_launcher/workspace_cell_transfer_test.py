@@ -54,6 +54,7 @@ from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys
+from nvflare.private.fed.resource_stats.handoff import read_terminal_handoff, server_handoff_dir, terminal_handoff_path
 from nvflare.private.fed.utils.job_cert_utils import job_cert_uris
 from tests.timing_utils import isolate_time
 
@@ -310,14 +311,19 @@ class TestWorkspaceTransferManager:
             finally:
                 manager.remove_job(JOB_ID)
 
-    def test_publish_results_extracts_job_dir_only(self, monkeypatch):
+    @pytest.mark.parametrize("generation", [None, "server-launch"])
+    def test_publish_results_extracts_job_dir_only(self, monkeypatch, generation):
         with tempfile.TemporaryDirectory() as ws_root, tempfile.TemporaryDirectory() as tmp:
             owner_cell = _FakeCell(fqcn="site-1.parent")
             manager = WorkspaceTransferManager(owner_cell)
-            transfer_token = manager.add_job(JOB_ID, ws_root)
+            transfer_token = manager.add_job(JOB_ID, ws_root, server_generation=generation)
 
             zip_path = os.path.join(tmp, "results.zip")
-            _make_zip(zip_path, {f"{JOB_ID}/result.txt": b"done"})
+            files = {f"{JOB_ID}/result.txt": b"done"}
+            if generation:
+                handoff = terminal_handoff_path(JOB_ID, launch_generation=generation)
+                files[str(handoff)] = json.dumps({"launch_generation": generation}).encode()
+            _make_zip(zip_path, files)
             zip_sha = _hash_file(zip_path)
 
             monkeypatch.setattr(
@@ -335,6 +341,13 @@ class TestWorkspaceTransferManager:
                 assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
                 with open(os.path.join(ws_root, JOB_ID, "result.txt"), "rb") as fh:
                     assert fh.read() == b"done"
+                if generation:
+                    assert not terminal_handoff_path(
+                        os.path.join(ws_root, JOB_ID), launch_generation=generation
+                    ).exists()
+                    assert read_terminal_handoff(server_handoff_dir(ws_root), expected_generation=generation) == {
+                        "launch_generation": generation
+                    }
                 assert JOB_ID not in manager.jobs
             finally:
                 manager.remove_job(JOB_ID)

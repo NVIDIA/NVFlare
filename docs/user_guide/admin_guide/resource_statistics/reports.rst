@@ -9,7 +9,7 @@ Collection and ownership
 Resource statistics starts after workspace preparation and before application
 construction. Each execution observes startup capacity before starting CPU and
 monotonic-duration counters. At completion, it freezes the counters and sends
-its measurements through the existing job outcome path. Reporting failures do
+its measurements through an independent request over the existing transport. Reporting failures do
 not replace the application outcome.
 
 In task mode, the coordinator counts its own CPU and adds settled workers' CPU,
@@ -23,36 +23,16 @@ handoff and checks its launch-generation token. It never substitutes a surviving
 report from an earlier launch. Missing earlier observations mark the available
 subtotal partial. Scheduling retries without execution do not create a gap.
 
-SJ terminal reporting or observed exit ends client authority to change the job
-verdict. After SJ exit, the server selects and freezes the verdict. For successful
-jobs, a **temporary report drain** collects missing client reports until every
-expected, enabled client has supplied valid statistics or the existing 60-second
-cleanup deadline expires. Invalid or missing reports do not end collection early;
-disabled clients do not hold it open. Failed and aborted jobs skip the drain and
-cancel clients immediately.
+Server Job (SJ) terminal reporting or observed exit ends client authority over
+the verdict. The server archives the workspace before publishing terminal status
+and releasing the scheduler slot. Client resource reports can arrive after this
+and fill gaps in subsequent queries.
 
-Successful clients may finish local ABOUT_TO_END_RUN / END_RUN work, such as
-saving and flushing files, during that same window. Their parents send final
-statistics after the client process exits. The deadline is the first authenticated
-SJ terminal-report or observed-exit timestamp recorded by the parent, plus 60
-seconds. Delayed heartbeats, polling and repeated reports cannot restart it;
-missing timing metadata grants no new window. Ordinary orphan cancellation
-resumes after expiry.
-
-Once reports are complete or the deadline expires at a completion poll, the server
-closes the summary, records remaining gaps, and archives before publishing terminal
-status and releasing the scheduler slot. Stored status remains ``RUNNING`` during
-collection and archival, although the verdict is frozen. Missing clients can delay
-publication by the remaining cleanup window, up to 60 seconds plus polling and
-archival time. Reports after closure are rejected. Essential outputs must still be
-confirmed before SJ completes.
-
-`Follow-up #5925 <https://github.com/NVIDIA/NVFlare/issues/5925>`_ will replace this
-temporary drain with independent participant-report storage that accepts reports
-after job completion. The former 900-second outcome wait and separate 20-second
-statistics grace remain removed. ``client_outcome_wait_timeout`` is deprecated and
-ignored, with a once-per-process warning, including when supplied through ``--set``
-or ``NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT``.
+Successful clients have 60 seconds from the first SJ terminal report or observed
+exit to finish local ABOUT_TO_END_RUN and END_RUN work. Failed and aborted jobs
+cancel clients immediately. The parent stages the report after process exit and
+can retry delivery across a restart. Before the parent stages it, a crash can
+leave a gap. Essential outputs still need to be confirmed before SJ completion.
 
 An abort during finalization preserves the selected verdict. ``Session.abort_job``
 retries for up to 90 seconds, then raises ``JobFinishing`` if publication is still
@@ -68,16 +48,11 @@ Shutdown does not claim the selected verdict was published.
 Stored reports
 ==============
 
-The server stores one file, ``resource_stats/resource_summary.json``, per job.
-It lists every expected participant. Each accepted entry contains the measurements,
-the participant's report time (``reported_at``) and the server's receipt time
-(``received_at``). Job and study queries use those entries to calculate totals.
-A site query returns the selected participant's measurements and original report
-time from the same entry.
-
-Queries look in the workspace archive first. If the summary is absent and the
-job stored outputs separately, they look in the outputs archive. The ZIP reader
-limits the size of archive metadata and the summary it reads.
+The server stores each participant's accepted report under the job. A job query
+combines the expected roster with the available reports. Each accepted entry
+includes the measurements, report time (``reported_at``) and server receipt time
+(``received_at``). A site query returns the selected participant's measurements
+and report time from the same entry. Deleting a job removes its reports.
 
 Statistics are self-reported. Job code can alter observations in memory or on
 disk. Server checks enforce attribution, bounded input and usable numeric
@@ -86,12 +61,9 @@ measurement checks. File operations retain path and size protections, and local
 handoffs retain stale-launch protection.
 
 Queries use existing job access controls. A study query checks authorization for
-each job before reading it. Each server admits one archive-backed query at a
-time. Concurrent requests receive ``resource query busy; retry later``. A study
-query reads one job at a time. Filesystem storage seeks directly to the summary
-after reading the ZIP index. Other stores may stage a whole archive, so query
-time and temporary disk use can depend on archive size. A client timeout does
-not cancel the scan.
+each job before reading it. Each server admits one resource query at a time.
+Concurrent requests receive ``resource query busy; retry later``. A study query
+reads one job at a time. A client timeout does not cancel the server scan.
 
 JSON fields
 ===========

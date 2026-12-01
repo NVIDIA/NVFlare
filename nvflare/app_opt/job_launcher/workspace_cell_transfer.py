@@ -59,6 +59,7 @@ from nvflare.fuel.f3.streaming.obj_downloader import ObjectDownloader
 from nvflare.fuel.sec.authn import set_add_auth_headers_filters
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.private.defs import AUTH_CLIENT_NAME_FOR_SJ
+from nvflare.private.fed.resource_stats.handoff import stage_server_handoff
 from nvflare.private.fed.utils.job_cert_utils import (
     JOB_CERT_DIR_NAME,
     JOB_CERT_FILE_NAME,
@@ -93,6 +94,7 @@ class _JobTransferRecord:
     job_id: str
     workspace_root: str
     transfer_token: str
+    server_generation: str | None = None
     download_tx_id: str = ""
     download_bundle_path: str = ""
 
@@ -277,11 +279,12 @@ class WorkspaceTransferManager:
                 cell.__dict__["_workspace_transfer_manager"] = manager
             return manager
 
-    def add_job(self, job_id: str, workspace_root: str) -> str:
+    def add_job(self, job_id: str, workspace_root: str, *, server_generation: str | None = None) -> str:
         record = _JobTransferRecord(
             job_id=job_id,
             workspace_root=workspace_root,
             transfer_token=secrets.token_urlsafe(24),
+            server_generation=server_generation,
         )
         with self._lock:
             old = self.jobs.get(job_id)
@@ -408,6 +411,14 @@ class WorkspaceTransferManager:
             with zipfile.ZipFile(file_path) as zf:
                 _validate_job_zip_members(zf, record.job_id)
                 zf.extractall(record.workspace_root)
+            if record.server_generation:
+                try:
+                    stage_server_handoff(
+                        record.workspace_root, _run_dir(record.workspace_root, job_id), record.server_generation
+                    )
+                except OSError:
+                    # Telemetry remains optional even when the normal results upload succeeds.
+                    pass
             logger.info("[ws-transfer] publish_results extracted job=%s into %s", job_id, record.workspace_root)
         except ValueError as e:
             return _make_error(str(e))

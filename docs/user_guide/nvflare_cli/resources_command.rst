@@ -53,21 +53,21 @@ participant. A study query shows each job's totals. An asterisk marks an
 incomplete value and a dash means no usable value. See :ref:`resource_statistics`
 for sample output, units and rounding.
 
-Study queries check each job's normal resource-read permission before archive
+Study queries check each job's normal resource-read permission before report
 access, rows, totals, or coverage counts. Nonterminal jobs and jobs without a
 readable final summary do not contribute to numeric totals. The view covers
-only jobs still retained in the job store.
+only jobs still retained in the job store. Reports received after completion
+can fill gaps in later queries.
 
 The default wait for resource queries is 300 seconds. A client timeout leaves
-the server's archive read running.
+the server's report scan running.
 
 Structured output and errors
 ============================
 
 For a job, the JSON envelope contains ``data.selection`` and ``data.summary``,
 plus ``data.participant`` when ``--site`` is requested. A study envelope contains
-``data.selection`` and ``data.summary`` with its job rows and computed totals. Reports and archive
-readers support only the current schema ``1.0``. The format and example files
+``data.selection`` and ``data.summary`` with its job rows and computed totals. Reports use schema ``1.0``. The format and example files
 are described in :ref:`resource_statistics_reports`.
 
 An unknown job returns ``JOB_NOT_FOUND``. For ``JOB_NOT_FINALIZED``, retry after
