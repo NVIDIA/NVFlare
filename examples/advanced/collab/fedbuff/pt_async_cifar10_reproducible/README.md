@@ -30,8 +30,7 @@ From the repository checkout:
 ```bash
 cd examples/advanced/collab/fedbuff/pt_async_cifar10_reproducible
 ./prepare_data.sh
-cd ..
-python -m pt_async_cifar10_reproducible.job --num-rounds 1 --aggregation-epochs 1
+python job.py --num-rounds 1 --aggregation-epochs 1
 ```
 
 For the catalog copy:
@@ -40,8 +39,7 @@ For the catalog copy:
 nvflare examples get collab-pt-async-reproducible
 cd collab-pt-async-reproducible/collab/pt_async_cifar10_reproducible
 ./prepare_data.sh
-cd ..
-python -m pt_async_cifar10_reproducible.job --num-rounds 1 --aggregation-epochs 1
+python job.py --num-rounds 1 --aggregation-epochs 1
 ```
 
 The CLI prepares eight logical CIFAR shards by default and runs them on two
@@ -50,9 +48,9 @@ fixed plan swaps the first two accepted IDs; later IDs are accepted in order.
 To compare physical worker counts, use separate workspace roots:
 
 ```bash
-python -m pt_async_cifar10_reproducible.job --num-clients 1 --num-rounds 1 \
+python job.py --num-clients 1 --num-rounds 1 \
   --aggregation-epochs 1 --workspace-root /tmp/nvflare/cifar-replay-one
-python -m pt_async_cifar10_reproducible.job --num-clients 2 --num-rounds 1 \
+python job.py --num-clients 2 --num-rounds 1 \
   --aggregation-epochs 1 --workspace-root /tmp/nvflare/cifar-replay-two
 ```
 
@@ -63,8 +61,10 @@ initial model as the final model. All started physical calls are drained.
 
 ## Compose
 
+From the example folder:
+
 ```python
-from pt_async_cifar10_reproducible.job import make_plan, make_recipe, define_parser, prepare_splits
+from job import make_plan, make_recipe, define_parser, prepare_splits
 from nvflare.collab import FedBuffSimEnv
 
 args = define_parser().parse_args([])

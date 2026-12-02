@@ -18,8 +18,8 @@ import argparse
 from pathlib import Path
 
 import numpy as np
-from numpy_async_reproducible.model import NumpyModelOps
-from numpy_async_reproducible.seed_policy import SeedPolicy
+from model import NumpyModelOps
+from seed_policy import SeedPolicy
 
 from nvflare.collab import FedBuffRecipe, FedBuffSimEnv, collab
 
@@ -78,10 +78,6 @@ def make_recipe(run_seed=10):
         call_timeout=30,
     )
     recipe.set_client_prop("run_seed", run_seed)
-    # Bundle the example package so relative imports also work in exported jobs.
-    package = str(Path(__file__).resolve().parent)
-    recipe.add_server_file(package)
-    recipe.add_client_file(package)
     return recipe
 
 

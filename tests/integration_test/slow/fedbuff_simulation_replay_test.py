@@ -26,7 +26,7 @@ import pytest
 from tests.process_test_utils import run_owned_process
 
 ROOT = Path(__file__).resolve().parents[3]
-EXAMPLES = ROOT / "examples/advanced/collab/fedbuff"
+EXAMPLE = ROOT / "examples/advanced/collab/fedbuff/numpy_async_reproducible"
 JOB = "collab_numpy_async_reproducible"
 
 
@@ -46,8 +46,7 @@ def _run_replay(tmp_path, workers):
     env.pop("NVFLARE_SIMULATOR_WORKSPACE_ROOT", None)
     command = [
         sys.executable,
-        "-m",
-        "numpy_async_reproducible.job",
+        "job.py",
         "--num-clients",
         str(workers),
         "--run-seed",
@@ -56,7 +55,7 @@ def _run_replay(tmp_path, workers):
         str(workspace),
     ]
     try:
-        result = run_owned_process(command, cwd=EXAMPLES, env=env, timeout=180)
+        result = run_owned_process(command, cwd=EXAMPLE, env=env, timeout=180)
     except subprocess.TimeoutExpired as exc:
         pytest.fail(f"Replay with {workers} workers timed out:\n{exc.output[-12000:]}\n{exc.stderr[-12000:]}")
     output = result.stdout + result.stderr

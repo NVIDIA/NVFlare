@@ -20,8 +20,7 @@ from contextlib import contextmanager
 
 import numpy as np
 import torch
-
-from .seed_policy import _check_seed
+from seed_policy import _check_seed
 
 # These libraries expose process-global RNGs. Serialize cooperating scopes;
 # unrelated threads must not use those global RNGs concurrently with a scope.

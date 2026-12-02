@@ -17,11 +17,11 @@ job is always live. No example-specific recipe subclass or scheduler is required
 From the repository root:
 
 ```bash
-cd examples/advanced/collab/fedbuff
-python -m numpy_async_reproducible.job --num-clients 2 --run-seed 10
-python -m numpy_async_reproducible.job --num-clients 1 --run-seed 10 \
+cd examples/advanced/collab/fedbuff/numpy_async_reproducible
+python job.py --num-clients 2 --run-seed 10
+python job.py --num-clients 1 --run-seed 10 \
   --workspace-root /tmp/nvflare/collab-replay-one-worker
-python -m numpy_async_reproducible.job --plan-mode timed --num-clients 2 \
+python job.py --plan-mode timed --num-clients 2 \
   --workspace-root /tmp/nvflare/collab-replay-timed
 ```
 
@@ -34,21 +34,21 @@ the two runs; physical dispatch records may differ. The timed command uses
 explicit logical starts and constant download, train, and upload delays on a
 virtual clock. Its horizon is 8, after all four planned uploads.
 
-For a downloaded example, enter the parent of the package and run the same
-module:
+For a downloaded example, run the same script from its folder:
 
 ```bash
 nvflare examples get collab-numpy-async-reproducible
-cd collab-numpy-async-reproducible/collab
-python -m numpy_async_reproducible.job --num-clients 2 --run-seed 10
+cd collab-numpy-async-reproducible/collab/numpy_async_reproducible
+python job.py --num-clients 2 --run-seed 10
 ```
 
 ## Compose
 
-The complete program is in [job.py](job.py). Its essential wiring is:
+The complete program is in [job.py](job.py). Its essential wiring, run from the
+example folder, is:
 
 ```python
-from numpy_async_reproducible.job import make_plan, make_recipe
+from job import make_plan, make_recipe
 from nvflare.collab import FedBuffSimEnv
 
 recipe = make_recipe(run_seed=10)  # FedBuffRecipe
