@@ -157,6 +157,7 @@ class JobRunner(FLComponent):
         if self.job_cert_valid_days <= 0:
             raise ValueError(f"{ConfigVarName.JOB_CERT_VALID_DAYS} must be positive, got {self.job_cert_valid_days}")
         self.lock = threading.Lock()
+        # Protect the lock registry and startup claims. Job-store I/O uses per-job locks.
         self._start_lock = threading.Lock()
         self._job_start_locks = weakref.WeakValueDictionary()
         # SUBMITTED while deploying, DISPATCHED once committed to launch.
@@ -971,12 +972,13 @@ class JobRunner(FLComponent):
 
                     if ready_job:
                         client_sites = {k: v for k, v in sites.items() if k != SiteType.SERVER}
-                        with self._get_job_start_lock(ready_job.job_id), self._start_lock:
+                        with self._get_job_start_lock(ready_job.job_id):
                             can_deploy = not self._check_job_status(
                                 job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
                             )
                             if can_deploy:
-                                self._starting_jobs[ready_job.job_id] = RunStatus.SUBMITTED
+                                with self._start_lock:
+                                    self._starting_jobs[ready_job.job_id] = RunStatus.SUBMITTED
                         if not can_deploy:
                             self.log_info(fl_ctx, f"Job: {ready_job.job_id} is not in SUBMITTED. It won't be deployed.")
                             self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
@@ -988,12 +990,13 @@ class JobRunner(FLComponent):
                             job_id, failed_clients = self._deploy_job(ready_job, sites, fl_ctx)
                             # Claim start atomically with pre-run abort. Once claimed, abort
                             # returns busy until startup finishes; deployment and launch stay unlocked.
-                            with self._get_job_start_lock(ready_job.job_id), self._start_lock:
+                            with self._get_job_start_lock(ready_job.job_id):
                                 can_start = not self._check_job_status(
                                     job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
                                 )
                                 if can_start:
-                                    self._starting_jobs[ready_job.job_id] = RunStatus.DISPATCHED
+                                    with self._start_lock:
+                                        self._starting_jobs[ready_job.job_id] = RunStatus.DISPATCHED
                             if not can_start:
                                 self.log_info(
                                     fl_ctx,
@@ -1073,7 +1076,7 @@ class JobRunner(FLComponent):
                                 except Exception:
                                     pass
                             self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
-                            with self._get_job_start_lock(ready_job.job_id), self._start_lock:
+                            with self._get_job_start_lock(ready_job.job_id):
                                 if self._check_job_status(
                                     job_manager, ready_job.job_id, RunStatus.FINISHED_ABORTED, fl_ctx
                                 ):
@@ -1099,9 +1102,10 @@ class JobRunner(FLComponent):
     def abort_before_start(self, job_id: str, fl_ctx: FLContext):
         """Abort before launch and return the previous status, STARTING, or JOB_NOT_FOUND."""
         manager = fl_ctx.get_engine().job_def_manager
-        with self._get_job_start_lock(job_id), self._start_lock:
-            if self._starting_jobs.get(job_id) == RunStatus.DISPATCHED:
-                return self.STARTING
+        with self._get_job_start_lock(job_id):
+            with self._start_lock:
+                if self._starting_jobs.get(job_id) == RunStatus.DISPATCHED:
+                    return self.STARTING
             job = manager.get_job(job_id, fl_ctx)
             if job is None:
                 return self.JOB_NOT_FOUND

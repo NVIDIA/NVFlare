@@ -31,7 +31,7 @@ from nvflare.private.fed.server import job_runner as runner_module
 from nvflare.private.fed.server.job_cmds import JobCommandModule
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.server_state import HotState
-from tests.timing_utils import ObservedLock, ThreadGroup, join_thread
+from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, join_thread
 
 
 @pytest.fixture
@@ -230,6 +230,36 @@ def test_slow_delete_does_not_block_unrelated_job_admission(admission):
 
     assert responses[0]["meta"]["status"] == MetaStatusValue.OK
     assert "other-job" not in a.statuses
+
+
+@pytest.mark.parametrize("stage", ["admission_read", "abort_write"])
+def test_slow_status_io_does_not_block_unrelated_abort(admission, stage):
+    a = admission
+    entered, release = threading.Event(), threading.Event()
+    operation = a.manager.get_job if stage == "admission_read" else a.manager.set_status
+    original = operation.side_effect
+
+    def gated(job_id, *args):
+        if job_id == "job-1":
+            entered.set()
+            release.wait()
+        return original(job_id, *args)
+
+    operation.side_effect = gated
+    replies = []
+    with ThreadGroup(release) as workers:
+        if stage == "admission_read":
+            workers.start(a.runner.run, a.ctx)
+        else:
+            workers.start(a.runner.abort_before_start, "job-1", a.ctx)
+        assert entered.wait(WAIT_TIMEOUT), "job-1 did not reach the storage operation"
+        other_abort = workers.start(lambda: replies.append(a.abort("other-job")))
+        join_thread(other_abort)
+        assert replies[0]["meta"]["status"] == MetaStatusValue.OK
+        assert a.statuses["other-job"] == RunStatus.FINISHED_ABORTED
+
+    expected = RunStatus.RUNNING if stage == "admission_read" else RunStatus.FINISHED_ABORTED
+    assert a.statuses["job-1"] == expected
 
 
 @pytest.mark.parametrize("stage", ["deploy", "metadata", "start"])
