@@ -591,10 +591,14 @@ class FederatedServer(BaseServer):
             and private_defs.ADMIN_TRANSPORT_TOKEN_PREFIX in client_name + token
         )
 
+        recovery_heartbeat = False
+
         def resolve_origin(name, token):
+            nonlocal recovery_heartbeat
             result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
             if (
                 not result
+                and not admin_token
                 and channel == CellChannel.SERVER_MAIN
                 and topic == CellChannelTopic.HEART_BEAT
                 and FQCN.split(origin)[-1] == name
@@ -602,6 +606,7 @@ class FederatedServer(BaseServer):
             ):
                 # A signed parent-site heartbeat can restore a lost registration.
                 # It cannot authorize job traffic or any other application channel.
+                recovery_heartbeat = is_local
                 return origin
             return result
 
@@ -618,7 +623,7 @@ class FederatedServer(BaseServer):
             return reply
 
         registered_client = self.client_manager.clients.get(token) if admin_origin and isinstance(token, str) else None
-        regular_origin = registered_client is not None and registered_client.name == client_name
+        regular_origin = recovery_heartbeat or (registered_client is not None and registered_client.name == client_name)
         if is_goodbye and admin_origin:
             sess_mgr = getattr(self.admin_server, "sess_mgr", None)
             if sess_mgr:

@@ -1136,9 +1136,11 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         if self.in_logout and command != InternalCommands.LOGOUT:
             return {ResultKey.STATUS: APIStatus.SUCCESS, ResultKey.DETAILS: "session is logging out"}
 
-        recovery_error = self._recover_cell_session()
-        if recovery_error:
-            return recovery_error
+        # Logout during certificate renewal belongs to the existing Cell.
+        if command != InternalCommands.LOGOUT:
+            recovery_error = self._recover_cell_session()
+            if recovery_error:
+                return recovery_error
 
         args = split_to_args(command)
         if cmd_ctx:
@@ -1192,7 +1194,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
                 if t == ProtoKey.STRING or t == ProtoKey.ERROR:
                     reply_data_list.append(d[ProtoKey.DATA])
         reply_data_full_response = "\n".join(reply_data_list)
-        if ReplyKeyword.SESSION_INACTIVE in reply_data_full_response:
+        if ReplyKeyword.SESSION_INACTIVE in reply_data_list:
             return APIStatus.ERROR_INACTIVE_SESSION
         if ReplyKeyword.WRONG_SERVER in reply_data_full_response:
             return APIStatus.ERROR_SERVER_CONNECTION
