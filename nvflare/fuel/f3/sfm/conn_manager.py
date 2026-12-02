@@ -562,7 +562,7 @@ class ConnManager(ConnMonitor):
 
     def handle_new_connection(self, connection: Connection):
 
-        sfm_conn = SfmConnection(connection, self.local_endpoint)
+        sfm_conn = SfmConnection(connection, self.local_endpoint, heartbeat_interval=self.heartbeat_monitor.interval)
         with self.lock:
             self.sfm_conns[sfm_conn.get_name()] = sfm_conn
 

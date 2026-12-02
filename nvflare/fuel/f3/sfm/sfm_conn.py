@@ -19,7 +19,6 @@ from typing import Optional
 
 import msgpack
 
-from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.connection import BytesAlike, Connection
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.f3.sfm.constants import DEFAULT_HEARTBEAT_INTERVAL, FLARE_PROTOCOL_VERSION, HandshakeKeys, Types
@@ -57,9 +56,12 @@ class SfmConnection:
 
     """
 
-    def __init__(self, conn: Connection, local_endpoint: Endpoint):
+    def __init__(
+        self, conn: Connection, local_endpoint: Endpoint, heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL
+    ):
         self.conn = conn
         self.local_endpoint = local_endpoint
+        self.heartbeat_interval = heartbeat_interval
         self.sfm_endpoint = None
         self.last_activity = 0
         self.activity_lock = threading.Lock()
@@ -104,7 +106,7 @@ class SfmConnection:
             data.update(self.local_endpoint.properties)
 
         data[HandshakeKeys.FLARE_PROTOCOL] = FLARE_PROTOCOL_VERSION
-        data[HandshakeKeys.HEARTBEAT_INTERVAL] = CommConfigurator().get_heartbeat_interval(DEFAULT_HEARTBEAT_INTERVAL)
+        data[HandshakeKeys.HEARTBEAT_INTERVAL] = self.heartbeat_interval
         self.send_dict(frame_type, 1, data)
 
     def send_heartbeat(self, frame_type: int, data: Optional[dict] = None):
@@ -143,7 +145,12 @@ class SfmConnection:
                 with self.control_send_lock:
                     self.control_sends_in_flight.discard(frame_type)
 
-        threading.Thread(target=send, name="f3_heartbeat", daemon=True).start()
+        try:
+            threading.Thread(target=send, name="f3_heartbeat", daemon=True).start()
+        except Exception:
+            with self.control_send_lock:
+                self.control_sends_in_flight.discard(frame_type)
+            raise
 
     def send_data(self, app_id: int, stream_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send user data"""

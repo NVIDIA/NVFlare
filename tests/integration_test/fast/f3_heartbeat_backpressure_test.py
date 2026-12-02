@@ -263,6 +263,13 @@ def test_async_tcp_receive_timeout_aborts_queued_output_and_reconnects(monkeypat
         assert wait_for(lambda: bool(forced_close_queued_bytes), timeout=2), "transport force-close did not run"
         assert forced_close_queued_bytes and forced_close_queued_bytes[0] > 0, forced_close_queued_bytes
 
+        # The server must report disconnection while output is still blocked.
+        # Resuming the peer first would let a graceful close drain and pass.
+        assert wait_for(lambda: EndpointState.DISCONNECTED in states["client"]), (
+            "server stayed ready until the peer resumed reading",
+            states,
+        )
+
         resumed = threading.Event()
         client_conn.aio_ctx.get_event_loop().call_soon_threadsafe(lambda: (transport.resume_reading(), resumed.set()))
         assert resumed.wait(5), "client did not resume its async TCP reader"

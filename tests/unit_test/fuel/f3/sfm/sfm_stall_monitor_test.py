@@ -19,11 +19,15 @@ from unittest.mock import MagicMock
 import pytest
 
 from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverCap
 from nvflare.fuel.f3.endpoint import Endpoint
-from nvflare.fuel.f3.sfm.constants import Types
+from nvflare.fuel.f3.sfm.conn_manager import ConnManager
+from nvflare.fuel.f3.sfm.constants import HandshakeKeys, Types
 from nvflare.fuel.f3.sfm.heartbeat_monitor import HeartbeatMonitor
+from nvflare.fuel.f3.sfm.prefix import Prefix
 from nvflare.fuel.f3.sfm.sfm_conn import SfmConnection
+from nvflare.fuel.utils.config_service import ConfigService
 from tests.timing_utils import WAIT_TIMEOUT, ManualClock, ObservedLock, ThreadGroup
 
 
@@ -566,6 +570,60 @@ class TestSfmStallMonitor:
 
 
 class TestSfmConnectionSendState:
+    @pytest.mark.parametrize("mode", [Mode.ACTIVE, Mode.PASSIVE])
+    def test_handshake_advertises_monitor_interval_after_config_reload(self, monkeypatch, tmp_path, mode):
+        monkeypatch.setattr(CommConfigurator, "_config_loaded", False)
+        monkeypatch.setattr(CommConfigurator, "_configuration", None)
+        monkeypatch.setattr(ConfigService, "_var_values", {})
+        monkeypatch.setattr(ConfigService, "_config_path", [])
+        monkeypatch.setattr(ConfigService, "_cmd_args", None)
+        monkeypatch.setattr(ConfigService, "_var_dict", None)
+        monkeypatch.delenv("NVFLARE_HEARTBEAT_INTERVAL", raising=False)
+        config = tmp_path / "comm_config.json"
+        config.write_text('{"heartbeat_interval": 60}')
+        CommConfigurator.reload_from_dir(str(tmp_path))
+        manager = ConnManager(Endpoint("local"))
+        try:
+            config.write_text('{"heartbeat_interval": 10}')
+            CommConfigurator.reload_from_dir(str(tmp_path))
+            # Job-pod bootstrap refreshes the scalar cache after config reload.
+            ConfigService.refresh_config_path([str(tmp_path)])
+            assert CommConfigurator().get_heartbeat_interval(60) == 10
+            assert manager.heartbeat_monitor.interval == 60
+            transport = MagicMock(name="transport")
+            transport.name = "after-reload"
+            transport.connector.mode = mode
+            manager.handle_new_connection(transport)
+            if mode == Mode.PASSIVE:
+                manager.sfm_conns[transport.name].send_handshake(Types.READY)
+            frame = transport.send_frame.call_args.args[0]
+            handshake = ConnManager.get_dict_payload(Prefix.from_bytes(frame), frame)
+            assert handshake[HandshakeKeys.HEARTBEAT_INTERVAL] == manager.heartbeat_monitor.interval
+        finally:
+            manager.stop()
+
+    @pytest.mark.parametrize("frame_type", [Types.PING, Types.PONG])
+    def test_failed_heartbeat_thread_start_allows_retry(self, monkeypatch, frame_type):
+        from nvflare.fuel.f3.sfm import sfm_conn as sfm_module
+
+        conn = SfmConnection(DummySendConn(), Endpoint("local"))
+        conn.send_heartbeat = MagicMock()
+        other_type = Types.PONG if frame_type == Types.PING else Types.PING
+        conn.control_sends_in_flight.add(other_type)
+        worker = MagicMock()
+        factory = MagicMock(return_value=worker)
+        monkeypatch.setattr(sfm_module, "threading", SimpleNamespace(Thread=factory))
+        worker.start.side_effect = RuntimeError("thread start failed")
+        with pytest.raises(RuntimeError, match="thread start failed"):
+            conn.send_heartbeat_async(frame_type)
+        assert conn.control_sends_in_flight == {other_type}
+        conn.send_heartbeat.assert_not_called()
+
+        worker.start.side_effect = lambda: factory.call_args.kwargs["target"]()
+        conn.send_heartbeat_async(frame_type)
+        conn.send_heartbeat.assert_called_once_with(frame_type, None)
+        assert conn.control_sends_in_flight == {other_type}
+
     def test_send_state_resets_after_successful_send(self):
         conn = DummySendConn(should_raise=False)
         sfm_conn = SfmConnection(conn=conn, local_endpoint=Endpoint("local"))
