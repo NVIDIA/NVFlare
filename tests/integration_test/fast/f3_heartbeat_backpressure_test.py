@@ -519,15 +519,16 @@ def test_blocked_ping_send_does_not_stop_other_connection_deadlines(monkeypatch)
 
         conns = list(server.conn_manager.sfm_conns.values())
         blocked_conn, expired_conn = conns
-        with blocked_conn.activity_lock:
-            blocked_conn.last_activity = time.monotonic() - 1
-        with expired_conn.activity_lock:
-            expired_conn.last_activity = time.monotonic() - 20
+        scan_time = time.monotonic()
+        # Keep live PINGs from changing this forced scan's policy inputs while
+        # retaining the real transport and send-lock contention below.
+        monkeypatch.setattr(blocked_conn, "get_last_activity", lambda: scan_time - 1)
+        monkeypatch.setattr(expired_conn, "get_last_activity", lambda: scan_time - 20)
         blocked_conn.lock = ObservedLock(blocked_conn.lock)
         scan_finished = threading.Event()
 
         def scan():
-            monitor.curr_time = time.monotonic()
+            monitor.curr_time = scan_time
             original_check_heartbeat()
             scan_finished.set()
 
