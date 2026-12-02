@@ -310,6 +310,18 @@ class SimulatorRunner(FLComponent):
 
             self._validate_client_names(meta, self.client_names)
 
+            # Preserve the current async-plan relaxation until the replay API is redesigned.
+            num_clients = len(set(self.client_names))
+            if plan is not None and ASYNC_EXECUTION in plan:
+                # Logical concurrency belongs to the workflow; the simulator
+                # starts only the configured physical site pool.
+                meta[JobMetaKey.MIN_CLIENTS] = min(int(meta.get(JobMetaKey.MIN_CLIENTS, 1)), num_clients)
+
+            # Unlike production, the simulator has no scheduler to check the actual site count.
+            min_clients = meta.get(JobMetaKey.MIN_CLIENTS)
+            if min_clients is not None and num_clients < int(min_clients):
+                raise ValueError(f"min {min_clients} clients required for job {job_name}, found {num_clients}.")
+
             # Deploy the FL server
             self.logger.info("Create the Simulator Server.")
             simulator_server, self.server = self.deployer.create_fl_server(self.args)
@@ -325,10 +337,6 @@ class SimulatorRunner(FLComponent):
             # add participating job clients to meta
             job_clients = [FLClient(name, "") for name in self.client_names]
             meta[JobMetaKey.JOB_CLIENTS] = [c.to_dict() for c in job_clients]
-            if plan is not None and ASYNC_EXECUTION in plan:
-                # Logical concurrency belongs to the workflow; the simulator
-                # starts only the configured physical site pool.
-                meta[JobMetaKey.MIN_CLIENTS] = min(int(meta.get(JobMetaKey.MIN_CLIENTS, 1)), len(self.client_names))
 
             self._deploy_apps(job_name, data_bytes, meta, log_config_file_path)
             if plan is not None:
