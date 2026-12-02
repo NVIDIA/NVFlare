@@ -15,7 +15,7 @@ assignments, versions, buffering, and lifecycle; `NumpyModelOps` handles arithme
 `--num-rounds` counts global publications; clients may remain in flight across
 rounds. Results use the normal Collab run result mechanism.
 
-See [the FedBuff recipe guide](../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst) for independent
+See [the FedBuff recipe guide](../../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst) for independent
 imports, observer hooks, weighting, transformations, and failure behavior.
 
 Each successful run saves `schedule.json` and `final_weights.npy`. Actual arrival

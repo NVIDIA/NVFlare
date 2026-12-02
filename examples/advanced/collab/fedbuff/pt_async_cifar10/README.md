@@ -12,7 +12,7 @@ cd collab-pt-async/collab/pt_async_cifar10
 ```
 
 From an NVFlare source checkout, use
-`cd examples/advanced/collab/pt_async_cifar10` instead.
+`cd examples/advanced/collab/fedbuff/pt_async_cifar10` instead.
 
 ## NVIDIA FLARE Installation
 
@@ -129,7 +129,7 @@ The server computes each client delta relative to that assignment's base
 model, weights updates by local training steps, and applies the FedBuff average
 with `--server-lr` to match the existing FedAvg example.
 
-See the [FedBuff recipe guide](../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst)
+See the [FedBuff recipe guide](../../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst)
 for configuration, client contracts, observer hooks, and component scope.
 
 ## Job Recipe Code
@@ -162,7 +162,7 @@ python job.py \
 ## Synchronous FedAvg Comparison
 
 Set `concurrency=buffer_size=min_open_slots` to give this Collab workflow the same scheduling boundary as the
-[standard CIFAR-10 FedAvg example](../../cifar10/pt/cifar10-sim/cifar10_fedavg/README.md):
+[standard CIFAR-10 FedAvg example](../../../cifar10/pt/cifar10-sim/cifar10_fedavg/README.md):
 
 The following configurations consume the same number of accepted client
 updates, which makes them a useful first comparison:

@@ -26,7 +26,7 @@ import pytest
 from tests.process_test_utils import run_owned_process
 
 ROOT = Path(__file__).resolve().parents[3]
-EXAMPLES = ROOT / "examples/advanced/collab"
+EXAMPLES = ROOT / "examples/advanced/collab/fedbuff"
 JOB = "collab_numpy_async_reproducible"
 
 

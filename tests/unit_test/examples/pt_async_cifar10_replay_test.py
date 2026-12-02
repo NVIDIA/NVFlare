@@ -30,7 +30,7 @@ def replay_package(monkeypatch):
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab"
+    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab/fedbuff"
     monkeypatch.syspath_prepend(str(folder))
     return importlib.import_module("pt_async_cifar10_reproducible")
 

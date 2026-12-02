@@ -84,6 +84,12 @@ def test_catalog_covers_every_maintained_example_collection():
                 continue
             if relative in split_collections:
                 expected_source_paths.update(path for path in tracked_readme_dirs if path.parent == relative)
+                # Example groups without their own README, such as collab/fedbuff, hold examples one level deeper.
+                expected_source_paths.update(
+                    path
+                    for path in tracked_readme_dirs
+                    if path.parent.parent == relative and path.parent not in tracked_readme_dirs
+                )
             else:
                 expected_source_paths.add(relative)
 

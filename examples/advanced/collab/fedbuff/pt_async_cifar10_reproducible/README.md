@@ -28,7 +28,7 @@ python -m pip install -r requirements.txt
 From the repository checkout:
 
 ```bash
-cd examples/advanced/collab/pt_async_cifar10_reproducible
+cd examples/advanced/collab/fedbuff/pt_async_cifar10_reproducible
 ./prepare_data.sh
 cd ..
 python -m pt_async_cifar10_reproducible.job --num-rounds 1 --aggregation-epochs 1
@@ -90,5 +90,5 @@ the server run directory.
 CPU runs on the same software stack are the intended comparison. Seeds and
 server acceptance order do not guarantee identical GPU kernels, results
 across library versions, or restart recovery. See the
-[simulation guide](../../../../docs/user_guide/data_scientist_guide/reproducible_simulation.rst)
+[simulation guide](../../../../../docs/user_guide/data_scientist_guide/reproducible_simulation.rst)
 for the exact replay boundary.

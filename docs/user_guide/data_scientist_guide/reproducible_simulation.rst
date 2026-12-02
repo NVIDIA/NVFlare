@@ -30,7 +30,7 @@ Buffered Asynchronous Execution
 -------------------------------
 
 The :github_nvflare_link:`runnable NumPy example
-<examples/advanced/collab/numpy_async_reproducible>` constructs a
+<examples/advanced/collab/fedbuff/numpy_async_reproducible>` constructs a
 ``FedBuffRecipe`` and runs it from ``examples/advanced/collab`` with:
 
 .. code-block:: bash
@@ -38,7 +38,7 @@ The :github_nvflare_link:`runnable NumPy example
    python -m numpy_async_reproducible.job --num-clients 2 --run-seed 10
 
 The :github_nvflare_link:`CIFAR-10 replay example
-<examples/advanced/collab/pt_async_cifar10_reproducible>` uses the same
+<examples/advanced/collab/fedbuff/pt_async_cifar10_reproducible>` uses the same
 ``FedBuffRecipe`` and shared execution adapter with a seeded PyTorch trainer and
 logical CIFAR data shards. It resets client optimizer and loader state per
 assignment so a logical client's result does not depend on its physical worker.

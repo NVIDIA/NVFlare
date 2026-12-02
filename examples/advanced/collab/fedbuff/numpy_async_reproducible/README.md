@@ -17,7 +17,7 @@ job is always live. No example-specific recipe subclass or scheduler is required
 From the repository root:
 
 ```bash
-cd examples/advanced/collab
+cd examples/advanced/collab/fedbuff
 python -m numpy_async_reproducible.job --num-clients 2 --run-seed 10
 python -m numpy_async_reproducible.job --num-clients 1 --run-seed 10 \
   --workspace-root /tmp/nvflare/collab-replay-one-worker
@@ -72,9 +72,9 @@ Timed runs also write `phases.jsonl`. The observer saves `final_weights.npy` in
 the server run directory. Use a fresh workspace root for independent runs.
 These artifacts are run evidence; they are not restart checkpoints.
 
-The [reproducible simulation guide](../../../../docs/user_guide/data_scientist_guide/reproducible_simulation.rst)
+The [reproducible simulation guide](../../../../../docs/user_guide/data_scientist_guide/reproducible_simulation.rst)
 describes plan validation, timing, evidence, and determinism limits. The
-[FedBuff recipe guide](../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst)
+[FedBuff recipe guide](../../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst)
 describes the client protocol and model operations. A fixed plan controls
 acceptance, not client training kernels; matching weights also requires
 deterministic client computations and data loading.

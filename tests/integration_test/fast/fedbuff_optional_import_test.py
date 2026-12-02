@@ -28,6 +28,6 @@ class Block:
 sys.meta_path.insert(0, Block())
 from nvflare.collab import FedBuffRecipe
 from nvflare.collab.fedbuff.recipe import FedBuffResult, FedBuffTrainingCoordinator
-from examples.advanced.collab.numpy_async.job import NumpyModelOps
+from examples.advanced.collab.fedbuff.numpy_async.job import NumpyModelOps
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120, capture_output=True, text=True)
