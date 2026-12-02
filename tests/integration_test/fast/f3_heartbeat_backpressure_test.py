@@ -31,11 +31,29 @@ from nvflare.fuel.f3.sfm.conn_manager import FRAME_THREAD_POOL_SIZE
 from nvflare.fuel.f3.sfm.constants import HandshakeKeys, Types
 from nvflare.fuel.f3.sfm.prefix import Prefix
 from nvflare.fuel.f3.sfm.sfm_conn import SfmConnection
+from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup
 
 
-@pytest.mark.parametrize("scheme", ["tcp", "atcp", "grpc", "agrpc", "http"])
-def test_receive_idle_timeout_matches_transport_capability(scheme, monkeypatch):
+def _mtls_credentials(tmp_path):
+    root_key, root_public = generate_keys()
+    root_cert = generate_cert(Identity("rootCA"), Identity("rootCA"), root_key, root_public, ca=True)
+    ca_path = tmp_path / "rootCA.pem"
+    ca_path.write_bytes(serialize_cert(root_cert))
+    credentials = {"ca_cert": str(ca_path), "connection_security": "mtls"}
+    for role in ("server", "client"):
+        key, public = generate_keys()
+        cert = generate_cert(Identity(role), Identity("rootCA"), root_key, public, server_default_host="localhost")
+        cert_path, key_path = tmp_path / f"{role}.crt", tmp_path / f"{role}.key"
+        cert_path.write_bytes(serialize_cert(cert))
+        key_path.write_bytes(serialize_pri_key(key))
+        credentials[f"{role}_cert"] = str(cert_path)
+        credentials[f"{role}_key"] = str(key_path)
+    return credentials
+
+
+@pytest.mark.parametrize("scheme", ["tcp", "atcp", "stcp", "satcp", "grpc", "agrpc", "http"])
+def test_receive_idle_timeout_matches_transport_capability(scheme, monkeypatch, tmp_path):
     monkeypatch.setattr(heartbeat_monitor, "HEARTBEAT_TICK", 0.01)
     monkeypatch.setattr(CommConfigurator, "get_heartbeat_interval", lambda self, default: 0.03)
     monkeypatch.setattr(CommConfigurator, "get_sfm_receive_idle_timeout", lambda self, default: 1.0)
@@ -98,14 +116,18 @@ def test_receive_idle_timeout_matches_transport_capability(scheme, monkeypatch):
     original_client_heartbeat_check = client_heartbeat_monitor._check_heartbeat
 
     try:
-        _, url, _ = server.start_listener(scheme, {"host": "127.0.0.1", "port": port})
+        credentials = _mtls_credentials(tmp_path) if scheme in ("stcp", "satcp") else {}
+        _, url, _ = server.start_listener(scheme, {"host": "127.0.0.1", "port": port, **credentials})
         server.start()
-        client.add_connector(url, Mode.ACTIVE)
+        client.add_connector(url, Mode.ACTIVE, secure=bool(credentials), resources=credentials)
         client.start()
 
         assert wait_for(lambda: states["server"] and states["client"]), states
         assert states["server"][-1] == EndpointState.READY, states
         assert states["client"][-1] == EndpointState.READY, states
+        if credentials:
+            for comm in (server, client):
+                assert next(iter(comm.conn_manager.sfm_conns.values())).conn.secure
 
         def healthy_heartbeats_span_idle_timeout():
             with healthy_pongs_lock:
@@ -132,12 +154,13 @@ def test_receive_idle_timeout_matches_transport_capability(scheme, monkeypatch):
         client_conn_manager.process_frame = ignore_server_ping
         assert dropped_ping.wait(3), f"{scheme} server did not send a heartbeat"
 
-        if scheme in ("grpc", "agrpc", "http"):
-            # These transports cannot report receive progress for large
-            # in-flight frames, so the idle timeout is intentionally disabled.
+        if scheme in ("stcp", "satcp", "grpc", "agrpc", "http"):
+            # TLS exposes plaintext after complete records; the other drivers
+            # expose complete messages. Neither observes every received byte.
             time.sleep(1.2)
-            assert EndpointState.DISCONNECTED not in states["server"], states
-            assert states["server"][-1] == EndpointState.READY, states
+            for name in ("server", "client"):
+                assert EndpointState.DISCONNECTED not in states[name], states
+                assert states[name][-1] == EndpointState.READY, states
             return
 
         assert wait_for(lambda: EndpointState.DISCONNECTED in states["server"]), states

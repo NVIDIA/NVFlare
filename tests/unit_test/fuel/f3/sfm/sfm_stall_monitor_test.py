@@ -264,6 +264,66 @@ class TestSfmStallMonitor:
         sfm_conn.conn.close.assert_called_once()
         sfm_conn.send_heartbeat_async.assert_not_called()
 
+    @pytest.mark.parametrize("failure", ["start", "close"])
+    def test_failed_receive_timeout_close_is_retried(self, monkeypatch, failure):
+        from nvflare.fuel.f3.sfm import heartbeat_monitor as monitor_module
+
+        conn = FakeSfmConn(stall_sec=0, last_activity=100)
+        healthy = FakeSfmConn(stall_sec=0, last_activity=120)
+        healthy.get_send_stall_seconds = MagicMock(return_value=0)
+        monitor = self._make_monitor(
+            monkeypatch,
+            hb_interval=10,
+            stall_timeout=30,
+            close_enabled=False,
+            conns={"expired": conn, "healthy": healthy},
+            receive_idle_timeout=20,
+        )
+        worker = MagicMock()
+        factory = MagicMock(return_value=worker)
+        monkeypatch.setattr(monitor_module, "Thread", factory)
+        starts = 0
+        close = conn.conn.force_close.side_effect
+
+        def start():
+            nonlocal starts
+            starts += 1
+            if failure == "start" and starts == 1:
+                raise RuntimeError("worker start failed")
+            target = factory.call_args.kwargs
+            target["target"](*target["args"])
+
+        def force_close():
+            if conn.conn.force_close.call_count == 1:
+                raise RuntimeError("close failed")
+            close()
+
+        worker.start.side_effect = start
+        if failure == "close":
+            conn.conn.force_close.side_effect = force_close
+        monitor.curr_time = 121
+        monitor._check_heartbeat()
+        assert not conn.receive_idle_timeout_triggered
+        conn.conn.close.assert_not_called()
+        healthy.get_send_stall_seconds.assert_called_once()
+
+        monitor._check_heartbeat()
+        assert conn.receive_idle_timeout_triggered
+        conn.conn.close.assert_called_once()
+        monitor._check_heartbeat()
+        assert starts == 2, "a successful close was scheduled again"
+
+    def test_monitor_exempts_tls_from_receive_expiry(self, monkeypatch):
+        conn = FakeSfmConn(stall_sec=0, last_activity=100)
+        conn.conn.secure = True
+        monitor = self._make_monitor(
+            monkeypatch, hb_interval=10, stall_timeout=30, close_enabled=False, conns={"tls": conn}
+        )
+        monitor.curr_time = 1000
+        monitor._check_heartbeat()
+        conn.conn.force_close.assert_not_called()
+        conn.send_heartbeat_async.assert_called_once_with(Types.PING)
+
     def test_monitor_keeps_connection_during_large_transfer_on_transport_without_progress(self, monkeypatch):
         sfm_conn = FakeSfmConn(stall_sec=0.0, last_activity=100.0, reports_receive_progress=False)
         monitor = self._make_monitor(
@@ -316,6 +376,8 @@ class TestSfmStallMonitor:
                 assert close_started.wait(WAIT_TIMEOUT)
                 assert scan_finished.wait(WAIT_TIMEOUT), "deadline scan waited for transport close"
                 healthy.send_heartbeat_async.assert_called_once_with(Types.PING)
+                monitor._check_heartbeat()
+                stalled.conn.force_close.assert_called_once()
         finally:
             release_close.set()
             if close_started.is_set():

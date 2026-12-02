@@ -87,6 +87,9 @@ class HeartbeatMonitor(Thread):
                 self.receive_idle_timeout > 0
                 and sends_heartbeat
                 and reports_receive_progress
+                # TLS readers expose plaintext only after a record completes;
+                # encrypted bytes can still be arriving without a callback.
+                and not getattr(sfm_conn.conn, "secure", False)
                 and sfm_conn.peer_heartbeat_interval > 0
                 and sfm_conn.sfm_endpoint is not None
                 and last_activity > 0
@@ -100,7 +103,11 @@ class HeartbeatMonitor(Thread):
                         f"no frame received for {idle_seconds:.1f}s "
                         f"(timeout {receive_idle_timeout:.1f}s)"
                     )
-                    Thread(target=self._force_close, args=(sfm_conn.conn,), name="hb_force_close", daemon=True).start()
+                    try:
+                        Thread(target=self._force_close, args=(sfm_conn,), name="hb_force_close", daemon=True).start()
+                    except Exception as ex:
+                        sfm_conn.receive_idle_timeout_triggered = False
+                        log.debug(f"Failed to start force-close worker for {sfm_conn.conn}: {ex}")
                 continue
 
             stall_sec = sfm_conn.get_send_stall_seconds()
@@ -135,8 +142,9 @@ class HeartbeatMonitor(Thread):
                 state.pop(k, None)
 
     @staticmethod
-    def _force_close(conn):
+    def _force_close(sfm_conn):
         try:
-            conn.force_close()
+            sfm_conn.conn.force_close()
         except Exception as ex:
-            log.debug(f"Failed to force-close stalled connection {conn}: {ex}")
+            sfm_conn.receive_idle_timeout_triggered = False
+            log.debug(f"Failed to force-close stalled connection {sfm_conn.conn}: {ex}")
