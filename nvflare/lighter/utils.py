@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ctypes
 import datetime
 import ipaddress
 import json
@@ -20,8 +21,9 @@ import secrets
 import shutil
 import stat
 import string
+import sys
 from base64 import b64decode, b64encode
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 import yaml
@@ -170,20 +172,58 @@ def serialize_cert(cert):
     return cert.public_bytes(serialization.Encoding.PEM)
 
 
+def _restrict_to_owner(fd: int, mode: int):
+    os.fchmod(fd, mode)
+    if sys.platform == "darwin":
+        # macOS can grant access through inherited ACL entries regardless of the mode bits.
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_init.restype = ctypes.c_void_p
+        empty_acl = ctypes.c_void_p(libc.acl_init(0))
+        if not empty_acl:
+            raise MemoryError("Could not allocate an empty macOS ACL")
+        try:
+            if libc.acl_set_fd(fd, empty_acl) != 0:
+                raise PermissionError(f"Could not clear the certificate state ACL: {os.strerror(ctypes.get_errno())}")
+        finally:
+            libc.acl_free(empty_acl)
+
+
 @contextmanager
-def open_cert_state_file(state_dir: str, mode: str):
-    """Make the state directory owner-only and open cert.json relative to that directory."""
+def open_cert_state_file(state_dir: str, *, write: bool = False):
+    """Yield the existing file or None for a read. A successful write atomically replaces the saved state."""
     dir_fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        os.fchmod(dir_fd, 0o700)
+        _restrict_to_owner(dir_fd, 0o700)
 
         def opener(name, flags):
             return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
 
-        with open("cert.json", mode, opener=opener) as state_file:
-            if not stat.S_ISREG(os.fstat(state_file.fileno()).st_mode):
-                raise OSError("certificate state must be a regular file")
-            yield state_file
+        filename = "cert.json"
+        try:
+            saved = open(filename, opener=opener)
+        except FileNotFoundError:
+            saved = nullcontext()
+        with saved as state:
+            if state is not None:
+                info = os.fstat(state.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise OSError("certificate state must be a regular file with a single link")
+                _restrict_to_owner(state.fileno(), 0o600)
+            if not write:
+                yield state
+                return
+
+        # An open descriptor to legacy state must never receive newly issued keys.
+        temporary = f".{filename}.{secrets.token_hex(8)}"
+        new_state = open(temporary, "x", opener=opener)
+        try:
+            with new_state:
+                _restrict_to_owner(new_state.fileno(), 0o600)
+                yield new_state
+            os.replace(temporary, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=dir_fd)
     finally:
         os.close(dir_fd)
 

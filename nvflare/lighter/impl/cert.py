@@ -59,9 +59,10 @@ class _CertState:
         self.state_dir = state_dir
         self.content = {}
         try:
-            with open_cert_state_file(state_dir, "rt") as f:
-                self.content.update(json.load(f))
-                self.is_available = True
+            with open_cert_state_file(state_dir) as f:
+                if f is not None:
+                    self.content.update(json.load(f))
+                    self.is_available = True
         except FileNotFoundError:
             pass
 
@@ -106,8 +107,7 @@ class _CertState:
         return self._get_subject_prop(subject, self.PROP_PRI_KEY)
 
     def persist(self):
-        with open_cert_state_file(self.state_dir, "wt") as f:
-            os.fchmod(f.fileno(), 0o600)
+        with open_cert_state_file(self.state_dir, write=True) as f:
             json.dump(self.content, f)
 
 

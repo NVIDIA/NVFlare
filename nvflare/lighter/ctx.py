@@ -35,12 +35,9 @@ class ProvisionContext(dict):
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
         os.makedirs(state_dir, mode=0o700, exist_ok=True)
-        try:
-            with utils.open_cert_state_file(state_dir, "rb") as cert_state:
-                os.fchmod(cert_state.fileno(), 0o600)
-        except FileNotFoundError:
-            pass  # A fresh workspace has no saved certificate state.
-        os.makedirs(wip_dir, exist_ok=True)
+        # Repair saved signing state before creating the builder workspace.
+        with utils.open_cert_state_file(state_dir):
+            os.makedirs(wip_dir, exist_ok=True)
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project

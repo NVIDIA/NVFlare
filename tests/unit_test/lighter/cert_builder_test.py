@@ -12,10 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ctypes
 import datetime
+import errno
 import json
 import os
 import stat
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -104,7 +107,33 @@ def test_certificate_state_is_private_on_first_and_repeat_provision(tmp_path):
     assert cert_file.read_bytes() == original_state
 
 
-@pytest.mark.parametrize("linked_entry", ["state", "cert.json"])
+def test_new_private_keys_are_hidden_from_existing_state_readers(tmp_path):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    cert_file = state_dir / "cert.json"
+    cert_file.write_text("{}")
+    cert_file.chmod(0o644)
+
+    with cert_file.open() as legacy_reader:
+        state = _CertState(str(state_dir))
+        state.add_subject_pri_key("new-site", "new private key")
+        state.persist()
+        assert json.load(legacy_reader) == {}
+    assert _CertState(str(state_dir)).get_subject_pri_key("new-site") == "new private key"
+
+
+def test_failed_state_write_preserves_saved_keys(tmp_path):
+    cert_file = tmp_path / "cert.json"
+    cert_file.write_text('{"root_pri_key": "saved key"}')
+    state = _CertState(str(tmp_path))
+    state.content["invalid"] = object()
+    with pytest.raises(TypeError):
+        state.persist()
+    assert list(tmp_path.iterdir()) == [cert_file]
+    assert cert_file.read_text() == '{"root_pri_key": "saved key"}'
+
+
+@pytest.mark.parametrize("linked_entry", ["state", "cert.json", "hard-linked cert.json"])
 def test_certificate_state_does_not_follow_links(tmp_path, linked_entry):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -119,8 +148,10 @@ def test_certificate_state_does_not_follow_links(tmp_path, linked_entry):
     if linked_entry == "state":
         state_dir.rmdir()
         state_dir.symlink_to(outside, target_is_directory=True)
-    else:
+    elif linked_entry == "cert.json":
         (state_dir / "cert.json").symlink_to(target)
+    else:
+        (state_dir / "cert.json").hardlink_to(target)
 
     with pytest.raises(OSError):
         ProvisionContext(str(tmp_path), _make_project())
@@ -132,6 +163,44 @@ def test_certificate_state_does_not_follow_links(tmp_path, linked_entry):
     assert stat.S_IMODE(outside.stat().st_mode) == 0o755
     assert stat.S_IMODE(target.stat().st_mode) == 0o644
     assert target.read_text() == '{"original": true}'
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS extended ACLs")
+@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "legacy"])
+def test_certificate_state_clears_inherited_acl(tmp_path, existing):
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.acl_from_text.restype = libc.acl_get_file.restype = ctypes.c_void_p
+    acl_type_extended = 0x100  # macOS sys/acl.h
+
+    def has_acl(path):
+        assert path.exists()
+        acl = ctypes.c_void_p(libc.acl_get_file(os.fsencode(path), acl_type_extended))
+        if acl:
+            libc.acl_free(acl)
+            return True
+        assert ctypes.get_errno() == errno.ENOENT
+        return False
+
+    grant = b"!#acl 1\ngroup::everyone::allow,file_inherit,directory_inherit:read,execute\n"
+    acl = ctypes.c_void_p(libc.acl_from_text(grant))
+    assert acl
+    try:
+        assert libc.acl_set_file(os.fsencode(tmp_path), acl_type_extended, acl) == 0
+    finally:
+        libc.acl_free(acl)
+
+    state_dir = tmp_path / "state"
+    cert_file = state_dir / "cert.json"
+    if existing:
+        state_dir.mkdir(mode=0o700)
+        cert_file.touch(mode=0o600)
+        assert has_acl(state_dir) and has_acl(cert_file)
+
+    ProvisionContext(str(tmp_path), _make_project())
+    assert not has_acl(state_dir)
+    if not existing:
+        _CertState(str(state_dir)).persist()
+    assert not has_acl(cert_file)
 
 
 def test_default_root_validity_is_reported(tmp_path, capsys):
