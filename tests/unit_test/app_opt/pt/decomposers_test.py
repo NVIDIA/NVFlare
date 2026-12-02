@@ -18,6 +18,7 @@ import torch
 from nvflare.app_opt.pt.decomposers import TensorDecomposer
 from nvflare.app_opt.pt.lazy_tensor_dict import _LazyRef
 from nvflare.fuel.utils import fobs
+from tests.pt_tensor_test_utils import TENSOR_LAYOUTS, make_tensor_for_layout
 
 
 @pytest.fixture(autouse=True)
@@ -116,3 +117,17 @@ class TestTensorDecomposer:
         fobs.register(TensorDecomposer)
         with pytest.raises(RuntimeError, match="disk-backed tensors require an active Cell"):
             fobs.dumps({"r": _LazyRef("unused.safetensors", "key")})
+
+
+@pytest.mark.parametrize("layout", TENSOR_LAYOUTS)
+def test_fobs_round_trip_preserves_tensor_values_and_input_layout(isolated_fobs, layout):
+    fobs.register(TensorDecomposer)
+    tensor = make_tensor_for_layout(layout)
+    assert tensor.is_contiguous() == (layout == "contiguous")
+    expected, strides = tensor.clone(), tensor.stride()
+
+    restored = fobs.loads(fobs.dumps({"weight": tensor}))
+
+    torch.testing.assert_close(restored["weight"], expected, rtol=0, atol=0)
+    torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+    assert tensor.stride() == strides

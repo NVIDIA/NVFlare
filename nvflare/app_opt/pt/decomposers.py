@@ -150,7 +150,7 @@ class TensorDecomposer(ViaDownloaderDecomposer):
         if isinstance(target, _LazyRef):
             raise ValueError("disk-backed tensors require an active Cell and tensor streaming")
         # save the tensor to bytes using safetensors
-        dummy = {"t": target}
+        dummy = {"t": target.contiguous()}
         return save(dummy)
 
     def native_recompose(self, data: bytes, manager: DatumManager = None) -> torch.Tensor:
