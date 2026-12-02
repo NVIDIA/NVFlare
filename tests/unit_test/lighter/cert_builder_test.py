@@ -25,8 +25,9 @@ from cryptography.x509.oid import NameOID
 
 from nvflare.fuel.sec.cert_uri import CA_URI_KIND, JOB_CA_URI_VALUE, cert_uri_values
 from nvflare.lighter.constants import CtxKey, ParticipantType, ProvFileName
+from nvflare.lighter.ctx import ProvisionContext
 from nvflare.lighter.entity import Participant, Project
-from nvflare.lighter.impl.cert import CertBuilder
+from nvflare.lighter.impl.cert import CertBuilder, _CertState
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.prov_utils import prepare_builders
 from nvflare.lighter.provisioner import Provisioner
@@ -101,6 +102,36 @@ def test_certificate_state_is_private_on_first_and_repeat_provision(tmp_path):
     assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE(cert_file.stat().st_mode) == 0o600
     assert cert_file.read_bytes() == original_state
+
+
+@pytest.mark.parametrize("linked_entry", ["state", "cert.json"])
+def test_certificate_state_does_not_follow_links(tmp_path, linked_entry):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    state = _CertState(str(state_dir))
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o755)
+    target = outside / "cert.json"
+    target.write_text('{"original": true}')
+    target.chmod(0o644)
+    if linked_entry == "state":
+        state_dir.rmdir()
+        state_dir.symlink_to(outside, target_is_directory=True)
+    else:
+        (state_dir / "cert.json").symlink_to(target)
+
+    with pytest.raises(OSError):
+        ProvisionContext(str(tmp_path), _make_project())
+    assert not (tmp_path / "wip").exists()
+    with pytest.raises(OSError):
+        _CertState(str(state_dir))
+    with pytest.raises(OSError):
+        state.persist()
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o755
+    assert stat.S_IMODE(target.stat().st_mode) == 0o644
+    assert target.read_text() == '{"original": true}'
 
 
 def test_default_root_validity_is_reported(tmp_path, capsys):

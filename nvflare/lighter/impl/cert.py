@@ -36,6 +36,7 @@ from nvflare.lighter.utils import (
     generate_cert,
     generate_keys,
     load_crt_bytes,
+    open_cert_state_file,
     serialize_cert,
     serialize_pri_key,
     write_pri_key_file,
@@ -48,8 +49,6 @@ DEFAULT_CERT_VALID_DAYS = 360
 
 class _CertState:
 
-    CERT_STATE_FILE = ProvFileName.CERT_STATE
-
     PROP_ROOT_CERT = CtxKey.ROOT_CERT
     PROP_ROOT_PRI_KEY = CtxKey.ROOT_PRI_KEY
     PROP_CERT = "cert"
@@ -59,11 +58,12 @@ class _CertState:
         self.is_available = False
         self.state_dir = state_dir
         self.content = {}
-        cert_file = os.path.join(state_dir, self.CERT_STATE_FILE)
-        if os.path.exists(cert_file):
-            self.is_available = True
-            with open(cert_file, "rt") as f:
+        try:
+            with open_cert_state_file(state_dir, "rt") as f:
                 self.content.update(json.load(f))
+                self.is_available = True
+        except FileNotFoundError:
+            pass
 
     def get_root_cert(self):
         return self.content.get(self.PROP_ROOT_CERT)
@@ -106,8 +106,7 @@ class _CertState:
         return self._get_subject_prop(subject, self.PROP_PRI_KEY)
 
     def persist(self):
-        cert_file = os.path.join(self.state_dir, self.CERT_STATE_FILE)
-        with open(cert_file, "wt", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+        with open_cert_state_file(self.state_dir, "wt") as f:
             os.fchmod(f.fileno(), 0o600)
             json.dump(self.content, f)
 

@@ -169,7 +169,6 @@ class TemplateSectionKey:
 
 
 class ProvFileName:
-    CERT_STATE = "cert.json"
     START_SH = "start.sh"
     SUB_START_SH = "sub_start.sh"
     PRIVILEGE_YML = "privilege.yml"

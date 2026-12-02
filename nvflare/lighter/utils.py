@@ -18,8 +18,10 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import string
 from base64 import b64decode, b64encode
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
@@ -166,6 +168,24 @@ def serialize_pri_key(pri_key, passphrase=None):
 
 def serialize_cert(cert):
     return cert.public_bytes(serialization.Encoding.PEM)
+
+
+@contextmanager
+def open_cert_state_file(state_dir: str, mode: str):
+    """Make the state directory owner-only and open cert.json relative to that directory."""
+    dir_fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(dir_fd, 0o700)
+
+        def opener(name, flags):
+            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
+
+        with open("cert.json", mode, opener=opener) as state_file:
+            if not stat.S_ISREG(os.fstat(state_file.fileno()).st_mode):
+                raise OSError("certificate state must be a regular file")
+            yield state_file
+    finally:
+        os.close(dir_fd)
 
 
 def write_pri_key_file(path: str, pri_key_pem: bytes):

@@ -22,7 +22,7 @@ import nvflare.lighter as prov
 from nvflare.lighter import utils
 from nvflare.lighter.utils import load_yaml
 
-from .constants import CtxKey, PropKey, ProvFileName, ProvisionMode
+from .constants import CtxKey, PropKey, ProvisionMode
 from .entity import Entity, Project
 
 
@@ -34,13 +34,13 @@ class ProvisionContext(dict):
         wip_dir = os.path.join(workspace_root_dir, "wip")
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
-        os.makedirs(wip_dir, exist_ok=True)
         os.makedirs(state_dir, mode=0o700, exist_ok=True)
-        # Creation modes do not change an existing provisioning workspace.
-        os.chmod(state_dir, 0o700)
-        cert_state = os.path.join(state_dir, ProvFileName.CERT_STATE)
-        if os.path.isfile(cert_state):
-            os.chmod(cert_state, 0o600)
+        try:
+            with utils.open_cert_state_file(state_dir, "rb") as cert_state:
+                os.fchmod(cert_state.fileno(), 0o600)
+        except FileNotFoundError:
+            pass  # A fresh workspace has no saved certificate state.
+        os.makedirs(wip_dir, exist_ok=True)
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project
