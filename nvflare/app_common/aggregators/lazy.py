@@ -167,14 +167,16 @@ class LazyAggregator(Aggregator):
             self.aggregating = True
 
         # we wait until the "accept" thread is done with pending contributions
+        abort_signal = fl_ctx.get_run_abort_signal()
         rc = conditional_wait(
             waiter=self.accept_done,
             timeout=self.accept_timeout,
-            abort_signal=fl_ctx.get_run_abort_signal(),
+            abort_signal=abort_signal,
             condition_cb=self._check_end_run,
         )
 
-        if rc in [_AcceptWaitRC.ABORTED, _AcceptWaitRC.END_RUN]:
+        aborted = bool(abort_signal and abort_signal.triggered)
+        if aborted or self.run_ended or rc in [_AcceptWaitRC.ABORTED, _AcceptWaitRC.END_RUN]:
             self.log_info(fl_ctx, "skipped aggregation since job is aborted")
             return Shareable()
 

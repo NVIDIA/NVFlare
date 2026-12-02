@@ -17,8 +17,12 @@ from unittest.mock import Mock
 
 import pytest
 
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.apis.signal import Signal
+from nvflare.apis.utils.event import fire_event_to_components
 from nvflare.app_common.abstract.aggregator import Aggregator
 from nvflare.app_common.aggregators import lazy as lazy_module
 from nvflare.app_common.aggregators.lazy import LazyAggregator, _AcceptWaitRC
@@ -92,6 +96,25 @@ def test_idle_aggregation_does_not_wait_for_the_worker():
     aggregator.reset(context)
     assert aggregator.contributions.empty()
     assert aggregator.aggregate(context) is result
+
+
+@pytest.mark.parametrize("cancellation", ["abort", "end_run"])
+def test_idle_aggregation_is_skipped_after_cancellation(cancellation):
+    aggregator = LazyAggregator("underlying")
+    underlying = Mock(spec=Aggregator)
+    aggregator.aggregator = underlying
+    context = FLContext()
+    abort_signal = Signal()
+    context.set_prop(ReservedKey.RUN_ABORT_SIGNAL, abort_signal, private=True, sticky=False)
+    if cancellation == "abort":
+        abort_signal.trigger("abort")
+    else:
+        fire_event_to_components(EventType.END_RUN, [aggregator], context)
+
+    assert aggregator.accept_done.is_set()
+    assert aggregator.aggregate(context) == Shareable()
+    underlying.aggregate.assert_not_called()
+    underlying.reset.assert_not_called()
 
 
 @pytest.mark.parametrize("wait_result,error", [(WaiterRC.TIMEOUT, TimeoutError), (WaiterRC.ERROR, RuntimeError)])

@@ -13,7 +13,7 @@ At the core, the ``control_flow`` of :class:`nvflare.app_common.workflows.scatte
 At the end of result collection, the workflow waits for any active contribution-acceptance callback
 to finish and closes the round before firing ``BEFORE_AGGREGATION``. Results arriving after closure
 are ignored, including during aggregation, persistence, and reset. Acceptance reopens when the next
-round starts. No result is accepted before the first round number is assigned.
+round starts. No result is accepted before the first round opens.
 This behavior applies to every aggregator configured with ``ScatterAndGather`` and
 ``ScatterAndGatherScaffold``.
 

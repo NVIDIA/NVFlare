@@ -251,6 +251,7 @@ class ScatterAndGather(Controller):
                 )
 
             self.log_info(fl_ctx, "Beginning ScatterAndGather training phase.")
+            self._close_round()
             self._phase = AppConstants.PHASE_TRAIN
 
             fl_ctx.set_prop(AppConstants.PHASE, self._phase, private=True, sticky=False)
