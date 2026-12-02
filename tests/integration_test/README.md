@@ -45,11 +45,10 @@ python -m pytest -v --log-cli-level=INFO --capture=no slow
 The fast suites also cover real worker/launcher process lifecycles, AutoFL child
 process output and cleanup, live mTLS certificate binding, pass-through streaming,
 and Hugging Face distributed contracts. These tests run serially; deadline policy
-and configuration cases remain in `tests/unit_test/`. Premerge explicitly runs the
-extracted lifecycle suites on the full unit-test OS/Python matrix, including the
-HF/Gloo suite that skips under pytest-xdist. Use a fresh pytest invocation rather
-than appending these cases to an xdist unit run. Run this shared CI selection with
-`python3 ci/run_process_contracts.py` from the repository root.
+and configuration cases remain in `tests/unit_test/`. Integration CI runs the whole
+directory in one fresh pytest invocation with `ci/run_integration.sh fast`; the GitHub
+pre-merge workflow does not run these suites. Do not append them to an xdist unit
+run: the HF/Gloo suite, for example, skips under pytest-xdist.
 
 `fast/f3_heartbeat_backpressure_test.py` exercises live F3 connections under
 heartbeat and application-worker backpressure. It is part of the same serial

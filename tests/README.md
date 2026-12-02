@@ -9,7 +9,7 @@ file's location is not evidence that new cases belong there.
 | Location | What belongs here | Examples |
 | --- | --- | --- |
 | `tests/unit_test/` | Component behavior and policy in one interpreter, with external boundaries controlled by the test. | Deadline decisions with a fake clock/process; config validation; aggregation math; serialization; cancellation after a fake request handler has entered. |
-| `tests/integration_test/fast/` | Small, bounded interactions across real runtime boundaries, suitable for premerge CI. | Interpreter/CLI startup and exit; process trees and reaping; IPC; live Cells, sockets, or mTLS; distributed ranks; a minimal workflow across components. |
+| `tests/integration_test/fast/` | Small, bounded interactions across real runtime boundaries, run as one directory by integration CI. | Interpreter/CLI startup and exit; process trees and reaping; IPC; live Cells, sockets, or mTLS; distributed ranks; a minimal workflow across components. |
 | `tests/integration_test/slow/` | Integration scenarios whose duration or resource/dependency needs require nightly or dedicated CI. | Extended federated training; large models/data; expensive provisioning; GPU scenarios; scenarios requiring downloads or specialized environments. |
 
 Short runtime does not make a process or transport lifecycle test a unit test.
@@ -127,17 +127,15 @@ Before moving or adding a suite, check the actual workflow/runner command that
 collects it. Directory placement alone does not schedule a test. Preserve intended
 OS/Python coverage, dependency setup, and coverage reporting when splitting suites.
 
-The merge queue, pushes and manual runs (not pull requests) run the extracted
-process/transport suites serially in a fresh pytest invocation, outside the unit
-xdist run. Their selection is `ci/run_process_contracts.py`: every unit-test
-OS/Python combination runs the `--smoke` subset, and the coverage job runs the
-full list with `--cov-append`. The secure server command authorization
-integration test follows the same rule. Pull-request coverage uploads therefore
-omit contract coverage. Other integration suites have their own CI
-selections; do not add every fast suite to this specific runner. Keep
-conditional skip reasons visible in CI logs, for example with pytest `-rs`.
+The GitHub pre-merge workflow runs `tests/unit_test/` on every OS/Python
+combination and runs no integration suites, so its coverage upload reflects unit
+tests only. Integration CI runs the whole `tests/integration_test/fast/` directory
+with `ci/run_integration.sh fast`: one serial pytest invocation, outside xdist.
+Placing a suite in that directory schedules it. A suite that needs an optional
+dependency must skip with a visible reason when the dependency is absent; keep
+skip reasons visible in CI logs, for example with pytest `-rs`.
 
-The shared selection also includes harness cleanup regressions and concurrency
+The fast directory also includes harness cleanup regressions and concurrency
 cases whose product-deadlock watchdog must live in a separate process. Temporary
 Git repositories explicitly disable commit signing; they must work even when the
 invoking user's Git configuration requires a signing key.
