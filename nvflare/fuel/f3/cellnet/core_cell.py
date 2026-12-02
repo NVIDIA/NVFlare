@@ -1190,7 +1190,13 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         try:
             ep = self._try_find_ep(target_fqcn, for_msg)
             if ep and self._server_job_needs_backbone(ep):
-                ep = self._try_find_ep(FQCN.ROOT_SERVER, for_msg)
+                ep = self._try_find_ep(FQCN.ROOT_SERVER, None)
+                if not ep:
+                    self.log_warning(
+                        msg=None,
+                        log_text=f"trusted backbone unavailable for server job traffic to {target_fqcn}",
+                    )
+                    return ReturnCode.TARGET_UNREACHABLE, None
             if not ep:
                 return ReturnCode.TARGET_UNREACHABLE, None
             if (

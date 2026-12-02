@@ -212,13 +212,15 @@ def test_request_origin_is_checked_at_every_hop(channel, receiver, peer, origin,
         (Mode.ACTIVE, "mtls", "server"),
     ],
 )
-@pytest.mark.parametrize("root_is_local", [False, True], ids=["network-root", "in-process-root"])
-def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(mode, security, next_hop, root_is_local):
+@pytest.mark.parametrize("root_route", ["network", "in-process", "unavailable"])
+def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(
+    mode, security, next_hop, root_route, caplog
+):
     cell = _cell("server.job-a")
     cell.agents["site-1.job-a"] = SimpleNamespace(endpoint=Endpoint("site-1.job-a"))
-    if root_is_local:
+    if root_route == "in-process":
         cell.ALL_CELLS["server"] = object()
-    else:
+    elif root_route == "network":
         cell.agents["server"] = SimpleNamespace(endpoint=Endpoint("server"))
     connector = SimpleNamespace(mode=mode, params={"scheme": "stcp", "connection_security": security})
     cell.communicator = MagicMock()
@@ -228,8 +230,13 @@ def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(mod
 
     error, endpoint = cell._find_endpoint("site-1.job-a", Message())
 
-    assert not error
-    assert endpoint.name == next_hop
+    if root_route == "unavailable" and next_hop == "server":
+        assert error == ReturnCode.TARGET_UNREACHABLE
+        assert endpoint is None
+        assert "trusted backbone unavailable for server job traffic to site-1.job-a" in caplog.text
+    else:
+        assert not error
+        assert endpoint.name == next_hop
 
 
 @pytest.mark.parametrize(

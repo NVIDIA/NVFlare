@@ -129,6 +129,7 @@ The ServerSideController's process logic is as follows:
     - When the job is ended (aborted or normally), send a message to all clients to end the workflow.
 
 Clients accept end-workflow requests from the verified server job cell for their current job and configured workflow.
+When an ad hoc link lacks mutual TLS, the request requires a reachable server backbone.
 Peer learning requests and result exchanges still follow the workflow's participant roles.
 
 Client Side Controller
