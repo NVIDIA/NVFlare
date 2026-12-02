@@ -150,17 +150,23 @@ def test_admin_api_renews_expiring_provider_cert_and_resets_connection(monkeypat
     api.server_sess_active = True
     api.token = "old-token"
     api.login_result = "old-result"
+    api._cell_recovery_needed = True
     sent = []
+    recoveries = []
 
-    def logout(command):
+    def send(ctx):
         assert api.cell is old_cell
         assert api.token == "old-token"
-        sent.append(command)
+        sent.append(ctx.get_command())
+        ctx.set_command_result({ResultKey.STATUS: APIStatus.SUCCESS})
 
-    api.server_execute = logout
+    api._try_command = send
+    api._user_login = lambda: recoveries.append(True) or {ResultKey.STATUS: APIStatus.SUCCESS}
 
     assert api.ensure_client_cert_valid()
     assert sent == [InternalCommands.LOGOUT]
+    assert recoveries == []
+    assert issued_files == []
 
     assert api.client_key == str(new_key_file)
     assert api.client_cert == str(new_cert_file)

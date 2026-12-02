@@ -554,34 +554,9 @@ class FederatedServer(BaseServer):
         token_verifier = TokenVerifier(id_asserter.cert)
         local_fqcn = self.cell.get_fqcn() if getattr(self, "cell", None) else None
 
-        if not is_message_origin_trusted(message, self.cell.get_fqcn()):
+        if local_fqcn is None or not is_message_origin_trusted(message, local_fqcn):
             self.logger.warning("rejected message: origin does not belong to sending peer")
             return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, error="origin does not belong to sending peer")
-
-        def resolve_origin(name, token):
-            origin = message.get_header(MessageHeaderKey.ORIGIN)
-            result = self._resolve_client_fqcn_for_auth(name, token, origin, message.get_prop(MessagePropKey.ENDPOINT))
-            if (
-                not result
-                and message.get_header(MessageHeaderKey.CHANNEL) == CellChannel.SERVER_MAIN
-                and message.get_header(MessageHeaderKey.TOPIC) == CellChannelTopic.HEART_BEAT
-                and FQCN.split(origin)[-1] == name
-                and name not in (FQCN.ROOT_SERVER, private_defs.AUTH_CLIENT_NAME_FOR_SJ)
-            ):
-                # A signed parent-site heartbeat can restore a lost registration.
-                # It cannot authorize job traffic or any other application channel.
-                return origin
-            return result
-
-        reply = validate_auth_headers(
-            message=message,
-            token_verifier=token_verifier,
-            logger=self.logger,
-            client_fqcn_resolver=resolve_origin,
-            local_cell_fqcn=local_fqcn,
-        )
-        if reply:
-            return reply
 
         channel = message.get_header(MessageHeaderKey.CHANNEL)
         topic = message.get_header(MessageHeaderKey.TOPIC)
@@ -597,7 +572,8 @@ class FederatedServer(BaseServer):
         )
         is_goodbye = channel == CellChannel.CELLNET and topic == CellChannelTopic.Bye and is_local
         peer_name = getattr(peer, "name", None)
-        direct_admin = is_local and origin == peer_name and is_valid_admin_client_name(origin)
+        direct_admin_origin = origin == peer_name and is_valid_admin_client_name(origin)
+        direct_admin = is_local and direct_admin_origin
         direct_hci = direct_admin and application_channel == CellChannel.HCI
         admin_origin = is_valid_admin_client_name(origin) or is_valid_admin_client_name(peer_name)
         # Legacy signatures authenticate the concatenation. Check that same
@@ -609,8 +585,40 @@ class FederatedServer(BaseServer):
             and isinstance(token, str)
             and private_defs.ADMIN_TRANSPORT_TOKEN_PREFIX in client_name + token
         )
+
+        recovery_heartbeat = False
+
+        def resolve_origin(name, token):
+            nonlocal recovery_heartbeat
+            result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
+            if (
+                not result
+                and not admin_token
+                and channel == CellChannel.SERVER_MAIN
+                and topic == CellChannelTopic.HEART_BEAT
+                and FQCN.split(origin)[-1] == name
+                and name not in (FQCN.ROOT_SERVER, private_defs.AUTH_CLIENT_NAME_FOR_SJ)
+            ):
+                # A signed parent-site heartbeat can restore a lost registration.
+                # It cannot authorize job traffic or any other application channel.
+                recovery_heartbeat = is_local
+                return origin
+            return result
+
+        # Direct admin tokens are authenticated by their signature here and
+        # bound to the transport grant or pinned reply peer below.
+        reply = validate_auth_headers(
+            message=message,
+            token_verifier=token_verifier,
+            logger=self.logger,
+            client_fqcn_resolver=None if direct_admin_origin and admin_token else resolve_origin,
+            local_cell_fqcn=local_fqcn,
+        )
+        if reply:
+            return reply
+
         registered_client = self.client_manager.clients.get(token) if admin_origin and isinstance(token, str) else None
-        regular_origin = registered_client is not None and registered_client.name == client_name
+        regular_origin = recovery_heartbeat or (registered_client is not None and registered_client.name == client_name)
         if is_goodbye and admin_origin:
             sess_mgr = getattr(self.admin_server, "sess_mgr", None)
             if sess_mgr:

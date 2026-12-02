@@ -869,13 +869,20 @@ class TestFederatedServer:
         finally:
             manager.shutdown()
 
-    def test_registered_client_with_admin_shaped_name_can_send_heartbeat(self, auth_server):
+    @pytest.mark.parametrize(
+        "registered,tagged_admin",
+        [(True, False), (False, False), (False, True)],
+    )
+    def test_admin_shaped_name_requires_regular_credentials_for_heartbeat_recovery(
+        self, auth_server, registered, tagged_admin
+    ):
         server, private_key = auth_server
         name = new_admin_client_name()
-        token = "regular-registration"
-        client = Client(name, token)
-        client.set_fqcn(name)
-        server.client_manager.clients[token] = client
+        token = f"{ADMIN_TRANSPORT_TOKEN_PREFIX}admin-registration" if tagged_admin else "regular-registration"
+        if registered:
+            client = Client(name, token)
+            client.set_fqcn(name)
+            server.client_manager.clients[token] = client
         request = new_cell_message(
             {
                 MessageHeaderKey.ORIGIN: name,
@@ -889,7 +896,11 @@ class TestFederatedServer:
             None,
         )
         request.set_prop(MessagePropKey.ENDPOINT, Endpoint(name))
-        assert server._validate_auth_headers(request) is None
+        reply = server._validate_auth_headers(request)
+        if tagged_admin:
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+        else:
+            assert reply is None
         assert request.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT) is None
 
     def test_pending_admin_cannot_ack_another_sites_transfer(self, auth_server, monkeypatch):

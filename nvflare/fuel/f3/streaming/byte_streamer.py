@@ -80,6 +80,14 @@ class _TxTaskContext:
     topic: str
     req_id: object
     expires_at: float
+    target_peer: object
+
+
+def _matches_authenticated_peer(message: Message, target: str, target_peer) -> bool:
+    origin = message.get_header(MessageHeaderKey.ORIGIN)
+    endpoint = message.get_prop(MessagePropKey.ENDPOINT)
+    peer = message.get_prop(MessagePropKey.PEER_CERT_FINGERPRINT) or message.get_prop(MessagePropKey.CONNECTION)
+    return origin == target == getattr(endpoint, "name", None) and target_peer == peer
 
 
 def _payload_size(payload) -> int:
@@ -532,6 +540,8 @@ class TxTask(StreamTaskSpec):
 
         if notify:
             message = Message(None, None)
+            if self.target_peer is not None:
+                message.set_prop(MessagePropKey.TARGET_AUTH_PEER, self.target_peer)
 
             if self.headers:
                 message.add_headers(self.headers)
@@ -572,10 +582,7 @@ class TxTask(StreamTaskSpec):
             return True
 
     def _matches_authenticated_peer(self, message: Message) -> bool:
-        origin = message.get_header(MessageHeaderKey.ORIGIN)
-        endpoint = message.get_prop(MessagePropKey.ENDPOINT)
-        peer = message.get_prop(MessagePropKey.PEER_CERT_FINGERPRINT) or message.get_prop(MessagePropKey.CONNECTION)
-        return origin == self.target == getattr(endpoint, "name", None) and self.target_peer == peer
+        return _matches_authenticated_peer(message, self.target, self.target_peer)
 
     def handle_ack(self, message: Message):
         origin = message.get_header(MessageHeaderKey.ORIGIN)
@@ -823,6 +830,7 @@ class ByteStreamer:
             topic=task.topic,
             req_id=(task.headers or {}).get(StreamHeaderKey.STREAM_REQ_ID),
             expires_at=now + STREAM_ERROR_CONTEXT_TTL,
+            target_peer=task.target_peer,
         )
         cls.error_context_map.pop(task.sid, None)
         cls.error_context_map[task.sid] = context
@@ -840,6 +848,12 @@ class ByteStreamer:
 
     @staticmethod
     def _matches_error_context(message: Message, context: _TxTaskContext) -> bool:
+        # Pinned replies are direct transfers. A routed error or replacement
+        # peer cannot terminate one with matching stream IDs alone.
+        if context.target_peer is not None and not _matches_authenticated_peer(
+            message, context.target, context.target_peer
+        ):
+            return False
         origin = message.get_header(MessageHeaderKey.ORIGIN)
         failed_destination = message.get_header(StreamHeaderKey.FAILED_DESTINATION, origin)
         return (
@@ -998,6 +1012,7 @@ class ByteStreamer:
             topic=tx_task.topic,
             req_id=(tx_task.headers or {}).get(StreamHeaderKey.STREAM_REQ_ID),
             expires_at=0,
+            target_peer=tx_task.target_peer,
         )
         if not self._matches_error_context(message, active_context):
             log.warning(

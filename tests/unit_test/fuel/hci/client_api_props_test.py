@@ -21,9 +21,21 @@ from nvflare.apis.job_def import DEFAULT_STUDY
 from nvflare.fuel.hci.client.api import AdminAPI, ResultKey, _AdminCellReconnectMonitor
 from nvflare.fuel.hci.client.api_spec import CommandContext
 from nvflare.fuel.hci.client.api_status import APIStatus
-from nvflare.fuel.hci.proto import InternalCommands
+from nvflare.fuel.hci.proto import InternalCommands, ReplyKeyword, make_error
 from nvflare.fuel.hci.reg import CommandRegister
 from nvflare.fuel.hci.table import Table
+
+
+@pytest.mark.parametrize(
+    "error,status",
+    [
+        (ReplyKeyword.SESSION_INACTIVE, APIStatus.ERROR_INACTIVE_SESSION),
+        ("invalid job id: missing_session_inactive", APIStatus.SUCCESS),
+    ],
+)
+def test_session_inactive_status_requires_the_protocol_marker(error, status):
+    api = AdminAPI.__new__(AdminAPI)
+    assert api._determine_api_status(make_error(error)) == status
 
 
 @pytest.mark.parametrize("reconnected", [False, True])
