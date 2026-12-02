@@ -3,7 +3,8 @@
 Run the [README command](../README.md#run) at seed 41. On November 27, 2026, the two-client NVFlare
 simulator completed with OpenAI `gpt-4o-mini` (returned `gpt-4o-mini-2024-07-18`), temperature 0,
 on macOS 15.7.7 arm64, CPU; Python 3.11.4, OpenAI SDK 1.109.1, Pyperplan 2.1.
-NVFlare core: `e17c1edf608744a27e57bb073fc911f2a24e283c` (source checkout).
+Live-run NVFlare core: `e17c1edf608744a27e57bb073fc911f2a24e283c` (source checkout).
+The deployed example sources match commit `20db48f0d4f86741e851c4c9b12eec8513e2db71` byte for byte.
 SHA-256 of deployed `job.py`, `memco_memory.py`, `pddl_task.py` concatenated in order:
 `39bde03a660507b21d2b29cfa92b04f782fa0f006b7dfd01f3ff48a76cfa0c89`.
 
@@ -36,6 +37,15 @@ the same two held-out problems. Training used four other cases and solved 0/4 wi
 An earlier pilot on the same split, with free-text JSON actions and without the worked examples,
 also solved 2/4 per condition but proposed 124 invalid actions in 300 decisions. This motivated the
 enumerated interface. These are small functional checks, not estimates of benchmark performance.
+
+## Offline check on the updated NVFlare core
+
+On December 2, 2026, all four MemCo unit tests and the two-client simulator integration test
+passed at example commit `20db48f0d4f86741e851c4c9b12eec8513e2db71`, based on NVFlare core
+`7728486d885cb96c6bd5b4992c154caef0e1ff67`. The source checkout reported NVFlare
+`0+untagged.241.g20db48f` (Python 3.11.4, macOS arm64). Run the pytest command in the
+[README](../README.md#inspect-the-result) to repeat the check. It uses a local model fixture to
+exercise sequential handoff and parallel evaluation; the live model outcomes above are from November 27.
 
 ## Reference check
 

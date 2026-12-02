@@ -41,7 +41,8 @@ both conditions solved 2 of 4 cases. [Inspect the trace and paired results.](./v
 
 ## Run
 
-From an NVFlare checkout in a Python virtual environment:
+From an NVFlare checkout in a Python virtual environment. The [validation record](./validation/stepwise.md)
+identifies the tested example and NVFlare revisions for both the live run and the offline simulator check.
 
 ```bash
 python -m pip install -e .
