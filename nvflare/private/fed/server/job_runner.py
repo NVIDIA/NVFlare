@@ -158,11 +158,7 @@ class JobRunner(FLComponent):
         self._starting_jobs = set()
 
     def get_job_blocking_shutdown(self):
-        """Return the ID of a job that is starting, or is tracked and not aborted; None if there is none.
-
-        A starting job is not in running_jobs until its startup ends. It is registered there
-        before its startup claim is released, so checking the claim first cannot miss it.
-        """
+        """Return the ID of a job that is starting, or is tracked and not aborted; None if there is none."""
         with self._start_lock:
             if self._starting_jobs:
                 return sorted(self._starting_jobs)[0]
@@ -565,7 +561,6 @@ class JobRunner(FLComponent):
             try:
                 self.abort_client_run(job_id, active_client_sites_names, fl_ctx)
             finally:
-                # A client cancellation error must not skip cancellation of SJ.
                 err = engine.abort_app_on_server(job_id)
                 if err:
                     self.log_error(fl_ctx, f"Failed to abort the server for run: {job_id}: {err}")

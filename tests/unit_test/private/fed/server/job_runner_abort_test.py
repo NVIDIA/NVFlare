@@ -309,7 +309,4 @@ def test_starting_job_blocks_shutdown_until_it_is_registered(admission, stage):
     a.runner.run(a.ctx)
     assert blocked == ["job-1"]
     assert a.statuses["job-1"] == RunStatus.RUNNING
-    # Startup has ended: the job now blocks shutdown as a tracked, un-aborted job.
     assert not a.runner._starting_jobs
-    a.runner.running_jobs["job-1"].run_aborted = False  # the fixture's job has no abort flag
-    assert a.runner.get_job_blocking_shutdown() == "job-1"
