@@ -1244,6 +1244,8 @@ class JobRunner(FLComponent):
             and not run_process.get(RunProcessKey.STARTUP_FAILED, False)
         )
 
+    # from_client on stop_run and fail_run is temporary. Remove it once operator aborts
+    # lose result authority at the same cutoff as clients (NVIDIA/NVFlare#5933).
     def stop_run(self, job_id: str, fl_ctx: FLContext, *, from_client: bool = False):
         engine = fl_ctx.get_engine()
         with self.lock:
