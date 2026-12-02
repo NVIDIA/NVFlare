@@ -156,6 +156,27 @@ class JobRunner(FLComponent):
         self.lock = threading.Lock()
         self._start_lock = threading.Lock()
         self._starting_jobs = set()
+        self._shutdown_requests = 0
+
+    def begin_shutdown(self):
+        """Return the ID of a job that blocks shutdown, or block new startup claims and return None.
+
+        A job blocks shutdown while its startup is claimed or while it is tracked and not aborted.
+        """
+        with self._start_lock:
+            if self._starting_jobs:
+                return sorted(self._starting_jobs)[0]
+            with self.lock:
+                for job_id, job in self.running_jobs.items():
+                    if not job.run_aborted:
+                        return job_id
+            self._shutdown_requests += 1
+        return None
+
+    def cancel_shutdown(self):
+        """Allow startup claims again after a shutdown request that was not accepted."""
+        with self._start_lock:
+            self._shutdown_requests -= 1
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:
@@ -966,6 +987,10 @@ class JobRunner(FLComponent):
 
             while not self.ask_to_stop:
                 time.sleep(1.0)
+                with self._start_lock:
+                    if self._shutdown_requests:
+                        # A shutdown request is being processed: admit nothing new.
+                        continue
                 if not isinstance(engine.server.server_state, HotState):
                     continue
 
@@ -996,13 +1021,32 @@ class JobRunner(FLComponent):
                             # Claim start atomically with pre-run abort. Once claimed, abort
                             # returns busy until startup finishes; deployment and launch stay unlocked.
                             with self._start_lock:
-                                if self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx):
-                                    self.log_info(
+                                # A shutdown request made during deployment wins the claim.
+                                shutdown_pending = bool(self._shutdown_requests)
+                                if not shutdown_pending:
+                                    if self._check_job_status(
+                                        job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
+                                    ):
+                                        self.log_info(
+                                            fl_ctx,
+                                            f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; "
+                                            "skipping start.",
+                                        )
+                                        continue
+                                    self._starting_jobs.add(ready_job.job_id)
+                            if shutdown_pending:
+                                self.log_info(
+                                    fl_ctx, f"Job {ready_job.job_id} stays SUBMITTED: shutdown was requested."
+                                )
+                                try:
+                                    engine.cancel_client_resources(
+                                        {site: (True, info.token) for site, info in client_sites.items()},
+                                        {site: info.resource_requirements for site, info in client_sites.items()},
                                         fl_ctx,
-                                        f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
                                     )
-                                    continue
-                                self._starting_jobs.add(ready_job.job_id)
+                                except Exception:
+                                    self.log_exception(fl_ctx, f"Failed to cancel resources for job {ready_job.job_id}")
+                                continue
                             job_manager.set_status(ready_job.job_id, RunStatus.DISPATCHED, fl_ctx)
 
                             deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
