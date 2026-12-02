@@ -115,7 +115,7 @@ behavior.
 
 | Component | Responsibility |
 | --- | --- |
-| `nvflare.collab.fedbuff_recipe` | Shared assignment acceptance, buffered publication, Collab calls, one bounded receipt queue and lifecycle |
+| `nvflare.collab.fedbuff.recipe` | Shared assignment acceptance, buffered publication, Collab calls, one bounded receipt queue and lifecycle |
 | `update.py` | Optional `FedReviveUpdate`: proxies, shared teacher history, revival gates and delta blending |
 | `dfkd.py` | Conditional generator, optimized latent/embedding tensors, Reptile update, weighted per-teacher objectives and sampling |
 | `schedule_standard.py`, `schedule_shifted.py` | Paper planner and examples of log-normal and trace-based delay sampling |

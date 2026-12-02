@@ -18,13 +18,13 @@ from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReservedTopic, ServerCommandKey, SiteType
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import ReturnCode, Shareable, make_reply
-from nvflare.apis.simulation_plan import (
+from nvflare.apis.workspace import Workspace
+from nvflare.collab.fedbuff.simulation_plan import (
     SIMULATION_PLAN_FILE,
     SIMULATION_PLAN_PROP,
     SimulationPlanRuntime,
     load_simulation_plan,
 )
-from nvflare.apis.workspace import Workspace
 from nvflare.fuel.f3.message import Message
 from nvflare.private.fed.server.run_manager import RunManager
 from nvflare.private.fed.server.server_state import HotState

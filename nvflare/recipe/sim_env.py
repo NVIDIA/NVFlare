@@ -23,9 +23,9 @@ from pydantic import BaseModel, model_validator
 
 from nvflare.apis.fl_constant import WorkspaceConstants
 from nvflare.apis.job_def import RunStatus
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_FILE, load_simulation_plan, validate_simulation_plan
 from nvflare.app_common.default_component_policy import DEFAULT_CLASS_ALLOW_LIST
 from nvflare.app_common.widgets.component_path_authorizer import CLASS_ALLOW_LIST
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_FILE, load_simulation_plan, validate_simulation_plan
 from nvflare.fuel.utils.log_utils import FL_LOG_LEVEL, validate_log_config
 from nvflare.job_config.api import FedJob
 from nvflare.recipe._failure_summary import failure_summary

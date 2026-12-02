@@ -34,8 +34,8 @@ from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.fl_exception import NotReadyToEndRun
 from nvflare.apis.job_def import ALL_SITES, JobMetaKey
 from nvflare.apis.signal import Signal
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP
 from nvflare.apis.utils.event import fire_event_to_components
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP
 from nvflare.fuel.utils import gpu_utils
 from nvflare.private.fed import tbi as tbi_module
 from nvflare.private.fed.app.simulator import simulator_runner as simulator_runner_module

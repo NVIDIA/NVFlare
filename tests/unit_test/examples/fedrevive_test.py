@@ -90,7 +90,7 @@ def test_revival_uses_current_global_delta_and_refreshes_arriving_teacher(
 ):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
-    from nvflare.collab.fedbuff_recipe import AcceptedUpdate, Assignment
+    from nvflare.collab.fedbuff.recipe import AcceptedUpdate, Assignment
 
     policy_module = research("update")
     policy = policy_module.FedReviveUpdate("unused")
@@ -261,7 +261,7 @@ def test_replay_plan_is_supplied_to_simenv_and_excluded_from_fedrevive_export(re
     recipe.export(str(tmp_path / "job"))
     config = next((tmp_path / "job").rglob("config_fed_server.json")).read_text()
     workflow = next(item for item in json.loads(config)["components"] if item["id"] == "_server")
-    assert workflow["path"] == "nvflare.collab.fedbuff_recipe.FedBuffWorkflow"
+    assert workflow["path"] == "nvflare.collab.fedbuff.recipe.FedBuffWorkflow"
     assert workflow["args"]["num_rounds"] == 2
     assert str(plan_path) not in config and "simulation_plan" not in config
 
@@ -270,7 +270,7 @@ def test_evaluation_preserves_training_rng(research, tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    from nvflare.apis.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP
+    from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP
 
     server = research("server")
     dataset = torch.utils.data.TensorDataset(torch.zeros(2, 2), torch.tensor([0, 1]))
@@ -305,7 +305,7 @@ def test_replay_observer_records_horizon_when_no_model_was_published(research, t
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP
+    from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP
 
     server = research("server")
     runtime = SimpleNamespace(virtual_time=5.0)

@@ -218,7 +218,7 @@ serially on the workflow thread and must leave borrowed states unchanged.
 Component Scope
 ---------------
 
-The core implementation lives in ``nvflare.collab.fedbuff_recipe``. Separate
+The core implementation lives in ``nvflare.collab.fedbuff.recipe``. Separate
 classes keep recipe configuration, Collab execution, and training state accounting
 distinct within that module.
 
@@ -229,7 +229,7 @@ distinct within that module.
    * - Component
      - Owns
      - Responsibilities supplied elsewhere
-   * - :github_nvflare_link:`fedbuff_recipe.py <nvflare/collab/fedbuff_recipe.py>`:
+   * - :github_nvflare_link:`fedbuff_recipe.py <nvflare/collab/fedbuff/recipe.py>`:
        ``FedBuffRecipe`` and ``FedBuffWorkflow``
      - Configuration/export; Collab calls; actual-arrival dispatch/result
        delivery through one bounded result queue; timeout/abort cleanup;
@@ -237,7 +237,7 @@ distinct within that module.
      - Numerical acceptance/publication belongs to the coordinator. The loader
        supplies the initial model; the observer supplies artifacts; model operations supply arithmetic.
    * - :github_nvflare_link:`FedBuffTrainingCoordinator
-       <nvflare/collab/fedbuff_recipe.py>` and server-local records/interfaces
+       <nvflare/collab/fedbuff/recipe.py>` and server-local records/interfaces
      - Assignment IDs, active bases and versions; client concurrency, refill and contribution
        budget; result/weight validation; exact-base deltas; buffered publication;
        update-transform context.
@@ -273,7 +273,7 @@ The same module defines ``Assignment``, ``FedBuffResult``, ``AcceptedUpdate``,
 no additional wire format. The generic ``ModelOps`` interface is in
 ``nvflare.collab.model_ops`` for use by other recipes. Normal consumers
 import ``FedBuffRecipe`` from ``nvflare.collab``; alternative orchestration can
-import ``FedBuffTrainingCoordinator`` from ``nvflare.collab.fedbuff_recipe``. Protected
+import ``FedBuffTrainingCoordinator`` from ``nvflare.collab.fedbuff.recipe``. Protected
 workflow methods are implementation reuse points rather than a public scheduler/storage
 plugin API.
 

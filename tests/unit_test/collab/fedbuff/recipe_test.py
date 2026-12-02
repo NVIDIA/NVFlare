@@ -27,16 +27,16 @@ import pytest
 from examples.advanced.collab.numpy_async.job import NumpyModelOps
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP, SimulationPlanRuntime
 from nvflare.collab import FedBuffRecipe, collab
 from nvflare.collab.api.app import ClientApp, ServerApp
 from nvflare.collab.api.constants import FL_CONTEXT_PROP
 from nvflare.collab.api.context import get_call_context, set_call_context
 from nvflare.collab.api.group_call_context import ResultWaiter
 from nvflare.collab.api.proxy import Proxy
-from nvflare.collab.fedbuff_recipe import FedBuffResult, FedBuffTrainingCoordinator, FedBuffWorkflow
+from nvflare.collab.fedbuff.recipe import FedBuffResult, FedBuffTrainingCoordinator, FedBuffWorkflow
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP, SimulationPlanRuntime
 
-from ._direct_dispatcher import _DirectDispatcher
+from .._direct_dispatcher import _DirectDispatcher
 
 
 class _ModelLoader:
@@ -415,7 +415,7 @@ def test_abort_stops_admission_and_closes_observer():
 
 
 def _numpy_module(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "examples" / "advanced"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "examples" / "advanced"))
     return importlib.import_module("collab.numpy_async.job")
 
 
@@ -428,7 +428,7 @@ def test_recipe_export_round_trip_loads_model_components(tmp_path, monkeypatch):
     assert len(configs) == 1
     config = json.loads(configs[0].read_text())
     server = next(item for item in config["components"] if item["id"] == "_server")
-    assert server["path"] == "nvflare.collab.fedbuff_recipe.FedBuffWorkflow"
+    assert server["path"] == "nvflare.collab.fedbuff.recipe.FedBuffWorkflow"
     assert server["args"]["model_loader"]["path"].endswith("ArrayModelLoader")
     assert server["args"]["observer"]["path"].endswith("ArrayObserver")
     assert server["args"]["num_rounds"] == 3
@@ -453,7 +453,7 @@ def test_cifar_recipe_uses_library_scheduler_and_step_weights(monkeypatch, tmp_p
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab/pt_async_cifar10"
+    folder = Path(__file__).resolve().parents[4] / "examples/advanced/collab/pt_async_cifar10"
     # Example scripts use directory-local imports. Keep test module caches isolated.
     names = ("job", "async_aggregator", "model", "trainer", "cifar10_data")
     saved = {name: sys.modules.pop(name, None) for name in names}
@@ -512,7 +512,7 @@ def test_cifar_model_ops_own_cpu_snapshots_and_preserve_nonfloating_buffers():
 def test_cifar_training_keeps_optimizer_scheduler_and_num_steps(monkeypatch, tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
-    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab/pt_async_cifar10"
+    folder = Path(__file__).resolve().parents[4] / "examples/advanced/collab/pt_async_cifar10"
     saved = {name: sys.modules.pop(name, None) for name in ("model", "trainer")}
     monkeypatch.syspath_prepend(str(folder))
     previous = get_call_context()

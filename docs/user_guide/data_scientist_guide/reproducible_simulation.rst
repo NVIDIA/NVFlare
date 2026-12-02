@@ -176,14 +176,14 @@ restart checkpoints.
 ``SimulationPlanRuntime`` supplies plan claiming, trace writing, model/result
 storage and unused-plan checks. ``PlannedAsyncEvents`` supplies virtual events.
 For another asynchronous Collab workflow, import ``AsyncExecutionAdapter`` and
-``run_async_execution`` from ``nvflare.collab.replayable_execution``. Supply
+``run_async_execution`` from ``nvflare.collab.fedbuff.replay``. Supply
 the algorithm's state, its existing live loop, Collab submit/receive calls,
 result normalization and optional event callbacks:
 
 .. code-block:: python
 
    from nvflare.collab import collab
-   from nvflare.collab.replayable_execution import AsyncExecutionAdapter, run_async_execution
+   from nvflare.collab.fedbuff.replay import AsyncExecutionAdapter, run_async_execution
 
    adapter = AsyncExecutionAdapter(
        state=coordinator,

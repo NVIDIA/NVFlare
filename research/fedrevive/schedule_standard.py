@@ -23,8 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
-from nvflare.apis.simulation_plan import ASYNC_EXECUTION, FORMAT_VERSION, PHASES, validate_simulation_plan
 from nvflare.collab import FedBuffScheduleState
+from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, FORMAT_VERSION, PHASES, validate_simulation_plan
 
 
 @dataclass

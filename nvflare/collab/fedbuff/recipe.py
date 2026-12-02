@@ -26,9 +26,9 @@ from typing import Any, Callable
 from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
 from nvflare.collab import collab
 from nvflare.collab.api import ContextKey
+from nvflare.collab.fedbuff.replay import AsyncExecutionAdapter, run_async_execution
 from nvflare.collab.model_ops import ModelOps
 from nvflare.collab.recipe import CollabRecipe
-from nvflare.collab.replayable_execution import AsyncExecutionAdapter, run_async_execution
 
 
 @dataclass(frozen=True)

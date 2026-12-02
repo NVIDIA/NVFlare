@@ -18,9 +18,9 @@ from collections import deque
 import pytest
 
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP, SimulationPlanRuntime
 from nvflare.collab import FedBuffScheduleState
-from nvflare.collab.replayable_execution import AsyncExecutionAdapter, run_async_execution
+from nvflare.collab.fedbuff.replay import AsyncExecutionAdapter, run_async_execution
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP, SimulationPlanRuntime
 
 
 class _CounterState:

@@ -26,8 +26,8 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from torchvision import datasets
 
-from nvflare.apis.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP
 from nvflare.collab import collab
+from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP
 
 
 class FedReviveModelOps:

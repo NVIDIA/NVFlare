@@ -42,14 +42,14 @@ from nvflare.apis.fl_constant import (
     WorkspaceConstants,
 )
 from nvflare.apis.job_def import ALL_SITES, JobMetaKey
-from nvflare.apis.simulation_plan import (
+from nvflare.apis.utils.job_utils import convert_legacy_zipped_app_to_job
+from nvflare.apis.workspace import Workspace
+from nvflare.collab.fedbuff.simulation_plan import (
     ASYNC_EXECUTION,
     SIMULATION_PLAN_FILE,
     SIMULATION_PLAN_PROP,
     load_simulation_plan,
 )
-from nvflare.apis.utils.job_utils import convert_legacy_zipped_app_to_job
-from nvflare.apis.workspace import Workspace
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
 from nvflare.fuel.f3.stats_pool import StatsPoolManager

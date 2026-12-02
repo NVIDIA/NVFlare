@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared controlled-execution boundary for Collab assignment workflows."""
+"""Replay engine for FedBuff simulation plans."""
 
 import logging
 import pickle
@@ -21,7 +21,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from nvflare.apis.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP, PlannedAsyncEvents
+from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP, PlannedAsyncEvents
 
 
 def _no_event(*args):

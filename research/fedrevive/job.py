@@ -39,8 +39,8 @@ from schedule_standard import make_simulation_plan
 from server import FedReviveModelLoader, FedReviveModelOps, FedReviveObserver
 from update import FedAvgUpdate, FedReviveUpdate
 
-from nvflare.apis.simulation_plan import ASYNC_EXECUTION, load_simulation_plan
 from nvflare.collab import FedBuffRecipe
+from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, load_simulation_plan
 from nvflare.recipe import SimEnv
 
 PROJECT_DIR = Path(__file__).resolve().parent

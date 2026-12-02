@@ -22,10 +22,10 @@ import pytest
 from nvflare.apis.fl_constant import WorkspaceConstants
 from nvflare.apis.fl_exception import UnsafeComponentError
 from nvflare.apis.job_def import RunStatus
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_FILE
 from nvflare.app_common.default_component_policy import DEFAULT_CLASS_ALLOW_LIST
 from nvflare.app_common.widgets.component_path_authorizer import CLASS_ALLOW_LIST, ComponentPathAuthorizer
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_FILE
 from nvflare.job_config.api import FedJob
 from nvflare.recipe.sim_env import SIMULATOR_WORKSPACE_ROOT_ENV_VAR, SimEnv
 
