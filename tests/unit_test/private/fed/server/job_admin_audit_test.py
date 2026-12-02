@@ -200,6 +200,7 @@ def test_running_job_delete_is_rejected_without_effect(audit_records, tmp_path, 
 @pytest.mark.parametrize(
     "state, signal_result, expected_action, reason",
     [
+        (JobRunner.JOB_NOT_FOUND, None, "job.abort.rejected", "missing_job"),
         ("starting", None, "job.abort.retry_required", "job_starting"),
         (RunStatus.SUBMITTED.value, None, "job.abort.before_execution", "aborted_before_execution"),
         (RunStatus.DISPATCHED.value, None, "job.abort.before_execution", "aborted_before_execution"),
@@ -230,7 +231,10 @@ def test_abort_reports_observed_state_without_claiming_execution_completion(
     assert event["action"] == expected_action
     assert event["message"] == "reason=" + reason
     assert event["job"] == JOB_ID
-    if expected_action in {"job.abort.retry_required", "job.abort.before_execution", "job.abort.unchanged"}:
+    if state is JobRunner.JOB_NOT_FOUND:
+        assert conn.errors[0][1][MetaKey.STATUS] == MetaStatusValue.INVALID_JOB_ID
+        runner.stop_run.assert_not_called()
+    elif expected_action in {"job.abort.retry_required", "job.abort.before_execution", "job.abort.unchanged"}:
         runner.stop_run.assert_not_called()
     elif state != "exception":
         runner.stop_run.assert_called_once()

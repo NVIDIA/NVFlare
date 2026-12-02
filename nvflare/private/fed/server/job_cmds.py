@@ -1473,7 +1473,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             with engine.new_context() as fl_ctx:
                 job_status = job_runner.abort_before_start(job_id, fl_ctx)
                 if job_status is job_runner.JOB_NOT_FOUND:
-                    audit_reason = "missing_job"
+                    audit_action, audit_reason = "job.abort.rejected", "missing_job"
                     _append_no_such_job_error(conn, job_id)
                     return
                 if job_status is job_runner.STARTING:
