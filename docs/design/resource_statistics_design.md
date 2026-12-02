@@ -143,11 +143,12 @@ The parent uses a local outbox to deliver participant reports over authenticated
 `REPORT_JOB_OUTCOME` requests. The server stores each accepted report as one
 private component under the job. A server-issued execution generation and
 roster identify authorized slots. Job and study queries compose their existing
-response shapes from the accepted reports and gaps.
+response shapes from the accepted reports and gaps. Older jobs can be read
+from their archived summary.
 
 The server archives the workspace, publishes the selected terminal status and
-releases the scheduler slot without waiting for reports. Successful clients
-retain the existing fixed 60-second window to finish local cleanup. Failed and
+releases the scheduler slot without waiting for reports. A 60-second window
+lets successful clients finish local cleanup after the server job ends. Failed and
 aborted jobs cancel clients immediately. Reports can arrive after terminal
 publication and fill gaps without changing the verdict or archive.
 

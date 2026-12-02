@@ -167,7 +167,7 @@ def main(args):
                         handoff_dir = (
                             workspace.get_run_dir(args.job_id)
                             if os.environ.get(ENV_WORKSPACE_OWNER_FQCN)
-                            else server_handoff_dir(workspace.get_root_dir())
+                            else server_handoff_dir(workspace.get_root_dir(), launch_generation)
                         )
                         write_terminal_handoff(handoff_dir, report, launch_generation=launch_generation)
                     except Exception as e:

@@ -13,7 +13,6 @@
 # limitations under the License.
 import json
 import shlex
-import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +50,12 @@ from nvflare.private.fed.resource_stats.handoff import (
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.server.server_engine import ServerEngine
+
+
+@pytest.fixture(autouse=True)
+def isolate_tensor_offload_cleanup(tmp_path, monkeypatch):
+    temp = SimpleNamespace(gettempdir=lambda: str(tmp_path))
+    monkeypatch.setattr("nvflare.private.fed.server.server_engine.tempfile", temp)
 
 
 @pytest.mark.parametrize(
@@ -113,6 +118,7 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     def check_generation_binding(*_):
         generation = fl_ctx.get_prop(SERVER_HANDOFF_GENERATION)
         assert generation
+        assert server_handoff_dir(tmp_path, generation).is_dir()
         assert f"resource_launch_generation={generation}" in fl_ctx.get_prop(FLContextKey.ARGS).set
         assert "resource_launch_generation=stale" not in fl_ctx.get_prop(FLContextKey.ARGS).set
         assert context_manager.new_context().get_prop(FLContextKey.ARGS) is args
@@ -395,16 +401,21 @@ def test_wait_for_complete_records_nonzero_return_code_for_first_failure():
     assert "job-1" not in engine.run_processes
 
 
-def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, monkeypatch):
+@pytest.mark.parametrize("staged", [True, False])
+def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, monkeypatch, staged):
     process = MagicMock()
     info = {RunProcessKey.JOB_HANDLE: process, RunProcessKey.PROCESS_FINISHED: True}
     engine = _make_wait_engine(info, {})
     generation, launch_id = "a" * 32, "this-launch"
     handoff = write_terminal_handoff(
-        server_handoff_dir(tmp_path),
+        server_handoff_dir(tmp_path, launch_id),
         {"resource_capacity": {}, "resource_time": {}, "resource_utilization": {}, "issues": []},
         launch_generation=launch_id,
     )
+    (handoff.parent / "extra").write_bytes(b"temporary")
+    unrelated = tmp_path / "keep.txt"
+    unrelated.touch()
+    (handoff.parent / "symlink").symlink_to(unrelated)
     monkeypatch.setattr("nvflare.private.fed.server.server_engine.get_return_code", lambda *_: 0)
 
     def put(job_id, received_generation, report):
@@ -413,15 +424,16 @@ def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, m
         engine.lock.release()
         assert received_generation == generation
         assert json.loads(report)["participant_name"] == SiteType.SERVER
-        return True
+        return staged
 
     engine._resource_reports = MagicMock()
     engine._resource_reports.put.side_effect = put
     engine.wait_for_complete(str(tmp_path), "job-1", process, (generation, launch_id))
 
     engine._resource_reports.put.assert_called_once()
-    assert not handoff.exists()
-    engine.logger.warning.assert_not_called()
+    assert not handoff.parent.exists()
+    assert unrelated.is_file()
+    assert engine.logger.warning.called is not staged
 
 
 @pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])
@@ -480,16 +492,15 @@ def _job_engine(workspace_root):
     return SimpleNamespace(run_manager=None, get_cell=lambda: cell, get_workspace=lambda: workspace)
 
 
-def test_wait_for_complete_removes_tensor_offload_root_left_by_exited_job(tmp_path, monkeypatch):
+def test_wait_for_complete_removes_tensor_offload_root_left_by_exited_job(tmp_path):
     """A killed or fail-fast job process never runs its own cleanup; its parent reclaims the root."""
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     this_server, other_server = _job_engine(tmp_path / "server_a"), _job_engine(tmp_path / "server_b")
-    root_dir = Path(setup_tensor_disk_offload(engine=this_server, enabled=True, job_id="job-1").root_dir)
+    root_dir = Path(setup_tensor_disk_offload(this_server, True, "job-1", root_dir=str(tmp_path)).root_dir)
     (root_dir / "chunk_0.safetensors").write_bytes(b"accepted update")
     # Custom job ids can start with another job's id.
-    other_job_root = Path(setup_tensor_disk_offload(engine=this_server, enabled=True, job_id="job-1_retry").root_dir)
+    other_job_root = Path(setup_tensor_disk_offload(this_server, True, "job-1_retry", root_dir=str(tmp_path)).root_dir)
     # Another server sharing this host and temp dir can run a job with the same custom id.
-    other_server_root = Path(setup_tensor_disk_offload(engine=other_server, enabled=True, job_id="job-1").root_dir)
+    other_server_root = Path(setup_tensor_disk_offload(other_server, True, "job-1", root_dir=str(tmp_path)).root_dir)
     # A Swarm client of the same job can share this host and temp dir.
     client_root = tmp_path / "nvflare_tensor_offload_job-1_abc"
     client_root.mkdir()

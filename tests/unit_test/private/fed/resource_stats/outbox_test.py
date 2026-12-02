@@ -13,7 +13,10 @@
 # limitations under the License.
 
 import os
+import stat
 import threading
+
+import pytest
 
 from nvflare.private.fed.resource_stats import outbox
 from nvflare.private.fed.resource_stats.outbox import ReportOutbox
@@ -80,6 +83,34 @@ def test_bounded_outbox_keeps_first_record_and_expires_old_entries(monkeypatch, 
     os.utime(path, (0, 0))
     assert sender.put("job-2", _GENERATION, b"second")
     assert not path.exists()
+
+
+def test_staging_syncs_published_entry_before_acknowledging(monkeypatch, tmp_path):
+    spool = tmp_path / "spool"
+    sender = ReportOutbox(spool, lambda *_: False)
+    sender.stop()
+    path = spool / f"job-1.{_GENERATION}.json"
+    sync = os.fsync
+    fail = True
+    synced = []
+
+    def sync_report(fd):
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            assert path.read_bytes() == b"report"
+            if fail:
+                raise OSError("directory sync failed")
+            synced.append(info.st_ino)
+        sync(fd)
+
+    monkeypatch.setattr(outbox.os, "fsync", sync_report)
+    for report in (b"report", b"duplicate"):
+        with pytest.raises(OSError, match="directory sync failed"):
+            sender.put("job-1", _GENERATION, report)
+    fail = False
+    assert sender.put("job-1", _GENERATION, b"duplicate")
+    assert path.read_bytes() == b"report"
+    assert synced == [spool.stat().st_ino, tmp_path.stat().st_ino]
 
 
 def test_staging_stays_in_open_directory_when_path_is_replaced(monkeypatch, tmp_path):

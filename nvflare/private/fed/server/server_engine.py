@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from threading import Lock
 from typing import Dict, List, Optional, Tuple
@@ -80,7 +80,6 @@ from nvflare.private.fed.resource_stats.handoff import (
     LAUNCH_GENERATION_OPTION,
     SERVER_HANDOFF_GENERATION,
     read_terminal_handoff,
-    remove_terminal_handoff,
     server_handoff_dir,
 )
 from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes
@@ -249,7 +248,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         # The runner can archive and release the slot while telemetry I/O runs here.
         if resource_generations:
             generation, launch_id = resource_generations
-            directory = server_handoff_dir(workspace)
+            directory = server_handoff_dir(workspace, launch_id)
             try:
                 handoff = read_terminal_handoff(directory, expected_generation=launch_id) if report_ready else None
                 if handoff is not None:
@@ -263,7 +262,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     f"Job {job_id}: could not stage server resource report: {secure_format_exception(e)}"
                 )
             finally:
-                remove_terminal_handoff(directory, expected_generation=launch_id)
+                shutil.rmtree(directory, ignore_errors=True)
 
     def _finish_job_process(self, workspace, job_id, process) -> bool:
         process.wait()
@@ -377,6 +376,14 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         generation = job_meta.get(JobMetaKey.RESOURCE_GENERATION)
         launch_id = uuid.uuid4().hex if generation else None
         if launch_id:
+            try:
+                server_handoff_dir(args.workspace, launch_id).mkdir(mode=0o700)
+            except OSError as e:
+                self.logger.warning(
+                    f"Job {job_id}: could not prepare server resource handoff: {secure_format_exception(e)}"
+                )
+                launch_id = None
+        if launch_id:
             args.set.append(f"{LAUNCH_GENERATION_OPTION}={launch_id}")
         server = fl_ctx.get_prop(FLContextKey.SITE_OBJ)
         app_root = workspace_obj.get_app_dir(job_id)
@@ -430,6 +437,11 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             job_handle = job_launcher.launch_job(job_meta, fl_ctx)
             if job_handle is None:
                 raise RuntimeError(f"job launcher returned no job handle for job '{job_id}'")
+        except BaseException:
+            if launch_id:
+                with suppress(OSError):
+                    server_handoff_dir(args.workspace, launch_id).rmdir()
+            raise
         finally:
             fl_ctx.remove_prop(SERVER_HANDOFF_GENERATION, force_removal=True)
             fl_ctx.set_prop(FLContextKey.ARGS, parent_args, private=True, sticky=False)

@@ -42,6 +42,7 @@ class ReportOutbox:
         self._wake = threading.Event()
         self._stopped = threading.Event()
         self._worker = None
+        self._directory_synced = False
 
     def start(self):
         """Replay reports retained by an earlier parent process."""
@@ -83,6 +84,15 @@ class ReportOutbox:
                         stream.flush()
                         os.fsync(stream.fileno())
                     os.replace(temporary, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                os.fsync(directory_fd)
+                if not self._directory_synced:
+                    # The first stage may also have created the spool directory.
+                    parent_fd = os.open(self._directory.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(parent_fd)
+                    finally:
+                        os.close(parent_fd)
+                    self._directory_synced = True
             finally:
                 os.close(directory_fd)
             self._start_locked()

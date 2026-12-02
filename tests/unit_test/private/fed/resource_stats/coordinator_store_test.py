@@ -14,19 +14,23 @@
 
 """Exercise durable report receipt through the filesystem job store."""
 
+import io
 import threading
 from copy import deepcopy
+from pathlib import Path
+from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey
-from nvflare.apis.storage import RESOURCE_STATS, StorageException
+from nvflare.apis.storage import OUTPUTS, RESOURCE_STATS, WORKSPACE, StorageException
 from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
-from nvflare.private.fed.resource_stats import coordinator
+from nvflare.private.fed.resource_stats import archive_reader, coordinator
 from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes
-from tests.resource_stats_report_test_utils import _participant_summary
+from tests.resource_stats_report_test_utils import _participant_summary, _resource_summary
 from tests.timing_utils import ObservedLock, ThreadGroup
 
 
@@ -44,6 +48,88 @@ def _report(job_id, site, cpu_seconds=1.5):
     report = _participant_summary(job_id, site)
     report["resource_utilization"]["cpu_consumed"]["cpu_seconds"] = cpu_seconds
     return {"participant_summary": canonical_json_bytes(report)}
+
+
+def _archive(*summaries):
+    with io.BytesIO() as stream:
+        with ZipFile(stream, "w") as archive:
+            for summary in summaries:
+                archive.writestr(archive_reader.RESOURCE_SUMMARY_MEMBER, summary)
+        return stream.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("workspace_summary", "outputs_stored", "outputs_present", "staged"),
+    [
+        (True, True, True, [WORKSPACE]),
+        (False, True, True, [WORKSPACE, OUTPUTS]),
+        (False, False, True, [WORKSPACE]),
+        (False, True, False, [WORKSPACE]),
+    ],
+)
+def test_archive_only_job_queries(job_store, monkeypatch, workspace_summary, outputs_stored, outputs_present, staged):
+    manager, store, job_id, ctx = job_store
+    summary = _resource_summary(job_id)
+    stored_report = _archive(canonical_json_bytes(summary))
+    manager.save_workspace(job_id, stored_report if workspace_summary else _archive(), ctx)
+    if outputs_present:
+        store.update_object(manager.job_uri(job_id), stored_report, OUTPUTS)
+    manager.update_meta(job_id, {JobMetaKey.JOB_OUTPUTS_STORED.value: outputs_stored}, ctx)
+    stage = Mock(wraps=store.get_data_for_download)
+    monkeypatch.setattr(store, "get_data_for_download", stage)
+
+    if workspace_summary or (outputs_stored and outputs_present):
+        result = manager.get_resource_summary(job_id, ctx)
+        assert result == summary
+        assert coordinator.project_participant(result, "site-1") == _participant_summary(job_id)
+    else:
+        with pytest.raises(StorageException, match="unavailable"):
+            manager.get_resource_summary(job_id, ctx)
+    assert [call.args[1] for call in stage.call_args_list] == staged
+    assert all(not Path(call.args[2]).parent.exists() for call in stage.call_args_list)
+
+
+@pytest.mark.parametrize("corruption", ["invalid", "wrong-job", "duplicate", "metadata-size", "member-size"])
+def test_invalid_workspace_does_not_fall_back_to_outputs(job_store, monkeypatch, corruption):
+    manager, store, job_id, ctx = job_store
+    valid = canonical_json_bytes(_resource_summary(job_id))
+    if corruption == "duplicate":
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            workspace = _archive(valid, valid)
+    else:
+        data = canonical_json_bytes(_resource_summary("another-job")) if corruption == "wrong-job" else valid
+        workspace = _archive(b"invalid" if corruption == "invalid" else data)
+    manager.save_workspace(job_id, workspace, ctx)
+    store.update_object(manager.job_uri(job_id), _archive(valid), OUTPUTS)
+    manager.update_meta(job_id, {JobMetaKey.JOB_OUTPUTS_STORED.value: True}, ctx)
+    if corruption == "metadata-size":
+        monkeypatch.setattr(archive_reader, "_MAX_ZIP_METADATA_BYTES", 64)
+    if corruption == "member-size":
+        monkeypatch.setattr(archive_reader, "MAX_RESOURCE_SUMMARY_BYTES", 64)
+    stage = Mock(wraps=store.get_data_for_download)
+    monkeypatch.setattr(store, "get_data_for_download", stage)
+
+    with pytest.raises(ValueError):
+        manager.get_resource_summary(job_id, ctx)
+    assert [call.args[1] for call in stage.call_args_list] == [WORKSPACE]
+
+
+@pytest.mark.parametrize("corruption", ["malformed", "wrong-job", "incomplete"])
+def test_current_manifest_never_falls_back_to_workspace(job_store, monkeypatch, corruption):
+    manager, store, job_id, ctx = job_store
+    manager.save_workspace(job_id, _archive(canonical_json_bytes(_resource_summary(job_id))), ctx)
+    data = (
+        b"invalid"
+        if corruption == "malformed"
+        else canonical_json_bytes({"job_id": "another-job" if corruption == "wrong-job" else job_id})
+    )
+    store.update_object(manager.job_uri(job_id), data, RESOURCE_STATS)
+    stage = Mock(wraps=store.get_data_for_download)
+    monkeypatch.setattr(store, "get_data_for_download", stage)
+
+    with pytest.raises((StorageException, ValueError)):
+        manager.get_resource_summary(job_id, ctx)
+    stage.assert_not_called()
 
 
 def test_report_commit_survives_restart_and_retries(job_store):

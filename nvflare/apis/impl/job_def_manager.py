@@ -34,7 +34,15 @@ from nvflare.apis.job_def import (
 )
 from nvflare.apis.job_def_manager_spec import JobDefManagerSpec, RunStatus
 from nvflare.apis.server_engine_spec import ServerEngineSpec
-from nvflare.apis.storage import OUTPUTS, WORKSPACE, StorageException, StorageSpec, is_resource_component
+from nvflare.apis.storage import (
+    OUTPUTS,
+    OUTPUTS_ZIP,
+    WORKSPACE,
+    WORKSPACE_ZIP,
+    StorageException,
+    StorageSpec,
+    is_resource_component,
+)
 from nvflare.apis.utils.format_check import check_job_app_name, check_job_id
 from nvflare.apis.utils.job_submit_token import (
     canonical_job_content_hash,
@@ -44,6 +52,7 @@ from nvflare.apis.utils.job_submit_token import (
 )
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.zip_utils import unzip_all_from_bytes, zip_directory_to_bytes
+from nvflare.private.fed.resource_stats.archive_reader import read_archive_resource_summary
 from nvflare.private.fed.resource_stats.coordinator import ResourceReportStore
 
 _OBJ_TAG_SCHEDULED = "scheduled"
@@ -376,7 +385,27 @@ class SimpleJobDefManager(JobDefManagerSpec):
         )
 
     def get_resource_summary(self, jid, fl_ctx):
-        return self._resource_reports.read_summary(self._get_job_store(fl_ctx), self.job_uri(jid), jid)
+        store = self._get_job_store(fl_ctx)
+        uri = self.job_uri(jid)
+        try:
+            summary = self._resource_reports.read_summary(store, uri, jid)
+        except (KeyError, TypeError) as exc:
+            raise StorageException("invalid stored resource report state") from exc
+        if summary is not None:
+            return summary
+
+        components = store.list_components_of_object(uri)
+        with tempfile.TemporaryDirectory(prefix="nvflare-resource-stats-") as stage_root:
+            for component, filename in ((WORKSPACE, WORKSPACE_ZIP), (OUTPUTS, OUTPUTS_ZIP)):
+                if component not in components:
+                    continue
+                if component == OUTPUTS and store.get_meta(uri).get(JobMetaKey.JOB_OUTPUTS_STORED.value) is not True:
+                    break
+                self.get_storage_for_download(jid, stage_root, component, filename, fl_ctx)
+                summary = read_archive_resource_summary(os.path.join(stage_root, jid, filename), jid)
+                if summary is not None:
+                    return summary
+        raise StorageException("resource statistics are unavailable for this job")
 
     def _validate_meta(self, meta):
         """Validate meta

@@ -321,6 +321,7 @@ class TestWorkspaceTransferManager:
             zip_path = os.path.join(tmp, "results.zip")
             files = {f"{JOB_ID}/result.txt": b"done"}
             if generation:
+                server_handoff_dir(ws_root, generation).mkdir()
                 handoff = terminal_handoff_path(JOB_ID, launch_generation=generation)
                 files[str(handoff)] = json.dumps({"launch_generation": generation}).encode()
             _make_zip(zip_path, files)
@@ -345,9 +346,9 @@ class TestWorkspaceTransferManager:
                     assert not terminal_handoff_path(
                         os.path.join(ws_root, JOB_ID), launch_generation=generation
                     ).exists()
-                    assert read_terminal_handoff(server_handoff_dir(ws_root), expected_generation=generation) == {
-                        "launch_generation": generation
-                    }
+                    assert read_terminal_handoff(
+                        server_handoff_dir(ws_root, generation), expected_generation=generation
+                    ) == {"launch_generation": generation}
                 assert JOB_ID not in manager.jobs
             finally:
                 manager.remove_job(JOB_ID)

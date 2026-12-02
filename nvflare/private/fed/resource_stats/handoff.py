@@ -61,13 +61,17 @@ def launch_generation_from_options(options: list[str], *, option_name: str = LAU
     return ""
 
 
-def _handoff_filename(generation: str) -> str:
+def _check_generation(generation: str) -> None:
     if (
         not isinstance(generation, str)
         or not 1 <= len(generation) <= 128
         or any(not (char.isascii() and (char.isalnum() or char in "_-")) for char in generation)
     ):
         raise InvalidTerminalHandoff("invalid launch generation")
+
+
+def _handoff_filename(generation: str) -> str:
+    _check_generation(generation)
     return f"terminal_handoff.{generation}.json"
 
 
@@ -75,8 +79,9 @@ def terminal_handoff_path(run_dir: str | Path, *, launch_generation: str) -> Pat
     return Path(run_dir) / _handoff_filename(launch_generation)
 
 
-def server_handoff_dir(workspace: str | Path) -> Path:
-    return Path(workspace) / ".resource_stats_server_handoffs"
+def server_handoff_dir(workspace: str | Path, launch_generation: str) -> Path:
+    _check_generation(launch_generation)
+    return Path(workspace) / f".resource_stats_server_handoff.{launch_generation}"
 
 
 def _open_handoff_directory(run_dir: str | Path, *, create: bool = False) -> int:
@@ -98,7 +103,7 @@ def stage_server_handoff(workspace: str, run_dir: str, launch_generation: str) -
         raise OSError("resource handoff requires directory-relative filesystem operations")
     source = _open_handoff_directory(run_dir)
     try:
-        target = _open_handoff_directory(server_handoff_dir(workspace), create=True)
+        target = _open_handoff_directory(server_handoff_dir(workspace, launch_generation))
         try:
             os.replace(filename, filename, src_dir_fd=source, dst_dir_fd=target)
         finally:

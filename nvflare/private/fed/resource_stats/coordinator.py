@@ -112,7 +112,9 @@ class ResourceReportStore:
         if not isinstance(data, bytes) or len(data) > MAX_RESOURCE_SUMMARY_BYTES:
             raise StorageException("invalid stored resource report manifest")
         manifest = json.loads(data)
-        return manifest if manifest["job_id"] == job_id else None
+        if not isinstance(manifest, dict) or manifest.get("job_id") != job_id:
+            raise StorageException("resource report manifest does not match selected job")
+        return manifest
 
     @staticmethod
     def _write_manifest(store: StorageSpec, uri, manifest):
@@ -224,7 +226,7 @@ class ResourceReportStore:
         with self.guard(uri):
             manifest = self._manifest(store, uri, job_id)
             if manifest is None:
-                raise StorageException("resource statistics are unavailable for this job")
+                return None
             if manifest["summary_bytes"] > MAX_RESOURCE_SUMMARY_BYTES:
                 raise StorageException("resource summary exceeds its size limit")
             participants = []

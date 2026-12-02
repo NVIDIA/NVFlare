@@ -163,8 +163,9 @@ leaves an explicit gap that a valid retry can repair.
 The job-store owner serializes report commits, generation changes and deletion.
 Deletion removes report components with the job. Reports for deleted jobs,
 disabled sites or previous generations are rejected. The store must publish
-components atomically and have one active writer for a job. Providers without
-the required storage operations leave resource reporting unavailable.
+components atomically and have one active writer for a job. Jobs without a
+report manifest can still be queried using their archived summary. Archive reads
+prefer WORKSPACE and check separately stored OUTPUTS only if the summary is absent.
 
 | Bound | Limit |
 | --- | --- |
@@ -185,10 +186,11 @@ the verdict. After SJ exit, the parent freezes the verdict, archives the workspa
 publishes terminal status, and releases the scheduler slot. Telemetry receipt
 does not delay those steps. The server parent also delivers its report outside
 completion, using a private handoff staged separately from the workspace archive.
-The Kubernetes results transfer moves the handoff out before installing the
-workspace results.
+Docker and containerized Slurm mount a separate handoff directory for each
+server launch. Kubernetes stages the handoff outside the run directory during
+the existing results transfer.
 
-Successful clients have until the existing 60-second cleanup deadline to finish
+Successful clients have a 60-second cleanup window to finish
 local ABOUT_TO_END_RUN and END_RUN work before heartbeat orphan cancellation.
 The deadline is based on the first authenticated SJ terminal report or recorded
 exit. Failed and administratively aborted jobs cancel clients immediately.

@@ -61,7 +61,7 @@ from nvflare.private.fed.server.job_cmds import (
 )
 from nvflare.private.fed.server.message_send import ClientReply
 from tests.resource_stats_report_test_utils import _participant_summary, _resource_summary
-from tests.timing_utils import ObservedLock, ThreadGroup
+from tests.timing_utils import ObservedLock, ThreadGroup, join_thread
 
 TEST_CASES = [
     (
@@ -2896,7 +2896,7 @@ def test_resource_queries_hold_one_server_slot_while_reading(resource_query_engi
         threads.start(_invoke_resource_query, first_kind, first)
         assert entered.wait(2), "first query did not reach the held boundary"
         second = _resource_query_connection(engine)
-        _invoke_resource_query(second_kind, second)
+        join_thread(threads.start(_invoke_resource_query, second_kind, second))
         assert second.errors[0][0] == "resource query busy; retry later"
         assert second.errors[0][1][MetaKey.STATUS] == MetaStatusValue.ERROR
         assert not second.dicts

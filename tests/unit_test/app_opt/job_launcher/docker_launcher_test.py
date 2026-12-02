@@ -83,6 +83,7 @@ from nvflare.app_opt.job_launcher.docker_launcher import (
     _safe_workspace_child_path,
     _sanitize_container_name,
 )
+from nvflare.private.fed.resource_stats.handoff import SERVER_HANDOFF_GENERATION, server_handoff_dir
 from nvflare.utils.job_launcher_utils import get_resource_manager_spec
 from tests.timing_utils import isolate_time
 
@@ -593,6 +594,7 @@ def _make_fl_ctx(
     workspace_obj=None,
     secure_mode=False,
     allocated_resources=None,
+    server_handoff_generation=None,
 ):
     if workspace_obj is None:
         workspace_obj = _make_workspace_obj()
@@ -614,6 +616,7 @@ def _make_fl_ctx(
         FLContextKey.ARGS: SimpleNamespace(set=set_list) if set_list is not None else None,
         FLContextKey.SECURE_MODE: secure_mode,
         FLContextKey.ALLOCATED_RESOURCES: allocated_resources,
+        SERVER_HANDOFF_GENERATION: server_handoff_generation,
     }.get(key)
 
     return fl_ctx, job_args
@@ -637,6 +640,23 @@ def _make_job_meta(job_id="job-1", site_name="site-1", docker_spec=None, resourc
 
 
 class TestDockerJobLauncherLaunchJob:
+    def test_server_mounts_only_its_handoff_directory(self, tmp_path):
+        launcher = _make_launcher(cls=ServerDockerJobLauncher, workspace=str(tmp_path))
+        dc = launcher._docker_client
+        dc.containers.get.return_value = _make_container("running")
+        dc.containers.run.return_value = MagicMock(id="server-job")
+        fl_ctx, _ = _make_fl_ctx(identity_name="server", server_handoff_generation="server-launch")
+        handoff_dir = server_handoff_dir(tmp_path, "server-launch")
+        handoff_dir.mkdir()
+
+        launcher.launch_job(_make_job_meta(site_name="server"), fl_ctx)
+
+        mounts = _mounts_by_target(dc.containers.run.call_args.kwargs["mounts"])
+        target = f"{launcher.WORKSPACE_MOUNT}/{handoff_dir.name}"
+        assert mounts[target]["Source"] == str(handoff_dir)
+        assert mounts[target]["ReadOnly"] is False
+        assert str(tmp_path) not in {mount["Source"] for mount in mounts.values()}
+
     def test_launch_raises_if_image_missing_for_configured_site(self):
         launcher = _make_launcher()
         fl_ctx, _ = _make_fl_ctx(identity_name="site-1")

@@ -52,7 +52,8 @@ The server stores each participant's accepted report under the job. A job query
 combines the expected roster with the available reports. Each accepted entry
 includes the measurements, report time (``reported_at``) and server receipt time
 (``received_at``). A site query returns the selected participant's measurements
-and report time from the same entry. Deleting a job removes its reports.
+and report time from the same entry. Deleting a job removes its reports. Older
+jobs with an archived summary can still be queried.
 
 Statistics are self-reported. Job code can alter observations in memory or on
 disk. Server checks enforce attribution, bounded input and usable numeric
