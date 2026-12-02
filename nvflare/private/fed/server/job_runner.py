@@ -174,9 +174,11 @@ class JobRunner(FLComponent):
         return None
 
     def cancel_shutdown(self):
-        """Allow startup claims again after a shutdown request that was not accepted."""
+        """Allow startup claims again after a shutdown request that was not accepted or that failed."""
         with self._start_lock:
-            self._shutdown_requests -= 1
+            # Never go negative: a non-zero count blocks job admission.
+            if self._shutdown_requests > 0:
+                self._shutdown_requests -= 1
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:

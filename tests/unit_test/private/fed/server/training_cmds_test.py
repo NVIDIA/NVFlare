@@ -170,3 +170,11 @@ def test_overlapping_shutdown_requests_keep_admission_blocked(shutdown_inputs, a
     module.shutdown(conn, ["shutdown", "all"])
     assert observed == [1, 2, 1]
     assert engine.job_runner._shutdown_requests == int(accepted)
+
+
+def test_extra_shutdown_release_does_not_block_admission(shutdown_inputs):
+    engine, _, _ = shutdown_inputs
+    engine.job_runner.cancel_shutdown()
+    assert engine.job_runner._shutdown_requests == 0
+    assert engine.job_runner.begin_shutdown() is None
+    assert engine.job_runner._shutdown_requests == 1
