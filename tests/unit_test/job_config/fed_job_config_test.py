@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import argparse
 import logging
 import os
 import sys
@@ -278,6 +279,23 @@ class TestFedJobConfig:
         with open(source_file, "r") as sf:
             imports = list(job_config.locate_imports(sf))
         assert imports == expected
+
+    @pytest.mark.parametrize(
+        "component, class_path",
+        [
+            (pytest.MonkeyPatch(), "_pytest.monkeypatch.MonkeyPatch"),
+            (argparse.ArgumentParser(), "argparse.ArgumentParser"),
+        ],
+        ids=["site-packages", "stdlib"],
+    )
+    def test_installed_package_component_is_referenced_without_copying_its_source(
+        self, tmp_path, component, class_path
+    ):
+        custom_dir = tmp_path / "custom"
+        job_config = FedJobConfig(job_name="job_name", min_clients=1)
+
+        assert job_config._get_class_path(component, str(custom_dir)) == class_path
+        assert not custom_dir.exists()
 
     @pytest.mark.parametrize("script", ["client.py", "./client.py"])
     def test_copy_ext_script_finds_top_level_import_in_parent_directory(self, tmp_path, monkeypatch, script):
