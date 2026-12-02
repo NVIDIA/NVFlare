@@ -51,19 +51,8 @@ class ServerAppRunner(Runner):
         self.server = server
 
     def start_server_app(
-        self,
-        workspace: Workspace,
-        args,
-        app_root,
-        job_id,
-        snapshot,
-        logger,
-        kv_list=None,
-        event_handlers=None,
-        *,
-        defer_run_status=False,
+        self, workspace: Workspace, args, app_root, job_id, snapshot, logger, kv_list=None, event_handlers=None
     ):
-        """Run the app; an isolated process may defer status until its required results are uploaded."""
         try:
             server_config_file_name = os.path.join(app_root, args.server_config)
 
@@ -98,8 +87,7 @@ class ServerAppRunner(Runner):
             logger.exception(f"FL server execution exception: {secure_format_exception(e)}")
             raise e
         finally:
-            if not defer_run_status:
-                self.update_job_run_status()
+            self.update_job_run_status()
             self.server.status = ServerStatus.STOPPED
             self.server.engine.engine_info.status = MachineStatus.STOPPED
             self.server.stop_training()

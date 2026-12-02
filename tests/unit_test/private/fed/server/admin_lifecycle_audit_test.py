@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import json
-from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -31,7 +30,6 @@ from nvflare.fuel.sec.audit import Auditor, AuditService
 from nvflare.private.admin_defs import Message, MsgHeader, error_reply, ok_reply
 from nvflare.private.fed.server.admin import FedAdminServer
 from nvflare.private.fed.server.client_manager import ClientManager
-from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.server.server_engine import ServerEngine
 from nvflare.private.fed.server.server_status import ServerStatus
@@ -294,10 +292,7 @@ def test_mixed_enable_results_preserve_failed_target_policy(tmp_path, monkeypatc
 def test_running_jobs_reject_control_before_scheduling(operation, audit_records):
     _, read = audit_records
     engine = ServerEngine.__new__(ServerEngine)
-    engine.job_runner = JobRunner("/tmp")
-    engine.job_runner.running_jobs = {"job-1": SimpleNamespace(run_aborted=False, job_id="job-1")}
-    engine.lock = Lock()
-    engine.run_processes = {"job-1": {}}
+    engine.job_runner = SimpleNamespace(running_jobs={"job-1": SimpleNamespace(run_aborted=False, job_id="job-1")})
     engine.shutdown_server = MagicMock()
     engine.restart_server = MagicMock()
     conn = MagicMock()

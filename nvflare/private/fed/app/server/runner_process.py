@@ -86,7 +86,6 @@ def main(args):
     set_stats_pool_config_for_job(workspace, args.job_id)
 
     server = None
-    server_app_runner = None
     logger = None
     message_traffic_incomplete = bool(args.snapshot) or kv_list.get("resource_prior_attempt_incomplete") is True
     try:
@@ -144,15 +143,7 @@ def main(args):
             thread.start()
 
             server_app_runner.start_server_app(
-                workspace,
-                args,
-                args.app_root,
-                args.job_id,
-                snapshot,
-                logger,
-                args.set,
-                event_handlers=event_handlers,
-                defer_run_status=True,
+                workspace, args, args.app_root, args.job_id, snapshot, logger, args.set, event_handlers=event_handlers
             )
         finally:
             command_agent = getattr(server, "command_agent", None)
@@ -177,10 +168,6 @@ def main(args):
                 if err and logger:
                     logger.warning(err)
                 upload_results_on_shutdown(args, secure_train, log=logger)
-                # Required result delivery is part of SJ completion. A failed
-                # upload must exit with an error before success is reported.
-                if server_app_runner:
-                    server_app_runner.update_job_run_status()
 
             def _mark_callback_drain_incomplete():
                 nonlocal message_traffic_incomplete

@@ -19,7 +19,6 @@ The test infrastructure stubs out all engine/fl_ctx interaction so that only
 _deploy_job()'s own logic is exercised."""
 
 import os
-from threading import Lock
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -28,7 +27,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import NameOID
 
 from nvflare.apis.client import Client
-from nvflare.apis.fl_constant import FLContextKey, RunProcessKey, SecureTrainConst, SiteType
+from nvflare.apis.fl_constant import FLContextKey, SecureTrainConst, SiteType
 from nvflare.apis.job_def import Job
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.sec.cert_uri import CELL_URI_KIND, cert_uri_values, job_ca_marker_uri
@@ -381,9 +380,6 @@ class TestDeployAndStartIntegration:
         engine.validate_targets.return_value = ([client1, client2], [])
         engine.get_job_clients.return_value = {"token-1": client1}
         engine.start_app_on_server.return_value = ""
-        engine.lock = Lock()
-        engine.run_processes = {"job-e2e": {RunProcessKey.PARTICIPANTS: {"token-1": client1}}}
-        engine.exception_run_processes = {}
         engine.start_client_job.return_value = [MagicMock()]
 
         admin_server = MagicMock()
