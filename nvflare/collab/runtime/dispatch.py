@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from functools import partial
+from math import isfinite
 from time import monotonic
 
 from nvflare.collab.api.app import App
@@ -164,11 +165,27 @@ def prepare_for_remote_call(cell, app, logger, executor, participants: dict[str,
 
 def _submit_app_method(request: Message, app: App, logger, executor, *, wait_key=None, deadline=None, copy_value=None):
     """Queue validated user work off the shared Cell/stream callback executor."""
+    timeout = request.get_header(CallHeaderKey.QUEUE_TIMEOUT)
+    queue_deadline = None
+    if timeout is not None:
+        try:
+            if type(timeout) not in (int, float) or timeout < 0 or not isfinite(timeout):
+                raise ValueError
+            queue_deadline = monotonic() + timeout
+        except (ValueError, OverflowError):
+            return _error_reply("invalid Collab queue timeout", logger, error_type=ValueError.__name__)
+
     prepared = _prepare_app_method(request, app, logger, deadline, copy_value, wait_key)
     if prepared is None or isinstance(prepared, Message):
         return prepared
     delivery, invoke = prepared
-    future = delivery.submit(executor, invoke, wait_key=wait_key)
+
+    def invoke_if_current():
+        if _expired(queue_deadline):
+            return _timeout_reply()
+        return invoke()
+
+    future = delivery.submit(executor, invoke_if_current if queue_deadline is not None else invoke, wait_key=wait_key)
     if future.cancelled():
         return _error_reply(
             "cannot process remote call because the Collab runtime is shutting down",

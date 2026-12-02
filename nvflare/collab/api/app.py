@@ -14,6 +14,7 @@
 import copy
 import re
 from functools import partial
+from inspect import isroutine
 from threading import Event, Lock
 from weakref import WeakValueDictionary
 
@@ -166,6 +167,8 @@ class App:
         owner = getattr(callback, "__self__", None)
         if owner is not None:
             return self._delivery_for(owner)
+        if not isroutine(callback):
+            return self._delivery_for(callback)
         active = current_delivery()
         if active is not None and active.app is self:
             return active

@@ -13,6 +13,7 @@
 # limitations under the License.
 from concurrent.futures import CancelledError
 from math import isfinite
+from threading import Lock
 from time import monotonic
 
 from nvflare.collab.api._invocation import _InvocationDispatcher
@@ -28,7 +29,7 @@ from nvflare.collab.runtime.defs import (
     CallReplyKey,
     ObjectCallKey,
 )
-from nvflare.collab.runtime.dispatch import _submit_app_method
+from nvflare.collab.runtime.dispatch import _submit_app_method, _timeout_reply
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.utils import new_cell_message
 from nvflare.fuel.f3.message import Message
@@ -87,6 +88,8 @@ class CellDispatcher(_InvocationDispatcher):
         request = self._make_request(target_name, func_name, args, kwargs)
         timeout = call_opt.timeout
         if call_opt.expect_result:
+            if timeout is not None and isfinite(timeout):
+                request.set_header(CallHeaderKey.QUEUE_TIMEOUT, float(timeout))
             self.logger.info(f"send_request from {self.cell.get_fqcn()} to {self.target_fqcn}: {func_name=} {call_opt}")
 
             reply = self.cell.send_request(
@@ -198,14 +201,41 @@ class CellDispatcher(_InvocationDispatcher):
         if isinstance(pending, Message):
             self._complete_local_call(gcc, func_name, pending)
         else:
-            timer = None
-            if deadline is not None and isfinite(deadline):
-                # A live stream may have a consumer on another thread. Expire
-                # unstarted work even if its receiver still owns the queue.
-                timer = _local_call_deadlines.schedule(max(0, deadline - monotonic()), pending.cancel)
-            pending.add_done_callback(lambda done: self._complete_local_call(gcc, func_name, done, timer, deadline))
+            self._watch_local_call(gcc, func_name, pending, deadline)
             gcc.waiter.notify_delivery()
         return True
+
+    def _watch_local_call(self, gcc, func_name, pending, deadline):
+        if deadline is None or not isfinite(deadline):
+            pending.add_done_callback(lambda done: self._complete_local_call(gcc, func_name, done))
+            return
+
+        outcome_lock = Lock()
+        settled = False
+
+        def claim_outcome():
+            nonlocal settled
+            with outcome_lock:
+                if settled:
+                    return False
+                settled = True
+                return True
+
+        def expire():
+            # Publish the timeout even when the running invocation cannot be cancelled.
+            if claim_outcome():
+                self._complete_local_call(gcc, func_name, _timeout_reply())
+                pending.cancel()
+
+        timer = _local_call_deadlines.schedule(max(0, deadline - monotonic()), expire)
+
+        def completed(done):
+            if timer is not None:
+                timer.cancel()
+            if claim_outcome():
+                self._complete_local_call(gcc, func_name, done, deadline)
+
+        pending.add_done_callback(completed)
 
     def _copy_local_value(self, value):
         # Snapshot arguments and results as Cell would. Keep tensors in-band
@@ -213,14 +243,12 @@ class CellDispatcher(_InvocationDispatcher):
         context = self.cell.get_fobs_context({FOBSContextKey.ABORT_SIGNAL: self.abort_signal})
         return loads(dumps(value, fobs_ctx={**context, "native": True}), fobs_ctx=context)
 
-    def _complete_local_call(self, gcc, func_name, pending, timer=None, deadline=None):
-        if timer is not None:
-            timer.cancel()
+    def _complete_local_call(self, gcc, func_name, pending, deadline=None):
         try:
             if isinstance(pending, Message):
                 reply = pending
             elif pending.cancelled() and deadline is not None and monotonic() >= deadline:
-                reply = new_cell_message({MessageHeaderKey.RETURN_CODE: ReturnCode.TIMEOUT})
+                reply = _timeout_reply()
             else:
                 reply = pending.result()
             result = self._read_reply(reply, gcc.target_name, func_name, gcc.call_opt.timeout)

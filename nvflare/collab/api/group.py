@@ -150,7 +150,13 @@ class Group:
                             context=call_ctx,
                             waiter=waiter,
                         )
-                        gcc.set_completion_cb(self._call_completed, gcc=gcc, proxy=func_proxy)
+                        gcc.set_completion_cb(
+                            self._call_completed,
+                            waiter=waiter,
+                            context=call_ctx,
+                            target=func_proxy.name,
+                            func_name=func_name,
+                        )
                         work_items.append((func_proxy, gcc, call_args, call_kwargs))
 
                     if not self._call_opt.expect_result:
@@ -209,9 +215,9 @@ class Group:
                     if slot_acquired:
                         gcc.call_completed()
 
-    def _call_completed(self, gcc: GroupCallContext, proxy: Proxy):
-        self._logger.debug(f"[{gcc.context}] call to '{proxy.name}' completed for func '{gcc.func_name}'")
-        gcc.waiter.dec_call_count()
+    def _call_completed(self, waiter, context, target, func_name):
+        self._logger.debug(f"[{context}] call to '{target}' completed for func '{func_name}'")
+        waiter.dec_call_count()
 
 
 def group(

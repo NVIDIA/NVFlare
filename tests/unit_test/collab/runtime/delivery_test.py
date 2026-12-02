@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gc
 import threading
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from unittest.mock import MagicMock
+from weakref import ref
 
 import pytest
 
@@ -23,6 +25,7 @@ from nvflare.collab import collab
 from nvflare.collab.api.app import ClientApp
 from nvflare.collab.api.call_opt import CallOption
 from nvflare.collab.api.exceptions import CollabCallError
+from nvflare.collab.api.group import Group
 from nvflare.collab.api.group_call_context import GroupCallContext, ResultWaiter
 from nvflare.collab.api.proxy import Proxy
 from nvflare.collab.runtime import cell_dispatcher, dispatch
@@ -143,12 +146,15 @@ class _Accumulator:
             raise ValueError("callback failed")
         return value
 
+    __call__ = accept
 
-def test_methods_and_callbacks_share_fifo_across_aliases(runtime):
+
+@pytest.mark.parametrize("callable_instance", [False, True])
+def test_methods_and_callbacks_share_fifo_across_aliases(runtime, callable_instance):
     counter = _Accumulator()
     other = _Accumulator()
-    app = runtime.add_site("site-1", counter)
-    app.add_collab_object("other", other)
+    app = runtime.add_site("site-1", other)
+    app.add_collab_object("counter", counter)
 
     class Alias:
         pass
@@ -159,13 +165,16 @@ def test_methods_and_callbacks_share_fifo_across_aliases(runtime):
     alias.record = other.record
     app.add_collab_object("alias", alias)
     alias.record = counter.record
-    waiter = ResultWaiter(["site-2"], callback_delivery=app._callback_delivery(counter.accept))
+    callback = counter if callable_instance else counter.accept
+    delivery = app._callback_delivery(callback)
+    assert delivery is app._callback_delivery(counter.__call__)
+    waiter = ResultWaiter(["site-2"], callback_delivery=delivery)
     gcc = GroupCallContext(
         app,
         "site-2.client",
         CallOption(),
         "train",
-        counter.accept,
+        callback,
         {},
         app.new_context("site-1", "site-2", set_call_ctx=False),
         waiter,
@@ -174,12 +183,12 @@ def test_methods_and_callbacks_share_fifo_across_aliases(runtime):
     gcc.set_completion_cb(callback_completed.set)
 
     try:
-        first = runtime.submit(app, "first")
+        first = runtime.submit(app, "first", alias="counter")
         assert counter.entered.wait(WAIT_TIMEOUT)
         named = runtime.submit(app, "record", alias="alias", value="alias")
         gcc.complete_result("bad reply")
-        last = runtime.submit(app, "record", value="last")
-        assert _result(runtime.submit(app, "record", alias="other", value="parallel")) == "parallel"
+        last = runtime.submit(app, "record", alias="counter", value="last")
+        assert _result(runtime.submit(app, "record", value="parallel")) == "parallel"
         assert counter.updates == ["first"]
         assert not callback_completed.is_set()
     finally:
@@ -191,6 +200,33 @@ def test_methods_and_callbacks_share_fifo_across_aliases(runtime):
     assert waiter.results.failures["site-2"].cause_type == "ValueError"
     assert _result(last) == "last"
     assert counter.updates == ["first", "alias", "bad reply", "last"]
+
+
+def test_completed_group_releases_result_buffer_without_cycle_collection(runtime):
+    class ModelBuffer:
+        pass
+
+    def build_result(gcc, result):
+        return ModelBuffer()
+
+    sender = runtime.add_site("sender", _Accumulator())
+    receiver = runtime.add_site("receiver", _Accumulator())
+    proxy = runtime.proxy(sender, receiver)
+    result_group = Group(sender, runtime.abort, [proxy], process_resp_cb=build_result)
+
+    gc_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        results = result_group.record("model")
+        buffer_ref = ref(next(iter(results))[1])
+        assert buffer_ref() is not None
+        runtime.outbound.shutdown()
+        runtime.inbound.shutdown()
+        del results
+        assert buffer_ref() is None
+    finally:
+        if gc_enabled:
+            gc.enable()
 
 
 class _SwarmMember:
@@ -423,7 +459,7 @@ def test_unstarted_self_call_times_out_while_object_is_busy(runtime, monkeypatch
         interval, expire = scheduler.schedule.call_args.args
         assert interval == 5
         clock.advance(interval)
-        assert expire()
+        expire()
         assert runtime.outbound.submit(list, target.results).result(timeout=WAIT_TIMEOUT) == []
         assert target.results.failures["site-1"].cause_type == "TimeoutError"
         assert not invocation.done()
@@ -432,6 +468,96 @@ def test_unstarted_self_call_times_out_while_object_is_busy(runtime, monkeypatch
 
     _result(invocation)
     assert not target.round_state
+
+
+def test_running_self_call_times_out_for_an_independent_consumer(runtime, monkeypatch):
+    clock = ManualClock()
+    monkeypatch.setattr(dispatch, "monotonic", clock.monotonic)
+    monkeypatch.setattr(cell_dispatcher, "monotonic", clock.monotonic)
+    scheduler = MagicMock()
+    monkeypatch.setattr(cell_dispatcher, "_local_call_deadlines", scheduler)
+    callback = MagicMock()
+    observed_results = []
+    complete_result = GroupCallContext.complete_result
+
+    def observe_result(gcc, result):
+        observed_results.append(result)
+        complete_result(gcc, result)
+
+    monkeypatch.setattr(GroupCallContext, "complete_result", observe_result)
+
+    class Target(_SelfCaller):
+        @collab.publish
+        def start(self):
+            self.results = collab.clients(blocking=False, timeout=5, process_resp_cb=callback).update()
+
+        @collab.publish
+        def update(self):
+            self.entered.set()
+            self.release.wait()
+            return "late result"
+
+    target = Target()
+    app = runtime.add_site("site-1", target)
+    app._client_proxies = [runtime.proxy(app, app)]
+    try:
+        _result(runtime.submit(app, "start"))
+        assert target.entered.wait(WAIT_TIMEOUT)
+        interval, expire = scheduler.schedule.call_args.args
+        assert interval == 5
+        consumer = runtime.outbound.submit(list, target.results)
+        clock.advance(interval)
+        expire()
+        assert consumer.result(timeout=WAIT_TIMEOUT) == []
+        assert target.results.failures["site-1"].cause_type == "TimeoutError"
+        assert not target.release.is_set()
+    finally:
+        target.release.set()
+
+    # A subsequent delivery runs only after the timed-out method and its
+    # completion callback have returned.
+    assert _result(runtime.submit(app, "change_model", model=[])) == [2]
+    assert observed_results == []
+    callback.assert_not_called()
+
+
+@pytest.mark.parametrize("timeout,expires", [(5, True), (10, False), (None, False)])
+def test_cell_call_timeout_budgets_time_in_receiver_queue(runtime, monkeypatch, timeout, expires):
+    clock = ManualClock()
+    monkeypatch.setattr(dispatch, "monotonic", clock.monotonic)
+    sender = runtime.add_site("sender", _Accumulator())
+    counter = _Accumulator()
+    app = runtime.add_site("receiver", counter)
+    proxy = runtime.proxy(sender, app)
+    queued = threading.Event()
+    submit = dispatch._submit_app_method
+
+    def observe_submission(request, *args, **kwargs):
+        pending = submit(request, *args, **kwargs)
+        if request.get_header(CallHeaderKey.METHOD_NAME) == "record":
+            assert request.get_header(CallHeaderKey.QUEUE_TIMEOUT) == timeout
+            queued.set()
+        return pending
+
+    monkeypatch.setattr(dispatch, "_submit_app_method", observe_submission)
+    try:
+        first = runtime.submit(app, "first")
+        assert counter.entered.wait(WAIT_TIMEOUT)
+        outcome = runtime.outbound.submit(proxy(timeout=timeout).record, "queued")
+        assert queued.wait(WAIT_TIMEOUT)
+        clock.advance(5)
+    finally:
+        counter.release.set()
+
+    assert _result(first) == "finished"
+    if expires:
+        with pytest.raises(CollabCallError) as exc:
+            outcome.result(timeout=WAIT_TIMEOUT)
+        assert exc.value.cause_type == "TimeoutError"
+        assert counter.updates == ["first"]
+    else:
+        assert outcome.result(timeout=WAIT_TIMEOUT) == "queued"
+        assert counter.updates == ["first", "queued"]
 
 
 def test_queued_method_checks_abort_before_updating_state(runtime):

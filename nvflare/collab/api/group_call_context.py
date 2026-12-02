@@ -14,6 +14,7 @@
 import copy
 import queue
 import threading
+from weakref import WeakMethod
 
 from nvflare.collab.api.call_utils import check_context_support
 from nvflare.collab.api.exceptions import CollabCallError, RunAborted
@@ -50,7 +51,7 @@ class FrozenResultQueue:
 
 
 class ResultQueue:
-    def __init__(self, limit: int, retain_history=True, wait_for_nested_result=None):
+    def __init__(self, limit: int, retain_history=True, wait_for_nested_result: WeakMethod | None = None):
         if limit <= 0:
             raise ValueError(f"bad queue limit {limit}: must be > 0")
 
@@ -127,7 +128,8 @@ class ResultQueue:
 
             # More outcomes are expected. Do not hold update_lock while
             # waiting, because append() needs it to enqueue the next item.
-            if self._wait_for_nested_result and self._wait_for_nested_result():
+            wait_for_nested_result = self._wait_for_nested_result() if self._wait_for_nested_result else None
+            if wait_for_nested_result and wait_for_nested_result():
                 continue
             item = self.q.get(block=True)
             if item is _FAILURE_MARKER:
@@ -171,7 +173,7 @@ class ResultWaiter(threading.Event):
         self.results = ResultQueue(
             len(self._expected_sites),
             retain_history=retain_history,
-            wait_for_nested_result=self._wait_for_next_result,
+            wait_for_nested_result=WeakMethod(self._wait_for_next_result),
         )
         self.standing_call_count = 0
         self.call_count_decreased = threading.Condition(threading.Lock())
