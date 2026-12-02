@@ -1296,6 +1296,8 @@ class FederatedServer(BaseServer):
             self.server_runner.run()
         except Exception as e:
             self.logger.error(f"FL server execution exception: {secure_format_exception(e)}")
+            with self.engine.new_context() as fl_ctx:
+                fl_ctx.set_prop(key=FLContextKey.FATAL_SYSTEM_ERROR, value=True, private=True, sticky=True)
         finally:
             # self.engine.update_job_run_status()
             self.stop_run_engine_cell()

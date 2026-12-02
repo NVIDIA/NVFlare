@@ -1754,3 +1754,24 @@ def test_client_failure_cannot_override_finished_server_outcome(
         assert not engine.exception_run_processes
         runner._stop_run.assert_not_called()
     assert not runner.is_client_outcome_pending("job-1", "site-1")
+
+
+@pytest.mark.parametrize("runner_fails", [True, False])
+def test_run_engine_reports_server_runner_failure_as_execution_error(runner_fails):
+    from nvflare.apis.fl_context import FLContextManager
+
+    server = FederatedServer.__new__(FederatedServer)
+    server.logger = MagicMock()
+    server.engine = MagicMock()
+    context_manager = FLContextManager(
+        engine=server.engine, identity_name="server", job_id="job-1", public_stickers={}, private_stickers={}
+    )
+    server.engine.new_context.side_effect = context_manager.new_context
+    server.server_runner = MagicMock()
+    if runner_fails:
+        server.server_runner.run.side_effect = ValueError("invalid client hierarchy")
+
+    server.run_engine()
+
+    with server.engine.new_context() as fl_ctx:
+        assert bool(fl_ctx.get_prop(FLContextKey.FATAL_SYSTEM_ERROR, False)) is runner_fails

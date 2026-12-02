@@ -23,6 +23,7 @@ from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
 from nvflare.apis.event_type import EventType
 from nvflare.apis.executor import Executor
 from nvflare.apis.filter import Filter
+from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_constant import (
     FilterKey,
     FLContextKey,
@@ -36,6 +37,7 @@ from nvflare.apis.impl.wf_comm_server import WFCommServer
 from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_reply
 from nvflare.apis.signal import Signal
+from nvflare.apis.utils.event import fire_event_to_components
 from nvflare.apis.wf_comm_spec import WFCommSpec
 from nvflare.fuel.f3.cellnet.core_cell import MessageHeaderKey
 from nvflare.fuel.f3.cellnet.core_cell import ReturnCode as CellReturnCode
@@ -44,9 +46,10 @@ from nvflare.private.defs import new_cell_message
 from nvflare.private.fed.client.client_engine_executor_spec import TaskAssignment
 from nvflare.private.fed.client.client_runner import ClientRunner, ClientRunnerConfig, TaskRouter
 from nvflare.private.fed.client.communicator import Communicator
+from nvflare.private.fed.server import server_runner as server_runner_module
 from nvflare.private.fed.server.server_commands import GetTaskCommand, SubmitUpdateCommand
 from nvflare.private.fed.server.server_engine import ServerEngine
-from nvflare.private.fed.server.server_runner import ServerRunner
+from nvflare.private.fed.server.server_runner import ServerRunner, ServerRunnerConfig
 
 
 def _make_engine():
@@ -724,3 +727,59 @@ def test_persisted_result_lost_ack_never_reexecutes_or_repeats_application_work(
         assert late_effects == ([] if result_path == "before_process_failure" else ["applied"])
         server.log_exception.assert_called_once()
     server.system_panic.assert_not_called()
+
+
+class _FailingStartRunHandler(FLComponent):
+    def handle_event(self, event_type, fl_ctx):
+        if event_type == EventType.START_RUN:
+            raise RuntimeError("cannot initialize")
+
+
+def _run_server_runner(extra_handlers=(), execute_run_error=None):
+    engine = MagicMock()
+    context_manager = FLContextManager(
+        engine=engine, identity_name="server", job_id="job-1", public_stickers={}, private_stickers={}
+    )
+    engine.new_context.side_effect = context_manager.new_context
+    engine.fire_event.side_effect = lambda event, fl_ctx: fire_event_to_components(event, handlers, fl_ctx)
+    engine.get_participating_clients.return_value = {}
+    config = ServerRunnerConfig(
+        heartbeat_timeout=10,
+        task_request_interval=1.0,
+        workflows=[],
+        task_data_filters={},
+        task_result_filters={},
+        handlers=[],
+        components={},
+    )
+    with (
+        patch.object(server_runner_module, "ReliableMessage"),
+        patch.object(server_runner_module, "DownloadService"),
+    ):
+        runner = ServerRunner(config=config, job_id="job-1", engine=engine)
+        handlers = [runner, *extra_handlers]
+        runner.check_end_run_readiness = MagicMock()
+        if execute_run_error:
+            runner._execute_run = MagicMock(side_effect=execute_run_error)
+        runner.run()
+    with engine.new_context() as fl_ctx:
+        reported_execution_error = bool(fl_ctx.get_prop(FLContextKey.FATAL_SYSTEM_ERROR, False))
+    return reported_execution_error, runner
+
+
+def test_clean_run_reports_no_execution_error():
+    reported_execution_error, runner = _run_server_runner()
+    assert not reported_execution_error
+    assert not runner.abort_signal.triggered
+
+
+def test_start_run_handler_failure_is_reported_as_execution_error():
+    reported_execution_error, runner = _run_server_runner(extra_handlers=[_FailingStartRunHandler()])
+    assert reported_execution_error
+    assert runner.abort_signal.triggered
+    runner.engine.send_aux_request.assert_called_once()
+
+
+def test_run_error_is_reported_as_execution_error():
+    reported_execution_error, _ = _run_server_runner(execute_run_error=RuntimeError("workflow loop failed"))
+    assert reported_execution_error
