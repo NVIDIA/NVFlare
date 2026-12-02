@@ -249,7 +249,6 @@ def test_lazy_aggregation_requires_completed_acceptance(monkeypatch, controller_
 
     def event(event_type, ctx):
         if event_type == AppEventType.AFTER_AGGREGATION and controller._current_round == 0:
-            # A broken implementation consumes the first round, then lets queued work refill it.
             release.set()
             assert late_done.wait(5), "late queued contribution did not finish"
 
@@ -354,7 +353,6 @@ def test_late_result_after_aggregation_does_not_contaminate_next_round(monkeypat
 
     def after_aggregation(event_type, ctx):
         if event_type == late_event and controller._current_round == 0:
-            # The task is retired, but CURRENT_ROUND still refers to the closed round.
             submit(*late_submission.pop())
 
     engine.fire_event.side_effect = after_aggregation
@@ -435,12 +433,10 @@ def test_open_round_leaves_round_policy_to_the_aggregator(result_round, unknown)
     result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
     result.add_cookie(AppConstants.CONTRIBUTION_ROUND, result_round)
 
-    # A custom aggregator may use an update from another round, e.g. to weigh it by staleness.
     assert controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
     controller.aggregator.accept.assert_called_once_with(result, fl_ctx)
     assert controller._current_num_rejected == 0
 
-    # The built-in aggregators keep discarding it.
     builtin = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
     builtin.handle_event(EventType.START_RUN, fl_ctx)
     controller.aggregator = builtin
@@ -461,7 +457,6 @@ def test_no_result_is_accepted_before_first_round_is_assigned(controller_type, r
     if result_round is not None:
         result.add_cookie(AppConstants.CONTRIBUTION_ROUND, result_round)
 
-    # The training phase has started, but there is no round yet for a result to belong to.
     assert controller._current_round is None
     assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
     controller.aggregator.accept.assert_not_called()
@@ -500,7 +495,6 @@ def test_legacy_result_at_training_start_does_not_displace_first_round_result(mo
 
     def event(event_type, ctx):
         if event_type == AppEventType.TRAINING_STARTED:
-            # The workflow is in the training phase, but the first round number is not assigned yet.
             assert controller._current_round is None
             controller.process_result_of_unknown_task(client, "train", "legacy-task", contribution(3.0), ctx)
             legacy_delivered.append(ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED))

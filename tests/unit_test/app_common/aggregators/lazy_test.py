@@ -72,7 +72,6 @@ def test_completion_is_tied_to_outstanding_accepts_in_every_round(monkeypatch):
         finally:
             aggregator.run_ended = True
 
-    # The first round's completion must not stand in for the accept still executing in the second.
     assert done_when_waiting[1] is False
     assert order == [1, "aggregate", 4, 8, "aggregate"]
     assert aggregator.accept_done.is_set()
@@ -86,12 +85,10 @@ def test_idle_aggregation_does_not_wait_for_the_worker():
     aggregator.aggregator = underlying
     context = FLContext()
 
-    # No worker is running: with nothing outstanding, completion does not depend on its queue poll.
     assert aggregator.aggregate(context) is result
     assert aggregator.accept(Shareable({"value": 7}), context)
     assert not aggregator.accept_done.is_set()
 
-    # Reset discards queued contributions, so they no longer hold the next aggregation open.
     aggregator.reset(context)
     assert aggregator.contributions.empty()
     assert aggregator.aggregate(context) is result

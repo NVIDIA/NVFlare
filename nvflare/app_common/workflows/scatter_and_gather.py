@@ -371,13 +371,11 @@ class ScatterAndGather(Controller):
             self._round_open = True
 
     def _close_round(self):
-        # Abort/stop must not wait for an acceptance function or event handler stalled on I/O.
         self._round_open = False
 
     def _is_round_closed(self):
-        # No round is open before the first round number is assigned: a result arriving then
-        # would otherwise be aggregated into the first round.
-        return self._phase == AppConstants.PHASE_FINISHED or not self._round_open or self._current_round is None
+        first_round_not_started = self._current_round is None
+        return self._phase == AppConstants.PHASE_FINISHED or not self._round_open or first_round_not_started
 
     def _aggregate_train_results(self, fl_ctx: FLContext, abort_signal: Signal = None) -> Shareable:
         """Close result acceptance before aggregation events or accumulator reset.
@@ -516,13 +514,10 @@ class ScatterAndGather(Controller):
                 self.system_panic(msg, fl_ctx=fl_ctx)
             return False
 
-        # Whether a result from another round is used is the aggregator's decision: the built-in
-        # aggregators discard it, while a custom aggregator may choose to use stale updates.
         fl_ctx.set_prop(AppConstants.CURRENT_ROUND, self._current_round, private=True, sticky=True)
         fl_ctx.set_prop(AppConstants.TRAINING_RESULT, result, private=True, sticky=False)
         self.fire_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, fl_ctx)
 
-        # A contribution event may synchronously stop this controller or close the round.
         accepted = False if self._is_round_closed() else self.aggregator.accept(result, fl_ctx)
         accepted_msg = "ACCEPTED" if accepted else "REJECTED"
         self.log_info(
