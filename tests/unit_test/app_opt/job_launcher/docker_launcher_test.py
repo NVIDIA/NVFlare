@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import logging
 import os
 import sys
@@ -21,7 +22,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from docker.types.containers import DeviceRequest
+from requests import Response
 from requests.exceptions import ReadTimeout
+
+from docker import APIClient as DockerAPIClient
 
 # ---------------------------------------------------------------------------
 # Stub Docker runtime calls while keeping the SDK's device request normalization.
@@ -595,6 +599,46 @@ class TestDockerJobHandleNaturalRemovalRace:
         worker_factory.assert_not_called()
         container.wait.assert_not_called()
         assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+    @pytest.mark.parametrize("operation", ["terminate", "poll"])
+    @pytest.mark.parametrize("still_present", [True, False])
+    def test_wait_error_body_is_reported_only_when_removal_is_unconfirmed(
+        self, removal, worker_factory, operation, still_present, caplog
+    ):
+        handle, container, _ = removal
+        reason = "unable to remove filesystem: device or resource busy"
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps({"StatusCode": 0, "Error": {"Message": reason}}).encode()
+        response.headers["Content-Type"] = "application/json"
+
+        # Use the SDK's real wait response decoding with its HTTP boundary
+        # mocked. HTTP 200 must not discard the failure carried in the JSON.
+        with DockerAPIClient(base_url="http://127.0.0.1:2375", version="1.54") as api:
+            with patch.object(api, "_post", return_value=response) as post:
+
+                def wait(**kwargs):
+                    result = api.wait(handle.container_id, **kwargs)
+                    if not still_present:
+                        handle.docker_client.containers.get.side_effect = _NotFound()
+                    return result
+
+                container.wait.side_effect = wait
+                with caplog.at_level(logging.WARNING):
+                    getattr(handle, operation)()
+                    if operation == "poll":
+                        kwargs = worker_factory.call_args.kwargs
+                        kwargs["target"](*kwargs["args"])
+
+                assert post.call_args.kwargs == {"timeout": 30, "params": {"condition": "removed"}}
+
+        if still_present:
+            expected_level = logging.ERROR if operation == "terminate" else logging.WARNING
+            assert any(reason in record.getMessage() and record.levelno == expected_level for record in caplog.records)
+        else:
+            assert not caplog.records
+        expected_result = JobReturnCode.ABORTED if operation == "terminate" else JobReturnCode.SUCCESS
+        assert handle.poll() == expected_result
 
     def test_worker_start_failure_still_warns(self, removal, worker_factory, caplog):
         handle, container, _ = removal

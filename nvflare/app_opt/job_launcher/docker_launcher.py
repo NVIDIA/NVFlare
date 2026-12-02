@@ -418,11 +418,14 @@ class DockerJobHandle(JobHandleSpec):
     def _wait_for_removal(self, container, conflict):
         """Bound removal observation and require Docker to confirm absence."""
         try:
-            container.wait(condition="removed", timeout=_CONTAINER_REMOVAL_TIMEOUT)
+            wait_result = container.wait(condition="removed", timeout=_CONTAINER_REMOVAL_TIMEOUT)
             self.docker_client.containers.get(self.container_id)
         except docker.errors.NotFound:
             self.logger.debug(f"removed container {self.container_name}")
             return
+        wait_error = wait_result.get("Error") if isinstance(wait_result, dict) else None
+        if isinstance(wait_error, dict) and wait_error.get("Message"):
+            raise docker.errors.APIError(f"{conflict}; removal failed: {wait_error['Message']}") from conflict
         raise conflict
 
     def _watch_container_removal(self, container, conflict):
