@@ -141,6 +141,7 @@ class TaskExecutionPolicy:
     max_payload_bytes: int | None = None
     finalization_timeout: float = 30.0
     launcher_config: dict | None = None
+    poll_read_retry_timeout: float = 30.0
 
     @classmethod
     def from_workspace(cls, workspace):
@@ -170,6 +171,7 @@ class TaskExecutionPolicy:
             "poll_interval",
             "max_payload_bytes",
             "finalization_timeout",
+            "poll_read_retry_timeout",
         }
         if set(config) - allowed:
             raise ValueError(f"unknown site task_execution settings: {sorted(set(config) - allowed)}")
@@ -180,6 +182,7 @@ class TaskExecutionPolicy:
             worker_timeout=_timeout("worker_timeout", config.get("worker_timeout")),
             settlement_timeout=config.get("settlement_timeout", 10.0),
             poll_interval=config.get("poll_interval", 0.05),
+            poll_read_retry_timeout=config.get("poll_read_retry_timeout", 30.0),
         )
         limit = config.get("max_payload_bytes")
         _require_payload_limit(limit)
@@ -211,6 +214,7 @@ class TaskExecutionPolicy:
             poll_interval=options.poll_interval,
             max_payload_bytes=limit,
             finalization_timeout=finalization_timeout,
+            poll_read_retry_timeout=options.poll_read_retry_timeout,
         )
 
     def worker_environment(self):
