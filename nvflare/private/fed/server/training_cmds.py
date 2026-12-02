@@ -195,14 +195,21 @@ class TrainingCommandModule(CommandModule, CommandUtil):
 
         return result
 
-    def shutdown(self, conn: Connection, args: List[str]):
+    def shutdown(self, conn: Connection, args: List[str], *, skip_job_check: bool = False):
+        """Shut down the targets.
+
+        Args:
+            conn: the admin connection
+            args: command args
+            skip_job_check: shut down even if a job is starting or still running. Only for a
+                fail-closed shutdown that must not be refused; admin commands never set it.
+        """
+        target_type = args[1]
         engine = conn.app_ctx
         if not isinstance(engine, ServerEngine):
             raise TypeError("engine must be ServerEngine but got {}".format(type(engine)))
 
-        # A job that is starting is not yet in running_jobs. Check it together with
-        # the running jobs, and keep new jobs from starting while this request runs.
-        blocked_job = engine.job_runner.begin_shutdown()
+        blocked_job = None if skip_job_check else engine.job_runner.get_job_blocking_shutdown()
         if blocked_job:
             record("admin.shutdown.rejected", reason="jobs_running")
             conn.append_error(
@@ -210,17 +217,7 @@ class TrainingCommandModule(CommandModule, CommandUtil):
                 meta=make_meta(MetaStatusValue.JOB_RUNNING, info=blocked_job),
             )
             return
-        accepted = False
-        try:
-            accepted = self._shutdown_targets(conn, args)
-        finally:
-            if not accepted:
-                engine.job_runner.cancel_shutdown()
 
-    def _shutdown_targets(self, conn: Connection, args: List[str]):
-        """Return True only after the server shutdown request has been accepted."""
-        target_type = args[1]
-        engine = conn.app_ctx
         if target_type == self.TARGET_TYPE_SERVER:
             if engine.get_clients():
                 record("admin.shutdown.rejected", reason="clients_running")
@@ -253,7 +250,6 @@ class TrainingCommandModule(CommandModule, CommandUtil):
                 conn.update_meta(make_meta(MetaStatusValue.ERROR, info=err))
                 return
         conn.append_success("")
-        return target_type in [self.TARGET_TYPE_SERVER, self.TARGET_TYPE_ALL]
 
     # Remove active client tokens.
     def remove_client(self, conn: Connection, args: List[str]):

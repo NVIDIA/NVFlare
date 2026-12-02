@@ -156,29 +156,21 @@ class JobRunner(FLComponent):
         self.lock = threading.Lock()
         self._start_lock = threading.Lock()
         self._starting_jobs = set()
-        self._shutdown_requests = 0
 
-    def begin_shutdown(self):
-        """Return the ID of a job that blocks shutdown, or block new startup claims and return None.
+    def get_job_blocking_shutdown(self):
+        """Return the ID of a job that is starting, or is tracked and not aborted; None if there is none.
 
-        A job blocks shutdown while its startup is claimed or while it is tracked and not aborted.
+        A starting job is not in running_jobs until its startup ends. It is registered there
+        before its startup claim is released, so checking the claim first cannot miss it.
         """
         with self._start_lock:
             if self._starting_jobs:
                 return sorted(self._starting_jobs)[0]
-            with self.lock:
-                for job_id, job in self.running_jobs.items():
-                    if not job.run_aborted:
-                        return job_id
-            self._shutdown_requests += 1
+        with self.lock:
+            for job_id, job in self.running_jobs.items():
+                if not job.run_aborted:
+                    return job_id
         return None
-
-    def cancel_shutdown(self):
-        """Allow startup claims again after a shutdown request that was not accepted or that failed."""
-        with self._start_lock:
-            # Never go negative: a non-zero count blocks job admission.
-            if self._shutdown_requests > 0:
-                self._shutdown_requests -= 1
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:
@@ -989,10 +981,6 @@ class JobRunner(FLComponent):
 
             while not self.ask_to_stop:
                 time.sleep(1.0)
-                with self._start_lock:
-                    if self._shutdown_requests:
-                        # A shutdown request is being processed: admit nothing new.
-                        continue
                 if not isinstance(engine.server.server_state, HotState):
                     continue
 
@@ -1023,32 +1011,13 @@ class JobRunner(FLComponent):
                             # Claim start atomically with pre-run abort. Once claimed, abort
                             # returns busy until startup finishes; deployment and launch stay unlocked.
                             with self._start_lock:
-                                # A shutdown request made during deployment wins the claim.
-                                shutdown_pending = bool(self._shutdown_requests)
-                                if not shutdown_pending:
-                                    if self._check_job_status(
-                                        job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
-                                    ):
-                                        self.log_info(
-                                            fl_ctx,
-                                            f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; "
-                                            "skipping start.",
-                                        )
-                                        continue
-                                    self._starting_jobs.add(ready_job.job_id)
-                            if shutdown_pending:
-                                self.log_info(
-                                    fl_ctx, f"Job {ready_job.job_id} stays SUBMITTED: shutdown was requested."
-                                )
-                                try:
-                                    engine.cancel_client_resources(
-                                        {site: (True, info.token) for site, info in client_sites.items()},
-                                        {site: info.resource_requirements for site, info in client_sites.items()},
+                                if self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx):
+                                    self.log_info(
                                         fl_ctx,
+                                        f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
                                     )
-                                except Exception:
-                                    self.log_exception(fl_ctx, f"Failed to cancel resources for job {ready_job.job_id}")
-                                continue
+                                    continue
+                                self._starting_jobs.add(ready_job.job_id)
                             job_manager.set_status(ready_job.job_id, RunStatus.DISPATCHED, fl_ctx)
 
                             deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)

@@ -486,7 +486,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
 
         touch_file = os.path.join(self.args.workspace, "shutdown.fl")
         try:
-            _ = self.executor.submit(self._run_server_shutdown, touch_file)
+            _ = self.executor.submit(lambda p: server_shutdown(*p), [self.server, touch_file])
         except Exception:
             _record_admin_control("server.shutdown.error", reason="scheduling_failed")
             raise
@@ -494,17 +494,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         # while self.server.status != ServerStatus.SHUTDOWN:
         #     time.sleep(1.0)
         return ""
-
-    def _run_server_shutdown(self, touch_file):
-        try:
-            server_shutdown(self.server, touch_file)
-        except Exception as e:
-            # The shutdown command stopped job admission when it accepted this request.
-            # The server did not shut down, so let queued jobs be scheduled again.
-            self.logger.error(f"Server shutdown failed: {secure_format_exception(e)}")
-            if self.job_runner:
-                self.job_runner.cancel_shutdown()
-            raise
 
     def restart_server(self) -> str:
         status = self.server.status

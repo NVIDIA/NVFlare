@@ -285,32 +285,14 @@ def test_short_job_cannot_finish_before_running_status_is_persisted(admission, m
     a.runner.log_error.assert_not_called()
 
 
-def test_shutdown_wins_deployment_race_and_releases_reservations(admission):
-    a = admission
-
-    def deploy(*args):
-        assert a.runner.begin_shutdown() is None
-        return "job-1", []
-
-    a.runner._deploy_job.side_effect = deploy
-    a.runner.run(a.ctx)
-    assert a.statuses["job-1"] == RunStatus.SUBMITTED
-    a.runner._start_run.assert_not_called()
-    a.engine.cancel_client_resources.assert_called_once_with(
-        {"site-1": (True, "reservation-1")}, {"site-1": {"gpu": 1}}, a.ctx
-    )
-    assert not a.runner._starting_jobs
-
-
 @pytest.mark.parametrize("stage", ["launch", "running_write"])
-def test_shutdown_rejects_start_claim_before_registration(admission, stage):
+def test_starting_job_blocks_shutdown_until_it_is_registered(admission, stage):
     a = admission
     blocked = []
 
     def check():
         assert not a.runner.running_jobs
-        blocked.append(a.runner.begin_shutdown())
-        assert not a.runner._shutdown_requests
+        blocked.append(a.runner.get_job_blocking_shutdown())
 
     if stage == "launch":
         a.runner._start_run.side_effect = lambda **_: check()
@@ -323,23 +305,11 @@ def test_shutdown_rejects_start_claim_before_registration(admission, stage):
             original(jid, status, ctx)
 
         a.manager.set_status.side_effect = persist
+    assert a.runner.get_job_blocking_shutdown() is None
     a.runner.run(a.ctx)
     assert blocked == ["job-1"]
     assert a.statuses["job-1"] == RunStatus.RUNNING
-
-
-def test_shutdown_admission_gate_prevents_scheduler_work(admission, monkeypatch):
-    a = admission
-    assert a.runner.begin_shutdown() is None
-    polls = []
-
-    def poll(_):
-        polls.append(None)
-        if len(polls) == 2:
-            a.runner.stop()
-
-    monkeypatch.setattr(runner_module, "time", SimpleNamespace(sleep=poll))
-    a.runner.run(a.ctx)
-    assert len(polls) == 2
-    a.runner.scheduler.schedule_job.assert_not_called()
-    a.runner._start_run.assert_not_called()
+    # Startup has ended: the job now blocks shutdown as a tracked, un-aborted job.
+    assert not a.runner._starting_jobs
+    a.runner.running_jobs["job-1"].run_aborted = False  # the fixture's job has no abort flag
+    assert a.runner.get_job_blocking_shutdown() == "job-1"

@@ -112,7 +112,6 @@ def test_shutdown_reply_names_starting_job(shutdown_inputs):
     assert conn.append_error.call_args.kwargs["meta"][MetaKey.INFO] == "starting-job"
     assert conn.append_error.call_args.kwargs["meta"][MetaKey.STATUS] == MetaStatusValue.JOB_RUNNING
     module._shutdown_app_on_server.assert_not_called()
-    assert not engine.job_runner._shutdown_requests
 
 
 @pytest.mark.parametrize("aborted", [False, True])
@@ -130,51 +129,15 @@ def test_shutdown_still_requires_tracked_jobs_to_be_aborted(shutdown_inputs, abo
         assert conn.append_error.call_args.kwargs["meta"][MetaKey.INFO] == "job-1"
 
 
-@pytest.mark.parametrize("case", ["clients_active", "client_only", "client_failure", "server_error", "exception"])
-def test_unsuccessful_or_client_only_shutdown_releases_admission_gate(shutdown_inputs, case):
+@pytest.mark.parametrize("blocker", ["starting", "running"])
+def test_fail_closed_shutdown_skips_the_job_check(shutdown_inputs, blocker):
+    from types import SimpleNamespace
+
     engine, conn, module = shutdown_inputs
-    target = "server"
-    if case == "clients_active":
-        engine.get_clients.return_value = [object()]
-    elif case == "client_only":
-        target = "client"
-    elif case == "client_failure":
-        target = "all"
-        module._shutdown_app_on_clients.return_value = False
-    elif case == "server_error":
-        module._shutdown_app_on_server.return_value = "cannot shut down"
+    if blocker == "starting":
+        engine.job_runner._starting_jobs.add("job-1")
     else:
-        module._shutdown_app_on_server.side_effect = OSError("cannot schedule shutdown")
-    if case == "exception":
-        with pytest.raises(OSError, match="cannot schedule shutdown"):
-            module.shutdown(conn, ["shutdown", target])
-    else:
-        module.shutdown(conn, ["shutdown", target])
-    assert engine.job_runner._shutdown_requests == 0
-
-
-@pytest.mark.parametrize("accepted", [False, True])
-def test_overlapping_shutdown_requests_keep_admission_blocked(shutdown_inputs, accepted):
-    engine, conn, module = shutdown_inputs
-    observed = []
-
-    def targets(connection, args):
-        observed.append(engine.job_runner._shutdown_requests)
-        if args[1] == "all":
-            module.shutdown(conn, ["shutdown", "client"])
-            observed.append(engine.job_runner._shutdown_requests)
-            return accepted
-        return False
-
-    module._shutdown_targets = targets
-    module.shutdown(conn, ["shutdown", "all"])
-    assert observed == [1, 2, 1]
-    assert engine.job_runner._shutdown_requests == int(accepted)
-
-
-def test_extra_shutdown_release_does_not_block_admission(shutdown_inputs):
-    engine, _, _ = shutdown_inputs
-    engine.job_runner.cancel_shutdown()
-    assert engine.job_runner._shutdown_requests == 0
-    assert engine.job_runner.begin_shutdown() is None
-    assert engine.job_runner._shutdown_requests == 1
+        engine.job_runner.running_jobs = {"job-1": SimpleNamespace(job_id="job-1", run_aborted=False)}
+    module.shutdown(conn, ["shutdown", "server"], skip_job_check=True)
+    module._shutdown_app_on_server.assert_called_once_with(conn)
+    conn.append_error.assert_not_called()
