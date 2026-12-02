@@ -341,6 +341,27 @@ def test_extract_params_from_checkpoint_reads_known_hf_weight_files(tmp_path):
     assert torch.equal(params["bias"], expected["bias"])
 
 
+def test_checkpoint_refuses_torch_load_without_weights_only_support(monkeypatch):
+    def legacy_load(path, map_location=None, **pickle_load_args):
+        pytest.fail("A loader without weights_only support must not open the checkpoint")
+
+    monkeypatch.setattr(hf_utils, "_import_torch", lambda: SimpleNamespace(load=legacy_load))
+
+    with pytest.raises(RuntimeError, match="weights_only"):
+        hf_utils._load_checkpoint_file("pytorch_model.bin")
+
+
+def test_checkpoint_propagates_weights_only_load_type_error(monkeypatch):
+    def load(path, *, map_location, weights_only=False):
+        assert weights_only is True
+        raise TypeError("invalid checkpoint data")
+
+    monkeypatch.setattr(hf_utils, "_import_torch", lambda: SimpleNamespace(load=load))
+
+    with pytest.raises(TypeError, match="invalid checkpoint data"):
+        hf_utils._load_checkpoint_file("pytorch_model.bin")
+
+
 @pytest.mark.skipif(not HAS_TORCH, reason="PyTorch is required for checkpoint parameter tests")
 def test_extract_params_from_checkpoint_reads_sharded_safetensors_index(tmp_path):
     import torch
