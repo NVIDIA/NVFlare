@@ -14,6 +14,9 @@ At the end of result collection, the workflow waits for any active contribution-
 to finish and closes the round before firing ``BEFORE_AGGREGATION``. Results arriving after closure
 are ignored, including during aggregation, persistence, and reset. Acceptance reopens when the next
 round starts, and only results with that round's contribution cookie can reach the aggregator.
+A result without the cookie is always rejected, including before the first round number is assigned.
+The server restores the cookies a client submitted when a task result filter replaces the result
+or drops them, so filtering does not remove the round from a valid submission.
 This behavior applies to every aggregator configured with ``ScatterAndGather`` and
 ``ScatterAndGatherScaffold``.
 

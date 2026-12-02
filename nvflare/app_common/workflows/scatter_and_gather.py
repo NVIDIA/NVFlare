@@ -515,7 +515,8 @@ class ScatterAndGather(Controller):
             return False
 
         contribution_round = result.get_cookie(AppConstants.CONTRIBUTION_ROUND)
-        if contribution_round != self._current_round:
+        # A result without a round never matches, including before the first round number is assigned.
+        if contribution_round is None or contribution_round != self._current_round:
             if not is_unknown_task:
                 self._current_num_rejected += 1
             self.log_warning(

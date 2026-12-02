@@ -451,6 +451,72 @@ def test_workflow_rejects_wrong_round_before_custom_aggregator(bad_round, unknow
     assert fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS) == int(not unknown)
 
 
+@pytest.mark.parametrize("controller_type", [ScatterAndGather, ScatterAndGatherScaffold])
+@pytest.mark.parametrize("unknown", [False, True])
+def test_result_without_round_is_rejected_before_first_round_is_assigned(controller_type, unknown):
+    engine = Mock(spec=ServerEngineSpec)
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    controller = controller_type()
+    controller._phase = AppConstants.PHASE_TRAIN
+    controller.aggregator = Mock(spec=Aggregator)
+    result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
+
+    # Acceptance is open and no round number exists yet: a missing round must not match it.
+    assert controller._current_round is None
+    assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
+    controller.aggregator.accept.assert_not_called()
+    assert fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED) is False
+
+
+def test_legacy_result_at_training_start_does_not_displace_first_round_result(monkeypatch):
+    client = Client("site-1", "token")
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = [client]
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+    aggregator.handle_event(EventType.START_RUN, fl_ctx)
+    persistor = Mock(spec=LearnablePersistor)
+    persistor.load.return_value = make_model_learnable({"w": np.zeros(1)}, {})
+    components = {
+        "aggregator": aggregator,
+        "persistor": persistor,
+        "shareable_generator": FullModelShareableGenerator(),
+    }
+    engine.get_component.side_effect = components.get
+    controller = ScatterAndGather(min_clients=1, num_rounds=1, persistor_id="persistor", snapshot_every_n_rounds=0)
+    controller._memory_gc_rounds = 0
+    controller.initialize(fl_ctx)
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+    saved, legacy_delivered = [], []
+    persistor.save.side_effect = lambda model, ctx: saved.append(model[ModelLearnableKey.WEIGHTS]["w"].copy())
+
+    def contribution(value, round_number=None):
+        result = DXO(DataKind.WEIGHTS, {"w": np.array([value])}).to_shareable()
+        result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+        if round_number is not None:
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_number)
+        return result
+
+    def event(event_type, ctx):
+        if event_type == AppEventType.TRAINING_STARTED:
+            # The workflow is in the training phase, but the first round number is not assigned yet.
+            assert controller._current_round is None
+            controller.process_result_of_unknown_task(client, "train", "legacy-task", contribution(3.0), ctx)
+            legacy_delivered.append(ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED))
+
+    def broadcast(**kwargs):
+        assert controller._accept_train_result(client.name, contribution(5.0, 0), fl_ctx)
+
+    engine.fire_event.side_effect = event
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert legacy_delivered == [False]
+    np.testing.assert_allclose(np.array(saved).reshape(1), [5.0])
+
+
 def test_closed_round_stays_closed_until_next_round_opens():
     engine = Mock(spec=ServerEngineSpec)
     fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()

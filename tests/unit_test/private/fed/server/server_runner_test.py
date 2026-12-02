@@ -438,6 +438,32 @@ def test_filter_replacement_rebinds_complete_assignment_and_retries_skip_filter(
     assigned.task.result_received_cb.assert_called_once()
 
 
+@pytest.mark.parametrize("filtered", ["replaced", "cleared"])
+@pytest.mark.parametrize("submitted_round", [3, None])
+def test_result_filter_keeps_submitted_cookies_without_inventing_missing_ones(filtered, submitted_round):
+    runner, assigned, ctx = _fenced_runner()
+    original = _result(assigned)
+    if submitted_round is not None:
+        original.add_cookie("contribution_round", submitted_round)
+
+    def apply(name, result, *args, **kwargs):
+        if filtered == "replaced":
+            return Shareable({"filtered": True})
+        result.set_cookie_jar({})
+        return result
+
+    with (
+        patch("nvflare.private.fed.server.server_runner.add_job_audit_event"),
+        patch("nvflare.private.fed.server.server_runner.apply_filters", side_effect=apply),
+    ):
+        runner.process_submission(assigned.client, "train", assigned.id, original, ctx)
+
+    assigned.task.result_received_cb.assert_called_once()
+    # A workflow must still see the round the client submitted, and never one it did not submit.
+    assert assigned.result.get_cookie("contribution_round") == submitted_round
+    assert assigned.result.get_task_attempt_id() == assigned.attempt_id
+
+
 @pytest.mark.parametrize("state", ["next_workflow", "between_workflows", "done"])
 def test_old_result_is_closed_after_workflow_end_without_cross_workflow_receipt_cache(state):
     runner, assigned, ctx = _fenced_runner()
