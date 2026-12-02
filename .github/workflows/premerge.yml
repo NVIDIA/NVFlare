@@ -280,6 +280,12 @@ jobs:
         run: >-
           python3 -m pytest -q
           tests/integration_test/fast/hello_pt_quickstart_test.py
+      - name: Run MemCo Collab integration
+        if: ${{ needs.full-ci-selection.outputs.run-full-ci == 'true' && matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12' }}
+        timeout-minutes: 4
+        run: |
+          python3 -m pip install -r research/memco/requirements.txt
+          python3 -m pytest -q tests/unit_test/research/memco_memory_test.py tests/integration_test/fast/memco_collab_test.py
       # The advanced continuation must run the same application through real
       # local POC server/client processes, not only construct a PocEnv object.
       - name: Run Hello PyTorch POC continuation
