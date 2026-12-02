@@ -50,7 +50,6 @@ from nvflare.apis.simulation_plan import (
 )
 from nvflare.apis.utils.job_utils import convert_legacy_zipped_app_to_job
 from nvflare.apis.workspace import Workspace
-from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
@@ -60,10 +59,8 @@ from nvflare.fuel.utils import log_utils
 from nvflare.fuel.utils.argument_utils import parse_vars
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.gpu_utils import get_host_gpu_ids
-from nvflare.fuel.utils.json_scanner import JsonScanner
 from nvflare.fuel.utils.log_utils import FL_LOG_LEVEL, dynamic_log_config
 from nvflare.fuel.utils.network_utils import get_open_ports
-from nvflare.fuel.utils.wfconf import resolve_var_refs
 from nvflare.fuel.utils.zip_utils import split_path, unzip_all_from_bytes, zip_directory_to_bytes
 from nvflare.private.defs import AppFolderConstants
 from nvflare.private.fed.app.deployer.simulator_deployer import SimulatorDeployer
@@ -75,7 +72,6 @@ from nvflare.private.fed.simulator.simulator_audit import SimulatorAuditor
 from nvflare.private.fed.simulator.simulator_const import SimulatorConstants
 from nvflare.private.fed.utils.fed_utils import (
     custom_fobs_initialize,
-    extract_participants,
     get_simulator_app_root,
     nvflare_fobs_initialize,
     register_ext_decomposers,
@@ -93,89 +89,6 @@ SIMULATOR_POOL_STATS = "simulator_cell_stats.json"
 
 class _SimulationJobMetaValidator(JobMetaValidator):
     """Allow an async plan to use fewer physical sites than logical concurrency."""
-
-    # Recognize existing FedBuff exports and explicit declarations by custom
-    # Collab workflows without importing or instantiating job code.
-    _ASYNC_CONTROLLERS = {
-        "nvflare.collab.runtime.controller.CollabController": {
-            "nvflare.collab.fedbuff_recipe.FedBuffWorkflow",
-        }
-    }
-
-    def __init__(self, workspace):
-        # The simulator supplies these same values to the server configurator.
-        server_workspace = os.path.join(workspace, SiteType.SERVER)
-        job_id = SimulatorConstants.JOB_NAME
-        self._sys_vars = {
-            SystemVarName.JOB_ID: job_id,
-            SystemVarName.SITE_NAME: SiteType.SERVER,
-            SystemVarName.WORKSPACE: server_workspace,
-            SystemVarName.SECURE_MODE: False,
-            SystemVarName.JOB_CUSTOM_DIR: os.path.join(
-                Workspace.run_dir_path(server_workspace, job_id),
-                WorkspaceConstants.APP_PREFIX + SiteType.SERVER,
-                WorkspaceConstants.CUSTOM_FOLDER_NAME,
-            ),
-        }
-
-    def _validate_app(self, job_name, meta, zip_file):
-        super()._validate_app(job_name, meta, zip_file)
-
-        def class_path(component):
-            path = component.get("path", component.get("class_path", component.get("name")))
-            return path if isinstance(path, str) else None
-
-        workflows = []
-        for app, deployments in meta[JobMetaKey.DEPLOY_MAP].items():
-            sites = extract_participants(deployments)
-            if SiteType.SERVER not in sites and not any(site.casefold() == ALL_SITES.casefold() for site in sites):
-                continue
-            config = self._load_config(zip_file, f"{job_name}/{app}/config/", JobConstants.SERVER_JOB_CONFIG)
-            if not isinstance(config, dict):
-                continue
-            # Use the same variable resolver as JsonConfigurator, without
-            # building components. Keep parameterized definitions available as
-            # references, but do not expand them until they are invoked.
-            variables = copy.deepcopy(config)
-            variables.update(self._sys_vars)
-            config = {key: value for key, value in config.items() if not key.startswith("@")}
-            try:
-                resolve_var_refs(JsonScanner(config, [JobConstants.SERVER_JOB_CONFIG]), variables)
-            except ConfigError as e:
-                raise ValueError(
-                    f"cannot resolve server configuration for simulation plan section '{ASYNC_EXECUTION}'"
-                ) from e
-
-            component_list = config.get("components", [])
-            workflow_list = config.get("workflows", [])
-            if not isinstance(component_list, list) or not isinstance(workflow_list, list):
-                raise ValueError("server components and workflows must be lists")
-            components = {
-                component["id"]: component
-                for component in component_list
-                if isinstance(component, dict)
-                and isinstance(component.get("id"), str)
-                and component.get("disabled") is not True
-            }
-            for workflow in workflow_list:
-                if not isinstance(workflow, dict) or workflow.get("disabled") is True:
-                    continue
-                path = class_path(workflow)
-                args = workflow.get("args") or {}
-                server_id = args.get("server_obj_id") if isinstance(args, dict) else None
-                component = components.get(server_id, {}) if isinstance(server_id, str) else {}
-                server_path = class_path(component)
-                workflows.append(server_path or path or workflow.get("id") or "<unknown>")
-                if path not in self._ASYNC_CONTROLLERS or not server_path or not isinstance(args, dict):
-                    continue
-                sections = args.get("simulation_plan_sections")
-                if server_path in self._ASYNC_CONTROLLERS[path] or (
-                    isinstance(sections, list) and ASYNC_EXECUTION in sections
-                ):
-                    return
-
-        names = ", ".join(str(name) for name in workflows) or "<none>"
-        raise ValueError(f"simulation plan section '{ASYNC_EXECUTION}' is not supported by workflow(s): {names}")
 
     def _validate_min_clients(self, job_name, meta, clients):
         original = meta.get(JobMetaKey.MIN_CLIENTS)
@@ -397,6 +310,18 @@ class SimulatorRunner(FLComponent):
 
             self._validate_client_names(meta, self.client_names)
 
+            # Preserve the current async-plan relaxation until the replay API is redesigned.
+            num_clients = len(set(self.client_names))
+            if plan is not None and ASYNC_EXECUTION in plan:
+                # Logical concurrency belongs to the workflow; the simulator
+                # starts only the configured physical site pool.
+                meta[JobMetaKey.MIN_CLIENTS] = min(int(meta.get(JobMetaKey.MIN_CLIENTS, 1)), num_clients)
+
+            # Unlike production, the simulator has no scheduler to check the actual site count.
+            min_clients = meta.get(JobMetaKey.MIN_CLIENTS)
+            if min_clients is not None and num_clients < int(min_clients):
+                raise ValueError(f"min {min_clients} clients required for job {job_name}, found {num_clients}.")
+
             # Deploy the FL server
             self.logger.info("Create the Simulator Server.")
             simulator_server, self.server = self.deployer.create_fl_server(self.args)
@@ -412,10 +337,6 @@ class SimulatorRunner(FLComponent):
             # add participating job clients to meta
             job_clients = [FLClient(name, "") for name in self.client_names]
             meta[JobMetaKey.JOB_CLIENTS] = [c.to_dict() for c in job_clients]
-            if plan is not None and ASYNC_EXECUTION in plan:
-                # Logical concurrency belongs to the workflow; the simulator
-                # starts only the configured physical site pool.
-                meta[JobMetaKey.MIN_CLIENTS] = min(int(meta.get(JobMetaKey.MIN_CLIENTS, 1)), len(self.client_names))
 
             self._deploy_apps(job_name, data_bytes, meta, log_config_file_path)
             if plan is not None:
@@ -477,9 +398,7 @@ class SimulatorRunner(FLComponent):
         data = zip_directory_to_bytes("", self.args.job_folder)
         data_bytes = convert_legacy_zipped_app_to_job(data)
         job_validator = (
-            _SimulationJobMetaValidator(self.workspace)
-            if plan is not None and ASYNC_EXECUTION in plan
-            else JobMetaValidator()
+            _SimulationJobMetaValidator() if plan is not None and ASYNC_EXECUTION in plan else JobMetaValidator()
         )
         valid, error, meta = job_validator.validate(job_name, data_bytes)
         if not valid:
