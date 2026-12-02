@@ -238,7 +238,8 @@ class ServerRunner(TBI):
 
         self.status = "started"
         try:
-            self._execute_run()
+            if not self.abort_signal.triggered:
+                self._execute_run()
         except Exception as e:
             with self.engine.new_context() as fl_ctx:
                 self.log_exception(fl_ctx, f"Error executing RUN: {secure_format_exception(e)}")

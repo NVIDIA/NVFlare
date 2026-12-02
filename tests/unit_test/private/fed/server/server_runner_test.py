@@ -735,7 +735,7 @@ class _FailingStartRunHandler(FLComponent):
             raise RuntimeError("cannot initialize")
 
 
-def _run_server_runner(extra_handlers=(), execute_run_error=None):
+def _run_server_runner(extra_handlers=(), execute_run_error=None, workflows=()):
     engine = MagicMock()
     context_manager = FLContextManager(
         engine=engine, identity_name="server", job_id="job-1", public_stickers={}, private_stickers={}
@@ -746,7 +746,7 @@ def _run_server_runner(extra_handlers=(), execute_run_error=None):
     config = ServerRunnerConfig(
         heartbeat_timeout=10,
         task_request_interval=1.0,
-        workflows=[],
+        workflows=list(workflows),
         task_data_filters={},
         task_result_filters={},
         handlers=[],
@@ -783,3 +783,27 @@ def test_start_run_handler_failure_is_reported_as_execution_error():
 def test_run_error_is_reported_as_execution_error():
     reported_execution_error, _ = _run_server_runner(execute_run_error=RuntimeError("workflow loop failed"))
     assert reported_execution_error
+
+
+@pytest.mark.parametrize("startup_fails", [False, True])
+def test_startup_panic_skips_workflows_but_runs_end_cleanup(startup_fails):
+    controller = MagicMock()
+    workflow = SimpleNamespace(id="first-workflow", controller=controller)
+    failed, runner = _run_server_runner(
+        extra_handlers=[_FailingStartRunHandler()] if startup_fails else [], workflows=[workflow]
+    )
+    assert failed is startup_fails
+    if startup_fails:
+        controller.communicator.initialize_run.assert_not_called()
+        controller.initialize.assert_not_called()
+        controller.control_flow.assert_not_called()
+    else:
+        controller.communicator.initialize_run.assert_called_once()
+        controller.initialize.assert_called_once()
+        controller.control_flow.assert_called_once()
+    events = [call.args[0] for call in runner.engine.fire_event.call_args_list]
+    assert events.count(EventType.ABOUT_TO_END_RUN) == 1
+    assert events.count(EventType.END_RUN) == 1
+    runner.engine.send_aux_request.assert_called_once()
+    runner.engine.shutdown_streamer.assert_called_once()
+    assert runner.status == "done"
