@@ -1,0 +1,52 @@
+<!-- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
+<!-- SPDX-License-Identifier: CC-BY-4.0 -->
+
+# NVIDIA FLARE plugin development
+
+The `nvidia-nvflare` development package bundles the nine skills on NVFlare's
+`main` branch for testing against NVFlare 2.10. Its prerelease identifier is
+`1.1.0-dev.0`. For the signed release and marketplace installation instructions,
+see the [NVIDIA skills catalog](https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-nvflare).
+
+## Build from a checkout
+
+From the NVFlare repository root, run the following with Python 3.12 and Git.
+Choose a new output directory outside the checkout. The builder reads committed
+files from `HEAD`, so commit local packaging or skill edits before testing them.
+
+```bash
+python3 dev_tools/agent/package_plugin.py --output /tmp/nvflare-plugin-build
+```
+
+The output includes the unpacked `nvidia-nvflare/` directory, a reproducible
+ZIP archive, its SHA-256 checksum, and build metadata identifying the source
+commit. The package contains four client manifests and the code, references,
+and evaluation fixtures from the member skills. Historical skill cards, scores
+and signatures belong to the revisions that produced them and are excluded from
+development builds.
+
+## Validate the package
+
+The **Plugin Package** CI job builds the archive twice, checks its contents,
+validates the Agent Plugins, Claude, Codex and Cursor manifests, and runs the
+NVFlare skill linter on the packaged files. To reproduce it locally, run the
+following in a Python 3.12 virtual environment from the repository root.
+
+```bash
+python -m pip install 'PyYAML==6.0.3' 'jsonschema==4.25.1' 'pytest==9.2.0' 'Pillow==12.2.0'
+python -m pytest --confcutdir=tests/ci -q tests/ci/test_plugin_builder.py tests/ci/test_plugin_package.py
+curl --fail --location --silent --show-error \
+  https://agent-plugins.org/schemas/1.0.0/plugin.schema.json -o /tmp/nvflare-plugin.schema.json
+python -m dev_tools.agent.plugin_validation.ci_check \
+  --schema /tmp/nvflare-plugin.schema.json --output /tmp/nvflare-plugin-checks
+```
+
+The checker verifies the schema checksum before use. Evaluation, signing and
+catalog publication are separate release steps for the selected 2.10 revision.
+
+## Licensing
+
+This guide is licensed under [CC BY 4.0](LICENSE-CC-BY-4.0). The included
+source files retain their license declarations. The member skills on this branch
+currently declare [Apache 2.0](LICENSE). Review the skill declarations and
+cards for the final release before submitting it for verification.
