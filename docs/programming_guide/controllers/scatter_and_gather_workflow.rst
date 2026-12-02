@@ -13,12 +13,15 @@ At the core, the ``control_flow`` of :class:`nvflare.app_common.workflows.scatte
 At the end of result collection, the workflow waits for any active contribution-acceptance callback
 to finish and closes the round before firing ``BEFORE_AGGREGATION``. Results arriving after closure
 are ignored, including during aggregation, persistence, and reset. Acceptance reopens when the next
-round starts, and only results with that round's contribution cookie can reach the aggregator.
-A result without the cookie is always rejected, including before the first round number is assigned.
-The server restores the cookies a client submitted when a task result filter replaces the result
-or drops them, so filtering does not remove the round from a valid submission.
+round starts. No result is accepted before the first round number is assigned.
 This behavior applies to every aggregator configured with ``ScatterAndGather`` and
 ``ScatterAndGatherScaffold``.
+
+While a round is open, the workflow passes every result to the aggregator, including a late result
+of an earlier round's task. Whether a result from another round is used is the aggregator's decision.
+The built-in aggregators compare the result's contribution-round cookie with the current round and
+discard a result that does not match. A custom aggregator that does not check the round receives
+such results, and may use them, for example to weigh an update by its staleness.
 
 Abort, stop, and exception cleanup close acceptance without waiting for an active callback.
 Only normal aggregation waits for the workflow's acceptance lock, and that wait responds to abort or stop.

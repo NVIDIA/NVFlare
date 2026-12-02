@@ -422,46 +422,46 @@ def test_aggregation_waits_for_in_flight_result_callback(monkeypatch, pause_at):
     assert not aggregator.results
 
 
-@pytest.mark.parametrize("bad_round", [0, 2, None, "1"])
+@pytest.mark.parametrize("result_round", [0, 2, None, "1"])
 @pytest.mark.parametrize("unknown", [False, True])
-def test_workflow_rejects_wrong_round_before_custom_aggregator(bad_round, unknown, caplog):
+def test_open_round_leaves_round_policy_to_the_aggregator(result_round, unknown):
     engine = Mock(spec=ServerEngineSpec)
     fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
     controller = ScatterAndGather()
     controller._phase = AppConstants.PHASE_TRAIN
-    controller._current_round = 0
-    controller.aggregator = Mock(spec=Aggregator)
-    controller._aggregate_train_results(fl_ctx)
     controller._current_round = 1
-    controller._open_round()
-    result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
-    result.add_cookie(AppConstants.CONTRIBUTION_ROUND, bad_round)
-
-    assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
-    controller.aggregator.accept.assert_not_called()
-    assert fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED) is False
-    assert controller._current_num_rejected == int(not unknown)
-    assert any(record.levelname == "WARNING" and "current round is 1" in record.message for record in caplog.records)
-
-    result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
+    controller.aggregator = Mock(spec=Aggregator)
     controller.aggregator.accept.return_value = True
-    assert controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=True)
-    controller.aggregator.accept.assert_called_once()
-    controller._aggregate_train_results(fl_ctx)
-    assert fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS) == int(not unknown)
+    result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
+    result.add_cookie(AppConstants.CONTRIBUTION_ROUND, result_round)
+
+    # A custom aggregator may use an update from another round, e.g. to weigh it by staleness.
+    assert controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
+    controller.aggregator.accept.assert_called_once_with(result, fl_ctx)
+    assert controller._current_num_rejected == 0
+
+    # The built-in aggregators keep discarding it.
+    builtin = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+    builtin.handle_event(EventType.START_RUN, fl_ctx)
+    controller.aggregator = builtin
+    assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
+    assert fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED) is False
 
 
 @pytest.mark.parametrize("controller_type", [ScatterAndGather, ScatterAndGatherScaffold])
+@pytest.mark.parametrize("result_round", [None, 0])
 @pytest.mark.parametrize("unknown", [False, True])
-def test_result_without_round_is_rejected_before_first_round_is_assigned(controller_type, unknown):
+def test_no_result_is_accepted_before_first_round_is_assigned(controller_type, result_round, unknown):
     engine = Mock(spec=ServerEngineSpec)
     fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
     controller = controller_type()
     controller._phase = AppConstants.PHASE_TRAIN
     controller.aggregator = Mock(spec=Aggregator)
     result = DXO(DataKind.WEIGHTS, {"w": np.ones(1)}).to_shareable()
+    if result_round is not None:
+        result.add_cookie(AppConstants.CONTRIBUTION_ROUND, result_round)
 
-    # Acceptance is open and no round number exists yet: a missing round must not match it.
+    # The training phase has started, but there is no round yet for a result to belong to.
     assert controller._current_round is None
     assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=unknown)
     controller.aggregator.accept.assert_not_called()

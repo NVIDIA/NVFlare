@@ -669,9 +669,6 @@ class ServerRunner(TBI):
                 self.log_debug(fl_ctx, "firing event EventType.BEFORE_TASK_RESULT_FILTER")
                 self.fire_event(EventType.BEFORE_TASK_RESULT_FILTER, fl_ctx)
 
-                # Cookies are issued by the server with the task and echoed back by the client.
-                incoming_cookies = result.get_cookie_jar()
-                incoming_cookies = dict(incoming_cookies) if isinstance(incoming_cookies, dict) else {}
                 try:
                     handling_stage = "filter"
                     filter_name = Scope.TASK_RESULT_FILTERS_NAME
@@ -693,12 +690,6 @@ class ServerRunner(TBI):
                     result = make_reply(ReturnCode.TASK_RESULT_FILTER_ERROR)
 
                 handling_stage = "after_filter"
-                # A filter may replace the Shareable or drop its cookies. Workflows rely on them
-                # (e.g. the contribution round), so restore any the filtered result no longer carries.
-                # A cookie that was not submitted is never added.
-                for key, value in incoming_cookies.items():
-                    if result.get_cookie(key) is None:
-                        result.add_cookie(key, value)
                 self.log_debug(fl_ctx, "firing event EventType.AFTER_TASK_RESULT_FILTER")
                 result.set_header(ReservedHeaderKey.TASK_NAME, task_name)
                 if attempt_id is not None:

@@ -375,7 +375,9 @@ class ScatterAndGather(Controller):
         self._round_open = False
 
     def _is_round_closed(self):
-        return self._phase == AppConstants.PHASE_FINISHED or not self._round_open
+        # No round is open before the first round number is assigned: a result arriving then
+        # would otherwise be aggregated into the first round.
+        return self._phase == AppConstants.PHASE_FINISHED or not self._round_open or self._current_round is None
 
     def _aggregate_train_results(self, fl_ctx: FLContext, abort_signal: Signal = None) -> Shareable:
         """Close result acceptance before aggregation events or accumulator reset.
@@ -514,19 +516,8 @@ class ScatterAndGather(Controller):
                 self.system_panic(msg, fl_ctx=fl_ctx)
             return False
 
-        contribution_round = result.get_cookie(AppConstants.CONTRIBUTION_ROUND)
-        # A result without a round never matches, including before the first round number is assigned.
-        if contribution_round is None or contribution_round != self._current_round:
-            if not is_unknown_task:
-                self._current_num_rejected += 1
-            self.log_warning(
-                fl_ctx,
-                f"Ignoring contribution from {client_name} for round {contribution_round}: "
-                f"current round is {self._current_round}.",
-            )
-            fl_ctx.set_prop(AppConstants.AGGREGATION_ACCEPTED, False, private=True, sticky=False)
-            return False
-
+        # Whether a result from another round is used is the aggregator's decision: the built-in
+        # aggregators discard it, while a custom aggregator may choose to use stale updates.
         fl_ctx.set_prop(AppConstants.CURRENT_ROUND, self._current_round, private=True, sticky=True)
         fl_ctx.set_prop(AppConstants.TRAINING_RESULT, result, private=True, sticky=False)
         self.fire_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, fl_ctx)
