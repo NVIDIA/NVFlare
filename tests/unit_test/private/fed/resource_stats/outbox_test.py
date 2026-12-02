@@ -100,7 +100,7 @@ def test_staging_syncs_published_entry_before_acknowledging(monkeypatch, tmp_pat
             assert path.read_bytes() == b"report"
             if fail:
                 raise OSError("directory sync failed")
-            synced.append(info.st_ino)
+        synced.append(info.st_ino)
         sync(fd)
 
     monkeypatch.setattr(outbox.os, "fsync", sync_report)
@@ -110,7 +110,7 @@ def test_staging_syncs_published_entry_before_acknowledging(monkeypatch, tmp_pat
     fail = False
     assert sender.put("job-1", _GENERATION, b"duplicate")
     assert path.read_bytes() == b"report"
-    assert synced == [spool.stat().st_ino, tmp_path.stat().st_ino]
+    assert synced == [path.stat().st_ino, spool.stat().st_ino, tmp_path.stat().st_ino]
 
 
 def test_staging_stays_in_open_directory_when_path_is_replaced(monkeypatch, tmp_path):

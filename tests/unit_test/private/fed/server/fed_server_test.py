@@ -1502,7 +1502,7 @@ class TestFederatedServer:
             server.engine.run_processes = {}
             manager = server.engine.get_component.return_value
             manager.accept_resource_report.return_value = "accepted"
-            report = {JobOutcomeMsgKey.PARTICIPANT_SUMMARY: b"{}"}
+            report = b"{}"
             request = new_cell_message(
                 {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "spoofed-name"},
                 {
@@ -1673,9 +1673,7 @@ def test_client_failure_cannot_override_finished_server_outcome(
     if with_resource_report:
         engine.get_component.return_value.accept_resource_report.return_value = "accepted"
         payload[JobOutcomeMsgKey.RESOURCE_GENERATION] = "run-1"
-        payload[JobOutcomeMsgKey.RESOURCE_REPORT] = {
-            JobOutcomeMsgKey.PARTICIPANT_SUMMARY: json.dumps(_participant_summary()).encode()
-        }
+        payload[JobOutcomeMsgKey.RESOURCE_REPORT] = json.dumps(_participant_summary()).encode()
 
     if server_state != "running":
         # Exercise the real SJ status handler, including the window before process exit.
@@ -1700,8 +1698,7 @@ def test_client_failure_cannot_override_finished_server_outcome(
     )
 
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
-    if with_resource_report:
-        assert reply.payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == "accepted"
+    assert reply.payload == ({JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: "accepted"} if with_resource_report else None)
     status = (
         RunStatus.FINISHED_ABORTED
         if job.run_aborted

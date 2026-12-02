@@ -330,9 +330,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         if not isinstance(self.server.server_state, HotState):
             return False
         with self.new_context() as fl_ctx:
-            status = self.job_def_manager.accept_resource_report(
-                job_id, generation, SiteType.SERVER, {"participant_summary": report}, fl_ctx
-            )
+            status = self.job_def_manager.accept_resource_report(job_id, generation, SiteType.SERVER, report, fl_ctx)
         return status != RESOURCE_REPORT_SERVER_ERROR
 
     def _start_runner_process(self, job, job_clients, snapshot, fl_ctx: FLContext, restored_attempt: bool = False):

@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from .handoff import _open_handoff_directory
+from .handoff import _open_handoff_directory, _publish_report
 from .report_reader import JOB_ID_PATTERN, MAX_PARTICIPANT_SUMMARY_BYTES
 
 _logger = logging.getLogger(__name__)
@@ -77,13 +77,7 @@ class ReportOutbox:
                         or sum(info.st_size for _, info in pending) + len(report) > _MAX_BYTES
                     ):
                         return False
-                    temporary = f".pending-{secrets.token_hex(16)}"
-                    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600, dir_fd=directory_fd)
-                    with os.fdopen(fd, "wb") as stream:
-                        stream.write(report)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+                    _publish_report(directory_fd, filename, report, f".pending-{secrets.token_hex(16)}", sync_file=True)
                 os.fsync(directory_fd)
                 if not self._directory_synced:
                     # The first stage may also have created the spool directory.

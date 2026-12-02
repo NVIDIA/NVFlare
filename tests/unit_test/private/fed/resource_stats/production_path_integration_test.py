@@ -166,7 +166,7 @@ def test_authenticated_report_arrives_after_terminal_publication_and_slot_releas
         {
             JobOutcomeMsgKey.JOB_ID: job_id,
             JobOutcomeMsgKey.RESOURCE_GENERATION: generation,
-            JobOutcomeMsgKey.RESOURCE_REPORT: {"participant_summary": canonical_json_bytes(report)},
+            JobOutcomeMsgKey.RESOURCE_REPORT: canonical_json_bytes(report),
         },
     )
     reply = server.process_job_outcome(request)

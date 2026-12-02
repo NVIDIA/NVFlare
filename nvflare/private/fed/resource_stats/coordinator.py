@@ -39,7 +39,6 @@ RESOURCE_REPORT_ACCEPTED = "accepted"
 RESOURCE_REPORT_DUPLICATE = "duplicate"
 RESOURCE_REPORT_INVALID = "invalid"
 RESOURCE_REPORT_CONFLICT = "conflict"
-RESOURCE_REPORT_NOT_PROVIDED = "not_provided"
 RESOURCE_REPORT_NOT_EXPECTED = "not_expected"
 RESOURCE_REPORT_SERVER_ERROR = "server_error"
 RESOURCE_REPORT_TOO_LARGE = "too_large"
@@ -97,6 +96,8 @@ class ResourceReportStore:
 
     @contextmanager
     def guard(self, uri):
+        # Storage can resolve differently cased job IDs to the same object.
+        uri = uri.casefold()
         with self._registry_lock:
             lock = self._locks.get(uri)
             if lock is None:
@@ -153,13 +154,10 @@ class ResourceReportStore:
         with self.guard(uri):
             if store.object_exists(uri):
                 manifest = self._manifest(store, uri, job_id)
-                if manifest is not None:
-                    return manifest["generation"]
+                return manifest["generation"] if manifest is not None else None
         return None
 
     def accept(self, store: StorageSpec, uri, job_id, generation, name, resource_report):
-        if resource_report is None:
-            return RESOURCE_REPORT_NOT_PROVIDED
         with self.guard(uri):
             if not store.object_exists(uri):
                 return RESOURCE_REPORT_NOT_EXPECTED
@@ -172,15 +170,12 @@ class ResourceReportStore:
             accepted = name in manifest["accepted"]
             received_at = utc_timestamp()
             try:
-                if not isinstance(resource_report, dict) or len(resource_report) != 1:
-                    raise ValueError("expected one participant summary")
-                data = resource_report["participant_summary"]
-                record = read_resource_report(data, KIND_PARTICIPANT_SUMMARY)
+                record = read_resource_report(resource_report, KIND_PARTICIPANT_SUMMARY)
                 if record["job_id"] != job_id or record["participant_name"] != name:
                     raise ValueError("report identity does not match the authenticated slot")
                 if len(canonical_json_bytes(record)) > MAX_PARTICIPANT_SUMMARY_BYTES:
                     raise ValueError("normalized report exceeds its size limit")
-            except (KeyError, ValueError):
+            except ValueError:
                 if not accepted and name not in manifest["invalid"]:
                     manifest["invalid"][name] = received_at
                     self._write_manifest(store, uri, manifest)

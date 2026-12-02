@@ -183,7 +183,6 @@ class JobOutcomeMsgKey:
     REASON = "reason"
     RESOURCE_GENERATION = "resource_generation"
     RESOURCE_REPORT = "resource_report"
-    PARTICIPANT_SUMMARY = "participant_summary"
     RESOURCE_REPORT_STATUS = "resource_report_status"
 
 

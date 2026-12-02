@@ -73,7 +73,7 @@ from nvflare.private.defs import (
     new_cell_message,
 )
 from nvflare.private.fed.authenticator import MISSING_CLIENT_FQCN, validate_auth_headers
-from nvflare.private.fed.resource_stats.coordinator import RESOURCE_REPORT_NOT_PROVIDED, RESOURCE_REPORT_SERVER_ERROR
+from nvflare.private.fed.resource_stats.coordinator import RESOURCE_REPORT_SERVER_ERROR
 from nvflare.private.fed.server.auth_registry import NonRegularAuthRegistry
 from nvflare.private.fed.server.cred_keeper import CredKeeper
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
@@ -1043,14 +1043,13 @@ class FederatedServer(BaseServer):
         job_runner = self.engine.job_runner
         code = payload.get(JobOutcomeMsgKey.CODE)
         reason = payload.get(JobOutcomeMsgKey.REASON, "?")
-        reply_payload = {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: RESOURCE_REPORT_NOT_PROVIDED}
         with self.engine.lock:
             run_process = self.engine.run_processes.get(job_id, {})
             participants = run_process.get(RunProcessKey.PARTICIPANTS) or {}
             if client_name in run_process.get(RunProcessKey.EXCLUDED_CLIENT_OUTCOMES, ()) or not any(
                 site.name == client_name for site in participants.values()
             ):
-                return make_cellnet_reply(F3ReturnCode.OK, "", reply_payload)
+                return make_cellnet_reply(F3ReturnCode.OK, "", None)
 
         if code in (
             ProcessExitCode.CONFIG_ERROR,
@@ -1068,7 +1067,7 @@ class FederatedServer(BaseServer):
             with self.engine.new_context() as fl_ctx:
                 self.logger.info(f"Client {client_name} reported unsafe component for job {job_id}: {reason}")
                 job_runner.stop_run(job_id, fl_ctx, from_client=True)
-        return make_cellnet_reply(F3ReturnCode.OK, "", reply_payload)
+        return make_cellnet_reply(F3ReturnCode.OK, "", None)
 
     def process_job_failure(self, request: Message):
         """Compatibility entry point; use process_job_outcome for all terminal results."""

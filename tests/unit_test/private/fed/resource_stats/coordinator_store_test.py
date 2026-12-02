@@ -40,14 +40,14 @@ def job_store(tmp_path, monkeypatch):
     monkeypatch.setattr(SimpleJobDefManager, "_get_job_store", lambda self, ctx: storage)
     manager = SimpleJobDefManager(uri_root=str(tmp_path / "jobs"))
     ctx = FLContext()
-    job_id = manager.create({}, b"test job", ctx)[JobMetaKey.JOB_ID]
+    job_id = manager.create({JobMetaKey.JOB_ID.value: "job-1"}, b"test job", ctx)[JobMetaKey.JOB_ID]
     return manager, storage, job_id, ctx
 
 
 def _report(job_id, site, cpu_seconds=1.5):
     report = _participant_summary(job_id, site)
     report["resource_utilization"]["cpu_consumed"]["cpu_seconds"] = cpu_seconds
-    return {"participant_summary": canonical_json_bytes(report)}
+    return canonical_json_bytes(report)
 
 
 def _archive(*summaries):
@@ -215,7 +215,12 @@ def test_deletion_waits_for_commit_and_late_reports_cannot_recreate_job(job_stor
     manager.start_resource_run(job_id, "epoch", ["site-1"], ctx)
     uri = manager.job_uri(job_id)
     lock = ObservedLock()
-    manager._resource_reports._locks[uri] = lock
+    manager._resource_reports._locks[uri.casefold()] = lock
+    # Model a case-insensitive store for the ID alias used by deletion.
+    object_path = store._object_path
+    alias = job_id.upper()
+    alias_uri = manager.job_uri(alias)
+    monkeypatch.setattr(store, "_object_path", lambda value: object_path(uri if value == alias_uri else value))
     entered, release = threading.Event(), threading.Event()
     update = store.update_object
 
@@ -234,7 +239,7 @@ def test_deletion_waits_for_commit_and_late_reports_cannot_recreate_job(job_stor
     with ThreadGroup(release) as threads:
         threads.start(accept)
         assert entered.wait(2)
-        threads.start(manager.delete, job_id, ctx)
+        threads.start(manager.delete, alias, ctx)
         assert lock.blocked.wait(2)
         assert store.object_exists(uri)
 

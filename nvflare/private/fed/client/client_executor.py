@@ -35,7 +35,6 @@ from nvflare.apis.fl_constant import (
     ReservedKey,
     RunProcessKey,
     SystemConfigs,
-    WorkspaceConstants,
 )
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey
@@ -212,13 +211,9 @@ def _build_participant_resource_report(
     outcome. The caller releases compute resources before reading the handoff.
     """
 
-    expected_generation = expected_generation or ""
     handoff = None
     try:
-        # Use Workspace's path validation without requiring startup and site
-        # configuration directories to remain present after the child exits.
-        checked_job_id = Workspace._check_job_id(job_id)
-        run_dir = Workspace._join_under_root(workspace, WorkspaceConstants.WORKSPACE_PREFIX + checked_job_id)
+        run_dir = Workspace.run_dir_path(workspace, job_id)
         handoff = read_terminal_handoff(run_dir, expected_generation=expected_generation)
     except Exception as e:
         _log_resource_warning(
@@ -469,7 +464,7 @@ class JobExecutor(ClientExecutor):
         payload = {
             JobOutcomeMsgKey.JOB_ID: job_id,
             JobOutcomeMsgKey.RESOURCE_GENERATION: generation,
-            JobOutcomeMsgKey.RESOURCE_REPORT: {JobOutcomeMsgKey.PARTICIPANT_SUMMARY: report},
+            JobOutcomeMsgKey.RESOURCE_REPORT: report,
         }
         # The cell still authenticates this request. Uploads may race logout,
         # so keep them outside the lock that serializes actual job outcomes.

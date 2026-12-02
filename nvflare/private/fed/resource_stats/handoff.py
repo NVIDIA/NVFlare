@@ -26,6 +26,7 @@ import os
 import secrets
 import stat
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Optional
 
@@ -96,6 +97,23 @@ def _open_handoff_directory(run_dir: str | Path, *, create: bool = False) -> int
     return os.open(root, _DIRECTORY_OPEN_FLAGS)
 
 
+def _publish_report(directory_fd: int, filename: str, data: bytes, temporary: str, *, sync_file: bool = False) -> None:
+    """Publish bytes atomically within the caller's open directory."""
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600, dir_fd=directory_fd)
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as stream:
+            stream.write(data)
+        if sync_file:
+            os.fsync(fd)
+        os.replace(temporary, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+    except BaseException:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=directory_fd)
+        raise
+    finally:
+        os.close(fd)
+
+
 def stage_server_handoff(workspace: str, run_dir: str, launch_generation: str) -> None:
     """Move the transferred SJ handoff out of the run before the workspace can be archived."""
     filename = _handoff_filename(launch_generation)
@@ -120,26 +138,12 @@ def write_terminal_handoff(run_dir: str | Path, handoff: Mapping[str, Any], *, l
     data = canonical_json_bytes(handoff)
     if len(data) > MAX_TERMINAL_HANDOFF_BYTES:
         raise InvalidTerminalHandoff("terminal handoff exceeds its size limit")
-    path = Path(run_dir) / filename
     directory_fd = _open_handoff_directory(run_dir, create=True)
-    temp_name = f".terminal-{secrets.token_hex(16)}.tmp"
-    fd = None
     try:
-        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600, dir_fd=directory_fd)
-        with os.fdopen(fd, "wb", closefd=False) as stream:
-            stream.write(data)
-        os.replace(temp_name, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
-        return path
+        _publish_report(directory_fd, filename, data, f".terminal-{secrets.token_hex(16)}.tmp")
     finally:
-        try:
-            if fd is not None:
-                os.close(fd)
-                try:
-                    os.unlink(temp_name, dir_fd=directory_fd)
-                except FileNotFoundError:
-                    pass
-        finally:
-            os.close(directory_fd)
+        os.close(directory_fd)
+    return Path(run_dir) / filename
 
 
 def read_terminal_handoff(run_dir: str | Path, *, expected_generation: str) -> Optional[dict[str, Any]]:

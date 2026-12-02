@@ -1502,7 +1502,7 @@ def test_retry_upload_has_no_client_outcome(status, retired):
     assert request["request"].payload == {
         JobOutcomeMsgKey.JOB_ID: "job-1",
         JobOutcomeMsgKey.RESOURCE_GENERATION: _RESOURCE_GENERATION,
-        JobOutcomeMsgKey.RESOURCE_REPORT: {JobOutcomeMsgKey.PARTICIPANT_SUMMARY: b"report"},
+        JobOutcomeMsgKey.RESOURCE_REPORT: b"report",
     }
 
 
