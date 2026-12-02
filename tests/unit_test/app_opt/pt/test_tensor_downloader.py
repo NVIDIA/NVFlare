@@ -32,6 +32,7 @@ import nvflare.app_opt.pt.tensor_downloader as tensor_downloader
 from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
 from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
 from nvflare.fuel.f3.streaming.download_service import ProduceRC
+from tests.pt_tensor_test_utils import TENSOR_LAYOUTS, make_tensor_for_layout
 from tests.timing_utils import WAIT_TIMEOUT, ThreadGroup
 
 
@@ -41,6 +42,24 @@ def _open_paths():
 
 class TestTensorDownloadableBasic:
     """Test basic TensorDownloadable functionality."""
+
+    @pytest.mark.parametrize("layout", TENSOR_LAYOUTS)
+    @pytest.mark.parametrize("prefetch", [False, True])
+    def test_serialization_preserves_tensor_values_and_input_layout(self, layout, prefetch):
+        tensor = make_tensor_for_layout(layout)
+        assert tensor.is_contiguous() == (layout == "contiguous")
+        expected, strides = tensor.clone(), tensor.stride()
+        downloadable = TensorDownloadable({"weight": tensor}, max_chunk_size=1024)
+        try:
+            if prefetch:
+                downloadable.prefetch_item(0)
+                assert 0 in downloadable._prefetch_futures
+            restored = load_tensors(downloadable.produce_item(0))
+            torch.testing.assert_close(restored["weight"], expected, rtol=0, atol=0)
+            torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+            assert tensor.stride() == strides
+        finally:
+            downloadable.release()
 
     def test_basic_functionality(self):
         """Verify basic Downloadable creation and data access."""
