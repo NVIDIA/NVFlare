@@ -32,7 +32,7 @@ from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_constant import FLContextKey, MachineStatus, RunnerTask, WorkspaceConstants
 from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.fl_exception import NotReadyToEndRun
-from nvflare.apis.job_def import JobMetaKey
+from nvflare.apis.job_def import ALL_SITES, JobMetaKey
 from nvflare.apis.signal import Signal
 from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP
 from nvflare.apis.utils.event import fire_event_to_components
@@ -659,6 +659,50 @@ def simulator_gpu_setup(tmp_path, monkeypatch):
     query = Mock(side_effect=AssertionError("unexpected nvidia-smi execution"))
     monkeypatch.setattr(gpu_utils.subprocess, "run", query)
     return runner, query
+
+
+@pytest.mark.parametrize(
+    "sites,clients,n_clients,minimum,expected",
+    [
+        ([ALL_SITES], None, 2, 5, False),
+        (["server", "site-1", "site-2"], "site-1", None, 2, False),
+        ([ALL_SITES], None, None, 3, False),
+        ([ALL_SITES], "site-1,site-1", None, 2, False),
+        ([ALL_SITES], None, 2, "2", True),
+        ([ALL_SITES], None, 3, 2, True),
+        ([ALL_SITES], None, 1, None, True),
+    ],
+)
+def test_simulator_enforces_minimum_actual_clients(
+    simulator_gpu_setup, tmp_path, monkeypatch, caplog, sites, clients, n_clients, minimum, expected
+):
+    runner, _ = simulator_gpu_setup
+    source = Path(__file__).resolve().parents[4] / "data" / "jobs" / "valid_job"
+    job = tmp_path / "exported"
+    shutil.copytree(source, job)
+    meta_path = job / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta[JobMetaKey.DEPLOY_MAP] = {"sag": sites}
+    if minimum is not None:
+        meta[JobMetaKey.MIN_CLIENTS] = minimum
+    meta_path.write_text(json.dumps(meta))
+    runner.job_folder = str(job)
+    runner.clients = clients
+    runner.n_clients = n_clients
+    runner.gpu = None
+    runner.threads = 1
+    # Exercise the actual exported-job validator; keep service creation mocked.
+    monkeypatch.setattr(runner, "validate_job_data", SimulatorRunner.validate_job_data.__get__(runner))
+
+    assert runner.setup() is expected
+
+    if expected:
+        runner.deployer.create_fl_server.assert_called_once()
+        runner._deploy_apps.assert_called_once()
+    else:
+        assert f"min {minimum} clients required" in caplog.text
+        runner.deployer.create_fl_server.assert_not_called()
+        runner._deploy_apps.assert_not_called()
 
 
 def test_simulator_gpu_setup_accepts_explicit_groups_without_nvidia_smi(simulator_gpu_setup):
