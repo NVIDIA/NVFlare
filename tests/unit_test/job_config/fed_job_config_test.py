@@ -682,6 +682,24 @@ class TestFedJobConfig:
 
         assert result == 0
 
+    @pytest.mark.parametrize("extra", [None, {"EXTRA_LAUNCH_VAR": "value"}])
+    def test_simulator_env_is_merged_over_parent_env_for_this_launch_only(self, tmp_path, monkeypatch, extra):
+        monkeypatch.setenv("PARENT_VAR", "parent")
+        monkeypatch.delenv("EXTRA_LAUNCH_VAR", raising=False)
+        job_config = FedJobConfig(job_name="test_job", min_clients=1)
+        job_config.simulator_env = extra
+        process = Mock()
+        process.wait.return_value = 0
+
+        with patch.object(job_config, "generate_job_config"):
+            with patch("nvflare.job_config.fed_job_config.popen_in_new_session", return_value=process) as spawn:
+                job_config.simulator_run(str(tmp_path), n_clients=1)
+
+        env = spawn.call_args.kwargs["env"]
+        assert env["PARENT_VAR"] == "parent"
+        assert env.get("EXTRA_LAUNCH_VAR") == (extra or {}).get("EXTRA_LAUNCH_VAR")
+        assert "EXTRA_LAUNCH_VAR" not in os.environ
+
     def test_simulator_run_returns_nonzero_process_returncode(self, tmp_path):
         job_config = FedJobConfig(job_name="job_name", min_clients=1)
         process = Mock()

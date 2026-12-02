@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Generate a FedRevive paper plan from prepared profiles before launching SimEnv."""
+"""Generate a FedRevive paper plan from prepared profiles before building the FedBuff recipe."""
 
 import argparse
 import heapq
@@ -62,7 +62,7 @@ def make_simulation_plan(
     buffer_size,
     delay_sampler=None,
 ):
-    """Generate an ordered SimEnv plan from logical clients and phase delays.
+    """Generate an ordered FedBuff simulation plan from logical clients and phase delays.
 
     Preserve the reference scheduling in Askin et al. (2025), "Reviving Stale
     Updates: Data-Free Knowledge Distillation for Asynchronous Federated
@@ -191,7 +191,7 @@ def plan_parser(description):
     """Build the command-line inputs shared by the offline planners."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("manifest", type=Path, help="Prepared FedRevive manifest.json")
-    parser.add_argument("output", type=Path, help="Destination for the SimEnv plan JSON")
+    parser.add_argument("output", type=Path, help="Destination for the FedBuff simulation plan JSON")
     parser.add_argument("--run-seed", type=int, default=10)
     parser.add_argument("--max-time", type=float, default=200.0)
     parser.add_argument("--num-rounds", type=int, required=True)

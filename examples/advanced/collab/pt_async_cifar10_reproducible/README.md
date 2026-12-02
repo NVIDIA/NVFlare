@@ -2,10 +2,10 @@
 
 This companion to [asynchronous CIFAR-10](../pt_async_cifar10/README.md)
 trains the same ModerateCNN on Dirichlet CIFAR-10 shards with a standard
-`FedBuffRecipe`. The shared execution adapter in `FedBuffWorkflow` exposes
-reservation, acceptance, and publication to the simulator. This example
-supplies the fixed-order or timed plan only to `SimEnv`; the exported recipe
-has no replay arguments or simulator branches.
+`FedBuffRecipe`. This example passes the fixed-order or timed plan to
+`FedBuffSimEnv` (`simulation_plan=`), and the workflow replays it through the
+same execution adapter it uses for live arrivals. The recipe has no plan, so
+an exported job never contains one.
 
 The folder includes its CIFAR model, data splitter, evaluator, and trainer so
 the catalog download works independently of the basic example. Its trainer
@@ -65,22 +65,22 @@ initial model as the final model. All started physical calls are drained.
 
 ```python
 from pt_async_cifar10_reproducible.job import make_plan, make_recipe, define_parser, prepare_splits
-from nvflare.recipe import SimEnv
+from nvflare.collab import FedBuffSimEnv
 
 args = define_parser().parse_args([])
 args.train_idx_root = prepare_splits(args.num_logical_clients, args.alpha, args.split_seed)
 recipe = make_recipe(args)
-run = recipe.execute(SimEnv(num_clients=2, reprod=True, plan=make_plan(args)))
+run = recipe.execute(FedBuffSimEnv(num_clients=2, simulation_plan=make_plan(args)))
 ```
 
 `make_plan()` supplies `num_rounds * buffer_size` logical assignments and
 training seeds. The fixed order is compatible with the active logical-client
 rule: a client is assigned again only after its earlier result is accepted.
-The same `recipe` can run in `ProdEnv`, where the client derives the seed
+The same recipe built without a plan can run in `ProdEnv`, where the client derives the seed
 from assignment ID and logical name. Production sites must have the prepared
 shards at the configured path.
 
-The simulator writes `assignments.jsonl`, `dispatch.jsonl`,
+The FedBuff workflow writes `simulation_plan.json`, `assignments.jsonl`, `dispatch.jsonl`,
 `accepted.jsonl`, retained `models/` and `results/`, and `run.jsonl`
 under `<workspace-root>/<job>/server/simulate_job/simulation/`. Timed runs
 also write `phases.jsonl`. The CIFAR observer writes model snapshots,

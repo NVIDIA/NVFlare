@@ -3,11 +3,28 @@
 Reproducible Simulation Plans
 =============================
 
-``SimEnv(reprod=True, plan=...)`` controls logical asynchronous execution for
-cooperating Collab workflows without changing a recipe or its exported job.
-The same job can run in ``ProdEnv`` with live scheduling. A plan is a JSON
-dictionary or a path to a JSON file; it is simulator input and is never
-packaged in the job.
+``FedBuffSimEnv(..., simulation_plan=...)`` replays a fixed schedule of logical
+asynchronous execution for a ``FedBuffRecipe`` in simulation. A plan is a JSON
+dictionary or a path to a JSON file. ``FedBuffSimEnv`` and the plan format are
+experimental; a general simulation plan on ``SimEnv`` is planned for a later
+release. The rules are:
+
+* The plan belongs to the simulation environment, not the recipe. A
+  ``FedBuffRecipe`` is the same for every environment: run it with
+  ``FedBuffSimEnv(simulation_plan=...)`` to replay, or with ``SimEnv``,
+  ``PocEnv`` or ``ProdEnv`` for live arrivals.
+* A plan runs only FedBuff jobs. ``FedBuffSimEnv`` raises ``ValueError`` before
+  launching a job that has no FedBuff workflow.
+* A plan is never exported. Recipes do not hold one, so ``recipe.export()`` and
+  ``python job.py --export`` write the live FedBuff job.
+* ``SimEnv``, ``FedJob.simulator_run`` and ``nvflare simulator`` have no plan
+  arguments. To replay from the command line, run the job script that runs the
+  recipe with ``FedBuffSimEnv``, as the examples below do.
+
+``FedBuffSimEnv`` takes every ``SimEnv`` argument; without a plan it behaves like
+``SimEnv``. For a run with a plan, the job's ``min_clients`` is capped at the
+number of simulated clients, because the plan maps its logical clients onto that
+pool.
 
 Buffered Asynchronous Execution
 -------------------------------
@@ -27,15 +44,15 @@ logical CIFAR data shards. It resets client optimizer and loader state per
 assignment so a logical client's result does not depend on its physical worker.
 
 Its ``make_recipe()`` returns a regular ``FedBuffRecipe`` and ``make_plan()``
-supplies only the simulator. The equivalent import path is:
+builds the plan for ``FedBuffSimEnv``. The equivalent import path is:
 
 .. code-block:: python
 
    from numpy_async_reproducible.job import make_plan, make_recipe
-   from nvflare.recipe import SimEnv
+   from nvflare.collab import FedBuffSimEnv
 
    recipe = make_recipe(run_seed=10)
-   run = recipe.execute(SimEnv(num_clients=2, reprod=True, plan=make_plan(10)))
+   run = recipe.execute(FedBuffSimEnv(num_clients=2, simulation_plan=make_plan(10)))
 
 ``FedBuffRecipe`` consumes an ``async_execution`` plan through its shared
 execution adapter. ``logical_sequence`` names assignments in reservation order.
@@ -52,7 +69,8 @@ physical completion order:
            "train_seeds": [11, 12, 13, 14],
        },
    }
-   run = recipe.execute(SimEnv(num_clients=2, reprod=True, plan=plan))
+   recipe = FedBuffRecipe(...)
+   run = recipe.execute(FedBuffSimEnv(num_clients=2, simulation_plan=plan))
 
 The physical sites execute the logical assignments; their names do not
 determine the assignment base or acceptance order. An arrival-sequence or start-time plan must have
@@ -117,14 +135,14 @@ published by the upload. Specify ``async_execution.base_versions`` to require
 a particular base version for each assignment.
 
 Ordered plans can end after the final publication or include one final phase
-at or beyond the horizon. The simulator records that boundary phase and stops
+at or beyond the horizon. FedBuff records that boundary phase and stops
 before accepting any upload at that time. ``timing.release_on_train`` allows a
 logical client to start again after its training phase. Its pending upload
 still occupies a concurrency slot. ``timing.speculative`` allows reservations
 within the concurrency limit even when fewer contributions are needed for
 the remaining publications. Both options default to false. The
 :github_nvflare_link:`FedRevive standard planner <research/fedrevive/schedule_standard.py>`
-uses these options to produce a plan before starting SimEnv. The
+uses these options to produce a plan before building the recipe. The
 :github_nvflare_link:`custom delay example <research/fedrevive/schedule_shifted.py>`
 reuses that planner to generate log-normal training delays or sample measured
 durations. The :github_nvflare_link:`uniform delay example <research/fedrevive/schedule_simple.py>`
@@ -148,14 +166,18 @@ including failures that arrive after the horizon. For timed plans without
 preflight, the runner cannot determine which calls are unneeded, so a failed
 call aborts.
 
-The reusable input is saved at ``<workspace>/<job>/server/local/simulation_plan.json``.
 The run directory ``<workspace>/<job>/server/simulate_job/simulation/`` contains
-the expected events in ``preflight.jsonl`` and actual events in
+the reusable input as ``simulation_plan.json``, the expected events in ``preflight.jsonl`` and actual events in
 ``assignments.jsonl``, ``accepted.jsonl``, ``dispatch.jsonl``, and, for timed
 plans, ``phases.jsonl``. After execution, FedBuff reads the saved logical logs
 to check completeness and order against the preflight derived from the input
-plan. It also checks that the server's saved copy of the input plan still matches
-what was loaded at launch. A mismatch fails the run. ``run.jsonl`` records
+plan. It also checks that the saved copy of the input plan still matches what was
+loaded at launch. A mismatch fails the run. The plan is never part of the job
+configuration: for each run, ``FedBuffSimEnv`` hands it to the server's
+workflow as a private temporary file, so it is not copied to client workspaces.
+The file's path is passed only to that run's simulator process. Run
+simulations of a recipe one after another within a Python process; for
+parallel runs, use separate processes and workspaces. ``run.jsonl`` records
 ``logical_trace_verified``, the normalized input's ``plan_sha256``, wall seconds,
 and virtual time. Verification is ``true`` when it passes, ``false`` when it
 was attempted and failed, and ``null`` when final verification did not run.
@@ -164,7 +186,7 @@ Set ``async_execution.retain_artifacts`` to false to keep the traces and reclaim
 temporary payloads after use. With preflight, the runner saves uploads only for
 planned acceptances and reuses each version's base until its last planned
 consumer finishes. Any call still in flight at the stop can read its base until
-its result arrives. Unknown plan controls and unused sections fail the run.
+its result arrives. Unknown plan controls fail validation.
 
 This controls logical assignments and server acceptance. Matching numerical
 models also requires deterministic initialization, client training, data
@@ -173,8 +195,8 @@ does not assign virtual timestamps; choose a timed plan when the delay regime
 is part of the experiment. Stored files are run evidence, not distributed
 restart checkpoints.
 
-``SimulationPlanRuntime`` supplies plan claiming, trace writing, model/result
-storage and unused-plan checks. ``PlannedAsyncEvents`` supplies virtual events.
+``SimulationPlanRuntime`` (in ``nvflare.collab.fedbuff.simulation_plan``)
+supplies plan claiming, trace writing and model/result storage. ``PlannedAsyncEvents`` supplies virtual events.
 For another asynchronous Collab workflow, import ``AsyncExecutionAdapter`` and
 ``run_async_execution`` from ``nvflare.collab.fedbuff.replay``. Supply
 the algorithm's state, its existing live loop, Collab submit/receive calls,
@@ -196,7 +218,7 @@ result normalization and optional event callbacks:
        aborted=lambda: collab.is_aborted,
        on_publish=notify_model,
    )
-   run_async_execution(adapter, fl_ctx)
+   run_async_execution(adapter, runtime)  # runtime is None for live arrivals
 
 The state exposes ``model``, ``version``, ``active``, ``available_slots``,
 ``finished``, ``reserve(names, metadata, factory)`` and
@@ -217,8 +239,7 @@ also accepts ``speculative`` or ``released_assignments`` in ``reserve``.
 Fixed replay with preflight requires the workflow to finish on the last planned
 acceptance. Custom states without preflight can finish early. Exhausting the
 sequence before the workflow finishes is an error in both cases.
-The shared runner owns the live-versus-planned choice; a new algorithm must
-still expose these real decisions rather than expecting ``SimEnv`` to infer
-them from opaque workflow code. Other workflow families can use the same
-simulator-owned runtime once they expose their own assignment, acceptance and
-publication boundaries; this release implements the Collab async path only.
+The shared runner owns the live-versus-planned choice: it replays when given a
+runtime and runs live otherwise. The workflow that owns the plan builds the
+runtime, as ``FedBuffWorkflow`` does; the simulator does not supply one. This
+release implements plans for FedBuff only.

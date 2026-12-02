@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Plot the assignment order or virtual-time phases of a SimEnv plan."""
+"""Plot the assignment order or virtual-time phases of a FedBuff simulation plan."""
 
 import argparse
 import math
@@ -169,7 +169,7 @@ def _plot_timing(axes, timing, events, identities):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("plan", type=Path, help="Input SimEnv plan JSON")
+    parser.add_argument("plan", type=Path, help="Input FedBuff simulation plan JSON")
     parser.add_argument("output", type=Path, help="Chart destination, such as plan.png or plan.pdf")
     parser.add_argument("--first-assignment", type=int, default=0, help="First zero-based reservation ID to plot")
     parser.add_argument("--limit", type=int, default=30, help="Maximum assignments to plot")

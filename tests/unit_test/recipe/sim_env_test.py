@@ -25,7 +25,6 @@ from nvflare.apis.job_def import RunStatus
 from nvflare.app_common.default_component_policy import DEFAULT_CLASS_ALLOW_LIST
 from nvflare.app_common.widgets.component_path_authorizer import CLASS_ALLOW_LIST, ComponentPathAuthorizer
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
-from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_FILE
 from nvflare.job_config.api import FedJob
 from nvflare.recipe.sim_env import SIMULATOR_WORKSPACE_ROOT_ENV_VAR, SimEnv
 
@@ -214,16 +213,14 @@ def test_sim_env_deploy_with_explicit_clients_does_not_pass_n_clients(tmp_path):
     assert not env.last_run_failed
 
 
-def test_sim_env_passes_validated_plan_outside_the_job(tmp_path):
+def test_sim_env_has_no_simulation_plan(tmp_path):
+    """Simulation plans belong to FedBuffRecipe; SimEnv neither accepts nor forwards one."""
     plan = {"format_version": 1, "async_execution": {"logical_sequence": ["a"], "arrival_sequence": [0]}}
-    env = SimEnv(num_clients=2, workspace_root=str(tmp_path), reprod=True, plan=plan)
-    job = _make_job()
-    mock_run = _deploy_with_mocked_simulator(env, job)
-    path = tmp_path / job.name / SIMULATION_PLAN_FILE
-    assert json.loads(path.read_text()) == plan
-    assert mock_run.call_args.kwargs["simulation_plan"] == str(path)
-    with pytest.raises(ValueError, match="requires plan"):
-        SimEnv(num_clients=2, reprod=True)
+    with pytest.raises(TypeError):
+        SimEnv(num_clients=2, reprod=True, plan=plan)
+    env = SimEnv(num_clients=2, workspace_root=str(tmp_path))
+    mock_run = _deploy_with_mocked_simulator(env, _make_job())
+    assert "simulation_plan" not in mock_run.call_args.kwargs
 
 
 @pytest.mark.parametrize(

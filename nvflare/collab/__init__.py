@@ -18,12 +18,14 @@ from .api.facade import Facade as collab
 if TYPE_CHECKING:
     from .api.exceptions import CollabCallError
     from .fedbuff.recipe import FedBuffRecipe, FedBuffScheduleState
+    from .fedbuff.sim_env import FedBuffSimEnv
     from .model_ops import ModelOps
     from .recipe import CollabRecipe
 
 __all__ = [
     "FedBuffRecipe",
     "FedBuffScheduleState",
+    "FedBuffSimEnv",
     "ModelOps",
     "collab",
     "CollabCallError",
@@ -38,6 +40,7 @@ __all__ = [
 _EXPORTS = {
     "FedBuffRecipe": ".fedbuff.recipe",
     "FedBuffScheduleState": ".fedbuff.recipe",
+    "FedBuffSimEnv": ".fedbuff.sim_env",
     "ModelOps": ".model_ops",
     "CollabCallError": ".api.exceptions",
     "CollabRecipe": ".recipe",

@@ -21,7 +21,7 @@ import sys
 import uuid
 from enum import Enum
 from tempfile import TemporaryDirectory, mkdtemp
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from nvflare.fuel.utils.class_utils import get_component_init_parameters
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
@@ -70,6 +70,8 @@ class FedJobConfig:
         self.min_clients = min_clients
         self.mandatory_clients = mandatory_clients
         self.meta_props = meta_props
+        # Extra environment entries for simulator launches of this job only; never exported.
+        self.simulator_env: Optional[Dict[str, str]] = None
         self.app_packages = []
 
         self.fed_apps: Dict[str, FedAppConfig] = {}
@@ -299,9 +301,7 @@ class FedJobConfig:
         self._remove_backup_root_if_empty(os.path.dirname(backup_job_dir))
         shutil.rmtree(cleanup_dir, ignore_errors=True)
 
-    def simulator_run(
-        self, workspace, clients=None, n_clients=None, threads=None, gpu=None, log_config=None, simulation_plan=None
-    ):
+    def simulator_run(self, workspace, clients=None, n_clients=None, threads=None, gpu=None, log_config=None):
         if any(
             app.client_app and app.client_app.additional_params.get("execution_lifetime", "job") == "task"
             for app in self.fed_apps.values()
@@ -334,10 +334,9 @@ class FedJobConfig:
                     args += ["-gpu", str(gpu)]
                 if log_config:
                     args.append("-l" + str(log_config))
-                if simulation_plan:
-                    args += ["--simulation-plan", os.path.abspath(simulation_plan)]
 
                 new_env = os.environ.copy()
+                new_env.update(self.simulator_env or {})
                 process = popen_in_new_session(args, shell=False, env=new_env)
 
                 return_code = process.wait()

@@ -21,7 +21,7 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP, PlannedAsyncEvents
+from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, PlannedAsyncEvents, SimulationPlanRuntime
 
 
 def _no_event(*args):
@@ -83,9 +83,8 @@ class AsyncExecutionAdapter:
     make_planning_state: Callable | None = None
 
 
-def run_async_execution(adapter: AsyncExecutionAdapter, fl_ctx) -> None:
-    """Use live arrivals or the simulator plan through the same algorithm adapter."""
-    runtime = fl_ctx.get_prop(SIMULATION_PLAN_PROP) if fl_ctx is not None else None
+def run_async_execution(adapter: AsyncExecutionAdapter, runtime: SimulationPlanRuntime | None = None) -> None:
+    """Run live arrivals, or replay the supplied simulation plan through the same adapter."""
     if runtime is None or not runtime.has_section(ASYNC_EXECUTION):
         adapter.live_run()
         return

@@ -25,16 +25,14 @@ import numpy as np
 import pytest
 
 from examples.advanced.collab.numpy_async.job import NumpyModelOps
-from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
 from nvflare.collab import FedBuffRecipe, collab
 from nvflare.collab.api.app import ClientApp, ServerApp
-from nvflare.collab.api.constants import FL_CONTEXT_PROP
 from nvflare.collab.api.context import get_call_context, set_call_context
 from nvflare.collab.api.group_call_context import ResultWaiter
 from nvflare.collab.api.proxy import Proxy
 from nvflare.collab.fedbuff.recipe import FedBuffResult, FedBuffTrainingCoordinator, FedBuffWorkflow
-from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP, SimulationPlanRuntime
+from nvflare.collab.fedbuff.simulation_plan import SimulationPlanRuntime
 
 from .._direct_dispatcher import _DirectDispatcher
 
@@ -111,9 +109,8 @@ def _execute(observer, clients, *, abort=None, runtime=None, **options):
     server = ServerApp(workflow)
     server._abort_signal = signal
     if runtime is not None:
-        fl_ctx = FLContext()
-        fl_ctx.set_prop(SIMULATION_PLAN_PROP, runtime)
-        server.set_prop(FL_CONTEXT_PROP, fl_ctx)
+        # The workflow builds its own runtime from its plan; inject the test's runtime.
+        workflow._create_plan_runtime = lambda fl_ctx: runtime
     previous = get_call_context()
     try:
         with ThreadPoolExecutor(max_workers=len(clients)) as workers:
@@ -320,7 +317,11 @@ def test_planned_replay_rejects_repeated_active_logical_client(tmp_path):
     with pytest.raises(ValueError, match="preflight failed: logical clients already active: \\['a'\\]"):
         _execute(_Observer(), clients, runtime=runtime, num_rounds=3, concurrency=2, buffer_size=1)
     assert all(not client.assignments for client in clients)
-    assert not list(tmp_path.iterdir())
+    # Preflight fails before any payload or trace is written; the workflow only
+    # finalizes the run record, as the simulator previously did after every run.
+    assert [path.name for path in tmp_path.iterdir()] == ["run.jsonl"]
+    record = json.loads((tmp_path / "run.jsonl").read_text())
+    assert record["logical_trace_verified"] is None
 
 
 @pytest.mark.parametrize("scenario", ["success", "wrong_base", "client_failure", "publication_drift"])

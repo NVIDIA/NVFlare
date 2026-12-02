@@ -14,21 +14,35 @@
 
 """FedBuff training: recipe, Collab workflow, and training coordinator."""
 
+import json
+import logging
 import math
+import os
 import queue
 import threading
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import cached_property, partial
+from pathlib import Path
 from typing import Any, Callable
 
+from nvflare.apis.fl_constant import FLContextKey
 from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
 from nvflare.collab import collab
 from nvflare.collab.api import ContextKey
 from nvflare.collab.fedbuff.replay import AsyncExecutionAdapter, run_async_execution
+from nvflare.collab.fedbuff.simulation_plan import (
+    ASYNC_EXECUTION,
+    SIMULATION_PLAN_ENV,
+    SIMULATION_PLAN_FILE,
+    SimulationPlanRuntime,
+    load_simulation_plan,
+)
 from nvflare.collab.model_ops import ModelOps
 from nvflare.collab.recipe import CollabRecipe
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -377,6 +391,24 @@ class FedBuffWorkflow:
         self.update_transform = update_transform
         self.call_timeout = call_timeout
 
+    def _create_plan_runtime(self, fl_ctx) -> SimulationPlanRuntime | None:
+        """Load this run's plan, if FedBuffSimEnv provided one; traces go under the run directory."""
+        plan_path = os.environ.get(SIMULATION_PLAN_ENV)
+        if not plan_path:
+            return None
+        # Plans are simulation-only: a POC or production server ignores the variable and runs live.
+        if not fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False):
+            logger.warning(f"Ignoring {SIMULATION_PLAN_ENV}: simulation plans run only in the simulator.")
+            return None
+        logger.info(f"Replaying the FedBuff simulation plan from {SIMULATION_PLAN_ENV}.")
+        plan = load_simulation_plan(plan_path)
+        workspace = fl_ctx.get_engine().get_workspace()
+        trace_dir = Path(workspace.get_run_dir(fl_ctx.get_job_id())) / "simulation"
+        trace_dir.mkdir(parents=True, exist_ok=True)
+        plan_path = trace_dir / SIMULATION_PLAN_FILE
+        plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+        return SimulationPlanRuntime(plan, trace_dir, plan_path=plan_path)
+
     def _notify(self, name, *args):
         hook = getattr(self.observer, name, None)
         if hook is not None:
@@ -556,6 +588,10 @@ class FedBuffWorkflow:
     def execute(self):
         names = sorted(client.name for client in collab.clients)
         with ExitStack() as cleanup:
+            # Create the runtime first so a failure during setup still leaves the saved plan and run.jsonl.
+            runtime = self._create_plan_runtime(collab.fl_ctx)
+            if runtime is not None:
+                cleanup.callback(runtime.finalize)
             observer_close = getattr(self.observer, "close", None)
             if observer_close is not None:
                 cleanup.callback(observer_close)
@@ -575,9 +611,15 @@ class FedBuffWorkflow:
                 transform_init()
             coordinator = self._create_coordinator(initial)
             cleanup.callback(coordinator.close)
+            if runtime is not None and "timing" in runtime.plan[ASYNC_EXECUTION]:
+                # Virtual time starts before the version-0 model is published.
+                self._notify("on_time", 0.0)
             self._notify("on_model", coordinator.model, coordinator.version)
             with self._calls(names) as (submit, receive):
-                run_async_execution(self._execution_adapter(coordinator, names, submit, receive), collab.fl_ctx)
+                run_async_execution(self._execution_adapter(coordinator, names, submit, receive), runtime)
+            if runtime is not None and runtime.virtual_time is not None:
+                # The replay horizon can lie beyond the last phase event.
+                self._notify("on_time", runtime.virtual_time)
             self._notify("on_finish", coordinator.model, coordinator.version)
             return coordinator.model
 
@@ -598,9 +640,10 @@ class FedBuffRecipe(CollabRecipe):
 
     model_loader supplies the initial model; model_ops supplies arithmetic.
     An optional observer owns evaluation and artifacts.
-    An optional update_transform modifies accepted deltas. Simulation plans
-    are supplied by SimEnv, not by the exported recipe. Other options pass to CollabRecipe;
-    min_clients defaults to concurrency. Components must be reconstructible.
+    An optional update_transform modifies accepted deltas. To replay a
+    simulation plan, run the recipe with FedBuffSimEnv(simulation_plan=...).
+    Other options pass to CollabRecipe; min_clients defaults to concurrency.
+    Components must be reconstructible.
     """
 
     def __init__(

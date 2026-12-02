@@ -1,0 +1,86 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Simulation environment that replays a FedBuff simulation plan."""
+
+import json
+import os
+import tempfile
+
+from nvflare.apis.job_def import SERVER_SITE_NAME
+from nvflare.collab.fedbuff.recipe import FedBuffWorkflow
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_ENV, load_simulation_plan, validate_simulation_plan
+from nvflare.recipe.sim_env import SimEnv
+
+
+class FedBuffSimEnv(SimEnv):
+    """SimEnv that replays a FedBuff simulation plan (experimental).
+
+    The recipe stays the same for every environment: run it with this environment to
+    replay ``simulation_plan`` (a dictionary or a JSON file path), or with ``SimEnv`` to run
+    live. The plan applies only to FedBuff jobs, only for this environment's runs, and is
+    never part of an exported job. Without a plan, this environment behaves like ``SimEnv``.
+    """
+
+    def __init__(self, *, simulation_plan: dict | str | os.PathLike | None = None, **sim_env_args):
+        super().__init__(**sim_env_args)
+        self.simulation_plan = _load_plan(simulation_plan)
+
+    def deploy(self, job):
+        if self.simulation_plan is None:
+            return super().deploy(job)
+        if not _has_fedbuff_workflow(job):
+            raise ValueError(
+                f"FedBuffSimEnv simulation plans run only FedBuff jobs; job '{job.name}' has no FedBuffWorkflow."
+            )
+        from nvflare.private.fed.server.job_meta_validator import MAX_CLIENTS
+
+        job_config = job.job
+        configured_min_clients = job_config.min_clients
+        if configured_min_clients > MAX_CLIENTS:
+            # Validate the configured value before the replay cap hides it, as the simulator did.
+            raise ValueError(f"min_clients {configured_min_clients} must be less than {MAX_CLIENTS}")
+        fd, plan_path = tempfile.mkstemp(prefix="fedbuff_plan_", suffix=".json")  # owner-only file
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(self.simulation_plan, stream)
+            # Only this job's simulator launch sees the variable; the parent environment is not changed.
+            job_config.simulator_env = {SIMULATION_PLAN_ENV: plan_path}
+            # Replay maps logical clients onto the simulated pool, so the job floor
+            # cannot exceed that pool (the rule the simulator used to apply).
+            job_config.min_clients = min(configured_min_clients, self.num_clients)
+            return super().deploy(job)
+        finally:
+            job_config.min_clients = configured_min_clients
+            job_config.simulator_env = None
+            os.remove(plan_path)
+
+
+def _load_plan(value) -> dict | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return validate_simulation_plan(value)
+    if isinstance(value, (str, os.PathLike)):
+        return load_simulation_plan(value)
+    raise TypeError("simulation_plan must be a dictionary, a JSON file path, or None")
+
+
+def _has_fedbuff_workflow(job) -> bool:
+    # FedJob has no public accessor for an app's components; read its deploy map only here.
+    server_app = getattr(job, "_deploy_map", {}).get(SERVER_SITE_NAME)
+    if server_app is None:
+        return False
+    components = server_app.get_app_config().components
+    return any(isinstance(component, FedBuffWorkflow) for component in components.values())

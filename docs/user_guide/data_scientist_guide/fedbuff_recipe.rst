@@ -41,8 +41,11 @@ Supply a client, model loader and model operations. An observer is optional:
 
 Use ``SimEnv``, ``PocEnv`` or ``ProdEnv`` from ``nvflare.recipe`` after preparing
 the target environment and site data. Runtime options pass to ``CollabRecipe``;
-``min_clients`` defaults to ``concurrency``. Export with
-``recipe.export(path)``. Components must be importable and reconstructible from
+``min_clients`` defaults to ``concurrency``. To replay a fixed schedule, run
+the same recipe with ``FedBuffSimEnv(simulation_plan=...)`` (a dictionary or
+JSON path); see :ref:`Reproducible Simulation Plans <reproducible_simulation>`.
+Export with ``recipe.export(path)``; the recipe holds no plan, so an exported
+job never contains one. Components must be importable and reconstructible from
 constructor arguments. ``CollabRecipe`` reconstructs these direct component
 arguments in exported jobs. Bundle supporting code with the existing source
 packaging and ``add_server_file``/``add_client_file`` methods. The optional
@@ -252,21 +255,21 @@ distinct within that module.
        evaluation, metrics and artifacts through observer hooks.
      - Core assignment/version accounting and buffered aggregation.
    * - :ref:`Simulation plan runtime <reproducible_simulation>`
-     - Simulator-only logical starts, acceptance, virtual time,
-       disk evidence and model history.
+     - ``FedBuffSimEnv``-only logical starts, acceptance, virtual time,
+       disk evidence and model history, owned by ``FedBuffWorkflow``.
      - Recipe construction, exported job configuration and production arrivals.
    * - :github_nvflare_link:`Reproducible simulation example
        <examples/advanced/collab/numpy_async_reproducible>`
      - A complete ``FedBuffRecipe`` composition with independent client seed
-       streams and simulator plans for fixed acceptance or virtual timing.
+       streams and simulation plans for fixed acceptance or virtual timing.
      - Shared execution controls, retained model/result evidence and numerical
-       acceptance are supplied by the simulator and core recipe.
+       acceptance are supplied by the core recipe and workflow.
 
 ``FedBuffRecipe`` builds ``FedBuffWorkflow``, which invokes ``FedBuffTrainingCoordinator``.
 The coordinator performs no Collab calls and uses caller-supplied model arithmetic.
 Both live and planned runs use the same numerical acceptance/publication path.
-``SimEnv`` selects planned execution and owns retained bases/results; core never
-imports the examples.
+A plan given to ``FedBuffSimEnv`` selects planned execution for that run, and
+the workflow owns retained bases/results; core never imports the examples.
 
 The same module defines ``Assignment``, ``FedBuffResult``, ``AcceptedUpdate``,
 ``FedBuffEvent``. They describe server-local state and hook inputs, and introduce
@@ -282,10 +285,10 @@ Reproducible Simulation
 
 Actual arrivals depend on training/RPC timing; fixed seeds alone do not make them
 reproducible. :ref:`Reproducible Simulation Plans <reproducible_simulation>`
-describe simulator-owned fixed acceptance and virtual-time controls for this
+describe the fixed acceptance and virtual-time controls for this
 same recipe. The
 :github_nvflare_link:`reproducible example <examples/advanced/collab/numpy_async_reproducible>`
-shows an ordinary ``FedBuffRecipe`` run with a simulator-owned plan, seed
+shows an ordinary ``FedBuffRecipe`` run with a simulation plan, seed
 helpers and retained experiment evidence. Its concrete model and seed helpers
 remain example code, outside the installed SDK. A new async algorithm can
 connect its assignment, acceptance and publication operations through the

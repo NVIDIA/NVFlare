@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Simulation-only execution plans for cooperating workflows.
+"""Simulation plans for FedBuff replay.
 
-Plans are run inputs, not part of the exported job. A server-side runtime owns
-their consumption and traces so an unsupported section cannot be ignored.
+FedBuffSimEnv carries a plan for one simulator run; recipes never hold one, so it is
+never exported. For that run it hands the plan to the server-side FedBuffWorkflow as a
+private file located through SIMULATION_PLAN_ENV; the workflow owns the runtime and its traces.
 """
 
 import hashlib
@@ -30,7 +31,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 SIMULATION_PLAN_FILE = "simulation_plan.json"
-SIMULATION_PLAN_PROP = "__simulation_plan_runtime__"
+# Set by FedBuffSimEnv for one simulator run to the path of a private plan file; read by the
+# server-side FedBuffWorkflow. The plan itself never enters a job configuration.
+SIMULATION_PLAN_ENV = "NVFLARE_FEDBUFF_SIMULATION_PLAN"
 ASYNC_EXECUTION = "async_execution"
 FORMAT_VERSION = 1
 PHASES = ("download", "train", "upload")
