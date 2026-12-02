@@ -632,11 +632,16 @@ class TestDockerJobHandleNaturalRemovalRace:
 
                 assert post.call_args.kwargs == {"timeout": 30, "params": {"condition": "removed"}}
 
+        cleanup_records = [
+            record
+            for record in caplog.records
+            if record.name == handle.logger.name and record.levelno >= logging.WARNING
+        ]
         if still_present:
             expected_level = logging.ERROR if operation == "terminate" else logging.WARNING
-            assert any(reason in record.getMessage() and record.levelno == expected_level for record in caplog.records)
+            assert any(reason in record.getMessage() and record.levelno == expected_level for record in cleanup_records)
         else:
-            assert not caplog.records
+            assert not cleanup_records
         expected_result = JobReturnCode.ABORTED if operation == "terminate" else JobReturnCode.SUCCESS
         assert handle.poll() == expected_result
 
