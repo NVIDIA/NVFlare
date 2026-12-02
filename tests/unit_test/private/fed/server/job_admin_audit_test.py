@@ -109,7 +109,9 @@ def job_connection(engine, status=RunStatus.FINISHED_COMPLETED.value):
 
 
 @pytest.mark.parametrize("failure", [None, "delete", "mark_deleted", "mark_records", "remove_logs", "context_exit"])
-def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(audit_records, monkeypatch, failure):
+def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(
+    audit_records, monkeypatch, tmp_path, failure
+):
     records, writer = audit_records
     locked = False
     deleted = []
@@ -142,8 +144,11 @@ def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(au
         mark_deleted=lambda *args: fail_at("mark_deleted"),
         remove_closed_job_logs=lambda *args: fail_at("remove_logs"),
     )
-    manager = SimpleNamespace(delete=delete, mark_submit_records_job_deleted=mark_records)
+    manager = SimpleNamespace(
+        get_job=lambda *_: make_job(), delete=delete, mark_submit_records_job_deleted=mark_records
+    )
     engine = make_engine(manager)
+    engine.job_runner = JobRunner(str(tmp_path))
     engine.get_workspace = lambda: object()
 
     @contextmanager
@@ -157,6 +162,8 @@ def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(au
 
     def checked_add_event(*args, **kwargs):
         assert not locked, "audit I/O must happen after staging lock release"
+        assert not engine.job_runner._start_lock.locked(), "audit I/O must happen after startup lock release"
+        assert not engine.job_runner._get_job_start_lock(JOB_ID).locked()
         return real_add_event(*args, **kwargs)
 
     monkeypatch.setattr(writer, "add_event", checked_add_event)
@@ -178,10 +185,12 @@ def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(au
 
 
 @pytest.mark.parametrize("status", [RunStatus.RUNNING.value, RunStatus.DISPATCHED.value])
-def test_running_job_delete_is_rejected_without_effect(audit_records, status):
+def test_running_job_delete_is_rejected_without_effect(audit_records, tmp_path, status):
     records, _writer = audit_records
-    manager = SimpleNamespace(delete=MagicMock())
-    conn = job_connection(make_engine(manager), status)
+    manager = SimpleNamespace(get_job=lambda *_: make_job(status), delete=MagicMock())
+    engine = make_engine(manager)
+    engine.job_runner = JobRunner(str(tmp_path))
+    conn = job_connection(engine, status)
     JobCommandModule().delete_job(conn, ["delete_job", JOB_ID])
     manager.delete.assert_not_called()
     assert [event["action"] for event in records()] == ["job.delete.rejected"]
@@ -207,6 +216,7 @@ def test_abort_reports_observed_state_without_claiming_execution_completion(
     starting = object()
     runner = SimpleNamespace(
         STARTING=starting,
+        JOB_NOT_FOUND=JobRunner.JOB_NOT_FOUND,
         abort_before_start=MagicMock(return_value=starting if state == "starting" else state),
         stop_run=MagicMock(return_value=signal_result),
     )

@@ -18,7 +18,9 @@ import posixpath
 import shutil
 import threading
 import time
+import weakref
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
 
@@ -131,6 +133,7 @@ def _get_active_job_participants(connected_clients: Dict[str, Client], participa
 
 class JobRunner(FLComponent):
     STARTING = object()
+    JOB_NOT_FOUND = object()
 
     def __init__(self, workspace_root: str) -> None:
         super().__init__()
@@ -155,7 +158,9 @@ class JobRunner(FLComponent):
             raise ValueError(f"{ConfigVarName.JOB_CERT_VALID_DAYS} must be positive, got {self.job_cert_valid_days}")
         self.lock = threading.Lock()
         self._start_lock = threading.Lock()
-        self._starting_jobs = set()
+        self._job_start_locks = weakref.WeakValueDictionary()
+        # SUBMITTED while deploying, DISPATCHED once committed to launch.
+        self._starting_jobs: dict[str, RunStatus] = {}
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:
@@ -965,10 +970,17 @@ class JobRunner(FLComponent):
                     )
 
                     if ready_job:
-                        if self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx):
-                            self.log_info(fl_ctx, f"Job: {ready_job.job_id} is not in SUBMITTED. It won't be deployed.")
-                            continue
                         client_sites = {k: v for k, v in sites.items() if k != SiteType.SERVER}
+                        with self._get_job_start_lock(ready_job.job_id), self._start_lock:
+                            can_deploy = not self._check_job_status(
+                                job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
+                            )
+                            if can_deploy:
+                                self._starting_jobs[ready_job.job_id] = RunStatus.SUBMITTED
+                        if not can_deploy:
+                            self.log_info(fl_ctx, f"Job: {ready_job.job_id} is not in SUBMITTED. It won't be deployed.")
+                            self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                            continue
                         job_id = None
                         try:
                             self.log_info(fl_ctx, f"Got the job: {ready_job.job_id} from the scheduler to run")
@@ -976,14 +988,19 @@ class JobRunner(FLComponent):
                             job_id, failed_clients = self._deploy_job(ready_job, sites, fl_ctx)
                             # Claim start atomically with pre-run abort. Once claimed, abort
                             # returns busy until startup finishes; deployment and launch stay unlocked.
-                            with self._start_lock:
-                                if self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx):
-                                    self.log_info(
-                                        fl_ctx,
-                                        f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
-                                    )
-                                    continue
-                                self._starting_jobs.add(ready_job.job_id)
+                            with self._get_job_start_lock(ready_job.job_id), self._start_lock:
+                                can_start = not self._check_job_status(
+                                    job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
+                                )
+                                if can_start:
+                                    self._starting_jobs[ready_job.job_id] = RunStatus.DISPATCHED
+                            if not can_start:
+                                self.log_info(
+                                    fl_ctx,
+                                    f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
+                                )
+                                self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                                continue
                             job_manager.set_status(ready_job.job_id, RunStatus.DISPATCHED, fl_ctx)
 
                             deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
@@ -1055,16 +1072,8 @@ class JobRunner(FLComponent):
                                     )
                                 except Exception:
                                     pass
-                            try:
-                                # Cancel pending reservations without freeing allocations of started clients.
-                                engine.cancel_client_resources(
-                                    {site: (True, info.token) for site, info in client_sites.items()},
-                                    {site: info.resource_requirements for site, info in client_sites.items()},
-                                    fl_ctx,
-                                )
-                            except Exception:
-                                self.log_exception(fl_ctx, f"Failed to cancel resources for job {ready_job.job_id}")
-                            with self._start_lock:
+                            self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                            with self._get_job_start_lock(ready_job.job_id), self._start_lock:
                                 if self._check_job_status(
                                     job_manager, ready_job.job_id, RunStatus.FINISHED_ABORTED, fl_ctx
                                 ):
@@ -1082,26 +1091,56 @@ class JobRunner(FLComponent):
                             )
                         finally:
                             with self._start_lock:
-                                self._starting_jobs.discard(ready_job.job_id)
+                                self._starting_jobs.pop(ready_job.job_id, None)
             thread.join()
         else:
             self.log_error(fl_ctx, "There's no Job Manager defined. Won't be able to run the jobs.")
 
     def abort_before_start(self, job_id: str, fl_ctx: FLContext):
-        """Abort an unclaimed job; return its previous status or STARTING if startup is claimed."""
+        """Abort before launch and return the previous status, STARTING, or JOB_NOT_FOUND."""
         manager = fl_ctx.get_engine().job_def_manager
-        with self._start_lock:
-            if job_id in self._starting_jobs:
+        with self._get_job_start_lock(job_id), self._start_lock:
+            if self._starting_jobs.get(job_id) == RunStatus.DISPATCHED:
                 return self.STARTING
-            status = manager.get_job(job_id, fl_ctx).meta.get(JobMetaKey.STATUS)
+            job = manager.get_job(job_id, fl_ctx)
+            if job is None:
+                return self.JOB_NOT_FOUND
+            status = job.meta.get(JobMetaKey.STATUS)
             if status in (RunStatus.SUBMITTED, RunStatus.DISPATCHED):
                 manager.set_status(job_id, RunStatus.FINISHED_ABORTED, fl_ctx)
             return status
 
+    @contextmanager
+    def guard_job_deletion(self, job_id: str):
+        """Exclude admission of this job while the caller checks status and deletes it."""
+        with self._get_job_start_lock(job_id):
+            with self._start_lock:
+                can_delete = job_id not in self._starting_jobs
+            yield can_delete
+
+    def _get_job_start_lock(self, job_id: str):
+        with self._start_lock:
+            lock = self._job_start_locks.get(job_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._job_start_locks[job_id] = lock
+            return lock
+
+    def _cancel_pending_client_resources(self, engine, client_sites, job_id: str, fl_ctx: FLContext):
+        # Cancel pending reservations without freeing allocations of started clients.
+        try:
+            engine.cancel_client_resources(
+                {site: (True, info.token) for site, info in client_sites.items()},
+                {site: info.resource_requirements for site, info in client_sites.items()},
+                fl_ctx,
+            )
+        except Exception:
+            self.log_exception(fl_ctx, f"Failed to cancel resources for job {job_id}")
+
     @staticmethod
     def _check_job_status(job_manager, job_id, job_run_status, fl_ctx: FLContext):
         reload_job = job_manager.get_job(job_id, fl_ctx)
-        return reload_job.meta.get(JobMetaKey.STATUS) != job_run_status
+        return reload_job is None or reload_job.meta.get(JobMetaKey.STATUS) != job_run_status
 
     def stop(self):
         self.ask_to_stop = True
