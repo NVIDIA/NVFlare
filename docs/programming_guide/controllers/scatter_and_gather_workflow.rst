@@ -18,10 +18,10 @@ This behavior applies to every aggregator configured with ``ScatterAndGather`` a
 ``ScatterAndGatherScaffold``.
 
 While a round is open, the workflow passes every result to the aggregator, including a late result
-of an earlier round's task. Whether a result from another round is used is the aggregator's decision.
-The built-in aggregators compare the result's contribution-round cookie with the current round and
-discard a result that does not match. A custom aggregator that does not check the round receives
-such results, and may use them, for example to weigh an update by its staleness.
+of an earlier round's task. Aggregators define their own round policy.
+``InTimeAccumulateWeightedAggregator`` and ``CollectAndAssembleAggregator``, for example, reject a
+result when its contribution-round cookie differs from the current round. An aggregator that does
+not check the round may use such results, for example to weigh an update by its staleness.
 
 Abort, stop, and exception cleanup close acceptance without waiting for an active callback.
 Only normal aggregation waits for the workflow's acceptance lock, and that wait responds to abort or stop.
