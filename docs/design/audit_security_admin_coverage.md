@@ -237,6 +237,5 @@ The existing `peer_admin_authorization_test.py` runs a real administrator, serve
 and clients directly and through a relay. It inspects actual server/client audit
 files and verifies rejected origins and reference chains. The new
 `admin_download_audit_test.py` uses real communication endpoints for completed,
-failed, cancelled, and timed-out bounded transfers. Both live in
-`tests/integration_test/fast/`, which integration CI runs as one directory.
-Test workers and communication endpoints are cleaned up on failure.
+failed, cancelled, and timed-out bounded transfers. Test workers and
+communication endpoints are cleaned up on failure.
