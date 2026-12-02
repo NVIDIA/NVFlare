@@ -108,6 +108,10 @@ def validate_manifests(package, schema):
     require(cursor.get("logo") == package_plugin.PLUGIN_ICON, "Incorrect Cursor logo path")
 
     claude = manifests[".claude-plugin/plugin.json"]
+    # This skills-only plugin declares shared metadata, branding and skill discovery.
+    supported_fields = {*package_plugin.IDENTITY_FIELDS, "displayName", "icon", "skills"}
+    unsupported = sorted(claude.keys() - supported_fields)
+    require(not unsupported, f"Unsupported Claude manifest fields: {', '.join(unsupported)}")
     require(claude.get("skills", "./skills/") in ("./skills/", ["./skills/"]), "Claude skill discovery path differs")
     require(claude.get("displayName") == "NVIDIA FLARE", "Incorrect Claude displayName")
     require(claude.get("icon") == f"./{package_plugin.CLAUDE_ICON}", "Incorrect Claude directory icon path")
@@ -136,6 +140,13 @@ def verify_archive(archive, files, destination):
     return destination / package_plugin.PLUGIN_NAME
 
 
+def lint_packaged_skills(skills, report_path):
+    lint = run_v1_lints(skills)
+    report_path.write_text(json.dumps(lint, indent=2) + "\n")
+    require(lint["status"] == "ok", f"Packaged skill lint failed; see {report_path.name}")
+    return lint["summary"]["evaluation_case_count"]
+
+
 def run(output, schema_path):
     schema = load_schema(schema_path)
     files, metadata = package_plugin.collect_files(ROOT)
@@ -148,10 +159,7 @@ def run(output, schema_path):
 
     skills = package / "skills"
     require({p.parent.name for p in skills.glob("*/SKILL.md")} == set(package_plugin.SKILLS), "Skill inventory differs")
-    lint = run_v1_lints(skills)
-    (output / "skill-lint.json").write_text(json.dumps(lint, indent=2) + "\n")
-    require(lint["status"] == "ok", "Packaged skill lint failed; see skill-lint.json")
-    cases = sum(len(json.loads(suite.read_bytes())["evals"]) for suite in skills.glob("*/evals/evals.json"))
+    cases = lint_packaged_skills(skills, output / "skill-lint.json")
     docs = [p for p in package.rglob("*") if p.is_file() and p.suffix in (".md", ".html")]
     problems = check_relative_doc_links(docs, package)
     require(not problems, "Broken package links: " + "; ".join(f"{p.file_path}:{p.line}: {p.target}" for p in problems))

@@ -98,6 +98,40 @@ def test_stable_and_invalid_versions_cannot_label_a_development_artifact(snapsho
         builder.collect_files(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("ReviewCase.md", "reviewcase.md"),
+        ("Refs/a.md", "refs/b.md"),
+        ("Refs", "refs/b.md"),
+        ("refs/b.md", "refs"),
+        ("caf\u00e9.md", "cafe\u0301.md"),
+        ("Stra\u00dfe.md", "STRASSE.md"),
+    ],
+)
+def test_writer_rejects_colliding_paths_before_creating_output(snapshot, tmp_path, first, second):
+    directory = "skills/nvflare-autofl/references/"
+    first, second = directory + first, directory + second
+    snapshot[first] = (b"first file", "100644")
+    snapshot[second] = (b"second file", "100644")
+    files, metadata = builder.collect_files(tmp_path)
+    output = tmp_path / "builds" / "candidate"
+    with pytest.raises(ValueError, match="Conflicting package paths") as error:
+        builder.write_bundle(output, files, metadata)
+    assert repr(first) in str(error.value)
+    assert repr(second) in str(error.value)
+    assert not output.parent.exists()
+
+
+@pytest.mark.parametrize("name", ["refs/readme.md.", "refs /a.md", "refs/a?.md"])
+def test_writer_rejects_names_that_windows_would_rewrite(tmp_path, name):
+    output = tmp_path / "builds" / "candidate"
+    with pytest.raises(ValueError, match="cannot be extracted portably") as error:
+        builder.write_bundle(output, {name: (b"content", 0o644)}, {"plugin": "demo", "version": "1.0.0-dev.0"})
+    assert repr(name) in str(error.value)
+    assert not output.parent.exists()
+
+
 def test_reproducible_archive_contains_git_modes_and_hashes(snapshot, tmp_path):
     files, metadata = builder.collect_files(tmp_path)
     first = builder.write_bundle(tmp_path / "first", files, metadata)

@@ -21,7 +21,9 @@ import re
 import stat
 import subprocess
 import tempfile
+import unicodedata
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
 
 PLUGIN_NAME = "nvidia-nvflare"
@@ -115,10 +117,30 @@ def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
     return files, metadata
 
 
+def check_path_collisions(names: Iterable[str]) -> None:
+    """Reject aliases of files and directories on case-insensitive, normalizing filesystems."""
+    seen = {}
+    for name in names:
+        parts = name.split("/")
+        # Windows ZIP extraction rewrites these names, which can overwrite a different entry.
+        if any(c in name for c in '<>:"|?*') or any(part.endswith((".", " ")) for part in parts):
+            raise ValueError(f"Package path cannot be extracted portably: {name!r}")
+        for depth in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:depth])
+            folded = unicodedata.normalize("NFD", prefix).casefold()
+            key = unicodedata.normalize("NFD", folded)
+            # Identically spelled directories can be shared by many files.
+            entry = (prefix, prefix == name)
+            previous_entry, previous_name = seen.setdefault(key, (entry, name))
+            if previous_entry != entry:
+                raise ValueError(f"Conflicting package paths: {previous_name!r} and {name!r}")
+
+
 def write_bundle(output: Path, files: dict[str, tuple[bytes, int]], metadata: dict) -> Path:
     """Publish the complete directory and reproducible ZIP at a fresh output path."""
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"Choose a new output directory: {output}")
+    check_path_collisions(files)
     output.parent.mkdir(parents=True, exist_ok=True)
     archive_name = f"{metadata['plugin']}-{metadata['version']}.zip"
     with tempfile.TemporaryDirectory(dir=output.parent) as work:

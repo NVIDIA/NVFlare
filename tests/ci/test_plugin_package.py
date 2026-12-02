@@ -40,6 +40,8 @@ def package(tmp_path):
     [
         ("claude", "displayName", "", "Claude displayName"),
         ("claude", "icon", "./assets/nvidia.png", "Claude directory icon"),
+        ("claude", "agents", 42, "Unsupported Claude manifest fields: agents"),
+        ("claude", "displayNmae", "NVIDIA FLARE", "Unsupported Claude manifest fields: displayNmae"),
         ("cursor", "displayName", None, "Cursor displayName"),
         ("cursor", "logo", "../assets/nvidia.png", "Cursor logo"),
         ("cursor", "skills", "../skills", "Cursor skill discovery"),
@@ -91,6 +93,21 @@ def test_schema_is_pinned_before_reading_it(tmp_path):
     substitute.write_text("{}")
     with pytest.raises(ValueError, match="schema checksum"):
         ci_check.load_schema(substitute)
+
+
+@pytest.mark.parametrize("wrapped", [True, False], ids=["evals-object", "top-level-list"])
+def test_packaged_skill_case_count_uses_both_supported_suite_formats(tmp_path, wrapped):
+    skills = tmp_path / "skills"
+    member = skills / "nvflare-fed-stats"
+    shutil.copytree(ci_check.ROOT / "skills" / member.name, member)
+    suite = member / "evals" / "evals.json"
+    source = json.loads(suite.read_bytes())
+    cases = source["evals"] if isinstance(source, dict) else source
+    suite.write_text(json.dumps({"evals": cases} if wrapped else cases))
+
+    count = ci_check.lint_packaged_skills(skills, tmp_path / "skill-lint.json")
+
+    assert count == len(cases) > 0
 
 
 @pytest.mark.parametrize(
