@@ -57,6 +57,10 @@ def cleanup_active_disk_tensor_downloads(reason: str = "download aborted", root_
             consumer.cleanup(cancel_reason=reason)
 
 
+def _serialize_tensor(key: str, tensor: torch.Tensor) -> bytes:
+    return save_tensors({key: tensor.contiguous()})
+
+
 class TensorDownloadable(CacheableObject):
     """Downloadable over a dict of tensors or disk-backed lazy tensor refs."""
 
@@ -89,7 +93,7 @@ class TensorDownloadable(CacheableObject):
         if isinstance(tensor, _LazyRef):
             reader = self._get_reader(tensor)
             tensor = reader.get_tensor(tensor.key)
-        return save_tensors({key: tensor})
+        return _serialize_tensor(key, tensor)
 
     def _get_reader(self, ref: _LazyRef):
         # Use pread to reuse the file and header without retaining a full-model memory mapping.
@@ -123,7 +127,7 @@ class TensorDownloadable(CacheableObject):
             if isinstance(base_obj[key], _LazyRef):
                 # Avoid retaining another tensor or serialized payload ahead of the receiver.
                 return
-            future = stream_thread_pool.submit(save_tensors, {key: base_obj[key]})
+            future = stream_thread_pool.submit(_serialize_tensor, key, base_obj[key])
             if future:
                 self._prefetch_futures[index] = future
 
