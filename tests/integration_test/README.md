@@ -18,23 +18,23 @@ export GRPC_ENABLE_FORK_SUPPORT=False
 
 ## Run
 
-Direct pytest suites are grouped by expected CI cadence:
+Direct pytest suites are grouped by cost and setup. `fast/` suites need no extra setup and
+take seconds to about a minute per scenario. `slow/` suites are long, or need extra setup
+such as GPUs, the federated XGBoost wheel, or dataset downloads.
 
 The Dashboard browser suite, `fast/dashboard_validation_ui_test.py`, runs against the shipped static pages
-and an isolated live Flask backend. Premerge runs the suite with Playwright on Ubuntu 24.04 and
-Python 3.12, using the runner's preinstalled Google Chrome. To reproduce the CI run locally, install
-Google Chrome and run these commands from the repository root.
+and an isolated live Flask backend. It needs Playwright and a browser, and skips when Playwright is not
+installed. To run it with an installed Google Chrome, run these commands from the repository root.
 
 ```bash
 python -m pip install playwright==1.64.1
 NVFLARE_TEST_BROWSER_CHANNEL=chrome python -m pytest -q -rs tests/integration_test/fast/dashboard_validation_ui_test.py
 ```
 
-For a local run with Playwright-managed Chromium, run `python -m playwright install chromium` and leave
+For a run with Playwright-managed Chromium, run `python -m playwright install chromium` and leave
 `NVFLARE_TEST_BROWSER_CHANNEL` unset when running pytest. The browser suite covers Org Admin signup,
 pending site registration, user/site approval, encrypted kit downloads, and correction of rejected form
-values. `fast/dashboard_kit_test.py` checks real provisioning/system ZIP execution in the shared
-process-contract matrix, preserving the former unit test's OS/Python coverage.
+values. `fast/dashboard_kit_test.py` checks real provisioning/system ZIP execution.
 
 ```bash
 cd tests/integration_test
@@ -98,8 +98,8 @@ does not provide a second local wrapper script.
 The integration tests have these main entry paths:
   - The integration tests entry file is `tests/integration_test/system_test.py`.
     It reads the selected system-test config group from `./test_configs.yml`.
-  - The premerge pytest entry points live under `tests/integration_test/fast/`.
-  - The nightly pytest entry points live under `tests/integration_test/slow/`.
+  - Pytest suites that need no extra setup live under `tests/integration_test/fast/`.
+  - Long pytest suites, and ones that need extra setup, live under `tests/integration_test/slow/`.
   - Helper scripts used by test setup commands live under `tests/integration_test/tools/`.
 
 `test_configs.yml` is only for `system_test.py` configuration. Direct pytest suites should be
@@ -262,8 +262,8 @@ tests/integration_test/
 ```
 
 - test_configs.yml: `system_test.py` config selector only
-- fast: premerge pytest suites
-- slow: nightly pytest suites
+- fast: pytest suites that need no extra setup
+- slow: long pytest suites and ones that need extra setup
 - system_test.py: config-driven integration test runner
 - tools: helper scripts used by integration test setup commands
 - src: source codes for the integration test system:

@@ -9,8 +9,8 @@ file's location is not evidence that new cases belong there.
 | Location | What belongs here | Examples |
 | --- | --- | --- |
 | `tests/unit_test/` | Component behavior and policy in one interpreter, with external boundaries controlled by the test. | Deadline decisions with a fake clock/process; config validation; aggregation math; serialization; cancellation after a fake request handler has entered. |
-| `tests/integration_test/fast/` | Small, bounded interactions across real runtime boundaries, run as one directory by integration CI. | Interpreter/CLI startup and exit; process trees and reaping; IPC; live Cells, sockets, or mTLS; distributed ranks; a minimal workflow across components. |
-| `tests/integration_test/slow/` | Integration scenarios whose duration or resource/dependency needs require nightly or dedicated CI. | Extended federated training; large models/data; expensive provisioning; GPU scenarios; scenarios requiring downloads or specialized environments. |
+| `tests/integration_test/fast/` | Bounded interactions across real runtime boundaries that need no extra setup; each scenario takes seconds to about a minute. | Interpreter/CLI startup and exit; process trees and reaping; IPC; live Cells, sockets, or mTLS; distributed ranks; a minimal workflow across components. |
+| `tests/integration_test/slow/` | Long integration scenarios, or ones that need extra setup such as GPUs, the federated XGBoost wheel, or dataset downloads. | Extended federated training; large models/data; expensive provisioning; GPU scenarios; scenarios requiring downloads or specialized environments. |
 
 Short runtime does not make a process or transport lifecycle test a unit test.
 Executing a real Bash script or Python CLI is an integration test even when
