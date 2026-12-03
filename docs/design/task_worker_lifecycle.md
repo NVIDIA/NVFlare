@@ -45,7 +45,7 @@ adopting an existing job and its workers after CP restarts, not starting a new C
 | Kubernetes | `job` | No; resident CJ Pod retains its allocation | With persistent jobs PVC and confirmed shutdown | Not provided | Application checkpoint restore after eligible CJ replacement |
 | Kubernetes | `task` | Yes, after worker Pod settlement | After confirmed CJ and worker shutdown | Not provided | Worker loss triggers CJ recovery; application restores its checkpoint |
 | Slurm | `job` | No; resident CJ allocation retains its resources | Conditional on confirmed allocation exit and recovery gates | Not provided | Application checkpoint restore after eligible CJ replacement |
-| Slurm | `task` (draft) | Designed per task allocation; native qualification required | Disabled in the draft; CP retains task cleanup | Not provided | Not implemented |
+| Slurm | `task` | Yes, after worker allocation settlement | After confirmed CJ exit and settled workers | Not provided | Worker loss triggers CJ recovery; application restores its checkpoint |
 
 Resident recovery relies on a live CP/server and a valid client registration.
 Restoring partial progress on the original assignment additionally needs a
@@ -191,8 +191,6 @@ Resource resolution has explicit boundaries:
   resource settings remain a compatibility fallback when the matching launcher
   block is absent; legacy/native GPU counts must remain consistent.
 - Submission preserves `@default`/`@ALL` through CLI preparation and serialization.
-  Server-side lifetime inspection does not resolve unrelated client environment
-  variables or open client HOCON includes. Declare the root lifetime literally.
 
 Kubernetes enforces each worker's Pod requests/limits. Two CPU CJs at the same site
 can stay resident while their workers successively use one available GPU.
@@ -285,6 +283,7 @@ policy or task state. A Kubernetes site can configure:
     "worker_timeout": 600,
     "settlement_timeout": 10,
     "poll_interval": 0.05,
+    "poll_read_retry_timeout": 30,
     "finalization_timeout": 30,
     "artifact_cleanup": "receipt"
   }
@@ -474,7 +473,9 @@ cannot add a second full jobs-claim mount. Site seccomp/supplemental-group setti
 are preserved while required nonroot/no-escalation settings are enforced. CJ and
 workers receive no Kubernetes API token. This profile does not allocate per-job
 UIDs/claims or isolate worker access from files already inside its own job subtree.
-Additional CJ dataset volumes are not automatically inherited by task workers.
+CP applies the study runtime's datasets and secrets directly to task workers.
+The CJ's Pod template configures its own environment and placement, while
+the study's worker scheduling settings control placement of task pods.
 
 Persistent job subtrees are retained after success as well as failure. Operators
 budget capacity, archive and remove them only after the job, runtimes, in-flight
@@ -495,10 +496,25 @@ Elapsed deadlines use a monotonic clock; wall-clock timestamps are diagnostic.
 | `worker_timeout` | Optional absolute whole-worker lifetime, including queueing and artifact I/O; a job may shorten it. |
 | `result_wait_timeout` | Client API application execution through script exit/finalizers; framework result serialization pauses this deadline. |
 | `finalization_timeout` | Finite post-staging application finalization bound, default 30 seconds. Later checkpoint sealing and publication remain subject to the absolute worker deadline. |
+| `poll_read_retry_timeout` | Site-owned grace period for consecutive transient progress/completion read failures, default 30 seconds. Must be finite and nonnegative; zero disables retries across polls. |
 | `settlement_timeout` | Supervisor's bounded wait for terminal execution to settle, default 10 seconds; expiry fences further attempts and retains ownership/evidence. |
 | `cleanup_timeout` | Kubernetes cleanup-call bound; CP can continue reconciliation after CJ exits. |
 
 Resident job-mode Kubernetes `pending_timeout` remains a separate existing policy.
+The regular-file opener keeps a fixed 250 ms retry-wait budget for
+`EAGAIN`/`EWOULDBLOCK`. If a polling read is still unavailable, the supervisor
+yields between attempts within `poll_read_retry_timeout`. Only a fully successful
+polling pass resets this grace period. Cancellation and known worker/application
+deadlines still apply; an unreadable marker does not become a missing marker or
+restart an observed deadline. Tune the site setting for the shared filesystem.
+The longer grace period applies to progress/completion polling, not bootstrap
+or final payload reads, and does not qualify additional filesystem configurations.
+
+For parent-owned cleanup, a readable completion is preserved when a scheduler
+poll or settlement wait exhausts the execution deadline. Result validation
+continues while the parent retains any unconfirmed native cleanup. Missing or
+temporarily unreadable completions still follow the execution deadline checks.
+
 Exceeding a deadline does not prove settlement. The supervisor has no reset or
 automatic physical retry after unconfirmed settlement. CP crash/restart, permanent
 node loss or missing finalizer evidence requires operator reconciliation after

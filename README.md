@@ -24,7 +24,8 @@ site keeps control of its data and local execution.
 [![pypi](https://badge.fury.io/py/nvflare.svg)](https://badge.fury.io/py/nvflare)
 [![pyversion](https://img.shields.io/pypi/pyversions/nvflare.svg)](https://badge.fury.io/py/nvflare)
 [![downloads](https://static.pepy.tech/badge/nvflare)](https://pepy.tech/project/nvflare)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/NVIDIA/NVFlare)
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/NVIDIA/NVFlare)
+[![NVIDIA Verified Plugin](https://img.shields.io/badge/NVIDIA-Verified%20Plugin-76B900?style=flat&logo=nvidia&logoColor=white)](https://github.com/NVIDIA/skills#plugin-catalog)
 
 ## What is NVIDIA FLARE?
 
@@ -97,6 +98,30 @@ and inspect its results. If you use a released package, select its version in th
 matching example README for dependencies, commands, and troubleshooting. The `nvflare examples` command requires
 NVFLARE 2.10.0 or later, or a development installation from `main`.
 
+## Install the NVIDIA Verified Plugin
+
+The `nvidia-nvflare` plugin bundles nine skills for working with NVIDIA FLARE. Use it to convert a training script
+into a federated job, compute federated statistics, or diagnose a failed run.
+
+**Claude Code** — Run these commands in a Claude Code session.
+
+```text
+/plugin marketplace add NVIDIA/skills
+/plugin install nvidia-nvflare@nvidia-official
+```
+
+**Codex** — Run these commands in your terminal.
+
+```bash
+codex plugin marketplace add NVIDIA/skills
+codex plugin add nvidia-nvflare@nvidia-official
+```
+
+**Cursor** — Install `nvidia-nvflare` from the [Cursor Marketplace](https://cursor.com/marketplace) or add the
+`NVIDIA/skills` marketplace in Cursor.
+
+See the [NVIDIA Skills documentation](https://docs.nvidia.com/skills) for more about verified plugins.
+
 ## Choose your path
 
 Start with the guide for the concept and supported workflow, then use a maintained example as the runnable reference.
@@ -110,7 +135,7 @@ Start with the guide for the concept and supported workflow, then use a maintain
 | Learn a specific NVIDIA FLARE feature interactively | [Feature Tutorials](https://nvflare.readthedocs.io/en/main/tutorials.html#feature-tutorials) | [Simulator](./examples/tutorials/flare_simulator.ipynb), [Recipe](./examples/tutorials/job_recipe.ipynb), or [logging](./examples/tutorials/logging.ipynb) notebook |
 | Follow structured NVIDIA FLARE training | [Tutorials and training](https://nvflare.readthedocs.io/en/main/tutorials.html) | [Self-paced curriculum](./examples/tutorials/self-paced-training/README.md) or [NVIDIA DLI introductory course](https://learn.nvidia.com/courses/course-detail?course_id=course-v1:DLI+S-FX-28+V1) |
 | Validate POC and production environments | [Deployment guide](https://nvflare.readthedocs.io/en/main/user_guide/admin_guide/deployment/overview.html) | [Hello PyTorch environment example](./examples/advanced/hello-pt-environments/README.md) |
-| Add privacy and governance controls | [Security overview](https://nvflare.readthedocs.io/en/main/system_architecture/security_overview.html) | [DP](./examples/hello-world/hello-dp/README.md), [HE](./examples/advanced/cifar10/pt/cifar10-real-world/cifar10_fedavg_he/README.md), [PSI](./examples/advanced/psi/user_email_match/README.md), [confidential computing](./examples/advanced/cc_provision/README.md), or [site policies](./examples/advanced/federated-policies/README.rst) |
+| Add privacy and governance controls | [Security overview](https://nvflare.readthedocs.io/en/main/system_architecture/security_overview.html) | [DP](./examples/hello-world/hello-dp/README.md), [HE](./examples/advanced/cifar10/pt/cifar10-real-world/cifar10_fedavg_he/README.md), [PSI](./examples/advanced/psi/user_email_match/README.md), [confidential computing](./examples/advanced/cvm_builder/README.md), or [site policies](./examples/advanced/federated-policies/README.rst) |
 
 Use the [NVIDIA FLARE website](https://nvidia.github.io/NVFlare) to discover tutorials, examples, research, webinars,
 and events. The [documentation](https://nvflare.readthedocs.io/en/main/) provides the authoritative guides. After

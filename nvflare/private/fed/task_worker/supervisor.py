@@ -20,12 +20,13 @@ them here. This module neither participates in federation nor dispatches events.
 Workers share the site's UID and filesystem; this is not a sandbox.
 """
 
+import errno
 import json
 import math
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
 from nvflare.apis.fl_constant import ReturnCode, TaskResultReceipt
@@ -51,9 +52,10 @@ class TaskSupervisorOptions:
     worker_timeout: Optional[float] = None
     settlement_timeout: float = 10.0
     poll_interval: float = 0.05
+    poll_read_retry_timeout: float = 30.0
 
     def __post_init__(self):
-        for name in ("worker_timeout", "settlement_timeout", "poll_interval"):
+        for name in ("worker_timeout", "settlement_timeout", "poll_interval", "poll_read_retry_timeout"):
             value = getattr(self, name)
             if name == "worker_timeout" and value is None:
                 continue
@@ -62,10 +64,28 @@ class TaskSupervisorOptions:
                 or not isinstance(value, (int, float))
                 or not math.isfinite(value)
                 or value < 0
-                or (name != "worker_timeout" and value == 0)
+                or (name in ("settlement_timeout", "poll_interval") and value == 0)
             ):
-                bound = "nonnegative" if name == "worker_timeout" else "positive"
+                bound = "positive" if name in ("settlement_timeout", "poll_interval") else "nonnegative"
                 raise ValueError(f"invalid {name}: expected a finite {bound} number")
+
+
+class _PollReadPending(Exception):
+    """A transient artifact read must yield to the supervisor's next poll."""
+
+    def __init__(self, error, started):
+        self.error = error
+        self.started = started
+
+
+def _read_for_poll(reader):
+    started = time.monotonic()
+    try:
+        return reader()
+    except OSError as error:
+        if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+            raise
+        raise _PollReadPending(error, started) from error
 
 
 @dataclass(frozen=True)
@@ -92,14 +112,20 @@ class _Attempt:
     releasing: bool = False
     released: bool = False
     result_readers: int = 0
+    resource_registered: bool = False
+    resource_record: Optional[dict] = None
+    launch_called: bool = False
+    resource_unresolved: bool = False
+    cleanup_delegated: bool = False
 
 
 class TaskSupervisor:
     """Own one active physical attempt; retain failed or unresolved evidence.
 
     Instances have one job lifetime. ``end_run`` permanently closes admission.
-    Unconfirmed settlement permanently fences this instance, even if a later
-    cleanup succeeds. There is no reset or automatic physical retry.
+    Strict backends fence this instance after unconfirmed settlement. A
+    parent-owned backend can instead retain native cleanup separately after
+    a valid application completion. There is no automatic physical retry.
 
     Default cleanup follows confirmed settlement, a decoded successful result
     and terminal receipt/closure. Uploads use the decoded in-memory result.
@@ -107,10 +133,11 @@ class TaskSupervisor:
     supervisor diagnostics remain after payload release in either case.
     """
 
-    def __init__(self, *, retain_artifacts: bool = False):
+    def __init__(self, *, retain_artifacts: bool = False, resource_reducer=None):
         if not isinstance(retain_artifacts, bool):
             raise TypeError("retain_artifacts must be bool")
         self._retain_artifacts = retain_artifacts
+        self._resource_reducer = resource_reducer
         self._execution_lock = threading.Lock()
         self._state_lock = threading.RLock()
         self._diagnostic_lock = threading.Lock()
@@ -121,6 +148,19 @@ class TaskSupervisor:
         self._settlement_unconfirmed = False
         self._issues = []
 
+    def _resource_call(self, method, *args, **kwargs):
+        if self._resource_reducer is None:
+            return None
+        try:
+            return getattr(self._resource_reducer, method)(*args, **kwargs)
+        except Exception:
+            # Optional observations never change training or settlement.
+            try:
+                self._resource_reducer.mark_incomplete()
+            except Exception:
+                pass
+        return None
+
     @property
     def settlement_unconfirmed(self) -> bool:
         with self._state_lock:
@@ -128,7 +168,7 @@ class TaskSupervisor:
 
     @property
     def owns_execution(self) -> bool:
-        """Staging/launch or physical execution is still outstanding."""
+        """This supervisor still owns staging, launch or physical execution."""
         with self._state_lock:
             return self._active is not None and not self._active.settled
 
@@ -167,6 +207,10 @@ class TaskSupervisor:
             raise TaskSettlementError("task execution settlement is unconfirmed", status)
         with self._state_lock:
             attempt.settled = True
+            late_resources = attempt.resource_unresolved
+            attempt.resource_unresolved = False
+        if late_resources:
+            self._resource_call("settle", attempt.identity, attempt.resource_record, started=True, settled=True)
         return status
 
     def _cancel(self, attempt):
@@ -223,6 +267,9 @@ class TaskSupervisor:
             raise TypeError("input_payload and abort_signal must be Shareable and Signal")
         if not isinstance(launcher, TaskLauncherSpec):
             raise TypeError("launcher must be a TaskLauncherSpec")
+        parent_cleanup = launcher.completion_requires_settlement is False
+        if parent_cleanup and getattr(launcher, "cleanup_owned_by_parent", False) is not True:
+            raise ValueError("completion before settlement requires a parent cleanup owner")
         if not isinstance(store, FileTaskArtifactStore):
             raise TypeError("store must be a FileTaskArtifactStore")
         if os.path.realpath(bootstrap.artifact_root) != store.root_dir:
@@ -248,6 +295,10 @@ class TaskSupervisor:
                 attempt = _Attempt(identity, store, runtime_root)
                 self._attempts[identity] = attempt
                 self._active = attempt
+            attempt.resource_registered = self._resource_call("register", identity) is True
+            # The runtime owner enables reporting only after reserving its budget.
+            # This is private bootstrap state, not a job or operator setting.
+            bootstrap = replace(bootstrap, resource_reporting=attempt.resource_registered)
             store.create_attempt(identity)
             store.write_input(identity, input_payload)
             bootstrap_path = store.bootstrap_path(identity)
@@ -259,6 +310,7 @@ class TaskSupervisor:
                 attempt.failed = True
                 return TaskSupervisorOutcome(identity=identity, aborted=True)
             try:
+                attempt.launch_called = True
                 handle = launcher.launch_task(request)
             except TaskLaunchError as e:
                 # Acquiring a handle is ownership, including post-spawn errors.
@@ -271,10 +323,10 @@ class TaskSupervisor:
             self._diagnostic(attempt, "launched", execution_id=handle.execution_id, supervisor_pid=os.getpid())
             if handle.request.identity != launch_identity:
                 raise ValueError("launcher handle does not match owned task attempt identity")
-            status = self._wait(attempt, abort_signal, options, deadline_provider)
+            status = self._wait(attempt, abort_signal, options, deadline_provider, parent_cleanup=parent_cleanup)
             self._diagnostic(
                 attempt,
-                "settled",
+                "completed" if parent_cleanup else "settled",
                 execution_id=handle.execution_id,
                 exit_code=status.exit_code,
                 termination_signal=status.termination_signal,
@@ -284,10 +336,10 @@ class TaskSupervisor:
             if self._aborted(attempt, abort_signal):
                 attempt.failed = True
                 return TaskSupervisorOutcome(identity=identity, aborted=True, execution_status=status)
-            # Only a settled execution can authorize reading its completion.
-            # A later process failure cannot erase a fully verified completion.
-            # Keep abnormal-exit and post-publication failure artifacts anyway.
-            attempt.failed |= not status.succeeded or os.path.lexists(
+            # A parent-owned backend may hand off the immutable completion
+            # before scheduler cleanup is confirmed. Verify its payload before
+            # acknowledging it or permitting the next assignment.
+            attempt.failed |= (not parent_cleanup and not status.succeeded) or os.path.lexists(
                 os.path.join(store.attempt_dir(identity), "failure.json")
             )
             try:
@@ -295,6 +347,9 @@ class TaskSupervisor:
             except IncompleteTaskArtifactError as e:
                 failure = store.read_failure(identity)
                 if failure is not None:
+                    diagnostics = failure.get("diagnostics")
+                    if isinstance(diagnostics, dict):
+                        attempt.resource_record = diagnostics.get("resource_stats")
                     raise RuntimeError(
                         f"task worker {identity.attempt_id} failed: {failure['error_type']}: {failure['message']} "
                         f"(diagnostics: {store.attempt_dir(identity)})"
@@ -305,12 +360,18 @@ class TaskSupervisor:
                         f"{status.failure_reason or status.termination_signal or status.exit_code} "
                         f"(diagnostics: {store.attempt_dir(identity)})"
                     ) from e
+                if status.failure_reason:
+                    raise IncompleteTaskArtifactError(
+                        f"task worker {identity.attempt_id} failed: {status.failure_reason} "
+                        f"(diagnostics: {store.attempt_dir(identity)})"
+                    ) from e
                 raise
             if completion.identity != identity:
                 raise ValueError("task completion identity does not match owned attempt")
             worker_pid = getattr(handle, "process_group_id", None)
             if worker_pid is not None and completion.worker_pid != worker_pid:
                 raise ValueError("task completion worker PID does not match launched process")
+            attempt.resource_record = completion.to_dict()["diagnostics"].get("resource_stats")
             with self._state_lock:
                 if self._aborted(attempt, abort_signal):
                     attempt.failed = True
@@ -319,6 +380,11 @@ class TaskSupervisor:
                 attempt.completion = completion
                 attempt.failed |= result.get_return_code(default=ReturnCode.OK) != ReturnCode.OK
             self._diagnostic(attempt, "validated", worker_pid=completion.worker_pid, worker_ppid=completion.worker_ppid)
+            if parent_cleanup:
+                status = self._finish_parent_cleanup(attempt, status, options.settlement_timeout)
+                if self._aborted(attempt, abort_signal):
+                    attempt.failed = True
+                    return TaskSupervisorOutcome(identity, aborted=True, execution_status=status)
             return TaskSupervisorOutcome(identity, result, completion, execution_status=status)
         except BaseException as e:
             if attempt is not None:
@@ -328,8 +394,18 @@ class TaskSupervisor:
                     self._cancel(attempt)
             raise
         finally:
+            if attempt is not None and attempt.resource_registered:
+                with self._state_lock:
+                    attempt.resource_unresolved = attempt.launch_called and not attempt.settled
+                self._resource_call(
+                    "settle",
+                    attempt.identity,
+                    attempt.resource_record,
+                    started=True if attempt.handle is not None else (None if attempt.launch_called else False),
+                    settled=attempt.settled,
+                )
             with self._state_lock:
-                if attempt is not None and (attempt.handle is None or attempt.settled):
+                if attempt is not None and (attempt.handle is None or attempt.settled or attempt.cleanup_delegated):
                     if not self._settlement_unconfirmed:
                         self._active = None
             self._execution_lock.release()
@@ -339,40 +415,133 @@ class TaskSupervisor:
         with self._state_lock:
             return self._stopping or attempt.cancel_requested.is_set() or abort_signal.triggered
 
-    def _wait(self, attempt, abort_signal, options, deadline_provider=None):
+    def _finish_parent_cleanup(self, attempt, status, timeout):
+        """Wait once, then keep the result and leave native cleanup with CP."""
+        detail = None
+        try:
+            observed = attempt.handle.wait_for_settlement(timeout=timeout)
+            if not isinstance(observed, TaskExecutionStatus):
+                raise TypeError("invalid native cleanup status")
+            if observed.settled and observed.phase != TaskExecutionPhase.TERMINAL:
+                raise ValueError("nonterminal native cleanup cannot be settled")
+            status = observed
+            attempt.settled = status.settled and status.phase == TaskExecutionPhase.TERMINAL
+        except Exception as error:
+            detail = str(error)
+        # CP acquired ownership during launch; a lost acknowledgement cannot
+        # erase it. Notification is idempotent and never declares settlement.
+        attempt.cleanup_delegated = True
+        try:
+            attempt.handle.result_received()
+        except Exception as error:
+            detail = f"result acknowledgement unavailable: {error}"
+        if not attempt.settled or detail:
+            message = f"task cleanup unconfirmed for {attempt.handle.execution_id}; CP retains cleanup"
+            if detail:
+                message += f": {detail}"
+            with self._state_lock:
+                self._issues.append(("warning", message))
+            self._diagnostic(attempt, "cleanup_unconfirmed", execution_id=attempt.handle.execution_id, detail=detail)
+        return status
+
+    @staticmethod
+    def _completion_available(attempt):
+        try:
+            attempt.store.read_completion(attempt.identity)
+        except FileNotFoundError:
+            return False
+        except IncompleteTaskArtifactError as error:
+            if not isinstance(error.__cause__, FileNotFoundError):
+                raise
+            return False
+        return True
+
+    def _wait(self, attempt, abort_signal, options, deadline_provider=None, *, parent_cleanup=False):
+        """Poll through transient artifact failures without restarting task deadlines."""
         deadline = None if options.worker_timeout is None else time.monotonic() + options.worker_timeout
+        caller_deadline = None
+        read_retry_deadline = None
+        last_read_error = None
+
+        def remaining_time():
+            execution_deadline = deadline
+            if caller_deadline is not None:
+                execution_deadline = caller_deadline if deadline is None else min(deadline, caller_deadline)
+            remaining = None if execution_deadline is None else execution_deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                self._cancel(attempt)
+                raise TimeoutError("task worker timed out")
+            return remaining
+
+        def completion_available():
+            return _read_for_poll(lambda: self._completion_available(attempt))
+
         while True:
             if self._aborted(attempt, abort_signal):
                 return self._cancel(attempt)
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if deadline_provider is not None:
-                caller_deadline = deadline_provider()
-                if caller_deadline is not None:
-                    if (
+            if read_retry_deadline is not None:
+                remaining_time()
+                if time.monotonic() >= read_retry_deadline:
+                    raise last_read_error from None
+            try:
+                if deadline_provider is not None:
+                    # Assignment happens only on a successful read. Keep the last
+                    # known deadline when the current markers cannot be read.
+                    caller_deadline = _read_for_poll(deadline_provider)
+                    if caller_deadline is not None and (
                         isinstance(caller_deadline, bool)
                         or not isinstance(caller_deadline, (int, float))
                         or not math.isfinite(caller_deadline)
                     ):
                         raise ValueError("caller execution deadline must be finite or None")
-                    caller_remaining = caller_deadline - time.monotonic()
-                    remaining = caller_remaining if remaining is None else min(remaining, caller_remaining)
-            if remaining is not None and remaining <= 0:
-                self._cancel(attempt)
-                raise TimeoutError("task worker timed out")
-            status = attempt.handle.poll()
-            if status.phase == TaskExecutionPhase.TERMINAL:
-                timeout = (
-                    options.settlement_timeout if remaining is None else min(options.settlement_timeout, remaining)
-                )
-                try:
-                    status = attempt.handle.wait_for_settlement(timeout=timeout)
-                except TimeoutError:
-                    self._cancel(attempt)
-                    raise
-                except TaskSettlementError:
-                    self._fence(attempt)
-                    raise
-                return self._confirm_settlement(attempt, status)
+                if self._aborted(attempt, abort_signal):
+                    return self._cancel(attempt)
+                remaining = remaining_time()
+                status = attempt.handle.poll()
+                if parent_cleanup:
+                    available = completion_available()
+                    # Keep a readable completion when a slow poll crosses the
+                    # deadline. Failed read retries enforce deadlines below.
+                    if available:
+                        return status
+                if self._aborted(attempt, abort_signal):
+                    return self._cancel(attempt)
+                remaining = remaining_time()
+                if status.phase == TaskExecutionPhase.TERMINAL:
+                    timeout = (
+                        options.settlement_timeout if remaining is None else min(options.settlement_timeout, remaining)
+                    )
+                    try:
+                        status = attempt.handle.wait_for_settlement(timeout=timeout)
+                    except Exception as error:
+                        # Completion may have been published while the scheduler
+                        # wait was in progress. Preserve it before fencing failure.
+                        if parent_cleanup and completion_available():
+                            return status
+                        if isinstance(error, TimeoutError):
+                            self._cancel(attempt)
+                        elif isinstance(error, TaskSettlementError):
+                            self._fence(attempt)
+                        raise
+                    if parent_cleanup and completion_available():
+                        return status
+                    return self._confirm_settlement(attempt, status)
+            except _PollReadPending as pending:
+                if self._aborted(attempt, abort_signal):
+                    return self._cancel(attempt)
+                remaining = remaining_time()
+                last_read_error = pending.error
+                if read_retry_deadline is None:
+                    read_retry_deadline = pending.started + options.poll_read_retry_timeout
+                retry_remaining = read_retry_deadline - time.monotonic()
+                if retry_remaining <= 0:
+                    raise pending.error from None
+                remaining = retry_remaining if remaining is None else min(remaining, retry_remaining)
+            else:
+                # Only a complete successful polling pass starts a fresh grace
+                # period; successful reads before another failure do not reset it.
+                read_retry_deadline = None
+                last_read_error = None
             attempt.cancel_requested.wait(
                 options.poll_interval if remaining is None else min(options.poll_interval, remaining)
             )
@@ -413,14 +582,14 @@ class TaskSupervisor:
         return TaskSupervisorOutcome(identity, self.read_saved_result(identity), completion)
 
     def read_saved_result(self, identity: TaskAttemptIdentity) -> Shareable:
-        """Re-read a settled result without launching or replaying worker side effects."""
+        """Re-read a validated result without repeating worker side effects."""
         with self._state_lock:
             attempt = self._attempts.get(identity)
             if (
                 self._stopping
                 or self._settlement_unconfirmed
                 or attempt is None
-                or not attempt.settled
+                or not (attempt.settled or attempt.cleanup_delegated)
                 or not attempt.validated
                 or attempt.releasing
                 or attempt.released

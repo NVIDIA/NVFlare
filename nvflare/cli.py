@@ -18,8 +18,6 @@ import os
 import sys
 import traceback
 
-from pyhocon import ConfigFactory as CF
-
 from nvflare.cli_exception import CLIException
 from nvflare.cli_unknown_cmd_exception import CLIUnknownCmdException
 from nvflare.dashboard.cli import define_dashboard_parser, handle_dashboard
@@ -39,16 +37,15 @@ from nvflare.tool.package.package_cli import def_package_cli_parser, handle_pack
 from nvflare.tool.poc.poc_commands import def_poc_parser, handle_poc_cmd
 from nvflare.tool.preflight_check import check_packages, define_preflight_check_parser
 from nvflare.tool.recipe.recipe_cli import def_recipe_parser, handle_recipe_cmd
+from nvflare.tool.resources.resources_cli import def_resources_cli_parser, handle_resources_cmd
 from nvflare.tool.study.study_cli import def_study_cli_parser, handle_study_cmd
 from nvflare.tool.system.system_cli import def_system_cli_parser, handle_system_cmd
 from nvflare.utils.cli_utils import (
     CONFIG_VERSION,
     CURRENT_CONFIG_VERSION,
-    backup_hidden_config_file,
     create_poc_workspace_config,
-    find_startup_kit_config_keys,
+    get_config_value,
     load_hidden_config_state,
-    remove_startup_kit_config_keys,
     save_config,
 )
 
@@ -59,6 +56,7 @@ CMD_SIMULATOR = "simulator"
 CMD_DASHBOARD = "dashboard"
 CMD_AUTHZ_PREVIEW = "authz-preview"
 CMD_JOB = "job"
+CMD_RESOURCES = "resources"
 CMD_RECIPE = "recipe"
 CMD_CONFIG = "config"
 CMD_CERT = "cert"
@@ -207,24 +205,12 @@ def handle_config_cmd(args):
     )
 
     config_file_path, loaded_config, _migration_needed = load_hidden_config_state()
-    nvflare_config = loaded_config or CF.parse_string("{}")
+    nvflare_config = loaded_config or {}
     requested_startup_kit = getattr(args, "startup_kit_dir", None)
     requested_poc_workspace = args.poc_workspace_dir
 
     if requested_startup_kit is None and requested_poc_workspace is None:
-        # Read-only: print existing config
-        poc_workspace_dir = None
-        if nvflare_config:
-            poc_workspace_dir = nvflare_config.get("poc.workspace", None) or nvflare_config.get(
-                "poc_workspace.path", None
-            )
-        active_startup_kit = nvflare_config.get("startup_kits.active", None) if nvflare_config else None
-        data = {
-            "config_file": config_file_path,
-            "poc_workspace_dir": poc_workspace_dir,
-            "active_startup_kit": active_startup_kit,
-        }
-        output_ok(data)
+        output_ok(_config_summary(config_file_path, nvflare_config))
         return
 
     try:
@@ -242,34 +228,21 @@ def handle_config_cmd(args):
                 "use 'nvflare poc config --pw <poc-workspace-dir>'."
             )
             nvflare_config = create_poc_workspace_config(nvflare_config, requested_poc_workspace)
-        removed_startup_kit_keys = find_startup_kit_config_keys(nvflare_config)
-        nvflare_config = remove_startup_kit_config_keys(nvflare_config)
     except (StartupKitConfigError, ValueError) as e:
         output_error("INVALID_ARGS", exit_code=4, detail=str(e))
         raise SystemExit(4)
 
-    nvflare_config.put(CONFIG_VERSION, CURRENT_CONFIG_VERSION)
-    backup_path = backup_hidden_config_file(config_file_path) if removed_startup_kit_keys else None
+    nvflare_config[CONFIG_VERSION] = CURRENT_CONFIG_VERSION
     save_config(nvflare_config, config_file_path)
-    if removed_startup_kit_keys:
-        message = "Warning: removed startup kit config keys now managed by 'nvflare config': " + ", ".join(
-            removed_startup_kit_keys
-        )
-        if backup_path:
-            message += f"; backup saved to {backup_path}"
-        print_human(message)
+    output_ok(_config_summary(config_file_path, nvflare_config))
 
-    poc_workspace_dir = None
-    if nvflare_config:
-        poc_workspace_dir = nvflare_config.get("poc.workspace", None) or nvflare_config.get("poc_workspace.path", None)
-    active_startup_kit = nvflare_config.get("startup_kits.active", None) if nvflare_config else None
 
-    data = {
+def _config_summary(config_file_path: str, nvflare_config: dict) -> dict:
+    return {
         "config_file": config_file_path,
-        "poc_workspace_dir": poc_workspace_dir,
-        "active_startup_kit": active_startup_kit,
+        "poc_workspace_dir": get_config_value(nvflare_config, "poc.workspace"),
+        "active_startup_kit": get_config_value(nvflare_config, "startup_kits.active"),
     }
-    output_ok(data)
 
 
 def _get_subcommand_choices(parser):
@@ -441,6 +414,7 @@ def parse_args(prog_name: str):
     sub_cmd_parsers.update(def_dashboard_parser(sub_cmd))
     sub_cmd_parsers.update(def_authz_preview_parser(sub_cmd))
     sub_cmd_parsers.update(def_job_cli_parser(sub_cmd))
+    sub_cmd_parsers.update(def_resources_cli_parser(sub_cmd))
     sub_cmd_parsers.update(def_recipe_parser(sub_cmd))
     sub_cmd_parsers.update(def_config_parser(sub_cmd))
     sub_cmd_parsers.update(def_cert_cli_parser(sub_cmd))
@@ -523,6 +497,7 @@ handlers = {
     CMD_DASHBOARD: handle_dashboard,
     CMD_AUTHZ_PREVIEW: handle_authz_preview,
     CMD_JOB: handle_job_cli_cmd,
+    CMD_RESOURCES: handle_resources_cmd,
     CMD_RECIPE: handle_recipe_cmd,
     CMD_CONFIG: handle_config_cmd,
     CMD_CERT: handle_cert_cmd,

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import logging
 import os
 import sys
@@ -21,6 +22,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from docker.types.containers import DeviceRequest
+from requests import Response
+from requests.exceptions import ReadTimeout
+
+from docker import APIClient as DockerAPIClient
 
 # ---------------------------------------------------------------------------
 # Stub Docker runtime calls while keeping the SDK's device request normalization.
@@ -64,27 +69,17 @@ _docker_models_containers.RUN_HOST_CONFIG_KWARGS = ["shm_size", "ipc_mode", "dev
 _docker_models.containers = _docker_models_containers
 _docker_mock.models = _docker_models
 
-for _mod_name, _mod_obj in [
-    ("docker", _docker_mock),
-    ("docker.errors", _docker_errors),
-    ("docker.types", _docker_types),
-    ("docker.models", _docker_models),
-    ("docker.models.containers", _docker_models_containers),
-]:
-    sys.modules[_mod_name] = _mod_obj
-
-# Patch docker.from_env and docker.errors at import time so DockerJobLauncher.__init__
-# doesn't actually try to connect to the Docker daemon.
 _docker_mock.from_env = MagicMock
 
 from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey, JobConstants
+from nvflare.apis.fl_constant import FLContextKey, JobConstants, ReservedKey
 from nvflare.apis.fl_context import FLContext, FLContextManager
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_launcher_spec import JobProcessArgs, JobProcessEnv, JobReturnCode
 from nvflare.app_common.resource_managers.gpu_resource_manager import GPUResourceManager
 from nvflare.app_common.resource_managers.passthrough_resource_manager import PassthroughResourceManager
+from nvflare.app_opt.job_launcher import docker_launcher as docker_module
 from nvflare.app_opt.job_launcher.docker_launcher import (
     ClientDockerJobLauncher,
     DockerJobHandle,
@@ -95,7 +90,25 @@ from nvflare.app_opt.job_launcher.docker_launcher import (
     _sanitize_container_name,
 )
 from nvflare.utils.job_launcher_utils import get_resource_manager_spec
-from tests.timing_utils import isolate_time
+from tests.timing_utils import ThreadGroup, isolate_time
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _isolated_docker_boundary():
+    # Scope the stub to this suite, including when another suite imported the
+    # launcher first. Collection must not replace the SDK for unrelated tests.
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(docker_module, "docker", _docker_mock)
+        for name, module in (
+            ("docker", _docker_mock),
+            ("docker.errors", _docker_errors),
+            ("docker.types", _docker_types),
+            ("docker.models", _docker_models),
+            ("docker.models.containers", _docker_models_containers),
+        ):
+            patcher.setitem(sys.modules, name, module)
+        yield
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -405,6 +418,310 @@ class TestDockerJobHandleTerminate:
         h.terminal_state = JobReturnCode.SUCCESS
         h.terminate()
         assert h.terminal_state == JobReturnCode.SUCCESS
+
+
+class TestDockerJobHandleRemovalRace:
+    @pytest.fixture
+    def removal_race(self):
+        dc = _make_docker_client()
+        container = _make_container("exited", exit_code=0)
+        error = _APIError("removal conflict")
+        error.response = SimpleNamespace(status_code=409)
+        error.explanation = "removal of container cid-1 is already in progress"
+        container.remove.side_effect = error
+        dc.containers.get.return_value = container
+        # Unlimited startup waiting must not make cancellation cleanup unbounded.
+        return _make_handle(docker_client=dc, timeout=None), container, error
+
+    @pytest.mark.parametrize("status", ["created", "running", "exited"])
+    @pytest.mark.parametrize("already_removed", [False, True])
+    def test_conflict_is_benign_only_after_removal(self, removal_race, status, already_removed, caplog):
+        handle, container, _ = removal_race
+        container.status = status
+
+        def finish_removal(**kwargs):
+            handle.docker_client.containers.get.side_effect = _NotFound()
+            if already_removed:
+                raise _NotFound()
+            return {"StatusCode": 0}
+
+        container.wait.side_effect = finish_removal
+        with caplog.at_level(logging.WARNING):
+            handle.terminate()
+
+        container.wait.assert_called_once_with(condition="removed", timeout=30)
+        assert not caplog.records
+        assert handle.poll() == JobReturnCode.ABORTED
+        if status == "created":
+            container.stop.assert_not_called()
+        else:
+            container.stop.assert_called_once_with(timeout=0)
+
+    @pytest.mark.parametrize("status", ["created", "running"])
+    @pytest.mark.parametrize("failure", ["still_present", "api_error", "timeout", "inspect_error"])
+    def test_unconfirmed_removal_is_reported(self, removal_race, status, failure, caplog):
+        handle, container, _ = removal_race
+        container.status = status
+        if failure == "api_error":
+            container.wait.side_effect = _APIError("wait failed")
+        elif failure == "timeout":
+            container.wait.side_effect = ReadTimeout("removal timed out")
+        elif failure == "inspect_error":
+
+            def fail_inspection(**kwargs):
+                handle.docker_client.containers.get.side_effect = _APIError("inspect failed")
+                return {"StatusCode": 0}
+
+            container.wait.side_effect = fail_inspection
+        else:
+            # Even a successful wait response is insufficient if the container still exists.
+            container.wait.return_value = {"StatusCode": 0}
+
+        with caplog.at_level(logging.WARNING):
+            handle.terminate()
+
+        container.wait.assert_called_once_with(condition="removed", timeout=30)
+        assert any(record.levelno == logging.ERROR for record in caplog.records)
+        assert handle.terminal_state == (None if status == "created" else JobReturnCode.ABORTED)
+
+    @pytest.mark.parametrize("container_status", ["created", "running"])
+    @pytest.mark.parametrize(
+        "status, explanation",
+        [
+            (409, "container is running"),
+            (500, "removal of container cid-1 is already in progress"),
+            (403, "permission denied"),
+            (None, "removal of container cid-1 is already in progress"),
+        ],
+    )
+    def test_other_api_errors_are_reported(self, removal_race, container_status, status, explanation, caplog):
+        handle, container, error = removal_race
+        container.status = container_status
+        error.response = SimpleNamespace(status_code=status) if status is not None else None
+        error.explanation = explanation
+
+        with caplog.at_level(logging.WARNING):
+            handle.terminate()
+
+        container.wait.assert_not_called()
+        assert any(record.levelno == logging.ERROR for record in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# DockerJobHandle — natural-exit cleanup
+# ---------------------------------------------------------------------------
+
+
+class TestDockerJobHandleNaturalRemovalRace:
+    @pytest.fixture
+    def removal(self):
+        dc = _make_docker_client()
+        container = _make_container("exited", exit_code=0)
+        conflict = _APIError("removal conflict")
+        conflict.response = SimpleNamespace(status_code=409)
+        conflict.explanation = "removal of container cid-1 is already in progress"
+        container.remove.side_effect = conflict
+        dc.containers.get.return_value = container
+        return _make_handle(docker_client=dc, timeout=None), container, conflict
+
+    @pytest.fixture
+    def worker_factory(self, monkeypatch):
+        # Keep the fake Thread factory local to the launcher, leaving pytest's
+        # and the test harness's real threading primitives untouched.
+        local_threading = SimpleNamespace(**vars(threading))
+        factory = MagicMock()
+        local_threading.Thread = factory
+        monkeypatch.setattr(docker_module, "threading", local_threading)
+        return factory
+
+    @staticmethod
+    def observe(handle, operation):
+        if operation == "startup":
+            assert handle.enter_states(["running"]) is False
+        else:
+            getattr(handle, operation)()
+        assert handle.poll() == JobReturnCode.SUCCESS
+
+    @pytest.mark.parametrize("operation", ["poll", "wait", "startup"])
+    @pytest.mark.parametrize(
+        "outcome", ["removed", "already_gone", "still_present", "api_error", "timeout", "inspect_error"]
+    )
+    def test_confirmation_runs_in_background(self, removal, worker_factory, operation, outcome, caplog):
+        handle, container, _ = removal
+        with caplog.at_level(logging.WARNING):
+            self.observe(handle, operation)
+            worker_factory.return_value.start.assert_called_once_with()
+            container.wait.assert_not_called()
+            assert not caplog.records
+            # Even overlapping cleanup observations must start only one watcher.
+            handle._remove_container()
+            worker_factory.assert_called_once()
+
+            def confirm(**kwargs):
+                if outcome == "already_gone":
+                    raise _NotFound()
+                if outcome == "api_error":
+                    raise _APIError("wait failed")
+                if outcome == "timeout":
+                    raise ReadTimeout("removal timed out")
+                if outcome == "removed":
+                    handle.docker_client.containers.get.side_effect = _NotFound()
+                elif outcome == "inspect_error":
+                    handle.docker_client.containers.get.side_effect = _APIError("inspect failed")
+                return {"StatusCode": 0}
+
+            container.wait.side_effect = confirm
+            kwargs = worker_factory.call_args.kwargs
+            assert kwargs["daemon"] is True
+            kwargs["target"](*kwargs["args"])
+
+        container.wait.assert_called_once_with(condition="removed", timeout=30)
+        assert bool(caplog.records) is (outcome not in ("removed", "already_gone"))
+        assert all(record.levelno == logging.WARNING for record in caplog.records)
+        assert handle.poll() == JobReturnCode.SUCCESS
+
+    @pytest.mark.parametrize("operation", ["poll", "wait", "startup"])
+    @pytest.mark.parametrize(
+        "status, explanation",
+        [
+            (409, "container is running"),
+            (500, "removal of container cid-1 is already in progress"),
+            (403, "permission denied"),
+            (None, "unknown error"),
+        ],
+    )
+    def test_other_errors_still_warn(self, removal, worker_factory, operation, status, explanation, caplog):
+        handle, container, conflict = removal
+        conflict.response = SimpleNamespace(status_code=status) if status is not None else None
+        conflict.explanation = explanation
+        with caplog.at_level(logging.WARNING):
+            self.observe(handle, operation)
+        worker_factory.assert_not_called()
+        container.wait.assert_not_called()
+        assert any(record.levelno == logging.WARNING for record in caplog.records)
+
+    @pytest.mark.parametrize("operation", ["terminate", "poll"])
+    @pytest.mark.parametrize("still_present", [True, False])
+    def test_wait_error_body_is_reported_only_when_removal_is_unconfirmed(
+        self, removal, worker_factory, operation, still_present, caplog
+    ):
+        handle, container, _ = removal
+        reason = "unable to remove filesystem: device or resource busy"
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps({"StatusCode": 0, "Error": {"Message": reason}}).encode()
+        response.headers["Content-Type"] = "application/json"
+
+        # Use the SDK's real wait response decoding with its HTTP boundary
+        # mocked. HTTP 200 must not discard the failure carried in the JSON.
+        with DockerAPIClient(base_url="http://127.0.0.1:2375", version="1.54") as api:
+            with patch.object(api, "_post", return_value=response) as post:
+
+                def wait(**kwargs):
+                    result = api.wait(handle.container_id, **kwargs)
+                    if not still_present:
+                        handle.docker_client.containers.get.side_effect = _NotFound()
+                    return result
+
+                container.wait.side_effect = wait
+                with caplog.at_level(logging.WARNING):
+                    getattr(handle, operation)()
+                    if operation == "poll":
+                        kwargs = worker_factory.call_args.kwargs
+                        kwargs["target"](*kwargs["args"])
+
+                assert post.call_args.kwargs == {"timeout": 30, "params": {"condition": "removed"}}
+
+        cleanup_records = [
+            record
+            for record in caplog.records
+            if record.name == handle.logger.name and record.levelno >= logging.WARNING
+        ]
+        if still_present:
+            expected_level = logging.ERROR if operation == "terminate" else logging.WARNING
+            assert any(reason in record.getMessage() and record.levelno == expected_level for record in cleanup_records)
+        else:
+            assert not cleanup_records
+        expected_result = JobReturnCode.ABORTED if operation == "terminate" else JobReturnCode.SUCCESS
+        assert handle.poll() == expected_result
+
+    def test_worker_start_failure_still_warns(self, removal, worker_factory, caplog):
+        handle, container, _ = removal
+        worker_factory.return_value.start.side_effect = RuntimeError("cannot start thread")
+        with caplog.at_level(logging.WARNING):
+            assert handle.poll() == JobReturnCode.SUCCESS
+        container.wait.assert_not_called()
+        assert any("cannot start thread" in record.getMessage() for record in caplog.records)
+
+    def test_concurrent_cleanup_starts_one_watcher(self, removal, worker_factory):
+        handle, container, conflict = removal
+        deleting = threading.Barrier(2)
+
+        def remove(**kwargs):
+            deleting.wait(timeout=5)
+            raise conflict
+
+        container.remove.side_effect = remove
+        with ThreadGroup() as workers:
+            workers.start(handle._remove_container)
+            workers.start(handle._remove_container)
+        worker_factory.assert_called_once()
+        worker_factory.return_value.start.assert_called_once_with()
+        container.wait.assert_not_called()
+
+    def test_poll_returns_while_confirmation_and_exit_watcher_are_pending(self, removal, caplog):
+        handle, container, _ = removal
+        exit_entered = threading.Event()
+        removal_entered = threading.Event()
+        finish_exit = threading.Event()
+        finish_removal = threading.Event()
+        observed = threading.Event()
+        callback_errors = []
+        result = []
+
+        def wait_for_container(**kwargs):
+            try:
+                if kwargs.get("condition") == "removed":
+                    assert kwargs == {"condition": "removed", "timeout": 30}
+                    removal_entered.set()
+                    finish_removal.wait()
+                    handle.docker_client.containers.get.side_effect = _NotFound()
+                else:
+                    exit_entered.set()
+                    finish_exit.wait()
+                return {"StatusCode": 0}
+            except BaseException as error:
+                callback_errors.append(error)
+                raise
+
+        def poll():
+            result.append(handle.poll())
+            observed.set()
+
+        container.wait.side_effect = wait_for_container
+        try:
+            with ThreadGroup(finish_exit, finish_removal) as workers, caplog.at_level(logging.WARNING):
+                handle._start_exit_watcher(container)
+                assert exit_entered.wait(5)
+                workers.start(poll)
+                assert removal_entered.wait(5)
+                assert observed.wait(5), "poll waited for container removal"
+                assert result == [JobReturnCode.SUCCESS]
+                assert not finish_exit.is_set() and not finish_removal.is_set()
+                assert handle._state_lock.acquire(blocking=False), "state lock held during Docker I/O"
+                handle._state_lock.release()
+                # Re-observation uses the cached outcome while confirmation waits.
+                assert handle.poll() == JobReturnCode.SUCCESS
+                handle.wait()
+                assert not caplog.records
+        finally:
+            finish_exit.set()
+            finish_removal.set()
+            for watcher in (handle._exit_watcher, getattr(handle, "_removal_watcher", None)):
+                if watcher is not None:
+                    watcher.join(5)
+                    assert not watcher.is_alive()
+        assert not callback_errors
 
 
 # ---------------------------------------------------------------------------
@@ -909,182 +1226,6 @@ class TestDockerJobLauncherLaunchJob:
             launcher.launch_job(_make_job_meta(job_id="../other"), fl_ctx)
 
         dc.containers.run.assert_not_called()
-
-    def test_launch_study_data_mounts_nested_datasets(self):
-        launcher = _make_launcher()
-        dc = launcher._docker_client
-        container = MagicMock()
-        container.id = "abc123"
-        dc.containers.run.return_value = container
-        dc.containers.get.return_value = _make_container("running")
-        study_data = {
-            "study-a": {
-                "training": {"source": "/data/train", "mode": "ro"},
-                "output": {"source": "/data/out", "mode": "rw"},
-            }
-        }
-
-        fl_ctx, _ = _make_fl_ctx()
-        with patch(
-            "nvflare.app_opt.job_launcher.docker_launcher.load_study_data_file", return_value=study_data
-        ) as mock_load:
-            with patch(
-                "nvflare.app_opt.job_launcher.docker_launcher.os.path.exists",
-                side_effect=lambda path: not path.endswith("study_runtime.yaml"),
-            ):
-                launcher.launch_job(_make_job_meta(study="study-a"), fl_ctx)
-
-        mock_load.assert_called_once_with("/var/tmp/nvflare/workspace/local/study_data.yaml", logger=launcher.logger)
-        call_kwargs = dc.containers.run.call_args[1]
-        assert call_kwargs["command"] == [
-            "/usr/local/bin/python",
-            "-u",
-            "-m",
-            "nvflare.private.fed.app.client.worker_process",
-            "-w",
-            "/ws",
-            "-s",
-            "/ws/startup",
-            "-u",
-            "tcp://site-1:8002",
-        ]
-        assert call_kwargs["working_dir"] == "/var/tmp/nvflare/workspace/job-1"
-
-        mounts_by_target = _mounts_by_target(call_kwargs["mounts"])
-        assert mounts_by_target["/data/study-a/training"] == {
-            "Target": "/data/study-a/training",
-            "Source": "/data/train",
-            "Type": "bind",
-            "ReadOnly": True,
-        }
-        assert mounts_by_target["/data/study-a/output"] == {
-            "Target": "/data/study-a/output",
-            "Source": "/data/out",
-            "Type": "bind",
-            "ReadOnly": False,
-        }
-
-    def test_launch_study_data_mounts_same_source_to_multiple_targets(self):
-        launcher = _make_launcher()
-        dc = launcher._docker_client
-        container = MagicMock()
-        container.id = "abc123"
-        dc.containers.run.return_value = container
-        dc.containers.get.return_value = _make_container("running")
-        study_data = {
-            "study-a": {
-                "training": {"source": "/data/shared", "mode": "ro"},
-                "validation": {"source": "/data/shared", "mode": "ro"},
-            }
-        }
-
-        fl_ctx, _ = _make_fl_ctx()
-        with patch("nvflare.app_opt.job_launcher.docker_launcher.load_study_data_file", return_value=study_data):
-            launcher.launch_job(_make_job_meta(study="study-a"), fl_ctx)
-
-        mounts_by_target = _mounts_by_target(dc.containers.run.call_args[1]["mounts"])
-        assert mounts_by_target["/data/study-a/training"]["Source"] == "/data/shared"
-        assert mounts_by_target["/data/study-a/validation"]["Source"] == "/data/shared"
-
-    def test_launch_study_data_host_source_is_not_prechecked_from_parent_container(self):
-        launcher = _make_launcher()
-        dc = launcher._docker_client
-        container = MagicMock()
-        container.id = "abc123"
-        dc.containers.run.return_value = container
-        dc.containers.get.return_value = _make_container("running")
-        study_data = {"study-a": {"training": {"source": "/host/not-mounted-in-parent", "mode": "ro"}}}
-
-        def _exists(path):
-            if path.endswith("study_runtime.yaml"):
-                return False
-            raise AssertionError("host source should be left for Docker to validate")
-
-        fl_ctx, _ = _make_fl_ctx()
-        with patch("nvflare.app_opt.job_launcher.docker_launcher.load_study_data_file", return_value=study_data):
-            with patch("nvflare.app_opt.job_launcher.docker_launcher.os.path.exists", side_effect=_exists):
-                launcher.launch_job(_make_job_meta(study="study-a"), fl_ctx)
-
-        mounts_by_target = _mounts_by_target(dc.containers.run.call_args[1]["mounts"])
-        assert mounts_by_target["/data/study-a/training"] == {
-            "Target": "/data/study-a/training",
-            "Source": "/host/not-mounted-in-parent",
-            "Type": "bind",
-            "ReadOnly": True,
-        }
-
-    def test_launch_default_study_without_mapping_does_not_mount_data(self):
-        launcher = _make_launcher()
-        dc = launcher._docker_client
-        container = MagicMock()
-        container.id = "abc123"
-        dc.containers.run.return_value = container
-        dc.containers.get.return_value = _make_container("running")
-
-        fl_ctx, _ = _make_fl_ctx()
-        with patch("nvflare.app_opt.job_launcher.docker_launcher.load_study_data_file", return_value={}) as mock_load:
-            launcher.launch_job(_make_job_meta(study="default"), fl_ctx)
-
-        mock_load.assert_called_once_with("/var/tmp/nvflare/workspace/local/study_data.yaml", logger=launcher.logger)
-        mounts_by_target = _mounts_by_target(dc.containers.run.call_args[1]["mounts"])
-        assert set(mounts_by_target) == {
-            "/var/tmp/nvflare/workspace",
-            "/var/tmp/nvflare/workspace/startup/client.crt",
-            "/var/tmp/nvflare/workspace/startup/fed_client.json",
-            "/var/tmp/nvflare/workspace/startup/rootCA.pem",
-            "/var/tmp/nvflare/workspace/local",
-            "/var/tmp/nvflare/workspace/job-1",
-        }
-
-    def test_launch_default_study_mounts_default_mapping_when_present(self):
-        launcher = _make_launcher()
-        dc = launcher._docker_client
-        container = MagicMock()
-        container.id = "abc123"
-        dc.containers.run.return_value = container
-        dc.containers.get.return_value = _make_container("running")
-        study_data = {"default": {"training": {"source": "/data/default-train", "mode": "ro"}}}
-
-        fl_ctx, _ = _make_fl_ctx()
-        with patch("nvflare.app_opt.job_launcher.docker_launcher.load_study_data_file", return_value=study_data):
-            with patch(
-                "nvflare.app_opt.job_launcher.docker_launcher.os.path.exists",
-                side_effect=lambda path: not path.endswith("study_runtime.yaml"),
-            ):
-                launcher.launch_job(_make_job_meta(study="default"), fl_ctx)
-
-        mounts_by_target = _mounts_by_target(dc.containers.run.call_args[1]["mounts"])
-        assert mounts_by_target["/data/default/training"] == {
-            "Target": "/data/default/training",
-            "Source": "/data/default-train",
-            "Type": "bind",
-            "ReadOnly": True,
-        }
-
-    def test_launch_omits_data_mount_when_study_mapping_is_missing(self, caplog):
-        launcher = _make_launcher()
-        dc = launcher._docker_client
-        container = MagicMock()
-        container.id = "abc123"
-        dc.containers.run.return_value = container
-        dc.containers.get.return_value = _make_container("running")
-        study_data = {"other-study": {"training": {"source": "/data/train", "mode": "ro"}}}
-
-        fl_ctx, _ = _make_fl_ctx()
-        with caplog.at_level(logging.WARNING):
-            with patch("nvflare.app_opt.job_launcher.docker_launcher.load_study_data_file", return_value=study_data):
-                launcher.launch_job(_make_job_meta(study="study-a"), fl_ctx)
-
-        mounts_by_target = _mounts_by_target(dc.containers.run.call_args[1]["mounts"])
-        assert set(mounts_by_target) == {
-            "/var/tmp/nvflare/workspace",
-            "/var/tmp/nvflare/workspace/startup/client.crt",
-            "/var/tmp/nvflare/workspace/startup/fed_client.json",
-            "/var/tmp/nvflare/workspace/startup/rootCA.pem",
-            "/var/tmp/nvflare/workspace/local",
-            "/var/tmp/nvflare/workspace/job-1",
-        }
-        assert "has no entry for study 'study-a'" in caplog.text
 
     def test_launch_no_docker_socket_in_job_container(self):
         """Job containers must never receive the Docker socket."""
@@ -1992,15 +2133,37 @@ class TestDockerJobLauncherStudyRuntime:
             launcher.launch_job(_make_job_meta(study="study-a"), fl_ctx)
         dc.containers.run.assert_not_called()
 
-    def test_conflicts_with_v1_file(self, tmp_path):
-        self._write_study_runtime(tmp_path, "format_version: 2\nstudies: {}\n")
+    @pytest.mark.parametrize("with_runtime_file", [False, True])
+    def test_rejects_legacy_study_data_file(self, tmp_path, with_runtime_file):
+        if with_runtime_file:
+            self._write_study_runtime(tmp_path, "format_version: 2\nstudies: {}\n")
+        (tmp_path / "local").mkdir(parents=True, exist_ok=True)
         (tmp_path / "local" / "study_data.yaml").write_text("study-a: {}\n", encoding="utf-8")
         launcher, dc = self._make_v2_launcher(tmp_path)
 
         fl_ctx, _ = _make_fl_ctx()
-        with pytest.raises(RuntimeError, match="cannot be combined"):
+        with pytest.raises(RuntimeError, match="no longer supported"):
             launcher.launch_job(_make_job_meta(study="study-a"), fl_ctx)
         dc.containers.run.assert_not_called()
+
+    def test_same_source_mounts_to_multiple_targets(self, tmp_path):
+        self._write_study_runtime(
+            tmp_path,
+            "format_version: 2\n"
+            "studies:\n"
+            "  study-a:\n"
+            "    datasets:\n"
+            "      training: {source: /data/shared, mode: ro}\n"
+            "      validation: {source: /data/shared, mode: ro}\n",
+        )
+        launcher, dc = self._make_v2_launcher(tmp_path)
+
+        fl_ctx, _ = _make_fl_ctx()
+        launcher.launch_job(_make_job_meta(study="study-a"), fl_ctx)
+
+        mounts_by_target = _mounts_by_target(dc.containers.run.call_args[1]["mounts"])
+        assert mounts_by_target["/data/study-a/training"]["Source"] == "/data/shared"
+        assert mounts_by_target["/data/study-a/validation"]["Source"] == "/data/shared"
 
     def test_rejects_pod_template(self, tmp_path):
         self._write_study_runtime(
@@ -2017,8 +2180,8 @@ class TestDockerJobLauncherStudyRuntime:
 
 def test_local_job_mode_still_delegates_to_docker_launcher():
     launcher = _make_launcher()
-    context = MagicMock()
-    context.get_identity_name.return_value = "site-1"
+    context = FLContext()
+    context.set_prop(ReservedKey.IDENTITY_NAME, "site-1")
     meta = {"resource_spec": {"site-1": {"num_of_gpus": 1}}}
     with patch.object(DockerJobLauncher, "launch_job", return_value="job-handle") as launch:
         assert launcher.launch_job(meta, context) == "job-handle"
