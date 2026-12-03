@@ -245,6 +245,35 @@ class TestSfmStallMonitor:
         assert not monitor.last_heartbeat
         assert not monitor.stall_counts
 
+    def test_failed_ping_dispatch_keeps_scanning_and_retries_without_advancing_timestamp(self, monkeypatch):
+        http = FakeSfmConn(stall_sec=0, last_activity=100, reports_receive_progress=False)
+        http.get_name = lambda: "http"
+        expired = FakeSfmConn(stall_sec=0, last_activity=100)
+        monitor = self._make_monitor(
+            monkeypatch,
+            hb_interval=10,
+            stall_timeout=30,
+            close_enabled=False,
+            conns={"http": http, "expired": expired},
+            receive_idle_timeout=20,
+        )
+        http.send_heartbeat_async.side_effect = [RuntimeError("worker start failed")] * 3 + [None]
+        for attempt in range(1, 4):
+            monitor.curr_time = 120 + attempt
+            monitor._check_heartbeat()
+            assert expired.conn.force_close_called.wait(WAIT_TIMEOUT), "failed PING dispatch skipped receive expiry"
+            assert http.send_heartbeat_async.call_count == attempt
+            assert monitor.last_heartbeat["http"] == 100, "failed PING advanced the send timestamp"
+        expired.conn.force_close.assert_called_once()
+
+        monitor.curr_time = 124
+        monitor._check_heartbeat()
+        assert http.send_heartbeat_async.call_count == 4
+        assert monitor.last_heartbeat["http"] == 124
+        monitor.curr_time = 125
+        monitor._check_heartbeat()
+        assert http.send_heartbeat_async.call_count == 4, "successful PING was retried before its interval"
+
     def test_monitor_closes_ready_connection_after_receive_idle_timeout(self, monkeypatch):
         sfm_conn = FakeSfmConn(stall_sec=0.0, last_activity=100.0)
         monitor = self._make_monitor(

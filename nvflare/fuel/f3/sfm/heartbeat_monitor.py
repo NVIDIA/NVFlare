@@ -132,7 +132,11 @@ class HeartbeatMonitor(Thread):
             # local receive progress is fresh; PING/PONG cannot overtake DATA.
             last_heartbeat = self.last_heartbeat.setdefault(conn_key, last_activity)
             if self.curr_time - last_heartbeat > self.interval:
-                sfm_conn.send_heartbeat_async(Types.PING)
+                try:
+                    sfm_conn.send_heartbeat_async(Types.PING)
+                except Exception as ex:
+                    log.debug(f"Failed to dispatch heartbeat for {sfm_conn.conn}: {ex}")
+                    continue
                 self.last_heartbeat[conn_key] = self.curr_time
                 log.debug(f"Heartbeat sent to connection: {sfm_conn.conn}")
 
