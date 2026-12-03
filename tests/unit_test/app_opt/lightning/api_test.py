@@ -12,9 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gc
 import inspect
 import logging
 import threading
+import weakref
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -916,6 +918,42 @@ def test_scaffold_handler_uses_cpu_controls_and_snapshot_without_deepcopying_mod
 
     for key, value in handler._model_global.state_dict().items():
         assert torch.equal(value, initial_snapshot[key])
+
+
+def test_scaffold_handler_rollback_releases_prior_global_and_delta_buffers():
+    module = SimpleNet()
+    optimizer = torch.optim.SGD(module.parameters(), lr=0.1)
+    handler = _ScaffoldHandler()
+
+    handler.start_round(_trainer(optimizer), module, _scaffold_model(module))
+    handler.before_optimizer_step(optimizer)
+    with torch.no_grad():
+        module.fc.weight.add_(1)
+        module.fc.bias.add_(1)
+    handler.after_train_batch(module)
+    handler.finish_round(module)
+
+    c_local_after_round1 = {k: v.clone() for k, v in handler._helper.c_local.state_dict().items()}
+    assert torch.count_nonzero(c_local_after_round1["fc.bias"]) > 0
+    prior_global_ref = weakref.ref(handler._helper.c_global.state_dict()["fc.weight"])
+
+    module.fc.bias.requires_grad_(False)
+    next_controls = {k: torch.ones_like(v) for k, v in _zero_controls(module).items()}
+    handler.start_round(_trainer(optimizer), module, _scaffold_model(module, next_controls))
+    gc.collect()
+
+    assert prior_global_ref() is None
+    assert handler._helper.c_delta_para is None
+    assert "c_global" not in handler._rollback_state
+    assert "c_delta_para" not in handler._rollback_state
+
+    handler.abort_round()
+    assert handler._helper.c_delta_para is None
+    assert all(torch.equal(handler._helper.c_local.state_dict()[k], v) for k, v in c_local_after_round1.items())
+
+    module.fc.bias.requires_grad_(True)
+    handler.start_round(_trainer(optimizer), module, _scaffold_model(module, next_controls))
+    assert torch.equal(handler._helper.c_local.state_dict()["fc.bias"], c_local_after_round1["fc.bias"])
 
 
 def test_state_dict_snapshot_is_independent_and_cpu_backed():
@@ -2063,7 +2101,12 @@ def test_fit_per_round_sends_zero_steps_when_stopped_before_the_first_optimizer_
     assert fake.steps() == [0]
     assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF not in fake.sent[0].meta
     assert torch.equal(fake.sent_snapshots[0]["fc.weight"], fake.received[0].params["fc.weight"])
-    assert [r for r in caplog.records if "stopped before the first optimizer step of round 0" in r.getMessage()]
+    assert [
+        r
+        for r in caplog.records
+        if "stopped before the first optimizer step of round 0" in r.getMessage()
+        and "0 optimizer steps and no generated algorithm update" in r.getMessage()
+    ]
 
 
 def test_fit_per_round_zero_step_overrides_user_num_steps_meta_with_scaffold():

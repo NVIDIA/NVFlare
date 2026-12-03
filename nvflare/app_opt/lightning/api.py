@@ -249,8 +249,8 @@ class _FLCallbackBase(Callback):
             )
             if self._training_round_started and self._get_round_num_steps(trainer) == 0 and not manual_step_override:
                 self.logger.warning(
-                    f"Training stopped before the first optimizer step of round {self.current_round}. The received "
-                    "model is sent back with 0 steps and no algorithm update."
+                    f"Training stopped before the first optimizer step of round {self.current_round}. Replying with "
+                    "0 optimizer steps and no generated algorithm update."
                 )
                 self._algorithm_handler_manager.abort_round()
                 fl_meta[MetaKey.NUM_STEPS_CURRENT_ROUND] = 0

@@ -207,9 +207,7 @@ class _ScaffoldHandler:
             "helper": self._helper,
             "ever_activated": self._ever_activated,
             "cnt": self._helper.cnt,
-            "c_global": self._helper.c_global.state_dict() if self._helper.c_global is not None else None,
             "c_local": self._helper.c_local.state_dict() if self._helper.c_local is not None else None,
-            "c_delta_para": self._helper.c_delta_para,
             "device": self._helper.device,
             "model_ref": self._helper._model_ref,
             "previous_trainable_keys": (
@@ -233,11 +231,9 @@ class _ScaffoldHandler:
             return
         self._helper = helper
         helper.cnt = state["cnt"]
-        if helper.c_global is not None and state["c_global"] is not None:
-            helper.c_global.load_state_dict(state["c_global"])
         if helper.c_local is not None and state["c_local"] is not None:
             helper.c_local.load_state_dict(state["c_local"])
-        helper.c_delta_para = state["c_delta_para"]
+        helper.c_delta_para = None
         helper.device = state["device"]
         helper._model_ref = state["model_ref"]
         helper._control_correction = {}
