@@ -255,14 +255,6 @@ def render_study_resources(summary: dict) -> str:
         f"{coverage['unavailable_jobs']} without | {coverage['nonterminal_jobs']} not finalized (excluded)",
         "",
     ]
-    selection = summary["selection"]
-    if "since" in selection or "until" in selection:
-        period = []
-        if "since" in selection:
-            period.append(f"at or after {selection['since']}")
-        if "until" in selection:
-            period.append(f"before {selection['until']}")
-        lines.insert(1, f"Whole-job totals for jobs started {' and '.join(period)}.")
     show_message_traffic = any(
         job["resource_data"] == "included" and "sent_bytes" in _measurement(job["totals"], "message_traffic")
         for job in summary["jobs"]
@@ -316,4 +308,12 @@ def render_study_resources(summary: dict) -> str:
     show_legend = any("*" in line or _MISSING in line for line in lines)
     if show_legend:
         lines.extend(["", "* = incomplete; — = unavailable."])
+    selection = summary["selection"]
+    if "since" in selection or "until" in selection:
+        period = []
+        if "since" in selection:
+            period.append(f"at or after {selection['since']}")
+        if "until" in selection:
+            period.append(f"before {selection['until']}")
+        lines.insert(1, f"Whole-job totals for jobs started {' and '.join(period)}.")
     return "\n".join(lines)

@@ -92,6 +92,16 @@ def _site_cell(output: str, header: str, site: str = "site-1") -> str:
     return cells[next(index for index, column in enumerate(columns) if column.startswith(header))]
 
 
+def test_study_renders_whole_job_bounds_only_for_filtered_results():
+    summary = _study_summary()
+    assert "Whole-job" not in render_study_resources(summary)
+    summary["selection"].update(since="2026-10-01T00:00:00+00:00", until="2026-11-01T00:00:00+00:00")
+    assert (
+        "Whole-job totals for jobs started at or after 2026-10-01T00:00:00+00:00 "
+        "and before 2026-11-01T00:00:00+00:00."
+    ) in render_study_resources(summary)
+
+
 @pytest.mark.parametrize("scope", ["job", "study"])
 @pytest.mark.parametrize("incomplete", [False, True])
 def test_cli_only_shows_a_short_legend_when_needed(scope, incomplete):
@@ -276,16 +286,6 @@ def test_job_renderer_sorts_participants_with_numeric_counters():
     alternate["participants"][1]["resource_utilization"]["message_traffic"]["received_bytes"] = 2147483648
 
     assert render_job_resources(alternate) == render_job_resources(summary)
-
-
-def test_study_renders_whole_job_bounds_only_for_filtered_results():
-    summary = _study_summary()
-    assert "Whole-job" not in render_study_resources(summary)
-    summary["selection"].update(since="2026-10-01T00:00:00+00:00", until="2026-11-01T00:00:00+00:00")
-    assert (
-        "Whole-job totals for jobs started at or after 2026-10-01T00:00:00+00:00 "
-        "and before 2026-11-01T00:00:00+00:00."
-    ) in render_study_resources(summary)
 
 
 def test_study_capacity_and_optional_traffic_columns():
