@@ -1,28 +1,24 @@
 Resources recorded for finalized jobs in study synthetic-capacity-examples.
-Jobs: 4 found | 2 with resource data | 1 without | 1 not finalized (excluded)
+Jobs: 4 found | 2 with data | 1 without data | 1 not finalized
 
-Recorded resource capacity-time per job
-JOB ID                         NAME                                 JOB STATUS          GPU-h  CPU VISIBLE core-h  MEM VISIBLE GiB-h
-synthetic-capacity-normal      Synthetic capacity contract example  FINISHED:COMPLETED  0.33   6.69                13.38
-synthetic-capacity-second-job  Synthetic capacity contract example  FINISHED:COMPLETED  0.17   2.02                4.04
-synthetic-no-resource-archive  Synthetic missing archive            FINISHED:COMPLETED  —      —                   —
-synthetic-running              Synthetic running job                RUNNING             —      —                   —
+Visible capacity over time
+Each execution contributes its visible capacity multiplied by its duration.
 
-Recorded resource utilization per job
-JOB ID                         NAME                                 JOB STATUS          CPU USED core-h  PAYLOAD SENT GiB  PAYLOAD RECEIVED GiB
-synthetic-capacity-normal      Synthetic capacity contract example  FINISHED:COMPLETED  0.08             3                 3
-synthetic-capacity-second-job  Synthetic capacity contract example  FINISHED:COMPLETED  0.04             3                 3
-synthetic-no-resource-archive  Synthetic missing archive            FINISHED:COMPLETED  —                —                 —
-synthetic-running              Synthetic running job                RUNNING             —                —                 —
+synthetic-capacity-normal  Synthetic capacity contract example  [FINISHED:COMPLETED]
+  Visible: CPU 6.69 core-h | RAM 13.38 GiB-h | GPU 0.33 GPU-h
+  CPU work 300 s | Payload sent 3 GiB | Payload received 3 GiB
+synthetic-capacity-second-job  Synthetic capacity contract example  [FINISHED:COMPLETED]
+  Visible: CPU 2 core-h | RAM 4 GiB-h | GPU 0.17 GPU-h
+  CPU work 150 s | Payload sent 3 GiB | Payload received 3 GiB
+synthetic-no-resource-archive  Synthetic missing archive  [FINISHED:COMPLETED]
+  — no valid resource summary
+synthetic-running  Synthetic running job  [RUNNING]
+  — not finalized (excluded)
 
-Recorded capacity-time totals
-  CPU visible 8.71 core-h | Memory visible 17.42 GiB-h | GPUs available 0.5 GPU-h
+Visible capacity over time totals
+  CPU 8.69 core-h | RAM 17.38 GiB-h | GPU 0.5 GPU-h
 
-Recorded resource utilization totals
-  CPU time used 0.12 core-h | Payload sent 6 GiB | Payload received 6 GiB
-
-Data gaps:
-  synthetic-no-resource-archive: no valid resource summary
-  synthetic-running: not finalized (excluded)
+Recorded CPU work and payload traffic totals
+  CPU work 450 s | Payload sent 6 GiB | Payload received 6 GiB
 
 * = incomplete; — = unavailable.

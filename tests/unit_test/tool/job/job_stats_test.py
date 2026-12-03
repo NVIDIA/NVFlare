@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import argparse
 import json
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
@@ -20,6 +21,7 @@ import pytest
 
 from nvflare.fuel.flare_api.api_spec import AuthenticationError, JobNotFound, JobNotRunning, NoConnection
 from nvflare.tool import cli_output
+from nvflare.tool.job.job_cli import cmd_job_stats, def_job_cli_parser, job_sub_cmd_parser
 
 
 def _make_args(job_id="abc123", site="all"):
@@ -45,8 +47,6 @@ class TestJobStats:
 
     def test_stats_json_envelope_shape(self, capsys):
         """show_stats result is wrapped in job_id + stats envelope."""
-        from nvflare.tool.job.job_cli import cmd_job_stats
-
         stats_payload = {"server": {"round": 5}}
         mock_sess = MagicMock()
         mock_sess.show_stats.return_value = stats_payload
@@ -62,10 +62,25 @@ class TestJobStats:
         assert data["job_id"] == "abc123"
         assert data["stats"] == stats_payload
 
+    def test_stats_text_indents_and_redacts_nested_data(self, monkeypatch, capsys):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        mock_sess = MagicMock()
+        mock_sess.show_stats.return_value = {
+            "site-1": {"CustomWorkflow": {"tasks": ["train", "validate"], "api_key": "test-secret"}}
+        }
+
+        with patch("nvflare.tool.job.job_cli._session", side_effect=self._fake_session(mock_sess)):
+            cmd_job_stats(_make_args())
+
+        output = capsys.readouterr().out
+        assert output.startswith("job_id: abc123\nstats: {\n")
+        assert '\n    "CustomWorkflow": {\n' in output
+        assert '\n        "train",\n        "validate"\n' in output
+        assert '"api_key": "<redacted>"' in output
+        assert "test-secret" not in output
+
     def test_stats_job_not_found_exits_1(self, capsys):
         """JobNotFound maps to JOB_NOT_FOUND, exit 1."""
-        from nvflare.tool.job.job_cli import cmd_job_stats
-
         mock_sess = MagicMock()
         mock_sess.show_stats.side_effect = JobNotFound("job does not exist")
 
@@ -84,8 +99,6 @@ class TestJobStats:
 
     def test_stats_job_not_found_via_not_found_phrase(self, capsys):
         """JobNotFound also maps to JOB_NOT_FOUND."""
-        from nvflare.tool.job.job_cli import cmd_job_stats
-
         mock_sess = MagicMock()
         mock_sess.show_stats.side_effect = JobNotFound("job not found")
 
@@ -101,8 +114,6 @@ class TestJobStats:
 
     def test_stats_connection_failed_exits_2(self, capsys):
         """NoConnection maps to CONNECTION_FAILED, exit 2."""
-        from nvflare.tool.job.job_cli import cmd_job_stats
-
         mock_sess = MagicMock()
         mock_sess.show_stats.side_effect = NoConnection("connection refused")
 
@@ -119,8 +130,6 @@ class TestJobStats:
 
     def test_stats_job_not_running_exits_1(self, capsys):
         """JobNotRunning maps to JOB_NOT_RUNNING, exit 1."""
-        from nvflare.tool.job.job_cli import cmd_job_stats
-
         mock_sess = MagicMock()
         mock_sess.show_stats.side_effect = JobNotRunning("job is not running")
 
@@ -138,8 +147,6 @@ class TestJobStats:
         assert "stats are available only while the job is running" in envelope["message"]
 
     def test_stats_authentication_error_propagates(self):
-        from nvflare.tool.job.job_cli import cmd_job_stats
-
         mock_sess = MagicMock()
         mock_sess.show_stats.side_effect = AuthenticationError("bad cert")
 
@@ -149,10 +156,6 @@ class TestJobStats:
 
     def test_stats_parser(self):
         """'stats' subparser parses positional job_id correctly."""
-        import argparse
-
-        from nvflare.tool.job.job_cli import def_job_cli_parser, job_sub_cmd_parser
-
         root = argparse.ArgumentParser()
         subs = root.add_subparsers()
         def_job_cli_parser(subs)
@@ -161,3 +164,4 @@ class TestJobStats:
         assert parser is not None
         args = parser.parse_args(["abc123"])
         assert args.job_id == "abc123"
+        assert "--format json" in parser.format_help()
