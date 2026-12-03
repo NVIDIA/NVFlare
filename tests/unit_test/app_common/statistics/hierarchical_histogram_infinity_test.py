@@ -16,10 +16,20 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.shareable import Shareable
+from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType, StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants as StC
+from nvflare.app_common.decomposers.numpy_decomposers import (
+    Float32ScalarDecomposer,
+    Float64ScalarDecomposer,
+    Int64ScalarDecomposer,
+)
+from nvflare.app_common.executors.statistics.statistics_task_handler import StatisticsTaskHandler
 from nvflare.app_common.statistics.hierarchical_numeric_stats import get_global_stats
+from nvflare.app_common.statistics.numeric_stats import accumulate_hists
 from nvflare.app_opt.statistics.df.df_core_statistics import DFStatisticsCore
+from nvflare.fuel.utils import fobs
 
 
 @pytest.mark.parametrize("num_bins", [1, 3])
@@ -121,3 +131,70 @@ def test_hierarchical_histograms_keep_separate_organization_totals():
     assert sum(bucket.sample_count for bucket in hist(result["Orgs"][1], StC.GLOBAL).bins) == 2
     assert hist(result["Orgs"][0]["Sites"][0], StC.LOCAL) == metrics["Site-1"]["train"]["value"]
     assert hist(result["Orgs"][1]["Sites"][0], StC.LOCAL) == metrics["Site-3"]["train"]["value"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("include_infinity", [False, True])
+def test_shared_histogram_grid_is_independent_of_local_dtype(reverse, include_infinity):
+    """Real statistics handlers and serialization preserve a common grid across sample dtypes."""
+    edges = np.linspace(-1.0, 1.0, 4, dtype=np.float64)
+    boundary = edges[1]
+    low32 = np.float32(boundary)
+    high32 = np.nextafter(low32, np.float32(np.inf))
+    sites = [
+        np.array([-1.0, low32, high32, 1.0], dtype=np.float32),
+        np.array([-1.0, np.nextafter(boundary, -np.inf), boundary, 1.0], dtype=np.float64),
+    ]
+    if include_infinity:
+        sites[0][0] = -np.inf
+    if reverse:
+        sites.reverse()
+
+    # The application registers NumPy scalar decomposers during startup.
+    # Register the same ones here for an independent in-process test.
+    for decomposer in (Float32ScalarDecomposer, Float64ScalarDecomposer, Int64ScalarDecomposer):
+        fobs.register(decomposer)
+    ctx = FLContext()
+    inputs = Shareable()
+    inputs[StC.STATS_MIN] = {"train": {"value": -1.0}}
+    inputs[StC.STATS_MAX] = {"train": {"value": 1.0}}
+    config = StatisticConfig(StC.STATS_HISTOGRAM, {"value": {StC.STATS_BINS: 3}})
+    metrics = {}
+    standard = {}
+    expected_counts = np.zeros(3, dtype=np.int64)
+    for i, values in enumerate(sites, 1):
+        stats = DFStatisticsCore()
+        stats.data = {"train": pd.DataFrame({"value": values})}
+        handler = StatisticsTaskHandler("stats")
+        handler.stats_generator = stats
+        histogram = handler.get_histogram("train", "value", config, inputs, ctx)
+        histogram = fobs.loads(fobs.dumps(histogram))
+        metrics[f"Site-{i}"] = {"train": {"value": histogram}}
+        standard = accumulate_hists({"train": {"value": histogram}}, standard)
+
+        # Count against the shared float64 boundaries, not a dtype-dependent
+        # histogram. A float32 sample can lie just below a float64 bin edge.
+        local_counts = [0, 0, 0]
+        for value in values:
+            value = float(value)
+            if value < edges[1]:
+                local_counts[0] += 1
+            elif value < edges[2]:
+                local_counts[1] += 1
+            else:
+                local_counts[2] += 1
+        expected_counts += local_counts
+        np.testing.assert_array_equal([b.sample_count for b in histogram.bins], local_counts)
+        np.testing.assert_array_equal([b.high_value for b in histogram.bins[:-1]], edges[1:-1])
+
+    hierarchy = {"Orgs": [{"Name": "Org-1", "Sites": list(metrics)}]}
+    hierarchical = get_global_stats({}, {StC.STATS_HISTOGRAM: metrics}, StC.STATS_2nd_STATISTICS, hierarchy)
+    for histogram in (
+        standard["train"]["value"],
+        hierarchical[StC.GLOBAL][StC.STATS_HISTOGRAM]["train"]["value"],
+        hierarchical["Orgs"][0][StC.GLOBAL][StC.STATS_HISTOGRAM]["train"]["value"],
+    ):
+        assert len(histogram.bins) == 3
+        np.testing.assert_array_equal([b.sample_count for b in histogram.bins], expected_counts)
+        assert sum(b.sample_count for b in histogram.bins) == 8
+        assert histogram.bins[0].low_value == (-np.inf if include_infinity else -1.0)

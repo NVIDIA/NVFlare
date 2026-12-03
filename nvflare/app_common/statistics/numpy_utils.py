@@ -55,7 +55,12 @@ def get_std_histogram_buckets(nums: np.ndarray, num_bins: int = 10, br: Optional
     num_posinf = len(nums[np.isposinf(nums)])
     num_neginf = len(nums[np.isneginf(nums)])
     if br:
-        counts, buckets = np.histogram(nums, bins=num_bins, range=(br.min_value, br.max_value))
+        # Derive the common grid from the shared range, not each site's sample dtype.
+        # Count against those exact edges so values near boundaries use the same bins.
+        buckets = np.histogram_bin_edges(
+            np.empty(0, dtype=np.float64), bins=num_bins, range=(br.min_value, br.max_value)
+        )
+        counts, _ = np.histogram(nums, bins=buckets)
     else:
         counts, buckets = np.histogram(nums, bins=num_bins)
 
