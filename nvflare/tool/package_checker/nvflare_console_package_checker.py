@@ -18,6 +18,8 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
+from cryptography import x509
+
 from nvflare.fuel.sec.admin_cert_provider import validate_admin_cert_provider_config
 from nvflare.fuel.sec.step_ca_admin_cert import validate_step_ca_admin_cert_config
 from nvflare.lighter.utils import load_crt
@@ -93,6 +95,18 @@ class CheckAdminCredentials(CheckRule):
                 f"{root_path} is not valid until {root_cert.not_valid_before_utc}",
                 "Check the system clock and install the current project root CA certificate.",
                 code="CERTIFICATE_NOT_YET_VALID",
+            )
+        try:
+            constraints = root_cert.extensions.get_extension_for_class(x509.BasicConstraints)
+            usage = root_cert.extensions.get_extension_for_class(x509.KeyUsage)
+            is_signing_ca = constraints.critical and constraints.value.ca and usage.value.key_cert_sign
+        except (ValueError, x509.ExtensionNotFound, x509.DuplicateExtension):
+            is_signing_ca = False
+        if not is_signing_ca:
+            return CheckResult(
+                f"{root_path}: project trust certificate requires CA signing authority",
+                "Install a project CA certificate with critical CA BasicConstraints and keyCertSign.",
+                code="CERTIFICATE_CA_INVALID",
             )
         return CheckResult(
             CHECK_PASSED,

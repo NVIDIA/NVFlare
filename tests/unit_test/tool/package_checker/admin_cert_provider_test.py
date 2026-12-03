@@ -16,6 +16,7 @@ import json
 from unittest.mock import patch
 
 import pytest
+from cryptography import x509
 
 from nvflare.fuel.sec.admin_cert import MAX_ADMIN_STUDIES
 from nvflare.fuel.sec.cert_uri import ADMIN_STUDY_URI_PREFIX
@@ -26,7 +27,7 @@ from nvflare.tool.package_checker.package_checker import CheckStatus, PackageChe
 from nvflare.tool.package_checker.utils import NVFlareRole
 
 
-def _write_admin_cert_provider_config(package_dir):
+def _write_admin_cert_provider_config(package_dir, *, root_extensions=None):
     startup = package_dir / "startup"
     startup.mkdir()
     (startup / "fed_admin.json").write_text(
@@ -50,7 +51,14 @@ def _write_admin_cert_provider_config(package_dir):
         encoding="utf-8",
     )
     root_key, root_pub = generate_keys()
-    root = generate_cert(Identity("root"), Identity("root"), root_key, root_pub, ca=True)
+    root = generate_cert(
+        Identity("root"),
+        Identity("root"),
+        root_key,
+        root_pub,
+        ca=root_extensions is None,
+        extra_extensions=root_extensions,
+    )
     (startup / "tenant-root.pem").write_bytes(serialize_cert(root))
 
 
@@ -116,6 +124,33 @@ def test_console_check_rejects_missing_root_ca(tmp_path):
         assert checker.check(credentials_only=True) == CheckStatus.FAIL
     assert "startup/tenant-root.pem: No such file" in checker.report[str(tmp_path.resolve())][-1][1]
     assert checker.diagnostics[0]["code"] == "CREDENTIAL_FILE_MISSING"
+
+
+@pytest.mark.parametrize("credentials_only", [False, True], ids=["preflight", "doctor"])
+@pytest.mark.parametrize(
+    "root_extensions",
+    [[], [(x509.BasicConstraints(ca=True, path_length=None), True)]],
+    ids=["end-entity", "missing-signing-usage"],
+)
+def test_console_rejects_trust_file_without_ca_authority(tmp_path, credentials_only, root_extensions):
+    _write_admin_cert_provider_config(tmp_path, root_extensions=root_extensions)
+    checker = NVFlareConsolePackageChecker()
+    checker.init(str(tmp_path))
+
+    with (
+        patch.object(CheckServerAvailable, "__call__", return_value=CheckResult(CHECK_PASSED, "N/A")) as probe,
+        patch.object(checker, "check_dry_run", return_value=CheckStatus.PASS) as dry_run,
+        patch(
+            "nvflare.tool.package_checker.nvflare_console_package_checker.shutil.which", return_value="/usr/bin/step"
+        ),
+    ):
+        assert checker.check(credentials_only=credentials_only) == CheckStatus.FAIL
+    diagnostic = checker.diagnostics[0]
+    assert diagnostic["code"] == "CERTIFICATE_CA_INVALID"
+    assert "startup/tenant-root.pem" in diagnostic["message"]
+    assert "keyCertSign" in diagnostic["hint"]
+    probe.assert_not_called()
+    dry_run.assert_not_called()
 
 
 def test_console_check_rejects_missing_step_cli(tmp_path):
