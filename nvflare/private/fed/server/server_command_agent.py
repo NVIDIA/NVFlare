@@ -12,14 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from nvflare.apis.fl_constant import ServerCommandKey
+from nvflare.apis.fl_constant import FLContextKey, ServerCommandKey
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable
 from nvflare.apis.utils.fl_context_utils import gen_new_peer_ctx
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.core_cell import MessageHeaderKey, ReturnCode, make_reply
 from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.utils.log_utils import get_obj_logger
-from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, new_cell_message
+from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, InternalFLContextKey, new_cell_message
 
 from .server_commands import ServerCommands
 
@@ -127,6 +127,18 @@ class ServerCommandAgent(object):
                 # I'll simply tell it that my service is not available, and it will retry.
                 return make_reply(ReturnCode.SERVICE_UNAVAILABLE)
 
+            fl_ctx.set_prop(
+                FLContextKey.CLIENT_NAME,
+                request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
+                private=True,
+                sticky=False,
+            )
+            fl_ctx.set_prop(
+                InternalFLContextKey.AUX_MESSAGE_ORIGIN,
+                request.get_header(MessageHeaderKey.ORIGIN),
+                private=True,
+                sticky=False,
+            )
             reply = engine.dispatch(topic=topic, request=data, fl_ctx=fl_ctx)
             if reply:
                 shared_fl_ctx = gen_new_peer_ctx(fl_ctx)
