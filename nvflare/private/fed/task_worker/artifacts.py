@@ -116,7 +116,7 @@ class _TensorFileSink:
 
             def write(stream):
                 output = _PayloadWriter(stream, remaining)
-                output.write(save({item_id: tensor}))
+                output.write(save({item_id: tensor.contiguous()}))
                 details.update(size=output.size, sha256=output.digest.hexdigest())
 
             _publish_exclusive(self.directory, file_name, write)
@@ -786,6 +786,7 @@ class FileTaskArtifactStore:
         failed_at: float,
         error_type: str,
         message: str,
+        diagnostics: Optional[Mapping[str, Any]] = None,
     ):
         """Retain diagnostics without making a failed attempt look committed."""
 
@@ -800,6 +801,13 @@ class FileTaskArtifactStore:
             "error_type": error_type,
             "message": message,
         }
+        if diagnostics:
+            record["diagnostics"] = diagnostics
+            if (
+                len(json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+                > _MAX_RECORD_BYTES
+            ):
+                del record["diagnostics"]
         _write_json_exclusive(self.attempt_dir(identity), "failure.json", record)
 
     def release_payloads(self, identity: TaskAttemptIdentity):
