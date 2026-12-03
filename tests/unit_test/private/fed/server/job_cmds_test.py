@@ -3183,6 +3183,29 @@ def test_resource_queries_read_summary_once_for_job_and_site(monkeypatch, tmp_pa
     assert fetched == ["workspace"] + (["outputs"] if summary_output else [])
 
 
+@pytest.mark.parametrize(
+    "status,message",
+    [
+        (None, "The selected site is not a participant in this job."),
+        ("missing", "The selected site has no accepted resource report."),
+        ("disabled", "Resource reporting was disabled for the selected site."),
+    ],
+)
+def test_site_query_returns_actionable_error_from_the_archived_roster(monkeypatch, tmp_path, status, message):
+    monkeypatch.setenv("NVFLARE_SECURE_LOGGING", "1")
+    summary = _resource_summary()
+    summary["participants"][0]["participant_name"] = "site-2"
+    if status:
+        summary["participants"].append({"participant_name": "site-1", "role": "client", "status": status})
+    workspace = {"resource_stats/resource_summary.json": canonical_json_bytes(summary)}
+
+    conn, fetched = _query_resource_archives(monkeypatch, tmp_path, workspace, {})
+
+    assert not conn.dicts
+    assert conn.errors == [(message, {MetaKey.STATUS: MetaStatusValue.ERROR, MetaKey.INFO: message})]
+    assert fetched == ["workspace"]
+
+
 @pytest.mark.parametrize("stored,study", [(True, False), (True, True), (False, False), (False, True)])
 def test_resource_queries_keep_missing_outputs_unavailable(monkeypatch, tmp_path, stored, study):
     outputs = None if stored else {"resource_stats/resource_summary.json": canonical_json_bytes(_resource_summary())}
