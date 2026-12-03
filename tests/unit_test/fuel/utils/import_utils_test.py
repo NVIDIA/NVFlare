@@ -17,7 +17,7 @@ import types
 
 import pytest
 
-from nvflare.fuel.utils.import_utils import LazyImportError, optional_import
+from nvflare.fuel.utils.import_utils import LazyImportError, get_module_version, optional_import
 
 FAKE_MODULE = "_nvflare_fake_versioned_module"
 
@@ -116,6 +116,10 @@ class TestOptionalImport:
             ("2.4.6", "2.4.6 7"),
             ("1!2.0x", "1!2.0"),
             ("2.4.6", "!2.0"),
+            ("2.4.6", "2.4.\uff16"),
+            ("2.4.\uff16", "2.4.6"),
+            ("2.4.6", "2.4.6+cu\u212a"),
+            ("2.4.6+cu\u212a", "2.4.6"),
         ],
     )
     def test_invalid_version_raises(self, fake_module, installed, required):
@@ -138,3 +142,7 @@ class TestOptionalImport:
         with pytest.raises(LazyImportError) as exc_info:
             mod.value
         assert f"requires '{FAKE_MODULE}>=2.5.0', current '{FAKE_MODULE}==2.4.6'." in str(exc_info.value)
+
+    def test_get_module_version_returns_major_minor(self, fake_module):
+        major, minor = get_module_version(fake_module("2.4.6"))
+        assert (major, minor) == ("2", "4")

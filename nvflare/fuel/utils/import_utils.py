@@ -54,12 +54,12 @@ _VERSION_PATTERN = re.compile(
     (?:[-_.]?dev[-_.]?\d*)?
     (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?
     """,
-    re.VERBOSE | re.IGNORECASE,
+    re.VERBOSE | re.IGNORECASE | re.ASCII,
 )
 
 
 def get_module_version(this_pkg):
-    return str(this_pkg.__version__).split(".")
+    return this_pkg.__version__.split(".")[:2]
 
 
 def get_module_version_str(the_module):
@@ -197,8 +197,7 @@ def optional_import(
     if version and tb is None:  # a pure version issue
         msg += f": requires '{module}{op}{version}'"
         if pkg:
-            module_version = get_module_version_str(pkg)
-            msg += f", current '{module}=={module_version}'"
+            msg += f", current '{module}=={pkg.__version__}'"
     if exception_str:
         msg += f" ({exception_str})"
 
