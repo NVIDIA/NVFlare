@@ -61,6 +61,7 @@ from nvflare.private.fed.server.job_cmds import (
     _create_list_job_cmd_parser,
 )
 from nvflare.private.fed.server.job_outputs import link_job_outputs
+from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from tests.resource_stats_report_test_utils import _participant_summary, _resource_summary
 from tests.timing_utils import ObservedLock, ThreadGroup
@@ -675,7 +676,7 @@ def test_same_submit_token_different_content_conflicts(monkeypatch):
     assert engine.job_def_manager.create_count == 1
 
 
-def test_delete_job_marks_submit_record_job_deleted():
+def test_delete_job_marks_submit_record_job_deleted(tmp_path):
     manager = _FakeSubmitTokenJobDefManager()
     submitter = {"name": "submitter", "org": "org", "role": "role"}
     record = manager.new_submit_record(
@@ -691,6 +692,7 @@ def test_delete_job_marks_submit_record_job_deleted():
     )
     engine = _FakeEngine()
     engine.job_def_manager = manager
+    engine.job_runner = JobRunner(str(tmp_path))
     conn = _MockConnection(
         app_ctx=engine,
         props={
@@ -3261,6 +3263,7 @@ def _staged_log_deletion_case(tmp_path, monkeypatch, external_log_root=False):
     monkeypatch.setattr(manager, "_get_job_store", lambda fl_ctx: store)
     engine = _FakeServerEngine(workspace)
     engine.job_def_manager = manager
+    engine.job_runner = JobRunner(str(root))
     engine.get_component = lambda name: manager
     engine.get_client_from_name = lambda name: None
     engine.fire_event = lambda event_type, fl_ctx: None
