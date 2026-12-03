@@ -242,6 +242,74 @@ Filters Configuration
 ^^^^^^^^^^^^^^^^^^^^^
 There are additional optional filters such as ``task_data_filters`` or ``task_result_filters``. These correspond to the :ref:`filters` mechanism.
 
+.. _runtime_variable_lookup:
+
+Runtime Variable Lookup
+-----------------------
+
+``ConfigService`` getters resolve runtime variables from the following sources,
+from highest to lowest priority:
+
+1. Parsed startup arguments.
+2. Variable overrides supplied through ``--set``.
+3. The dictionary or registered configuration section requested by the caller.
+   When several sources are supplied, the first containing a non-``None`` value wins.
+4. The corresponding ``NVFLARE_*`` environment variable.
+5. The caller's default.
+
+Site configuration is registered before site components are constructed. Resolved
+job configuration is registered before job components are constructed. Getters
+resolve their loaded sources on every call; recorded values are diagnostic
+information and do not supply subsequent lookups.
+
+Component constructor arguments are passed from the resolved ``args`` dictionary.
+A same-named ``--set`` or environment value does not automatically replace every
+constructor argument. See :ref:`variable_resolution` for references within arguments
+and :ref:`configuration file locations <config_file_locations>` for the
+administrator-facing file rules.
+
+Recursive File Discovery
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Search roots are checked in the supplied order. Within each root, recursive lookup
+tries ``.json`` before ``.json.default``. Thus a nested ``x.json`` wins over a
+root-level ``x.json.default`` within the same search root. For duplicate filenames,
+the root directory is checked first, followed by depth-first traversal of child
+directories in lexical order.
+
+This generic lookup behavior also serves callers such as the simulator and
+``IPCAgent``, which use their own configuration folders. Provisioned server/client
+parents and job processes, and relays, explicitly restrict communication-file
+lookup to the site's ``local/`` directory.
+
+Missing Values, Conversions and Updates
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- ``0``, ``false``, the empty string and an empty dictionary are configured values,
+  not requests to continue to a lower-priority source.
+- A missing key or JSON ``null`` in a configuration dictionary/section is skipped;
+  lookup continues through the remaining configuration sources and environment.
+  A field present with Python ``None`` in parsed startup arguments (including a
+  parser default) or the override dictionary selects the caller's default and
+  stops fallback. The literal strings ``"None"`` and ``"null"`` are strings, not
+  Python ``None``.
+- After a source wins, its value is converted by the requested getter. A conversion
+  error is reported rather than silently selecting a lower-priority source.
+  Existing boolean conversion accepts booleans, integer zero/nonzero, and strings:
+  ``true``, ``t``, ``yes``, ``y`` and ``1`` are true, ignoring case; other strings
+  are false.
+- Determinism applies to the same input values, search roots, requested source
+  order, getter type and default. A later update to a source can intentionally
+  change a later lookup. Callers requiring an atomic update of multiple settings
+  must serialize that update with readers; getters do not provide a multi-setting
+  snapshot transaction.
+
+Most components copy settings during initialization. A file or environment change
+does not automatically reconfigure an existing component or connection. Reload the
+relevant configuration and recreate affected components, or restart the process,
+as appropriate. A communication object that already holds a loaded configuration
+retains it; newly created readers use the reloaded configuration.
+
 Component events
 ----------------
 After understanding that components are instantiated dynamically based on the component configuration, another important aspect of

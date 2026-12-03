@@ -50,7 +50,7 @@ configuration loader.
 
 **Where Configuration Files Live**
 
-Each site workspace separates provisioned identity (``startup/``), site policy
+Provisioned site workspaces separate identity (``startup/``), site policy
 (``local/``), and deployed jobs (one folder per job). Site configuration must be
 placed in ``startup/`` or ``local/`` as listed below:
 
@@ -79,8 +79,8 @@ placed in ``startup/`` or ``local/`` as listed below:
    * - ``comm_config.json``
      - ``local/``
      - Site admin
-     - :ref:`Communication settings <communication_configuration>`. Read only
-       from ``local/``.
+     - :ref:`Communication settings <communication_configuration>` for provisioned
+       servers, clients, their job processes and relays; see the scope rule below.
    * - ``job_resources.json``
      - ``local/``
      - Site admin
@@ -95,8 +95,8 @@ placed in ``startup/`` or ``local/`` as listed below:
      - ``startup/`` or ``local/``
      - Provisioning builders or site admin
      - Extra components for both, parent-only (``__p_``) or job-only
-       (``__j_``) processes. Files in ``startup/`` are loaded before those in
-       ``local/``.
+       (``__j_``) processes. Settings in ``startup/`` extras win over conflicting
+       settings in ``local/`` extras; component lists are combined.
    * - ``meta.json``, ``config_fed_server.json``, ``config_fed_client.json``
      - Job folder
      - Job author
@@ -105,67 +105,36 @@ placed in ``startup/`` or ``local/`` as listed below:
 
 **Lookup rules**
 
-- Search roots are checked in the supplied order. Within each root, recursive
-  lookup tries ``.json`` before ``.json.default``. Thus a ``local/x.json.default``
-  wins over ``startup/x.json``, while a nested ``x.json`` wins over a root-level
-  ``x.json.default`` within the same search root.
-  This selects a whole file: missing keys in a selected ``.json`` do not fall back
-  to the matching ``.json.default``.
-- For duplicate filenames within one search root, the root directory is checked
-  first, followed by depth-first traversal of child directories in lexical order.
-  Extra resource files are loaded from ``startup/`` before ``local/``, in the
-  declared pattern order (common, then the applicable parent/job pattern) and
-  lexical filename order per pattern.
-  Filesystem enumeration order does not choose the winner.
-- Server and client processes look up site configuration in ``local/`` first, then
-  ``startup/``. They do not search job folders, so a ``resources.json``,
-  ``comm_config.json`` or ``fed_*.json`` file inside a job does not change site
-  settings.
-- ``comm_config.json`` is read only from ``local/``. When it is absent, communication
-  variables use explicit startup overrides, ``NVFLARE_*`` environment variables,
-  or their built-in defaults.
-- For variables read through ``ConfigService``, precedence is: parsed startup
-  arguments, command-line ``--set`` values, the configuration dictionary or section
-  requested by the caller, ``NVFLARE_*`` environment variables, then the caller's
-  default. If the caller supplies several configuration sources, the first source
-  containing the variable wins. Relay startup registers its arguments and ``--set``
-  values using the same rule.
-- Site configuration is registered before site components are constructed. Resolved
-  job configuration is registered before job components are constructed. Variable
-  getters resolve their loaded sources on every call; previously recorded values
-  are diagnostic information and cannot override a later lookup.
-- Job processes read job configuration from the job's own folder. A job tunes its
-  behavior through the variables and component arguments in its job configuration,
-  not by shipping replacement site files.
-- Component constructor arguments are passed from the resolved ``args`` dictionary;
-  they are not automatically replaced by same-named ``--set`` or environment values.
-  See :ref:`variable_resolution` for references inside those arguments.
+- **Keep site and job settings separate.** Use the site folders in the table above.
+  Server/client site configuration searches ``local/`` before ``startup/`` and
+  excludes deployed job folders. Jobs configure their own documented variables
+  and component arguments in ``config_fed_server.json`` and
+  ``config_fed_client.json``; job files do not replace site configuration.
+- **Defaults are whole-file fallbacks.** Within a search root, ``name.json`` wins
+  over ``name.json.default``. Search-root priority comes first, so a
+  ``local/name.json.default`` wins over ``startup/name.json`` when both folders
+  are searched. Missing keys in a selected ``.json`` do not come from its
+  ``.json.default`` copy.
+- **Earlier resource files win conflicting settings; component lists are combined.**
+  Merge priority is ``fed_server.json`` or ``fed_client.json``, then
+  ``resources.json``, then optional ``job_resources.json`` for job processes, then
+  ``startup/`` extras, then ``local/`` extras. The base files beat all extras, and
+  ``startup/`` extras beat ``local/`` extras. Within each extras folder, common
+  files precede the applicable parent/job files; lexical filename order breaks
+  ties within each group, with the earlier filename winning.
+- **Communication-file scope is process-specific.** Provisioned servers, clients,
+  their job processes and relays read ``comm_config.json`` only from ``local/``.
+  When it is absent, supported startup overrides, environment variables and
+  built-in defaults apply. The simulator and ``IPCAgent`` search their own
+  configuration folders; the ``local/``-only rule does not cover them.
+- **Supported runtime overrides have a fixed priority.** Parsed startup arguments
+  win over ``--set`` values, then the setting's configuration, then ``NVFLARE_*``
+  environment variables, then its default. Jobs retain their documented tuning
+  options. Restart the affected process after changing configuration unless the
+  feature provides a documented reload command.
 
-**Missing values, conversions and updates**
-
-- ``0``, ``false``, the empty string and an empty dictionary are configured values,
-  not requests to continue to a lower-priority source.
-- A missing key or JSON ``null`` in a configuration dictionary/section is skipped;
-  lookup continues through the remaining configuration sources and environment.
-  A field present with Python ``None`` in parsed startup arguments (including a
-  parser default) or the override dictionary selects the caller's default and
-  stops fallback. The literal strings ``"None"`` and ``"null"`` are strings, not
-  Python ``None``.
-- After a source wins, its value is converted by the requested getter. A conversion
-  error is reported rather than silently selecting a lower-priority source.
-  Existing boolean conversion accepts booleans, integer zero/nonzero, and strings:
-  ``true``, ``t``, ``yes``, ``y`` and ``1`` are true, ignoring case; other strings
-  are false.
-- Determinism applies to the same input values, search roots, requested source
-  order, getter type and default. A later update to a source can intentionally
-  change a later lookup. Callers requiring an atomic update of multiple settings
-  must serialize that update with readers; getters do not provide a multi-setting
-  snapshot transaction.
-
-Most components read their settings during initialization. Changing a file or an
-environment variable does not automatically reconfigure an existing component or
-connection. Reload the relevant configuration and recreate affected components, or
-restart the process, as appropriate.
+Component authors can find lookup mechanics, value conversion and update behavior
+in :ref:`runtime_variable_lookup`.
 
 See the sections below for more in-depth information about the different capabilities and types of configuration files:
 
