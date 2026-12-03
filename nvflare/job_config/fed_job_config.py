@@ -13,6 +13,7 @@
 # limitations under the License.
 import ast
 import builtins
+import functools
 import inspect
 import json
 import os
@@ -21,6 +22,7 @@ import sys
 import sysconfig
 import uuid
 from enum import Enum
+from site import getsitepackages, getusersitepackages
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import Dict, List
 
@@ -485,11 +487,13 @@ class FedJobConfig:
     def _resolved_path(path):
         return os.path.normcase(os.path.realpath(os.path.abspath(path)))
 
-    @classmethod
-    def _is_installed_root(cls, source_root):
-        if os.path.basename(source_root) in ("site-packages", "dist-packages"):
-            return True
-        return source_root in {cls._resolved_path(sysconfig.get_path(name)) for name in ("stdlib", "platstdlib")}
+    @staticmethod
+    @functools.cache
+    def _installed_package_roots():
+        roots = [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
+        roots.extend(getsitepackages())
+        roots.append(getusersitepackages())
+        return frozenset(FedJobConfig._resolved_path(root) for root in roots if root)
 
     @classmethod
     def _is_path_within(cls, path, root):
@@ -573,7 +577,7 @@ class FedJobConfig:
         source_file, source_root = self._validate_source_path(source_file, source_root)
 
         package = module_parts[0]
-        if package in FL_PACKAGES or package in self.app_packages or self._is_installed_root(source_root):
+        if package in FL_PACKAGES or package in self.app_packages or source_root in self._installed_package_roots():
             return
 
         if os.path.basename(source_file) == "__init__.py":
