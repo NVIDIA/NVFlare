@@ -537,7 +537,11 @@ class JobRunner(FLComponent):
         participating_clients = [c.to_dict() for c in job_clients.values() if c.name in active_sites]
         job.meta[JobMetaKey.JOB_CLIENTS] = participating_clients
         with self.lock:
-            self._pending_client_outcomes[job_id].intersection_update(active_client_sites)
+            # A client failure may already have ended outcome collection while
+            # startup was waiting for replies. Do not recreate that barrier.
+            pending = self._pending_client_outcomes.get(job_id)
+            if pending is not None:
+                pending.intersection_update(active_client_sites)
         display_sites = ",".join(active_client_sites)
 
         self.log_info(fl_ctx, f"Started run: {job_id} for clients: {display_sites}")

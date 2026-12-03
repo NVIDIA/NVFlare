@@ -16,7 +16,7 @@ import io
 import json
 import os
 from contextlib import nullcontext
-from threading import Lock
+from threading import Event, Lock
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, call, patch
 from zipfile import ZipFile
@@ -50,7 +50,7 @@ from nvflare.private.fed.server.server_engine import ServerEngine
 from nvflare.private.fed.server.training_cmds import TrainingCommandModule
 from nvflare.private.fed.utils.job_cert_utils import write_job_cert
 from tests.resource_stats_report_test_utils import _participant_summary
-from tests.timing_utils import ManualClock
+from tests.timing_utils import WAIT_TIMEOUT, ManualClock, ThreadGroup
 
 
 def _patch_job_runner_sleep(side_effect):
@@ -1392,6 +1392,127 @@ def test_unsafe_startup_abort_survives_registration_and_clean_sj_exit():
         runner._job_complete_process(engine)
 
     engine.get_component.return_value.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_ABORTED, ctx)
+
+
+@pytest.mark.parametrize(
+    "code, expected_status",
+    [
+        (ProcessExitCode.EXCEPTION, RunStatus.FINISHED_EXECUTION_EXCEPTION),
+        (ProcessExitCode.INFRASTRUCTURE_ERROR, RunStatus.FINISHED_ABNORMAL),
+        (ProcessExitCode.UNSAFE_COMPONENT, RunStatus.FINISHED_ABORTED),
+        (0, RunStatus.FINISHED_COMPLETED),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("validation", ["accepted", "invalid", "raises"])
+def test_start_replies_during_client_statistics_preserve_accepted_verdict(
+    monkeypatch, code, expected_status, strict, validation
+):
+    from nvflare.private.fed.server import job_runner as subject
+    from nvflare.private.fed.server.server_state import HotState
+
+    runner, ctx, engine, job, sites = _make_runner_inputs()
+    job.run_aborted = False
+    engine.lock = Lock()
+    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
+    engine.exception_run_processes = {}
+    engine.server.server_state = HotState.__new__(HotState)
+    engine.get_cell.return_value = None
+    engine.new_context.side_effect = FLContextManager(engine=engine).new_context
+    runner.log_debug = MagicMock()
+    runner.log_error = MagicMock()
+    runner._save_workspace = MagicMock()
+    runner._stop_run = MagicMock()
+    runner._fire_job_lifecycle_event = MagicMock()
+    runner.scheduler = MagicMock()
+    runner.scheduler.schedule_job.return_value = (job, sites)
+    runner._deploy_job = MagicMock(return_value=("job-1", []))
+    runner._check_job_status = MagicMock(
+        side_effect=lambda _mgr, _id, status, _ctx: status == RunStatus.FINISHED_ABORTED
+    )
+    ctx.get_prop.return_value = None
+    client = engine.get_job_clients.return_value["token-1"]
+    client.name = "site-1"
+    server = object.__new__(FederatedServer)
+    server.engine = engine
+    server.logger = MagicMock()
+    server.client_manager = SimpleNamespace(
+        clients={"token-1": client}, is_from_authorized_client=lambda token: token == "token-1"
+    )
+    engine.job_runner = runner
+    manager = engine.get_component.return_value
+    validation_entered, release_validation = Event(), Event()
+    responses = []
+
+    def validate(*_args):
+        validation_entered.set()
+        release_validation.wait()
+        if validation == "raises":
+            raise RuntimeError("optional statistics unavailable")
+        return validation
+
+    runner.accept_client_resource_report = MagicMock(side_effect=validate)
+
+    def report_outcome():
+        responses.append(
+            server.process_job_outcome(
+                new_cell_message(
+                    {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "site-1"},
+                    {
+                        JobOutcomeMsgKey.JOB_ID: "job-1",
+                        JobOutcomeMsgKey.CODE: code,
+                        JobOutcomeMsgKey.RESOURCE_REPORT: {"participant_summary": b"test-report"},
+                    },
+                )
+            )
+        )
+
+    # Keep the real handler paused inside the optional validator while real
+    # startup consumes the replies and registers the job. No child or transport
+    # is launched; the scheduler's completion worker is controlled separately.
+    with ThreadGroup(release_validation) as workers:
+
+        def start_replies(*_args):
+            assert not runner.running_jobs
+            assert runner.is_client_outcome_pending("job-1", "site-1")
+            workers.start(report_outcome)
+            assert validation_entered.wait(WAIT_TIMEOUT), "outcome handler did not reach statistics validation"
+            runner.ask_to_stop = True  # Stop the scheduler after this startup attempt.
+            reply = Message(topic="start", body="")
+            reply.set_header(MsgHeader.RETURN_CODE, ReturnCode.OK)
+            return [ClientReply("token-1", "site-1", None, reply)]
+
+        engine.start_client_job.side_effect = start_replies
+        monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock(), Lock=Lock))
+        monkeypatch.setattr(subject.ConfigService, "get_bool_var", lambda **_: strict)
+        with _patch_job_runner_sleep([None, AssertionError("unexpected scheduler retry")]):
+            runner.run(ctx)
+
+        assert manager.set_status.call_args_list == [
+            call("job-1", RunStatus.DISPATCHED, ctx),
+            call("job-1", RunStatus.RUNNING, ctx),
+        ]
+        assert runner.running_jobs == {"job-1": job}
+        assert not engine.run_processes["job-1"].get(RunProcessKey.STARTUP_FAILED)
+        assert job.meta[JobMetaKey.JOB_CLIENTS] == [{"name": "site-1"}]
+        runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_STARTED, "job-1", ctx)
+        if code in (ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR):
+            assert "job-1" not in runner._pending_client_outcomes
+            assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == code
+
+    assert len(responses) == 1
+    assert responses[0].get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    assert responses[0].payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == (
+        "server_error" if validation == "raises" else validation
+    )
+    assert not runner.is_client_outcome_pending("job-1", "site-1")
+    assert runner._stop_run.call_count == (0 if code == 0 else 1)
+    engine.run_processes.clear()  # SJ exits cleanly after startup.
+    runner.ask_to_stop = False
+    monkeypatch.setattr(subject, "time", SimpleNamespace(sleep=lambda _: runner.stop()))
+    runner._job_complete_process(engine)
+    assert manager.set_status.call_args_list[-1] == call("job-1", expected_status, ANY)
+    assert not runner.running_jobs
 
 
 def test_admin_abort_during_archival_preserves_verdict_and_allows_shutdown():
