@@ -19,7 +19,6 @@ import time
 import timeit
 from typing import Dict, List, Optional
 from urllib.parse import unquote, urlsplit
-from urllib.request import url2pathname
 
 from mlflow.entities import Metric, Param, RunTag
 from mlflow.tracking.client import MlflowClient
@@ -69,7 +68,7 @@ class MLflowReceiver(AnalyticsReceiver):
         Args:
             tracking_uri (Optional[str], optional): MLflow tracking server URI. When this is not specified, metrics
                 go to the study's site-configured endpoint or to a local SQLite database in the job result directory.
-                An explicit URI must match the configured study endpoint, or identify a job-local store when a study
+                An explicit URI must match the configured study endpoint, or identify a job-local SQLite database when a study
                 endpoint is absent. Remote tracking servers must be started before running the job. Defaults to None.
             kw_args (Optional[dict], optional): keyword arguments:
                 "experiment_name" (str): Specifies the experiment name. If not specified, the default name of "FLARE FL Experiment" will be used.
@@ -80,7 +79,8 @@ class MLflowReceiver(AnalyticsReceiver):
                 "run_tags" (str): Tags used when creating the MLflow run. "mlflow.note.content" is a special MLflow tag.
                 When provided, it displays as run description field on the MLflow UI.
                 You can use Markdown syntax for the description.
-            artifact_location (Optional[str], optional): Relative location of artifacts. Currently only text is supported at the moment.
+            artifact_location (Optional[str], optional): Relative artifact location for job-local tracking.
+                A configured study backend uses its own artifact location. Currently only text is supported.
             events (optional, List[str]): A list of event that this receiver will handle.
             buffer_flush_time (int, optional): The time in seconds between deliveries of event data to the MLflow tracking server. The
                 data is buffered and then delivered to the MLflow tracking server in batches, and
@@ -125,24 +125,17 @@ class MLflowReceiver(AnalyticsReceiver):
             return self._sqlite_uri(mlflow_db)
 
         uri = urlsplit(job_uri)
-        if uri.query or uri.fragment or uri.netloc:
-            raise ValueError("tracking_uri must be a job-local store or configured for the study")
-        if job_uri.startswith("sqlite:///"):
-            path = unquote(job_uri[len("sqlite:///") :], errors="strict")
-            if path in ("", ":memory:"):
-                raise ValueError("tracking_uri must specify a job-local database path")
-        elif uri.scheme == "file":
-            path = url2pathname(uri.path)
-        else:
-            raise ValueError("tracking_uri must be a job-local store or configured for the study")
+        if not job_uri.startswith("sqlite:///") or uri.query or uri.fragment or uri.netloc:
+            raise ValueError("tracking_uri must use job-local SQLite or a backend configured for the study")
+        path = unquote(job_uri[len("sqlite:///") :], errors="strict")
+        if path in ("", ":memory:"):
+            raise ValueError("tracking_uri must specify a job-local database path")
 
         # SQLAlchemy decodes SQLite URL paths. Check that destination and encode
         # the canonical path once so the driver opens the exact path we checked.
         relative_path = os.path.relpath(os.path.abspath(path), result_root)
         path = resolve_path_under_root(result_root, relative_path, "tracking_uri")
-        if uri.scheme == "sqlite":
-            return self._sqlite_uri(path)
-        return pathlib.Path(path).as_uri()
+        return self._sqlite_uri(path)
 
     @staticmethod
     def _sqlite_uri(path):
@@ -194,7 +187,9 @@ class MLflowReceiver(AnalyticsReceiver):
 
         # Validate and prepare experiment configuration
         tracking_uri = self._get_tracking_uri(fl_ctx)
-        art_full_path = self._get_artifact_location(self.artifact_location, fl_ctx)
+        art_full_path = None
+        if not self._site_approved_tracking_uri:
+            art_full_path = self._get_artifact_location(self.artifact_location, fl_ctx)
         experiment_name = self.kw_args.get(TrackConst.EXPERIMENT_NAME, "FLARE FL Experiment")
         if not experiment_name:
             self.log_error(fl_ctx, "Experiment name cannot be empty")
@@ -237,7 +232,7 @@ class MLflowReceiver(AnalyticsReceiver):
         """Set up an MlflowClient for each receiving site and create an experiment and run.
 
         Args:
-            art_full_path (str): Full path to artifacts.
+            art_full_path (str | None): Full job-local artifact path, or None to use the backend's default.
             experiment_name (str): Experiment name.
             experiment_tags (dict): Experiment tags.
             sites (List[str]): List of sites.
@@ -332,10 +327,10 @@ class MLflowReceiver(AnalyticsReceiver):
         experiment = mlflow_client.get_experiment_by_name(name=experiment_name)
         if not experiment:
             self.logger.info(f"Experiment with name '{experiment_name}' does not exist. Creating a new experiment.")
-            artifact_location_uri = pathlib.Path(artifact_location).as_uri()
-            experiment_id = mlflow_client.create_experiment(
-                name=experiment_name, artifact_location=artifact_location_uri, tags=experiment_tags
-            )
+            kwargs = {"name": experiment_name, "tags": experiment_tags}
+            if artifact_location is not None:
+                kwargs["artifact_location"] = pathlib.Path(artifact_location).as_uri()
+            experiment_id = mlflow_client.create_experiment(**kwargs)
             experiment = mlflow_client.get_experiment_by_name(name=experiment_name)
         else:
             experiment_id = experiment.experiment_id

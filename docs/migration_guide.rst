@@ -50,6 +50,10 @@ configured URI works as before. A conflicting URI produces an initialization
 error before the receiver opens an MLflow client. A study without an endpoint
 uses job-local SQLite by default.
 
+Jobs that previously specified a FileStore URI can use job-local SQLite by
+omitting the URI, or continue using FileStore when the operator configures it
+for the study. A configured backend controls its artifact destination.
+
 See :doc:`programming_guide/experiment_tracking/experiment_tracking_apis` for
 operator configuration and job-local storage rules.
 

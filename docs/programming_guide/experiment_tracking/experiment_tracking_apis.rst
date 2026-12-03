@@ -117,10 +117,12 @@ For example, here we add the ``MLflowReceiver`` component to the components conf
 
 Notice the ``args`` are user defined, such as tracking_uri, experiment_name, tags etc., and will be specific to which receiver is configured.
 
-When a study has a configured endpoint, the receiver uses it automatically.
+When a study has a configured endpoint, the receiver uses it automatically
+and lets the tracking backend select the artifact location.
 For other jobs, ``tracking_uri=None`` creates ``mlflow.db`` in the receiving site's
-job result directory. Explicit job-local SQLite and file stores must resolve
-inside that directory. Artifact paths must stay inside the job run directory.
+job result directory. An explicit job-local SQLite database must resolve
+inside that directory. Job-local artifact paths must stay inside the job run
+directory. A FileStore backend requires a site-configured study endpoint.
 
 Site operators configure a single endpoint per study in ``local/resources.json``
 or its ``resources.json.default`` fallback.
@@ -140,7 +142,8 @@ and MLflow environment variables cannot authorize other backends. Configure
 only backends trusted with the site's credentials, tracking data, and artifacts.
 
 
-You can change other arguments such as experiments, run_name, tags (using Markdown syntax), and artifact location.
+You can change other arguments such as the experiment name, run name, tags
+(including Markdown descriptions), and the artifact location for job-local tracking.
 
 Start the MLflow server with one of the following commands:
 

@@ -111,11 +111,9 @@ def test_unapproved_endpoint_cannot_receive_process_token(tracking_context, monk
         send.assert_not_called()
 
 
-@pytest.mark.parametrize("scheme", ["sqlite", "file"])
-def test_job_local_backend_is_allowed(tracking_context, scheme):
+def test_job_local_sqlite_is_allowed(tracking_context):
     result_root = Path(tracking_context.get_workspace().get_result_root("job"))
-    path = result_root / ("metrics.db" if scheme == "sqlite" else "mlruns")
-    uri = f"sqlite:///{path}" if scheme == "sqlite" else path.as_uri()
+    uri = f"sqlite:///{result_root / 'metrics.db'}"
 
     assert MLflowReceiver(tracking_uri=uri)._get_tracking_uri(tracking_context) == uri
 
@@ -139,10 +137,31 @@ def test_local_database_symlink_escape_is_rejected(tracking_context, tmp_path, d
         MLflowReceiver(tracking_uri=uri)._get_tracking_uri(tracking_context)
 
 
-def test_encoded_file_uri_escape_is_rejected(tracking_context):
+def test_unapproved_filestore_cannot_write_through_an_experiment_symlink(tracking_context, tmp_path, monkeypatch):
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
     root = Path(tracking_context.get_workspace().get_result_root("job"))
-    with pytest.raises(ValueError, match="tracking_uri"):
-        MLflowReceiver(tracking_uri=f"file://{root}/%2e%2e/outside")._get_tracking_uri(tracking_context)
+    store = root / "mlruns"
+    store_uri = store.as_uri()
+    client = receiver_module.MlflowClient(tracking_uri=store_uri)
+    experiment_id = client.create_experiment("FLARE FL Experiment", artifact_location=(root / "artifacts").as_uri())
+    experiment_dir = store / experiment_id
+    outside = tmp_path / "outside-experiment"
+    experiment_dir.rename(outside)
+    experiment_dir.symlink_to(outside, target_is_directory=True)
+    original_metadata = (outside / "meta.yaml").read_bytes()
+
+    with pytest.raises(ValueError, match="job-local SQLite"):
+        MLflowReceiver(tracking_uri=store_uri).initialize(tracking_context)
+
+    assert list(outside.iterdir()) == [outside / "meta.yaml"]
+    assert (outside / "meta.yaml").read_bytes() == original_metadata
+
+
+def test_study_can_configure_a_filestore(tracking_context):
+    store_uri = (Path(tracking_context.get_workspace().get_result_root("job")) / "mlruns").as_uri()
+    _set_job_study(tracking_context, "study-a")
+    _set_study_uris(tracking_context, {"study-a": store_uri})
+    assert MLflowReceiver(tracking_uri=store_uri)._get_tracking_uri(tracking_context) == store_uri
 
 
 @pytest.mark.parametrize("encoded_escape", ["%2e%2e/outside.db", "%2e%2e%2foutside.db"])
@@ -287,6 +306,21 @@ def test_default_sqlite_backend_records_metrics_without_http(tracking_context, m
         assert (artifact_root / "note.txt").read_text() == "local text"
     root = Path(tracking_context.get_workspace().get_result_root("job"))
     assert (root / "mlflow.db").read_bytes().startswith(b"SQLite format 3")
+
+
+def test_approved_backend_selects_its_own_experiment_artifact_location(tracking_context):
+    _set_job_study(tracking_context, "study-a")
+    _set_study_uris(tracking_context, {"study-a": "https://tracking.example.invalid"})
+    receiver = MLflowReceiver(artifact_location="../job-supplied-artifacts")
+    with patch.object(receiver_module, "MlflowClient") as client_class:
+        client = client_class.return_value
+        client.get_experiment_by_name.side_effect = [None, SimpleNamespace(artifact_location="mlflow-artifacts:/test")]
+        client.create_experiment.return_value = "17"
+        client.create_run.return_value.info.run_id = "backend-run"
+        receiver.initialize(tracking_context)
+
+    client.create_experiment.assert_called_once_with(name="FLARE FL Experiment", tags={})
+    assert receiver.get_run_id("site-1") == "backend-run"
 
 
 @pytest.mark.parametrize("destination", ["http", "outside_file"])
