@@ -438,3 +438,52 @@ def test_end_gather_preserves_global_model_on_all_zero_round():
     np.testing.assert_allclose(recorded_model[ModelLearnableKey.WEIGHTS]["weight"], [7.0])
     assert recorded_model[ModelLearnableKey.META] == {"meta_key": "keep"}
     ctl._scatter.assert_called_once()
+
+
+def test_late_result_does_not_poison_all_zero_round():
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+
+    aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+    aggregator.handle_event(EventType.START_RUN, FLContext())
+    gatherer = Gatherer(
+        task_data=Shareable(),
+        fl_ctx=FLContext(),
+        for_round=1,
+        executor=Mock(best_metric=None),
+        aggregator=aggregator,
+        metric_comparator=Mock(),
+        all_clients=["site-1", "site-2"],
+        trainers=["site-1", "site-2"],
+        min_responses_required=2,
+        wait_time_after_min_resps_received=1,
+        timeout=0,
+    )
+    gatherer.fire_event = Mock()
+    gatherer.fire_event_with_data = Mock()
+    gatherer.lock = ObservedLock()
+
+    late = DXO(DataKind.WEIGHTS, {"weight": np.array([5.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 3}).to_shareable()
+    late.set_header(AppConstants.CURRENT_ROUND, 0)
+    late.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+    late.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+    late_ctx = FLContext()
+    late_ctx.put(ReservedKey.ENGINE, Mock(), private=True, sticky=False)
+    assert gatherer.gather("site-1", late, late_ctx).get_return_code() == ReturnCode.OK
+    assert late_ctx.get_prop(AppConstants.IS_UNKNOWN_TASK) is None
+
+    for site in ("site-1", "site-2"):
+        zero = DXO(
+            DataKind.WEIGHTS, {"weight": np.array([9.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+        ).to_shareable()
+        zero.set_header(AppConstants.CURRENT_ROUND, 1)
+        zero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
+        zero.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+        fl_ctx = FLContext()
+        fl_ctx.put(ReservedKey.ENGINE, Mock(), private=True, sticky=False)
+        assert gatherer.gather(site, zero, fl_ctx).get_return_code() == ReturnCode.OK
+
+    aggr_result = gatherer.aggregate()
+    assert aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+    assert from_shareable(aggr_result).data == {}

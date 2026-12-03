@@ -600,6 +600,40 @@ class TestInTimeAccumulateWeightedAggregator:
         assert from_shareable(result).data == {}
         assert not result.get_header(AppConstants.ALL_ZERO_STEPS, False)
 
+    def test_he_aggregator_preserves_all_zero_steps_header(self, monkeypatch):
+        import importlib.util
+        import sys
+
+        he_mod = "nvflare.app_opt.he.intime_accumulate_model_aggregator"
+        stubbed = he_mod not in sys.modules and importlib.util.find_spec("tenseal") is None
+        if stubbed:
+            monkeypatch.setitem(sys.modules, "tenseal", SimpleNamespace(CKKSVector=type("CKKSVector", (), {})))
+            monkeypatch.setitem(sys.modules, "nvflare.app_opt.he.decomposers", SimpleNamespace(register=lambda: None))
+        try:
+            from nvflare.app_opt.he.intime_accumulate_model_aggregator import HEInTimeAccumulateWeightedAggregator
+
+            aggregator = HEInTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+            aggregator._initialize(
+                aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind
+            )
+            fl_ctx = FLContext()
+            fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+            for site in ("site-1", "site-2"):
+                zero = DXO(
+                    DataKind.WEIGHT_DIFF, {"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+                ).to_shareable()
+                zero.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+                zero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+                assert aggregator.accept(zero, fl_ctx) is False
+
+            result = aggregator.aggregate(fl_ctx)
+            assert result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+            assert from_shareable(result).get_meta_prop(MetaKey.PROCESSED_KEYS) == {}
+        finally:
+            if stubbed:
+                sys.modules.pop(he_mod, None)
+
     def test_collection_zero_step_with_invalid_member_counts_as_rejection(self):
         aggregator = InTimeAccumulateWeightedAggregator(
             expected_data_kind={"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS}
