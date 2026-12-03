@@ -120,9 +120,19 @@ This command selects jobs that started in October 2026 (UTC).
 
    nvflare resources --study cancer-research --since 2026-10-01 --until 2026-11-01
 
+The synthetic output shows one finalized job with data and one running job.
+The line below the title shows the normalized bounds and identifies the totals
+as whole-job usage. A query without bounds omits that line.
+
+.. literalinclude:: resource_statistics/examples/study_resources_october.out
+   :language: text
+
 A job that starts in October and finishes in November contributes its full
-recorded usage to this report. When you specify either bound, the report skips
+recorded usage to the October report. Bounded queries intentionally exclude
 jobs whose recorded start time is missing, invalid, or lacks a time zone.
+These jobs do not appear in the report or its coverage counts. A bounded query
+that shows ``Jobs: 0 found`` does not distinguish an empty study from a study with
+no matching usable start times.
 
 Collection and availability
 ===========================

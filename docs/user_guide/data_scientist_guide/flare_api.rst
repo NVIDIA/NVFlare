@@ -116,10 +116,17 @@ arguments to filter by job start time.
     # rollup across accessible retained jobs in the active study
     study_resources = sess.get_study_resources()
 
+    # whole-job usage for jobs started in October UTC
+    study_resources = sess.get_study_resources(since="2026-10-01", until="2026-11-01")
+
 The study query applies the same per-job permission as ``get_job_resources``.
 Restricted jobs are absent from the rows, totals, and coverage counts. The
-server checks permission before reading a job's archive. An empty result means
-no accessible retained jobs match the query.
+server checks permission before reading a job's archive. With date bounds,
+the query intentionally omits jobs without a usable start time from the result
+and coverage counts. Each matching job contributes its whole recorded usage.
+You can supply either bound or both. The lower bound is inclusive and the upper
+bound is exclusive. An invalid bound or a lower bound at or after the upper bound
+raises ``InvalidArgumentError``.
 
 See :ref:`resource_statistics` for the feature overview and measurement
 details, :ref:`resource_statistics_reports` for report fields and storage,

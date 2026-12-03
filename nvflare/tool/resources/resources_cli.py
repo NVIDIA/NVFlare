@@ -65,7 +65,7 @@ def handle_resources_cmd(cmd_args):
     try:
         bounds = job_start_bounds(getattr(cmd_args, "since", None), getattr(cmd_args, "until", None))
         if bounds and (job_id or not requested_study):
-            raise ValueError("--since and --until require a study query without --job")
+            raise ValueError("Use --study STUDY_NAME without --job when specifying --since or --until.")
     except ValueError as e:
         cli_output.output_error("INVALID_ARGS", exit_code=4, detail=str(e))
         return

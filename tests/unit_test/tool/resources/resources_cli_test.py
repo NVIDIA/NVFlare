@@ -112,17 +112,24 @@ def test_top_level_schema_needs_no_session(monkeypatch, capsys, prefix):
 
 
 @pytest.mark.parametrize(
-    "selection",
+    "selection,detail",
     [
-        [],
-        ["--site", "site-1"],
-        ["--study", "s", "--site", "site-1"],
-        ["--job", "job-1", "--study", "s", "--since", "2026-01-01"],
-        ["--until", "2026-01-01"],
-        ["--study", "s", "--until", "2026-02-30"],
+        ([], "Select --job or --study."),
+        (["--site", "site-1"], "--site requires --job"),
+        (["--study", "s", "--site", "site-1"], "--site requires --job"),
+        (
+            ["--job", "job-1", "--study", "s", "--since", "2026-01-01"],
+            "Use --study STUDY_NAME without --job",
+        ),
+        (["--until", "2026-01-01"], "Use --study STUDY_NAME without --job"),
+        (["--study", "s", "--until", "2026-02-30"], "--until requires YYYY-MM-DD or a valid ISO timestamp"),
+        (
+            ["--study", "s", "--since", "2026-11-01", "--until", "2026-10-01"],
+            "--since must be earlier than --until",
+        ),
     ],
 )
-def test_top_level_json_selection_errors_are_envelopes(monkeypatch, capsys, selection):
+def test_top_level_json_selection_errors_are_envelopes(monkeypatch, capsys, selection, detail):
 
     monkeypatch.setenv("NVFLARE_DEV", "1")
     monkeypatch.setattr(cli_output, "_output_format", "txt")
@@ -133,7 +140,9 @@ def test_top_level_json_selection_errors_are_envelopes(monkeypatch, capsys, sele
     with pytest.raises(SystemExit) as result:
         cli.run("nvflare")
     assert result.value.code == 4
-    assert json.loads(capsys.readouterr().out)["error_code"] == "INVALID_ARGS"
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["error_code"] == "INVALID_ARGS"
+    assert detail in envelope["message"]
 
 
 @pytest.mark.parametrize("selection", [["--job", "job-1", "--site", "site-1"], ["--study", "study-1"]])
