@@ -24,6 +24,7 @@ import numpy as np
 import pytorch_lightning as pl
 import torch
 from pytorch_lightning.callbacks import Callback, Checkpoint, EarlyStopping
+from pytorch_lightning.trainer import call
 from pytorch_lightning.trainer.states import TrainerFn
 from torch import Tensor
 
@@ -600,6 +601,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
             )
             self._training_round_started = False
             self._round_start_global_step = None
+            self.metrics = None
             return
         self._finish_round_and_send(trainer, pl_module)
 
@@ -670,6 +672,10 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
     last_val_time = vars(trainer).get("_last_val_time")
     batch_progress = loop.batch_progress.state_dict()
     has_run, seen_batches = loop._has_run, defaultdict(int, loop._seen_batches_per_dataloader)
+    combined_loader = loop._combined_loader
+    data_fetcher = loop._data_fetcher
+    max_batches = list(loop._max_batches)
+    last_val_dl_reload_epoch = loop._last_val_dl_reload_epoch
     log_metrics_override = vars(connector).get("log_metrics")
     python_rng, numpy_rng = random.getstate(), np.random.get_state()
     dl_generators = _collect_dataloader_generators(trainer.train_dataloader)
@@ -698,6 +704,7 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
                         persistent_iters[id(dl)] = (dl, getattr(dl, "_iterator", None))
                         dl._iterator = None
                 try:
+                    call._call_lightning_module_hook(trainer, "on_validation_model_zero_grad")
                     loop.run()
                 finally:
                     for dl, stashed_iter in persistent_iters.values():
@@ -732,6 +739,10 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
             trainer._last_val_time = last_val_time
         loop.batch_progress.load_state_dict(batch_progress)
         loop._has_run, loop._seen_batches_per_dataloader = has_run, seen_batches
+        loop._combined_loader = combined_loader
+        loop._data_fetcher = data_fetcher
+        loop._max_batches = max_batches
+        loop._last_val_dl_reload_epoch = last_val_dl_reload_epoch
         random.setstate(python_rng)
         np.random.set_state(numpy_rng)
         if mps_rng is not None:
