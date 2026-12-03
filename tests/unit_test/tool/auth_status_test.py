@@ -24,7 +24,8 @@ from nvflare.fuel.sec.admin_cert_provider import AdminCertFiles, AdminCertProvid
 from nvflare.fuel.sec.cert_uri import ADMIN_STUDY_URI_PREFIX
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 from nvflare.tool.auth_status import AuthCacheClearError, clear_auth_cache, inspect_auth_status
-from nvflare.tool.kit.kit_config import StartupKitConfigError
+from nvflare.tool.cli_session import resolve_startup_kit_info_for_args
+from nvflare.tool.kit.kit_config import StartupKitConfigError, save_cli_config
 
 
 @pytest.fixture
@@ -69,6 +70,60 @@ def _reject_provider_invocation(monkeypatch):
         pytest.fail("status invoked the certificate provider")
 
     monkeypatch.setattr("nvflare.fuel.sec.admin_cert_provider._load_provider", unexpected_provider)
+
+
+@pytest.mark.parametrize("source", ["startup_kit", "kit_id", "env", "active"])
+def test_auth_status_inspects_configured_ca_without_relaxing_online_selection(kit, monkeypatch, source):
+    startup, root, root_key = kit
+    _write_admin_material(startup, root, root_key)
+    configured_ca = startup / "enterprise-root.pem"
+    (startup / "rootCA.pem").rename(configured_ca)
+    _write_config(startup, ca_cert=configured_ca.name, client_cert="client.crt", client_key="client.key")
+    monkeypatch.delenv("NVFLARE_STARTUP_KIT_DIR", raising=False)
+    args = Namespace()
+    if source == "startup_kit":
+        args.startup_kit = str(startup)
+    elif source == "env":
+        monkeypatch.setenv("NVFLARE_STARTUP_KIT_DIR", str(startup.parent))
+    else:
+        save_cli_config({"startup_kits": {"active": "enterprise", "entries": {"enterprise": str(startup.parent)}}})
+        if source == "kit_id":
+            args.kit_id = "enterprise"
+
+    with pytest.raises(StartupKitConfigError):
+        resolve_startup_kit_info_for_args(args)
+
+    result = inspect_auth_status(args)
+    assert result["startup_kit"]["source"] == source
+    assert result["startup_kit"]["path"] == str(startup.parent)
+    assert result["certificate"]["state"] == "ready"
+
+    configured_ca.unlink()
+    result = inspect_auth_status(args)
+    assert result["certificate"]["state"] == "missing"
+    assert result["certificate"]["issue"]["code"] == "root_ca_missing"
+
+
+def test_auth_status_defers_missing_provider_ca_to_credential_inspection(kit, monkeypatch):
+    startup, _, _ = kit
+    (startup / "rootCA.pem").unlink()
+    _write_config(startup, ca_cert="enterprise-root.pem", admin_cert_provider={"provider": "step_ca"})
+    _reject_provider_invocation(monkeypatch)
+
+    result = inspect_auth_status(Namespace(startup_kit=str(startup)))
+
+    assert result["certificate"]["issue"]["code"] == "root_ca_missing"
+    assert result["cache"]["state"] == "not_checked"
+    assert not (Path.home() / ".nvflare").exists()
+
+
+def test_auth_status_rejects_malformed_admin_configuration(kit):
+    startup, _, _ = kit
+    (startup / "rootCA.pem").unlink()
+    (startup / "fed_admin.json").write_text('{"admin": []}')
+
+    with pytest.raises(StartupKitConfigError, match="Expected an admin configuration"):
+        inspect_auth_status(Namespace(startup_kit=str(startup)))
 
 
 def test_auth_status_empty_provider_does_not_create_cache_or_expose_config(kit, monkeypatch):

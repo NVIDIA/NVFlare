@@ -45,8 +45,9 @@ STARTUP_KITS_ACTIVE_KEY = "startup_kits.active"
 STARTUP_KITS_ENTRIES_KEY = "startup_kits.entries"
 NVFLARE_STARTUP_KIT_DIR = "NVFLARE_STARTUP_KIT_DIR"
 
+ADMIN_STARTUP_CONFIG_FILE = os.path.join("startup", "fed_admin.json")
 ADMIN_STARTUP_KIT_REQUIRED_FILES = (
-    os.path.join("startup", "fed_admin.json"),
+    ADMIN_STARTUP_CONFIG_FILE,
     os.path.join("startup", "rootCA.pem"),
 )
 ADMIN_STATIC_CERT_FILE = os.path.join("startup", "client.crt")
@@ -135,7 +136,7 @@ def get_active_startup_kit_id(config: dict) -> Optional[str]:
     return active.strip() if isinstance(active, str) and active.strip() else None
 
 
-def resolve_startup_kit_dir_by_id(kit_id: str) -> str:
+def resolve_startup_kit_dir_by_id(kit_id: str, *, for_inspection: bool = False) -> str:
     """Resolve a registered startup-kit ID to a validated admin user dir without changing active config."""
     kit_id = _normalize_kit_id(kit_id)
     config = load_cli_config()
@@ -145,7 +146,7 @@ def resolve_startup_kit_dir_by_id(kit_id: str) -> str:
             f"startup kit id '{kit_id}' is not registered",
             hint="Run nvflare config list.",
         )
-    return _validate_registered_path(kit_id, entries[kit_id])
+    return _validate_registered_path(kit_id, entries[kit_id], for_inspection=for_inspection)
 
 
 def _as_existing_dir(path: str) -> Path:
@@ -163,8 +164,19 @@ def _as_existing_dir(path: str) -> Path:
     return expanded
 
 
-def validate_admin_startup_kit(path: str) -> str:
-    """Return normalized admin user dir. Raise StartupKitConfigError on invalid kit."""
+def validate_admin_startup_kit(path: str, *, for_inspection: bool = False) -> str:
+    """Normalize an admin kit path, optionally deferring credential checks to the inspector."""
+    if for_inspection:
+        # Credential files can be missing or have custom names and are checked by the caller.
+        startup_path = _as_existing_dir(path)
+        startup_kit_dir = startup_path.parent if startup_path.name == "startup" else startup_path
+        if not (startup_kit_dir / ADMIN_STARTUP_CONFIG_FILE).is_file():
+            raise StartupKitConfigError(
+                f"admin startup kit configuration is missing: {startup_kit_dir / ADMIN_STARTUP_CONFIG_FILE}",
+                hint="Select an admin startup kit containing startup/fed_admin.json.",
+            )
+        return str(startup_kit_dir.resolve())
+
     kind, normalized_path = classify_startup_kit(path)
     if kind != STARTUP_KIT_KIND_ADMIN:
         raise StartupKitConfigError(
@@ -185,7 +197,7 @@ def _is_admin_startup_kit(startup_kit_dir: Path) -> bool:
         return True
 
     try:
-        config = json.loads((startup_kit_dir / "startup" / "fed_admin.json").read_text())
+        config = json.loads((startup_kit_dir / ADMIN_STARTUP_CONFIG_FILE).read_text())
     except Exception:
         return False
 
@@ -220,7 +232,7 @@ def validate_startup_kit(path: str) -> str:
     return normalized_path
 
 
-def _validate_registered_path(kit_id: str, path: str) -> str:
+def _validate_registered_path(kit_id: str, path: str, *, for_inspection: bool = False) -> str:
     if not path:
         raise StartupKitConfigError(
             f"startup kit id '{kit_id}' is not registered",
@@ -228,7 +240,7 @@ def _validate_registered_path(kit_id: str, path: str) -> str:
         )
 
     try:
-        return validate_admin_startup_kit(path)
+        return validate_admin_startup_kit(path, for_inspection=for_inspection)
     except StartupKitConfigError as e:
         path_obj = Path(path).expanduser()
         if not path_obj.exists():
@@ -533,12 +545,12 @@ def get_startup_kit_status(
     return "ok", normalized_path, inspect_startup_kit_metadata(normalized_path)
 
 
-def resolve_startup_kit_dir() -> str:
+def resolve_startup_kit_dir(*, for_inspection: bool = False) -> str:
     """Resolve env var or active config to a validated admin user dir."""
     env_startup_kit_dir = os.getenv(NVFLARE_STARTUP_KIT_DIR)
     if env_startup_kit_dir is not None and env_startup_kit_dir.strip():
         try:
-            return validate_admin_startup_kit(env_startup_kit_dir)
+            return validate_admin_startup_kit(env_startup_kit_dir, for_inspection=for_inspection)
         except StartupKitConfigError as e:
             env_path = Path(env_startup_kit_dir).expanduser()
             if not env_path.exists():
@@ -572,7 +584,7 @@ def resolve_startup_kit_dir() -> str:
 
     path = entries[active]
     try:
-        return validate_admin_startup_kit(path)
+        return validate_admin_startup_kit(path, for_inspection=for_inspection)
     except StartupKitConfigError as e:
         path_obj = Path(path).expanduser()
         if not path_obj.exists():

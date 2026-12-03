@@ -82,7 +82,7 @@ class AuthCacheClearError(StartupKitConfigError):
 
 def inspect_auth_status(args) -> dict:
     """Build a status report without starting an admin session or invoking a provider."""
-    kit = resolve_startup_kit_info_for_args(args)
+    kit = resolve_startup_kit_info_for_args(args, for_inspection=True)
     config = _read_admin_config(kit["path"])
     renewal_window = None
     provider_config = config.get(AdminConfigKey.ADMIN_CERT_PROVIDER)
