@@ -54,6 +54,11 @@ run: the HF/Gloo suite, for example, skips under pytest-xdist.
 `fast/f3_heartbeat_backpressure_test.py` exercises live F3 connections under
 heartbeat and application-worker backpressure.
 
+`fast/flower_runtime_test.py` needs the full `flwr>=1.43` runtime on Python 3.11 or later and skips
+without it. Flower pins older FastAPI, Starlette and Uvicorn than the development environment, so
+`ci/run_integration.sh fast` installs Flower after the main run and then runs this suite with
+`NVFLARE_REQUIRE_FLOWER_RUNTIME=1`, which turns a missing runtime into a failure.
+
 The slow suite includes XGBoost recipe tests that require the federated XGBoost wheel. CI installs it
 through `ci/run_integration.sh slow`. For direct local pytest runs, install the wheel from
 `examples/advanced/xgboost/requirements.txt` first, or run the suite through `ci/run_integration.sh slow`.

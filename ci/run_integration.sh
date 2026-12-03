@@ -26,6 +26,7 @@ TEST_FOLDER="tests/integration_test"
 PYTHON_BIN=(python)
 PYTEST_ARGS=(-v -rs --log-cli-level=INFO --capture=no)
 PLAYWRIGHT_VERSION=1.64.1
+FLOWER_REQUIREMENT="flwr>=1.43"
 XGBOOST_REQUIREMENTS_FILE="${REPO_ROOT}/examples/advanced/xgboost/requirements.txt"
 XGBOOST_FEDERATED_WHEEL_URL="${XGBOOST_FEDERATED_WHEEL_URL:-}"
 
@@ -145,6 +146,13 @@ install_dashboard_browser() {
     "${PYTHON_BIN[@]}" -m playwright install --with-deps chromium
 }
 
+run_flower_runtime_tests() {
+    # Flower pins older FastAPI, Starlette and Uvicorn than the dev extras install, so add it after the main run.
+    echo "Run Flower runtime tests..."
+    "${PYTHON_BIN[@]}" -m pip install "${FLOWER_REQUIREMENT}" || return $?
+    NVFLARE_REQUIRE_FLOWER_RUNTIME=1 "${PYTHON_BIN[@]}" -m pytest "${PYTEST_ARGS[@]}" fast/flower_runtime_test.py
+}
+
 run_system_test() {
     local test_mode=$1
     local status
@@ -174,10 +182,14 @@ run_tensorflow_test() {
 
 run_pytest_mode() {
     local test_mode=$1
+    local status
     case $test_mode in
         fast)
             install_dashboard_browser || return $?
             run_pytest fast
+            status=$?
+            run_flower_runtime_tests || status=$?
+            return $status
             ;;
         slow)
             install_xgboost_federated_wheel || return $?

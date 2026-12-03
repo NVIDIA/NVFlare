@@ -132,16 +132,17 @@ install to the runner that collects it, so the suite runs in CI instead of
 skipping.
 
 The GitHub pre-merge workflow runs `tests/unit_test/` on every OS/Python
-combination, and its coverage upload reflects unit tests only. Three separate
-jobs install dependencies the unit-test jobs lack: `flower-runtime` runs
-`tests/integration_test/fast/flower_runtime_test.py` against two Flower versions
-and is the only integration suite in the workflow, while `hf-client-api-tests`
-and `distillation-backend-tests` run unit tests against real Hugging Face and
-distillation backends. Integration CI runs the whole
-`tests/integration_test/fast/` directory with `ci/run_integration.sh fast`: one
-serial pytest invocation, outside xdist. The runner installs Playwright Chromium
-for the Dashboard browser suite first. A suite that needs an optional dependency
-must skip with a visible reason when the dependency is absent; the runner passes
+combination and no integration suites, and its coverage upload reflects unit
+tests only. Two separate jobs, `hf-client-api-tests` and
+`distillation-backend-tests`, run unit tests against real Hugging Face and
+distillation backends that the unit-test jobs do not install. Integration CI
+runs the whole `tests/integration_test/fast/` directory with
+`ci/run_integration.sh fast`: one serial pytest invocation, outside xdist. The
+runner installs Playwright Chromium for the Dashboard browser suite first.
+Flower pins older web-server packages than the development environment, so the
+runner installs Flower after the main run and then runs
+`fast/flower_runtime_test.py`. A suite that needs an optional dependency must
+skip with a visible reason when the dependency is absent; the runner passes
 pytest `-rs` so skip reasons appear in CI logs.
 
 Rules for adding tests to CI:
