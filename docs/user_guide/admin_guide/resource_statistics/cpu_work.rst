@@ -1,7 +1,7 @@
 .. _resource_statistics_cpu_work:
 
-CPU Work and Average CPU Used
-*****************************
+CPU Work and Average Cores
+**************************
 
 CPU work is processing time recorded for the job process and completed child
 processes. It is different from :ref:`CPU capacity <resource_statistics_capacity>`.
@@ -30,9 +30,9 @@ The CLI calculates:
 
 .. code-block:: text
 
-   AVG CPU USED = CPU seconds / participant duration in seconds
-                = 180 / 600
-                = 0.3 CPUs
+   AVG CORES = CPU seconds / participant duration in seconds
+             = 180 / 600
+             = 0.3 CPUs
 
 This is not 30 percent of the whole host. It is an average of 0.3 logical CPUs,
 regardless of the job's visible CPU capacity. An average can exceed one when
