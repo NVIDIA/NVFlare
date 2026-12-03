@@ -592,10 +592,14 @@ class FederatedServer(BaseServer):
         )
 
         recovery_heartbeat = False
+        registered_relay = False
 
         def resolve_origin(name, token):
-            nonlocal recovery_heartbeat
+            nonlocal recovery_heartbeat, registered_relay
             result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
+            if result and admin_origin and not admin_token:
+                registry = getattr(self, "_non_regular_auth_clients", None)
+                registered_relay = registry is not None and registry.resolve(name, token, peer=peer) == result
             if (
                 not result
                 and not admin_token
@@ -623,13 +627,17 @@ class FederatedServer(BaseServer):
             return reply
 
         registered_client = self.client_manager.clients.get(token) if admin_origin and isinstance(token, str) else None
-        regular_origin = recovery_heartbeat or (registered_client is not None and registered_client.name == client_name)
+        non_admin_origin = (
+            recovery_heartbeat
+            or registered_relay
+            or (registered_client is not None and registered_client.name == client_name)
+        )
         if is_goodbye and admin_origin:
             sess_mgr = getattr(self.admin_server, "sess_mgr", None)
             if sess_mgr:
                 sess_mgr.close_transport(message)
         elif not (is_registration or is_goodbye) and (
-            application_channel == CellChannel.HCI or (admin_origin and not regular_origin) or admin_token
+            application_channel == CellChannel.HCI or (admin_origin and not non_admin_origin) or admin_token
         ):
             if (
                 is_local
