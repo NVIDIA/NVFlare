@@ -14,6 +14,8 @@
 
 """Argument compatibility helpers for the TensorBoard writer facades."""
 
+from typing import Optional
+
 UNSET = object()
 
 
@@ -26,3 +28,12 @@ def resolve_argument(value, name: str, alias: str, kwargs: dict):
     if value is UNSET:
         raise TypeError(f"Missing required argument: '{name}'")
     return value
+
+
+def validate_scalar_options(walltime: Optional[float], new_style: bool = False, double_precision: bool = False):
+    """Validate scalar options before records are sent to a receiver."""
+    if walltime is not None and (isinstance(walltime, bool) or not isinstance(walltime, (int, float))):
+        raise TypeError(f"Expect walltime to be an int or float, but got {type(walltime)}")
+    for name, value in (("new_style", new_style), ("double_precision", double_precision)):
+        if not isinstance(value, bool):
+            raise TypeError(f"Expect {name} to be a bool, but got {type(value)}")

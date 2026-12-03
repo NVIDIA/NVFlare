@@ -12,8 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from datetime import datetime
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 from tensorboard.compat.proto import types_pb2
@@ -81,6 +83,35 @@ def test_missing_or_duplicate_arguments_fail_before_sending(writer_and_sender, m
     with pytest.raises(TypeError):
         getattr(writer, method)(*args, **kwargs)
     send.assert_not_called()
+
+
+@pytest.mark.parametrize("method,value", [("add_scalar", 0.5), ("add_scalars", {"train": 0.5})])
+@pytest.mark.parametrize("walltime", ["123.0", datetime(2026, 1, 1), np.array(123.0), True])
+def test_invalid_walltime_fails_before_sending(writer_and_sender, method, value, walltime):
+    writer, send = writer_and_sender
+    with pytest.raises(TypeError, match="walltime"):
+        getattr(writer, method)("loss", value, walltime=walltime)
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["new_style", "double_precision"])
+@pytest.mark.parametrize("value", ["False", 0, 1, None, np.array(True)])
+def test_invalid_scalar_flags_fail_before_sending(writer_and_sender, option, value):
+    writer, send = writer_and_sender
+    with pytest.raises(TypeError, match=option):
+        writer.add_scalar("loss", 0.5, **{option: value})
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("method,value", [("add_scalar", 0.5), ("add_scalars", {"train": 0.5})])
+@pytest.mark.parametrize("walltime", [None, 0, 0.0, 123, 123.5])
+def test_valid_walltime_is_preserved(writer_and_sender, method, value, walltime):
+    writer, send = writer_and_sender
+    getattr(writer, method)("loss", value, walltime=walltime)
+
+    send.assert_called_once()
+    data = AnalyticsData.from_dxo(create_analytic_dxo(**send.call_args.kwargs))
+    assert data.kwargs.get("walltime") == walltime
 
 
 @pytest.mark.parametrize("positional", [False, True])

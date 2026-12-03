@@ -15,7 +15,7 @@
 from typing import Optional
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType, LogWriterName
-from nvflare.app_common.tracking._tb_args import UNSET, resolve_argument
+from nvflare.app_common.tracking._tb_args import UNSET, resolve_argument, validate_scalar_options
 from nvflare.app_common.tracking.log_writer import LogWriter
 
 
@@ -50,12 +50,16 @@ class TBWriter(LogWriter):
             tag (str): Data identifier.
             scalar_value (float): Value to send. The legacy keyword ``scalar`` is also accepted.
             global_step (optional, int): Global step value.
-            walltime (optional, float): Override the event timestamp in seconds since the epoch.
+            walltime (optional, int or float): Override the event timestamp in seconds since the epoch.
             new_style (bool): Store the scalar in a tensor summary instead of simple_value.
             double_precision (bool): Use float64 when new_style is True.
             **kwargs: Additional arguments to pass to the receiver side.
+
+        Raises:
+            TypeError: walltime must be None or a non-bool int/float, and the format flags must be bools.
         """
         scalar_value = resolve_argument(scalar_value, "scalar_value", "scalar", kwargs)
+        validate_scalar_options(walltime, new_style, double_precision)
         if walltime is not None:
             kwargs["walltime"] = walltime
         if new_style:
@@ -78,11 +82,15 @@ class TBWriter(LogWriter):
             main_tag (str): The parent name for the tags. The legacy keyword ``tag`` is also accepted.
             tag_scalar_dict (dict): Tag/value pairs. The legacy keyword ``scalars`` is also accepted.
             global_step (optional, int): Global step value.
-            walltime (optional, float): Override the event timestamp in seconds since the epoch.
+            walltime (optional, int or float): Override the event timestamp in seconds since the epoch.
             **kwargs: Additional arguments to pass to the receiver side.
+
+        Raises:
+            TypeError: walltime must be None or a non-bool int/float.
         """
         main_tag = resolve_argument(main_tag, "main_tag", "tag", kwargs)
         tag_scalar_dict = resolve_argument(tag_scalar_dict, "tag_scalar_dict", "scalars", kwargs)
+        validate_scalar_options(walltime)
         if walltime is not None:
             kwargs["walltime"] = walltime
         self.write(

@@ -65,7 +65,10 @@ Here are the APIs:
 TensorBoard scalar argument names and positional order shown above. Existing
 FLARE keywords remain supported: ``scalar`` for ``scalar_value``, and ``tag`` /
 ``scalars`` for ``main_tag`` / ``tag_scalar_dict``. Supplying both an argument and
-its legacy alias raises ``TypeError``.
+its legacy alias raises ``TypeError``. The writers also validate scalar options
+before sending a record: ``walltime`` must be ``None``, an integer, or a float
+(booleans are rejected), and ``new_style`` / ``double_precision`` must be booleans.
+Invalid option types raise ``TypeError`` in the calling process.
 
 With ``TBAnalyticsReceiver``, ``walltime`` overrides the event timestamp in
 seconds since the epoch. For ``add_scalar``, ``new_style=True`` writes a tensor
