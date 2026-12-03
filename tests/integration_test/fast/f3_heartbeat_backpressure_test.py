@@ -14,6 +14,7 @@
 
 """Live F3 transport regressions, run serially in the fast integration matrix."""
 
+import asyncio
 import socket
 import threading
 import time
@@ -455,18 +456,22 @@ def test_async_tcp_slow_frame_progress_prevents_receive_idle_timeout(monkeypatch
         assert client.conn_manager.heartbeat_monitor.receive_idle_timeout == 0.25
         server_conn.conn.writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
 
-        original_progress = server_conn.conn.frame_receiver.on_receive_progress
+        original_read = server_conn.conn.reader.read
         progress_count = 0
         progress_lock = threading.Lock()
 
-        def slow_progress():
+        async def paced_read(size):
             nonlocal progress_count
-            original_progress()
+            data = await original_read(size)
+            if data:
+                # Pace the incoming frame without blocking the asyncio loop
+                # that also carries heartbeat traffic.
+                await asyncio.sleep(0.05)
             with progress_lock:
                 progress_count += 1
-            time.sleep(0.06)
+            return data
 
-        server_conn.conn.frame_receiver.on_receive_progress = slow_progress
+        server_conn.conn.reader.read = paced_read
 
         def send_payload():
             try:
