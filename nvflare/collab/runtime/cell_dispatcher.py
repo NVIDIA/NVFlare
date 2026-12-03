@@ -29,7 +29,7 @@ from nvflare.collab.runtime.defs import (
     CallReplyKey,
     ObjectCallKey,
 )
-from nvflare.collab.runtime.dispatch import _submit_app_method, _timeout_reply
+from nvflare.collab.runtime.dispatch import _schedule_call_deadline, _submit_app_method, _timeout_reply
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.utils import new_cell_message
 from nvflare.fuel.f3.message import Message
@@ -227,7 +227,7 @@ class CellDispatcher(_InvocationDispatcher):
                 pending.cancel()
                 self._complete_local_call(gcc, func_name, _timeout_reply())
 
-        timer = _local_call_deadlines.schedule(max(0, deadline - monotonic()), expire)
+        timer = _schedule_call_deadline(_local_call_deadlines, max(0, deadline - monotonic()), expire, self.logger)
 
         def completed(done):
             if timer is not None:

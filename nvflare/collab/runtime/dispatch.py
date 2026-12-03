@@ -208,10 +208,20 @@ def _submit_app_method(request: Message, app: App, logger, executor, *, wait_key
                 else:
                     completion.add_done_callback(partial(_cancel_undelivered_timeout, future))
 
-        timer = _queue_call_deadlines.schedule(max(0, queue_deadline - monotonic()), expire)
+        timer = _schedule_call_deadline(_queue_call_deadlines, max(0, queue_deadline - monotonic()), expire, logger)
         if timer is not None:
             future.add_done_callback(lambda _: timer.cancel())
     return future
+
+
+def _schedule_call_deadline(scheduler, interval, callback, logger):
+    try:
+        return scheduler.schedule(interval, callback)
+    except RuntimeError as ex:
+        # The queued invocation also checks its deadline before delivery.
+        # Keep its completion path available if the timer worker cannot start.
+        logger.warning(f"could not start Collab deadline worker: {secure_format_exception(ex)}")
+        return None
 
 
 def _cancel_undelivered_timeout(future, completion):

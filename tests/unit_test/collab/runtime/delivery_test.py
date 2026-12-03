@@ -32,8 +32,9 @@ from nvflare.collab.runtime import cell_dispatcher, dispatch
 from nvflare.collab.runtime.cell_dispatcher import CellDispatcher
 from nvflare.collab.runtime.defs import CallHeaderKey, CallReplyKey, ObjectCallKey
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
-from nvflare.fuel.f3.cellnet.utils import new_cell_message
+from nvflare.fuel.f3.cellnet.utils import encode_payload, new_cell_message
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.f3.streaming.stream_const import StreamHeaderKey
 from tests.timing_utils import WAIT_TIMEOUT, ManualClock
 
 
@@ -619,6 +620,83 @@ def test_expired_remote_calls_release_decoded_payloads_while_worker_is_busy(runt
         reply = outcome.result(timeout=WAIT_TIMEOUT)
         assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.TIMEOUT
     assert target.updates == ["first"]
+
+
+@pytest.mark.parametrize("expire", [False, True])
+def test_remote_call_replies_once_when_deadline_worker_cannot_start(runtime, monkeypatch, expire):
+    clock = ManualClock()
+    monkeypatch.setattr(dispatch, "monotonic", clock.monotonic)
+    scheduler = MagicMock()
+    scheduler.schedule.side_effect = RuntimeError("could not start new thread")
+    monkeypatch.setattr(dispatch, "_queue_call_deadlines", scheduler)
+    target = _Accumulator()
+    app = runtime.add_site("site-1", target)
+    _, cell = runtime.sites["site-1.job"]
+    adapter = dispatch.Adapter(dispatch._submit_app_method, cell.core_cell.my_info, cell)
+    replies = []
+    replied = threading.Event()
+
+    def record_reply(message, *args):
+        replies.append(message)
+        replied.set()
+
+    monkeypatch.setattr(adapter, "_send_response", record_reply)
+    request = new_cell_message(
+        {
+            MessageHeaderKey.ORIGIN: "server.job",
+            StreamHeaderKey.STREAM_REQ_ID: "request-1",
+            CallHeaderKey.AUTHENTICATED_CALLER: "server",
+            CallHeaderKey.TARGET_NAME: "site-1.client",
+            CallHeaderKey.METHOD_NAME: "record",
+            CallHeaderKey.QUEUE_TIMEOUT: 5,
+        },
+        {ObjectCallKey.KWARGS: {"value": "queued"}},
+    )
+    encode_payload(request, StreamHeaderKey.PAYLOAD_ENCODING)
+    stream = MagicMock(headers=request.headers)
+    stream.result.return_value = request.payload
+
+    try:
+        first = runtime.submit(app, "first")
+        assert target.entered.wait(WAIT_TIMEOUT)
+        adapter.call(stream, app=app, logger=MagicMock(), executor=runtime.inbound)
+        scheduler.schedule.assert_called_once()
+        assert not replied.is_set()
+        if expire:
+            clock.advance(5)
+    finally:
+        target.release.set()
+
+    assert _result(first) == "finished"
+    assert replied.wait(WAIT_TIMEOUT)
+    runtime.inbound.shutdown()
+    assert len(replies) == 1
+    if expire:
+        assert replies[0].get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.TIMEOUT
+        assert target.updates == ["first"]
+    else:
+        assert replies[0].get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
+        assert replies[0].payload[CallReplyKey.RESULT] == "queued"
+        assert target.updates == ["first", "queued"]
+
+
+def test_local_call_keeps_completion_when_deadline_worker_cannot_start(runtime, monkeypatch):
+    scheduler = MagicMock()
+    scheduler.schedule.side_effect = RuntimeError("could not start new thread")
+    monkeypatch.setattr(cell_dispatcher, "_local_call_deadlines", scheduler)
+    target = _AsyncSelfCaller(timeout=60)
+    app = runtime.add_site("site-1", target)
+    app._client_proxies = [runtime.proxy(app, app)]
+
+    try:
+        first = runtime.submit(app, "start")
+        assert target.ready.wait(WAIT_TIMEOUT)
+    finally:
+        target.release.set()
+
+    _result(first)
+    assert runtime.outbound.submit(list, target.results).result(timeout=WAIT_TIMEOUT) == [("site-1", [1, 2])]
+    scheduler.schedule.assert_called_once()
 
 
 def test_queued_method_checks_abort_before_updating_state(runtime):
