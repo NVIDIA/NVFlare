@@ -79,6 +79,7 @@ def listener(key, accepted=False):
         "saved-default",
         "approved",
         "approved-success",
+        "approved-worker-success",
         "offline",
         "default-run",
         "approved-run",
@@ -90,7 +91,7 @@ def test_real_sdk_backend_approval_and_offline_logging(tmp_path, case):
     key = "a" * 40
     with (
         listener(key) as (trusted, trusted_requests),
-        listener(key, accepted=case == "approved-success") as (
+        listener(key, accepted=case in ("approved-success", "approved-worker-success")) as (
             selected,
             selected_requests,
         ),
@@ -100,12 +101,21 @@ def test_real_sdk_backend_approval_and_offline_logging(tmp_path, case):
             "result": str(tmp_path / "result.json"),
             "mode": "offline" if case == "offline" else ("run" if case.endswith("-run") else "online"),
         }
-        if case in ("approved", "approved-success", "approved-run", "reject-online", "reject-run"):
+        if case in (
+            "approved",
+            "approved-success",
+            "approved-worker-success",
+            "approved-run",
+            "reject-online",
+            "reject-run",
+        ):
             config["selected"] = selected
-        if case in ("approved", "approved-success", "approved-run"):
+        if case in ("approved", "approved-success", "approved-worker-success", "approved-run"):
             config["approved"] = [selected]
         if case == "approved-success":
             config["preflight_only"] = True
+        if case == "approved-worker-success":
+            config["controlled_online_worker"] = True
         config_path = tmp_path / "config.json"
         config_path.write_text(json.dumps(config))
         env = {k: v for k, v in os.environ.items() if not k.startswith("WANDB_") and not k.lower().endswith("_proxy")}
@@ -158,6 +168,15 @@ def test_real_sdk_backend_approval_and_offline_logging(tmp_path, case):
                 assert trusted_requests == []
         elif case == "approved-success":
             assert report["status"] == "finished" and report["mode"] == "online"
+            assert selected_requests == [True] and trusted_requests == []
+        elif case == "approved-worker-success":
+            assert report["status"] == "finished" and report["mode"] == "online", (report, result.stderr)
+            assert report["workers_started"] == 1
+            assert report["sdk_calls"] == [
+                ["init", "online", selected],
+                ["log", {"loss": 0.25}, 0],
+                ["finish"],
+            ]
             assert selected_requests == [True] and trusted_requests == []
         else:
             assert report["status"] == "finished", (report, result.stderr)

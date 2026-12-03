@@ -16,9 +16,11 @@
 
 import json
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from queue import SimpleQueue
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from nvflare.apis.fl_constant import ProcessType, ReservedKey
 from nvflare.apis.fl_context import FLContext
@@ -50,7 +52,8 @@ def main(config_file):
             started.append(True)
 
     # Exercise production initialization and queue processing separately in this
-    # interpreter. W&B's own SDK runtime and its HTTP requests remain real.
+    # interpreter. The SDK is real except for the controlled successful worker
+    # case, which uses real HTTP preflight and observes the worker's SDK calls.
     subject.Process = DeferredProcess
     subject.Queue = SimpleQueue
     args = {
@@ -72,11 +75,29 @@ def main(config_file):
         queue = receiver.get_task_queue("site-1")
         queue.put(subject.WandBTask("site-1", "log", {"loss": 0.25}, 0))
         queue.put(subject.WandBTask("site-1", "stop", {}, 0))
+        sdk_calls = []
         try:
-            if not config.get("preflight_only"):
-                receiver._process_queue_tasks(queue)
+            with ExitStack() as sdk_patches:
+                if config.get("controlled_online_worker"):
+
+                    class Run:
+                        def finish(self):
+                            sdk_calls.append(["finish"])
+
+                    def init(**kwargs):
+                        sdk_calls.append(["init", kwargs["mode"], subject._get_base_url(kwargs["settings"])])
+                        return Run()
+
+                    def log(metrics, step):
+                        sdk_calls.append(["log", metrics, step])
+
+                    sdk_patches.enter_context(patch.object(subject.wandb, "init", init))
+                    sdk_patches.enter_context(patch.object(subject.wandb, "log", log))
+                if not config.get("preflight_only"):
+                    receiver._process_queue_tasks(queue)
             result["status"] = "finished"
             result["mode"] = receiver.mode
+            result["sdk_calls"] = sdk_calls
         except Exception as error:
             result["status"] = "sdk_error"
             result["error_type"] = type(error).__name__
