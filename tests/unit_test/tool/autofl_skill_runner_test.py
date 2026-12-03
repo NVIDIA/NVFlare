@@ -13,13 +13,16 @@
 # limitations under the License.
 
 
+import ctypes
 import io
 import json
 import os
 import stat
+import struct
 import sys
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -95,6 +98,81 @@ def test_rollback_restores_captured_permissions_and_contents(tmp_path, monkeypat
     assert path.read_bytes() == b"original"
     assert stat.S_IMODE(path.stat().st_mode) == mode
     assert staged_modes and all(permissions & 0o077 == 0 for permissions in staged_modes)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" and not sys.platform.startswith("linux"), reason="requires POSIX ACLs")
+def test_copy_and_snapshot_preserve_source_with_extended_acl(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])
+
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_from_text.restype = ctypes.c_void_p
+        # A deny-read ACE for the standard nobody account, despite world-readable mode bits.
+        acl = libc.acl_from_text(b"!#acl 1\nuser:FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE:nobody:-2:deny:read\n")
+        assert acl
+        try:
+            assert libc.acl_set_file(os.fsencode(live), 0x100, ctypes.c_void_p(acl)) == 0
+        finally:
+            libc.acl_free(ctypes.c_void_p(acl))
+    else:
+        # Linux POSIX ACL xattr v2: owner rw, named UID 65534 denied, group r, mask r, other r.
+        entries = [(1, 6, -1), (2, 0, 65534), (4, 4, -1), (16, 4, -1), (32, 4, -1)]
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+        os.setxattr(live, "system.posix_acl_access", acl)
+
+    inode = live.stat().st_ino
+    with pytest.raises(ValueError, match="ACL"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="ACL"):
+        runner.capture_file_versions([live])
+    with pytest.raises(ValueError, match="ACL"):
+        runner.restore_file_versions(captured)
+    assert live.stat().st_ino == inode
+    assert live.read_bytes() == b"original"
+
+
+def test_source_hard_links_are_preserved_when_copy_is_rejected(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    alias = tmp_path / "alias.py"
+    os.link(live, alias)
+
+    with pytest.raises(ValueError, match="hard links"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="hard links"):
+        runner.capture_file_versions([live])
+    assert live.samefile(alias)
+    assert alias.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(not hasattr(os, "fchown"), reason="requires POSIX file ownership")
+def test_failed_group_restoration_preserves_live_file(tmp_path, monkeypatch):
+    runner = _load_runner()
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])[live]
+    captured = replace(captured, access=replace(captured.access, gid=captured.access.gid + 1))
+
+    def deny_chown(fd, uid, gid):
+        assert gid == captured.access.gid
+        raise PermissionError("group unavailable")
+
+    monkeypatch.setattr(runner.os, "fchown", deny_chown)
+    live.write_bytes(b"changed")
+    with pytest.raises(PermissionError, match="group unavailable"):
+        runner.restore_file_versions({live: captured})
+    assert live.read_bytes() == b"changed"
+    assert not list(tmp_path.glob(".client.py.tmp-*"))
 
 
 def test_candidate_args_respect_mutation_schema_bounds():
@@ -1716,6 +1794,32 @@ def test_retry_preserves_existing_run_and_writes_to_new_directory(tmp_path, monk
     assert (destination.parent / "run.log").read_text() == "new log"
     assert (previous / "run.log").read_text() == "prior log"
     assert (previous / "simulation" / "keep.txt").read_text() == "unrelated"
+
+
+def test_copy_simulator_artifacts_limits_links_to_files_in_the_trial_result(tmp_path):
+    runner = _load_runner()
+    trial = tmp_path / "trial"
+    result = trial / "result"
+    result.mkdir(parents=True)
+    checkpoint = result / "model.pt"
+    checkpoint.write_bytes(b"checkpoint")
+    (result / "latest.pt").symlink_to(checkpoint.name)
+    destination = tmp_path / "first"
+    runner.copy_simulator_artifacts(result, destination, trial)
+    assert (destination / "latest.pt").read_bytes() == b"checkpoint"
+
+    private = tmp_path / "unrelated"
+    private.write_bytes(b"private")
+    (result / "foreign").symlink_to(private)
+    with pytest.raises(ValueError, match="simulator artifact link"):
+        runner.copy_simulator_artifacts(result, tmp_path / "second", trial)
+    assert not (tmp_path / "second" / "foreign").exists()
+    assert private.read_bytes() == b"private"
+
+    (trial / "redirect").symlink_to(destination, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside its trial workspace"):
+        runner.copy_simulator_artifacts(trial / "redirect", tmp_path / "third", trial)
+    assert not (tmp_path / "third").exists()
 
 
 def test_runner_state_routes_plateau_to_literature_checkpoint(tmp_path):
@@ -3564,6 +3668,118 @@ def test_native_minimization_campaign_resumes_and_reports_direction(tmp_path, mo
         runner.campaign_paths(raw_status_args, job),
     )
     assert refreshed["mode"] == "min"
+
+
+@pytest.mark.parametrize("collision", ["root-link", "ancestor-link", "existing-log", "log-link", "dangling-log"])
+def test_initialize_preserves_existing_import_outputs_before_writing_campaign(tmp_path, monkeypatch, capsys, collision):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job = workspace / "job.py"
+    job.write_text("print('job')\n")
+    outside = tmp_path / "other-project"
+    outside.mkdir()
+    sentinel = outside / "import.log"
+    sentinel.write_text("keep")
+    output = workspace / "autofl_runs"
+    options = []
+    if collision == "root-link":
+        output.symlink_to(outside, target_is_directory=True)
+    elif collision == "ancestor-link":
+        (workspace / "linked").symlink_to(outside, target_is_directory=True)
+        options = ["--output-root", "linked/runs"]
+    else:
+        output.mkdir()
+        log = output / "import.log"
+        if collision == "existing-log":
+            log.write_text("keep this local log")
+        else:
+            log.symlink_to(sentinel if collision == "log-link" else outside / "missing")
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    monkeypatch.setattr(runner, "run_job", lambda *args, **kwargs: pytest.fail("baseline started"))
+
+    assert runner.main(["initialize", str(job), *options]) == 2
+    expected_error = "symlink" if collision in {"root-link", "ancestor-link"} else "existing import.log"
+    assert expected_error in capsys.readouterr().err
+    assert sentinel.read_text() == "keep"
+    assert list(outside.iterdir()) == [sentinel]
+    assert not (workspace / ".nvflare").exists()
+    assert not (workspace / "autofl.yaml").exists()
+    if collision == "existing-log":
+        assert (output / "import.log").read_text() == "keep this local log"
+    if collision in {"log-link", "dangling-log"}:
+        assert (output / "import.log").is_symlink()
+
+
+@pytest.mark.parametrize("same_receipt", [True, False], ids=["same-import", "different-job"])
+def test_initialize_retries_after_snapshot_failure_only_with_its_own_receipt(
+    tmp_path, monkeypatch, capsys, same_receipt
+):
+    runner = _load_runner()
+    job = tmp_path / "job.py"
+    job.write_text("print('job')\n")
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+
+    def fail_snapshot(*args):
+        raise OSError("snapshot write interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "create_best_snapshot", fail_snapshot)
+        assert runner.main(["initialize", str(job)]) == 2
+    assert "snapshot write interrupted" in capsys.readouterr().err
+    metadata = tmp_path / runner.CAMPAIGN_METADATA_PATH
+    assert not metadata.exists()
+    receipt = tmp_path / "autofl_runs/import.log"
+    if not same_receipt:
+        content = json.loads(receipt.read_bytes())
+        content["job"] = str(tmp_path / "another.py")
+        receipt.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n")
+    before = receipt.read_bytes()
+    info = receipt.stat()
+
+    if same_receipt:
+        assert runner.main(["initialize", str(job)]) == 0
+        assert runner.read_json(metadata)["best_score"] == 0.5
+    else:
+        assert runner.main(["initialize", str(job)]) == 2
+        assert "existing import.log" in capsys.readouterr().err
+        assert not metadata.exists()
+    assert receipt.read_bytes() == before
+    assert receipt.stat().st_ino == info.st_ino
+    assert receipt.stat().st_mtime_ns == info.st_mtime_ns
+
+
+def test_initialize_revalidates_saved_external_output_root_before_writing(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job = workspace / "job.py"
+    job.write_text("print('job')\n")
+    external = tmp_path / "external"
+    root = external / "runs"
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+    assert runner.main(["initialize", str(job), "--output-root", str(root)]) == 0
+    assert (root / "import.log").is_file()
+    assert runner.main(["initialize", str(job)]) == 0
+
+    external.rename(tmp_path / "original")
+    outside = tmp_path / "other-project"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep")
+    external.symlink_to(outside, target_is_directory=True)
+    lock = workspace / runner.CAMPAIGN_LOCK_PATH
+    lock.write_text("prior lock contents")
+    metadata = workspace / runner.CAMPAIGN_METADATA_PATH
+    original = metadata.read_bytes()
+    assert runner.main(["initialize", str(job), "--max-candidates", "3"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert metadata.read_bytes() == original
+    assert lock.read_text() == "prior lock contents"
+    assert list(outside.iterdir()) == [sentinel]
+    assert sentinel.read_text() == "keep"
 
 
 def test_initialize_revalidates_source_after_in_memory_admission(tmp_path, monkeypatch):
