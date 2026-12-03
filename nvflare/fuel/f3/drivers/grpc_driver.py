@@ -65,6 +65,7 @@ class StreamConnection(Connection):
         self.context = context  # for server side
         self.channel = channel  # for client side
         self.lock = threading.Lock()
+        self.read_lock = threading.Lock()
         self.logger = get_obj_logger(self)
 
     def get_conn_properties(self) -> dict:
@@ -72,6 +73,11 @@ class StreamConnection(Connection):
 
     def close(self):
         self.closing = True
+        # Serialize the closing flag with frame delivery. This lets an already
+        # admitted callback finish, while preventing a reader from starting a
+        # callback after close_connection removes the connection.
+        with self.read_lock:
+            pass
         with self.lock:
             self.oq.close()
             if self.context:
@@ -102,15 +108,16 @@ class StreamConnection(Connection):
         self.logger.debug(f"{self.side}: started read_loop in thread {ct.name}")
         try:
             for f in msg_iter:
-                if self.closing:
-                    break
+                with self.read_lock:
+                    if self.closing:
+                        break
 
-                assert isinstance(f, Frame)
-                self.logger.debug(f"{self.side} in {ct.name}: incoming frame #{f.seq}")
-                if self.frame_receiver:
-                    self.frame_receiver.process_frame(f.data)
-                else:
-                    self.logger.error(f"{self.side}: Frame receiver not registered for connection: {self.name}")
+                    assert isinstance(f, Frame)
+                    self.logger.debug(f"{self.side} in {ct.name}: incoming frame #{f.seq}")
+                    if self.frame_receiver:
+                        self.frame_receiver.process_frame(f.data)
+                    else:
+                        self.logger.error(f"{self.side}: Frame receiver not registered for connection: {self.name}")
         except Exception as ex:
             if not self.closing:
                 self.logger.debug(f"{self.side}: exception {type(ex)} in read_loop")

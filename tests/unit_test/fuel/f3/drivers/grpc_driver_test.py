@@ -15,6 +15,7 @@
 import asyncio
 import socket
 import threading
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,6 +26,7 @@ from nvflare.fuel.f3.drivers import aio_grpc_driver, grpc_driver
 from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.grpc import utils as grpc_utils
+from nvflare.fuel.f3.drivers.grpc.qq import QQ
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.f3.sfm.conn_manager import ConnManager
 from nvflare.fuel.sec.cert_uri import CELL_URI_KIND, cert_uri
@@ -54,6 +56,47 @@ def _server():
     server = MagicMock()
     server.connector.params = {DriverParams.HOST.value: "localhost", DriverParams.PORT.value: "8002"}
     return server
+
+
+def test_grpc_stream_close_waits_for_admitted_frame_and_stops_reader():
+    connection = grpc_driver.StreamConnection(QQ(), MagicMock(), {}, "CLIENT")
+    callback_entered, release_callback, close_returned = threading.Event(), threading.Event(), threading.Event()
+    received = []
+
+    class Receiver:
+        def process_frame(self, frame):
+            received.append(frame)
+            callback_entered.set()
+            assert release_callback.wait(5)
+
+    connection.register_frame_receiver(Receiver())
+    frames = [grpc_driver.Frame(seq=1, data=b"first"), grpc_driver.Frame(seq=2, data=b"after-close")]
+    reader = threading.Thread(target=connection.read_loop, args=(iter(frames),), daemon=True)
+    reader.start()
+    assert callback_entered.wait(3)
+
+    def close_connection():
+        close_started.set()
+        connection.close()
+        close_returned.set()
+
+    close_started = threading.Event()
+    closer = threading.Thread(target=close_connection, daemon=True)
+    closer.start()
+    assert close_started.wait(3)
+    deadline = time.monotonic() + 3
+    while not connection.closing and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert connection.closing, "close did not begin"
+    assert not close_returned.is_set(), "close raced past an admitted frame callback"
+    release_callback.set()
+    assert close_returned.wait(3)
+    reader.join(3)
+    closer.join(3)
+
+    assert not reader.is_alive()
+    assert not closer.is_alive()
+    assert received == [b"first"]
 
 
 def test_explicit_empty_grpc_proxy_disables_general_proxy(monkeypatch):
