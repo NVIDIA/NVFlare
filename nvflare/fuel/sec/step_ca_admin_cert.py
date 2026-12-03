@@ -17,8 +17,6 @@ import math
 import os
 import subprocess
 import tempfile
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Mapping, Sequence
 from urllib.parse import urlparse
 
@@ -30,18 +28,6 @@ from nvflare.fuel.sec.admin_cert_provider import AdminCertFiles, AdminCertProvid
 DEFAULT_STEP_CA_CERT_TTL = "24h"
 DEFAULT_STEP_CA_REQUEST_NAME = ADMIN_CERT_PLACEHOLDER_CN
 DEFAULT_STEP_CA_COMMAND_TIMEOUT = 300.0
-
-_STEP_CA_STDOUT_TO_STDERR = ContextVar("step_ca_stdout_to_stderr", default=False)
-
-
-@contextmanager
-def step_ca_stdout_to_stderr():
-    """Keep Step's interactive prompts visible while reserving stdout for CLI JSON."""
-    token = _STEP_CA_STDOUT_TO_STDERR.set(True)
-    try:
-        yield
-    finally:
-        _STEP_CA_STDOUT_TO_STDERR.reset(token)
 
 
 def obtain_step_ca_admin_cert_files(config: Mapping, root_ca_file: str) -> AdminCertFiles:
@@ -122,7 +108,7 @@ def _run_step(
     timeout: float = DEFAULT_STEP_CA_COMMAND_TIMEOUT,
 ):
     try:
-        process = subprocess.Popen(command, stdout=2 if _STEP_CA_STDOUT_TO_STDERR.get() else None)
+        process = subprocess.Popen(command)
         try:
             returncode = process.wait(timeout=timeout)
         except BaseException:

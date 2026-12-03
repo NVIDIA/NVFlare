@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import argparse
-from contextlib import nullcontext
+import os
+import sys
+from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timezone
 
 from nvflare.apis.job_def import DEFAULT_STUDY
 from nvflare.apis.utils.format_check import name_check
 from nvflare.cli_unknown_cmd_exception import CLIUnknownCmdException
 from nvflare.fuel.common.excepts import AdminCertAcquisitionError
-from nvflare.fuel.sec.step_ca_admin_cert import step_ca_stdout_to_stderr
 from nvflare.tool.auth_status import AuthCacheClearError, clear_auth_cache, inspect_auth_status
 from nvflare.tool.cli_output import (
     get_validated_connect_timeout,
@@ -99,16 +100,39 @@ def handle_auth_cli_cmd(args):
         _print_auth_status(report)
 
 
-def _login(args):
-    username, kit = resolve_admin_user_and_dir_for_args(args)
-    timeout = get_validated_connect_timeout()
-    with step_ca_stdout_to_stderr() if is_json_mode() else nullcontext():
-        session = new_cli_session(username=username, startup_kit_location=kit, timeout=timeout, study=args.study)
+@contextmanager
+def _login_output():
+    """Reserve stdout for the JSON envelope, including when a provider launches a subprocess."""
+    if not is_json_mode():
+        yield
+        return
+
+    sys.stdout.flush()
+    stdout_inheritable = os.get_inheritable(1)
+    saved_stdout = os.dup(1)
     try:
-        username = session.api.user_name
-        snapshot = session.get_session_status()
+        os.dup2(2, 1)
+        with redirect_stdout(sys.stderr):
+            yield
     finally:
-        session.close()
+        try:
+            os.dup2(saved_stdout, 1, inheritable=stdout_inheritable)
+        finally:
+            os.close(saved_stdout)
+
+
+def _login(args):
+    timeout = get_validated_connect_timeout()
+    with _login_output():
+        username, kit = resolve_admin_user_and_dir_for_args(args)
+        session = new_cli_session(
+            username=username, startup_kit_location=kit, timeout=timeout, study=args.study, capture_output=False
+        )
+        try:
+            username = session.api.user_name
+            snapshot = session.get_session_status()
+        finally:
+            session.close()
 
     for field in ("certificate_expires_at", "idle_expires_at", "expires_at"):
         if snapshot.get(field) is not None:

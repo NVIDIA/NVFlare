@@ -124,14 +124,13 @@ def new_cli_session(
     study: str = "default",
     secure_mode: bool = True,
     debug: bool = False,
+    *,
+    capture_output: bool = True,
 ) -> Session:
     """Compatibility wrapper for CLI callers around the shared secure session factory."""
-    stream_context = (
-        contextlib.redirect_stdout(io.StringIO()) if is_json_mode() or is_jsonl_mode() else contextlib.nullcontext()
-    )
-    error_context = (
-        contextlib.redirect_stderr(io.StringIO()) if is_json_mode() or is_jsonl_mode() else contextlib.nullcontext()
-    )
+    capture_output = capture_output and (is_json_mode() or is_jsonl_mode())
+    stream_context = contextlib.redirect_stdout(io.StringIO()) if capture_output else contextlib.nullcontext()
+    error_context = contextlib.redirect_stderr(io.StringIO()) if capture_output else contextlib.nullcontext()
     with stream_context, error_context:
         return new_secure_session(
             username=username,

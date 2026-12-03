@@ -143,14 +143,12 @@ def test_auth_login_verifies_selected_study_and_closes_its_session(monkeypatch, 
     with (
         patch("nvflare.tool.auth_cli.resolve_admin_user_and_dir_for_args", return_value=("generic-sso-kit", "/kit")),
         patch("nvflare.tool.auth_cli.new_cli_session", return_value=session) as connect,
-        patch("nvflare.tool.auth_cli.step_ca_stdout_to_stderr") as route_step,
     ):
         cli_mod.run("nvflare")
 
     connect.assert_called_once_with(
-        username="generic-sso-kit", startup_kit_location="/kit", timeout=5.0, study="research"
+        username="generic-sso-kit", startup_kit_location="/kit", timeout=5.0, study="research", capture_output=False
     )
-    route_step.return_value.__enter__.assert_called_once()
     session.close.assert_called_once()
     output = capsys.readouterr()
     report = json.loads(output.out)["data"]
