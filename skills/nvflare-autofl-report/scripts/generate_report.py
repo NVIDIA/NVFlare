@@ -51,6 +51,8 @@ except ImportError:  # pragma: no cover - NVFlare installs PyYAML
 
 SUMMARY_SCHEMA_VERSION = "nvflare.autofl.report.v1"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PROGRESS_PLACEHOLDER = b"Pillow is not installed; progress image unavailable.\n"
+MAX_PROVENANCE_BYTES = 16 * 1024 * 1024
 ATTEMPT_STATUSES = {"candidate", "keep", "discard", "crash"}
 FINALIZED_SCORE_STATUSES = {"baseline", "keep", "discard"}
 RETAINED_STATUSES = {"baseline", "keep"}
@@ -301,13 +303,77 @@ def validate_output_create_patterns(outputs: Dict[str, Path], root: Path, patter
             )
 
 
-def validate_report_destinations(outputs: Dict[str, Path], root: Path) -> None:
+def read_provenance(path: Path) -> Dict[str, Any]:
+    if not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_PROVENANCE_BYTES + 1)
+    if len(raw) <= MAX_PROVENANCE_BYTES:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except (UnicodeError, ValueError, RecursionError):
+            pass
+    return {}
+
+
+def is_campaign_plot(path: Path, root: Path, summary_plot: bool) -> bool:
+    if path == root / "progress.png":
+        return True
+    with path.open("rb") as stream:
+        header = stream.read(len(PROGRESS_PLACEHOLDER) + 1)
+    if header == PROGRESS_PLACEHOLDER:
+        return True
+    if not header.startswith(PNG_SIGNATURE):
+        return False
+    if summary_plot:
+        return True
+    metadata_path = root / ".nvflare/autofl/campaign.json"
+    if canonical_path(metadata_path) != metadata_path:
+        return False
+    metadata = read_provenance(metadata_path)
+    settings = metadata.get("settings")
+    if (
+        metadata.get("schema_version") == "nvflare.autofl.campaign.v1"
+        and metadata.get("workspace_root") == str(root)
+        and isinstance(settings, dict)
+        and isinstance(settings.get("progress"), str)
+    ):
+        return canonical_path(resolve_path(root, settings["progress"])) == canonical_path(path)
+    return False
+
+
+def validate_report_destinations(outputs: Dict[str, Path], root: Path, results: Path, state: Path) -> None:
     suffixes = {"output": ".md", "summary-json": ".json", "progress": ".png"}
     for option, path in outputs.items():
-        if any(component.is_symlink() for component in (path, *path.parents)):
-            raise ValueError(f"report output --{option} contains a symlink: {path}")
+        for component in (path, *path.parents):
+            if component.is_symlink():
+                # macOS exposes these system directories through root-owned aliases.
+                if (
+                    sys.platform == "darwin"
+                    and component in (Path("/tmp"), Path("/var"))
+                    and canonical_path(component) == Path("/private") / component.name
+                ):
+                    continue
+                raise ValueError(f"report output --{option} contains a symlink: {path}")
         if path.suffix.lower() != suffixes[option]:
             raise ValueError(f"report output --{option} must use a {suffixes[option]} filename: {path}")
+
+    # Check all destinations before reading ownership evidence from the previous summary.
+    previous = read_provenance(outputs["summary-json"])
+    is_summary = previous.get("schema_version") == SUMMARY_SCHEMA_VERSION
+    artifacts = previous.get("artifacts")
+    summary_plot = (
+        is_summary
+        and isinstance(artifacts, dict)
+        and artifacts.get("campaign_state") == str(canonical_path(state))
+        and artifacts.get("results") == str(canonical_path(results))
+        and artifacts.get("summary_json") == str(canonical_path(outputs["summary-json"]))
+        and artifacts.get("progress_plot") == str(canonical_path(outputs["progress"]))
+        and artifacts.get("progress_plot_available") is True
+    )
+    for option, path in outputs.items():
         if not path.exists():
             continue
         if path.is_file():
@@ -315,18 +381,11 @@ def validate_report_destinations(outputs: Dict[str, Path], root: Path) -> None:
                 with path.open("rb") as stream:
                     if stream.readline(64).rstrip() == b"# Auto-FL Final Report":
                         continue
-            elif option == "summary-json":
-                try:
-                    with path.open(encoding="utf-8") as stream:
-                        previous = json.load(stream)
-                    if isinstance(previous, dict) and previous.get("schema_version") == SUMMARY_SCHEMA_VERSION:
-                        continue
-                except (UnicodeError, ValueError, RecursionError):
-                    pass
-            elif path == root / "progress.png" or is_png(path):
-                # The campaign runner owns the default progress file, including an interrupted render.
+            elif option == "summary-json" and is_summary:
                 continue
-        raise ValueError(f"report output --{option} would replace an unrelated file: {path}")
+            elif option == "progress" and is_campaign_plot(path, root, summary_plot):
+                continue
+        raise ValueError(f"report output --{option} would replace an unrecognized file; choose a new filename: {path}")
 
 
 @contextmanager
@@ -1929,7 +1988,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     }
     validate_output_paths(outputs, protected_paths)
     validate_output_create_patterns(outputs, root, allowed_create_patterns)
-    validate_report_destinations(outputs, root)
+    validate_report_destinations(outputs, root, results_path, state_path)
     verify_no_pending_candidates(root, state, records)
     mode = metric_mode(config, state)
     metric, requested_metric, metric_source, metric_contract_source = metric_contract(config, state, args)

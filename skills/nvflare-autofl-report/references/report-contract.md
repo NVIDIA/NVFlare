@@ -182,9 +182,12 @@ Relative helper paths resolve from the campaign directory. The optional
 Custom Markdown, summary, and plot exports use `.md`, `.json`, and `.png`
 respectively. Each destination can be inside the campaign or in a separate
 export directory. Use the physical path to that directory. The helper rejects
-symbolic links in output paths and refreshes existing Markdown or JSON only
-when it recognizes an Auto-FL report or summary. A custom progress path may
-refresh an existing PNG.
+symbolic links in output paths except for the standard macOS `/tmp` and
+`/var` aliases. To refresh a custom PNG, use the same summary and plot paths
+as the previous report or the progress path recorded by the campaign runner.
+The runner's missing-Pillow placeholder can also be refreshed. Existing
+Markdown and JSON must be recognizable Auto-FL artifacts. If a previous
+summary exceeds the 16 MiB verification limit, use fresh export filenames.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in

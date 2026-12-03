@@ -401,6 +401,102 @@ def test_report_can_refresh_custom_export_from_previous_run(tmp_path, monkeypatc
     assert "updated-model" in (tmp_path / "exports/report.md").read_text(encoding="utf-8")
 
 
+def test_custom_plot_refresh_requires_matching_campaign_evidence(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    campaign = tmp_path / "campaign"
+    campaign.mkdir()
+    _write_campaign(campaign)
+    export = tmp_path / "exports"
+    export.mkdir()
+    plot = export / "loss.png"
+    logo = export / "logo.png"
+    logo.write_bytes(reporter.PNG_SIGNATURE + b"other application")
+    summary_path = export / "summary.json"
+
+    def render(results, path, metric, mode):
+        path.write_bytes(reporter.PNG_SIGNATURE + metric.encode())
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    flags = ["--summary-json", str(summary_path), "--progress", str(plot)]
+    reporter.generate(reporter.parse_args([str(campaign), *flags]))
+    first_plot = plot.read_bytes()
+    reporter.generate(reporter.parse_args([str(campaign), *flags, "--agent-model", "second run"]))
+    assert plot.read_bytes() == first_plot
+    assert json.loads(summary_path.read_text())["agent_context"]["model"] == "second run"
+
+    with pytest.raises(ValueError, match="--progress would replace"):
+        reporter.generate(
+            reporter.parse_args([str(campaign), "--progress", str(logo), "--summary-json", str(summary_path)])
+        )
+    assert logo.read_bytes() == reporter.PNG_SIGNATURE + b"other application"
+    other_campaign = tmp_path / "other"
+    other_campaign.mkdir()
+    _write_campaign(other_campaign)
+    with pytest.raises(ValueError, match="--progress would replace"):
+        reporter.generate(reporter.parse_args([str(other_campaign), *flags]))
+    assert plot.read_bytes() == first_plot
+
+
+@pytest.mark.parametrize("placeholder", [False, True])
+def test_first_report_accepts_runner_custom_progress(tmp_path, monkeypatch, placeholder):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    custom_plot = tmp_path / "loss.png"
+    content = reporter.PROGRESS_PLACEHOLDER if placeholder else reporter.PNG_SIGNATURE + b"runner plot"
+    custom_plot.write_bytes(content)
+    if not placeholder:
+        metadata = {
+            "schema_version": "nvflare.autofl.campaign.v1",
+            "workspace_root": str(tmp_path),
+            "settings": {"progress": "loss.png"},
+        }
+        (tmp_path / ".nvflare/autofl/campaign.json").write_text(json.dumps(metadata), encoding="utf-8")
+    monkeypatch.setattr(reporter, "default_plotter_path", lambda: tmp_path / "missing_plotter.py")
+    summary = reporter.generate(reporter.parse_args([str(tmp_path), "--progress", "loss.png"]))
+    assert custom_plot.read_bytes() == content
+    assert summary["artifacts"]["progress_plot_available"] is not placeholder
+    assert any("plotter not found" in warning for warning in summary["warnings"])
+    assert (tmp_path / "autofl_final_report.md").is_file()
+    assert (tmp_path / "autofl_report_summary.json").is_file()
+
+
+def test_report_checks_summary_link_before_reading_plot_provenance(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    (tmp_path / "graph.png").write_bytes(reporter.PNG_SIGNATURE + b"unrelated")
+    (tmp_path / "other.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "summary.json").symlink_to(tmp_path / "other.json")
+    monkeypatch.setattr(reporter, "read_provenance", lambda path: pytest.fail("read through a summary symlink"))
+    with pytest.raises(ValueError, match="--summary-json contains a symlink"):
+        reporter.generate(
+            reporter.parse_args([str(tmp_path), "--progress", "graph.png", "--summary-json", "summary.json"])
+        )
+
+
+def test_report_preserves_oversized_unrecognized_summary(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    monkeypatch.setattr(reporter, "MAX_PROVENANCE_BYTES", 32)
+    path = tmp_path / "existing.json"
+    value = json.dumps({"schema_version": reporter.SUMMARY_SCHEMA_VERSION, "value": "x" * 100})
+    path.write_text(value)
+    with pytest.raises(ValueError, match="--summary-json would replace"):
+        reporter.generate(reporter.parse_args([str(tmp_path), "--summary-json", path.name]))
+    assert path.read_text() == value
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS system directory aliases")
+def test_report_accepts_mac_system_alias_above_export_directory(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    root = tmp_path.resolve()
+    if not root.is_relative_to("/private/var") and not root.is_relative_to("/private/tmp"):
+        pytest.skip("temporary root is outside the macOS system aliases")
+    _write_campaign(root)
+    output = Path("/") / root.relative_to("/private") / "reports/report.md"
+    _generate(reporter, root, monkeypatch, "--output", str(output))
+    assert (root / "reports/report.md").is_file()
+
+
 def test_report_rejects_outputs_that_overwrite_campaign_source(tmp_path, monkeypatch):
     reporter = _load_reporter()
     _write_campaign(tmp_path)
