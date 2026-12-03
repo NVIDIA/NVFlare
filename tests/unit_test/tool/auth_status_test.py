@@ -19,10 +19,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.x509.oid import NameOID
 
 from nvflare.fuel.sec.admin_cert_provider import AdminCertFiles, AdminCertProviderError, obtain_admin_cert_files
 from nvflare.fuel.sec.cert_uri import ADMIN_STUDY_URI_PREFIX
-from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
+from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key, x509_name
+from nvflare.private.fed.utils.identity_utils import IdentityAsserter
 from nvflare.tool.auth_status import AuthCacheClearError, clear_auth_cache, inspect_auth_status
 from nvflare.tool.cli_session import resolve_startup_kit_info_for_args
 from nvflare.tool.kit.kit_config import StartupKitConfigError, save_cli_config
@@ -223,6 +226,28 @@ def test_auth_status_static_legacy_identity_and_key_mismatch(kit):
 
     (startup / "client.crt").write_text("invalid certificate")
     assert inspect_auth_status(args)["certificate"]["issue"]["code"] == "certificate_unreadable"
+
+
+def test_auth_status_uses_the_same_common_name_as_the_runtime_identity(kit, monkeypatch):
+    startup, root, root_key = kit
+
+    def admin_name_with_two_common_names(name, organization, role):
+        subject = x509_name(name, organization, role)
+        if name == "alice@example.org":
+            subject = x509.Name([*subject, x509.NameAttribute(NameOID.COMMON_NAME, "other@example.org")])
+        return subject
+
+    with monkeypatch.context() as cert_setup:
+        cert_setup.setattr("nvflare.lighter.utils.x509_name", admin_name_with_two_common_names)
+        _write_admin_material(startup, root, root_key)
+
+    _write_config(startup, client_cert="client.crt", client_key="client.key")
+    asserter = IdentityAsserter(str(startup / "client.key"), str(startup / "client.crt"))
+
+    result = inspect_auth_status(Namespace(startup_kit=str(startup)))
+
+    assert result["certificate"]["state"] == "ready"
+    assert result["identity"]["username"] == asserter.cn == "alice@example.org"
 
 
 @pytest.mark.parametrize(

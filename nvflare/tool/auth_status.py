@@ -39,6 +39,7 @@ from nvflare.fuel.sec.admin_cert_provider import (
 )
 from nvflare.fuel.sec.step_ca_admin_cert import validate_step_ca_admin_cert_config
 from nvflare.lighter.utils import cert_to_dict
+from nvflare.private.fed.utils.identity_utils import get_cn_from_cert
 from nvflare.tool.cli_session import resolve_startup_kit_info_for_args
 from nvflare.tool.kit.kit_config import StartupKitConfigError
 
@@ -120,7 +121,7 @@ def inspect_auth_status(args) -> dict:
     if cert is not None and inspection.state in {"ready", "renewal_due"}:
         cert_identity = get_identity_info(cert_to_dict(cert))
         identity = {
-            "username": cert_identity[IdentityKey.NAME],
+            "username": get_cn_from_cert(cert),
             "organization": cert_identity[IdentityKey.ORG],
             "role": cert_identity[IdentityKey.ROLE],
         }
