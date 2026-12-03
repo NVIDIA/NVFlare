@@ -381,6 +381,11 @@ class ConnManager(ConnMonitor):
         if self.stopped:
             return
 
+        # A gRPC stream can close while its reader thread is still unwinding.
+        # Drop any application frames already queued for this connection.
+        if getattr(sfm_conn.conn, "closing", False) is True:
+            return
+
         try:
             prefix = Prefix.from_bytes(frame)
             log.debug(f"Received frame: {prefix} on {sfm_conn.conn}")

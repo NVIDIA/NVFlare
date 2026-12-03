@@ -63,6 +63,8 @@ class FakeSfmConn:
         self.last_activity = last_activity
         self.sfm_endpoint = object()
         self.receive_idle_timeout_triggered = False
+        self.receive_idle_timeout_last_attempt = 0.0
+        self.receive_idle_close_in_flight = False
         self.conn = FakeConnObj(
             send_heartbeat_supported=send_heartbeat_supported,
             reports_receive_progress=reports_receive_progress,
@@ -74,6 +76,20 @@ class FakeSfmConn:
 
     def get_last_activity(self):
         return self.last_activity
+
+    def try_start_receive_idle_close(self, now, timeout):
+        idle_seconds = now - self.last_activity
+        if self.last_activity <= 0 or idle_seconds <= timeout or self.receive_idle_close_in_flight:
+            return None
+        if self.receive_idle_timeout_last_attempt and now - self.receive_idle_timeout_last_attempt <= timeout:
+            return None
+        self.receive_idle_timeout_last_attempt = now
+        self.receive_idle_timeout_triggered = True
+        self.receive_idle_close_in_flight = True
+        return idle_seconds
+
+    def finish_receive_idle_close(self):
+        self.receive_idle_close_in_flight = False
 
 
 class MutableFakeSfmConn(FakeSfmConn):
@@ -256,7 +272,69 @@ class TestSfmStallMonitor:
 
         assert sfm_conn.conn.force_close_called.wait(WAIT_TIMEOUT)
         sfm_conn.conn.close.assert_called_once()
-        sfm_conn.send_heartbeat_async.assert_not_called()
+        sfm_conn.send_heartbeat_async.assert_called_once_with(Types.PING)
+
+    def test_monitor_retries_failed_idle_close_after_another_timeout(self, monkeypatch):
+        sfm_conn = FakeSfmConn(stall_sec=0.0, last_activity=100.0)
+        first_attempt = threading.Event()
+        first_attempt_finished = threading.Event()
+        second_attempt = threading.Event()
+        attempts = []
+
+        def fail_close():
+            attempts.append(None)
+            (first_attempt if len(attempts) == 1 else second_attempt).set()
+            raise OSError("close failed")
+
+        original_finish = sfm_conn.finish_receive_idle_close
+
+        def finish_close():
+            original_finish()
+            first_attempt_finished.set()
+
+        sfm_conn.conn.force_close.side_effect = fail_close
+        sfm_conn.finish_receive_idle_close = finish_close
+        monitor = self._make_monitor(
+            monkeypatch,
+            hb_interval=10,
+            stall_timeout=30.0,
+            close_enabled=False,
+            conns={"c1": sfm_conn},
+            receive_idle_timeout=20.0,
+        )
+
+        monitor.curr_time = 121.0
+        monitor._check_heartbeat()
+        assert first_attempt.wait(WAIT_TIMEOUT)
+        assert first_attempt_finished.wait(WAIT_TIMEOUT)
+
+        monitor.curr_time = 122.0
+        monitor._check_heartbeat()
+        assert sfm_conn.conn.force_close.call_count == 1
+
+        monitor.curr_time = 142.0
+        monitor._check_heartbeat()
+        assert second_attempt.wait(WAIT_TIMEOUT)
+
+    def test_receive_activity_rearms_idle_close(self, monkeypatch):
+        sfm_conn = FakeSfmConn(stall_sec=0.0, last_activity=100.0)
+        monitor = self._make_monitor(
+            monkeypatch,
+            hb_interval=10,
+            stall_timeout=30.0,
+            close_enabled=False,
+            conns={"c1": sfm_conn},
+            receive_idle_timeout=20.0,
+        )
+        monitor.curr_time = 121.0
+        monitor._check_heartbeat()
+        assert sfm_conn.receive_idle_timeout_triggered
+        sfm_conn.last_activity = 122.0
+        sfm_conn.receive_idle_timeout_triggered = False
+        sfm_conn.receive_idle_timeout_last_attempt = 0.0
+        monitor.curr_time = 142.0
+        monitor._check_heartbeat()
+        assert sfm_conn.conn.force_close.call_count == 1
 
     def test_monitor_keeps_connection_during_large_transfer_on_transport_without_progress(self, monkeypatch):
         sfm_conn = FakeSfmConn(stall_sec=0.0, last_activity=100.0, reports_receive_progress=False)
@@ -507,6 +585,23 @@ class TestSfmStallMonitor:
 
 
 class TestSfmConnectionSendState:
+    def test_receive_progress_rearms_idle_close(self, monkeypatch):
+        from nvflare.fuel.f3.sfm import sfm_conn as sfm_module
+
+        clock = ManualClock(now=100.0)
+        monkeypatch.setattr(sfm_module, "time", clock)
+        sfm_conn = SfmConnection(conn=DummySendConn(), local_endpoint=Endpoint("local"))
+        sfm_conn.record_receive_activity()
+
+        assert sfm_conn.try_start_receive_idle_close(121.0, 20.0) == 21.0
+        sfm_conn.finish_receive_idle_close()
+        assert sfm_conn.try_start_receive_idle_close(122.0, 20.0) is None
+
+        clock.advance(1.0)
+        sfm_conn.record_receive_activity()
+        assert sfm_conn.try_start_receive_idle_close(122.0, 20.0) == 21.0
+        sfm_conn.finish_receive_idle_close()
+
     def test_send_state_resets_after_successful_send(self):
         conn = DummySendConn(should_raise=False)
         sfm_conn = SfmConnection(conn=conn, local_endpoint=Endpoint("local"))
@@ -525,6 +620,31 @@ class TestSfmConnectionSendState:
 
         # Ensure finally block clears tracking state even on failure.
         assert sfm_conn.get_send_stall_seconds() == 0.0
+
+    def test_async_control_sends_use_the_shared_executor(self, monkeypatch):
+        from nvflare.fuel.f3.sfm import sfm_conn as sfm_module
+
+        class QueuedExecutor:
+            def __init__(self):
+                self.jobs = []
+
+            def submit(self, job):
+                self.jobs.append(job)
+
+        executor = QueuedExecutor()
+        monkeypatch.setattr(sfm_module, "_CONTROL_SEND_EXECUTOR", executor)
+        sfm_conn = SfmConnection(conn=DummySendConn(), local_endpoint=Endpoint("local"))
+        sfm_conn.sfm_endpoint = SimpleNamespace(next_stream_id=MagicMock(return_value=1))
+        sfm_conn.send_heartbeat = MagicMock()
+
+        sfm_conn.send_heartbeat_async(Types.PING)
+        sfm_conn.send_heartbeat_async(Types.PING)
+        sfm_conn.send_heartbeat_async(Types.PONG)
+
+        assert len(executor.jobs) == 2
+        executor.jobs[0]()
+        executor.jobs[1]()
+        assert [call.args[0] for call in sfm_conn.send_heartbeat.call_args_list] == [Types.PING, Types.PONG]
 
 
 class TestHolBlockingBehavior:

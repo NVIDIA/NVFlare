@@ -15,6 +15,7 @@
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import msgpack
@@ -25,6 +26,8 @@ from nvflare.fuel.f3.sfm.constants import FLARE_PROTOCOL_VERSION, HandshakeKeys,
 from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 
 log = logging.getLogger(__name__)
+
+_CONTROL_SEND_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="f3_control")
 
 
 class SfmConnection:
@@ -63,6 +66,8 @@ class SfmConnection:
         self.last_activity = 0
         self.activity_lock = threading.Lock()
         self.receive_idle_timeout_triggered = False
+        self.receive_idle_timeout_last_attempt = 0.0
+        self.receive_idle_close_in_flight = False
         self.sequence = 0
         self.lock = threading.Lock()
         self.send_state_lock = threading.Lock()
@@ -77,6 +82,25 @@ class SfmConnection:
         """Record transport progress without acquiring the send or sequence locks."""
         with self.activity_lock:
             self.last_activity = time.monotonic()
+            self.receive_idle_timeout_triggered = False
+            self.receive_idle_timeout_last_attempt = 0.0
+
+    def try_start_receive_idle_close(self, now: float, timeout: float):
+        """Claim one close attempt after a full idle interval, allowing later retries."""
+        with self.activity_lock:
+            idle_seconds = now - self.last_activity
+            if self.last_activity <= 0 or idle_seconds <= timeout or self.receive_idle_close_in_flight:
+                return None
+            if self.receive_idle_timeout_last_attempt and now - self.receive_idle_timeout_last_attempt <= timeout:
+                return None
+            self.receive_idle_timeout_last_attempt = now
+            self.receive_idle_timeout_triggered = True
+            self.receive_idle_close_in_flight = True
+            return idle_seconds
+
+    def finish_receive_idle_close(self):
+        with self.activity_lock:
+            self.receive_idle_close_in_flight = False
 
     def get_last_activity(self):
         """Return the last receive-progress time under the activity lock."""
@@ -140,7 +164,12 @@ class SfmConnection:
                 with self.control_send_lock:
                     self.control_sends_in_flight.discard(frame_type)
 
-        threading.Thread(target=send, name="f3_heartbeat", daemon=True).start()
+        try:
+            _CONTROL_SEND_EXECUTOR.submit(send)
+        except RuntimeError as ex:
+            with self.control_send_lock:
+                self.control_sends_in_flight.discard(frame_type)
+            log.debug(f"Heartbeat send could not be scheduled for {self.conn}: {ex}")
 
     def send_data(self, app_id: int, stream_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send user data"""

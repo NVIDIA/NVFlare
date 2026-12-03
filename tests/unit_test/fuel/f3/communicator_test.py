@@ -90,6 +90,24 @@ def get_comm_b(comm_state):
 
 
 class TestCommunicator:
+    def test_drops_queued_frames_after_grpc_connection_closes(self):
+        comm = Communicator(Endpoint("server"))
+        peer = MagicMock(connector=SimpleNamespace(params={}))
+        sender = SfmConnection(peer, Endpoint("site-1"))
+        receiver = MagicMock()
+        comm.register_message_receiver(APP_ID, receiver)
+        sender.send_data(APP_ID, 1, {}, b"queued before close")
+        frame = peer.send_frame.call_args.args[0]
+
+        closed_connection = MagicMock(connector=SimpleNamespace(params={}, mode=Mode.ACTIVE), closing=True)
+        closed = SfmConnection(closed_connection, comm.local_endpoint)
+        closed.sfm_endpoint = SimpleNamespace(endpoint=Endpoint("site-1"))
+        try:
+            comm.conn_manager.process_frame_task(closed, frame)
+            receiver.process_message.assert_not_called()
+        finally:
+            comm.stop()
+
     def test_data_during_handshake_does_not_close_connection(self, monkeypatch):
         comm = Communicator(Endpoint("server"))
         peer = MagicMock(connector=SimpleNamespace(params={}))

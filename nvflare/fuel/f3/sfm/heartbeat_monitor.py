@@ -86,16 +86,14 @@ class HeartbeatMonitor(Thread):
                 and last_activity > 0
                 and self.curr_time - last_activity > self.receive_idle_timeout
             ):
-                if not sfm_conn.receive_idle_timeout_triggered:
-                    sfm_conn.receive_idle_timeout_triggered = True
-                    idle_seconds = self.curr_time - last_activity
+                idle_seconds = sfm_conn.try_start_receive_idle_close(self.curr_time, self.receive_idle_timeout)
+                if idle_seconds is not None:
                     log.warning(
                         f"Closing inactive connection {sfm_conn.conn}: "
                         f"no frame received for {idle_seconds:.1f}s "
                         f"(timeout {self.receive_idle_timeout:.1f}s)"
                     )
-                    Thread(target=self._force_close, args=(sfm_conn.conn,), name="hb_force_close", daemon=True).start()
-                continue
+                    Thread(target=self._force_close, args=(sfm_conn,), name="hb_force_close", daemon=True).start()
 
             stall_sec = sfm_conn.get_send_stall_seconds()
             if stall_sec > self.send_stall_timeout:
@@ -129,8 +127,10 @@ class HeartbeatMonitor(Thread):
                 state.pop(k, None)
 
     @staticmethod
-    def _force_close(conn):
+    def _force_close(sfm_conn):
         try:
-            conn.force_close()
+            sfm_conn.conn.force_close()
         except Exception as ex:
-            log.debug(f"Failed to force-close stalled connection {conn}: {ex}")
+            log.warning(f"Failed to force-close idle connection {sfm_conn.conn}: {ex}")
+        finally:
+            sfm_conn.finish_receive_idle_close()

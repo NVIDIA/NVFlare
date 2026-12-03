@@ -346,11 +346,20 @@ This section describes all parameters that you can configure.
                                                                    
 The messaging parameters can be specified in <site_workspace>/local/comm_config.json file as first-level elements, or by using environment variables as described in the beginning of this document.
 
-F3 closes an established, heartbeat-capable connection when it has not
-received any frame or byte-stream progress within ``sfm_receive_idle_timeout`` seconds. The default is
-three times ``heartbeat_interval`` (180 seconds with the default heartbeat
-interval). Set the value to ``0`` to disable this check. Keep it longer than
-the heartbeat interval to allow a delayed heartbeat response to arrive.
+F3 closes an established connection when it has not received any frame or
+byte-stream progress within ``sfm_receive_idle_timeout`` seconds. This check
+applies to ``tcp``, ``stcp``, ``atcp``, ``satcp``, and ``shared-file``; transports
+that cannot report receive progress, including ``grpc``, ``agrpc``, and ``http``
+and their secure variants, are exempt. The default is three times
+``heartbeat_interval`` (180 seconds with the default heartbeat interval). Set
+the value to ``0`` to disable this check. Keep it longer than the heartbeat
+interval to allow a delayed heartbeat response to arrive.
+
+**Risk:** the idle close is enabled by default. A suspended virtual machine or
+native code that holds the Python GIL can prevent receive progress from being
+observed; after the timeout, the connection is closed and reconnects. Frames
+queued on the closed connection can be discarded, so applications with long
+process pauses or native calls should tune or disable this timeout as needed.
 
 This is an example of comm_config.json with the fixed default values. Parameters
 whose defaults are derived from other settings, such as ``streaming_max_out_seq_chunks``,
