@@ -317,6 +317,45 @@ class TestSfmStallMonitor:
         monitor._check_heartbeat()
         assert second_attempt.wait(WAIT_TIMEOUT)
 
+    def test_monitor_recovers_when_idle_close_worker_fails_to_start(self, monkeypatch):
+        first = FakeSfmConn(stall_sec=0.0, last_activity=100.0)
+        second = FakeSfmConn(stall_sec=0.0, last_activity=100.0)
+        starts = []
+
+        class FailingFirstThread:
+            def __init__(self, target, **kwargs):
+                self.target = target
+                self.args = kwargs.get("args", ())
+
+            def start(self):
+                starts.append(self)
+                if len(starts) == 1:
+                    raise RuntimeError("thread startup failed")
+                self.target(*self.args)
+
+        monitor = self._make_monitor(
+            monkeypatch,
+            hb_interval=10,
+            stall_timeout=30.0,
+            close_enabled=False,
+            conns={"c1": first, "c2": second},
+            receive_idle_timeout=20.0,
+        )
+        monkeypatch.setattr("nvflare.fuel.f3.sfm.heartbeat_monitor.Thread", FailingFirstThread)
+
+        monitor.curr_time = 121.0
+        monitor._check_heartbeat()
+
+        assert len(starts) == 2
+        assert not first.receive_idle_close_in_flight
+        assert second.conn.force_close_called.is_set()
+
+        monitor.conns = {"c1": first}
+        monitor.curr_time = 142.0
+        monitor._check_heartbeat()
+        assert first.conn.force_close_called.is_set()
+        assert not first.receive_idle_close_in_flight
+
     def test_receive_activity_rearms_idle_close(self, monkeypatch):
         sfm_conn = FakeSfmConn(stall_sec=0.0, last_activity=100.0)
         monitor = self._make_monitor(

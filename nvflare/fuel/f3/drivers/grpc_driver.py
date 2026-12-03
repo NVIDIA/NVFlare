@@ -65,7 +65,7 @@ class StreamConnection(Connection):
         self.context = context  # for server side
         self.channel = channel  # for client side
         self.lock = threading.Lock()
-        self.read_lock = threading.Lock()
+        self.read_lock = threading.RLock()
         self.logger = get_obj_logger(self)
 
     def get_conn_properties(self) -> dict:

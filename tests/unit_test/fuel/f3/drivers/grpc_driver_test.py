@@ -99,6 +99,29 @@ def test_grpc_stream_close_waits_for_admitted_frame_and_stops_reader():
     assert received == [b"first"]
 
 
+def test_grpc_stream_callback_can_close_its_own_connection():
+    connection = grpc_driver.StreamConnection(QQ(), MagicMock(), {}, "CLIENT")
+    close_returned = threading.Event()
+
+    class Receiver:
+        def process_frame(self, _frame):
+            connection.close()
+            close_returned.set()
+
+    connection.register_frame_receiver(Receiver())
+    reader = threading.Thread(
+        target=connection.read_loop,
+        args=([grpc_driver.Frame(seq=1, data=b"close")],),
+        daemon=True,
+    )
+    reader.start()
+    reader.join(3)
+
+    assert close_returned.is_set(), "callback deadlocked while closing its own stream"
+    assert not reader.is_alive(), "reader did not exit after callback closed the stream"
+    assert connection.closing
+
+
 def test_explicit_empty_grpc_proxy_disables_general_proxy(monkeypatch):
     monkeypatch.delenv("no_grpc_proxy", raising=False)
     monkeypatch.delenv("no_proxy", raising=False)

@@ -93,7 +93,11 @@ class HeartbeatMonitor(Thread):
                         f"no frame received for {idle_seconds:.1f}s "
                         f"(timeout {self.receive_idle_timeout:.1f}s)"
                     )
-                    Thread(target=self._force_close, args=(sfm_conn,), name="hb_force_close", daemon=True).start()
+                    try:
+                        Thread(target=self._force_close, args=(sfm_conn,), name="hb_force_close", daemon=True).start()
+                    except Exception as ex:
+                        sfm_conn.finish_receive_idle_close()
+                        log.warning(f"Failed to start idle-close worker for {sfm_conn.conn}: {ex}")
 
             stall_sec = sfm_conn.get_send_stall_seconds()
             if stall_sec > self.send_stall_timeout:
