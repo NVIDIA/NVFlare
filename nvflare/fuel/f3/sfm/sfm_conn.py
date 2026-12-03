@@ -61,6 +61,7 @@ class SfmConnection:
         self.conn = conn
         self.local_endpoint = local_endpoint
         self.sfm_endpoint = None
+        self.closed = threading.Event()
         self.last_activity = 0
         self.activity_lock = threading.Lock()
         self.receive_idle_timeout_triggered = False

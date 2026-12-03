@@ -388,6 +388,10 @@ class ConnManager(ConnMonitor):
 
         try:
             prefix = Prefix.from_bytes(frame)
+            # Preserve queued DATA on a graceful close, but don't let queued
+            # handshakes or control frames revive or use a removed connection.
+            if sfm_conn.closed.is_set() and prefix.type != Types.DATA:
+                return
             log.debug(f"Received frame: {prefix} on {sfm_conn.conn}")
 
             if prefix.header_len == 0:
@@ -576,6 +580,7 @@ class ConnManager(ConnMonitor):
                 return
 
             sfm_conn = self.sfm_conns.pop(name)
+            sfm_conn.closed.set()
             sfm_conn.shutdown_control_sender()
             sfm_endpoint = sfm_conn.sfm_endpoint
             if sfm_endpoint is None:
