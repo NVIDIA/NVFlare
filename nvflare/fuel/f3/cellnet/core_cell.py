@@ -54,6 +54,7 @@ from nvflare.fuel.f3.cellnet.identity import (
 from nvflare.fuel.f3.cellnet.registry import Callback, Registry
 from nvflare.fuel.f3.cellnet.utils import buffer_len, decode_payload, encode_payload, format_log_message, make_reply
 from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.communicator import Communicator, MessageReceiver
 from nvflare.fuel.f3.connection import Connection
 from nvflare.fuel.f3.drivers.connector_info import Mode
@@ -1193,8 +1194,8 @@ class CoreCell(MessageReceiver, EndpointMonitor):
 
         try:
             ep = self._try_find_ep(target_fqcn, for_msg)
-            if ep and self._server_job_needs_backbone(ep):
-                ep = self._try_find_ep(FQCN.ROOT_SERVER, None)
+            if ep and self._is_server_job and (ep.name == FQCN.ROOT_SERVER or self._server_job_needs_backbone(ep)):
+                ep = self._find_server_job_backbone()
                 if not ep:
                     self.log_warning(
                         msg=None,
@@ -1224,14 +1225,22 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             self.log_error(msg=for_msg, log_text=f"Error when finding {target_fqcn}", log_except=True)
             return ReturnCode.TARGET_UNREACHABLE, None
 
+    @property
+    def _is_server_job(self) -> bool:
+        return self.my_info.is_on_server and not self.my_info.is_root
+
+    def _find_server_job_backbone(self) -> Union[None, Endpoint]:
+        root = FQCN.ROOT_SERVER
+        if root in self.ALL_CELLS:
+            return Endpoint(root)
+        agent = self.agents.get(root)
+        connector = self.bb_int_connector
+        if agent and connector and self.communicator.conn_manager.has_connection_on_connector(root, connector.handle):
+            return agent.endpoint
+        return None
+
     def _server_job_needs_backbone(self, endpoint: Endpoint) -> bool:
-        if (
-            not self.my_info.is_on_server
-            or self.my_info.is_root
-            or endpoint.name == FQCN.ROOT_SERVER
-            or FQCN.is_ancestor(FQCN.ROOT_SERVER, endpoint.name)
-            or endpoint.name in self.ALL_CELLS
-        ):
+        if FQCN.is_ancestor(FQCN.ROOT_SERVER, endpoint.name) or endpoint.name in self.ALL_CELLS:
             return False
 
         # In the direct server-job path the client connects to the job's ad
@@ -1388,6 +1397,7 @@ class CoreCell(MessageReceiver, EndpointMonitor):
 
     def _send_to_endpoint(self, to_endpoint: Endpoint, message: Message) -> str:
         err = ""
+        backbone_send = self._is_server_job and to_endpoint.name == FQCN.ROOT_SERVER
         try:
             encode_payload(message, fobs_ctx=self.get_fobs_context())
             self.encrypt_payload(message)
@@ -1411,13 +1421,21 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                     self._send_direct_message(direct_cell, message)
 
                 else:
-                    self.communicator.send(to_endpoint, CoreCell.APP_ID, message)
+                    if backbone_send:
+                        connector = self.bb_int_connector
+                        if connector is None:
+                            return ReturnCode.TARGET_UNREACHABLE
+                        self.communicator.send(to_endpoint, CoreCell.APP_ID, message, connector_handle=connector.handle)
+                    else:
+                        self.communicator.send(to_endpoint, CoreCell.APP_ID, message)
                     self._record_traffic(to_endpoint.name, message, sent=True)
                 self.sent_msg_size_pool.record_value(category=self._stats_category(message), value=msg_size_mbs)
         except Exception as ex:
             err_text = f"Failed to send message to {to_endpoint.name}: {secure_format_exception(ex)}"
             self.log_error(err_text, message)
             self.logger.debug(secure_format_traceback())
+            if backbone_send and isinstance(ex, CommError) and ex.code in (CommError.CLOSED, CommError.NOT_READY):
+                return ReturnCode.TARGET_UNREACHABLE
             err = ReturnCode.COMM_ERROR
         return err
 

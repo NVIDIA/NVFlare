@@ -128,13 +128,14 @@ class Communicator:
         """
         return self.conn_manager.remove_endpoint(name)
 
-    def send(self, endpoint: Endpoint, app_id: int, message: Message):
+    def send(self, endpoint: Endpoint, app_id: int, message: Message, *, connector_handle: Optional[str] = None):
         """Send a message to endpoint for app_id, no response is expected
 
         Args:
             endpoint: An endpoint to send the request to
             app_id: Application ID
             message: Message to send
+            connector_handle: restrict delivery to a specific locally configured connector
 
         Raises:
             CommError: If any error happens while sending the data
@@ -145,6 +146,7 @@ class Communicator:
             app_id,
             message.headers,
             message.payload,
+            connector_handle=connector_handle,
             target_peer=message.get_prop(MessagePropKey.TARGET_AUTH_PEER),
         )
 
