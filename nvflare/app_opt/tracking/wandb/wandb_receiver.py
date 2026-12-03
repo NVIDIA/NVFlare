@@ -18,6 +18,7 @@ import time
 from configparser import ConfigParser
 from copy import deepcopy
 from multiprocessing import Process, Queue
+from netrc import NetrcParseError, netrc
 from pathlib import Path
 from typing import List, NamedTuple, Optional
 from urllib.parse import urlsplit
@@ -90,9 +91,22 @@ def _get_base_url(settings):
     return settings["base_url"] if isinstance(settings, dict) else settings.base_url
 
 
+def _get_netrc_key(base_url):
+    # W&B indexes netrc entries by URL netloc, including nondefault ports.
+    # Requests' helper strips the port before looking up the machine name.
+    path = os.environ.get("NETRC") or str(Path.home() / ".netrc")
+    try:
+        entry = netrc(path).authenticators(urlsplit(base_url).netloc)
+    except (FileNotFoundError, OSError, NetrcParseError):
+        return None
+    return entry[2] if entry else None
+
+
 def _verify_backend(base_url):
+    if os.environ.get("WANDB_IDENTITY_TOKEN_FILE"):
+        raise ValueError("W&B identity-token credentials cannot be verified by this preflight")
     credentials = requests.utils.get_netrc_auth(base_url)
-    key = os.environ.get("WANDB_API_KEY") or (credentials[1] if credentials else None)
+    key = os.environ.get("WANDB_API_KEY") or _get_netrc_key(base_url) or (credentials[1] if credentials else None)
     if not key:
         raise ValueError("No W&B API key available for the selected backend")
     response = requests.post(

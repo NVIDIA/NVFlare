@@ -31,6 +31,7 @@ from nvflare.app_opt.tracking.wandb import wandb_receiver as subject
 def context(tmp_path, monkeypatch):
     monkeypatch.delenv("WANDB_BASE_URL", raising=False)
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    monkeypatch.delenv("WANDB_IDENTITY_TOKEN_FILE", raising=False)
     monkeypatch.setenv("WANDB_CONFIG_DIR", str(tmp_path / "wandb-sdk"))
     (tmp_path / "startup").mkdir()
     (tmp_path / "local").mkdir()
@@ -109,6 +110,35 @@ def test_operator_environment_supplies_default_and_cannot_be_replaced_by_job(con
     assert config["settings"]["base_url"] == "https://trusted.example"
     with pytest.raises(ValueError, match="approval"):
         subject.WandBReceiver(args(settings={"base_url": "https://other.example"}))._get_wandb_args(context)
+
+
+def test_preflight_reads_port_specific_netrc_key_like_the_sdk(context, monkeypatch, tmp_path):
+    key = "a" * 40
+    netrc_file = tmp_path / "netrc"
+    netrc_file.write_text(f"machine tracking.example:8443\n login user\n password {key}\n")
+    netrc_file.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc_file))
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"data": {"viewer": {"id": "user"}}}
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(subject.requests, "post", post)
+
+    subject._verify_backend("https://tracking.example:8443")
+
+    assert subject.requests.utils.get_netrc_auth("https://tracking.example:8443") is None
+    assert post.call_args.kwargs["auth"] == ("api", key)
+    assert post.call_args.kwargs["allow_redirects"] is False
+
+
+def test_preflight_rejects_identity_tokens_before_http(context, monkeypatch):
+    monkeypatch.setenv("WANDB_IDENTITY_TOKEN_FILE", "/tmp/unused-token")
+    post = MagicMock()
+    monkeypatch.setattr(subject.requests, "post", post)
+
+    with pytest.raises(ValueError, match="cannot be verified"):
+        subject._verify_backend("https://tracking.example")
+
+    post.assert_not_called()
 
 
 @pytest.mark.parametrize("default", [False, True])
