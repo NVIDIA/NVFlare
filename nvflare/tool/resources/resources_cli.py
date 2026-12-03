@@ -126,7 +126,13 @@ def def_resources_cli_parser(sub_cmd):
         "resources",
         help="show recorded resources for a job or study",
         description="Read finalized resource reports for a job or accessible jobs in a study.",
-        epilog="GPU counts use NVIDIA inventory filtered by integer CUDA_VISIBLE_DEVICES indices.",
+        epilog=(
+            "Capacity-time adds each execution's visible capacity multiplied by its duration. "
+            "* marks incomplete values and — means unavailable. "
+            "Use nvflare job stats for running-job diagnostics and nvflare system resources for resources "
+            "reported by site resource managers. GPU counts use NVIDIA inventory filtered by integer "
+            "CUDA_VISIBLE_DEVICES indices."
+        ),
     )
     p.add_argument("--job", dest="job_id", type=str, help="job ID; uses the default study unless --study is set")
     p.add_argument("--study", type=str, help="study containing the job, or study to summarize (accessible jobs only)")
