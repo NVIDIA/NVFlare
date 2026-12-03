@@ -183,9 +183,12 @@ python job.py
 tensorboard --logdir=/tmp/nvflare/jobs/workdir/server/simulate_job/tb_events
 ```
 
-**MLflow**:
+**MLflow**: Locate `mlflow.db` in the job-result directory of the site
+running the receiver. Use the absolute path printed by `find` to open the UI.
+
 ```bash
-mlflow ui --backend-store-uri /tmp/nvflare/jobs/workdir/server/simulate_job/mlruns
+find /tmp/nvflare/jobs/workdir -type f -name mlflow.db
+mlflow ui --backend-store-uri sqlite:////absolute/path/to/mlflow.db
 ```
 
 **Weights & Biases**:
@@ -195,6 +198,12 @@ Visit your W&B dashboard at https://wandb.ai
 
 ## Adding Tracking to Your Own Recipe
 
+The receiving site sets one external MLflow endpoint per study in
+`mlflow_study_tracking_uris` in `local/resources.json`. The receiver uses that
+endpoint automatically and otherwise writes to job-local SQLite. See the
+[tracking configuration guide](../../../docs/programming_guide/experiment_tracking/experiment_tracking_apis.rst)
+for deployment and upgrade details.
+
 ### Server-Side Tracking (Centralized)
 
 ```python
@@ -202,7 +211,6 @@ from nvflare.recipe.utils import add_experiment_tracking
 
 # After creating your recipe
 add_experiment_tracking(recipe, "mlflow", tracking_config={
-    "tracking_uri": "file:///tmp/mlruns",
     "kw_args": {
         "experiment_name": "my-experiment",
         "run_name": "my-run",
@@ -213,15 +221,16 @@ add_experiment_tracking(recipe, "mlflow", tracking_config={
 ### Client-Side Tracking (Decentralized)
 
 ```python
-from nvflare.app_opt.tracking.mlflow.mlflow_receiver import MLflowReceiver
+from nvflare.recipe.utils import add_experiment_tracking
 
-# Add tracking to specific clients
-for site_name in ["site-1", "site-2"]:
-    receiver = MLflowReceiver(
-        tracking_uri=f"file:///tmp/{site_name}/mlruns",
-        kw_args={"experiment_name": f"{site_name}-experiment"}
-    )
-    recipe.job.to(receiver, site_name, id="mlflow_receiver")
+# Add a job-local receiver at every client.
+add_experiment_tracking(
+    recipe,
+    "mlflow",
+    tracking_config={"kw_args": {"experiment_name": "client-experiment"}},
+    client_side=True,
+    server_side=False,
+)
 ```
 
 ---
