@@ -351,6 +351,32 @@ def test_clear_auth_cache_static_and_absent_provider_are_noops(kit, monkeypatch)
     assert not (Path.home() / ".nvflare").exists()
 
 
+@pytest.mark.parametrize("static_setting", ["client_cert", "client_key"])
+def test_clear_auth_cache_rejects_mixed_credentials_and_preserves_shared_cache(kit, monkeypatch, static_setting):
+    startup, root, root_key = kit
+    _write_admin_material(startup, root, root_key)
+    provider = {
+        "provider": "step_ca",
+        "renewal_window": 3600,
+        "provider_config": {"ca_url": "https://step.example.org", "provisioner": "oidc"},
+    }
+
+    def issue_cert(config, root_ca_file):
+        return AdminCertFiles(client_key=str(startup / "client.key"), client_cert=str(startup / "client.crt"))
+
+    monkeypatch.setattr("nvflare.fuel.sec.admin_cert_provider._load_provider", lambda _name: issue_cert)
+    files = obtain_admin_cert_files(provider, str(startup / "rootCA.pem"))
+    _write_config(startup, admin_cert_provider=provider, **{static_setting: "static-file"})
+    _reject_provider_invocation(monkeypatch)
+
+    with pytest.raises(AuthCacheClearError, match="both a certificate provider and static credentials") as caught:
+        clear_auth_cache(Namespace(startup_kit=str(startup)))
+
+    assert "Remove client_cert and client_key" in caught.value.hint
+    assert Path(files.client_key).is_file()
+    assert Path(files.client_cert).is_file()
+
+
 def test_clear_auth_cache_rejects_invalid_provider_without_config_details(kit, monkeypatch):
     startup, _, _ = kit
     _write_config(startup, admin_cert_provider={"provider": "private-value"})

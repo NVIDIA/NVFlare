@@ -164,6 +164,11 @@ def clear_auth_cache(args) -> dict:
     removed = 0
     state = "not_applicable"
     if provider_config:
+        if config.get(AdminConfigKey.CLIENT_CERT) or config.get(AdminConfigKey.CLIENT_KEY):
+            raise AuthCacheClearError(
+                "The selected kit configures both a certificate provider and static credentials.",
+                hint=_CREDENTIAL_HINTS["provider_static_conflict"],
+            )
         root_path = config.get(AdminConfigKey.CA_CERT)
         if not root_path:
             raise AuthCacheClearError(
