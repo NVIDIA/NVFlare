@@ -150,7 +150,8 @@ run_flower_runtime_tests() {
     # Flower pins older FastAPI, Starlette and Uvicorn than the dev extras install, so add it after the main run.
     echo "Run Flower runtime tests..."
     "${PYTHON_BIN[@]}" -m pip install "${FLOWER_REQUIREMENT}" || return $?
-    NVFLARE_REQUIRE_FLOWER_RUNTIME=1 "${PYTHON_BIN[@]}" -m pytest "${PYTEST_ARGS[@]}" fast/flower_runtime_test.py
+    NVFLARE_REQUIRE_FLOWER_RUNTIME=1 "${PYTHON_BIN[@]}" -m pytest "${PYTEST_ARGS[@]}" \
+        --junitxml=./flower_runtime_test.xml fast/flower_runtime_test.py
 }
 
 run_system_test() {
