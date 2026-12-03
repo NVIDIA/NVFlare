@@ -35,21 +35,33 @@ def test_streaming_max_blob_size_defaults_to_four_gib(configurator):
     assert configurator.get_streaming_max_blob_size() == 4 * 1024 * 1024 * 1024
 
 
-def test_reload_applies_to_new_readers_without_changing_existing_configuration(tmp_path, monkeypatch):
+@pytest.mark.parametrize("initial", [None, 17])
+@pytest.mark.parametrize("updated", [None, 42])
+@pytest.mark.parametrize("environment", [None, 31])
+def test_reload_applies_to_new_readers_without_changing_existing_configuration(
+    tmp_path, monkeypatch, initial, updated, environment
+):
     monkeypatch.setattr(CommConfigurator, "_config_loaded", False)
     monkeypatch.setattr(CommConfigurator, "_configuration", None)
     monkeypatch.setattr(ConfigService, "_cmd_args", None)
     monkeypatch.setattr(ConfigService, "_var_dict", None)
     monkeypatch.setattr(ConfigService, "_var_values", {})
     monkeypatch.delenv("NVFLARE_HEARTBEAT_INTERVAL", raising=False)
+    if environment is not None:
+        monkeypatch.setenv("NVFLARE_HEARTBEAT_INTERVAL", str(environment))
     path = tmp_path / "comm_config.json"
-    path.write_text(json.dumps({"heartbeat_interval": 17}))
+    if initial is not None:
+        path.write_text(json.dumps({"heartbeat_interval": initial}))
     CommConfigurator.reload_from_dir(str(tmp_path))
     existing = CommConfigurator()
-    assert existing.get_heartbeat_interval(60) == 17
+    fallback = environment if environment is not None else 60
+    assert existing.get_heartbeat_interval(60) == (initial if initial is not None else fallback)
 
-    path.write_text(json.dumps({"heartbeat_interval": 42}))
+    if updated is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_text(json.dumps({"heartbeat_interval": updated}))
     CommConfigurator.reload_from_dir(str(tmp_path))
 
-    assert CommConfigurator().get_heartbeat_interval(60) == 42
-    assert existing.get_heartbeat_interval(60) == 17
+    assert CommConfigurator().get_heartbeat_interval(60) == (updated if updated is not None else fallback)
+    assert existing.get_heartbeat_interval(60) == (initial if initial is not None else fallback)

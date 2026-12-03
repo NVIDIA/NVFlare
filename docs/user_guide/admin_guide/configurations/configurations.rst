@@ -105,8 +105,18 @@ placed in ``startup/`` or ``local/`` as listed below:
 
 **Lookup rules**
 
-- A ``.json`` file is used when present; otherwise its ``.json.default`` copy in the
-  same folder.
+- Search roots are checked in the supplied order. Within each root, recursive
+  lookup tries ``.json`` before ``.json.default``. Thus a ``local/x.json.default``
+  wins over ``startup/x.json``, while a nested ``x.json`` wins over a root-level
+  ``x.json.default`` within the same search root.
+  This selects a whole file: missing keys in a selected ``.json`` do not fall back
+  to the matching ``.json.default``.
+- For duplicate filenames within one search root, the root directory is checked
+  first, followed by depth-first traversal of child directories in lexical order.
+  Extra resource files are loaded from ``startup/`` before ``local/``, in the
+  declared pattern order (common, then the applicable parent/job pattern) and
+  lexical filename order per pattern.
+  Filesystem enumeration order does not choose the winner.
 - Server and client processes look up site configuration in ``local/`` first, then
   ``startup/``. They do not search job folders, so a ``resources.json``,
   ``comm_config.json`` or ``fed_*.json`` file inside a job does not change site
@@ -130,6 +140,27 @@ placed in ``startup/`` or ``local/`` as listed below:
 - Component constructor arguments are passed from the resolved ``args`` dictionary;
   they are not automatically replaced by same-named ``--set`` or environment values.
   See :ref:`variable_resolution` for references inside those arguments.
+
+**Missing values, conversions and updates**
+
+- ``0``, ``false``, the empty string and an empty dictionary are configured values,
+  not requests to continue to a lower-priority source.
+- A missing key or JSON ``null`` in a configuration dictionary/section is skipped;
+  lookup continues through the remaining configuration sources and environment.
+  A field present with Python ``None`` in parsed startup arguments (including a
+  parser default) or the override dictionary selects the caller's default and
+  stops fallback. The literal strings ``"None"`` and ``"null"`` are strings, not
+  Python ``None``.
+- After a source wins, its value is converted by the requested getter. A conversion
+  error is reported rather than silently selecting a lower-priority source.
+  Existing boolean conversion accepts booleans, integer zero/nonzero, and strings:
+  ``true``, ``t``, ``yes``, ``y`` and ``1`` are true, ignoring case; other strings
+  are false.
+- Determinism applies to the same input values, search roots, requested source
+  order, getter type and default. A later update to a source can intentionally
+  change a later lookup. Callers requiring an atomic update of multiple settings
+  must serialize that update with readers; getters do not provide a multi-setting
+  snapshot transaction.
 
 Most components read their settings during initialization. Changing a file or an
 environment variable does not automatically reconfigure an existing component or

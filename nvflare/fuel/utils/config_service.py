@@ -24,7 +24,7 @@ ENV_VAR_PREFIX = "NVFLARE_"
 
 def find_file_in_dir(file_basename, path) -> Union[None, str]:
     """
-    Find a file from a directory and return the full path of the file, if found
+    Find a file root-first, then depth-first through lexically ordered child directories.
 
     Args:
         file_basename: base name of the file to be found
@@ -33,6 +33,7 @@ def find_file_in_dir(file_basename, path) -> Union[None, str]:
     Returns: the full path of the file, if found; None if not found
     """
     for root, dirs, files in os.walk(path):
+        dirs.sort()
         if file_basename in files:
             return os.path.join(root, file_basename)
     return None
@@ -40,7 +41,7 @@ def find_file_in_dir(file_basename, path) -> Union[None, str]:
 
 def search_file(file_basename: str, dirs: List[str]) -> Union[None, str]:
     """
-    Find a file by searching a list of dirs and return the one in the last dir.
+    Find a file by searching a list of dirs and return the first match.
 
     Args:
         file_basename: base name of the file to be found

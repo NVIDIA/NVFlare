@@ -14,9 +14,13 @@
 import json
 import os
 from argparse import Namespace
+from itertools import permutations
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from nvflare.fuel.utils import config_service
 from nvflare.fuel.utils.config_service import ConfigService
 
 
@@ -265,20 +269,133 @@ class TestConfigPrecedence:
         monkeypatch.delenv("NVFLARE_PRECEDENCE_TEST", raising=False)
 
     @pytest.mark.parametrize("early_read", [False, True])
-    @pytest.mark.parametrize("winner", ["args", "set", "config", "env", "default"])
-    def test_precedence_is_independent_of_earlier_default(self, tmp_path, monkeypatch, early_read, winner):
+    @pytest.mark.parametrize("presence", range(32))
+    @pytest.mark.parametrize("source_form", ["dict", "section", "list"])
+    @pytest.mark.parametrize(
+        "getter, values",
+        [
+            ("get_int_var", [10, 20, 30, 40, 50]),
+            ("get_float_var", [1.1, 2.2, 3.3, 4.4, 5.5]),
+            ("get_bool_var", [True, False, True, False, True]),
+            ("get_str_var", ["args", "set", "config", "env", "default"]),
+            ("get_dict_var", [{"source": source} for source in ["args", "set", "config", "env", "default"]]),
+        ],
+    )
+    def test_all_source_presence_combinations(
+        self, tmp_path, monkeypatch, early_read, presence, source_form, getter, values
+    ):
+        # Five source-presence bits, five converters, three config forms and two read histories: 960 cases.
         name = "precedence_test"
         if early_read:
             assert ConfigService.get_int_var(name, default=99) == 99
-        priority = ["args", "set", "config", "env", "default"].index(winner)
-        args = Namespace(precedence_test=10) if priority == 0 else Namespace()
-        overrides = {name: 20} if priority <= 1 else {}
-        config = {name: 30} if priority <= 2 else {}
-        if priority <= 3:
-            monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "40")
+        args = Namespace(**{name: values[0]}) if presence & 1 else Namespace()
+        overrides = {name: values[1]} if presence & 2 else {}
+        config = {name: values[2]} if presence & 4 else {}
+        if presence & 8:
+            value = values[3]
+            monkeypatch.setenv(
+                "NVFLARE_PRECEDENCE_TEST", json.dumps(value) if isinstance(value, (bool, dict)) else str(value)
+            )
+        default = values[4] if presence & 16 else None
+        if source_form == "section":
+            ConfigService.add_section("primary", config)
+            config = "primary"
+        elif source_form == "list":
+            config = ["absent_section", {}, config]
         ConfigService.initialize({}, [str(tmp_path)], parsed_args=args, var_dict=overrides)
 
-        assert ConfigService.get_int_var(name, config, default=50) == (priority + 1) * 10
+        expected = next((value for rank, value in enumerate(values) if presence & (1 << rank)), None)
+        observed = getattr(ConfigService, getter)(name, config, default=default)
+        assert observed == expected
+        assert type(observed) is type(expected)
+
+    @pytest.mark.parametrize("order", list(permutations(["int", "float", "str", "bool"])))
+    def test_getter_order_does_not_change_values_or_types(self, order):
+        expected = {"int": 7, "float": 7.0, "str": "7", "bool": False}
+        # Numeric strings other than the documented true spellings convert to false.
+        for kind in order:
+            observed = getattr(ConfigService, "get_" + kind + "_var")("precedence_test", {"precedence_test": "7"})
+            assert observed == expected[kind]
+            assert type(observed) is type(expected[kind])
+
+    @pytest.mark.parametrize("source", ["args", "set", "config", "env"])
+    @pytest.mark.parametrize(
+        "getter, value, fallback",
+        [
+            ("get_int_var", 0, 9),
+            ("get_float_var", 0.0, 9.0),
+            ("get_bool_var", False, True),
+            ("get_str_var", "", "fallback"),
+            ("get_dict_var", {}, {"fallback": True}),
+        ],
+    )
+    def test_falsy_values_are_not_missing(self, tmp_path, monkeypatch, source, getter, value, fallback):
+        rank = ["args", "set", "config", "env"].index(source)
+        name = "precedence_test"
+        args = Namespace(**{name: value}) if rank == 0 else Namespace()
+        overrides = {name: value if rank == 1 else fallback} if rank <= 1 else {}
+        config = {name: value if rank == 2 else fallback} if rank <= 2 else {}
+        env = value if rank == 3 else fallback
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", json.dumps(env) if isinstance(env, (bool, dict)) else str(env))
+        ConfigService.initialize({}, [str(tmp_path)], parsed_args=args, var_dict=overrides)
+        observed = getattr(ConfigService, getter)(name, config, default=fallback)
+        assert observed == value
+        assert type(observed) is type(value)
+
+    @pytest.mark.parametrize("source, expected", [("args", 50), ("set", 50), ("config", 40)])
+    def test_none_semantics_are_explicit(self, tmp_path, monkeypatch, source, expected):
+        name = "precedence_test"
+        args = Namespace(**{name: None}) if source == "args" else Namespace()
+        overrides = {name: None} if source == "set" else {name: 20} if source == "args" else {}
+        config = {name: None} if source == "config" else {name: 30}
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "40")
+        ConfigService.initialize({}, [str(tmp_path)], parsed_args=args, var_dict=overrides)
+        assert ConfigService.get_int_var(name, config, default=50) == expected
+
+    @pytest.mark.parametrize("form", ["dict", "section", "mixed"])
+    def test_every_three_source_permutation_uses_the_first_source(self, monkeypatch, form):
+        name = "precedence_test"
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "40")
+        sources = []
+        for index, value in enumerate([10, 20, 30]):
+            section = "source_" + str(index)
+            data = {name: value}
+            ConfigService.add_section(section, data)
+            sources.append(section if form == "section" or form == "mixed" and index == 1 else data)
+        for order in permutations(range(3)):
+            assert (
+                ConfigService.get_int_var(name, [sources[index] for index in order], default=50)
+                == [10, 20, 30][order[0]]
+            )
+
+    def test_null_config_source_continues_to_next_source_before_environment(self, monkeypatch):
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "40")
+        ConfigService.add_section("null_value", {"precedence_test": None})
+        assert ConfigService.get_int_var("precedence_test", ["null_value", {"precedence_test": 30}], default=50) == 30
+
+    @pytest.mark.parametrize("getter", ["get_int_var", "get_float_var", "get_dict_var"])
+    @pytest.mark.parametrize("source", ["args", "set", "config", "env"])
+    def test_conversion_error_does_not_fall_through(self, tmp_path, monkeypatch, getter, source):
+        name = "precedence_test"
+        args = Namespace(**{name: "invalid"}) if source == "args" else Namespace()
+        overrides = {name: "invalid"} if source == "set" else {}
+        config = {name: "invalid"} if source == "config" else {}
+        fallback = {"valid": True} if getter == "get_dict_var" else 50
+        env = json.dumps(fallback) if getter == "get_dict_var" else "42"
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "invalid" if source == "env" else env)
+        ConfigService.initialize({}, [str(tmp_path)], parsed_args=args, var_dict=overrides)
+        with pytest.raises(ValueError):
+            getattr(ConfigService, getter)(name, config, default=fallback)
+
+    def test_environment_updates_and_removal_are_observed(self, monkeypatch):
+        name = "precedence_test"
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "40")
+        assert ConfigService.get_int_var(name, default=50) == 40
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "41")
+        assert ConfigService.get_int_var(name, default=50) == 41
+        assert ConfigService.get_int_var(name, {name: 30}, default=50) == 30
+        monkeypatch.delenv("NVFLARE_PRECEDENCE_TEST")
+        assert ConfigService.get_int_var(name, default=50) == 50
 
     def test_each_lookup_uses_its_requested_sources_and_default(self):
         name = "precedence_test"
@@ -318,6 +435,48 @@ def _write(path, content):
 
 
 class TestLoadConfigDict:
+    def test_json_default_is_a_file_fallback_not_a_key_fallback(self, tmp_path, monkeypatch):
+        _write(tmp_path / "x.json", {})
+        _write(tmp_path / "x.json.default", {"precedence_file_test": 20})
+        monkeypatch.setenv("NVFLARE_PRECEDENCE_FILE_TEST", "40")
+        for name, value in (("_cmd_args", None), ("_var_dict", None), ("_var_values", {})):
+            monkeypatch.setattr(ConfigService, name, value)
+        config = ConfigService.load_config_dict("x.json", [str(tmp_path)])
+        assert config == {}
+        assert ConfigService.get_int_var("precedence_file_test", config, default=50) == 40
+
+    @pytest.mark.parametrize("presence", range(16))
+    @pytest.mark.parametrize("job_file", [False, True])
+    def test_all_site_file_presence_combinations(self, tmp_path, presence, job_file):
+        local, startup = tmp_path / "local", tmp_path / "startup"
+        local.mkdir()
+        startup.mkdir()
+        paths = [local / "x.json", local / "x.json.default", startup / "x.json", startup / "x.json.default"]
+        for rank, path in enumerate(paths):
+            if presence & (1 << rank):
+                _write(path, {"source": rank})
+        if job_file:
+            _write(tmp_path / "job" / "x.json", {"source": "job"})
+        expected = next(({"source": rank} for rank in range(4) if presence & (1 << rank)), None)
+        assert ConfigService.load_config_dict("x.json", [str(local), str(startup)], raise_exception=False) == expected
+
+    @pytest.mark.parametrize("order", [("zeta", "alpha"), ("alpha", "zeta")])
+    @pytest.mark.parametrize("at_root", [False, True])
+    def test_duplicate_filenames_have_stable_traversal_order(self, tmp_path, monkeypatch, order, at_root):
+        for name in order:
+            _write(tmp_path / name / "x.json", {"source": name})
+        if at_root:
+            _write(tmp_path / "x.json", {"source": "root"})
+
+        def walk(path):
+            children = list(order)
+            yield str(path), children, ["x.json"] if at_root else []
+            for child in children:
+                yield str(Path(path) / child), [], ["x.json"]
+
+        monkeypatch.setattr(config_service, "os", SimpleNamespace(**{**vars(os), "walk": walk}))
+        assert ConfigService.load_config_dict("x.json", [str(tmp_path)]) == {"source": "root" if at_root else "alpha"}
+
     def test_only_json_extensions_in_priority_order(self):
         assert ConfigService.CONFIG_EXTENSIONS == (".json", ".json.default")
 
