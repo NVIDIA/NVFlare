@@ -15,7 +15,6 @@
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 import msgpack
@@ -73,8 +72,8 @@ class SfmConnection:
         self.send_started_at = 0.0
         self.control_send_lock = threading.Lock()
         self.control_sends_in_flight = set()
+        self.control_send_threads = {}
         self.control_sender_stopped = False
-        self.control_send_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"f3_control_{conn.name}")
 
     def get_name(self) -> str:
         return self.conn.name
@@ -164,19 +163,32 @@ class SfmConnection:
             finally:
                 with self.control_send_lock:
                     self.control_sends_in_flight.discard(frame_type)
+                    if self.control_send_threads.get(frame_type) is threading.current_thread():
+                        self.control_send_threads.pop(frame_type, None)
 
+        thread = threading.Thread(
+            target=send,
+            name=f"f3_control_{self.conn.name}_{frame_type}",
+            daemon=True,
+        )
         try:
-            self.control_send_executor.submit(send)
+            with self.control_send_lock:
+                self.control_send_threads[frame_type] = thread
+            thread.start()
         except RuntimeError as ex:
             with self.control_send_lock:
                 self.control_sends_in_flight.discard(frame_type)
+                if self.control_send_threads.get(frame_type) is thread:
+                    self.control_send_threads.pop(frame_type, None)
             log.debug(f"Heartbeat send could not be scheduled for {self.conn}: {ex}")
 
     def shutdown_control_sender(self, wait=False):
         """Stop accepting control sends and release this connection's worker."""
         with self.control_send_lock:
             self.control_sender_stopped = True
-        self.control_send_executor.shutdown(wait=wait, cancel_futures=True)
+            threads = list(self.control_send_threads.values()) if wait else []
+        for thread in threads:
+            thread.join()
 
     def send_data(self, app_id: int, stream_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send user data"""

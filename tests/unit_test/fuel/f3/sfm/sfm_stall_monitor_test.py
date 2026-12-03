@@ -622,34 +622,36 @@ class TestSfmConnectionSendState:
         # Ensure finally block clears tracking state even on failure.
         assert sfm_conn.get_send_stall_seconds() == 0.0
 
-    def test_async_control_sends_use_the_connection_executor(self, monkeypatch):
-        from nvflare.fuel.f3.sfm import sfm_conn as sfm_module
-
-        class QueuedExecutor:
-            def __init__(self):
-                self.jobs = []
-
-            def submit(self, job):
-                self.jobs.append(job)
-
-            def shutdown(self, wait=True, *, cancel_futures=False):
-                pass
-
-        executor = QueuedExecutor()
-        monkeypatch.setattr(sfm_module, "ThreadPoolExecutor", lambda **kwargs: executor)
+    def test_async_control_sends_use_daemon_threads(self):
         sfm_conn = SfmConnection(conn=DummySendConn(), local_endpoint=Endpoint("local"))
         sfm_conn.sfm_endpoint = SimpleNamespace(next_stream_id=MagicMock(return_value=1))
-        sfm_conn.send_heartbeat = MagicMock()
+        release_send = threading.Event()
+        send_started = {Types.PING: threading.Event(), Types.PONG: threading.Event()}
+        sent_types = []
+        sent_types_lock = threading.Lock()
+
+        def blocked_send(frame_type, _data=None):
+            with sent_types_lock:
+                sent_types.append(frame_type)
+            send_started[frame_type].set()
+            assert release_send.wait(WAIT_TIMEOUT)
+
+        sfm_conn.send_heartbeat = MagicMock(side_effect=blocked_send)
 
         sfm_conn.send_heartbeat_async(Types.PING)
+        assert send_started[Types.PING].wait(WAIT_TIMEOUT)
         sfm_conn.send_heartbeat_async(Types.PING)
         sfm_conn.send_heartbeat_async(Types.PONG)
+        assert send_started[Types.PONG].wait(WAIT_TIMEOUT)
 
-        assert len(executor.jobs) == 2
-        executor.jobs[0]()
-        executor.jobs[1]()
-        assert [call.args[0] for call in sfm_conn.send_heartbeat.call_args_list] == [Types.PING, Types.PONG]
-        sfm_conn.shutdown_control_sender()
+        with sfm_conn.control_send_lock:
+            send_threads = list(sfm_conn.control_send_threads.values())
+        assert len(send_threads) == 2
+        assert all(thread.daemon for thread in send_threads)
+
+        release_send.set()
+        sfm_conn.shutdown_control_sender(wait=True)
+        assert sorted(sent_types) == sorted([Types.PING, Types.PONG])
 
     def test_blocked_control_sends_do_not_starve_other_connections(self):
         from nvflare.fuel.f3.sfm.sfm_conn import SfmConnection
