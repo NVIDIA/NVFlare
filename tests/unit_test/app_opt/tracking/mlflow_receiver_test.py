@@ -308,6 +308,27 @@ def test_default_sqlite_backend_records_metrics_without_http(tracking_context, m
     assert (root / "mlflow.db").read_bytes().startswith(b"SQLite format 3")
 
 
+def test_job_local_default_experiment_reports_how_to_choose_a_safe_name(tracking_context, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    receiver = MLflowReceiver(kw_args={"experiment_name": "Default"})
+    with pytest.raises(ValueError, match=r"MLflow 'Default'.*kw_args\['experiment_name'\]"):
+        receiver.initialize(tracking_context)
+
+    client = receiver.get_mlflow_client("site-1")
+    experiment = client.get_experiment_by_name("Default")
+    assert client.search_runs([experiment.experiment_id]) == []
+    assert receiver.run_ids == {}
+
+    receiver = MLflowReceiver(kw_args={"experiment_name": "training"})
+    receiver.initialize(tracking_context)
+    client = receiver.get_mlflow_client("site-1")
+    run = client.get_run(receiver.get_run_id("site-1"))
+    assert run.info.experiment_id == client.get_experiment_by_name("training").experiment_id
+    artifacts = Path(url2pathname(urlsplit(run.info.artifact_uri).path)).resolve()
+    run_dir = Path(tracking_context.get_workspace().get_run_dir("job")).resolve()
+    assert artifacts.is_relative_to(run_dir)
+
+
 def test_approved_backend_selects_its_own_experiment_artifact_location(tracking_context):
     _set_job_study(tracking_context, "study-a")
     _set_study_uris(tracking_context, {"study-a": "https://tracking.example.invalid"})

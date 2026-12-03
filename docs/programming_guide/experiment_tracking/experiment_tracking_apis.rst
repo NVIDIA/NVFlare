@@ -123,6 +123,12 @@ For other jobs, ``tracking_uri=None`` creates ``mlflow.db`` in the receiving sit
 job result directory. An explicit job-local SQLite database must resolve
 inside that directory. Job-local artifact paths must stay inside the job run
 directory. A FileStore backend requires a site-configured study endpoint.
+If the installed MLflow version requires FileStore opt-in, set
+``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's environment.
+
+For job-local tracking, use a named experiment when the built-in ``Default``
+experiment's artifact location is outside the job directory. Set
+``kw_args["experiment_name"]`` to a new name or let NVFlare choose one.
 
 Site operators configure a single endpoint per study in ``local/resources.json``
 or its ``resources.json.default`` fallback.

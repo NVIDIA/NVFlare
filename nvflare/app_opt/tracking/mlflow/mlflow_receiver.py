@@ -336,7 +336,15 @@ class MLflowReceiver(AnalyticsReceiver):
             experiment_id = experiment.experiment_id
 
         # A job-local database can contain job-supplied experiment metadata.
-        self._validate_artifact_uri(experiment.artifact_location, fl_ctx)
+        try:
+            self._validate_artifact_uri(experiment.artifact_location, fl_ctx)
+        except ValueError as ex:
+            if experiment_name == "Default":
+                raise ValueError(
+                    "The MLflow 'Default' experiment has no valid job-local artifact location. "
+                    "Set kw_args['experiment_name'] to a new name such as 'training' to use job-local tracking."
+                ) from ex
+            raise
         self.logger.info(f"Experiment={experiment}")
         return experiment_id
 

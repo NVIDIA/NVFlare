@@ -50,9 +50,17 @@ configured URI works as before. A conflicting URI produces an initialization
 error before the receiver opens an MLflow client. A study without an endpoint
 uses job-local SQLite by default.
 
+If a job selects MLflow's built-in ``Default`` experiment and its artifact
+location is outside the job, the receiver reports an initialization error.
+To use job-local tracking, set ``kw_args["experiment_name"]`` to a new
+experiment name such as ``training``, or omit that option to use the
+NVFlare-generated name.
+
 Jobs that previously specified a FileStore URI can use job-local SQLite by
 omitting the URI, or continue using FileStore when the operator configures it
-for the study. A configured backend controls its artifact destination.
+for the study. For MLflow versions that require a FileStore opt-in, such as
+3.15.1, set ``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's
+environment. A configured backend controls its artifact destination.
 
 See :doc:`programming_guide/experiment_tracking/experiment_tracking_apis` for
 operator configuration and job-local storage rules.

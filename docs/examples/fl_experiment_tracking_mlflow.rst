@@ -106,13 +106,16 @@ Train the Model, Federated!
 
 Viewing the MLflow UI
 ---------------------------------
-By default, MLflow will create an experiment log directory under a directory named "mlruns" in the
-workspace. For example, if your server workspace is located at "/example_workspace/workspace/example_project/prod_00/server-1",
-then you can launch the MLflow UI with:
+By default, the server writes tracking data to ``mlflow.db`` in the job's
+result directory. Use the absolute path to that database when launching the
+MLflow UI.
 
 .. code-block:: shell
 
-   mlflow ui --backend-store-uri /example_workspace/workspace/example_project/prod_00/server-1
+   mlflow ui --backend-store-uri "sqlite:////absolute/path/to/server-workspace/job-id/mlflow.db"
+
+Open the address printed by ``mlflow ui``. If the site configured an MLflow
+endpoint for the study, use that service's UI to view the runs instead.
 
 
 .. include:: access_result.rst
