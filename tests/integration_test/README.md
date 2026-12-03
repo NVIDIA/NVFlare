@@ -20,13 +20,21 @@ export GRPC_ENABLE_FORK_SUPPORT=False
 
 Direct pytest suites are grouped by expected CI cadence:
 
-The Dashboard browser suite, ``fast/dashboard_validation_ui_test.py``, runs against the shipped static pages
-and an isolated live Flask backend. Premerge explicitly runs it with Playwright Chromium on Ubuntu 24.04 /
-Python 3.12. For local runs, install ``playwright`` and run ``python -m playwright install chromium``;
-``NVFLARE_TEST_BROWSER_CHANNEL=chrome`` selects an installed Google Chrome instead. The browser suite covers
-Org Admin signup, pending site registration, user/site approval, encrypted kit downloads, and correction of
-rejected form values. ``fast/dashboard_kit_test.py`` checks real provisioning/system ZIP execution in the
-shared process-contract matrix, preserving the former unit test's OS/Python coverage.
+The Dashboard browser suite, `fast/dashboard_validation_ui_test.py`, runs against the shipped static pages
+and an isolated live Flask backend. Premerge runs the suite with Playwright on Ubuntu 24.04 and
+Python 3.12, using the runner's preinstalled Google Chrome. To reproduce the CI run locally, install
+Google Chrome and run these commands from the repository root.
+
+```bash
+python -m pip install playwright==1.64.1
+NVFLARE_TEST_BROWSER_CHANNEL=chrome python -m pytest -q -rs tests/integration_test/fast/dashboard_validation_ui_test.py
+```
+
+For a local run with Playwright-managed Chromium, run `python -m playwright install chromium` and leave
+`NVFLARE_TEST_BROWSER_CHANNEL` unset when running pytest. The browser suite covers Org Admin signup,
+pending site registration, user/site approval, encrypted kit downloads, and correction of rejected form
+values. `fast/dashboard_kit_test.py` checks real provisioning/system ZIP execution in the shared
+process-contract matrix, preserving the former unit test's OS/Python coverage.
 
 ```bash
 cd tests/integration_test
