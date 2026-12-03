@@ -60,6 +60,7 @@ from nvflare.fuel.f3.streaming.stream_types import StreamSessionInactive
 from nvflare.fuel.hci.proto import ReplyKeyword
 from nvflare.fuel.hci.server.hci import AdminServer
 from nvflare.fuel.hci.server.sess import SessionManager
+from nvflare.fuel.sec.authn import add_authentication_headers
 from nvflare.fuel.utils.admin_name_utils import new_admin_client_name
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
 from nvflare.private.defs import (
@@ -902,6 +903,58 @@ class TestFederatedServer:
         else:
             assert reply is None
         assert request.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT) is None
+
+    @pytest.mark.parametrize("case", ["relay", "replacement-peer", "tagged-token", "hci"])
+    def test_admin_shaped_relay_can_forward_stream_errors_on_its_registered_transport(self, auth_server, case):
+        server, private_key = auth_server
+        name = new_admin_client_name()
+        peer = Endpoint(name)
+        token = f"{ADMIN_TRANSPORT_TOKEN_PREFIX}admin-token" if case == "tagged-token" else "relay-token"
+        server._non_regular_auth_clients = NonRegularAuthRegistry()
+        server._non_regular_auth_clients.register(name, token, name, peer)
+
+        relay_cell = MagicMock()
+        relay_cell.fire_and_forget.return_value = {}
+        relay = ByteStreamer(relay_cell)
+        failed = new_cell_message(
+            {
+                MessageHeaderKey.ORIGIN: "requester.job",
+                MessageHeaderKey.DESTINATION: "destination.job",
+                MessageHeaderKey.OPTIONAL: True,
+                StreamHeaderKey.STREAM_ID: 11,
+                StreamHeaderKey.STREAM_REQ_ID: "request-11",
+                StreamHeaderKey.CHANNEL: "application",
+                StreamHeaderKey.TOPIC: "topic",
+            },
+            None,
+        )
+        relay._forward_error_handler(failed, F3ReturnCode.TARGET_UNREACHABLE)
+        channel, topic, destination, error_frame = relay_cell.fire_and_forget.call_args.args
+        assert (channel, topic, destination) == (STREAM_CHANNEL, STREAM_ERROR_TOPIC, "requester.job")
+        error_frame.add_headers(
+            {
+                MessageHeaderKey.CHANNEL: channel,
+                MessageHeaderKey.TOPIC: topic,
+                MessageHeaderKey.ORIGIN: name,
+                MessageHeaderKey.DESTINATION: destination,
+            }
+        )
+        if case == "hci":
+            error_frame.set_header(MessageHeaderKey.TOPIC, STREAM_DATA_TOPIC)
+            error_frame.set_header(StreamHeaderKey.CHANNEL, CellChannel.HCI)
+            error_frame.set_header(MessageHeaderKey.DESTINATION, "server")
+        error_frame.set_prop(MessagePropKey.ENDPOINT, Endpoint(name) if case == "replacement-peer" else peer)
+        add_authentication_headers(error_frame, name, token, sign_content(name + token, private_key))
+
+        reply = server._validate_auth_headers(error_frame)
+
+        if case == "relay":
+            assert reply is None
+            assert error_frame.get_header(StreamHeaderKey.FAILED_DESTINATION) == "destination.job"
+            assert error_frame.get_header(StreamHeaderKey.STREAM_REQ_ID) == "request-11"
+        else:
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+        assert error_frame.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT) is None
 
     def test_pending_admin_cannot_ack_another_sites_transfer(self, auth_server, monkeypatch):
         server, private_key = auth_server
