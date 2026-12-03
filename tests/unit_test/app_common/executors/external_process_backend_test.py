@@ -4466,3 +4466,118 @@ def test_finished_fallback_rejects_late_result_under_task_lock(env, monkeypatch)
         assert result.get_return_code() == ReturnCode.OK
     finally:
         backend.finalize(FLContext())
+
+
+def test_task_ready_nonzero_exit_after_accepted_result_is_fatal(env):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+
+    accepted_result = Shareable()
+    accepted_result.set_return_code(ReturnCode.OK)
+
+    def deliver_result_then_crash(topic, target, request):
+        env.cell.deliver(
+            Topic.RESULT_READY,
+            trainer.trainer_fqcn,
+            {
+                MsgKey.SESSION_ID: trainer.session_id,
+                MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                MsgKey.RESULT: accepted_result,
+            },
+        )
+        trainer.process.exit(3)
+        return None
+
+    env.cell.on_request = deliver_result_then_crash
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        assert backend._abort is True
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_stopping_rejection_with_abort_during_process_wait_returns_task_aborted(env, monkeypatch):
+    from nvflare.client.cell.defs import TaskRejectReason
+
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    abort_signal = Signal()
+
+    def reject_stopped(topic, target, request):
+        return make_cell_reply(
+            CellReturnCode.OK,
+            body={
+                MsgKey.REPLY_TOPIC: Topic.TASK_FAILED,
+                MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                MsgKey.REASON: "session stopped",
+                MsgKey.REASON_CODE: TaskRejectReason.SESSION_STOPPED,
+            },
+        )
+
+    def wait_triggers_abort_and_clean_exit(timeout=None):
+        abort_signal.trigger("cancelled")
+        trainer.process.exit(0)
+        return 0
+
+    env.cell.on_request = reject_stopped
+    monkeypatch.setattr(trainer.process, "wait", wait_triggers_abort_and_clean_exit)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, abort_signal)
+        assert result.get_return_code() == ReturnCode.TASK_ABORTED
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_abort_after_task_accepted_sends_abort_to_trainer(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    abort_signal = Signal()
+
+    env.cell.on_request = lambda *_args: _task_accepted_reply()
+    orig_check = backend._check_task_accepted
+
+    def accept_then_abort(reply):
+        reason = orig_check(reply)
+        abort_signal.trigger("cancelled")
+        return reason
+
+    monkeypatch.setattr(backend, "_check_task_accepted", accept_then_abort)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, abort_signal)
+        assert result.get_return_code() == ReturnCode.TASK_ABORTED
+        assert any(topic == Topic.ABORT for topic, _, _ in env.cell.fired)
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_non_stopped_rejection_does_not_wait_for_group_exit(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    wait_calls = []
+
+    def reject_invalid_model(topic, target, request):
+        return make_cell_reply(
+            CellReturnCode.OK,
+            body={
+                MsgKey.REPLY_TOPIC: Topic.TASK_FAILED,
+                MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                MsgKey.REASON: "invalid task model: bad payload",
+            },
+        )
+
+    def fail_if_waited(*_args, **_kwargs):
+        wait_calls.append(True)
+        return False
+
+    env.cell.on_request = reject_invalid_model
+    monkeypatch.setattr(backend, "_await_group_exit", fail_if_waited)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        assert wait_calls == []
+    finally:
+        backend.finalize(FLContext())

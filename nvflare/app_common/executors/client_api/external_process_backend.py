@@ -57,7 +57,7 @@ from nvflare.client.cell.bootstrap import (
     bootstrap_file_name,
     write_bootstrap_config,
 )
-from nvflare.client.cell.defs import CHANNEL, PROTOCOL_VERSION, SESSION_CONTROL_TIMEOUT, MsgKey, Topic
+from nvflare.client.cell.defs import CHANNEL, PROTOCOL_VERSION, SESSION_CONTROL_TIMEOUT, MsgKey, TaskRejectReason, Topic
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
@@ -995,6 +995,8 @@ class ExternalProcessBackend(CellBackendBase):
         if wait_for_exit:
             if not self._await_group_exit(trainer, self._result_source_disconnect_grace(), abort_signal=abort_signal):
                 return False
+        if abort_signal is not None and abort_signal.triggered:
+            return False
         return not self._process_group_alive(trainer) and trainer.process.poll() == 0
 
     def _finished_trainer_reply(self, task_name: str, shareable: Shareable, fl_ctx: FLContext) -> Shareable:
@@ -1002,7 +1004,11 @@ class ExternalProcessBackend(CellBackendBase):
         if task_name != self._context.train_task_name:
             executor.log_error(fl_ctx, f"trainer finished training; cannot run task '{task_name}'")
             return make_reply(ReturnCode.EXECUTION_EXCEPTION)
-        executor.log_info(fl_ctx, f"trainer finished training; answering '{task_name}' with a 0-step result")
+        executor.log_warning(
+            fl_ctx,
+            f"site trainer exited cleanly after an accepted train result; "
+            f"answering '{task_name}' with a 0-step result",
+        )
         current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
         params_type = ParamsType(self._context.params_transfer_type.value)
         result = FLModelUtils.to_shareable(
@@ -1018,7 +1024,10 @@ class ExternalProcessBackend(CellBackendBase):
         return result
 
     @staticmethod
-    def _is_stopping_rejection(reject_reason: str) -> bool:
+    def _is_stopping_rejection(reject_reason: str, reply=None) -> bool:
+        body = getattr(reply, "payload", None)
+        if isinstance(body, dict) and MsgKey.REASON_CODE in body:
+            return body.get(MsgKey.REASON_CODE) == TaskRejectReason.SESSION_STOPPED
         return (
             "session stopped" in reject_reason
             or reject_reason == "no reply from trainer"
@@ -1044,6 +1053,8 @@ class ExternalProcessBackend(CellBackendBase):
                     process.wait(timeout=0.1)
                 except subprocess.TimeoutExpired:
                     pass
+            if abort_signal is not None and abort_signal.triggered:
+                return False
             if not self._process_group_alive(trainer):
                 return True
             if time.monotonic() >= deadline:
@@ -1177,14 +1188,17 @@ class ExternalProcessBackend(CellBackendBase):
                 self._send_abort(trainer, f"'{task_name}' is aborted, abort_signal_triggered")
                 return make_reply(ReturnCode.TASK_ABORTED)
             if send_status in (_SEND_PROCESS_DEAD, _SEND_SESSION_DEAD):
-                with self._task_lock:
-                    has_accepted_result = task.result_ready.is_set()
-                if has_accepted_result:
-                    return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
-                if self._trainer_finished(trainer):
-                    if self._claim_finished_trainer_fallback(task):
-                        return self._finished_trainer_reply(task_name, shareable, fl_ctx)
-                    return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
+                process_rc = trainer.process.poll() if trainer.process else None
+                nonzero_exit = process_rc is not None and process_rc != 0
+                if not nonzero_exit:
+                    with self._task_lock:
+                        has_accepted_result = task.result_ready.is_set()
+                    if has_accepted_result:
+                        return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
+                    if self._trainer_finished(trainer):
+                        if self._claim_finished_trainer_fallback(task):
+                            return self._finished_trainer_reply(task_name, shareable, fl_ctx)
+                        return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
             if send_status == _SEND_PROCESS_DEAD:
                 reason = "trainer process exited while TASK_READY was pending"
                 self._latch_abort(reason)
@@ -1202,13 +1216,15 @@ class ExternalProcessBackend(CellBackendBase):
             if (
                 reject_reason
                 and launch_once
-                and self._is_stopping_rejection(reject_reason)
+                and self._is_stopping_rejection(reject_reason, reply)
                 and self._trainer_finished(trainer, wait_for_exit=True, abort_signal=abort_signal)
             ):
                 if self._claim_finished_trainer_fallback(task):
                     return self._finished_trainer_reply(task_name, shareable, fl_ctx)
                 return self._finalize_task_result(trainer, task, task_name, shareable, fl_ctx)
             if abort_signal.triggered:
+                if reject_reason is None:
+                    self._send_abort(trainer, f"'{task_name}' is aborted, abort_signal_triggered")
                 return make_reply(ReturnCode.TASK_ABORTED)
             if reject_reason:
                 executor.log_error(fl_ctx, f"trainer did not accept task '{task_name}': {reject_reason}")

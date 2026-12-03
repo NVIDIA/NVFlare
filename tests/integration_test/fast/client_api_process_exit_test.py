@@ -156,9 +156,10 @@ def test_launched_cell_client_api_exits_without_shutdown(exit_code, tmp_path):
             cell.stop()
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
 def test_fork_worker_exits_without_touching_parent_api_or_deadlocking():
     script = (
-        "import os, sys, threading\n"
+        "import os, signal, sys, threading, time\n"
         "from nvflare.client.cell import api\n"
         "class ParentAPI:\n"
         "    def shutdown(self):\n"
@@ -174,19 +175,37 @@ def test_fork_worker_exits_without_touching_parent_api_or_deadlocking():
         "t = threading.Thread(target=hold_lock, daemon=True)\n"
         "t.start()\n"
         "assert locked.wait(timeout=5.0)\n"
+        "read_fd, write_fd = os.pipe()\n"
         "pid = os.fork()\n"
         "if pid == 0:\n"
-        "    child_calls = []\n"
+        "    os.close(read_fd)\n"
         "    class ChildAPI:\n"
         "        def shutdown(self):\n"
-        "            child_calls.append('shutdown')\n"
+        "            os.write(write_fd, b'child_shutdown\\n')\n"
+        "            os.close(write_fd)\n"
         "    api._register_launched_api(ChildAPI())\n"
         "    sys.exit(0)\n"
+        "os.close(write_fd)\n"
         "release.set()\n"
         "t.join(timeout=5.0)\n"
-        "_, status = os.waitpid(pid, 0)\n"
+        "deadline = time.monotonic() + 5.0\n"
+        "status = None\n"
+        "while time.monotonic() < deadline:\n"
+        "    waited_pid, waited_status = os.waitpid(pid, os.WNOHANG)\n"
+        "    if waited_pid == pid:\n"
+        "        status = waited_status\n"
+        "        break\n"
+        "    time.sleep(0.05)\n"
+        "if status is None:\n"
+        "    os.kill(pid, signal.SIGKILL)\n"
+        "    _, status = os.waitpid(pid, 0)\n"
+        "    os.close(read_fd)\n"
+        "    raise AssertionError('forked child timed out')\n"
+        "marker = os.read(read_fd, 64)\n"
+        "os.close(read_fd)\n"
         "api._unregister_launched_api(parent_api)\n"
         "assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status\n"
+        "assert marker == b'child_shutdown\\n', marker\n"
     )
     proc = subprocess.run([sys.executable, "-c", script], timeout=10, capture_output=True, text=True)
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

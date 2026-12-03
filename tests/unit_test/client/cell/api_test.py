@@ -2848,6 +2848,40 @@ class TestControlValidation:
         finally:
             api.shutdown()
 
+    def test_stopped_session_task_ready_includes_reason_code(self, bootstrap_path, env):
+        from nvflare.client.cell.defs import TaskRejectReason
+
+        api = _init_api(bootstrap_path, env)
+        try:
+            api._stopped = True
+            reply = env.deliver(
+                Topic.TASK_READY,
+                api._cj_fqcn,
+                {
+                    MsgKey.SESSION_ID: api._session_id,
+                    MsgKey.TASK_ID: "task-stopped",
+                    MsgKey.TASK_NAME: "train",
+                    MsgKey.MODEL: Shareable(),
+                },
+            )
+            assert reply.payload[MsgKey.REPLY_TOPIC] == Topic.TASK_FAILED
+            assert reply.payload[MsgKey.REASON_CODE] == TaskRejectReason.SESSION_STOPPED
+        finally:
+            api.shutdown()
+
+
+def test_shutdown_active_launched_apis_logs_exception(caplog, monkeypatch):
+    class FailingAPI:
+        def shutdown(self):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    failing = FailingAPI()
+    cell_api._register_launched_api(failing)
+    with caplog.at_level("ERROR"):
+        cell_api._shutdown_active_launched_apis()
+    assert "failed to shut down CellClientAPI during interpreter exit" in caplog.text
+
 
 @pytest.fixture(autouse=True)
 def _isolate_module_clocks(monkeypatch):
