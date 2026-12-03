@@ -2198,6 +2198,7 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         if msg_type == MessageType.REQ:
             reply = None
             reply_target = origin
+            apply_reply_filters = True
             upstream_peer = self.my_info.fqcn != FQCN.ROOT_SERVER and (
                 endpoint.name == FQCN.ROOT_SERVER
                 or (self.my_info.gen > 1 and endpoint.name == FQCN.get_parent(self.my_info.fqcn))
@@ -2227,12 +2228,14 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                 # Check each hop before forwarding: a job child must not claim a sibling job or the server.
                 reply = make_reply(ReturnCode.UNAUTHENTICATED, "origin does not belong to sending peer")
                 reply_target = endpoint.name
+                apply_reply_filters = False
             elif channel == CellChannel.CLIENT_MAIN and origin == FQCN.ROOT_SERVER and not from_upstream:
                 # Check every hop, including relays: a downstream client must not
                 # impersonate the server on the client administration channel.
                 # mTLS binds the actual endpoint to the provisioned topology identity.
                 reply = make_reply(ReturnCode.UNAUTHENTICATED, "server command did not arrive from upstream")
                 reply_target = endpoint.name
+                apply_reply_filters = False
             elif self.message_interceptor is not None:
                 reply = self._try_cb(
                     message, self.message_interceptor, *self.message_interceptor_args, **self.message_interceptor_kwargs
@@ -2258,7 +2261,9 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                         MessageHeaderKey.RETURN_REASON: ReturnReason.INTERCEPT,
                     }
                 )
-                self._send_reply(reply, endpoint)
+                # Origin rejections go to the immediate sender, whose claimed
+                # name must not trigger filters that attach local credentials.
+                self._send_reply(reply, endpoint, apply_filters=apply_reply_filters)
                 self.logger.debug(f"{self.my_info.fqcn}: returned intercepted message")
                 return
 
@@ -2369,8 +2374,9 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             # the message is either a reply or a return for a previous request: handle replies
             self._process_reply(origin, message, msg_type)
 
-    def _send_reply(self, reply: Message, endpoint: Endpoint) -> str:
-        reply = self._filter_outgoing_reply(reply)
+    def _send_reply(self, reply: Message, endpoint: Endpoint, *, apply_filters=True) -> str:
+        if apply_filters:
+            reply = self._filter_outgoing_reply(reply)
         if reply.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False):
             destination = reply.get_header(MessageHeaderKey.DESTINATION)
             err, transit_ep = self._find_endpoint(destination, reply)
