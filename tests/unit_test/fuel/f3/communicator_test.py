@@ -90,7 +90,7 @@ def get_comm_b(comm_state):
 
 
 class TestCommunicator:
-    def test_drops_queued_frames_after_grpc_connection_closes(self):
+    def test_preserves_queued_frames_after_graceful_grpc_close(self):
         comm = Communicator(Endpoint("server"))
         peer = MagicMock(connector=SimpleNamespace(params={}))
         sender = SfmConnection(peer, Endpoint("site-1"))
@@ -99,13 +99,37 @@ class TestCommunicator:
         sender.send_data(APP_ID, 1, {}, b"queued before close")
         frame = peer.send_frame.call_args.args[0]
 
-        closed_connection = MagicMock(connector=SimpleNamespace(params={}, mode=Mode.ACTIVE), closing=True)
+        closed_connection = MagicMock(
+            connector=SimpleNamespace(params={}, mode=Mode.ACTIVE), closing=True, discard_pending_frames=False
+        )
         closed = SfmConnection(closed_connection, comm.local_endpoint)
         closed.sfm_endpoint = SimpleNamespace(endpoint=Endpoint("site-1"))
         try:
             comm.conn_manager.process_frame_task(closed, frame)
+            receiver.process_message.assert_called_once()
+        finally:
+            comm.stop()
+
+    def test_drops_queued_frames_after_forced_close(self):
+        comm = Communicator(Endpoint("server"))
+        peer = MagicMock(connector=SimpleNamespace(params={}))
+        sender = SfmConnection(peer, Endpoint("site-1"))
+        receiver = MagicMock()
+        comm.register_message_receiver(APP_ID, receiver)
+        sender.send_data(APP_ID, 1, {}, b"queued before abort")
+        frame = peer.send_frame.call_args.args[0]
+
+        aborted_connection = MagicMock(
+            connector=SimpleNamespace(params={}, mode=Mode.ACTIVE), closing=True, discard_pending_frames=True
+        )
+        aborted = SfmConnection(aborted_connection, comm.local_endpoint)
+        aborted.sfm_endpoint = SimpleNamespace(endpoint=Endpoint("site-1"))
+        try:
+            comm.conn_manager.process_frame_task(aborted, frame)
             receiver.process_message.assert_not_called()
         finally:
+            aborted.shutdown_control_sender()
+            sender.shutdown_control_sender()
             comm.stop()
 
     def test_data_during_handshake_does_not_close_connection(self, monkeypatch):

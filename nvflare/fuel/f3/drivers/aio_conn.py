@@ -50,6 +50,7 @@ class AioConnection(Connection):
         self.aio_ctx.get_event_loop().call_soon_threadsafe(self._close)
 
     def force_close(self):
+        self.discard_pending_frames = True
         self.aio_ctx.get_event_loop().call_soon_threadsafe(self._force_close)
 
     def _force_close(self):

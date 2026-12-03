@@ -381,9 +381,9 @@ class ConnManager(ConnMonitor):
         if self.stopped:
             return
 
-        # A gRPC stream can close while its reader thread is still unwinding.
-        # Drop any application frames already queued for this connection.
-        if getattr(sfm_conn.conn, "closing", False) is True:
+        # Preserve complete frames received before a graceful close. A forced
+        # abort can discard queued work when the transport marks it explicitly.
+        if getattr(sfm_conn.conn, "discard_pending_frames", False) is True:
             return
 
         try:
@@ -576,6 +576,7 @@ class ConnManager(ConnMonitor):
                 return
 
             sfm_conn = self.sfm_conns.pop(name)
+            sfm_conn.shutdown_control_sender()
             sfm_endpoint = sfm_conn.sfm_endpoint
             if sfm_endpoint is None:
                 log.debug(f"Connection {name} is closed before SFM handshake")

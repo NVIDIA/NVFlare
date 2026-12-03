@@ -70,6 +70,7 @@ class Connection(ABC):
         self.state = ConnState.IDLE
         self.frame_receiver = None
         self.connector = connector
+        self.discard_pending_frames = False
 
     @abstractmethod
     def get_conn_properties(self) -> dict:
@@ -110,6 +111,7 @@ class Connection(ABC):
 
     def force_close(self):
         """Immediately close the transport, discarding pending output if supported."""
+        self.discard_pending_frames = True
         self.close()
 
     @abstractmethod

@@ -27,8 +27,6 @@ from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 
 log = logging.getLogger(__name__)
 
-_CONTROL_SEND_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="f3_control")
-
 
 class SfmConnection:
     """A wrapper of driver connection.
@@ -74,6 +72,8 @@ class SfmConnection:
         self.send_started_at = 0.0
         self.control_send_lock = threading.Lock()
         self.control_sends_in_flight = set()
+        self.control_sender_stopped = False
+        self.control_send_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"f3_control_{conn.name}")
 
     def get_name(self) -> str:
         return self.conn.name
@@ -151,7 +151,7 @@ class SfmConnection:
         that transport is backpressured.
         """
         with self.control_send_lock:
-            if frame_type in self.control_sends_in_flight:
+            if self.control_sender_stopped or frame_type in self.control_sends_in_flight:
                 return
             self.control_sends_in_flight.add(frame_type)
 
@@ -165,11 +165,17 @@ class SfmConnection:
                     self.control_sends_in_flight.discard(frame_type)
 
         try:
-            _CONTROL_SEND_EXECUTOR.submit(send)
+            self.control_send_executor.submit(send)
         except RuntimeError as ex:
             with self.control_send_lock:
                 self.control_sends_in_flight.discard(frame_type)
             log.debug(f"Heartbeat send could not be scheduled for {self.conn}: {ex}")
+
+    def shutdown_control_sender(self, wait=False):
+        """Stop accepting control sends and release this connection's worker."""
+        with self.control_send_lock:
+            self.control_sender_stopped = True
+        self.control_send_executor.shutdown(wait=wait, cancel_futures=True)
 
     def send_data(self, app_id: int, stream_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send user data"""

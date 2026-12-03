@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -621,7 +622,7 @@ class TestSfmConnectionSendState:
         # Ensure finally block clears tracking state even on failure.
         assert sfm_conn.get_send_stall_seconds() == 0.0
 
-    def test_async_control_sends_use_the_shared_executor(self, monkeypatch):
+    def test_async_control_sends_use_the_connection_executor(self, monkeypatch):
         from nvflare.fuel.f3.sfm import sfm_conn as sfm_module
 
         class QueuedExecutor:
@@ -631,8 +632,11 @@ class TestSfmConnectionSendState:
             def submit(self, job):
                 self.jobs.append(job)
 
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                pass
+
         executor = QueuedExecutor()
-        monkeypatch.setattr(sfm_module, "_CONTROL_SEND_EXECUTOR", executor)
+        monkeypatch.setattr(sfm_module, "ThreadPoolExecutor", lambda **kwargs: executor)
         sfm_conn = SfmConnection(conn=DummySendConn(), local_endpoint=Endpoint("local"))
         sfm_conn.sfm_endpoint = SimpleNamespace(next_stream_id=MagicMock(return_value=1))
         sfm_conn.send_heartbeat = MagicMock()
@@ -645,6 +649,32 @@ class TestSfmConnectionSendState:
         executor.jobs[0]()
         executor.jobs[1]()
         assert [call.args[0] for call in sfm_conn.send_heartbeat.call_args_list] == [Types.PING, Types.PONG]
+        sfm_conn.shutdown_control_sender()
+
+    def test_blocked_control_sends_do_not_starve_other_connections(self):
+        from nvflare.fuel.f3.sfm.sfm_conn import SfmConnection
+
+        blocked = [SfmConnection(BlockingSendConn(), Endpoint(f"blocked-{i}")) for i in range(8)]
+        healthy_transport = DummySendConn()
+        healthy = SfmConnection(healthy_transport, Endpoint("healthy"))
+        for conn in [*blocked, healthy]:
+            conn.sfm_endpoint = SimpleNamespace(next_stream_id=lambda: 1)
+
+        try:
+            for conn in blocked:
+                conn.send_heartbeat_async(Types.PING)
+            assert all(conn.conn.first_send_entered.wait(WAIT_TIMEOUT) for conn in blocked)
+
+            healthy.send_heartbeat_async(Types.PING)
+            deadline = time.monotonic() + WAIT_TIMEOUT
+            while healthy_transport.send_calls == 0 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert healthy_transport.send_calls == 1
+        finally:
+            for conn in blocked:
+                conn.conn.release_send.set()
+            for conn in [*blocked, healthy]:
+                conn.shutdown_control_sender(wait=True)
 
 
 class TestHolBlockingBehavior:
