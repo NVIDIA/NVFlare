@@ -21,7 +21,7 @@ from unittest.mock import Mock
 import pytest
 
 from nvflare import cli
-from nvflare.fuel.flare_api.api_spec import AuthorizationError, JobNotDone
+from nvflare.fuel.flare_api.api_spec import AuthorizationError, InternalError, JobNotDone
 from nvflare.tool import cli_output, cli_schema, cli_session
 from nvflare.tool.resources import resources_cli, resources_output
 
@@ -171,8 +171,11 @@ def test_bare_human_command_shows_help_and_old_job_path_is_removed(monkeypatch, 
     monkeypatch.setattr(cli_output, "_output_format", "txt")
     monkeypatch.setattr(sys, "argv", ["nvflare", "resources"])
     cli.run("nvflare")
-    help_text = capsys.readouterr().out
+    help_text = " ".join(capsys.readouterr().out.split())
     assert "--job" in help_text
+    assert "Read finalized resource reports" in help_text
+    assert "nvflare job stats for running-job diagnostics" in help_text
+    assert "nvflare system resources for resources reported by site resource managers" in help_text
     assert "GPU counts use NVIDIA inventory" in help_text
     assert "CUDA_VISIBLE_DEVICES" in help_text
     monkeypatch.setattr(sys, "argv", ["nvflare", "job", "resources"])
@@ -187,9 +190,9 @@ def test_bare_human_command_shows_help_and_old_job_path_is_removed(monkeypatch, 
         (["--job", "job-1"], JobNotDone(), "JOB_NOT_FINALIZED", "has not been finalized", "Wait for job completion"),
         (
             ["--job", "job-1", "--study", "study-1", "--site", "site-2"],
-            RuntimeError("participant has no accepted resource report: site-2"),
+            InternalError("error: The selected site is not a participant in this job."),
             "RESOURCE_DATA_UNAVAILABLE",
-            "participant has no accepted resource report: site-2",
+            "The selected site is not a participant in this job.",
             "without --site to see which participants reported",
         ),
         (
