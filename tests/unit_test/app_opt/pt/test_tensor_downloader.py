@@ -123,6 +123,31 @@ class TestTensorDownloadableBasic:
         assert load_tensors(second_items[0])["second"].item() == 2.0
         assert not downloadable._prefetch_futures
 
+    def test_streams_parameters_as_tensors(self):
+        # ViaDownloaderDecomposer hands the live nn.Parameter objects to TensorDownloadable.
+        tensors = {
+            "weight": torch.nn.Parameter(torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])),
+            "bias": torch.nn.Parameter(torch.tensor([0.5, 1.5])),
+        }
+        downloadable = TensorDownloadable(tensors=tensors, max_chunk_size=1)
+
+        rc, first_items, state = downloadable.produce({}, "receiver")
+
+        assert rc == ProduceRC.OK
+        # The second Parameter is serialized on the stream thread pool.
+        assert 1 in downloadable._prefetch_futures
+
+        rc, second_items, state = downloadable.produce(state, "receiver")
+
+        assert rc == ProduceRC.OK
+        weight = load_tensors(first_items[0])["weight"]
+        bias = load_tensors(second_items[0])["bias"]
+        assert type(weight) is torch.Tensor
+        assert type(bias) is torch.Tensor
+        assert torch.equal(weight, tensors["weight"].detach())
+        assert torch.equal(bias, tensors["bias"].detach())
+        downloadable.release()
+
     def test_prefetch_does_not_queue_two_oversized_tensors(self):
         tensors = {
             "first": torch.tensor([1.0]),
