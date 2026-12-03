@@ -40,7 +40,8 @@ from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.sfm.conn_manager import ConnManager, HandshakeKeys
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL
-from nvflare.private.defs import CellMessageHeaderKeys
+from nvflare.fuel.sec.authn import add_server_path_reply_authentication_headers
+from nvflare.private.defs import AUTH_CLIENT_NAME_FOR_SJ, CellMessageHeaderKeys
 
 
 def _cell(fqcn="site-1"):
@@ -205,6 +206,57 @@ def test_request_origin_is_checked_at_every_hop(channel, receiver, peer, origin,
         assert target.name == peer
         assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.UNAUTHENTICATED
         assert reply.get_header(MessageHeaderKey.DESTINATION) == peer
+
+
+def test_origin_rejection_frame_does_not_carry_server_job_credentials(clean_core_cells):
+    cell = _core_cell("server.job-a")
+    cell.add_outgoing_reply_filter(
+        "*",
+        "*",
+        add_server_path_reply_authentication_headers,
+        client_name=AUTH_CLIENT_NAME_FOR_SJ,
+        auth_token="test-token",
+        token_signature="test-signature",
+        ssid="test-session",
+    )
+    connector = SimpleNamespace(
+        handle="external-listener",
+        mode=Mode.PASSIVE,
+        params={"scheme": "stcp", "connection_security": "tls"},
+        driver=MagicMock(),
+    )
+    connection = MagicMock(connector=connector)
+    connection.get_conn_properties.return_value = {}
+    link = MagicMock(conn=connection)
+    peer = "server.job-b"
+    manager = cell.communicator.conn_manager
+    manager.update_endpoint(link, {HandshakeKeys.ENDPOINT_NAME: peer})
+    request = Message(
+        {
+            MessageHeaderKey.MSG_TYPE: MessageType.REQ,
+            MessageHeaderKey.CHANNEL: CellChannel.CLIENT_COMMAND,
+            MessageHeaderKey.TOPIC: "test",
+            MessageHeaderKey.ORIGIN: peer,
+            MessageHeaderKey.DESTINATION: cell.get_fqcn(),
+            MessageHeaderKey.REPLY_EXPECTED: True,
+            MessageHeaderKey.REQ_ID: "request-1",
+        }
+    )
+
+    cell._process_received_msg(manager.find_endpoint(peer), connection, request)
+
+    link.send_data.assert_called_once()
+    headers = link.send_data.call_args.args[2]
+    assert headers[MessageHeaderKey.RETURN_CODE] == ReturnCode.UNAUTHENTICATED
+    assert headers[MessageHeaderKey.DESTINATION] == peer
+    assert headers[MessageHeaderKey.REQ_ID] == ["request-1"]
+    for key in (
+        CellMessageHeaderKeys.CLIENT_NAME,
+        CellMessageHeaderKeys.TOKEN,
+        CellMessageHeaderKeys.TOKEN_SIGNATURE,
+        CellMessageHeaderKeys.SSID,
+    ):
+        assert key not in headers
 
 
 @pytest.mark.parametrize(
