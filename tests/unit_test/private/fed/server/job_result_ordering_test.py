@@ -23,7 +23,9 @@
    startup finishes, when optional statistics validation ends, or when cancellation finishes.
 4. An outcome that is not applied resolves that client's pending slot and nothing else. A missing outcome
    never changes the result.
-5. An operator abort is applied whenever the job is still tracked, and it decides the result.
+5. An operator abort decides the result if it arrives while the SJ is running or while the job is still
+   waiting for client outcomes. Once the server parent has started archiving the job, the result no longer
+   changes.
 6. Without an applied failure or abort, the result is the SJ's own: an error report or a non-zero exit is
    a failure, otherwise the job completed.
 
