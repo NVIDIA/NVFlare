@@ -13,6 +13,7 @@
 # limitations under the License.
 import logging
 import time
+from concurrent.futures import Future
 from threading import Event, Thread
 from typing import Dict
 
@@ -148,7 +149,9 @@ class HeartbeatMonitor(Thread):
     @staticmethod
     def _force_close(sfm_conn):
         try:
-            sfm_conn.conn.force_close()
+            completion = sfm_conn.conn.force_close()
+            if isinstance(completion, Future):
+                completion.result()
         except Exception as ex:
             sfm_conn.receive_idle_timeout_triggered = False
             log.debug(f"Failed to force-close stalled connection {sfm_conn.conn}: {ex}")

@@ -13,6 +13,7 @@
 # limitations under the License.
 import logging
 from asyncio import CancelledError, IncompleteReadError, StreamReader, StreamWriter
+from concurrent.futures import Future
 
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.connection import BytesAlike, Connection
@@ -50,13 +51,27 @@ class AioConnection(Connection):
         self.aio_ctx.get_event_loop().call_soon_threadsafe(self._close)
 
     def force_close(self):
-        self.aio_ctx.get_event_loop().call_soon_threadsafe(self._force_close)
+        """Return a future reporting the abort outcome from the transport loop."""
+        completion = Future()
+
+        def abort():
+            if not completion.set_running_or_notify_cancel():
+                return
+            try:
+                self._force_close()
+            except Exception as ex:
+                completion.set_exception(ex)
+            else:
+                completion.set_result(None)
+
+        self.aio_ctx.get_event_loop().call_soon_threadsafe(abort)
+        return completion
 
     def _force_close(self):
         if not self.writer:
             return
-        self.closing = True
         self.writer.transport.abort()
+        self.closing = True
 
     def _close(self):
         # A graceful close can wait forever for a peer that stopped reading.

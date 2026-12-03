@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -352,6 +353,45 @@ class TestSfmStallMonitor:
         monitor._check_heartbeat()
         conn.conn.force_close.assert_not_called()
         conn.send_heartbeat_async.assert_called_once_with(Types.PING)
+
+    def test_async_close_failure_releases_guard_only_after_completion(self, monkeypatch):
+        waiting = threading.Event()
+
+        class PendingClose(Future):
+            def result(self, timeout=None):
+                waiting.set()
+                return super().result(timeout)
+
+        pending = PendingClose()
+        conn = FakeSfmConn(stall_sec=0, last_activity=100)
+        healthy = FakeSfmConn(stall_sec=0, last_activity=100, reports_receive_progress=False)
+        original_close = conn.conn.force_close
+        conn.conn.force_close = MagicMock(return_value=pending)
+        conn.receive_idle_timeout_triggered = True
+        monitor = self._make_monitor(
+            monkeypatch,
+            hb_interval=10,
+            stall_timeout=30,
+            close_enabled=False,
+            conns={"pending": conn, "healthy": healthy},
+            receive_idle_timeout=20,
+        )
+        monitor.curr_time = 121
+        with ThreadGroup() as workers:
+            workers.start(monitor._force_close, conn)
+            try:
+                assert waiting.wait(WAIT_TIMEOUT), "close worker did not await the transport outcome"
+                assert conn.receive_idle_timeout_triggered
+                monitor._check_heartbeat()
+                conn.conn.force_close.assert_called_once()
+                healthy.send_heartbeat_async.assert_called_once_with(Types.PING)
+            finally:
+                pending.set_exception(OSError("event-loop abort failed"))
+        assert not conn.receive_idle_timeout_triggered
+        conn.conn.force_close = original_close
+        monitor._check_heartbeat()
+        assert conn.conn.force_close_called.wait(WAIT_TIMEOUT)
+        original_close.assert_called_once()
 
     def test_monitor_keeps_connection_during_large_transfer_on_transport_without_progress(self, monkeypatch):
         sfm_conn = FakeSfmConn(stall_sec=0.0, last_activity=100.0, reports_receive_progress=False)

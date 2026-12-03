@@ -180,7 +180,8 @@ def test_receive_idle_timeout_matches_transport_capability(scheme, monkeypatch, 
         server.stop()
 
 
-def test_async_tcp_receive_timeout_aborts_queued_output_and_reconnects(monkeypatch):
+@pytest.mark.parametrize("abort_fails_first", [False, True])
+def test_async_tcp_receive_timeout_aborts_queued_output_and_reconnects(monkeypatch, abort_fails_first):
     monkeypatch.setattr(heartbeat_monitor, "HEARTBEAT_TICK", 0.01)
     monkeypatch.setattr(CommConfigurator, "get_heartbeat_interval", lambda self, default: 0.03)
     monkeypatch.setattr(CommConfigurator, "get_sfm_receive_idle_timeout", lambda self, default: 5.0)
@@ -253,6 +254,17 @@ def test_async_tcp_receive_timeout_aborts_queued_output_and_reconnects(monkeypat
         server_sfm_conn.record_receive_activity()
         server_transport = server_sfm_conn.conn.writer.transport
         server_loop = server_sfm_conn.conn.aio_ctx.get_event_loop()
+        abort_threads = []
+        original_abort = server_transport.abort
+
+        def abort():
+            assert asyncio.get_running_loop() is server_loop, "abort did not run on the transport loop"
+            abort_threads.append(threading.get_ident())
+            if abort_fails_first and len(abort_threads) == 1:
+                raise OSError("injected abort failure")
+            original_abort()
+
+        monkeypatch.setattr(server_transport, "abort", abort)
 
         def queued_output_size():
             result = []
@@ -274,7 +286,7 @@ def test_async_tcp_receive_timeout_aborts_queued_output_and_reconnects(monkeypat
 
         def record_queued_bytes_and_force_close():
             forced_close_queued_bytes.append(queued_output_size())
-            original_force_close()
+            return original_force_close()
 
         server_sfm_conn.conn.force_close = record_queued_bytes_and_force_close
         server.send(Endpoint("client"), 533, Message({}, b"x" * (32 * 1024 * 1024)))
@@ -292,6 +304,10 @@ def test_async_tcp_receive_timeout_aborts_queued_output_and_reconnects(monkeypat
             "server stayed ready until the peer resumed reading",
             states,
         )
+        # The transport may also abort internally during write-error cleanup;
+        # count the expiry monitor's force_close requests, not those cleanups.
+        assert len(forced_close_queued_bytes) == (2 if abort_fails_first else 1), "expiry close did not retry once"
+        assert abort_threads, "transport abort was never attempted"
 
         resumed = threading.Event()
         client_conn.aio_ctx.get_event_loop().call_soon_threadsafe(lambda: (transport.resume_reading(), resumed.set()))

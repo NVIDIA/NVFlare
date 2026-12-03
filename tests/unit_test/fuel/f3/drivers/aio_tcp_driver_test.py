@@ -26,6 +26,31 @@ from nvflare.fuel.f3.drivers.aio_tcp_driver import AioTcpDriver
 from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_force_close_reports_event_loop_abort_outcome(fails):
+    async def close():
+        conn = AioConnection.__new__(AioConnection)
+        conn.aio_ctx = MagicMock()
+        conn.aio_ctx.get_event_loop.return_value = asyncio.get_running_loop()
+        conn.writer = MagicMock()
+        conn.closing = False
+        if fails:
+            conn.writer.transport.abort.side_effect = OSError("abort failed")
+        completion = conn.force_close()
+        assert not completion.done(), "force_close completed before its loop callback"
+        await asyncio.sleep(0)
+        if fails:
+            with pytest.raises(OSError, match="abort failed"):
+                completion.result()
+            assert not conn.closing
+        else:
+            assert completion.result() is None
+            assert conn.closing
+        conn.writer.transport.abort.assert_called_once()
+
+    asyncio.run(close())
+
+
 def test_shutdown_runs_on_aio_loop_and_is_idempotent(monkeypatch):
     aio_ctx = AioContext("aio_tcp_driver_test")
     loop_thread = threading.Thread(target=aio_ctx.run_aio_loop)

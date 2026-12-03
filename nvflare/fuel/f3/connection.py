@@ -109,7 +109,11 @@ class Connection(ABC):
         pass
 
     def force_close(self):
-        """Immediately close the transport, discarding pending output if supported."""
+        """Close the transport, discarding pending output if supported.
+
+        Asynchronous implementations may return a concurrent.futures.Future
+        that reports completion or failure of the actual transport close.
+        """
         self.close()
 
     @abstractmethod
