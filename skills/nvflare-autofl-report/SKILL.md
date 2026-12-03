@@ -79,8 +79,10 @@ the artifact is not a valid PNG, the helper preserves the artifact, records a
 warning and `artifacts.progress_plot_available=false`, and still writes the
 Markdown and JSON reports without embedding the broken image. It does not
 modify source, candidate manifests, `results.tsv`, or campaign state.
-All relative helper path options, including `--plotter`, resolve from the
-campaign job directory rather than the shell's current working directory.
+Relative paths resolve from the campaign job directory. The helper always
+loads the installed Auto-FL plotter. For a custom export, choose Markdown
+(`.md`), JSON (`.json`), and PNG (`.png`) paths without symlinks. Use fresh
+filenames for the first export and reuse them to refresh the report.
 The helper holds the campaign lifecycle lock from evidence loading through
 artifact writes. It refuses a busy campaign and rejects writable output paths
 that alias campaign evidence, `job.py`, trust-contract source paths, or another

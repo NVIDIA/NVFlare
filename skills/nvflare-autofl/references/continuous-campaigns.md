@@ -57,7 +57,9 @@ drift invalidates the score, restores the pre-candidate workspace, and records a
 counted `crash`; arbitrary filesystem side effects remain outside this check.
 
 During a long `evaluate` action, monitor the process plus
-`autofl_runs/<candidate>/run.log`. A live process with no final ledger row is a
+`autofl_runs/<candidate>/run.log`. If that directory already exists, the new
+attempt uses a fresh `<candidate>-retry-*` directory under the same output root.
+The ledger records the attempt's artifact path. A live process with no final ledger row is a
 running candidate. If logs are temporarily quiet but CPU or GPU use and the
 child process remain active, keep waiting.
 

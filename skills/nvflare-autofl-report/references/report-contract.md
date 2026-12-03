@@ -177,8 +177,14 @@ Missing plotting dependencies or an invalid existing PNG produce warnings and
 report. The invalid or failed plot artifact is preserved and is not embedded
 in Markdown.
 
-All relative helper path arguments, including `--plotter`, resolve from the
-campaign directory rather than the invoking shell's current working directory.
+Relative helper paths resolve from the campaign directory. The optional
+`--plotter` argument must identify the installed `nvflare-autofl` plotter.
+Custom Markdown, summary, and plot exports use `.md`, `.json`, and `.png`
+respectively. Each destination can be inside the campaign or in a separate
+export directory. Use the physical path to that directory. The helper rejects
+symbolic links in output paths and refreshes existing Markdown or JSON only
+when it recognizes an Auto-FL report or summary. A custom progress path may
+refresh an existing PNG.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in

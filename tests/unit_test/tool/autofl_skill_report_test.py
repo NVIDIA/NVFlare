@@ -15,6 +15,7 @@
 import csv
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -330,6 +331,7 @@ def test_report_rejects_output_alias_to_plotter_before_loading_it(tmp_path, monk
     plotter_path.parent.mkdir()
     plotter_path.write_text("raise AssertionError('plotter must not load')\n", encoding="utf-8")
 
+    monkeypatch.setattr(reporter, "default_plotter_path", lambda: plotter_path)
     with pytest.raises(ValueError, match="aliases protected campaign input progress plotter"):
         reporter.generate(
             reporter.parse_args(
@@ -344,6 +346,59 @@ def test_report_rejects_output_alias_to_plotter_before_loading_it(tmp_path, monk
         )
 
     assert plotter_path.read_text(encoding="utf-8") == "raise AssertionError('plotter must not load')\n"
+
+
+@pytest.mark.parametrize(
+    "flag,filename,content",
+    [
+        ("--output", ".npmrc", "registry=https://example.test"),
+        ("--progress", "pip.conf", "[global]\n"),
+        ("--summary-json", "package.json", '{"name": "application"}'),
+        ("--output", "README.md", "# Project documentation"),
+    ],
+)
+def test_report_preserves_unrelated_output_destinations(tmp_path, monkeypatch, flag, filename, content):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    path = tmp_path / filename
+    path.write_text(content, encoding="utf-8")
+    monkeypatch.setattr(reporter, "refresh_plot", lambda *args: pytest.fail("unexpected plot"))
+    with pytest.raises(ValueError, match="report output"):
+        reporter.generate(reporter.parse_args([str(tmp_path), flag, filename]))
+    assert path.read_text(encoding="utf-8") == content
+    assert not (tmp_path / "autofl_report_summary.json").exists()
+
+
+@pytest.mark.parametrize("linked_parent", [False, True])
+def test_report_rejects_symlinked_export_paths(tmp_path, monkeypatch, linked_parent):
+    reporter = _load_reporter()
+    campaign = tmp_path / "campaign"
+    campaign.mkdir()
+    _write_campaign(campaign)
+    config = tmp_path / "settings.json"
+    config.write_text("{}", encoding="utf-8")
+    if linked_parent:
+        (campaign / "exports").symlink_to(tmp_path, target_is_directory=True)
+        destination = "exports/settings.json"
+    else:
+        (campaign / "summary.json").symlink_to(config)
+        destination = "summary.json"
+    monkeypatch.setattr(reporter, "refresh_plot", lambda *args: pytest.fail("unexpected plot"))
+    with pytest.raises(ValueError, match="contains a symlink"):
+        reporter.generate(reporter.parse_args([str(campaign), "--summary-json", destination]))
+    assert config.read_text(encoding="utf-8") == "{}"
+    assert not (campaign / "autofl_final_report.md").exists()
+
+
+def test_report_can_refresh_custom_export_from_previous_run(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    flags = ["--output", "exports/report.md", "--summary-json", "exports/summary.json"]
+    _generate(reporter, tmp_path, monkeypatch, *flags)
+    _generate(reporter, tmp_path, monkeypatch, *flags, "--agent-model", "updated-model")
+    previous = json.loads((tmp_path / "exports/summary.json").read_text(encoding="utf-8"))
+    assert previous["agent_context"]["model"] == "updated-model"
+    assert "updated-model" in (tmp_path / "exports/report.md").read_text(encoding="utf-8")
 
 
 def test_report_rejects_outputs_that_overwrite_campaign_source(tmp_path, monkeypatch):
@@ -1797,27 +1852,26 @@ def test_crash_only_attempts_do_not_trigger_test_metric_selection_warning(tmp_pa
     assert not any("selected against a test-like metric" in warning for warning in summary["warnings"])
 
 
-def test_relative_plotter_path_resolves_from_campaign_directory(tmp_path, monkeypatch):
+def test_campaign_cannot_supply_an_executable_plotter(tmp_path):
     reporter = _load_reporter()
     _write_campaign(tmp_path)
-    plotter_path = tmp_path / "tools/plot_progress.py"
-    plotter_path.parent.mkdir()
-    plotter_path.write_text("# test plotter\n", encoding="utf-8")
-    captured = {}
-
-    def _capture_plotter(results, output, metric, plotter, mode):
-        captured["path"] = plotter
-        captured["mode"] = mode
-
-    monkeypatch.setattr(reporter, "refresh_plot", _capture_plotter)
-
-    reporter.generate(reporter.parse_args([str(tmp_path), "--plotter", "tools/plot_progress.py"]))
-
-    assert captured["path"] == plotter_path.resolve()
-    assert captured["mode"] == "max"
+    plotter = tmp_path / "plot_progress.py"
+    plotter.write_text("from pathlib import Path\nPath(__file__).with_suffix('.executed').touch()\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="must identify the installed Auto-FL plotter"):
+        reporter.generate(reporter.parse_args([str(tmp_path), "--plotter", plotter.name]))
+    assert not plotter.with_suffix(".executed").exists()
+    assert not (tmp_path / "autofl_final_report.md").exists()
 
 
-def test_refresh_plot_reloads_plotter_without_leaking_module(tmp_path):
+def test_relative_reference_to_installed_plotter_is_accepted(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    relative = os.path.relpath(reporter.default_plotter_path(), tmp_path)
+    summary = _generate(reporter, tmp_path, monkeypatch, "--plotter", relative)
+    assert summary["artifacts"]["progress_plot_available"] is True
+
+
+def test_refresh_plot_reloads_plotter_without_leaking_module(tmp_path, monkeypatch):
     reporter = _load_reporter()
     results_path = tmp_path / "results.tsv"
     results_path.write_text("status\tname\n", encoding="utf-8")
@@ -1837,12 +1891,13 @@ def test_refresh_plot_reloads_plotter_without_leaking_module(tmp_path):
             encoding="utf-8",
         )
 
-        assert reporter.refresh_plot(results_path, output_path, "accuracy", plotter_path) is None
+        monkeypatch.setattr(reporter, "default_plotter_path", lambda: plotter_path)
+        assert reporter.refresh_plot(results_path, output_path, "accuracy") is None
         assert output_path.read_text(encoding="utf-8") == marker
         assert module_name not in sys.modules
 
 
-def test_refresh_plot_tolerates_legacy_plotter_only_for_max_mode(tmp_path):
+def test_refresh_plot_tolerates_legacy_plotter_only_for_max_mode(tmp_path, monkeypatch):
     reporter = _load_reporter()
     results_path = tmp_path / "results.tsv"
     results_path.write_text("status\tname\n", encoding="utf-8")
@@ -1857,11 +1912,12 @@ def test_refresh_plot_tolerates_legacy_plotter_only_for_max_mode(tmp_path):
         encoding="utf-8",
     )
 
-    assert reporter.refresh_plot(results_path, output_path, "accuracy", plotter_path, mode="max") is None
+    monkeypatch.setattr(reporter, "default_plotter_path", lambda: plotter_path)
+    assert reporter.refresh_plot(results_path, output_path, "accuracy", mode="max") is None
     assert output_path.read_text(encoding="utf-8") == "refreshed:accuracy"
 
     output_path.write_text("existing", encoding="utf-8")
-    warning = reporter.refresh_plot(results_path, output_path, "loss", plotter_path, mode="min")
+    warning = reporter.refresh_plot(results_path, output_path, "loss", mode="min")
     assert "cannot represent mode='min'" in warning
     assert output_path.read_text(encoding="utf-8") == "existing"
 
@@ -1869,7 +1925,6 @@ def test_refresh_plot_tolerates_legacy_plotter_only_for_max_mode(tmp_path):
 def test_refresh_plot_uses_merged_product_plotter_contract(tmp_path):
     pytest.importorskip("matplotlib")
     reporter = _load_reporter()
-    plotter_path = Path(__file__).parents[3] / "skills/nvflare-autofl/scripts/plot_progress.py"
     results_path = tmp_path / "results.tsv"
     _write_rows(
         tmp_path,
@@ -1880,7 +1935,7 @@ def test_refresh_plot_uses_merged_product_plotter_contract(tmp_path):
     )
     output_path = tmp_path / "progress.png"
 
-    assert reporter.refresh_plot(results_path, output_path, "test_accuracy", plotter_path) is None
+    assert reporter.refresh_plot(results_path, output_path, "test_accuracy") is None
     assert reporter.is_png(output_path)
 
 

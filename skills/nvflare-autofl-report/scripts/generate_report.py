@@ -193,7 +193,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--summary-json", default="autofl_report_summary.json")
     parser.add_argument(
         "--plotter",
-        help="override path to nvflare-autofl plot_progress.py; relative paths resolve from campaign_dir",
+        help="optional path to the installed nvflare-autofl plot_progress.py (the default)",
     )
     parser.add_argument("--metric", help="override optimization metric label")
     parser.add_argument("--confirm-interrupted", action="store_true", help="confirm an abruptly interrupted campaign")
@@ -299,6 +299,34 @@ def validate_output_create_patterns(outputs: Dict[str, Path], root: Path, patter
             raise ValueError(
                 f"report output --{output_name} matches trust_contract.allowed_create_patterns: {relative.as_posix()}"
             )
+
+
+def validate_report_destinations(outputs: Dict[str, Path], root: Path) -> None:
+    suffixes = {"output": ".md", "summary-json": ".json", "progress": ".png"}
+    for option, path in outputs.items():
+        if any(component.is_symlink() for component in (path, *path.parents)):
+            raise ValueError(f"report output --{option} contains a symlink: {path}")
+        if path.suffix.lower() != suffixes[option]:
+            raise ValueError(f"report output --{option} must use a {suffixes[option]} filename: {path}")
+        if not path.exists():
+            continue
+        if path.is_file():
+            if option == "output":
+                with path.open("rb") as stream:
+                    if stream.readline(64).rstrip() == b"# Auto-FL Final Report":
+                        continue
+            elif option == "summary-json":
+                try:
+                    with path.open(encoding="utf-8") as stream:
+                        previous = json.load(stream)
+                    if isinstance(previous, dict) and previous.get("schema_version") == SUMMARY_SCHEMA_VERSION:
+                        continue
+                except (UnicodeError, ValueError, RecursionError):
+                    pass
+            elif path == root / "progress.png" or is_png(path):
+                # The campaign runner owns the default progress file, including an interrupted render.
+                continue
+        raise ValueError(f"report output --{option} would replace an unrelated file: {path}")
 
 
 @contextmanager
@@ -1363,7 +1391,8 @@ def default_plotter_path() -> Path:
     return product_autofl_script_path("plot_progress.py")
 
 
-def refresh_plot(results: Path, output: Path, metric: str, plotter_path: Path, mode: str = "max") -> Optional[str]:
+def refresh_plot(results: Path, output: Path, metric: str, mode: str = "max") -> Optional[str]:
+    plotter_path = default_plotter_path()
     if not plotter_path.is_file():
         return f"Auto-FL progress plotter not found at {plotter_path}; existing plot was preserved."
     spec = importlib.util.spec_from_file_location("nvflare_autofl_report_plotter", plotter_path)
@@ -1868,7 +1897,9 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     report_path = resolve_path(root, args.output)
     summary_path = resolve_path(root, args.summary_json)
     agent_context_path = resolve_path(root, args.agent_context) if args.agent_context else None
-    plotter_path = resolve_path(root, args.plotter).resolve() if args.plotter else default_plotter_path()
+    plotter_path = default_plotter_path()
+    if args.plotter and canonical_path(resolve_path(root, args.plotter)) != canonical_path(plotter_path):
+        raise ValueError(f"--plotter must identify the installed Auto-FL plotter: {plotter_path}")
 
     records = load_results(results_path)
     state, termination_reason, warnings = verify_stopped(state_path, args.confirm_interrupted)
@@ -1898,6 +1929,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     }
     validate_output_paths(outputs, protected_paths)
     validate_output_create_patterns(outputs, root, allowed_create_patterns)
+    validate_report_destinations(outputs, root)
     verify_no_pending_candidates(root, state, records)
     mode = metric_mode(config, state)
     metric, requested_metric, metric_source, metric_contract_source = metric_contract(config, state, args)
@@ -1913,13 +1945,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             f"Best observed row {observed_best.name} was not retained; the report identifies retained candidate {best.name}."
         )
 
-    plot_warning = refresh_plot(
-        results_path,
-        progress_path,
-        metric,
-        plotter_path,
-        mode,
-    )
+    plot_warning = refresh_plot(results_path, progress_path, metric, mode)
     if plot_warning:
         warnings.append(plot_warning)
     progress_plot_available = is_png(progress_path)

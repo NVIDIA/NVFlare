@@ -946,11 +946,24 @@ def write_json(path: Path, data: Dict[str, Any]) -> None:
     atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+def atomic_write_bytes(path: Path, data: bytes, mode: Optional[int] = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    if mode is None:
+        try:
+            current_mode = path.lstat().st_mode
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(current_mode):
+                raise ValueError(f"cannot replace a non-regular campaign file: {path}")
+            mode = current_mode & 0o777
     temporary = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if mode is not None else 0o666)
     try:
-        temporary.write_bytes(data)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        if mode is not None:
+            temporary.chmod(mode)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -960,16 +973,32 @@ def atomic_write_text(path: Path, text: str) -> None:
     atomic_write_bytes(path, text.encode("utf-8"))
 
 
-def capture_file_versions(paths: Iterable[Path]) -> Dict[Path, Optional[bytes]]:
-    return {path: path.read_bytes() if path.is_file() else None for path in paths}
+@dataclass(frozen=True)
+class FileVersion:
+    data: bytes
+    mode: int
 
 
-def restore_file_versions(versions: Dict[Path, Optional[bytes]]) -> None:
-    for path, data in versions.items():
-        if data is None:
+def capture_file_versions(paths: Iterable[Path]) -> Dict[Path, Optional[FileVersion]]:
+    versions = {}
+    for path in paths:
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            versions[path] = None
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError(f"campaign file is not a regular file: {path}")
+        versions[path] = FileVersion(path.read_bytes(), mode & 0o777)
+    return versions
+
+
+def restore_file_versions(versions: Dict[Path, Optional[FileVersion]]) -> None:
+    for path, version in versions.items():
+        if version is None:
             path.unlink(missing_ok=True)
         else:
-            atomic_write_bytes(path, data)
+            atomic_write_bytes(path, version.data, version.mode)
 
 
 def read_json(path: Path) -> Dict[str, Any]:
@@ -1090,14 +1119,9 @@ def managed_source_paths_from_validated(
 
 def capture_managed_source_versions(
     workspace: Path, config: Dict[str, Any], extra_paths: Sequence[str] = ()
-) -> Dict[Path, Optional[bytes]]:
-    versions = {}
-    for relative in managed_source_paths(workspace, config, extra_paths):
-        path = workspace / relative
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise ValueError(f"campaign-managed source path is not a regular file: {path}")
-        versions[path] = path.read_bytes() if path.is_file() else None
-    return versions
+) -> Dict[Path, Optional[FileVersion]]:
+    relatives = managed_source_paths(workspace, config, extra_paths)
+    return capture_file_versions(workspace / relative for relative in relatives)
 
 
 def managed_path_state(workspace: Path, relative: str) -> str:
@@ -1116,7 +1140,7 @@ def managed_path_state(workspace: Path, relative: str) -> str:
             if not stat.S_ISDIR(mode):
                 return f"non-directory:{component}"
         elif stat.S_ISREG(mode):
-            return sha256_bytes(current.read_bytes())
+            return f"{stat.S_IMODE(mode):o}:{sha256_bytes(current.read_bytes())}"
         else:
             return "non-file"
     return "missing"
@@ -1133,17 +1157,6 @@ def managed_source_drift(expected: Dict[str, str], actual: Dict[str, str]) -> Li
     return sorted(path for path in set(expected) | set(actual) if expected.get(path) != actual.get(path))
 
 
-def remove_path_without_following(path: Path) -> None:
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return
-    if stat.S_ISDIR(mode):
-        shutil.rmtree(path)
-    else:
-        path.unlink()
-
-
 def ensure_managed_parent_directories(workspace: Path, relative: str) -> None:
     current = workspace
     for part in Path(validated_lexical_relative_path(relative)).parts[:-1]:
@@ -1151,35 +1164,29 @@ def ensure_managed_parent_directories(workspace: Path, relative: str) -> None:
         try:
             mode = current.lstat().st_mode
         except FileNotFoundError:
-            current.mkdir()
+            current.mkdir(mode=0o700)
             continue
-        if not stat.S_ISDIR(mode):
-            remove_path_without_following(current)
-            current.mkdir()
+        if stat.S_ISLNK(mode):
+            current.unlink()
+            current.mkdir(mode=0o700)
+        elif not stat.S_ISDIR(mode):
+            raise ValueError(f"cannot restore directory over unexpected workspace entry: {current}")
 
 
 def restore_managed_source_versions(
-    workspace: Path, config: Dict[str, Any], versions: Dict[Path, Optional[bytes]]
+    workspace: Path, config: Dict[str, Any], versions: Dict[Path, Optional[FileVersion]]
 ) -> None:
     expected = {
-        validated_lexical_relative_path(path.relative_to(workspace).as_posix()): data for path, data in versions.items()
+        validated_lexical_relative_path(path.relative_to(workspace).as_posix()): version
+        for path, version in versions.items()
     }
     current_paths = managed_source_paths_from_validated(workspace, config, list(expected))
     for relative in current_paths:
         ensure_managed_parent_directories(workspace, relative)
-    for relative in current_paths:
         path = workspace / relative
-        data = expected.get(relative)
-        if data is None:
-            remove_path_without_following(path)
-            continue
-        try:
-            mode = path.lstat().st_mode
-        except FileNotFoundError:
-            mode = None
-        if mode is not None and not stat.S_ISREG(mode):
-            remove_path_without_following(path)
-        atomic_write_bytes(path, data)
+        if not path.is_symlink() and path.is_dir():
+            raise ValueError(f"cannot restore managed file over an unexpected directory: {path}")
+    restore_file_versions({workspace / relative: expected.get(relative) for relative in current_paths})
 
 
 def file_map(root: Path) -> Dict[str, str]:
@@ -1209,8 +1216,9 @@ def copy_relative_file(source_root: Path, destination_root: Path, relative: str)
         raise ValueError(f"source path escapes its managed root: {relative}") from e
     if source.is_symlink() or not source.is_file():
         raise ValueError(f"managed source path is not a regular file: {source}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
+    # A draft or snapshot can have wider permissions than the current live source.
+    mode = None if destination.exists() else source.stat().st_mode & 0o777
+    atomic_write_bytes(destination, source.read_bytes(), mode)
 
 
 def stage_best_snapshot(workspace: Path, config: Dict[str, Any], snapshot_root: Path) -> Tuple[Path, Dict[str, str]]:
@@ -1882,18 +1890,17 @@ def is_nvflare_simulator_stall(output: str) -> bool:
     return "SIMULATOR_STALL:" in output
 
 
-def collect_artifacts(result_dir: Optional[Path], output_root: Path, name: str, log_path: Path) -> Path:
-    dest = output_root / name / "simulation"
-    run_log = output_root / name / "run.log"
-    if dest.exists():
-        shutil.rmtree(dest)
-    if result_dir and result_dir.exists():
-        shutil.copytree(result_dir, dest)
-    else:
-        dest.mkdir(parents=True, exist_ok=True)
-    if log_path.resolve() != run_log.resolve():
-        shutil.copy2(log_path, run_log)
-    return dest
+def create_run_directory(output_root: Path, name: str) -> Path:
+    run_dir = output_root / validate_candidate_id(name)
+    if output_root.is_symlink():
+        raise ValueError(f"run output root is a symlink: {output_root}")
+    output_root.mkdir(parents=True, exist_ok=True)
+    try:
+        run_dir.mkdir(mode=0o700)
+    except FileExistsError:
+        # A retry or an unrelated entry may already occupy the usual path.
+        return Path(tempfile.mkdtemp(prefix=f"{name}-retry-", dir=output_root))
+    return run_dir
 
 
 def job_help(python: str, job: Path, cwd: Path, timeout: int = DEFAULT_JOB_HELP_TIMEOUT) -> str:
@@ -2745,7 +2752,9 @@ def run_job(
     config: Dict[str, Any],
 ) -> RunRecord:
     baseline_run = run_def.status == "baseline"
-    log_path = output_root / run_def.name / "run.log"
+    run_dir = create_run_directory(output_root, run_def.name)
+    run_dir_stat = run_dir.lstat()
+    log_path = run_dir / "run.log"
     run_name = simulator_run_name(run_def.name, cwd)
     name_args = ["--name", run_name] if supports_flag(help_text, "--name") else []
     arguments = [str(job), *fixed_args, *base_args, *name_args, *run_def.args]
@@ -2768,6 +2777,8 @@ def run_job(
         )
         run_def.command = command
         run_def.runtime_seconds = runtime
+        if not os.path.samestat(run_dir.lstat(), run_dir_stat):
+            raise ValueError(f"run output directory changed during simulation: {run_dir}")
         printed_result_dir, sandbox_socket_failure = scan_run_log(log_path, cwd)
         existing_roots = [root.resolve() for root in simulator_roots if root.exists()]
         result_dir = printed_result_dir if printed_result_dir in existing_roots else None
@@ -2784,7 +2795,11 @@ def run_job(
                     result_dir = changed_roots[0]
             if result_dir is not None:
                 config.setdefault("artifacts", {})["simulator_result_name"] = result_dir.name
-        artifact_dir = collect_artifacts(result_dir, output_root, run_def.name, log_path)
+        artifact_dir = run_dir / "simulation"
+        if result_dir is None:
+            artifact_dir.mkdir()
+        else:
+            shutil.copytree(result_dir, artifact_dir)
     run_def.artifacts = str(artifact_dir)
 
     evidence = None
@@ -4012,7 +4027,7 @@ def finalize_candidate_result(
     record: RunRecord,
     crash_replay: Optional[Dict[str, Any]],
 ) -> Tuple[List[RunRecord], Dict[str, Any]]:
-    rollback_files: Dict[Path, Optional[bytes]] = {}
+    rollback_files: Dict[Path, Optional[FileVersion]] = {}
     staged_snapshot = None
     previous_snapshot = None
     try:
