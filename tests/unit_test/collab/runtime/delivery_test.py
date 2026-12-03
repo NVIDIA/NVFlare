@@ -448,6 +448,17 @@ def test_unstarted_self_call_times_out_while_object_is_busy(runtime, monkeypatch
     scheduled = threading.Event()
     scheduler.schedule.side_effect = lambda *args: scheduled.set()
     monkeypatch.setattr(cell_dispatcher, "_local_call_deadlines", scheduler)
+    snapshots = []
+
+    class ModelSnapshot(list):
+        pass
+
+    def snapshot_value(_, value):
+        model = ModelSnapshot(value["model"])
+        snapshots.append(ref(model))
+        return {"model": model}
+
+    monkeypatch.setattr(CellDispatcher, "_copy_local_value", snapshot_value)
     target = _AsyncSelfCaller()
     app = runtime.add_site("site-1", target)
     app._client_proxies = [runtime.proxy(app, app)]
@@ -458,10 +469,12 @@ def test_unstarted_self_call_times_out_while_object_is_busy(runtime, monkeypatch
         assert scheduled.wait(WAIT_TIMEOUT)
         interval, expire = scheduler.schedule.call_args.args
         assert interval == 5
+        assert len(snapshots) == 1 and snapshots[0]() is not None
         clock.advance(interval)
         expire()
         assert runtime.outbound.submit(list, target.results).result(timeout=WAIT_TIMEOUT) == []
         assert target.results.failures["site-1"].cause_type == "TimeoutError"
+        assert snapshots[0]() is None
         assert not invocation.done()
     finally:
         target.release.set()
@@ -558,6 +571,54 @@ def test_cell_call_timeout_budgets_time_in_receiver_queue(runtime, monkeypatch, 
     else:
         assert outcome.result(timeout=WAIT_TIMEOUT) == "queued"
         assert counter.updates == ["first", "queued"]
+
+
+@pytest.mark.parametrize("runtime", [1], indirect=True)
+def test_expired_remote_calls_release_decoded_payloads_while_worker_is_busy(runtime, monkeypatch):
+    clock = ManualClock()
+    monkeypatch.setattr(dispatch, "monotonic", clock.monotonic)
+    scheduler = MagicMock()
+    monkeypatch.setattr(dispatch, "_queue_call_deadlines", scheduler)
+
+    class ModelBuffer:
+        pass
+
+    def queue_call():
+        model = ModelBuffer()
+        request = new_cell_message(
+            {
+                CallHeaderKey.AUTHENTICATED_CALLER: "server",
+                CallHeaderKey.TARGET_NAME: "site-1.client",
+                CallHeaderKey.METHOD_NAME: "record",
+                CallHeaderKey.QUEUE_TIMEOUT: 5,
+            },
+            {ObjectCallKey.KWARGS: {"value": model}},
+        )
+        return dispatch._submit_app_method(request, app, MagicMock(), runtime.inbound), ref(model)
+
+    target = _Accumulator()
+    app = runtime.add_site("site-1", target)
+    try:
+        first = runtime.submit(app, "first")
+        assert target.entered.wait(WAIT_TIMEOUT)
+        calls = [queue_call() for _ in range(4)]
+        assert all(buffer() is not None for _, buffer in calls)
+        assert scheduler.schedule.call_count == len(calls)
+        clock.advance(5)
+        for call in scheduler.schedule.call_args_list:
+            interval, expire = call.args
+            assert interval == 5
+            expire()
+        assert all(buffer() is None for _, buffer in calls)
+        assert not first.done()
+    finally:
+        target.release.set()
+
+    assert _result(first) == "finished"
+    for outcome, _ in calls:
+        reply = outcome.result(timeout=WAIT_TIMEOUT)
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.TIMEOUT
+    assert target.updates == ["first"]
 
 
 def test_queued_method_checks_abort_before_updating_state(runtime):

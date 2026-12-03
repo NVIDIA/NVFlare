@@ -26,12 +26,15 @@ from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.utils import new_cell_message
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.f3.streaming.deadline_scheduler import DeadlineScheduler
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC, StreamHeaderKey
 from nvflare.fuel.f3.streaming.stream_types import StreamError
 from nvflare.fuel.sec.authn import is_message_origin_trusted
 from nvflare.security.logging import secure_format_exception, secure_format_traceback
 
 from .defs import CALL_PROTOCOL_VERSION, MSG_CHANNEL, MSG_TOPIC, CallHeaderKey, CallReplyKey, ObjectCallKey
+
+_queue_call_deadlines = DeadlineScheduler()
 
 
 class CollabCallAuthorizer:
@@ -192,7 +195,28 @@ def _submit_app_method(request: Message, app: App, logger, executor, *, wait_key
             logger,
             error_type=RuntimeError.__name__,
         )
+    if queue_deadline is not None:
+
+        def expire():
+            if delivery.discard_pending(future):
+                # Completion can invoke the Cell reply callback. Keep it off
+                # the deadline thread and release the invocation immediately.
+                try:
+                    completion = executor.submit(future.set_result, _timeout_reply())
+                except RuntimeError:
+                    future.cancel()
+                else:
+                    completion.add_done_callback(partial(_cancel_undelivered_timeout, future))
+
+        timer = _queue_call_deadlines.schedule(max(0, queue_deadline - monotonic()), expire)
+        if timer is not None:
+            future.add_done_callback(lambda _: timer.cancel())
     return future
+
+
+def _cancel_undelivered_timeout(future, completion):
+    if completion.cancelled():
+        future.cancel()
 
 
 def _error_reply(error: str, logger, error_type: str = None, traceback_text: str = None) -> Message:

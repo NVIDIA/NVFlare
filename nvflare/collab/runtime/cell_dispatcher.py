@@ -224,8 +224,8 @@ class CellDispatcher(_InvocationDispatcher):
         def expire():
             # Publish the timeout even when the running invocation cannot be cancelled.
             if claim_outcome():
-                self._complete_local_call(gcc, func_name, _timeout_reply())
                 pending.cancel()
+                self._complete_local_call(gcc, func_name, _timeout_reply())
 
         timer = _local_call_deadlines.schedule(max(0, deadline - monotonic()), expire)
 

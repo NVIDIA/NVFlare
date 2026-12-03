@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from collections import deque
+from collections import OrderedDict
 from concurrent.futures import Executor, Future
 from threading import Lock, local
 from typing import Callable, NamedTuple
@@ -38,7 +38,7 @@ class ObjectDelivery:
         self.app = app
         self.owner = owner
         self._lock = Lock()
-        self._pending = deque()
+        self._pending = OrderedDict()
         self._scheduled = False
         self._running = False
 
@@ -48,19 +48,30 @@ class ObjectDelivery:
         with self._lock:
             closed = self.app._delivery_closed.is_set()
             if not closed:
-                self._pending.append(item)
+                self._pending[future] = item
         if closed:
             future.cancel()
         else:
+            future.add_done_callback(self._discard_cancelled)
             self._schedule()
         return future
+
+    def _discard_cancelled(self, future):
+        if future.cancelled():
+            self.discard_pending(future)
+
+    def discard_pending(self, future):
+        """Release queued work if no delivery thread has claimed it."""
+        with self._lock:
+            item = self._pending.pop(future, None)
+        return item is not None
 
     def _schedule(self):
         with self._lock:
             if self._scheduled or self._running or not self._pending:
                 return
             self._scheduled = True
-            executor = self._pending[0].executor
+            executor = next(iter(self._pending.values())).executor
 
         try:
             worker = executor.submit(self._run_next)
@@ -76,10 +87,10 @@ class ObjectDelivery:
     def cancel_pending(self):
         with self._lock:
             pending = self._pending
-            self._pending = deque()
+            self._pending = OrderedDict()
             self._scheduled = False
-        for item in pending:
-            item.future.cancel()
+        for future in pending:
+            future.cancel()
 
     def _run_next(self):
         with self._lock:
@@ -87,7 +98,7 @@ class ObjectDelivery:
             if self.app._delivery_closed.is_set() or self._running or not self._pending:
                 return
             self._running = True
-            item = self._pending.popleft()
+            _, item = self._pending.popitem(last=False)
         self._run_turn(item)
 
     def _run_turn(self, item):
@@ -106,10 +117,10 @@ class ObjectDelivery:
         with self._lock:
             if self.app._delivery_closed.is_set() or self._running:
                 return False
-            if not any(item.wait_key is wait_key for item in self._pending):
+            if not any(item.wait_key is wait_key for item in self._pending.values()):
                 return False
             self._running = True
-            item = self._pending.popleft()
+            _, item = self._pending.popitem(last=False)
         self._run_turn(item)
         return True
 
@@ -120,12 +131,10 @@ class ObjectDelivery:
         with self._lock:
             if self.app._delivery_closed.is_set():
                 return False
-            for index, item in enumerate(self._pending):
-                if item.wait_key is wait_key:
-                    del self._pending[index]
-                    break
-            else:
+            future = next((key for key, item in self._pending.items() if item.wait_key is wait_key), None)
+            if future is None:
                 return False
+            item = self._pending.pop(future)
         self._execute(item)
         return True
 
