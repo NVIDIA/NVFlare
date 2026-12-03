@@ -179,7 +179,7 @@ def _restore_state(checkpoint, optimizer, *, job_id, client_name, current_round)
     optimizer.load_state_dict(state["optimizer"])
     torch.set_rng_state(state["torch_rng"])
     if torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(state["cuda_rng"])
+        torch.cuda.set_rng_state_all(state["cuda_rng"][: torch.cuda.device_count()])
     np.random.set_state(state["numpy_rng"])
     random.setstate(state["python_rng"])
     return state["previous_local_state"], state["minus_scores"]

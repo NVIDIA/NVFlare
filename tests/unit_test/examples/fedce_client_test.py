@@ -73,6 +73,29 @@ def test_checkpoint_restores_fedce_optimizer_and_random_state(client, tmp_path):
     assert random.random() == expected_random[2]
 
 
+@pytest.mark.parametrize("visible_gpu_count", [1, 3])
+def test_checkpoint_restores_only_visible_cuda_generators(client, tmp_path, monkeypatch, visible_gpu_count):
+    model = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.Adam(model.parameters())
+    saved_states = [torch.Generator().manual_seed(seed).get_state() for seed in (11, 22)]
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_rng_state_all", lambda: saved_states)
+    path = str(tmp_path / "candidate.pt")
+    client["_save_state"]({"output": path}, optimizer, {}, {0: 0.0}, job_id="job", client_name="site", current_round=0)
+
+    # Exercise PyTorch's real CUDA restore indexing with CPU generators, without a CUDA driver.
+    generators = tuple(torch.Generator().manual_seed(33) for _ in range(visible_gpu_count))
+    initial_states = [generator.get_state() for generator in generators]
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: visible_gpu_count)
+    monkeypatch.setattr(torch.cuda, "default_generators", generators)
+    monkeypatch.setattr(torch.cuda.random, "_lazy_call", lambda callback: callback())
+    client["_restore_state"]({"input": path}, optimizer, job_id="job", client_name="site", current_round=1)
+
+    for index, generator in enumerate(generators):
+        expected = saved_states[index] if index < len(saved_states) else initial_states[index]
+        assert torch.equal(generator.get_state(), expected)
+
+
 @pytest.mark.parametrize("field,value", [("job_id", "other"), ("client_name", "other"), ("round", 1)])
 def test_checkpoint_rejects_wrong_scope_or_round(client, tmp_path, field, value):
     path = tmp_path / "invalid.pt"
