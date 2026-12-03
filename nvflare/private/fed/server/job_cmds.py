@@ -81,7 +81,11 @@ from nvflare.fuel.utils.time_utils import job_start_bounds, utc_time_string
 from nvflare.private.admin_defs import MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.defs import RequestHeader, TrainingTopic
-from nvflare.private.fed.resource_stats.archive_reader import WorkspaceResourceStatsError, WorkspaceResourceStatsReader
+from nvflare.private.fed.resource_stats.archive_reader import (
+    ParticipantResourceStatsError,
+    WorkspaceResourceStatsError,
+    WorkspaceResourceStatsReader,
+)
 from nvflare.private.fed.resource_stats.measurements import (
     SCHEMA_VERSION,
     canonical_json_bytes,
@@ -652,16 +656,9 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             return
 
         job_id = conn.get_prop(self.JOB_ID)
-        if job.meta.get(JobMetaKey.STATUS, "") in [RunStatus.DISPATCHED.value, RunStatus.RUNNING.value]:
-            record("job.delete.rejected", reason="job_running", job_id=job_id)
-            conn.append_error(
-                f"job: {job_id} is running, could not be deleted at this time.",
-                meta=make_meta(MetaStatusValue.JOB_RUNNING, job_id),
-            )
-            return
-
         deleted = False
         delete_error = False
+        rejection = None
         try:
             engine = conn.app_ctx
             job_def_manager = engine.job_def_manager
@@ -670,15 +667,33 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                 workspace = getattr(engine, "get_workspace", lambda: None)()
                 staging = ClientLogStaging(workspace) if workspace is not None else None
                 with staging.locked() if staging else nullcontext():
-                    try:
-                        if staging:
-                            staging.prepare_delete(job_id)
-                        job_def_manager.delete(job_id, fl_ctx)
-                        deleted = True
-                    except Exception:
-                        if staging:
-                            staging.cancel_delete(job_id)
-                        raise
+                    with engine.job_runner.guard_job_deletion(job_id) as can_delete:
+                        if can_delete:
+                            current_job = job_def_manager.get_job(job_id, fl_ctx)
+                            if current_job is None:
+                                rejection = "missing_job"
+                                _append_no_such_job_error(conn, job_id)
+                                return
+                            can_delete = current_job.meta.get(JobMetaKey.STATUS) not in (
+                                RunStatus.DISPATCHED,
+                                RunStatus.RUNNING,
+                            )
+                        if not can_delete:
+                            rejection = "job_running"
+                            conn.append_error(
+                                f"job: {job_id} is starting or running, could not be deleted at this time.",
+                                meta=make_meta(MetaStatusValue.JOB_RUNNING, job_id),
+                            )
+                            return
+                        try:
+                            if staging:
+                                staging.prepare_delete(job_id)
+                            job_def_manager.delete(job_id, fl_ctx)
+                            deleted = True
+                        except Exception:
+                            if staging:
+                                staging.cancel_delete(job_id)
+                            raise
                     if staging:
                         staging.mark_deleted(job_id)
                     mark_deleted = getattr(job_def_manager, "mark_submit_records_job_deleted", None)
@@ -699,6 +714,8 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             return
         finally:
             # All staging locks and context cleanup have completed before audit I/O.
+            if rejection:
+                record("job.delete.rejected", reason=rejection, job_id=job_id)
             if deleted:
                 record("job.delete.applied", reason="manager_completed", job_id=job_id)
             if delete_error:
@@ -790,7 +807,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                         if parsed.site:
                             result["participant_summary"] = reader.read_participant_summary(parsed.site)
             except (OSError, StorageException, WorkspaceResourceStatsError) as e:
-                detail = secure_format_exception(e)
+                detail = str(e) if isinstance(e, ParticipantResourceStatsError) else secure_format_exception(e)
                 conn.append_error(detail, meta=make_meta(MetaStatusValue.ERROR, detail))
                 return
             conn.append_dict(result, meta=make_meta(MetaStatusValue.OK))
@@ -1480,6 +1497,10 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             job_id = conn.get_prop(self.JOB_ID)
             with engine.new_context() as fl_ctx:
                 job_status = job_runner.abort_before_start(job_id, fl_ctx)
+                if job_status is job_runner.JOB_NOT_FOUND:
+                    audit_action, audit_reason = "job.abort.rejected", "missing_job"
+                    _append_no_such_job_error(conn, job_id)
+                    return
                 if job_status is job_runner.STARTING:
                     audit_action, audit_reason = "job.abort.retry_required", "job_starting"
                     message = f"Job {job_id} {ReplyKeyword.JOB_STARTING_RETRY_ABORT}"
@@ -1491,21 +1512,28 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                     conn.append_string(message)
                     conn.append_success("", meta=make_meta(MetaStatusValue.OK, message))
                     return
-                elif job_status and job_status.startswith("FINISHED:"):
-                    audit_action, audit_reason = "job.abort.unchanged", "already_finished"
-                    message = f"Job for {job_id} is already completed."
-                    conn.append_string(message)
-                    conn.append_success("", meta=make_meta(MetaStatusValue.OK, message))
-                else:
-                    message = job_runner.stop_run(job_id, fl_ctx)
-                    if message:
-                        audit_action, audit_reason = "job.abort.error", "abort_request_failed"
-                        conn.append_error(message, meta=make_meta(MetaStatusValue.INTERNAL_ERROR, message))
-                    else:
+                if not (job_status or "").startswith("FINISHED:"):
+                    error = job_runner.stop_run(job_id, fl_ctx)
+                    if not error:
                         audit_action, audit_reason = "job.abort.requested", "abort_requested"
                         message = "Abort signal has been sent to the server app."
                         conn.append_string(message)
                         conn.append_success("", meta=make_meta(MetaStatusValue.OK, message))
+                        return
+
+                    # Completion publishes the final status before removing the running job.
+                    if job_status == RunStatus.RUNNING:
+                        job = engine.job_def_manager.get_job(job_id, fl_ctx)
+                        job_status = job.meta.get(JobMetaKey.STATUS) if job else None
+                    if not (job_status or "").startswith("FINISHED:"):
+                        audit_action, audit_reason = "job.abort.error", "abort_request_failed"
+                        conn.append_error(error, meta=make_meta(MetaStatusValue.INTERNAL_ERROR, error))
+                        return
+
+                audit_action, audit_reason = "job.abort.unchanged", "already_finished"
+                message = f"Job for {job_id} is already completed."
+                conn.append_string(message)
+                conn.append_success("", meta=make_meta(MetaStatusValue.OK, message))
         except Exception as e:
             conn.append_error(
                 f"Exception occurred trying to abort job: {secure_format_exception(e)}",

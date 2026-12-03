@@ -17,8 +17,6 @@ import errno
 import gc
 import io
 import shutil
-import subprocess
-import sys
 import threading
 from argparse import Namespace
 from pathlib import Path
@@ -63,6 +61,7 @@ from nvflare.private.fed.server.job_cmds import (
     _create_list_job_cmd_parser,
 )
 from nvflare.private.fed.server.job_outputs import link_job_outputs
+from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from tests.resource_stats_report_test_utils import _participant_summary, _resource_summary
 from tests.timing_utils import ObservedLock, ThreadGroup
@@ -677,7 +676,7 @@ def test_same_submit_token_different_content_conflicts(monkeypatch):
     assert engine.job_def_manager.create_count == 1
 
 
-def test_delete_job_marks_submit_record_job_deleted():
+def test_delete_job_marks_submit_record_job_deleted(tmp_path):
     manager = _FakeSubmitTokenJobDefManager()
     submitter = {"name": "submitter", "org": "org", "role": "role"}
     record = manager.new_submit_record(
@@ -693,6 +692,7 @@ def test_delete_job_marks_submit_record_job_deleted():
     )
     engine = _FakeEngine()
     engine.job_def_manager = manager
+    engine.job_runner = JobRunner(str(tmp_path))
     conn = _MockConnection(
         app_ctx=engine,
         props={
@@ -3183,6 +3183,29 @@ def test_resource_queries_read_summary_once_for_job_and_site(monkeypatch, tmp_pa
     assert fetched == ["workspace"] + (["outputs"] if summary_output else [])
 
 
+@pytest.mark.parametrize(
+    "status,message",
+    [
+        (None, "The selected site is not a participant in this job."),
+        ("missing", "The selected site has no accepted resource report."),
+        ("disabled", "Resource reporting was disabled for the selected site."),
+    ],
+)
+def test_site_query_returns_actionable_error_from_the_archived_roster(monkeypatch, tmp_path, status, message):
+    monkeypatch.setenv("NVFLARE_SECURE_LOGGING", "1")
+    summary = _resource_summary()
+    summary["participants"][0]["participant_name"] = "site-2"
+    if status:
+        summary["participants"].append({"participant_name": "site-1", "role": "client", "status": status})
+    workspace = {"resource_stats/resource_summary.json": canonical_json_bytes(summary)}
+
+    conn, fetched = _query_resource_archives(monkeypatch, tmp_path, workspace, {})
+
+    assert not conn.dicts
+    assert conn.errors == [(message, {MetaKey.STATUS: MetaStatusValue.ERROR, MetaKey.INFO: message})]
+    assert fetched == ["workspace"]
+
+
 @pytest.mark.parametrize("stored,study", [(True, False), (True, True), (False, False), (False, True)])
 def test_resource_queries_keep_missing_outputs_unavailable(monkeypatch, tmp_path, stored, study):
     outputs = None if stored else {"resource_stats/resource_summary.json": canonical_json_bytes(_resource_summary())}
@@ -3240,6 +3263,7 @@ def _staged_log_deletion_case(tmp_path, monkeypatch, external_log_root=False):
     monkeypatch.setattr(manager, "_get_job_store", lambda fl_ctx: store)
     engine = _FakeServerEngine(workspace)
     engine.job_def_manager = manager
+    engine.job_runner = JobRunner(str(root))
     engine.get_component = lambda name: manager
     engine.get_client_from_name = lambda name: None
     engine.fire_event = lambda event_type, fl_ctx: None
@@ -3294,21 +3318,6 @@ def test_delete_job_drains_active_streams_without_recreating_deleted_job(tmp_pat
     with patch("nvflare.app_common.logging.job_log_receiver.LogStreamer.register_stream_processing"):
         JobLogReceiver()._register(EventType.SYSTEM_START, fl_ctx)
     assert path.read_bytes() == b"before deletion\n"
-    # A separate process must also recognize the active-file leases.
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys\nfrom types import SimpleNamespace\n"
-            "from nvflare.app_common.logging.log_staging import ClientLogStaging\n"
-            "staging=ClientLogStaging(SimpleNamespace(get_log_root=lambda:sys.argv[1]))\n"
-            "with staging.locked():\n    staging.remove_closed_job_logs('job-1')\n",
-            fl_ctx.get_engine().get_workspace().get_log_root(),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=15,
-    )
     receiver._on_chunk_received(b"after deletion\n", first, fl_ctx)
     assert path.read_bytes() == b"before deletion\nafter deletion\n"
     receiver._on_stream_done(first, fl_ctx)

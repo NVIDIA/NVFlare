@@ -21,7 +21,7 @@ Commands
    # One job in a named study
    nvflare resources --job JOB_ID --study STUDY_NAME
 
-   # Add one participant's startup capacity
+   # Read one participant's measurements and startup capacity
    nvflare resources --job JOB_ID --site site-1
 
    # Structured job or participant output
@@ -36,7 +36,7 @@ Arguments
 - ``--job``: job ID to inspect, in the default study unless ``--study`` is given.
 - ``--study``: select the study containing ``--job``, or query the study when
   ``--job`` is omitted.
-- ``--site``: include one participant's report and startup capacity. Requires ``--job``.
+- ``--site``: select one participant and show its startup capacity. Requires ``--job``.
 - ``--format json``: return structured output for automation.
 - ``--schema``: print the command schema without connecting to a server.
 - ``--since DATE_OR_TIME`` and ``--until DATE_OR_TIME`` select jobs starting at
@@ -52,7 +52,7 @@ A job name comes from existing job metadata and does not replace its ID.
 Read the result
 ================
 
-A job query shows capacity-time, average CPU use and message traffic by
+A job query shows capacity-time, CPU work, average cores and message traffic by
 participant. A study query shows each job's totals. An asterisk marks an
 incomplete value and a dash means no usable value. See :ref:`resource_statistics`
 for sample output, units and rounding.
@@ -76,10 +76,10 @@ are described in :ref:`resource_statistics_reports`.
 
 An unknown job returns ``JOB_NOT_FOUND``. For ``JOB_NOT_FINALIZED``, retry after
 the job finishes. Using ``--site`` without ``--job`` returns ``INVALID_ARGS``.
-If the selected site has no accepted report, the command returns
-``RESOURCE_DATA_UNAVAILABLE``. Repeat the same job query without ``--site`` to see
-which participants reported. The job summary still includes their measurements.
+Selecting a site outside the job or a participant without an accepted report
+returns ``RESOURCE_DATA_UNAVAILABLE`` with the reason. Repeat the job query without
+``--site`` to see which participants reported and read their measurements.
 
-For live system resource information, use ``nvflare system resources``.
+For resources reported by site resource managers, use ``nvflare system resources``.
 For running-job training statistics, use ``nvflare job stats``. The same saved
 resource reports are available through :ref:`flare_api_resource_utilization`.

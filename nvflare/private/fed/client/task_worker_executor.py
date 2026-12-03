@@ -70,6 +70,7 @@ class TaskWorkerExecutor(Executor):
             worker_timeout=min(limits) if limits else None,
             settlement_timeout=policy.settlement_timeout,
             poll_interval=policy.poll_interval,
+            poll_read_retry_timeout=policy.poll_read_retry_timeout,
         )
         self.result_wait_timeout = result_wait_timeout
         self.supervisor = TaskSupervisor(

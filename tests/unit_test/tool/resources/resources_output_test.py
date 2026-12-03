@@ -133,13 +133,14 @@ def test_shows_execution_capacity_time_and_startup_detail(measured, cpu_hours, a
     output = render_job_resources(summary, job_name="hello-pt")
     detail = render_job_resources(summary, participant)
 
-    assert "Recorded capacity-time per participant" in output
+    assert "Visible capacity over time per participant" in output
+    assert output.count("Each execution contributes its visible capacity multiplied by its duration.") == 1
     assert _site_cell(output, "CPU VISIBLE") == cpu_hours
-    assert _site_cell(output, "AVG CPU USED") == average
+    assert _site_cell(output, "AVG CORES") == average
     assert _site_cell(output, "MEM VISIBLE GiB-h") == {3600: "64", 7200: "128", 0: "0"}[measured]
     assert _site_cell(output, "GPU-h") == {3600: "2", 7200: "4", 0: "0"}[measured]
-    assert "Recorded capacity-time totals" in output
-    assert f"CPU visible {cpu_hours} core-h" in output
+    assert "Visible capacity over time totals" in output
+    assert f"CPU {cpu_hours} core-h" in output
     assert "CPU: 8 visible units" in detail
     assert "GPU: 2 GPUs" in detail
 
@@ -151,7 +152,7 @@ def test_zero_visible_devices_is_an_observed_zero():
     output = render_job_resources(_job_summary(participant))
 
     assert _site_cell(output, "GPU-h") == "0"
-    assert "GPUs available 0 GPU-h" in output
+    assert "GPU 0 GPU-h" in output
 
 
 def test_partial_capacity_keeps_values_and_marks_only_affected_metrics():
@@ -166,9 +167,9 @@ def test_partial_capacity_keeps_values_and_marks_only_affected_metrics():
     assert _site_cell(output, "CPU VISIBLE") == "8*"
     assert _site_cell(output, "MEM VISIBLE GiB-h") == "64*"
     assert _site_cell(output, "GPU-h") == "2*"
-    assert _site_cell(output, "AVG CPU USED") == "0.5"
+    assert _site_cell(output, "AVG CORES") == "0.5"
     assert "capacity-time incomplete" in output
-    assert "CPU time used incomplete" not in output
+    assert "CPU work incomplete" not in output
     assert "observation_incomplete" not in output
 
 
@@ -182,7 +183,7 @@ def test_message_traffic_columns_are_only_shown_when_bound():
     summary = _job_summary(participant)
 
     initial_output = render_job_resources(summary)
-    assert "PAYLOAD SENT GiB" not in initial_output
+    assert "PAYLOAD SENT" not in initial_output
 
     participant["resource_utilization"]["message_traffic"] = {
         "status": "partial",
@@ -195,10 +196,8 @@ def test_message_traffic_columns_are_only_shown_when_bound():
     summary = _with_missing_server(_job_summary(participant))
     output = render_job_resources(summary)
 
-    assert "PAYLOAD SENT GiB" in output
-    assert "PAYLOAD RECEIVED GiB" in output
-    assert "5*" in output  # Useful observed subtotal, not a complete send total.
-    assert "2*" in output
+    assert _site_cell(output, "PAYLOAD SENT") == "5 GiB*"  # Usable observed subtotal.
+    assert _site_cell(output, "PAYLOAD RECEIVED") == "2 GiB*"
     assert "Data gaps" in output
     assert "server" in output  # The expected server report is missing.
 
@@ -210,11 +209,11 @@ def test_missing_report_does_not_invent_received_bytes_from_another_sender():
     summary = _with_missing_server(_job_summary(site))
 
     output = render_job_resources(summary)
-    traffic_heading = next(index for index, line in enumerate(output.splitlines()) if "PAYLOAD RECEIVED GiB" in line)
+    traffic_heading = next(index for index, line in enumerate(output.splitlines()) if "PAYLOAD RECEIVED" in line)
     server_row = next(line for line in output.splitlines()[traffic_heading + 1 :] if line.startswith("server"))
-    assert re.split(r"\s{2,}", server_row.strip()) == ["server", "—", "—", "—"]
+    assert re.split(r"\s{2,}", server_row.strip()) == ["server", "—", "—", "—", "—"]
     site_row = next(line for line in output.splitlines()[traffic_heading + 1 :] if line.startswith("site-1"))
-    assert re.split(r"\s{2,}", site_row.strip()) == ["site-1", "0.5", "1", "3"]
+    assert re.split(r"\s{2,}", site_row.strip()) == ["site-1", "1800 s", "0.5", "1 GiB", "3 GiB"]
 
 
 @pytest.mark.parametrize("cpu_partial", [False, True])
@@ -244,7 +243,8 @@ def test_cpu_average_preserves_its_own_quality_and_shared_duration(capacity, dur
 
     output = render_job_resources(_job_summary(participant))
 
-    assert _site_cell(output, "AVG CPU USED") == ("—" if not duration else "0.2*" if cpu_partial else "0.2")
+    assert _site_cell(output, "AVG CORES") == ("—" if not duration else "0.2*" if cpu_partial else "0.2")
+    assert _site_cell(output, "CPU WORK") == ("2 s*" if cpu_partial else "2 s")
     if capacity == "no_gpu":
         assert _site_cell(output, "CPU VISIBLE") == "0.02*"
         assert _site_cell(output, "MEM VISIBLE GiB-h") == "0.18*"
@@ -288,32 +288,30 @@ def test_job_renderer_sorts_participants_with_numeric_counters():
     assert render_job_resources(alternate) == render_job_resources(summary)
 
 
-def test_study_capacity_and_optional_traffic_columns():
+def test_study_shows_each_full_job_id_once_with_capacity_work_and_optional_traffic():
     study = _study_summary(_job_summary(_participant()))
-    job_totals = study["jobs"][0]["totals"]
+    job = study["jobs"][0]
+    job["job_id"] = "9bd720c1-4eed-428a-88db-eeddf08c852d"
+    job_totals = job["totals"]
 
     initial_output = render_study_resources(study)
-    assert "JOB ID" in initial_output
-    assert "NAME" in initial_output
-    assert "hello-pt" in initial_output
-    assert "Recorded capacity-time totals" in initial_output
-    assert "GPU-h" in initial_output
-    assert "CPU USED core-h" in initial_output
-    assert "0.5" in initial_output
-    assert "PAYLOAD SENT GiB" not in initial_output
+    assert initial_output.count(job["job_id"]) == 1
+    assert f"{job['job_id']}  hello-pt  [FINISHED:COMPLETED]\n  Visible: CPU 8 core-h" in initial_output
+    assert "GPU 2 GPU-h\n  CPU work 1800 s" in initial_output
+    assert "Visible capacity over time totals" in initial_output
+    assert "Payload sent" not in initial_output
 
+    job_totals["resource_utilization"]["cpu_consumed"] = {"cpu_seconds": 3600}
     job_totals["resource_utilization"]["message_traffic"] = {
         "status": "partial",
         "sent_bytes": 5 * 2**30,
-        "received_bytes": 2 * 2**30,
+        "received_bytes": 2 * 2**20,
     }
     job_totals["issues"] = [{"metric": "message_traffic", "code": "observation_incomplete"}]
     study["totals"] = sum_study_totals(study["jobs"])
     output = render_study_resources(study)
-    assert "PAYLOAD SENT GiB" in output
-    assert "PAYLOAD RECEIVED GiB" in output
-    assert "5*" in output
-    assert "2*" in output
+    assert output.count("CPU work 1 core-h | Payload sent 5 GiB* | Payload received 2 MiB*") == 2
+    assert "Data gaps: message traffic incomplete" in output
 
 
 @pytest.mark.parametrize(
@@ -373,20 +371,22 @@ def test_fractional_cpu_capacity_and_gpu_hours_do_not_become_fractional_device_c
     participant["resource_utilization"]["cpu_consumed"]["cpu_seconds"] = 225
     output = render_job_resources(_job_summary(participant))
     assert _site_cell(output, "CPU VISIBLE") == "0.75"
-    assert _site_cell(output, "AVG CPU USED") == "0.12"
+    assert _site_cell(output, "AVG CORES") == "0.12"
     assert _site_cell(output, "GPU-h") == "0.5"
-    assert "CPU visible 0.75 core-h" in output
+    assert "CPU 0.75 core-h" in output
     assert "GPU: 1 GPUs" in render_job_resources(_job_summary(participant), participant)
 
 
 def test_positive_small_quantities_are_not_displayed_as_zero():
     participant = _participant()
-    participant["duration_seconds"] = 1
+    participant["duration_seconds"] = 0.001
     participant["resource_utilization"]["cpu_consumed"]["cpu_seconds"] = 1e-06
     output = render_job_resources(_job_summary(participant))
-    assert _site_cell(output, "AVG CPU USED") == "<0.01"
+    assert _site_cell(output, "TIME") == "1 ms"
+    assert _site_cell(output, "AVG CORES") == "<0.01"
+    assert _site_cell(output, "CPU WORK") == "<0.01 ms"
     assert _site_cell(output, "GPU-h") == "<0.01"
-    assert "CPU time used <0.01 core-h" in output
+    assert "CPU work <0.01 ms" in output
 
 
 def test_capacity_and_utilization_are_separate_in_job_tables_and_totals():
@@ -394,16 +394,16 @@ def test_capacity_and_utilization_are_separate_in_job_tables_and_totals():
     participant["resource_utilization"]["message_traffic"] = {"sent_bytes": 1, "received_bytes": 2}
     participant["issues"] = [issue for issue in participant["issues"] if issue["metric"] != "message_traffic"]
     output = render_job_resources(_job_summary(participant))
-    capacity, usage = output.split("Recorded resource utilization per participant")
+    capacity, usage = output.split("Recorded CPU work and payload traffic per participant")
     assert "CPU VISIBLE" in capacity
-    assert "AVG CPU USED" not in capacity
+    assert "AVG CORES" not in capacity
     assert "PAYLOAD SENT" not in capacity
-    assert "AVG CPU USED" in usage
-    capacity_totals, usage_totals = usage.split("Recorded resource utilization totals")
-    assert "Recorded capacity-time totals" in capacity_totals
-    assert "CPU time used" not in capacity_totals
-    assert "CPU time used" in usage_totals
-    assert "CPU visible" not in usage_totals
+    assert "AVG CORES" in usage
+    capacity_totals, usage_totals = usage.split("Recorded CPU work and payload traffic totals")
+    assert "Visible capacity over time totals" in capacity_totals
+    assert "CPU work " not in capacity_totals
+    assert "CPU work 1800 s | Payload sent 1 B | Payload received 2 B" in usage_totals
+    assert "core-h" not in usage_totals
 
 
 def test_large_native_integer_bytes_remain_in_json_when_display_is_unavailable():
@@ -434,12 +434,12 @@ def test_extreme_finite_cpu_values_do_not_publish_nonfinite_averages(cpu_seconds
 
     output = render_job_resources(summary)
 
-    assert _site_cell(output, "AVG CPU USED") == expected
+    assert _site_cell(output, "AVG CORES") == expected
     assert "inf" not in output
     assert summary["participants"][0]["resource_utilization"]["cpu_consumed"]["cpu_seconds"] == cpu_seconds
 
 
-@pytest.mark.parametrize("memory_bytes,table_value,detail", [(0, "0", "RAM: 0 GiB"), (None, "—", "RAM: —")])
+@pytest.mark.parametrize("memory_bytes,table_value,detail", [(0, "0", "0 GiB"), (None, "—", "—")])
 def test_memory_capacity_distinguishes_a_zero_limit_from_an_unavailable_observation(memory_bytes, table_value, detail):
     participant = _participant()
     if memory_bytes is None:
@@ -452,11 +452,11 @@ def test_memory_capacity_distinguishes_a_zero_limit_from_an_unavailable_observat
     output = render_job_resources(_job_summary(participant), participant)
 
     assert _site_cell(output, "MEM VISIBLE GiB-h") == table_value
-    assert detail in output
+    assert f"RAM visible at startup: {detail}" in output
 
 
 @pytest.mark.parametrize("duration", [None, 60])
-def test_selected_worker_totals_use_explicit_time_and_optional_duration(duration):
+def test_selected_site_shows_worker_capacity_time_without_repeating_totals(duration):
     participant = _participant()
     participant["resource_capacity"]["gpu"] = {"count": 0}
     participant["resource_time"] = {
@@ -473,6 +473,29 @@ def test_selected_worker_totals_use_explicit_time_and_optional_duration(duration
     other["participant_name"] = "site-2"
     summary["participants"].append(other)
     output = render_job_resources(summary, participant)
-    assert "GPUs available 1 GPU-h" in output
+    assert "Job coverage: 2/2 participants reported | showing site-1" in output
+    assert "site-2" not in output
+    assert "totals" not in output
+    assert _site_cell(output, "GPU-h") == "1"
     assert "GPU: 0 GPUs" in output
-    assert _site_cell(output, "AVG CPU USED") == ("—" if duration is None else "30")
+    assert _site_cell(output, "AVG CORES") == ("—" if duration is None else "30")
+
+
+def test_short_job_shows_cpu_work_and_payload_at_participant_scale():
+    site = _participant()
+    site["duration_seconds"] = 8.220539
+    site["resource_utilization"] = {
+        "cpu_consumed": {"cpu_seconds": 0.323454},
+        "message_traffic": {"sent_bytes": 13172, "received_bytes": 11412},
+    }
+    site["issues"].clear()
+    summary = _job_summary(site)
+    server = deepcopy(site)
+    server["resource_utilization"]["cpu_consumed"]["cpu_seconds"] = 0.490931
+    summary["participants"].append(_accepted_entry("server", "server", record=server))
+    output = render_job_resources(summary)
+    assert _site_cell(output, "CPU WORK") == "323 ms"
+    assert _site_cell(output, "CPU WORK", "server") == "491 ms"
+    assert _site_cell(output, "AVG CORES") == "0.04"
+    assert _site_cell(output, "PAYLOAD SENT") == "12.9 KiB"
+    assert _site_cell(output, "PAYLOAD RECEIVED") == "11.1 KiB"

@@ -20,6 +20,7 @@ them here. This module neither participates in federation nor dispatches events.
 Workers share the site's UID and filesystem; this is not a sandbox.
 """
 
+import errno
 import json
 import math
 import os
@@ -51,9 +52,10 @@ class TaskSupervisorOptions:
     worker_timeout: Optional[float] = None
     settlement_timeout: float = 10.0
     poll_interval: float = 0.05
+    poll_read_retry_timeout: float = 30.0
 
     def __post_init__(self):
-        for name in ("worker_timeout", "settlement_timeout", "poll_interval"):
+        for name in ("worker_timeout", "settlement_timeout", "poll_interval", "poll_read_retry_timeout"):
             value = getattr(self, name)
             if name == "worker_timeout" and value is None:
                 continue
@@ -62,10 +64,28 @@ class TaskSupervisorOptions:
                 or not isinstance(value, (int, float))
                 or not math.isfinite(value)
                 or value < 0
-                or (name != "worker_timeout" and value == 0)
+                or (name in ("settlement_timeout", "poll_interval") and value == 0)
             ):
-                bound = "nonnegative" if name == "worker_timeout" else "positive"
+                bound = "positive" if name in ("settlement_timeout", "poll_interval") else "nonnegative"
                 raise ValueError(f"invalid {name}: expected a finite {bound} number")
+
+
+class _PollReadPending(Exception):
+    """A transient artifact read must yield to the supervisor's next poll."""
+
+    def __init__(self, error, started):
+        self.error = error
+        self.started = started
+
+
+def _read_for_poll(reader):
+    started = time.monotonic()
+    try:
+        return reader()
+    except OSError as error:
+        if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+            raise
+        raise _PollReadPending(error, started) from error
 
 
 @dataclass(frozen=True)
@@ -437,47 +457,91 @@ class TaskSupervisor:
         return True
 
     def _wait(self, attempt, abort_signal, options, deadline_provider=None, *, parent_cleanup=False):
+        """Poll through transient artifact failures without restarting task deadlines."""
         deadline = None if options.worker_timeout is None else time.monotonic() + options.worker_timeout
+        caller_deadline = None
+        read_retry_deadline = None
+        last_read_error = None
+
+        def remaining_time():
+            execution_deadline = deadline
+            if caller_deadline is not None:
+                execution_deadline = caller_deadline if deadline is None else min(deadline, caller_deadline)
+            remaining = None if execution_deadline is None else execution_deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                self._cancel(attempt)
+                raise TimeoutError("task worker timed out")
+            return remaining
+
+        def completion_available():
+            return _read_for_poll(lambda: self._completion_available(attempt))
+
         while True:
             if self._aborted(attempt, abort_signal):
                 return self._cancel(attempt)
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if deadline_provider is not None:
-                caller_deadline = deadline_provider()
-                if caller_deadline is not None:
-                    if (
+            if read_retry_deadline is not None:
+                remaining_time()
+                if time.monotonic() >= read_retry_deadline:
+                    raise last_read_error from None
+            try:
+                if deadline_provider is not None:
+                    # Assignment happens only on a successful read. Keep the last
+                    # known deadline when the current markers cannot be read.
+                    caller_deadline = _read_for_poll(deadline_provider)
+                    if caller_deadline is not None and (
                         isinstance(caller_deadline, bool)
                         or not isinstance(caller_deadline, (int, float))
                         or not math.isfinite(caller_deadline)
                     ):
                         raise ValueError("caller execution deadline must be finite or None")
-                    caller_remaining = caller_deadline - time.monotonic()
-                    remaining = caller_remaining if remaining is None else min(remaining, caller_remaining)
-            if remaining is not None and remaining <= 0:
-                self._cancel(attempt)
-                raise TimeoutError("task worker timed out")
-            status = attempt.handle.poll()
-            if parent_cleanup and self._completion_available(attempt):
-                return status
-            if status.phase == TaskExecutionPhase.TERMINAL:
-                timeout = (
-                    options.settlement_timeout if remaining is None else min(options.settlement_timeout, remaining)
-                )
-                try:
-                    status = attempt.handle.wait_for_settlement(timeout=timeout)
-                except Exception as error:
-                    # Completion may have been published while the scheduler
-                    # wait was in progress. Preserve it before fencing failure.
-                    if parent_cleanup and self._completion_available(attempt):
+                if self._aborted(attempt, abort_signal):
+                    return self._cancel(attempt)
+                remaining = remaining_time()
+                status = attempt.handle.poll()
+                if parent_cleanup:
+                    available = completion_available()
+                    # Keep a readable completion when a slow poll crosses the
+                    # deadline. Failed read retries enforce deadlines below.
+                    if available:
                         return status
-                    if isinstance(error, TimeoutError):
-                        self._cancel(attempt)
-                    elif isinstance(error, TaskSettlementError):
-                        self._fence(attempt)
-                    raise
-                if parent_cleanup and self._completion_available(attempt):
-                    return status
-                return self._confirm_settlement(attempt, status)
+                if self._aborted(attempt, abort_signal):
+                    return self._cancel(attempt)
+                remaining = remaining_time()
+                if status.phase == TaskExecutionPhase.TERMINAL:
+                    timeout = (
+                        options.settlement_timeout if remaining is None else min(options.settlement_timeout, remaining)
+                    )
+                    try:
+                        status = attempt.handle.wait_for_settlement(timeout=timeout)
+                    except Exception as error:
+                        # Completion may have been published while the scheduler
+                        # wait was in progress. Preserve it before fencing failure.
+                        if parent_cleanup and completion_available():
+                            return status
+                        if isinstance(error, TimeoutError):
+                            self._cancel(attempt)
+                        elif isinstance(error, TaskSettlementError):
+                            self._fence(attempt)
+                        raise
+                    if parent_cleanup and completion_available():
+                        return status
+                    return self._confirm_settlement(attempt, status)
+            except _PollReadPending as pending:
+                if self._aborted(attempt, abort_signal):
+                    return self._cancel(attempt)
+                remaining = remaining_time()
+                last_read_error = pending.error
+                if read_retry_deadline is None:
+                    read_retry_deadline = pending.started + options.poll_read_retry_timeout
+                retry_remaining = read_retry_deadline - time.monotonic()
+                if retry_remaining <= 0:
+                    raise pending.error from None
+                remaining = retry_remaining if remaining is None else min(remaining, retry_remaining)
+            else:
+                # Only a complete successful polling pass starts a fresh grace
+                # period; successful reads before another failure do not reset it.
+                read_retry_deadline = None
+                last_read_error = None
             attempt.cancel_requested.wait(
                 options.poll_interval if remaining is None else min(options.poll_interval, remaining)
             )
