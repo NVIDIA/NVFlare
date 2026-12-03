@@ -23,7 +23,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from nvflare.apis.fl_constant import FLContextKey
-from nvflare.collab import FedBuffRecipe, FedBuffSimEnv
+from nvflare.collab import FedBuffRecipe, FedBuffSimEnv, collab
 from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_ENV, SIMULATION_PLAN_FILE, SimulationPlanRuntime
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
 from nvflare.recipe import SimEnv
@@ -181,9 +181,76 @@ def test_plan_with_a_non_fedbuff_job_is_rejected_before_launch(tmp_path):
         name="fedavg", min_clients=1, num_rounds=1, train_script=str(train_script), model=[[1.0]]
     )
     with patch.object(SimEnv, "deploy", autospec=True) as launch:
-        with pytest.raises(ValueError, match="run only FedBuff jobs; job 'fedavg' has no FedBuffWorkflow"):
+        with pytest.raises(ValueError, match="run only FedBuff jobs; job 'fedavg' does not run a FedBuffWorkflow"):
             recipe.run(_env(tmp_path))
     launch.assert_not_called()
+
+
+class _OtherServer:
+    @collab.main
+    def run(self):
+        return None
+
+
+def test_plan_with_an_unused_fedbuff_workflow_is_rejected_before_launch(monkeypatch, tmp_path):
+    # A FedBuffWorkflow registered as an auxiliary server object never runs, so it cannot consume the plan.
+    from nvflare.collab.recipe import CollabRecipe
+
+    workflow = _recipe(monkeypatch).server
+    recipe = CollabRecipe(
+        job_name="aux", server=_OtherServer(), client=_Client(), server_objects={"buffer": workflow}, min_clients=2
+    )
+    with patch.object(SimEnv, "deploy", autospec=True) as launch:
+        with pytest.raises(ValueError, match="job 'aux' does not run a FedBuffWorkflow"):
+            recipe.run(_env(tmp_path))
+    launch.assert_not_called()
+    assert recipe.finalize().job.min_clients == 2
+
+
+@pytest.mark.parametrize("value", [2, "2"])
+def test_meta_props_min_clients_is_capped_and_restored(monkeypatch, tmp_path, value):
+    # meta_props are written over min_clients, so the cap must apply to them too; the job
+    # validator accepts int-convertible strings there.
+    recipe = _recipe(monkeypatch)
+    job_config = recipe.finalize().job
+    job_config.meta_props = {"min_clients": value, "tag": "x"}
+    seen = {}
+    _run(recipe, _env(tmp_path, num_clients=1), lambda job: seen.update(meta=dict(job.job.meta_props)))
+    assert seen["meta"] == {"min_clients": 1, "tag": "x"}
+    assert job_config.meta_props == {"min_clients": value, "tag": "x"}
+
+
+@pytest.mark.parametrize(
+    "value,error", [(1_000_001, "min_clients 1000001 must be less than"), ("x", "invalid min_clients 'x'")]
+)
+def test_invalid_meta_props_min_clients_is_rejected_before_launch(monkeypatch, tmp_path, value, error):
+    recipe = _recipe(monkeypatch)
+    recipe.finalize().job.meta_props = {"min_clients": value}
+    with patch.object(SimEnv, "deploy", autospec=True) as launch:
+        with pytest.raises(ValueError, match=error):
+            recipe.run(_env(tmp_path, num_clients=2))
+    launch.assert_not_called()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_existing_simulator_env_is_kept_and_restored(monkeypatch, tmp_path, fail):
+    recipe = _recipe(monkeypatch)
+    job_config = recipe.finalize().job
+    job_config.simulator_env = {"OMP_NUM_THREADS": "1"}
+    seen = {}
+
+    def observe(job):
+        seen.update(job.job.simulator_env)
+        if fail:
+            raise RuntimeError("deploy failed")
+
+    if fail:
+        with pytest.raises(RuntimeError, match="deploy failed"):
+            _run(recipe, _env(tmp_path), observe)
+    else:
+        _run(recipe, _env(tmp_path), observe)
+    assert seen["OMP_NUM_THREADS"] == "1" and SIMULATION_PLAN_ENV in seen
+    assert job_config.simulator_env == {"OMP_NUM_THREADS": "1"}
 
 
 def test_failed_deployment_restores_state(monkeypatch, tmp_path):

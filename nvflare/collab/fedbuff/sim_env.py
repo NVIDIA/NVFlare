@@ -21,6 +21,7 @@ import tempfile
 from nvflare.apis.job_def import SERVER_SITE_NAME
 from nvflare.collab.fedbuff.recipe import FedBuffWorkflow
 from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_ENV, load_simulation_plan, validate_simulation_plan
+from nvflare.collab.runtime.controller import CollabController
 from nvflare.recipe.sim_env import SimEnv
 
 
@@ -40,30 +41,47 @@ class FedBuffSimEnv(SimEnv):
     def deploy(self, job):
         if self.simulation_plan is None:
             return super().deploy(job)
-        if not _has_fedbuff_workflow(job):
+        if not _runs_fedbuff_workflow(job):
             raise ValueError(
-                f"FedBuffSimEnv simulation plans run only FedBuff jobs; job '{job.name}' has no FedBuffWorkflow."
+                f"FedBuffSimEnv simulation plans run only FedBuff jobs; job '{job.name}' does not run a FedBuffWorkflow."
             )
         from nvflare.private.fed.server.job_meta_validator import MAX_CLIENTS
 
         job_config = job.job
         configured_min_clients = job_config.min_clients
-        if configured_min_clients > MAX_CLIENTS:
-            # Validate the configured value before the replay cap hides it, as the simulator did.
-            raise ValueError(f"min_clients {configured_min_clients} must be less than {MAX_CLIENTS}")
+        configured_meta_props = job_config.meta_props
+        configured_simulator_env = job_config.simulator_env
+        # meta_props are written after min_clients, so a min_clients there is the job's effective floor.
+        meta_min_clients = (configured_meta_props or {}).get("min_clients")
+        if meta_min_clients is not None:
+            # The job validator accepts any int-convertible value here, such as "2".
+            try:
+                meta_min_clients = int(meta_min_clients)
+            except (TypeError, ValueError):
+                raise ValueError(f"invalid min_clients {meta_min_clients!r} in meta_props") from None
+        for value in (configured_min_clients, meta_min_clients):
+            if value is not None and value > MAX_CLIENTS:
+                # Validate the configured value before the replay cap hides it, as the simulator did.
+                raise ValueError(f"min_clients {value} must be less than {MAX_CLIENTS}")
         fd, plan_path = tempfile.mkstemp(prefix="fedbuff_plan_", suffix=".json")  # owner-only file
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(self.simulation_plan, stream)
             # Only this job's simulator launch sees the variable; the parent environment is not changed.
-            job_config.simulator_env = {SIMULATION_PLAN_ENV: plan_path}
+            job_config.simulator_env = {**(configured_simulator_env or {}), SIMULATION_PLAN_ENV: plan_path}
             # Replay maps logical clients onto the simulated pool, so the job floor
             # cannot exceed that pool (the rule the simulator used to apply).
             job_config.min_clients = min(configured_min_clients, self.num_clients)
+            if meta_min_clients is not None:
+                job_config.meta_props = {
+                    **configured_meta_props,
+                    "min_clients": min(meta_min_clients, self.num_clients),
+                }
             return super().deploy(job)
         finally:
             job_config.min_clients = configured_min_clients
-            job_config.simulator_env = None
+            job_config.meta_props = configured_meta_props
+            job_config.simulator_env = configured_simulator_env
             os.remove(plan_path)
 
 
@@ -77,10 +95,15 @@ def _load_plan(value) -> dict | None:
     raise TypeError("simulation_plan must be a dictionary, a JSON file path, or None")
 
 
-def _has_fedbuff_workflow(job) -> bool:
-    # FedJob has no public accessor for an app's components; read its deploy map only here.
+def _runs_fedbuff_workflow(job) -> bool:
+    # The plan is consumed only by the server object the job's CollabController runs, so check
+    # that object, not every registered component. FedJob has no public accessor for an app's
+    # components; read its deploy map only here.
     server_app = getattr(job, "_deploy_map", {}).get(SERVER_SITE_NAME)
     if server_app is None:
         return False
-    components = server_app.get_app_config().components
-    return any(isinstance(component, FedBuffWorkflow) for component in components.values())
+    app_config = server_app.get_app_config()
+    controllers = [wf.controller for wf in app_config.workflows if isinstance(wf.controller, CollabController)]
+    return len(controllers) == 1 and isinstance(
+        app_config.components.get(controllers[0].server_obj_id), FedBuffWorkflow
+    )
