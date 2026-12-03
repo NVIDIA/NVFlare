@@ -54,7 +54,7 @@ class _InvocationDispatcher(ABC):
 
         Returns: the result from the single target, or None when no result is expected.
         """
-        waiter = ResultWaiter([target_name])
+        waiter = ResultWaiter([target_name], abort_signal=self.abort_signal)
         gcc = _SingleTargetCallContext(
             app=context.app,
             target_name=target_name,
