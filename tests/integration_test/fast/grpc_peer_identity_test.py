@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Live gRPC mTLS identity binding for both active driver implementations."""
+"""Live mTLS peer identity binding: gRPC (both active driver implementations) and the server's view of a client."""
 
 import asyncio
 import multiprocessing as mp
@@ -32,7 +32,7 @@ import pytest
 
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.core_cell import CoreCell
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
+from nvflare.fuel.f3.cellnet.defs import CellChannel, CellChannelTopic, MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.identity import CellIdentityResolver
 from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
@@ -63,7 +63,7 @@ def _write_pki(tmp_path, listener_cn):
         Identity(listener_cn), Identity("rootCA"), root_key, alternate_public, server_default_host="localhost"
     )
     client_key, client_public = generate_keys()
-    client_cert = generate_cert(Identity("site-1"), Identity("rootCA"), root_key, client_public)
+    client_cert = generate_cert(Identity("site-1", org="org_a"), Identity("rootCA"), root_key, client_public)
     values = {
         "rootCA.pem": serialize_cert(root_cert),
         "server.crt": serialize_cert(listener_cert),
@@ -92,7 +92,14 @@ def isolated_cell_registry():
         StatsPoolManager.pools.update(pools)
 
 
-def _run_server(root_url, pki, ready_q, stop_ev):
+def _report_heartbeat_peer_org(request):
+    from nvflare.private.fed.server.client_manager import ClientManager
+
+    origin = request.get_header(MessageHeaderKey.ORIGIN)
+    return Message(payload={"org": ClientManager._get_direct_peer_org(request, "site-1", origin)})
+
+
+def _run_server(root_url, pki, ready_q, stop_ev, connection_security="mtls"):
     server = None
     try:
         server = Cell(
@@ -103,10 +110,11 @@ def _run_server(root_url, pki, ready_q, stop_ev):
                 DriverParams.CA_CERT.value: pki["rootCA.pem"],
                 DriverParams.SERVER_CERT.value: pki["server.crt"],
                 DriverParams.SERVER_KEY.value: pki["server.key"],
-                DriverParams.CONNECTION_SECURITY.value: "mtls",
+                DriverParams.CONNECTION_SECURITY.value: connection_security,
             },
         )
         server.register_request_cb("identity", "echo", lambda request: Message(payload=request.payload))
+        server.register_request_cb(CellChannel.SERVER_MAIN, CellChannelTopic.HEART_BEAT, _report_heartbeat_peer_org)
         server.start()
         ready_q.put("ready")
         stop_ev.wait(30)
@@ -215,6 +223,63 @@ def test_active_grpc_mtls_requires_listener_cn(scheme, listener_cn, tmp_path, is
             assert not client.is_cell_connected("server")
             reply = client.send_request("identity", "echo", "server", Message(payload="hello"), timeout=3.0)
             assert reply.get_header(MessageHeaderKey.RETURN_CODE) != ReturnCode.OK
+    finally:
+        try:
+            if client:
+                client.stop()
+        finally:
+            stop_ev.set()
+            stop_processes(server)
+
+
+@pytest.mark.parametrize(
+    "scheme, connection_security, expected_org",
+    [
+        ("grpcs", "mtls", "org_a"),
+        ("agrpcs", "mtls", "org_a"),
+        ("stcp", "mtls", "org_a"),
+        ("satcp", "mtls", "org_a"),
+        ("https", "mtls", "org_a"),
+        ("grpcs", "tls", None),
+        ("stcp", "tls", None),
+    ],
+)
+def test_server_reads_client_org_from_heartbeat_connection(
+    scheme, connection_security, expected_org, tmp_path, isolated_cell_registry
+):
+    """The server can re-activate a client with its org: a direct mTLS heartbeat carries the client's certificate."""
+    pki = _write_pki(tmp_path, "server")
+    root_url = f"{scheme}://localhost:{_free_port()}"
+    ctx = mp.get_context("spawn")
+    ready_q, stop_ev = ctx.Queue(), ctx.Event()
+    server = ctx.Process(target=_run_server, args=(root_url, pki, ready_q, stop_ev, connection_security))
+    client = None
+    try:
+        server.start()
+        status = ready_q.get(timeout=20)
+        assert status == "ready", status
+
+        credentials = {
+            DriverParams.CA_CERT.value: pki["rootCA.pem"],
+            DriverParams.CONNECTION_SECURITY.value: connection_security,
+            DriverParams.CONNECT_TIMEOUT.value: 3.0,
+        }
+        if connection_security == "mtls":
+            credentials[DriverParams.CLIENT_CERT.value] = pki["client.crt"]
+            credentials[DriverParams.CLIENT_KEY.value] = pki["client.key"]
+        client = Cell("site-1", root_url, secure=True, credentials=credentials, auth_identity_map={"server": "server"})
+        client.start()
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not client.is_cell_connected("server"):
+            time.sleep(0.05)
+        assert client.is_cell_connected("server")
+
+        reply = client.send_request(
+            CellChannel.SERVER_MAIN, CellChannelTopic.HEART_BEAT, "server", Message(payload="hb"), timeout=5.0
+        )
+
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
+        assert reply.payload == {"org": expected_org}
     finally:
         try:
             if client:
