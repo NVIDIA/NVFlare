@@ -50,6 +50,35 @@ Command Usage
                                 max number of clients
         --end_run_for_all     flag to indicate if running END_RUN event for all clients
 
+Worker failures and finalization
+===============================
+
+A worker startup, communication, or uncaught execution exception marks that site
+as failed. Healthy sites keep their execution slots in both shutdown modes.
+These worker failures include exceptions that do not explicitly raise
+``FATAL_SYSTEM_ERROR``. The simulator returns exit code 2 for a client failure
+when the server workflow could not finish; a completed server workflow retains
+its existing success policy.
+
+With ``--end_run_for_all``, a nonfatal worker reply confirming END_RUN starts
+finalization. A fatal reply confirming END_RUN completes shutdown for that site
+only. Each remaining site gets one END_RUN attempt, including failed sites whose
+previous workers were confirmed to have exited. A failed site whose worker already
+acknowledged successful END_RUN is finalized and is not launched again. A failed
+END_RUN is recorded without repeated retries. A site whose worker could not be
+reaped is excluded from further launches, including END_RUN, to prevent overlapping
+workers with the same identity. Successful finalization does not clear an earlier
+worker failure.
+
+END_RUN handlers must complete required finalization work before returning. When
+delegating a write to another thread, wait for it to finish and report failure by
+raising in the handler or calling ``system_panic()`` with the handler's supplied
+FLContext. A panic on another thread using an independent FLContext cannot be
+distinguished from an unrelated background-monitor failure and does not invalidate
+an otherwise successful shutdown. Work left running after the handler returns
+may fail after acknowledgment; shutdown acknowledgment does not guarantee that
+such detached work completed.
+
 
 *****************
 Command examples

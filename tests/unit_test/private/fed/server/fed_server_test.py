@@ -12,23 +12,51 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 from contextlib import nullcontext
+from threading import Lock
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 
-from nvflare.apis.fl_constant import ConnPropKey, RunProcessKey, SecureTrainConst
+from nvflare.apis.client import Client, ClientPropKey
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import (
+    ConnPropKey,
+    FLContextKey,
+    RunProcessKey,
+    SecureTrainConst,
+    ServerCommandKey,
+    ServerCommandNames,
+)
+from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_launcher_spec import JobReturnCode
 from nvflare.apis.shareable import Shareable
+from nvflare.apis.utils.event import fire_event_to_components
+from nvflare.app_opt.confidential_computing.cc_manager import CC_INFO, CC_NAMESPACE, CC_TOKEN, CCManager
 from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.common.exit_codes import ProcessExitCode
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import CellChannelTopic, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
 from nvflare.fuel.f3.cellnet.identity import ADMIN_LISTENER_KEY
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
-from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, ClientRegMsgKey, JobOutcomeMsgKey, new_cell_message
+from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
+from nvflare.fuel.utils.admin_name_utils import new_admin_client_name
+from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
+from nvflare.private.defs import (
+    CellChannel,
+    CellMessageHeaderKeys,
+    ClientRegMsgKey,
+    ClientType,
+    JobOutcomeMsgKey,
+    new_cell_message,
+)
 from nvflare.private.fed.authenticator import MISSING_CLIENT_FQCN
+from nvflare.private.fed.server.auth_registry import NonRegularAuthRegistry
+from nvflare.private.fed.server.client_manager import ClientManager
 from nvflare.private.fed.server.fed_server import BaseServer, FederatedServer
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
 from nvflare.private.fed.server.server_engine import ServerEngine
@@ -37,6 +65,284 @@ from nvflare.private.fed.server.server_state import DEFAULT_SERVICE_SESSION_ID, 
 
 def assert_client_outcome_unresolved(job_runner):
     job_runner.resolve_client_outcome.assert_not_called()
+
+
+@pytest.fixture(scope="module")
+def auth_identity():
+    private_key, public_key = generate_keys()
+    cert = generate_cert(Identity("server"), Identity("server"), private_key, public_key)
+    return SimpleNamespace(cert=cert), private_key
+
+
+@pytest.fixture
+def auth_server(auth_identity):
+    identity, private_key = auth_identity
+    server = object.__new__(FederatedServer)
+    server.logger = MagicMock()
+    server.cell = SimpleNamespace(
+        get_fqcn=lambda: "server",
+        core_cell=SimpleNamespace(communicator=SimpleNamespace(local_endpoint=Endpoint("server"))),
+    )
+    server.client_manager = SimpleNamespace(clients={})
+    server._get_id_asserter = lambda: identity
+    return server, private_key
+
+
+@pytest.mark.parametrize("client_name", ["site-1", "site-2"])
+def test_registration_event_receives_client_name_from_request(client_name):
+    server = object.__new__(FederatedServer)
+    server.logger = MagicMock()
+    server.engine = MagicMock()
+    context = FLContext()
+    server.engine.new_context.return_value = nullcontext(context)
+    server._ready_for_registration = MagicMock(return_value=None)
+    server.client_manager = MagicMock()
+    server.client_manager.authenticate.return_value = None
+    server._generate_reply = MagicMock(return_value="registration reply")
+
+    def check_registration_event(event_type, fl_ctx):
+        if event_type == EventType.CLIENT_REGISTER_RECEIVED:
+            assert fl_ctx.get_prop_detail(FLContextKey.CLIENT_NAME) == {
+                "value": client_name,
+                "private": True,
+                "sticky": False,
+            }
+
+    server.engine.fire_event.side_effect = check_registration_event
+    request = new_cell_message(
+        {CellMessageHeaderKeys.CLIENT_NAME: client_name, CellMessageHeaderKeys.CLIENT_TYPE: ClientType.REGULAR},
+        Shareable(),
+    )
+
+    assert server.register_client(request) == "registration reply"
+    server.engine.fire_event.assert_any_call(EventType.CLIENT_REGISTER_RECEIVED, fl_ctx=context)
+
+
+@pytest.mark.parametrize("stage", ["verification", "issuance"])
+@pytest.mark.parametrize("failure", [RuntimeError, TimeoutError])
+def test_registration_rejects_unexpected_cc_exceptions(stage, failure, caplog):
+    site = "cc-client"
+    context = FLContext()
+    context.set_prop(FLContextKey.SECURE_MODE, True)
+    manager = CCManager([], [], cc_enabled_sites=[site])
+    verifier = MagicMock()
+    verifier.verify_for_site.return_value = True
+    manager.cc_verifiers = {"test": verifier}
+    issuer = MagicMock()
+    manager.cc_issuers = {issuer: 3600}
+    if stage == "verification":
+        verifier.verify_for_site.side_effect = failure("sensitive-provider-detail")
+    else:
+        issuer.generate_with_retry.side_effect = failure("sensitive-provider-detail")
+
+    server = object.__new__(FederatedServer)
+    server.logger = logging.getLogger(__name__)
+    server.engine = MagicMock()
+    server.engine.new_context.return_value = nullcontext(context)
+    server.engine.fire_event.side_effect = lambda event, fl_ctx: fire_event_to_components(event, [manager], fl_ctx)
+    server._ready_for_registration = MagicMock(return_value=None)
+    server.reg_lock = Lock()
+    server.name_to_reg = {site: object()}
+    server.client_manager = MagicMock()
+    server.client_manager.authenticate.return_value = Client(site, "registration-token")
+    server.sign_auth_token = MagicMock(return_value="signature")
+    server.project_name = "test-project"
+    server.tokens = {}
+    server.admin_server = None
+    server.server_state = SimpleNamespace(ssid="test-session")
+
+    peer = FLContext()
+    peer.set_prop(CC_INFO, {site: [{CC_NAMESPACE: "test", CC_TOKEN: "test-evidence"}]})
+    payload = Shareable()
+    payload.set_peer_context(peer)
+    request = new_cell_message(
+        {
+            MessageHeaderKey.ORIGIN: site,
+            CellMessageHeaderKeys.CLIENT_NAME: site,
+            CellMessageHeaderKeys.CLIENT_TYPE: ClientType.REGULAR,
+        },
+        payload,
+    )
+
+    reply = server.register_client(request)
+
+    verifier.verify_for_site.assert_called_once_with("test-evidence", site)
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+    server.client_manager.authenticate.assert_not_called()
+    server.sign_auth_token.assert_not_called()
+    assert not server.tokens
+    if stage == "verification":
+        issuer.generate_with_retry.assert_not_called()
+        diagnostic = "CC verifier test"
+    else:
+        issuer.generate_with_retry.assert_called_once()
+        diagnostic = "CC token generation"
+    assert f"{diagnostic} raised {failure.__name__} for site {site}" in caplog.messages
+    for sensitive in ("sensitive-provider-detail", "test-evidence"):
+        assert sensitive not in caplog.text
+        assert sensitive not in str(reply.headers)
+        assert sensitive not in str(reply.payload)
+
+
+@pytest.fixture
+def parent_command_server():
+    server = FederatedServer.__new__(FederatedServer)
+    server.logger = MagicMock()
+    server.lock = Lock()
+    client = Client("site-1", "test-token")
+    server.client_manager = SimpleNamespace(clients={client.token: client})
+    server.engine = MagicMock()
+    server.engine.run_processes = {"job-a": {RunProcessKey.PARTICIPANTS: server.client_manager.clients}}
+    server.engine.exception_run_processes = {}
+    server._set_job_aborted = MagicMock()
+    return server
+
+
+def _parent_command(origin, peer, command=ServerCommandNames.GET_CLIENTS, job_id="job-a", execution_error=False):
+    request = new_cell_message(
+        {
+            MessageHeaderKey.ORIGIN: origin,
+            MessageHeaderKey.TOPIC: command,
+            CellMessageHeaderKeys.JOB_ID: job_id,
+            CellMessageHeaderKeys.CLIENT_NAME: "site-1",
+            CellMessageHeaderKeys.TOKEN: "test-token",
+        },
+        {"execution_error": execution_error},
+    )
+    if peer:
+        request.set_prop(MessagePropKey.ENDPOINT, Endpoint(peer))
+    return request
+
+
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize(
+    "site,origin,peer,full_clients",
+    [
+        ("site-1", "server.job-a", "server.job-a", True),
+        ("site-1", "site-1.job-a", "site-1.job-a", False),
+        ("site-1", "site-1.job-a", "site-1", False),
+        ("relay.site-1", "relay.site-1.job-a", "relay.site-1", False),
+        ("relay.site-1", "relay.site-1.job-a", "relay", False),
+    ],
+)
+def test_parent_get_clients_preserves_role_and_job_presence(
+    parent_command_server, site, origin, peer, full_clients, active
+):
+    server = parent_command_server
+    server.client_manager.clients["test-token"].set_fqcn(site)
+    if not active:
+        server.engine.run_processes.clear()
+
+    reply = server._listen_command(_parent_command(origin, peer))
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    assert reply.payload[ServerCommandKey.JOB_ID] == "job-a"
+    clients = reply.payload[ServerCommandKey.CLIENTS]
+    if not active:
+        assert clients is None
+    elif full_clients:
+        assert clients is server.client_manager.clients
+    else:
+        assert clients == {}
+
+
+@pytest.mark.parametrize(
+    "origin,peer,job_id",
+    [
+        ("site-1.job-b", "site-1.job-b", "job-a"),
+        ("server.job-b", "server.job-b", "job-a"),
+        ("site-1", "site-1", "job-a"),
+        ("server.job-a", "site-1.job-a", "job-a"),
+        ("server.job-a", "server.job-b", "job-a"),
+        ("server", "site-1", "job-a"),
+        ("site-1.job-b.job-a", "site-1.job-b", "job-a"),
+        ("server.job-a", None, "job-a"),  # e.g. a bulk item without transport metadata
+        (None, "server.job-a", "job-a"),
+        (42, "server.job-a", "job-a"),
+        ("server.job-a", "server.job-a", None),
+        ("server.job-a", "server.job-a", ["job-a"]),
+        ("server.job-a.child", "server.job-a.child", "job-a.child"),
+    ],
+)
+@pytest.mark.parametrize(
+    "command", [ServerCommandNames.GET_CLIENTS, ServerCommandNames.UPDATE_RUN_STATUS, ServerCommandNames.HEARTBEAT]
+)
+def test_parent_commands_reject_wrong_job_or_peer_without_side_effects(
+    parent_command_server, origin, peer, job_id, command
+):
+    server = parent_command_server
+
+    reply = server._listen_command(_parent_command(origin, peer, command, job_id, execution_error=True))
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+    assert reply.payload is None
+    assert set(server.engine.run_processes["job-a"]) == {RunProcessKey.PARTICIPANTS}
+    assert server.engine.exception_run_processes == {}
+    server.engine.abort_app_on_server.assert_not_called()
+    server._set_job_aborted.assert_not_called()
+
+
+@pytest.mark.parametrize("command", [ServerCommandNames.UPDATE_RUN_STATUS, ServerCommandNames.HEARTBEAT])
+def test_client_job_cannot_report_server_job_lifecycle(parent_command_server, command):
+    reply = parent_command_server._listen_command(_parent_command("site-1.job-a", "site-1.job-a", command))
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+    assert set(parent_command_server.engine.run_processes["job-a"]) == {RunProcessKey.PARTICIPANTS}
+    parent_command_server.engine.abort_app_on_server.assert_not_called()
+
+
+@pytest.mark.parametrize("header", [CellMessageHeaderKeys.CLIENT_NAME, CellMessageHeaderKeys.TOKEN])
+def test_client_job_lookup_requires_registered_identity(parent_command_server, header):
+    request = _parent_command("site-1.job-a", "site-1.job-a")
+    request.set_header(header, "unknown")
+
+    reply = parent_command_server._listen_command(request)
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+    assert reply.payload is None
+
+
+def test_parent_rejects_unknown_command(parent_command_server):
+    request = _parent_command("server.job-a", "server.job-a", command="unknown")
+
+    reply = parent_command_server._listen_command(request)
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.INVALID_REQUEST
+    parent_command_server.engine.abort_app_on_server.assert_not_called()
+
+
+@pytest.mark.parametrize("execution_error", [False, True])
+def test_server_job_can_update_its_own_status(parent_command_server, execution_error):
+    server = parent_command_server
+    request = _parent_command(
+        "server.job-a", "server.job-a", ServerCommandNames.UPDATE_RUN_STATUS, execution_error=execution_error
+    )
+
+    reply = server._listen_command(request)
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    info = server.engine.run_processes["job-a"]
+    assert info[RunProcessKey.PROCESS_FINISHED] is True
+    assert info.get(RunProcessKey.PROCESS_EXE_ERROR, False) is execution_error
+    assert ("job-a" in server.engine.exception_run_processes) is execution_error
+
+
+@pytest.mark.parametrize("origin", ["server.job-a", "server"])
+@pytest.mark.parametrize("active", [True, False])
+def test_parent_accepts_server_job_and_simulator_self_heartbeat(parent_command_server, origin, active):
+    server = parent_command_server
+    if not active:
+        server.engine.run_processes.clear()
+
+    reply = server._listen_command(_parent_command(origin, origin, ServerCommandNames.HEARTBEAT))
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    if active:
+        server.engine.abort_app_on_server.assert_not_called()
+        server._set_job_aborted.assert_not_called()
+    else:
+        server.engine.abort_app_on_server.assert_called_once_with("job-a")
+        server._set_job_aborted.assert_called_once_with("job-a")
 
 
 class _TestServer(BaseServer):
@@ -371,25 +677,141 @@ class TestFederatedServer:
 
         assert server._resolve_client_fqcn_for_auth("site-a", "token-a") == MISSING_CLIENT_FQCN
 
-    def test_non_secure_server_registers_transit_header_sanitizer(self):
+    @pytest.mark.parametrize(
+        "origin,accepted",
+        [
+            ("server.job-a", True),
+            ("server.job-a.child", True),
+            ("server.ws_transfer_job-a", True),
+            ("server", False),
+            ("server.job-b", False),
+            ("server.ws_transfer_job-b", False),
+            ("server.ws_transfer_job-a_suffix", False),
+        ],
+    )
+    def test_server_job_token_only_authenticates_its_own_cells(self, auth_server, origin, accepted):
+        server, private_key = auth_server
+        request = new_cell_message(
+            {
+                MessageHeaderKey.ORIGIN: origin,
+                MessageHeaderKey.DESTINATION: "server",
+                CellMessageHeaderKeys.CLIENT_NAME: "server_job",
+                CellMessageHeaderKeys.TOKEN: "job-a",
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content("server_jobjob-a", private_key),
+            },
+            None,
+        )
+        request.set_prop(MessagePropKey.ENDPOINT, Endpoint(origin))
+        reply = server._validate_auth_headers(request)
+        if accepted:
+            assert reply is None
+        else:
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+    @pytest.mark.parametrize(
+        "name,token,origin,peer,accepted",
+        [
+            ("server", "server", "server", "local", True),
+            ("server", "server", "server", "server", False),
+            ("server", "server", "server", "site-a", False),
+            ("server", "server", "server", "relay-1", False),
+            ("server", "server", "server", None, False),
+            ("server", "server", "server.job-a", "local", False),
+            ("site-a", "unknown", "server", "relay-1", False),
+            ("site-a", "registered", "server", "site-a", False),
+        ],
+    )
+    def test_parent_identity_requires_the_local_server_endpoint(self, auth_server, name, token, origin, peer, accepted):
+        server, private_key = auth_server
+        if token == "registered":
+            client = Client(name, token)
+            client.set_fqcn("server")
+            server.client_manager.clients[token] = client
+        request = new_cell_message(
+            {
+                MessageHeaderKey.ORIGIN: origin,
+                MessageHeaderKey.DESTINATION: "server.job-a",
+                CellMessageHeaderKeys.CLIENT_NAME: name,
+                CellMessageHeaderKeys.TOKEN: token,
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(name + token, private_key),
+            },
+            None,
+        )
+        if peer:
+            endpoint = server.cell.core_cell.communicator.local_endpoint if peer == "local" else Endpoint(peer)
+            request.set_prop(MessagePropKey.ENDPOINT, endpoint)
+        reply = server._validate_auth_headers(request)
+        if accepted:
+            assert reply is None
+        else:
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+    @pytest.mark.parametrize(
+        "name,origin,peer",
+        [
+            ("site-a", "site-a", "site-a"),
+            ("site-a", "relay-1.site-a", "relay-1"),
+            ("lead@test.org", "admin", "admin"),
+        ],
+    )
+    def test_delegated_tls_authentication_cannot_claim_the_parent(self, auth_server, name, origin, peer):
+        server, private_key = auth_server
+        server.client_manager = ClientManager()
+        if origin == "admin":
+            origin = peer = new_admin_client_name()
+            server._non_regular_auth_clients = NonRegularAuthRegistry()
+            server._non_regular_auth_clients.register(name, "delegated", origin, Endpoint(peer))
+        request = new_cell_message(
+            {
+                MessageHeaderKey.CHANNEL: CellChannel.SERVER_MAIN,
+                MessageHeaderKey.TOPIC: CellChannelTopic.HEART_BEAT,
+                MessageHeaderKey.ORIGIN: origin,
+                MessageHeaderKey.DESTINATION: "server",
+                CellMessageHeaderKeys.CLIENT_NAME: name,
+                CellMessageHeaderKeys.TOKEN: "delegated",
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(name + "delegated", private_key),
+            },
+            None,
+        )
+        request.set_prop(MessagePropKey.ENDPOINT, Endpoint(peer))
+        assert request.get_prop(MessagePropKey.COMMON_NAME) is None
+        assert server._validate_auth_headers(request) is None
+        if name == "site-a":
+            assert server.client_manager.heartbeat("delegated", name, origin, FLContext()) is True
+            assert server.client_manager.clients["delegated"].get_fqcn() == origin
+        request.set_header(MessageHeaderKey.ORIGIN, "server")
+        reply = server._validate_auth_headers(request)
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+    @pytest.mark.parametrize("secure", [False, True])
+    def test_server_registers_auth_or_transit_filter_and_secure_disconnect_cleanup(self, secure):
         server = object.__new__(FederatedServer)
         server.lock = MagicMock()
         server.cell = MagicMock()
         server.engine = MagicMock()
         server._register_cellnet_cbs = MagicMock()
+        server._non_regular_auth_clients = NonRegularAuthRegistry()
 
         with patch("nvflare.private.fed.server.fed_server.BaseServer.deploy"):
             server.deploy(
                 args=MagicMock(),
                 grpc_args={"service": {"target": "localhost:8002"}},
-                secure_train=False,
+                secure_train=secure,
             )
 
         server.cell.core_cell.add_incoming_filter.assert_called_once_with(
             channel="*",
             topic="*",
-            cb=server._strip_peer_transit_headers,
+            cb=server._validate_auth_headers if secure else server._strip_peer_transit_headers,
         )
+        if secure:
+            monitor = server.cell.core_cell.communicator.register_monitor.call_args.args[0]
+            peer = Endpoint("relay-1")
+            monitor.register("relay-1", "live", peer.name, peer)
+            assert monitor.resolve("relay-1", "live") == peer.name
+            peer.state = EndpointState.DISCONNECTED
+            monitor.state_change(peer)
+            assert monitor.resolve("relay-1", "live") is None
 
     def test_create_job_cell_allows_missing_server_config_for_non_secure_cell(self):
         server = object.__new__(FederatedServer)
@@ -809,6 +1231,45 @@ class TestFederatedServer:
             assert "disabled" in result.get_header(MessageHeaderKey.ERROR)
             assert "token" not in server.client_manager.clients
 
+    def test_heartbeat_after_restart_restores_org_from_direct_mtls_peer(self):
+        with patch("nvflare.private.fed.server.fed_server.ServerEngine"):
+            server = FederatedServer(
+                project_name="project_name",
+                min_num_clients=1,
+                max_num_clients=10,
+                cmd_modules=None,
+                heart_beat_timeout=600,
+                args=MagicMock(),
+                secure_train=False,
+                snapshot_persistor=MagicMock(),
+            )
+            server.server_state = HotState()
+            private_key, public_key = generate_keys()
+            cert = generate_cert(Identity("site-a", org="org_a"), Identity("root"), private_key, public_key)
+            connection = MagicMock()
+            connection.connector.params = {DriverParams.SCHEME.value: "grpcs"}
+            connection.get_conn_properties.return_value = {
+                DriverParams.PEER_CERT.value: cert.public_bytes(serialization.Encoding.DER)
+            }
+            request = new_cell_message(
+                {
+                    MessageHeaderKey.ORIGIN: "site-a",
+                    CellMessageHeaderKeys.TOKEN: "token-from-before-restart",
+                    CellMessageHeaderKeys.SSID: "ssid",
+                    CellMessageHeaderKeys.CLIENT_NAME: "site-a",
+                    CellMessageHeaderKeys.PROJECT_NAME: "project_name",
+                    CellMessageHeaderKeys.JOB_IDS: [],
+                },
+                Shareable(),
+            )
+            request.set_prop(MessagePropKey.ENDPOINT, Endpoint("site-a"))
+            request.set_prop(MessagePropKey.CONNECTION, connection)
+
+            server.client_heartbeat(request)
+
+            client = server.client_manager.clients["token-from-before-restart"]
+            assert client.get_prop(ClientPropKey.ORG) == "org_a"
+
     def test_process_job_failure_compatibility_entry_point(self):
         server = object.__new__(FederatedServer)
         server.process_job_outcome = MagicMock()
@@ -1036,6 +1497,48 @@ class TestFederatedServer:
             assert result.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
             server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job-1", "site-1")
 
+    def test_process_job_outcome_binds_resource_report_to_authenticated_client(self):
+        with patch("nvflare.private.fed.server.fed_server.ServerEngine"):
+            server = FederatedServer(
+                project_name="project_name",
+                min_num_clients=1,
+                max_num_clients=10,
+                cmd_modules=None,
+                heart_beat_timeout=600,
+                args=MagicMock(),
+                secure_train=False,
+                snapshot_persistor=MagicMock(),
+            )
+            server.client_manager.is_from_authorized_client = MagicMock(return_value=True)
+            client = MagicMock()
+            client.name = "site-1"
+            server.client_manager.clients = {"token-1": client}
+            server.engine.job_runner.is_client_outcome_pending.return_value = True
+            server.engine.job_runner.accept_client_resource_report.return_value = "accepted"
+            report = {JobOutcomeMsgKey.PARTICIPANT_SUMMARY: b"{}"}
+            request = new_cell_message(
+                {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "spoofed-name"},
+                {
+                    JobOutcomeMsgKey.JOB_ID: "job-1",
+                    JobOutcomeMsgKey.CODE: 0,
+                    JobOutcomeMsgKey.REASON: "",
+                    JobOutcomeMsgKey.RESOURCE_REPORT: report,
+                },
+            )
+
+            reply = server.process_job_outcome(request)
+
+            server.engine.job_runner.accept_client_resource_report.assert_called_once_with("job-1", "site-1", report)
+            assert reply.payload == {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: "accepted"}
+
+            server.engine.job_runner.resolve_client_outcome.reset_mock()
+            server.engine.job_runner.accept_client_resource_report.side_effect = RuntimeError("write failed")
+            reply = server.process_job_outcome(request)
+
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+            assert reply.payload == {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: "server_error"}
+            server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job-1", "site-1")
+
     def test_notify_dead_client_fails_barrier_only_job(self):
         server = object.__new__(FederatedServer)
         server.logger = MagicMock()
@@ -1087,3 +1590,59 @@ class TestGetValidatedSiteConfig:
         s = Shareable()
         s[ClientRegMsgKey.SITE_CONFIG] = site_config
         assert self._call(s) == site_config
+
+
+@pytest.mark.parametrize("origin", ["site-a", "relay-1.site-a", "site-a.job"])
+def test_unmapped_signed_token_cannot_authorize_application_traffic(auth_server, origin):
+    server, private_key = auth_server
+    request = new_cell_message(
+        {
+            MessageHeaderKey.ORIGIN: origin,
+            MessageHeaderKey.DESTINATION: "server.job-a",
+            MessageHeaderKey.CHANNEL: "collab",
+            CellMessageHeaderKeys.CLIENT_NAME: "site-a",
+            CellMessageHeaderKeys.TOKEN: "unmapped",
+            CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content("site-aunmapped", private_key),
+        },
+        None,
+    )
+    request.set_prop(MessagePropKey.ENDPOINT, Endpoint(origin))
+    reply = server._validate_auth_headers(request)
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
+@pytest.mark.parametrize("disconnected", [False, True])
+def test_registration_reply_retains_live_token_or_rejects_disconnected_transport(disconnected):
+    server = object.__new__(FederatedServer)
+    server.logger = MagicMock()
+    server.engine = MagicMock()
+    context = FLContext()
+    server.engine.new_context.return_value = nullcontext(context)
+    server._ready_for_registration = MagicMock(return_value=None)
+    server.client_manager = MagicMock()
+    client = Client("relay-1", "proposed-token")
+    client.set_fqcn("relay-1")
+    server.client_manager.authenticate.return_value = client
+    server.server_state = SimpleNamespace(ssid="session")
+    server.sign_auth_token = MagicMock(return_value="signature")
+    server._generate_reply = lambda headers, payload, fl_ctx: payload
+    server._non_regular_auth_clients = NonRegularAuthRegistry()
+    peer = Endpoint("relay-1")
+    server._non_regular_auth_clients.register("relay-1", "live-token", "relay-1", peer)
+    if disconnected:
+        peer.state = EndpointState.DISCONNECTED
+        server._non_regular_auth_clients.state_change(peer)
+    request = new_cell_message(
+        {CellMessageHeaderKeys.CLIENT_NAME: "relay-1", CellMessageHeaderKeys.CLIENT_TYPE: ClientType.RELAY}, Shareable()
+    )
+    request.set_prop(MessagePropKey.ENDPOINT, peer)
+    result = server.register_client(request)
+    if disconnected:
+        assert result.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+        server.sign_auth_token.assert_not_called()
+        assert server._non_regular_auth_clients.resolve("relay-1", "live-token") is None
+        return
+    assert result[CellMessageHeaderKeys.TOKEN] == "live-token"
+    server.sign_auth_token.assert_called_once_with("relay-1", "live-token")
+    assert server._non_regular_auth_clients.resolve("relay-1", "live-token") == "relay-1"
+    assert server._non_regular_auth_clients.resolve("relay-1", "proposed-token") is None

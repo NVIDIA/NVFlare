@@ -34,7 +34,6 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.np.constants import NPConstants
 from nvflare.app_common.statistics.statisitcs_objects_decomposer import fobs_registration
-from nvflare.app_common.task_launcher.process_launcher import ProcessTaskLauncher
 from nvflare.fuel.utils import fobs
 from nvflare.private.fed.task_worker import (
     ContextProperty,
@@ -42,7 +41,9 @@ from nvflare.private.fed.task_worker import (
     IncompleteTaskArtifactError,
     read_bootstrap,
 )
-from tests.task_worker_test_utils import _identity, _live, _stage, _wait_until, _workspace
+from tests.local_task_launcher import ProcessTaskLauncher
+from tests.process_launcher_test_utils import _wait_for_file
+from tests.task_worker_test_utils import _identity, _live, _stage, _workspace
 
 
 def _run_process(bootstrap_path, extra_env=None):
@@ -60,7 +61,7 @@ def _run_process(bootstrap_path, extra_env=None):
         "import os,sys;"
         f"log=open({str(log_path)!r},'w');"
         "os.dup2(log.fileno(),1);os.dup2(log.fileno(),2);"
-        f"sys.argv=['worker','--bootstrap',{bootstrap_path!r},'--parent_pid',{str(os.getpid())!r}];"
+        f"sys.argv=['worker','--bootstrap',{bootstrap_path!r},'--execution_scope','native'];"
         "from nvflare.private.fed.app.client.task_worker_process import main;main()"
     )
     request = TaskLaunchRequest(
@@ -463,8 +464,8 @@ def test_launcher_preserves_descendant_shutdown_windows(tmp_path, shutdown):
             "nvflare.private.fed.app.client.task_worker_process",
             "--bootstrap",
             path,
-            "--parent_pid",
-            str(os.getpid()),
+            "--execution_scope",
+            "native",
         ),
         environment=env,
         cwd=repo_root,
@@ -476,7 +477,7 @@ def test_launcher_preserves_descendant_shutdown_windows(tmp_path, shutdown):
         error.handle.cancel()
         raise
     try:
-        _wait_until(ready.exists)
+        _wait_for_file(ready)
         try:
             child = psutil.Process(int(ready.read_text()))
         except psutil.NoSuchProcess:

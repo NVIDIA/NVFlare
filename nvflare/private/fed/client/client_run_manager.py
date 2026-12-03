@@ -99,8 +99,8 @@ class ClientRunManager(ClientEngineExecutorSpec, StreamableEngine):
             self.handlers = []
 
         # get job meta!
-        client_config = client.client_args
-        fqsn = client_config.get("fqsn", client.client_name)
+        client_config = client.client_args if client else {}
+        fqsn = client_config.get("fqsn", client.client_name if client else client_name)
         is_leaf = client_config.get("is_leaf", True)
 
         job_ctx_props = self.create_job_processing_context_properties(workspace, job_id)
@@ -240,6 +240,10 @@ class ClientRunManager(ClientEngineExecutorSpec, StreamableEngine):
             )
         else:
             return {}
+
+    def get_stream_peer_origin(self, site_name: str, fl_ctx: FLContext) -> str | None:
+        target = self._get_aux_msg_target(site_name)
+        return AuxRunner._get_target_fqcn(target, fl_ctx) if target is not None else None
 
     def _get_aux_msg_target(self, name: str):
         if name.lower() == SiteType.SERVER_PARENT:

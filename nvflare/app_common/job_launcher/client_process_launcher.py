@@ -12,16 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+
 from nvflare.app_common.job_launcher.process_launcher import ProcessJobLauncher
-from nvflare.job_config.task_execution import validate_process_task_resources
-from nvflare.utils.job_launcher_utils import generate_client_command, get_cj_resource_spec, has_cj_resource_spec
+from nvflare.private.fed.client.task_runtime import JobLaunchOptions
+from nvflare.utils.job_launcher_utils import generate_client_command
 
 
 class ClientProcessJobLauncher(ProcessJobLauncher):
+    def _task_coordinator_options(self, job_meta, fl_ctx):
+        """Keep CP-host coordinators CPU-only and reject unenforceable budgets."""
+        from nvflare.private.fed.client.task_execution_policy import GPU_ENVIRONMENT_NAMES
+        from nvflare.utils.job_launcher_utils import get_cj_resource_spec
+
+        if any(get_cj_resource_spec(job_meta, fl_ctx.get_identity_name()).values()):
+            raise ValueError("process CJ cannot enforce cj_resource_spec budgets; use a Slurm or Docker CJ")
+        environment = os.environ.copy()
+        environment.update({name: "none" if name == "NVIDIA_VISIBLE_DEVICES" else "" for name in GPU_ENVIRONMENT_NAMES})
+        return JobLaunchOptions(environment=environment, apply_study_runtime=False)
+
     def get_command(self, job_meta, fl_ctx) -> str:
-        cj_resources = get_cj_resource_spec(job_meta, fl_ctx.get_identity_name())
-        if any(key in cj_resources for key in ("num_of_cpus", "memory")) or cj_resources.get("num_of_gpus", 0):
-            raise ValueError("Process CJ cannot enforce CPU/memory limits or assign a CJ GPU")
-        if has_cj_resource_spec(job_meta, fl_ctx.get_identity_name()):
-            validate_process_task_resources(job_meta, fl_ctx.get_identity_name())
         return generate_client_command(fl_ctx)

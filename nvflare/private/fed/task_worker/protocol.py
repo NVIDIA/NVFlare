@@ -14,11 +14,13 @@
 
 """JSON bootstrap types shared by the job-based supervisor and task worker."""
 
+import errno
 import json
 import logging
 import math
 import os
 import stat
+import time
 import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -28,6 +30,8 @@ from typing import Any, Mapping, Sequence
 SCHEMA_VERSION = 1
 _MAX_BOOTSTRAP_BYTES = 4 * 1024 * 1024
 _MAX_IDENTITY_VALUE_LENGTH = 4096
+_OPEN_RETRY_TIMEOUT = 0.25
+_OPEN_RETRY_INTERVAL = 0.01
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -135,10 +139,31 @@ def _open_directory(path, create=False):
 
 
 def _open_regular(path: str):
+    """Open a regular artifact, briefly retrying transient nonblocking opens.
+
+    Filesystems can return EAGAIN while coordinating access to a regular file
+    (for example, recalling a remote write delegation). Keep O_NONBLOCK so a
+    substituted FIFO cannot hang the reader, and bound retries so callers regain
+    control for cancellation and deadline checks. Other errors remain immediate.
+    """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     directory_fd = _open_directory(os.path.dirname(os.path.abspath(path)))
     try:
-        fd = os.open(os.path.basename(path), flags, dir_fd=directory_fd)
+        retry_deadline = None
+        while True:
+            try:
+                fd = os.open(os.path.basename(path), flags, dir_fd=directory_fd)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                now = time.monotonic()
+                if retry_deadline is None:
+                    retry_deadline = now + _OPEN_RETRY_TIMEOUT
+                remaining = retry_deadline - now
+                if remaining <= 0:
+                    raise
+                time.sleep(min(_OPEN_RETRY_INTERVAL, remaining))
     finally:
         os.close(directory_fd)
     if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -191,9 +216,8 @@ def _atomic_publish(path: str, encoded: bytes):
 class TaskAttemptIdentity:
     """Assignment plus authority-issued physical attempt; artifacts must match both.
 
-    The client adapter receives attempt_id from the scheduling server, never
-    invents it. Local unit-level supervisors can be driven by another trusted
-    scheduling authority. A new physical attempt requires a new authority ID.
+    The client adapter scopes the server's attempt ID to the CP-issued CJ launch
+    when available. Local supervisors may use another trusted scheduling authority.
     """
 
     job_id: str
@@ -273,6 +297,7 @@ class WorkerBootstrap:
     schema_version: int = SCHEMA_VERSION
     max_payload_bytes: int | None = None
     cell_session: Mapping[str, Any] | None = None
+    resource_reporting: bool = False
 
     def __post_init__(self):
         if not isinstance(self.identity, TaskAttemptIdentity):
@@ -282,6 +307,8 @@ class WorkerBootstrap:
         _require_absolute_directory_name("artifact_root", self.artifact_root)
         _require_absolute_directory_name("workspace_root", self.workspace_root)
         _require_payload_limit(self.max_payload_bytes)
+        if type(self.resource_reporting) is not bool:
+            raise TypeError("resource_reporting must be bool")
         if self.cell_session is not None:
             _require_cell_session(self.cell_session)
         if not isinstance(self.executor, Mapping):
@@ -320,6 +347,7 @@ class WorkerBootstrap:
             "context_properties": {name: prop.to_dict() for name, prop in self.context_properties.items()},
             "max_payload_bytes": self.max_payload_bytes,
             "cell_session": _thaw_json(self.cell_session),
+            "resource_reporting": self.resource_reporting,
         }
 
     @classmethod
@@ -327,7 +355,7 @@ class WorkerBootstrap:
         if not isinstance(value, Mapping):
             raise TypeError("worker bootstrap must be a mapping")
         required = {"schema_version", "identity", "artifact_root", "workspace_root", "executor"}
-        optional = {"components", "context_properties", "max_payload_bytes", "cell_session"}
+        optional = {"components", "context_properties", "max_payload_bytes", "cell_session", "resource_reporting"}
         if not required.issubset(value) or set(value) - required - optional:
             raise ValueError("worker bootstrap has missing or unknown fields")
         context = value.get("context_properties", {})
@@ -343,6 +371,7 @@ class WorkerBootstrap:
             context_properties={name: ContextProperty.from_dict(prop) for name, prop in context.items()},
             max_payload_bytes=value.get("max_payload_bytes"),
             cell_session=value.get("cell_session"),
+            resource_reporting=value.get("resource_reporting", False),
         )
 
 
