@@ -25,11 +25,18 @@ from nvflare.fuel.hci.proto import MetaKey, ProtoKey
 from nvflare.fuel.hci.reg import CommandEntry, CommandModule, CommandModuleSpec, CommandSpec
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.zip_utils import split_path, unzip_all_from_file, zip_directory_to_file
-from nvflare.lighter.utils import load_private_key_file, sign_folders
+from nvflare.lighter.utils import load_crt_chain, load_private_key_file, sign_folders
 
 from .api import _print_hci_message
 from .api_spec import CommandContext, HCIRequester
 from .api_status import APIStatus
+
+
+def _provider_signing_credential_error():
+    return {
+        "status": APIStatus.ERROR_CERT,
+        "details": "Provider signing credentials are unavailable or invalid. Open a new admin session and sign in again.",
+    }
 
 
 class _FileSender(HCIRequester):
@@ -350,12 +357,30 @@ class FileTransferModule(CommandModule):
                 }
             if login_result.get("status") != APIStatus.SUCCESS:
                 return login_result
-        client_key_file_path = api.client_key
-        if client_key_file_path and os.path.exists(client_key_file_path) and api.client_cert:
+        client_key_path = api.client_key
+        client_cert_path = api.client_cert
+        provider_backed = bool(getattr(api, "admin_cert_provider_config", None))
+        if provider_backed and not (client_key_path and client_cert_path):
+            return _provider_signing_credential_error()
+
+        if provider_backed or (client_key_path and os.path.exists(client_key_path) and client_cert_path):
             try:
-                private_key = load_private_key_file(client_key_file_path)
-                sign_folders(full_path, private_key, api.client_cert)
+                private_key = load_private_key_file(client_key_path)
+                if provider_backed:
+                    # A connected session may still reference a cache that another process cleared.
+                    cert = load_crt_chain(client_cert_path)[0]
+                    if cert.public_key() != private_key.public_key():
+                        return _provider_signing_credential_error()
             except Exception as e:
+                if provider_backed:
+                    return _provider_signing_credential_error()
+                return {"status": APIStatus.ERROR_RUNTIME, "details": f"Failed to sign job folder: {e}"}
+
+            try:
+                sign_folders(full_path, private_key, client_cert_path)
+            except Exception as e:
+                if provider_backed and isinstance(e, OSError) and e.filename == client_cert_path:
+                    return _provider_signing_credential_error()
                 return {"status": APIStatus.ERROR_RUNTIME, "details": f"Failed to sign job folder: {e}"}
         else:
             self.logger.warning("job folder '%s' submitted without signing — no client key available", folder_name)
