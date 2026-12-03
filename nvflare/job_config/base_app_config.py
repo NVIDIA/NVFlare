@@ -13,10 +13,22 @@
 # limitations under the License.
 import os.path
 from abc import ABC
-from typing import Dict, List
+from typing import Dict
 
 from nvflare.apis.filter import Filter
 from nvflare.apis.fl_component import FLComponent
+
+
+def normalize_tasks(tasks: str | list[str] | None) -> list[str]:
+    if tasks is None:
+        return ["*"]
+    if isinstance(tasks, str):
+        tasks = [tasks]
+    if not isinstance(tasks, list) or not all(isinstance(name, str) for name in tasks):
+        raise TypeError("tasks must be a task name or a list of task names")
+    if not tasks or "" in tasks:
+        raise ValueError("tasks must not be empty or contain an empty task name")
+    return tasks
 
 
 class BaseAppConfig(ABC):
@@ -47,10 +59,10 @@ class BaseAppConfig(ABC):
         if isinstance(component, FLComponent):
             self.handlers.append(component)
 
-    def add_task_data_filter(self, tasks: List[str], filter: Filter):
+    def add_task_data_filter(self, tasks: str | list[str] | None, filter: Filter):
         self._add_task_filter(tasks, filter, self.task_data_filters)
 
-    def add_task_result_filter(self, tasks: List[str], filter: Filter):
+    def add_task_result_filter(self, tasks: str | list[str] | None, filter: Filter):
         self._add_task_filter(tasks, filter, self.task_result_filters)
 
     def add_ext_script(self, ext_script: str):
@@ -112,7 +124,7 @@ class BaseAppConfig(ABC):
             raise RuntimeError(f"filter must be type of Filter, but got {filter.__class__}")
 
         # check whether "tasks" already exist
-        tasks = set(tasks)
+        tasks = set(normalize_tasks(tasks))
         for task_set, filter_list in taskset_filters:
             if tasks == task_set:
                 # found it

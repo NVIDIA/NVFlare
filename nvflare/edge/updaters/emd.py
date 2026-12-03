@@ -192,9 +192,10 @@ class EdgeModelUpdater(Updater):
             overlap = seen.intersection(mu.devices)
             if overlap:
                 if overlap != mu.devices.keys():
-                    raise ValueError(
+                    self.log_warning(
+                        fl_ctx,
                         f"partial overlap in model V{mu.model_version}: "
-                        "cannot separate already accepted devices from a preaggregated update"
+                        "cannot separate already accepted devices from a preaggregated update",
                     )
                 return False
 

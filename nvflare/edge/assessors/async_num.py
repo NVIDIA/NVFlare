@@ -32,15 +32,6 @@ class _ModelState:
         self.last_update_time = None
 
     def accept(self, model_update: ModelUpdate, fl_ctx: FLContext):
-        overlap = self.devices.keys() & model_update.devices.keys()
-        if overlap:
-            if overlap != model_update.devices.keys():
-                raise ValueError(
-                    f"partial overlap in model V{model_update.model_version}: "
-                    "cannot separate already accepted devices from a preaggregated update"
-                )
-            return False
-
         accepted = self.aggregator.accept(model_update.update, fl_ctx)
         if accepted:
             self.last_update_time = time.time()
@@ -154,7 +145,18 @@ class AsyncNumAssessor(Assessor):
                     self.log_error(fl_ctx, f"No model state for version {model_version}")
                     continue
 
-                update_accepted = model_state.accept(model_update, fl_ctx)
+                overlap = model_state.devices.keys() & model_update.devices.keys()
+                if overlap:
+                    # Reject the indivisible aggregate without losing other versions in this report.
+                    if overlap != model_update.devices.keys():
+                        self.log_warning(
+                            fl_ctx,
+                            f"partial overlap in model V{model_version}: "
+                            "cannot separate already accepted devices from a preaggregated update",
+                        )
+                    update_accepted = False
+                else:
+                    update_accepted = model_state.accept(model_update, fl_ctx)
                 accepted = update_accepted and accepted
                 self.log_info(
                     fl_ctx,

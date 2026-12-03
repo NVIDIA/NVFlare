@@ -13,18 +13,31 @@
 # limitations under the License.
 
 import json
+import logging
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from nvflare.apis.client import Client, ClientPropKey
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.fl_constant import ConnectionSecurity, FLContextKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
-from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey
-from nvflare.private.defs import CellMessageHeaderKeys, ClientRegSession, ClientType, InternalFLContextKey
+from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey, MessagePropKey
+from nvflare.fuel.f3.drivers.driver_params import DriverParams
+from nvflare.fuel.f3.endpoint import Endpoint
+from nvflare.lighter.utils import Identity, generate_cert, generate_keys
+from nvflare.private.defs import (
+    CellMessageHeaderKeys,
+    ClientRegSession,
+    ClientType,
+    InternalFLContextKey,
+    new_cell_message,
+)
 from nvflare.private.fed.server.client_manager import ClientManager
+from nvflare.private.fed.server.study_cmds import StudyCommandModule
 
 
 def _make_request(client_name: str) -> MagicMock:
@@ -256,3 +269,108 @@ def test_set_client_props_sets_site_config():
     ClientManager._set_client_props(client, "server.site-1", fl_ctx)
 
     assert client.get_site_config() == site_config
+
+
+MTLS_PARAMS = {DriverParams.SCHEME.value: "grpcs"}
+
+
+def _make_peer_cert(common_name: str, org: str) -> bytes:
+    pri_key, pub_key = generate_keys()
+    cert = generate_cert(Identity(common_name, org=org), Identity("root"), pri_key, pub_key)
+    return cert.public_bytes(serialization.Encoding.DER)
+
+
+def _make_heartbeat_request(peer_name: str, peer_cert: bytes = None, conn_params: dict = None):
+    """A heartbeat as the server cell receives it: the endpoint and connection it arrived on."""
+    connection = MagicMock()
+    connection.connector.params = MTLS_PARAMS if conn_params is None else conn_params
+    connection.get_conn_properties.return_value = {DriverParams.PEER_CERT.value: peer_cert} if peer_cert else {}
+    request = new_cell_message({})
+    request.set_prop(MessagePropKey.ENDPOINT, Endpoint(peer_name))
+    request.set_prop(MessagePropKey.CONNECTION, connection)
+    return request
+
+
+def _register_in_full(manager: ClientManager, client_name: str, org: str) -> Client:
+    with (
+        patch.object(manager, "_get_id_verifier", return_value=MagicMock()),
+        patch("nvflare.private.fed.server.client_manager.load_crt_chain_bytes", return_value=[object()]),
+        patch("nvflare.private.fed.server.client_manager.get_org_from_cert", return_value=org),
+        patch.object(manager, "_set_client_props"),
+    ):
+        client = manager.authenticated_client(
+            _make_request(client_name), _make_fl_ctx(secure_mode=True, client_name=client_name), ClientType.REGULAR
+        )
+    manager.clients[client.token] = client
+    manager.name_to_clients[client.name] = client
+    return client
+
+
+def test_heartbeat_after_server_restart_restores_org_from_direct_mtls_peer():
+    client = _register_in_full(ClientManager(project_name="project"), "site-a", "org_a")
+    restarted = ClientManager(project_name="project")
+    request = _make_heartbeat_request("site-a", _make_peer_cert("site-a", "org_a"))
+
+    reactivated = restarted.heartbeat(client.token, "site-a", "site-a", FLContext(), request=request)
+
+    assert reactivated is True
+    assert restarted.get_client_from_name("site-a").get_prop(ClientPropKey.ORG) == "org_a"
+    engine = SimpleNamespace(client_manager=restarted)
+    assert StudyCommandModule._validate_sites_for_org(engine, ["site-a"], "org_a") == []
+
+
+@pytest.mark.parametrize(
+    "client_fqcn, request_factory",
+    [
+        # The transport peer is the relay, so its certificate says nothing about the client.
+        (
+            "relay-1.site-a",
+            lambda: _make_heartbeat_request("relay-1", _make_peer_cert("relay-1", "org_relay")),
+        ),
+        # Each relay guard alone, with a peer certificate that would otherwise pass the CN check.
+        ("relay-1.site-a", lambda: _make_heartbeat_request("site-a", _make_peer_cert("site-a", "org_a"))),
+        ("site-a", lambda: _make_heartbeat_request("relay-1", _make_peer_cert("site-a", "org_a"))),
+        ("site-a", lambda: _make_heartbeat_request("site-a", _make_peer_cert("site-b", "org_b"))),
+        (
+            "site-a",
+            lambda: _make_heartbeat_request(
+                "site-a",
+                conn_params={**MTLS_PARAMS, DriverParams.CONNECTION_SECURITY.value: ConnectionSecurity.TLS},
+            ),
+        ),
+        (
+            "site-a",
+            lambda: _make_heartbeat_request(
+                "site-a", _make_peer_cert("site-a", "org_a"), conn_params={DriverParams.SCHEME.value: "grpc"}
+            ),
+        ),
+        ("site-a", lambda: None),
+    ],
+    ids=[
+        "relayed",
+        "origin-not-the-client",
+        "endpoint-not-the-client",
+        "peer-cn-mismatch",
+        "tls-without-client-cert",
+        "insecure",
+        "no-request",
+    ],
+)
+def test_heartbeat_reactivation_takes_org_only_from_the_clients_own_mtls_cert(client_fqcn, request_factory):
+    manager = ClientManager(project_name="project")
+
+    reactivated = manager.heartbeat("token-a", "site-a", client_fqcn, FLContext(), request=request_factory())
+
+    assert reactivated is True
+    assert manager.get_client_from_name("site-a").get_prop(ClientPropKey.ORG) is None
+
+
+def test_heartbeat_reactivation_without_org_warns_in_secure_mode(caplog):
+    manager = ClientManager(project_name="project")
+    fl_ctx = FLContext()
+    fl_ctx.set_prop(FLContextKey.SECURE_MODE, True, private=True, sticky=False)
+
+    with caplog.at_level(logging.WARNING):
+        manager.heartbeat("token-a", "site-a", "relay-1.site-a", fl_ctx, request=_make_heartbeat_request("relay-1"))
+
+    assert "site-a" in caplog.text and "organization" in caplog.text

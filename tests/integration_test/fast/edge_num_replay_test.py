@@ -103,12 +103,16 @@ def test_updater_rejected_payload_allows_valid_retry(kind, count, error):
     assert assessor.current_model.data["value"] == 5.5
 
 
-def test_updater_partial_overlap_fails_without_poisoning_fresh_retry():
+def test_updater_partial_overlap_rejects_without_poisoning_fresh_retry():
     assessor, updater, ctx = make_workflow()
     updater.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)
     forward(updater, assessor, ctx)
-    with pytest.raises(ValueError, match="partial overlap"):
-        updater.process_child_update(report(numeric_update(1, ["A", "B"], 11, 2)), ctx)
+    accepted, reply = updater.process_child_update(report(numeric_update(1, ["A", "B"], 11, 2)), ctx)
+    assert not accepted
+    assert StateUpdateReply.from_shareable(reply).model_version == 1
+    updater.log_warning.assert_any_call(
+        ctx, "partial overlap in model V1: cannot separate already accepted devices from a preaggregated update"
+    )
     updater.process_child_update(report(numeric_update(1, ["B"], 1)), ctx)
     assert forward(updater, assessor, ctx)[0]
     assert assessor.current_model.data["value"] == 5.5
@@ -140,3 +144,29 @@ def test_new_task_can_accept_same_device_and_version():
     assert accepted
     sent = StateUpdateReport.from_shareable(updater.prepare_update_for_parent(ctx))
     assert from_shareable(sent.model_updates[1].update).data == {"value": 10, "count": 1}
+
+
+@pytest.mark.parametrize("overlap_first", [True, False])
+def test_updater_partial_overlap_rejects_only_that_version(overlap_first):
+    assessor, updater, ctx = make_workflow()
+    assert updater.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)[0]
+    assert forward(updater, assessor, ctx)[0]
+    overlap = numeric_update(1, ["A", "B"], 11, 2)
+    fresh = numeric_update(2, ["A"], 2)
+    updates = (overlap, fresh) if overlap_first else (fresh, overlap)
+
+    accepted, reply = updater.process_child_update(report(*updates), ctx)
+    assert not accepted
+    assert StateUpdateReply.from_shareable(reply).model_version == 1
+    assert updater._seen_devices == {1: {"A"}, 2: {"A"}}
+    assert not updater.aggr_states[1].devices
+    sent = StateUpdateReport.from_shareable(updater.prepare_update_for_parent(ctx))
+    assert set(sent.model_updates) == {2}
+    assert from_shareable(sent.model_updates[2].update).data == {"value": 2, "count": 1}
+    # A separately supplied contribution from the fresh device remains valid.
+    assert updater.process_child_update(report(numeric_update(1, ["B"], 1)), ctx)[0]
+    accepted, sent = forward(updater, assessor, ctx)
+    assert accepted
+    assert set(sent.model_updates) == {1}
+    assert assessor.current_model_version == 2
+    assert assessor.current_model.data["value"] == 5.5

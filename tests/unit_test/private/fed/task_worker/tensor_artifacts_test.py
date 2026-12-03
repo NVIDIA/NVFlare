@@ -30,6 +30,7 @@ from nvflare.fuel.utils import fobs
 from nvflare.private.fed.task_worker import artifacts
 from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore
 from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity
+from tests.pt_tensor_test_utils import TENSOR_LAYOUTS, make_tensor_for_layout
 
 
 @pytest.fixture
@@ -40,6 +41,27 @@ def payload_store(tmp_path):
     identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
     store.create_attempt(identity)
     return store, identity, Path(store.attempt_dir(identity))
+
+
+@pytest.mark.parametrize("layout", TENSOR_LAYOUTS)
+@pytest.mark.parametrize("kind", ["input", "result"])
+def test_artifact_round_trip_preserves_tensor_values_and_input_layout(payload_store, layout, kind):
+    store, identity, _ = payload_store
+    tensor = make_tensor_for_layout(layout)
+    assert tensor.is_contiguous() == (layout == "contiguous")
+    expected, strides = tensor.clone(), tensor.stride()
+    payload = Shareable({"weight": tensor})
+
+    if kind == "input":
+        store.write_input(identity, payload)
+        restored = store.read_input(identity)
+    else:
+        store.commit_result(identity, payload)
+        restored, _ = store.read_result(identity)
+
+    torch.testing.assert_close(restored["weight"], expected, rtol=0, atol=0)
+    torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+    assert tensor.stride() == strides
 
 
 def test_tensor_bytes_stay_out_of_fobs_and_nested_payload_round_trips(payload_store):

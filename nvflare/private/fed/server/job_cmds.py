@@ -641,16 +641,9 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             return
 
         job_id = conn.get_prop(self.JOB_ID)
-        if job.meta.get(JobMetaKey.STATUS, "") in [RunStatus.DISPATCHED.value, RunStatus.RUNNING.value]:
-            record("job.delete.rejected", reason="job_running", job_id=job_id)
-            conn.append_error(
-                f"job: {job_id} is running, could not be deleted at this time.",
-                meta=make_meta(MetaStatusValue.JOB_RUNNING, job_id),
-            )
-            return
-
         deleted = False
         delete_error = False
+        rejection = None
         try:
             engine = conn.app_ctx
             job_def_manager = engine.job_def_manager
@@ -659,15 +652,33 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                 workspace = getattr(engine, "get_workspace", lambda: None)()
                 staging = ClientLogStaging(workspace) if workspace is not None else None
                 with staging.locked() if staging else nullcontext():
-                    try:
-                        if staging:
-                            staging.prepare_delete(job_id)
-                        job_def_manager.delete(job_id, fl_ctx)
-                        deleted = True
-                    except Exception:
-                        if staging:
-                            staging.cancel_delete(job_id)
-                        raise
+                    with engine.job_runner.guard_job_deletion(job_id) as can_delete:
+                        if can_delete:
+                            current_job = job_def_manager.get_job(job_id, fl_ctx)
+                            if current_job is None:
+                                rejection = "missing_job"
+                                _append_no_such_job_error(conn, job_id)
+                                return
+                            can_delete = current_job.meta.get(JobMetaKey.STATUS) not in (
+                                RunStatus.DISPATCHED,
+                                RunStatus.RUNNING,
+                            )
+                        if not can_delete:
+                            rejection = "job_running"
+                            conn.append_error(
+                                f"job: {job_id} is starting or running, could not be deleted at this time.",
+                                meta=make_meta(MetaStatusValue.JOB_RUNNING, job_id),
+                            )
+                            return
+                        try:
+                            if staging:
+                                staging.prepare_delete(job_id)
+                            job_def_manager.delete(job_id, fl_ctx)
+                            deleted = True
+                        except Exception:
+                            if staging:
+                                staging.cancel_delete(job_id)
+                            raise
                     if staging:
                         staging.mark_deleted(job_id)
                     mark_deleted = getattr(job_def_manager, "mark_submit_records_job_deleted", None)
@@ -688,6 +699,8 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             return
         finally:
             # All staging locks and context cleanup have completed before audit I/O.
+            if rejection:
+                record("job.delete.rejected", reason=rejection, job_id=job_id)
             if deleted:
                 record("job.delete.applied", reason="manager_completed", job_id=job_id)
             if delete_error:
@@ -1459,6 +1472,10 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             job_id = conn.get_prop(self.JOB_ID)
             with engine.new_context() as fl_ctx:
                 job_status = job_runner.abort_before_start(job_id, fl_ctx)
+                if job_status is job_runner.JOB_NOT_FOUND:
+                    audit_action, audit_reason = "job.abort.rejected", "missing_job"
+                    _append_no_such_job_error(conn, job_id)
+                    return
                 if job_status is job_runner.STARTING:
                     audit_action, audit_reason = "job.abort.retry_required", "job_starting"
                     message = f"Job {job_id} {ReplyKeyword.JOB_STARTING_RETRY_ABORT}"

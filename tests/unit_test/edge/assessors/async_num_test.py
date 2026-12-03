@@ -15,6 +15,7 @@
 import pytest
 
 from nvflare.apis.fl_context import FLContext
+from nvflare.edge.mud import StateUpdateReply
 from tests.edge_num_test_utils import make_assessor, numeric_update, report
 
 
@@ -79,9 +80,39 @@ def test_partial_overlap_is_explicit_and_does_not_consume_fresh_device():
     ctx = FLContext()
     assessor = make_assessor(ctx)
     assessor.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)
-    with pytest.raises(ValueError, match="partial overlap"):
-        assessor.process_child_update(report(numeric_update(1, ["A", "B"], 11, 2)), ctx)
+    accepted, reply = assessor.process_child_update(report(numeric_update(1, ["A", "B"], 11, 2)), ctx)
+    assert not accepted
+    assert StateUpdateReply.from_shareable(reply).model_version == 1
+    assessor.log_warning.assert_any_call(
+        ctx, "partial overlap in model V1: cannot separate already accepted devices from a preaggregated update"
+    )
     assert assessor.updates[1].devices == {"A": 1.0}
     assert assessor.current_selection == {"B": 1}
     assessor.process_child_update(report(numeric_update(1, ["B"], 1)), ctx)
     assert assessor.current_model.data["value"] == 5.5
+
+
+@pytest.mark.parametrize("overlap_first", [True, False])
+def test_partial_overlap_rejects_only_one_version_and_generates_model(overlap_first):
+    ctx = FLContext()
+    assessor = make_assessor(ctx, threshold=1, history=4)
+    assert assessor.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)[0]
+    before = assessor.updates[1].last_update_time
+    overlap = numeric_update(1, ["A", "B"], 11, 2)
+    fresh = numeric_update(2, ["A"], 2)
+    updates = (overlap, fresh) if overlap_first else (fresh, overlap)
+    accepted, raw_reply = assessor.process_child_update(report(*updates), ctx)
+    assert not accepted
+    reply = StateUpdateReply.from_shareable(raw_reply)
+    assert reply.model_version == assessor.current_model_version == 3
+    assert reply.model.data["value"] == 7
+    assert assessor.updates[1].devices == {"A": 1.0}
+    assert assessor.updates[1].last_update_time == before
+    assert (assessor.updates[1].aggregator.value, assessor.updates[1].aggregator.count) == (10, 1)
+    assert assessor.updates[2].devices == {"A": 1.0}
+    assert (assessor.updates[2].aggregator.value, assessor.updates[2].aggregator.count) == (2, 1)
+
+    # The rejected aggregate must not consume the previously unseen device.
+    assert assessor.process_child_update(report(numeric_update(1, ["B"], 1)), ctx)[0]
+    assert assessor.updates[1].devices == {"A": 1.0, "B": 1.0}
+    assert (assessor.updates[1].aggregator.value, assessor.updates[1].aggregator.count) == (11, 2)
