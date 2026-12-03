@@ -15,6 +15,7 @@
 import pytest
 
 from nvflare.apis.fl_constant import AdminCommandNames
+from nvflare.apis.job_def import RunStatus
 from nvflare.fuel.hci.proto import MetaKey, MetaStatusValue
 from nvflare.private.fed.server import training_cmds as training_cmds_module
 from nvflare.private.fed.server.training_cmds import TrainingCommandModule
@@ -105,7 +106,7 @@ def shutdown_inputs():
 
 def test_shutdown_reply_names_starting_job(shutdown_inputs):
     engine, conn, module = shutdown_inputs
-    engine.job_runner._starting_jobs.add("starting-job")
+    engine.job_runner._starting_jobs["starting-job"] = RunStatus.DISPATCHED
     module.shutdown(conn, ["shutdown", "server"])
     (message,) = conn.append_error.call_args.args
     assert "starting-job" in message
@@ -135,7 +136,7 @@ def test_fail_closed_shutdown_skips_the_job_check(shutdown_inputs, blocker):
 
     engine, conn, module = shutdown_inputs
     if blocker == "starting":
-        engine.job_runner._starting_jobs.add("job-1")
+        engine.job_runner._starting_jobs["job-1"] = RunStatus.DISPATCHED
     else:
         engine.job_runner.running_jobs = {"job-1": SimpleNamespace(job_id="job-1", run_aborted=False)}
     module.shutdown(conn, ["shutdown", "server"], skip_job_check=True)

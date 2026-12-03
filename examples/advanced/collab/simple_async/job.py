@@ -94,7 +94,7 @@ def run():
     updates = queue.Queue()
 
     def accept_result(group_call_context, result):
-        # Callbacks can run concurrently; only the main loop updates weights.
+        # Callbacks deliver updates to the main loop, which owns the weights.
         updates.put((collab.caller, result))
 
     # Call options go BEFORE .train(). This returns while clients train.

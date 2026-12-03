@@ -18,7 +18,9 @@ import posixpath
 import shutil
 import threading
 import time
+import weakref
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Dict, List, Set, Tuple
 
@@ -55,6 +57,8 @@ from nvflare.private.fed.resource_stats.collector import assemble_participant_su
 from nvflare.private.fed.resource_stats.coordinator import (
     RESOURCE_REPORT_ACCEPTED,
     RESOURCE_REPORT_DUPLICATE,
+    RESOURCE_REPORT_NOT_PROVIDED,
+    RESOURCE_REPORT_SERVER_ERROR,
     ResourceStatsCoordinator,
 )
 from nvflare.private.fed.resource_stats.handoff import (
@@ -131,6 +135,7 @@ def _get_active_job_participants(connected_clients: Dict[str, Client], participa
 
 class JobRunner(FLComponent):
     STARTING = object()
+    JOB_NOT_FOUND = object()
 
     def __init__(self, workspace_root: str) -> None:
         super().__init__()
@@ -154,8 +159,11 @@ class JobRunner(FLComponent):
         if self.job_cert_valid_days <= 0:
             raise ValueError(f"{ConfigVarName.JOB_CERT_VALID_DAYS} must be positive, got {self.job_cert_valid_days}")
         self.lock = threading.Lock()
+        # Protect the lock registry and startup claims. Job-store I/O uses per-job locks.
         self._start_lock = threading.Lock()
-        self._starting_jobs = set()
+        self._job_start_locks = weakref.WeakValueDictionary()
+        # SUBMITTED while deploying, DISPATCHED once committed to launch.
+        self._starting_jobs: dict[str, RunStatus] = {}
 
     def get_job_blocking_shutdown(self):
         """Return the ID of a job that is starting, or is tracked and not aborted; None if there is none."""
@@ -994,10 +1002,18 @@ class JobRunner(FLComponent):
                     )
 
                     if ready_job:
-                        if self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx):
-                            self.log_info(fl_ctx, f"Job: {ready_job.job_id} is not in SUBMITTED. It won't be deployed.")
-                            continue
                         client_sites = {k: v for k, v in sites.items() if k != SiteType.SERVER}
+                        with self._get_job_start_lock(ready_job.job_id):
+                            can_deploy = not self._check_job_status(
+                                job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
+                            )
+                            if can_deploy:
+                                with self._start_lock:
+                                    self._starting_jobs[ready_job.job_id] = RunStatus.SUBMITTED
+                        if not can_deploy:
+                            self.log_info(fl_ctx, f"Job: {ready_job.job_id} is not in SUBMITTED. It won't be deployed.")
+                            self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                            continue
                         job_id = None
                         try:
                             self.log_info(fl_ctx, f"Got the job: {ready_job.job_id} from the scheduler to run")
@@ -1005,14 +1021,20 @@ class JobRunner(FLComponent):
                             job_id, failed_clients = self._deploy_job(ready_job, sites, fl_ctx)
                             # Claim start atomically with pre-run abort. Once claimed, abort
                             # returns busy until startup finishes; deployment and launch stay unlocked.
-                            with self._start_lock:
-                                if self._check_job_status(job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx):
-                                    self.log_info(
-                                        fl_ctx,
-                                        f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
-                                    )
-                                    continue
-                                self._starting_jobs.add(ready_job.job_id)
+                            with self._get_job_start_lock(ready_job.job_id):
+                                can_start = not self._check_job_status(
+                                    job_manager, ready_job.job_id, RunStatus.SUBMITTED, fl_ctx
+                                )
+                                if can_start:
+                                    with self._start_lock:
+                                        self._starting_jobs[ready_job.job_id] = RunStatus.DISPATCHED
+                            if not can_start:
+                                self.log_info(
+                                    fl_ctx,
+                                    f"Job {ready_job.job_id} is no longer SUBMITTED after deployment; skipping start.",
+                                )
+                                self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                                continue
                             job_manager.set_status(ready_job.job_id, RunStatus.DISPATCHED, fl_ctx)
 
                             deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
@@ -1084,16 +1106,8 @@ class JobRunner(FLComponent):
                                     )
                                 except Exception:
                                     pass
-                            try:
-                                # Cancel pending reservations without freeing allocations of started clients.
-                                engine.cancel_client_resources(
-                                    {site: (True, info.token) for site, info in client_sites.items()},
-                                    {site: info.resource_requirements for site, info in client_sites.items()},
-                                    fl_ctx,
-                                )
-                            except Exception:
-                                self.log_exception(fl_ctx, f"Failed to cancel resources for job {ready_job.job_id}")
-                            with self._start_lock:
+                            self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
+                            with self._get_job_start_lock(ready_job.job_id):
                                 if self._check_job_status(
                                     job_manager, ready_job.job_id, RunStatus.FINISHED_ABORTED, fl_ctx
                                 ):
@@ -1115,7 +1129,7 @@ class JobRunner(FLComponent):
                             )
                         finally:
                             with self._start_lock:
-                                self._starting_jobs.discard(ready_job.job_id)
+                                self._starting_jobs.pop(ready_job.job_id, None)
             thread.join()
         else:
             self.log_error(fl_ctx, "There's no Job Manager defined. Won't be able to run the jobs.")
@@ -1137,20 +1151,51 @@ class JobRunner(FLComponent):
                 return aborted
 
     def abort_before_start(self, job_id: str, fl_ctx: FLContext):
-        """Abort an unclaimed job; return its previous status or STARTING if startup is claimed."""
+        """Abort before launch and return the previous status, STARTING, or JOB_NOT_FOUND."""
         manager = fl_ctx.get_engine().job_def_manager
-        with self._start_lock:
-            if job_id in self._starting_jobs:
-                return self.STARTING
-            status = manager.get_job(job_id, fl_ctx).meta.get(JobMetaKey.STATUS)
+        with self._get_job_start_lock(job_id):
+            with self._start_lock:
+                if self._starting_jobs.get(job_id) == RunStatus.DISPATCHED:
+                    return self.STARTING
+            job = manager.get_job(job_id, fl_ctx)
+            if job is None:
+                return self.JOB_NOT_FOUND
+            status = job.meta.get(JobMetaKey.STATUS)
             if status in (RunStatus.SUBMITTED, RunStatus.DISPATCHED):
                 manager.set_status(job_id, RunStatus.FINISHED_ABORTED, fl_ctx)
             return status
 
+    @contextmanager
+    def guard_job_deletion(self, job_id: str):
+        """Exclude admission of this job while the caller checks status and deletes it."""
+        with self._get_job_start_lock(job_id):
+            with self._start_lock:
+                can_delete = job_id not in self._starting_jobs
+            yield can_delete
+
+    def _get_job_start_lock(self, job_id: str):
+        with self._start_lock:
+            lock = self._job_start_locks.get(job_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._job_start_locks[job_id] = lock
+            return lock
+
+    def _cancel_pending_client_resources(self, engine, client_sites, job_id: str, fl_ctx: FLContext):
+        # Cancel pending reservations without freeing allocations of started clients.
+        try:
+            engine.cancel_client_resources(
+                {site: (True, info.token) for site, info in client_sites.items()},
+                {site: info.resource_requirements for site, info in client_sites.items()},
+                fl_ctx,
+            )
+        except Exception:
+            self.log_exception(fl_ctx, f"Failed to cancel resources for job {job_id}")
+
     @staticmethod
     def _check_job_status(job_manager, job_id, job_run_status, fl_ctx: FLContext):
         reload_job = job_manager.get_job(job_id, fl_ctx)
-        return reload_job.meta.get(JobMetaKey.STATUS) != job_run_status
+        return reload_job is None or reload_job.meta.get(JobMetaKey.STATUS) != job_run_status
 
     def stop(self):
         self.ask_to_stop = True
@@ -1300,21 +1345,8 @@ class JobRunner(FLComponent):
                     job_is_active = False
                 else:
                     job_is_active = True
-                    # Keep this synchronized with ServerEngine.wait_for_complete(), which
-                    # may record the SJ's own exit code at the same time.
-                    run_process = engine.exception_run_processes.get(job_id)
-                    if run_process is None:
-                        run_process = engine.run_processes.get(job_id)
-                    if run_process is None:
-                        run_process = {RunProcessKey.PARTICIPANTS: {}}
-                    if run_process.get(RunProcessKey.STARTUP_FAILED) or run_process.get(RunProcessKey.ABORT_REQUESTED):
+                    if not self._record_run_failure(job_id, process_return_code, engine):
                         return ""
-                    existing_code = run_process.get(RunProcessKey.PROCESS_RETURN_CODE)
-                    if existing_code != ProcessExitCode.INFRASTRUCTURE_ERROR and (
-                        existing_code is None or process_return_code != JobReturnCode.ABORTED
-                    ):
-                        run_process[RunProcessKey.PROCESS_RETURN_CODE] = process_return_code
-                    engine.exception_run_processes[job_id] = run_process
             if not job_is_active:
                 self.log_info(fl_ctx, f"Job {job_id} is not running. It can not be failed.")
                 return f"Job {job_id} is not running."
@@ -1330,6 +1362,60 @@ class JobRunner(FLComponent):
         else:
             self.log_info(fl_ctx, f"Job {job_id} is not running. It can not be failed.")
             return f"Job {job_id} is not running."
+
+    def _record_run_failure(self, job_id, process_return_code, engine):
+        """Record failure under runner.lock and engine.lock, without cancellation I/O."""
+        run_process = engine.exception_run_processes.get(job_id)
+        if run_process is None:
+            run_process = engine.run_processes.get(job_id)
+        if run_process is None:
+            run_process = {RunProcessKey.PARTICIPANTS: {}}
+        if run_process.get(RunProcessKey.STARTUP_FAILED) or run_process.get(RunProcessKey.ABORT_REQUESTED):
+            return False
+        existing_code = run_process.get(RunProcessKey.PROCESS_RETURN_CODE)
+        if existing_code != ProcessExitCode.INFRASTRUCTURE_ERROR and (
+            existing_code is None or process_return_code != JobReturnCode.ABORTED
+        ):
+            run_process[RunProcessKey.PROCESS_RETURN_CODE] = process_return_code
+        engine.exception_run_processes[job_id] = run_process
+        return True
+
+    def process_client_outcome(self, job_id, client_name, code, resource_report, fl_ctx):
+        """Commit an eligible outcome before optional report validation, then dispatch cleanup."""
+        engine = fl_ctx.get_engine()
+        cancel = False
+        with self.lock:
+            pending = client_name in self._pending_client_outcomes.get(job_id, ())
+            with engine.lock:
+                if pending and self._is_server_job_running(engine, job_id):
+                    if code == ProcessExitCode.UNSAFE_COMPONENT:
+                        cancel = not self._mark_run_aborted(job_id, fl_ctx, engine)
+                    elif code in (
+                        ProcessExitCode.CONFIG_ERROR,
+                        ProcessExitCode.EXCEPTION,
+                        ProcessExitCode.INFRASTRUCTURE_ERROR,
+                        JobReturnCode.ABORTED,
+                    ):
+                        failure_code = ProcessExitCode.EXCEPTION if code == ProcessExitCode.CONFIG_ERROR else code
+                        cancel = self._record_run_failure(job_id, failure_code, engine)
+                        if cancel:
+                            self._pending_client_outcomes.pop(job_id, None)
+
+        report_status = RESOURCE_REPORT_NOT_PROVIDED
+        if resource_report is not None:
+            try:
+                report_status = self.accept_client_resource_report(job_id, client_name, resource_report)
+            except Exception as e:
+                self.logger.error(
+                    f"Failed to accept resource report for job/client {job_id}/{client_name}: "
+                    f"{secure_format_exception(e)}"
+                )
+                report_status = RESOURCE_REPORT_SERVER_ERROR
+        if cancel:
+            self._stop_run(job_id, fl_ctx)
+        if pending:
+            self.resolve_client_outcome(job_id, client_name)
+        return report_status
 
     def stop_all_runs(self, fl_ctx: FLContext):
         engine = fl_ctx.get_engine()

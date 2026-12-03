@@ -26,10 +26,12 @@ from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_scheduler_spec import DispatchInfo
 from nvflare.app_common.resource_managers.gpu_resource_manager import GPUResourceManager
 from nvflare.fuel.hci.conn import Connection
+from nvflare.fuel.hci.proto import MetaStatusValue
 from nvflare.private.fed.server import job_runner as runner_module
 from nvflare.private.fed.server.job_cmds import JobCommandModule
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.server_state import HotState
+from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, join_thread
 
 
 @pytest.fixture
@@ -52,14 +54,18 @@ def admission(tmp_path, monkeypatch):
     engine.lock = threading.Lock()
     engine.run_processes = {}
     engine.exception_run_processes = {}
+    engine.get_workspace.return_value = None
     engine.server.server_state = HotState()
     job = SimpleNamespace(
         job_id="job-1",
         meta={JobMetaKey.SCHEDULE_COUNT: 1, JobMetaKey.LAST_SCHEDULE_TIME: 0, JobMetaKey.SCHEDULE_HISTORY: []},
     )
     statuses = {job.job_id: RunStatus.SUBMITTED.value, "other-job": RunStatus.SUBMITTED.value}
-    manager.get_job.side_effect = lambda jid, _: SimpleNamespace(meta={JobMetaKey.STATUS: statuses[jid]})
+    manager.get_job.side_effect = lambda jid, _: (
+        SimpleNamespace(meta={JobMetaKey.STATUS: statuses[jid]}) if jid in statuses else None
+    )
     manager.set_status.side_effect = lambda jid, status, _: statuses.__setitem__(jid, status.value)
+    manager.delete.side_effect = lambda jid, _: statuses.pop(jid)
     runner.scheduler = MagicMock()
     sites = {"site-1": DispatchInfo("app", {"gpu": 1}, "reservation-1")}
 
@@ -79,8 +85,23 @@ def admission(tmp_path, monkeypatch):
         JobCommandModule().abort_job(conn, [])
         return json.loads(conn.close())
 
+    def delete(jid=job.job_id):
+        conn = Connection(app_ctx=engine)
+        conn.set_prop(JobCommandModule.JOB_ID, jid)
+        # Authorization previously loaded the job while it was still submitted.
+        conn.set_prop(JobCommandModule.JOB, SimpleNamespace(meta={JobMetaKey.STATUS: RunStatus.SUBMITTED}))
+        JobCommandModule().delete_job(conn, [])
+        return json.loads(conn.close())
+
     return SimpleNamespace(
-        runner=runner, engine=engine, ctx=ctx, manager=manager, statuses=statuses, abort=abort, sites=sites
+        runner=runner,
+        engine=engine,
+        ctx=ctx,
+        manager=manager,
+        statuses=statuses,
+        abort=abort,
+        delete=delete,
+        sites=sites,
     )
 
 
@@ -91,15 +112,14 @@ def test_abort_wins_prevents_launch(admission, window):
     if window == "selection":
         responses.append(a.abort())
     if window == "after_check":
-        original = a.runner._check_job_status
+        original = a.runner.log_info
 
-        def check(*args):
-            result = original(*args)
-            if not responses:
+        def log_info(fl_ctx, msg):
+            if msg.startswith("Got the job:"):
                 responses.append(a.abort())
-            return result
+            original(fl_ctx, msg)
 
-        a.runner._check_job_status = check
+        a.runner.log_info = log_info
     if window in ("deploy", "deploy_error"):
 
         def deploy(*args):
@@ -121,6 +141,128 @@ def test_abort_wins_prevents_launch(admission, window):
         a.runner._start_run.assert_not_called()
     assert not a.runner._starting_jobs
     assert not hasattr(a.runner, "f3_counters")
+
+
+@pytest.mark.parametrize("stage", ["deploy", "dispatch", "running"])
+def test_delete_rejects_stale_authorization_after_admission(admission, stage):
+    a = admission
+    entered, release = threading.Event(), threading.Event()
+    if stage != "running":
+        operation = a.runner._deploy_job if stage == "deploy" else a.manager.set_status
+        original = operation.side_effect
+
+        def run_operation(*args):
+            if stage == "deploy" or args[1] == RunStatus.DISPATCHED:
+                entered.set()
+                release.wait()
+            if original:
+                return original(*args)
+            return operation.return_value
+
+        operation.side_effect = run_operation
+
+    responses = []
+    with ThreadGroup(release) as workers:
+        if stage == "running":
+            a.runner.run(a.ctx)
+        else:
+            workers.start(a.runner.run, a.ctx)
+            assert entered.wait(5), f"scheduler did not enter {stage}"
+            assert a.statuses["job-1"] == RunStatus.SUBMITTED
+        delete = workers.start(lambda: responses.append(a.delete()))
+        join_thread(delete, timeout=5)
+        assert responses[0]["meta"]["status"] == MetaStatusValue.JOB_RUNNING
+        a.manager.delete.assert_not_called()
+    a.runner._start_run.assert_called_once()
+    assert a.statuses["job-1"] == RunStatus.RUNNING
+
+
+def test_delete_wins_against_a_selected_candidate(admission, monkeypatch):
+    a = admission
+    start_lock = ObservedLock()
+    monkeypatch.setattr(a.runner, "_job_start_locks", {"job-1": start_lock}, raising=False)
+    deleting, release = threading.Event(), threading.Event()
+    delete_from_store = a.manager.delete.side_effect
+
+    def delete(jid, ctx):
+        deleting.set()
+        release.wait()
+        delete_from_store(jid, ctx)
+
+    a.manager.delete.side_effect = delete
+    responses = []
+    with ThreadGroup(release) as workers:
+        workers.start(lambda: responses.append(a.delete()))
+        assert deleting.wait(5), "delete did not reach the store"
+        workers.start(a.runner.run, a.ctx)
+        assert start_lock.blocked.wait(5), "admission did not contend on the deletion lock"
+        a.runner._deploy_job.assert_not_called()
+
+    assert responses[0]["meta"]["status"] == MetaStatusValue.OK
+    assert "job-1" not in a.statuses
+    a.runner._deploy_job.assert_not_called()
+    a.runner._start_run.assert_not_called()
+    a.engine.cancel_client_resources.assert_called_once_with(
+        {"site-1": (True, "reservation-1")}, {"site-1": {"gpu": 1}}, a.ctx
+    )
+    assert not a.runner._starting_jobs
+    assert a.delete()["meta"]["status"] == MetaStatusValue.INVALID_JOB_ID
+    assert a.abort()["meta"]["status"] == MetaStatusValue.INVALID_JOB_ID
+
+
+def test_slow_delete_does_not_block_unrelated_job_admission(admission):
+    a = admission
+    a.statuses["other-job"] = RunStatus.FINISHED_COMPLETED
+    deleting, release = threading.Event(), threading.Event()
+    delete_from_store = a.manager.delete.side_effect
+
+    def delete(jid, ctx):
+        deleting.set()
+        release.wait()
+        delete_from_store(jid, ctx)
+
+    a.manager.delete.side_effect = delete
+    responses = []
+    with ThreadGroup(release) as workers:
+        workers.start(lambda: responses.append(a.delete("other-job")))
+        assert deleting.wait(5), "delete did not reach the store"
+        startup = workers.start(a.runner.run, a.ctx)
+        join_thread(startup, timeout=5)
+        a.runner._start_run.assert_called_once()
+        assert a.statuses["job-1"] == RunStatus.RUNNING
+
+    assert responses[0]["meta"]["status"] == MetaStatusValue.OK
+    assert "other-job" not in a.statuses
+
+
+@pytest.mark.parametrize("stage", ["admission_read", "abort_write"])
+def test_slow_status_io_does_not_block_unrelated_abort(admission, stage):
+    a = admission
+    entered, release = threading.Event(), threading.Event()
+    operation = a.manager.get_job if stage == "admission_read" else a.manager.set_status
+    original = operation.side_effect
+
+    def gated(job_id, *args):
+        if job_id == "job-1":
+            entered.set()
+            release.wait()
+        return original(job_id, *args)
+
+    operation.side_effect = gated
+    replies = []
+    with ThreadGroup(release) as workers:
+        if stage == "admission_read":
+            workers.start(a.runner.run, a.ctx)
+        else:
+            workers.start(a.runner.abort_before_start, "job-1", a.ctx)
+        assert entered.wait(WAIT_TIMEOUT), "job-1 did not reach the storage operation"
+        other_abort = workers.start(lambda: replies.append(a.abort("other-job")))
+        join_thread(other_abort)
+        assert replies[0]["meta"]["status"] == MetaStatusValue.OK
+        assert a.statuses["other-job"] == RunStatus.FINISHED_ABORTED
+
+    expected = RunStatus.RUNNING if stage == "admission_read" else RunStatus.FINISHED_ABORTED
+    assert a.statuses["job-1"] == expected
 
 
 @pytest.mark.parametrize("stage", ["deploy", "metadata", "start"])
@@ -236,7 +378,7 @@ def test_short_job_cannot_finish_before_running_status_is_persisted(admission, m
     writes, archived, pending_write_verdicts = [], [], []
     # Drive completion passes at the fake store boundary; no background worker
     # or transport is needed to exercise this startup/publication ordering.
-    monkeypatch.setattr(runner_module, "threading", SimpleNamespace(Thread=MagicMock()))
+    monkeypatch.setattr(runner_module, "threading", SimpleNamespace(Thread=MagicMock(), Lock=threading.Lock))
     a.runner._save_workspace = MagicMock(side_effect=lambda *_: archived.append("job-1"))
     a.runner.abort_client_run = MagicMock()
     a.engine.client_manager.clients = {}

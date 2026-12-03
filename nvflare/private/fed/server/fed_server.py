@@ -40,11 +40,9 @@ from nvflare.apis.fl_constant import (
 )
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_exception import NotAuthenticated
-from nvflare.apis.job_launcher_spec import JobReturnCode
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.common.excepts import ConfigError
-from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.core_cell import Message
 from nvflare.fuel.f3.cellnet.core_cell import make_reply as make_cellnet_reply
@@ -71,7 +69,6 @@ from nvflare.private.defs import (
     new_cell_message,
 )
 from nvflare.private.fed.authenticator import MISSING_CLIENT_FQCN, validate_auth_headers
-from nvflare.private.fed.resource_stats.coordinator import RESOURCE_REPORT_NOT_PROVIDED, RESOURCE_REPORT_SERVER_ERROR
 from nvflare.private.fed.server.auth_registry import NonRegularAuthRegistry
 from nvflare.private.fed.server.cred_keeper import CredKeeper
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
@@ -1013,42 +1010,12 @@ class FederatedServer(BaseServer):
             return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
         client_name = registered_client.name
         job_runner = self.engine.job_runner
-        resource_report = payload.get(JobOutcomeMsgKey.RESOURCE_REPORT)
-        accept_resource_report = getattr(job_runner, "accept_client_resource_report", None)
-        if callable(accept_resource_report) and resource_report is not None:
-            try:
-                resource_report_status = accept_resource_report(job_id, client_name, resource_report)
-            except Exception as e:
-                self.logger.error(
-                    f"Failed to accept resource report for job/client {job_id}/{client_name}: "
-                    f"{secure_format_exception(e)}"
-                )
-                resource_report_status = RESOURCE_REPORT_SERVER_ERROR
-        else:
-            resource_report_status = RESOURCE_REPORT_NOT_PROVIDED
-        reply_payload = {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: resource_report_status}
-        if not job_runner.is_client_outcome_pending(job_id, client_name):
-            self.logger.warning(f"Dropped terminal outcome for untracked job/client {job_id}/{client_name}")
-            return make_cellnet_reply(F3ReturnCode.OK, "", reply_payload)
-
-        if code in (
-            ProcessExitCode.CONFIG_ERROR,
-            ProcessExitCode.EXCEPTION,
-            ProcessExitCode.INFRASTRUCTURE_ERROR,
-            JobReturnCode.ABORTED,
-        ):
-            with self.engine.new_context() as fl_ctx:
-                self.logger.info(
-                    f"Client {client_name} reported failure for job {job_id}: code={code}, reason={reason}"
-                )
-                failure_code = ProcessExitCode.EXCEPTION if code == ProcessExitCode.CONFIG_ERROR else code
-                job_runner.fail_run(job_id, failure_code, fl_ctx, from_client=True)
-        elif code == ProcessExitCode.UNSAFE_COMPONENT:
-            with self.engine.new_context() as fl_ctx:
-                self.logger.info(f"Client {client_name} reported unsafe component for job {job_id}: {reason}")
-                job_runner.stop_run(job_id, fl_ctx, from_client=True)
-        job_runner.resolve_client_outcome(job_id, client_name)
-        return make_cellnet_reply(F3ReturnCode.OK, "", reply_payload)
+        with self.engine.new_context() as fl_ctx:
+            report_status = job_runner.process_client_outcome(
+                job_id, client_name, code, payload.get(JobOutcomeMsgKey.RESOURCE_REPORT), fl_ctx
+            )
+        self.logger.info(f"Client {client_name} reported outcome for job {job_id}: code={code}, reason={reason}")
+        return make_cellnet_reply(F3ReturnCode.OK, "", {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: report_status})
 
     def process_job_failure(self, request: Message):
         """Compatibility entry point; use process_job_outcome for all terminal results."""

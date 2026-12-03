@@ -2471,7 +2471,7 @@ def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requeste
         return [ClientReply("token-1", "site-1", None, None)]
 
     engine.start_client_job.side_effect = startup_timeout
-    monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock()))
+    monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock(), Lock=Lock))
     monkeypatch.setattr(
         subject,
         "time",
