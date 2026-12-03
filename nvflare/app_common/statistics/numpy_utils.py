@@ -55,7 +55,12 @@ def get_std_histogram_buckets(nums: np.ndarray, num_bins: int = 10, br: Optional
     num_posinf = len(nums[np.isposinf(nums)])
     num_neginf = len(nums[np.isneginf(nums)])
     if br:
-        counts, buckets = np.histogram(nums, bins=num_bins, range=(br.min_value, br.max_value))
+        # Derive the common grid from the shared range, not each site's sample dtype.
+        # Count against those exact edges so values near boundaries use the same bins.
+        buckets = np.histogram_bin_edges(
+            np.empty(0, dtype=np.float64), bins=num_bins, range=(br.min_value, br.max_value)
+        )
+        counts, _ = np.histogram(nums, bins=buckets)
     else:
         counts, buckets = np.histogram(nums, bins=num_bins)
 
@@ -69,22 +74,12 @@ def get_std_histogram_buckets(nums: np.ndarray, num_bins: int = 10, br: Optional
         if bucket_count == 0 and num_neginf > 0:
             bucket_low_value = float("-inf")
             bucket_sample_count += num_neginf
-        elif bucket_count == len(counts) - 1 and num_posinf > 0:
+        if bucket_count == len(counts) - 1 and num_posinf > 0:
             bucket_high_value = float("inf")
             bucket_sample_count += num_posinf
 
         histogram_buckets.append(
             Bin(low_value=bucket_low_value, high_value=bucket_high_value, sample_count=bucket_sample_count)
         )
-
-    if buckets is not None and len(buckets) > 0:
-        bucket = None
-        if num_neginf:
-            bucket = Bin(low_value=float("-inf"), high_value=float("-inf"), sample_count=num_neginf)
-        if num_posinf:
-            bucket = Bin(low_value=float("inf"), high_value=float("inf"), sample_count=num_posinf)
-
-        if bucket:
-            histogram_buckets.append(bucket)
 
     return histogram_buckets
