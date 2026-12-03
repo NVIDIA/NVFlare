@@ -194,7 +194,7 @@ jobs:
         run: |
           ./runtest.sh --torch-backend=cpu -p
       # Installed outside NVFlare's development environment because SkillEvaluator
-      # requires click>=8.3.3 while NVFlare pins click==8.1.7 below Python 3.14.
+      # requires click>=8.3.3 while NVFlare pins click==8.2.1.
       # Keep every Tier 1 static scanner explicit: a missing scanner must fail the
       # test rather than silently reduce security coverage.
       - name: Install Tier 1 skill security scanners

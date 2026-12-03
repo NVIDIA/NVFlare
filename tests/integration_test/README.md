@@ -54,11 +54,6 @@ run: the HF/Gloo suite, for example, skips under pytest-xdist.
 `fast/f3_heartbeat_backpressure_test.py` exercises live F3 connections under
 heartbeat and application-worker backpressure.
 
-`fast/wandb_endpoint_policy_test.py` runs with whichever W&B SDK is installed. W&B 0.31 needs
-`click>=8.2`, which the dev extras pin lower below Python 3.14, so `ci/run_integration.sh fast`
-upgrades W&B to 0.31 after the main run and repeats this suite and
-`tests/unit_test/app_opt/tracking/wandb_receiver_test.py` against it.
-
 The slow suite includes XGBoost recipe tests that require the federated XGBoost wheel. CI installs it
 through `ci/run_integration.sh slow`. For direct local pytest runs, install the wheel from
 `examples/advanced/xgboost/requirements.txt` first, or run the suite through `ci/run_integration.sh slow`.

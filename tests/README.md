@@ -140,10 +140,9 @@ and `distillation-backend-tests` run unit tests against real Hugging Face and
 distillation backends. Integration CI runs the whole
 `tests/integration_test/fast/` directory with `ci/run_integration.sh fast`: one
 serial pytest invocation, outside xdist. The runner installs Playwright Chromium
-for the Dashboard browser suite first, and afterwards repeats the W&B policy
-tests against W&B 0.31. A suite that needs an optional dependency must skip with a
-visible reason when the dependency is absent; the runner passes pytest `-rs` so
-skip reasons appear in CI logs.
+for the Dashboard browser suite first. A suite that needs an optional dependency
+must skip with a visible reason when the dependency is absent; the runner passes
+pytest `-rs` so skip reasons appear in CI logs.
 
 The fast directory also includes harness cleanup regressions and concurrency
 cases whose product-deadlock watchdog must live in a separate process. Temporary
