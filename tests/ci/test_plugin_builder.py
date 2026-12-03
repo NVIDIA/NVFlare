@@ -123,13 +123,23 @@ def test_writer_rejects_colliding_paths_before_creating_output(snapshot, tmp_pat
     assert not output.parent.exists()
 
 
-@pytest.mark.parametrize("name", ["refs/readme.md.", "refs /a.md", "refs/a?.md"])
-def test_writer_rejects_names_that_windows_would_rewrite(tmp_path, name):
+@pytest.mark.parametrize(
+    "name",
+    ["refs/readme.md.", "refs /a.md", "refs/a?.md", "refs/AUX.md", "refs/NUL/guide.md", "refs/lPt² .tar.gz"],
+)
+def test_writer_rejects_nonportable_windows_names_before_creating_output(tmp_path, name):
     output = tmp_path / "builds" / "candidate"
     with pytest.raises(ValueError, match="cannot be extracted portably") as error:
         builder.write_bundle(output, {name: (b"content", 0o644)}, {"plugin": "demo", "version": "1.0.0-dev.0"})
     assert repr(name) in str(error.value)
     assert not output.parent.exists()
+
+
+def test_writer_accepts_names_that_resemble_windows_devices(tmp_path):
+    files = {"refs/auxiliary.md": (b"notes", 0o644), "refs/COM10/guide.md": (b"guide", 0o644)}
+    archive = builder.write_bundle(tmp_path / "candidate", files, {"plugin": "demo", "version": "1.0.0-dev.0"})
+    with zipfile.ZipFile(archive) as bundle:
+        assert set(bundle.namelist()) == {f"demo/{path}" for path in files}
 
 
 def test_reproducible_archive_contains_git_modes_and_hashes(snapshot, tmp_path):

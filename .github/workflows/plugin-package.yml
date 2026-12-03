@@ -65,16 +65,24 @@ jobs:
           python -m dev_tools.agent.plugin_validation.ci_check
           --schema "$RUNNER_TEMP/plugin.schema.json"
           --output "$RUNNER_TEMP/plugin-checks"
-      - name: Upload development archive and check results
-        if: always()
+      - name: Upload validated development package
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: nvidia-nvflare-development-package
           path: |
-            ${{ runner.temp }}/plugin-checks/results.json
-            ${{ runner.temp }}/plugin-checks/skill-lint.json
             ${{ runner.temp }}/plugin-checks/candidate/*.zip
             ${{ runner.temp }}/plugin-checks/candidate/build-metadata.json
             ${{ runner.temp }}/plugin-checks/candidate/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload package validation reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nvidia-nvflare-package-check-results
+          path: |
+            ${{ runner.temp }}/plugin-checks/results.json
+            ${{ runner.temp }}/plugin-checks/skill-lint.json
           if-no-files-found: warn
           retention-days: 14

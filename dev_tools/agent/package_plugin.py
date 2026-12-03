@@ -42,6 +42,9 @@ MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.
 IDENTITY_FIELDS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords")
 PLUGIN_ICON = "assets/nvidia.png"
 CLAUDE_ICON = ".claude-plugin/icon.png"
+WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
 # A development build must have a SemVer prerelease label. Numeric core and
 # prerelease identifiers cannot have leading zeroes (SemVer 2.0.0, §2 and §9).
 NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -123,9 +126,13 @@ def check_path_collisions(names: Iterable[str]) -> None:
     for name in names:
         parts = name.split("/")
         # Windows ZIP extraction rewrites these names, which can overwrite a different entry.
-        if any(c in name for c in '<>:"|?*') or any(part.endswith((".", " ")) for part in parts):
+        if any(c in name for c in '<>:"|?*'):
             raise ValueError(f"Package path cannot be extracted portably: {name!r}")
-        for depth in range(1, len(parts) + 1):
+        for depth, part in enumerate(parts, start=1):
+            # Windows resolves device names even with spaces before a file extension.
+            stem = part.partition(".")[0].rstrip(" ").upper()
+            if part.endswith((".", " ")) or stem in WINDOWS_DEVICE_NAMES:
+                raise ValueError(f"Package path cannot be extracted portably: {name!r}")
             prefix = "/".join(parts[:depth])
             folded = unicodedata.normalize("NFD", prefix).casefold()
             key = unicodedata.normalize("NFD", folded)
