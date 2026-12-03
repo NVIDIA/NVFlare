@@ -17,6 +17,7 @@ import gc
 import importlib
 import json
 import os
+import subprocess
 import sys
 import textwrap
 import threading
@@ -38,6 +39,7 @@ from nvflare.apis.signal import Signal
 from nvflare.apis.task_launcher_spec import TaskExecutionPhase, TaskExecutionStatus, TaskLauncherSpec
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.widgets.decomposer_reg import DecomposerRegister
+from nvflare.client.decomposers import register_framework_decomposers
 from nvflare.client.in_process.adapters import TaskInProcessAdapter
 from nvflare.job_config.task_execution import prepare_task_execution
 from nvflare.private.fed.client.task_worker_executor import TASK_ATTEMPT_IDENTITY, TaskWorkerExecutor
@@ -329,6 +331,7 @@ def test_server_resends_saved_results_without_relaunch_replay_or_checkpoint_roll
     root, custom, context, policy = native_task
     script = """
 import os
+import subprocess
 from pathlib import Path
 import nvflare.client as flare
 flare.init()
@@ -925,3 +928,121 @@ assert reference() is None, "worker retains decoded input after send"
 
 
 pytestmark = pytest.mark.timeout(120)
+
+
+@pytest.mark.parametrize("consumer", ["none", "filter", "component"])
+def test_task_tensor_result_upload_preserves_local_consumers_and_worker_independence(native_task, consumer):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load
+
+    from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
+    from nvflare.app_opt.pt.tensor_file_ref import _TensorFileRef
+
+    root, custom, context, policy = native_task
+    register_framework_decomposers("pytorch", "pytorch")
+    adapter, _ = _adapter(custom, context, policy)
+    adapter.executor_spec["args"].update(params_exchange_format="pytorch", server_expected_format="pytorch")
+    runner = SimpleNamespace(task_result_filters={"tr*/out": [object()]} if consumer == "filter" else {})
+    context.set_prop(FLContextKey.RUNNER, runner, private=True, sticky=True)
+    if consumer == "component":
+        context.get_engine().get_all_components = lambda: {
+            "consumer": SimpleNamespace(requires_materialized_task_result=lambda name: name == "train")
+        }
+    data = DXO(DataKind.WEIGHTS, {"w": torch.arange(5.0)}).to_shareable()
+    data.set_header(AppConstants.CURRENT_ROUND, 3)
+    try:
+        result = adapter.execute("train", data, context, Signal())
+        assert not adapter.supervisor.owns_execution  # Worker settled before any upload.
+        value = from_shareable(result).data["w"]
+        expected = torch.arange(5.0) + 1
+        if consumer == "none":
+            assert isinstance(value, _TensorFileRef)
+        else:
+            assert isinstance(value, torch.Tensor)
+            value.add_(7)  # A CJ consumer's changes must be uploaded.
+            expected += 7
+        sender = TensorDownloadable({"wire-id": value}, 1024)
+        context.set_prop(FLContextKey.TASK_RESULT, result, private=True, sticky=False)
+        context.set_prop(FLContextKey.TASK_RESULT_RECEIPT, TaskResultReceipt.RECEIVED, private=True, sticky=False)
+        adapter.handle_event(EventType.AFTER_SEND_TASK_RESULT, context)
+        assert not list((root / "job-1").rglob("result.T*.safetensors"))
+        try:
+            assert torch.equal(load(sender.produce_item(0))["wire-id"], expected)
+            assert torch.equal(load(sender.produce_item(0))["wire-id"], expected)
+        finally:
+            sender.release()
+    finally:
+        adapter.handle_event(EventType.END_RUN, context)
+
+
+def test_lazy_result_file_count_does_not_exhaust_descriptors(tmp_path):
+    pytest.importorskip("resource")
+    script = textwrap.dedent(
+        """
+        import resource, sys
+        import torch
+        from nvflare.apis.shareable import Shareable
+        from nvflare.app_opt.pt.decomposers import TensorDecomposer
+        from nvflare.fuel.utils import fobs
+        from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore
+        from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity
+
+        fobs.register(TensorDecomposer)
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(64, soft), hard))
+        store = FileTaskArtifactStore(sys.argv[1], lazy_result_tensors=True)
+        identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
+        store.create_attempt(identity)
+        store.commit_result(identity, Shareable({"w": [torch.tensor([i]) for i in range(128)]}))
+        result, _ = store.read_result(identity)
+        store.remove_attempt(identity)
+        assert [ref.materialize().item() for ref in result["w"]] == list(range(128))
+        """
+    )
+    subprocess.run([sys.executable, "-c", script, str(tmp_path / "attempts")], check=True, timeout=30)
+
+
+def test_replacement_cj_reclaims_crash_left_upload_links(tmp_path):
+    torch = pytest.importorskip("torch")
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+    from nvflare.fuel.utils import fobs
+    from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity
+
+    script = textwrap.dedent(
+        """
+        import os, sys, torch
+        from nvflare.apis.shareable import Shareable
+        from nvflare.app_opt.pt.decomposers import TensorDecomposer
+        from nvflare.fuel.utils import fobs
+        from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore
+        from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity
+
+        fobs.register(TensorDecomposer)
+        store = FileTaskArtifactStore(sys.argv[1], lazy_result_tensors=True)
+        identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
+        store.create_attempt(identity)
+        store.commit_result(identity, Shareable({"w": torch.arange(32)}))
+        held_result = store.read_result(identity)
+        os._exit(0)  # An abrupt CJ exit bypasses the upload owner's Python cleanup.
+        """
+    )
+    root = tmp_path / "attempts"
+    subprocess.run([sys.executable, "-c", script, str(root)], check=True, timeout=30)
+    # Waiting for the old process models CP's confirmed-generation shutdown gate.
+    orphans = list(root.glob(".tensor-upload-*"))
+    assert len(orphans) == 1 and list(orphans[0].glob("*.safetensors"))
+    fobs.register(TensorDecomposer)
+    store = FileTaskArtifactStore(str(root), lazy_result_tensors=True)
+    store.cleanup_orphaned_uploads()
+    assert not list(root.glob(".tensor-upload-*"))
+    identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
+    result, _ = store.read_result(identity)
+    pinned = Path(result["w"]._path)
+    store.cleanup_orphaned_uploads()
+    assert pinned.exists()  # Current-generation readers must survive reconciliation.
+    store.release_payloads(identity)
+    store.remove_attempt(identity)
+    assert torch.equal(result["w"].materialize(), torch.arange(32))
+    del result
+    gc.collect()
+    assert not list(root.glob(".tensor-upload-*"))

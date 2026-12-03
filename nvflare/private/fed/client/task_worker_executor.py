@@ -33,6 +33,7 @@ from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.task_launcher_spec import TaskLaunchRequest
 from nvflare.apis.utils.analytix_utils import send_analytic_dxo
 from nvflare.apis.utils.task_utils import materialize_lazy_download_refs
+from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
 from nvflare.app_common.utils.tensor_disk_offload_context import _TENSOR_DISK_OFFLOAD_ROOT_DIR
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.fobs import FOBSContextKey
@@ -234,8 +235,13 @@ class TaskWorkerExecutor(Executor):
             workspace = fl_ctx.get_prop(FLContextKey.WORKSPACE_OBJECT) or fl_ctx.get_workspace()
             runtime_root = self._runtime_root(workspace, identity.job_id)
             store = FileTaskArtifactStore(
-                os.path.join(runtime_root, "attempts"), max_payload_bytes=self.policy.max_payload_bytes
+                os.path.join(runtime_root, "attempts"),
+                max_payload_bytes=self.policy.max_payload_bytes,
+                lazy_result_tensors=not ClientAPIExecutor._requires_materialized_result(task_name, fl_ctx),
             )
+            # CP admits a replacement CJ only after the previous CJ/workers have
+            # stopped. Reconcile crash-left pins before reading retained results.
+            store.cleanup_orphaned_uploads()
             checkpoint_key = hashlib.sha256(
                 json.dumps([self.executor_spec, task_name], sort_keys=True).encode("utf-8")
             ).hexdigest()
