@@ -9,6 +9,13 @@ This guide covers API and configuration changes when upgrading between FLARE rel
 Tracking Backend Approval on the 2.7 Branch
 ===========================================
 
+Review the changes below if your jobs use MLflow, Weights & Biases, or custom
+container streaming. Container streams now support only exact ``dict``,
+``list``, ``set``, and ``collections.OrderedDict`` values. Convert custom
+container subclasses to one of these types before sending or registration.
+See the :github_nvflare_link:`streaming guide
+<examples/advanced/streaming/README.md>` for the supported wire types.
+
 MLflow Tracking Backend by Study
 --------------------------------
 
