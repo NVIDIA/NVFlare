@@ -32,12 +32,15 @@ from nvflare.fuel.f3.cellnet.credential_manager import CredentialManager
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessageType, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN, FqcnInfo
 from nvflare.fuel.f3.cellnet.registry import Registry
+from nvflare.fuel.f3.communicator import Communicator
 from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.f3.sfm.conn_manager import ConnManager, HandshakeKeys
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL
+from nvflare.private.defs import CellMessageHeaderKeys
 
 
 def _cell(fqcn="site-1"):
@@ -50,6 +53,7 @@ def _cell(fqcn="site-1"):
     cell.agents = {}
     cell.ext_listeners = {}
     cell.ALL_CELLS = {}
+    cell.bb_int_connector = None
     return cell
 
 
@@ -222,11 +226,13 @@ def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(
         cell.ALL_CELLS["server"] = object()
     elif root_route == "network":
         cell.agents["server"] = SimpleNamespace(endpoint=Endpoint("server"))
+        cell.bb_int_connector = SimpleNamespace(handle="backbone")
     connector = SimpleNamespace(mode=mode, params={"scheme": "stcp", "connection_security": security})
     cell.communicator = MagicMock()
     cell.communicator.conn_manager.get_connections.return_value = [
         SimpleNamespace(conn=SimpleNamespace(connector=connector))
     ]
+    cell.communicator.conn_manager.has_connection_on_connector.return_value = root_route == "network"
 
     error, endpoint = cell._find_endpoint("site-1.job-a", Message())
 
@@ -237,6 +243,71 @@ def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(
     else:
         assert not error
         assert endpoint.name == next_hop
+
+
+@pytest.mark.parametrize("replacement", [None, "before-route", "before-send"])
+def test_server_job_sends_backbone_requests_only_on_the_configured_connector(replacement):
+    cell = _cell("server.job-a")
+    cell.max_msg_size = 4096
+    cell.out_req_filter_reg = Registry()
+    cell.connector_manager = MagicMock()
+    cell.connector_manager.is_adhoc_allowed.return_value = False
+    cell.sent_msg_counter_pool = MagicMock()
+    cell.sent_msg_size_pool = MagicMock()
+    cell._record_traffic = MagicMock()
+    cell.bb_int_connector = SimpleNamespace(handle="configured-backbone")
+
+    manager = ConnManager.__new__(ConnManager)
+    manager.local_endpoint = Endpoint(cell.get_fqcn())
+    manager.sfm_endpoints = {}
+    manager.monitors = []
+    manager.send_frame_stats = MagicMock()
+    cell.communicator = Communicator.__new__(Communicator)
+    cell.communicator.conn_manager = manager
+
+    def link(handle, mode):
+        connector = SimpleNamespace(
+            handle=handle, mode=mode, params={"scheme": "stcp", "connection_security": "tls"}, driver=MagicMock()
+        )
+        connection = MagicMock(connector=connector)
+        connection.get_conn_properties.return_value = {}
+        return MagicMock(conn=connection)
+
+    backbone = link("configured-backbone", Mode.ACTIVE)
+    unverified = link("external-listener", Mode.PASSIVE)
+    direct = link("external-listener", Mode.PASSIVE)
+    target = "site-1.job-a"
+    root = FQCN.ROOT_SERVER
+    manager.update_endpoint(backbone, {HandshakeKeys.ENDPOINT_NAME: root})
+    manager.update_endpoint(direct, {HandshakeKeys.ENDPOINT_NAME: target})
+    cell.agents = {name: SimpleNamespace(endpoint=manager.find_endpoint(name)) for name in (root, target)}
+
+    def replace_backbone():
+        manager.update_endpoint(unverified, {HandshakeKeys.ENDPOINT_NAME: root})
+        assert manager.find_endpoint(root).state == EndpointState.READY
+
+    def add_job_credentials(message):
+        message.set_header(CellMessageHeaderKeys.TOKEN, "test-token")
+        message.set_header(CellMessageHeaderKeys.TOKEN_SIGNATURE, "test-signature")
+        if replacement == "before-send":
+            replace_backbone()
+
+    if replacement == "before-route":
+        replace_backbone()
+    cell.add_outgoing_request_filter("*", "*", add_job_credentials)
+    result = cell._send_to_targets("job-channel", "end-workflow", [target], Message({}, b"request"))
+
+    if replacement:
+        assert result == {target: ReturnCode.TARGET_UNREACHABLE}
+        backbone.send_data.assert_not_called()
+    else:
+        assert result == {target: ""}
+        backbone.send_data.assert_called_once()
+        headers = backbone.send_data.call_args.args[2]
+        assert headers[CellMessageHeaderKeys.TOKEN] == "test-token"
+        assert headers[CellMessageHeaderKeys.TOKEN_SIGNATURE] == "test-signature"
+    unverified.send_data.assert_not_called()
+    direct.send_data.assert_not_called()
 
 
 @pytest.mark.parametrize(
