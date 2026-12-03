@@ -40,6 +40,10 @@ class WorkspaceResourceStatsError(ValueError):
     """Raised when the stored job archives have no valid requested resource record."""
 
 
+class ParticipantResourceStatsError(WorkspaceResourceStatsError):
+    """A site-selection error with a message safe to show to the caller."""
+
+
 class _MetadataBoundedReader:
     """Limit index construction without parsing ZIP/ZIP64 structures ourselves."""
 
@@ -86,16 +90,22 @@ class WorkspaceResourceStatsReader:
     def read_participant_summary(self, participant_name: str) -> dict[str, Any]:
         summary = self._summary or self.read_resource_summary()
         for entry in summary["participants"]:
-            if entry["participant_name"] == participant_name and "status" not in entry:
-                return {
-                    "schema_version": summary["schema_version"],
-                    "kind": KIND_PARTICIPANT_SUMMARY,
-                    "job_id": summary["job_id"],
-                    "participant_name": participant_name,
-                    "reported_at": entry["reported_at"],
-                    **participant_measurements(entry),
-                }
-        raise WorkspaceResourceStatsError(f"participant has no accepted resource report: {participant_name}")
+            if entry["participant_name"] != participant_name:
+                continue
+            status = entry.get("status")
+            if status == "disabled":
+                raise ParticipantResourceStatsError("Resource reporting was disabled for the selected site.")
+            if status:
+                raise ParticipantResourceStatsError("The selected site has no accepted resource report.")
+            return {
+                "schema_version": summary["schema_version"],
+                "kind": KIND_PARTICIPANT_SUMMARY,
+                "job_id": summary["job_id"],
+                "participant_name": participant_name,
+                "reported_at": entry["reported_at"],
+                **participant_measurements(entry),
+            }
+        raise ParticipantResourceStatsError("The selected site is not a participant in this job.")
 
     def _read_exact_member(self, member_name: str, max_bytes: int) -> bytes:
         try:
