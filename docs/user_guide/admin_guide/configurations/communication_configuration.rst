@@ -402,8 +402,49 @@ The parameter should be a list separated by colon. For example,
 heartbeat_interval
 ------------------
 
-To keep the connection alive, FLARE exchanges a short message (PING/PONG) for each connection if no traffic is detected for a period of time.
-This is controlled through the parameter "heartbeat_interval". The unit is seconds and the default value is 60.
+To keep each heartbeat-capable connection alive, FLARE periodically sends a short
+PING message, even while receiving application data. The peer responds with PONG.
+Incoming traffic does not postpone PINGs: during a long one-way transfer, reverse
+heartbeats keep the sender's receive deadline from expiring while its own control
+frames wait behind the outgoing DATA frame.
+
+This is controlled through the parameter "heartbeat_interval". The unit is seconds
+and the default value is 60.
+
+sfm_receive_idle_timeout
+------------------------
+
+F3 closes an established cleartext TCP (``tcp``) or async TCP (``atcp``)
+connection when it has not received any frame or byte-stream progress within
+``sfm_receive_idle_timeout`` seconds. The default is three times
+``heartbeat_interval`` (180 seconds with the default interval).
+The peer advertises its periodic heartbeat interval in the handshake. The
+connection's effective deadline is at least three times that interval, even if
+``sfm_receive_idle_timeout`` is configured lower, so peers with different
+heartbeat settings can complete long one-way transfers. The deadline also has
+a 15-second minimum to allow three heartbeat scan periods. Set the timeout to
+``0`` to disable expiry. Expiry closes the transport and lets an active
+connector retry; it does not decide job failure.
+If the close worker cannot start or the close attempt raises, a later scan
+retries the expired connection. Only one close attempt runs at a time.
+
+Receive-idle expiry requires a driver that advertises both heartbeat support
+and receive-progress reporting, and a peer that advertises a positive periodic
+heartbeat interval in its handshake. Older peers that omit this optional
+capability retain their existing behavior: they can remain silent while
+receiving a long DATA frame, so enabling expiry for them could disconnect a
+healthy transfer.
+
+TLS connections (``stcp`` and ``satcp``) are exempt: readers observe decrypted
+bytes only after a complete TLS record arrives. A partial encrypted record can
+make progress without refreshing the receive timestamp. Receive expiry remains
+disabled until progress below TLS record assembly can be observed safely.
+
+The gRPC, async gRPC, HTTP, and file drivers also lack byte-progress reporting
+and are exempt, even when this setting is configured.
+They can deliver a complete frame after a long transfer; applying a deadline
+without progress reporting could disconnect a healthy peer. Silent-peer
+detection for these drivers remains unsupported by this setting.
 
 tcp_no_delay
 ------------

@@ -21,7 +21,7 @@ import msgpack
 
 from nvflare.fuel.f3.connection import BytesAlike, Connection
 from nvflare.fuel.f3.endpoint import Endpoint
-from nvflare.fuel.f3.sfm.constants import FLARE_PROTOCOL_VERSION, HandshakeKeys, Types
+from nvflare.fuel.f3.sfm.constants import DEFAULT_HEARTBEAT_INTERVAL, FLARE_PROTOCOL_VERSION, HandshakeKeys, Types
 from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 
 log = logging.getLogger(__name__)
@@ -56,18 +56,36 @@ class SfmConnection:
 
     """
 
-    def __init__(self, conn: Connection, local_endpoint: Endpoint):
+    def __init__(
+        self, conn: Connection, local_endpoint: Endpoint, heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL
+    ):
         self.conn = conn
         self.local_endpoint = local_endpoint
+        self.heartbeat_interval = heartbeat_interval
         self.sfm_endpoint = None
         self.last_activity = 0
+        self.activity_lock = threading.Lock()
+        self.receive_idle_timeout_triggered = False
+        self.peer_heartbeat_interval = 0.0
         self.sequence = 0
         self.lock = threading.Lock()
         self.send_state_lock = threading.Lock()
         self.send_started_at = 0.0
+        self.control_send_lock = threading.Lock()
+        self.control_sends_in_flight = set()
 
     def get_name(self) -> str:
         return self.conn.name
+
+    def record_receive_activity(self):
+        """Record transport progress without acquiring the send or sequence locks."""
+        with self.activity_lock:
+            self.last_activity = time.monotonic()
+
+    def get_last_activity(self):
+        """Return the last receive-progress time under the activity lock."""
+        with self.activity_lock:
+            return self.last_activity
 
     def next_sequence(self) -> int:
         """Get next sequence number for the connection.
@@ -88,6 +106,7 @@ class SfmConnection:
             data.update(self.local_endpoint.properties)
 
         data[HandshakeKeys.FLARE_PROTOCOL] = FLARE_PROTOCOL_VERSION
+        data[HandshakeKeys.HEARTBEAT_INTERVAL] = self.heartbeat_interval
         self.send_dict(frame_type, 1, data)
 
     def send_heartbeat(self, frame_type: int, data: Optional[dict] = None):
@@ -103,6 +122,35 @@ class SfmConnection:
 
         stream_id = self.sfm_endpoint.next_stream_id()
         self.send_dict(frame_type, stream_id, data)
+
+    def send_heartbeat_async(self, frame_type: int, data: Optional[dict] = None):
+        """Send control heartbeats without blocking frame or timeout processing.
+
+        A synchronous driver write can block behind application data and its
+        connection lock. Keep at most one send of each control type in flight
+        for this connection; a pending PING/PONG is already sufficient while
+        that transport is backpressured.
+        """
+        with self.control_send_lock:
+            if frame_type in self.control_sends_in_flight:
+                return
+            self.control_sends_in_flight.add(frame_type)
+
+        def send():
+            try:
+                self.send_heartbeat(frame_type, data)
+            except Exception as ex:
+                log.debug(f"Heartbeat send failed for {self.conn}: {ex}")
+            finally:
+                with self.control_send_lock:
+                    self.control_sends_in_flight.discard(frame_type)
+
+        try:
+            threading.Thread(target=send, name="f3_heartbeat", daemon=True).start()
+        except Exception:
+            with self.control_send_lock:
+                self.control_sends_in_flight.discard(frame_type)
+            raise
 
     def send_data(self, app_id: int, stream_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send user data"""
