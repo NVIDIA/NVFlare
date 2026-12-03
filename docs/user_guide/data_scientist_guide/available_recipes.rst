@@ -129,8 +129,8 @@ contribution score, that program must restore the client's previous locally
 trained model and its history of minus-model validation scores from the checkpoint
 ``input`` file. It must save the updated state to the checkpoint ``output`` file
 for the next task, including optimizer and random-number state when training
-depends on them. The shipped FedCE prostate research example uses the default job
-lifetime and retains this state in memory between rounds.
+depends on them. The shipped FedCE prostate research example implements this
+checkpoint contract and uses job lifetime by default.
 
 See the :github_nvflare_link:`PyTorch hello-world client
 <examples/hello-world/hello-pt/client.py>` for an example using native PyTorch
@@ -142,9 +142,7 @@ Evaluation of server-provided global models can use task lifetime. For PyTorch
 recipes that support ``add_final_global_evaluation()``, the client script must
 handle evaluation-only tasks. Cross-site evaluation that asks clients to submit
 their previous local models is unsupported with task lifetime; use job lifetime
-for that workflow. The task worker rejects local-model submission when it receives
-that task, which can occur after training has completed. See :ref:`recipe_api` for
-evaluation helpers.
+for that workflow. See :ref:`recipe_api` for evaluation helpers.
 
 Fed Task
 ==============

@@ -97,13 +97,11 @@ def test_fedopt_external_task_launch_remains_rejected(tmp_path):
         recipe.export(str(tmp_path))
 
 
-def test_fedopt_local_model_submission_configuration_exports_for_runtime_validation(tmp_path):
+def test_fedopt_local_model_submission_remains_rejected(tmp_path):
     recipe = _recipe(execution_lifetime="task")
     add_cross_site_evaluation(recipe)
-    server, client = _export(recipe, tmp_path)
-    evaluation = server["workflows"][1]
-    assert evaluation["args"].get("submit_model_task_name", "submit_model") == "submit_model"
-    assert client["execution_lifetime"] == "task"
+    with pytest.raises(ValueError, match="local-model submission"):
+        recipe.export(str(tmp_path))
 
 
 def test_fedopt_job_cross_site_evaluation_reuses_existing_locator(tmp_path):

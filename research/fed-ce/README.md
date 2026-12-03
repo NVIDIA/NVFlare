@@ -43,10 +43,13 @@ The example uses `FedCERecipe` with `SimEnv` to run the six documented clients:
 `client_PROSTATEx`. The client training script returns model differences and uses `PTFedCEHelper` to construct
 and validate the leave-one-out model required by FedCE.
 
-This job uses the default job lifetime so the client retains its previous local model,
-minus-model score history, and optimizer state between rounds. Task-lifetime
-clients must save and restore that state through
-`flare.system_info()["task_checkpoint"]`.
+This job uses job lifetime by default. The training program also supports task
+lifetime: it saves and restores the previous local model, minus-model score
+history, Adam optimizer, and random-number state through
+`flare.system_info()["task_checkpoint"]`. To select task lifetime when building
+the recipe in Python, call `recipe.add_client_config({"execution_lifetime": "task"})`
+before exporting or executing it. Custom FedCE training programs must preserve
+the same state between workers.
 
 Run six clients on two GPUs, with the workspace under `/tmp`:
 

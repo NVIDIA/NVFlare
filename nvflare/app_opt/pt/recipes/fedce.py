@@ -38,7 +38,8 @@ class FedCERecipe(FedAvgRecipe):
 
     Client scripts using task lifetime must save and restore their previous local
     model, minus-model score history, and training state through the native task
-    checkpoint contract. The shipped research client uses job lifetime.
+    checkpoint contract. The shipped research client implements this contract
+    and uses job lifetime by default.
     """
 
     def __init__(

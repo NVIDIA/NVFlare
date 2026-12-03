@@ -257,6 +257,14 @@ jobs:
           "$RUNNER_TEMP/wandb-policy-venv/bin/python" -m pytest -q -rs \
             tests/unit_test/app_opt/tracking/wandb_receiver_test.py \
             tests/integration_test/fast/wandb_endpoint_policy_test.py
+      - name: Run FedCE client checkpoint compatibility
+        if: ${{ needs.full-ci-selection.outputs.run-full-ci == 'true' && matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12' }}
+        timeout-minutes: 15
+        run: |
+          python3 -m pip install monai nibabel
+          python3 -m pytest -q -rs \
+            tests/unit_test/examples/fedce_client_test.py \
+            tests/integration_test/fast/fedce_job_compatibility_test.py
       - name: Run FedOpt, sklearn and NumPy task-lifetime compatibility
         if: ${{ needs.full-ci-selection.outputs.run-full-ci == 'true' && matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.14' }}
         timeout-minutes: 15
