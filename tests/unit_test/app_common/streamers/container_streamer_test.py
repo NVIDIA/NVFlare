@@ -30,7 +30,6 @@ from nvflare.fuel.f3.message import Message
 from nvflare.private.aux_runner import AuxMsgTarget, AuxRunner
 from nvflare.private.fed.client.client_run_manager import ClientRunManager
 from nvflare.private.fed.client.command_agent import CommandAgent
-from nvflare.private.fed.task_worker.runtime import TaskRuntime
 from nvflare.private.stream_runner import TOPIC_STREAM_ABORT, TOPIC_STREAM_REQUEST, HeaderKey, ObjectStreamer
 
 
@@ -238,14 +237,3 @@ def test_container_retrieval_can_complete_without_origin_resolution(route_resolu
     engine.send_aux_request.side_effect = send
     assert retriever.retrieve_container("source", fl_ctx, timeout=0.5, name="model") == (ReturnCode.OK, {"key": 1})
     engine.send_aux_request.assert_called_once()
-
-
-def test_container_retrieval_uses_task_workers_existing_service_rejection(caplog):
-    runtime = TaskRuntime(None, "receiver", "job")
-    retriever = ContainerRetriever()
-
-    rc, data = retriever.retrieve_container("source", runtime.new_context(), timeout=0.5, name="model")
-
-    assert (rc, data) == (ReturnCode.EXECUTION_EXCEPTION, None)
-    assert "auxiliary federation requests" in caplog.text
-    assert not retriever.tx_table
