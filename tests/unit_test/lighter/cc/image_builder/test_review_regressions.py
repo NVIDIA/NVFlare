@@ -121,14 +121,14 @@ class ReviewRegressionTests(unittest.TestCase):
                 "contract": {"profile": "cpu"},
                 "reference_value_id": "cvm-cpu-r1",
             }
-            first = "2026-12-01T00:00:00Z"
-            later = "2027-12-01T00:00:00Z"
+            first = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+            later = first + datetime.timedelta(days=1)
             with patch("cvm.trustee.import_references.verify_bundle", return_value=manifest):
-                import_references(bundle, store, state, first)
-                import_references(bundle, store, state, later)
+                import_references(bundle, store, state, first.isoformat())
+                import_references(bundle, store, state, later.isoformat())
             record = read_json(store / manifest["reference_value_id"])
-            self.assertEqual(record["expiration"], first)
-            self.assertEqual(record["value"]["expirations"]["snp_bootloader"], 1796083200.0)
+            self.assertEqual(record["expiration"], first.isoformat())
+            self.assertEqual(record["value"]["expirations"]["snp_bootloader"], first.timestamp())
 
     def test_cpu_and_gpu_profiles_use_separate_rvps_records(self):
         with tempfile.TemporaryDirectory() as directory:
