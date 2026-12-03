@@ -17,7 +17,6 @@ from contextlib import contextmanager
 from typing import Dict, List, Optional, Union
 
 from nvflare.apis.filter import Filter
-from nvflare.apis.job_def import ALL_SITES
 from nvflare.app_common.widgets.decomposer_reg import DecomposerRegister
 from nvflare.fuel.utils.fobs import Decomposer
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
@@ -27,7 +26,7 @@ from nvflare.fuel.utils.secret_utils import (
     warn_on_unsupported_secret_refs,
     warn_on_unsupported_secret_refs_outside_keys,
 )
-from nvflare.job_config.api import ClientApp, FedJob
+from nvflare.job_config.api import FedJob
 from nvflare.job_config.defs import FilterType
 from nvflare.recipe import _args, _run_summary
 
@@ -196,8 +195,6 @@ class Recipe(ABC):
         self._configured_site_names = None
         self._client_apps_prepared = False
         self._cse_added = False
-        self._cse_requires_job_lifetime = False
-        self._cse_participating_clients = None
         warn_on_potential_secrets(getattr(job, "name", None), context="recipe parameter 'name'")
 
     def _warn_potential_secrets_in_params(self):
@@ -335,15 +332,6 @@ class Recipe(ABC):
             warn_on_unsupported_secret_ref_keys(client_exec_params, context="client_exec_params")
 
         with self._job.temporary_exec_params(server_exec_params, client_exec_params):
-            if self._cse_requires_job_lifetime and any(
-                app.app_config.additional_params.get("execution_lifetime", "job") == "task"
-                for site, app in self._job._deploy_map.items()
-                if isinstance(app, ClientApp)
-                and (
-                    not self._cse_participating_clients or site == ALL_SITES or site in self._cse_participating_clients
-                )
-            ):
-                raise ValueError("Cross-site evaluation local-model submission requires job lifetime")
             yield
 
     def _add_to_client_apps(self, obj, clients: Optional[List[str]] = None, **kwargs):

@@ -205,4 +205,3 @@ class NumpyCrossSiteEvalRecipe(Recipe):
         self.framework = FrameworkType.RAW
 
         super().__init__(job)
-        self._cse_requires_job_lifetime = True

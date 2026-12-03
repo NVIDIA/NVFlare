@@ -137,8 +137,6 @@ def test_fedce_research_job_exports_model_configuration(job_module, tmp_path):
 
     job_root = tmp_path / "fedce_prostate"
     server_config = json.loads((job_root / "app" / "config" / "config_fed_server.json").read_text())
-    client_config = json.loads((job_root / "app" / "config" / "config_fed_client.json").read_text())
-    assert client_config["execution_lifetime"] == "job"
     controller = server_config["workflows"][0]
     assert controller["args"]["aggregator"]["path"].endswith("FedCEModelAggregator")
     persistor = next(component for component in server_config["components"] if component["id"] == "persistor")

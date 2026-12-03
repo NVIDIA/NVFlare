@@ -80,7 +80,7 @@ below.
    * - ``svm-sklearn``
      - Constructor
    * - ``fedce-pt``
-     - Client config; task scripts must restore the previous local model and score history
+     - Client config. The training program must checkpoint FedCE client state as described below.
    * - ``fedavg-tf``, ``fedopt-tf``
      - Client config
    * - ``lr``
@@ -123,6 +123,15 @@ with an ``input`` path for the last successfully committed local checkpoint
 The runtime promotes the candidate on successful local task completion. The
 server still supplies the global model for the next training task.
 
+With FedCE and ``execution_lifetime="task"``, each new worker runs the Python
+training program supplied as ``train_script``. Before computing the next
+contribution score, that program must restore the client's previous locally
+trained model and its history of minus-model validation scores from the checkpoint
+``input`` file. It must save the updated state to the checkpoint ``output`` file
+for the next task, including optimizer and random-number state when training
+depends on them. The shipped FedCE prostate research example uses the default job
+lifetime and retains this state in memory between rounds.
+
 See the :github_nvflare_link:`PyTorch hello-world client
 <examples/hello-world/hello-pt/client.py>` for an example using native PyTorch
 checkpoints. State held inside persistent data-loader workers or external
@@ -133,7 +142,9 @@ Evaluation of server-provided global models can use task lifetime. For PyTorch
 recipes that support ``add_final_global_evaluation()``, the client script must
 handle evaluation-only tasks. Cross-site evaluation that asks clients to submit
 their previous local models is unsupported with task lifetime; use job lifetime
-for that workflow. See :ref:`recipe_api` for evaluation helpers.
+for that workflow. The task worker rejects local-model submission when it receives
+that task, which can occur after training has completed. See :ref:`recipe_api` for
+evaluation helpers.
 
 Fed Task
 ==============

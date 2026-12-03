@@ -66,7 +66,6 @@ def build_recipe(args):
         fedce_mode=args.fedce_mode,
         key_metric="dice",
     )
-    recipe.add_client_config({"execution_lifetime": "job"})
     model_path = str(HERE / "model.py")
     recipe.add_server_file(model_path)
     recipe.add_client_file(model_path)
