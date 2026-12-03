@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import os
 from contextlib import contextmanager
 from dataclasses import replace
@@ -19,6 +20,108 @@ from dataclasses import replace
 import pytest
 
 from nvflare.private.fed.task_worker import ContextProperty, TaskAttemptIdentity, WorkerBootstrap, protocol
+from tests.timing_utils import isolate_time
+
+
+@pytest.fixture
+def retry_clock(monkeypatch):
+    clock = isolate_time(monkeypatch, protocol)
+    now, sleeps = [100.0], []
+
+    def sleep(seconds):
+        # A broken retry bound must fail promptly even with this fake clock.
+        assert len(sleeps) < 100
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(clock, "sleep", sleep)
+    return sleeps
+
+
+@pytest.mark.parametrize("code", sorted({errno.EAGAIN, errno.EWOULDBLOCK}))
+def test_regular_file_open_recovers_from_transient_errors(tmp_path, monkeypatch, retry_clock, code):
+    path = tmp_path / "artifact"
+    path.write_bytes(b"payload")
+    real_open = os.open
+    attempts, directory_fds = [], []
+
+    def transient_open(name, flags, **kwargs):
+        if name == path.name:
+            attempts.append(flags)
+            directory_fds.append(kwargs["dir_fd"])
+            if len(attempts) <= 3:
+                raise BlockingIOError(code, "try again", name)
+        return real_open(name, flags, **kwargs)
+
+    monkeypatch.setattr(protocol.os, "open", transient_open)
+    with protocol._open_regular(str(path)) as stream:
+        assert stream.read() == b"payload"
+    assert len(attempts) == 4
+    assert all(flags & os.O_NONBLOCK and flags & os.O_NOFOLLOW for flags in attempts)
+    assert sum(retry_clock) == pytest.approx(0.03)
+    assert len(set(directory_fds)) == 1
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(directory_fds[0])
+
+
+@pytest.mark.parametrize("code", [errno.EAGAIN, errno.ENOENT, errno.EACCES, errno.EIO, errno.ESTALE, errno.ELOOP])
+def test_regular_file_open_bounds_transient_errors_and_preserves_other_errors(tmp_path, monkeypatch, retry_clock, code):
+    real_open = os.open
+    error = OSError(code, "injected open failure", "artifact")
+    directory_fds = []
+
+    def fail_open(name, flags, **kwargs):
+        if name == "artifact":
+            assert len(directory_fds) < 100
+            directory_fds.append(kwargs["dir_fd"])
+            raise error
+        return real_open(name, flags, **kwargs)
+
+    monkeypatch.setattr(protocol.os, "open", fail_open)
+    with pytest.raises(OSError) as raised:
+        protocol._open_regular(str(tmp_path / "artifact"))
+    assert raised.value is error
+    if code == errno.EAGAIN:
+        assert len(directory_fds) > 1
+        assert sum(retry_clock) == pytest.approx(0.25)
+    else:
+        assert len(directory_fds) == 1
+        assert not retry_clock
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        os.fstat(directory_fds[0])
+
+
+@pytest.mark.parametrize("replacement", ["fifo", "symlink", "directory"])
+def test_regular_file_open_still_rejects_special_files_after_retry(tmp_path, monkeypatch, retry_clock, replacement):
+    path = tmp_path / "artifact"
+    path.write_bytes(b"payload")
+    real_open = os.open
+    attempts = []
+
+    def replace_on_open(name, flags, **kwargs):
+        if name == path.name:
+            # Fail before the real open if a regression would block on a FIFO.
+            assert flags & os.O_NONBLOCK and flags & os.O_NOFOLLOW
+            attempts.append(name)
+            if len(attempts) == 1:
+                path.unlink()
+                if replacement == "fifo":
+                    os.mkfifo(path)
+                elif replacement == "symlink":
+                    target = tmp_path / "target"
+                    target.write_bytes(b"must not read")
+                    path.symlink_to(target)
+                else:
+                    path.mkdir()
+                raise BlockingIOError(errno.EAGAIN, "try again", name)
+        return real_open(name, flags, **kwargs)
+
+    monkeypatch.setattr(protocol.os, "open", replace_on_open)
+    with pytest.raises(OSError if replacement == "symlink" else ValueError):
+        protocol._open_regular(str(path))
+    assert len(attempts) == 2
+    assert sum(retry_clock) == pytest.approx(0.01)
 
 
 @pytest.fixture

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 
+import errno
 import importlib
 import json
 import os
@@ -43,6 +44,27 @@ from tests.timing_utils import isolate_time
 def test_unknown_launcher_pairing_is_rejected_instead_of_using_native_fallback():
     with pytest.raises(ValueError, match="unsupported client-job/task launcher pairing"):
         policy_module._prepare_cp_host_cj(SimpleNamespace(), SimpleNamespace(), {}, None)
+
+
+@pytest.mark.parametrize(
+    "settings,expected", [({}, 30.0), ({"poll_read_retry_timeout": 0}, 0), ({"poll_read_retry_timeout": 60.0}, 60.0)]
+)
+def test_site_poll_read_retry_policy_reaches_the_supervisor(tmp_path, monkeypatch, settings, expected):
+    launcher = Mock(spec=TaskLauncherSpec, validate_site_config=Mock())
+    monkeypatch.setattr(policy_module._SiteBuilder, "build_component", lambda *_: launcher)
+    monkeypatch.setattr(policy_module, "_supported_native_launcher", lambda _: True)
+    path = tmp_path / "resources.json"
+    path.write_text(json.dumps({"task_execution": {"launcher": {"path": "site.Launcher"}, **settings}}))
+    policy = TaskExecutionPolicy.from_workspace(SimpleNamespace(get_resources_file_path=lambda: str(path)))
+    adapter = TaskWorkerExecutor({}, (), policy)
+    assert policy.poll_read_retry_timeout == expected
+    assert adapter.options.poll_read_retry_timeout == expected
+
+
+@pytest.mark.parametrize("value", [None, True, False, -1, float("inf"), float("nan"), "30"])
+def test_site_poll_read_retry_policy_rejects_invalid_limits(value):
+    with pytest.raises(ValueError, match="poll_read_retry_timeout"):
+        TaskExecutionPolicy.from_config({"poll_read_retry_timeout": value})
 
 
 def test_alias_timeout_and_specs_are_inert_snapshots():
@@ -291,6 +313,42 @@ def test_result_finalization_uses_observer_clock_and_does_not_reset_on_poll(
     clock[0] += 31
     assert runner.result_wait_deadline(store, identity, None, 30, observed_progress=observed) == deadline
     assert deadline < clock[0]
+
+
+@pytest.mark.parametrize("marker", ["result_wait_started.json", "script_result_sent.json"])
+def test_transient_progress_open_does_not_drop_or_restart_observed_deadline(tmp_path, monkeypatch, marker):
+    from nvflare.private.fed.client import client_api_task_runner as runner
+    from nvflare.private.fed.task_worker import protocol
+
+    identity = protocol.TaskAttemptIdentity("job", "site", "task", "train", "attempt")
+    store = FileTaskArtifactStore(str(tmp_path / "artifacts"))
+    store.create_attempt(identity)
+    now = [1000.0]
+    clock = isolate_time(monkeypatch, runner, protocol)
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    runner._mark_progress(store, identity, marker)
+    observed = {}
+    deadline = runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed)
+    now[0] = deadline - 0.005
+    real_open = os.open
+    opens = []
+
+    def transient_open(name, flags, **kwargs):
+        if name == marker:
+            opens.append(name)
+            if len(opens) == 1:
+                raise BlockingIOError(errno.EAGAIN, "try again", name)
+        return real_open(name, flags, **kwargs)
+
+    def sleep(seconds):
+        assert len(opens) < 100
+        now[0] += seconds
+
+    monkeypatch.setattr(protocol.os, "open", transient_open)
+    monkeypatch.setattr(clock, "sleep", sleep)
+    assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) == deadline
+    assert now[0] > deadline
+    assert len(opens) == 2
 
 
 @pytest.mark.parametrize("scoped", [False, True])

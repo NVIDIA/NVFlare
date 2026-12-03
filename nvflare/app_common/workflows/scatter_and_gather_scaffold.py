@@ -115,6 +115,7 @@ class ScatterAndGatherScaffold(ScatterAndGather):
         try:
 
             self.log_info(fl_ctx, "Beginning ScatterAndGatherScaffold training phase.")
+            self._close_round()
             self._phase = AppConstants.PHASE_TRAIN
 
             fl_ctx.set_prop(AppConstants.PHASE, self._phase, private=True, sticky=False)
@@ -130,6 +131,7 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 self.log_info(fl_ctx, f"Round {self._current_round} started.")
                 fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
                 fl_ctx.set_prop(AppConstants.CURRENT_ROUND, self._current_round, private=True, sticky=True)
+                self._open_round()
                 self.fire_event(AppEventType.ROUND_STARTED, fl_ctx)
 
                 # Create train_task
@@ -159,6 +161,10 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                     result_received_cb=self._process_train_result,
                 )
 
+                self._current_failed_clients = set()
+                self._current_num_targets = len(self._engine.get_clients())
+                self._current_num_rejected = 0
+
                 self.broadcast_and_wait(
                     task=train_task,
                     min_responses=self._min_clients,
@@ -170,8 +176,9 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
-                self.fire_event(AppEventType.BEFORE_AGGREGATION, fl_ctx)
-                aggr_result = self.aggregator.aggregate(fl_ctx)
+                aggr_result = self._aggregate_train_results(fl_ctx, abort_signal)
+                if self._check_abort_signal(fl_ctx, abort_signal):
+                    return
 
                 # extract aggregated weights and controls
                 collection_dxo = from_shareable(aggr_result)
@@ -237,3 +244,5 @@ class ScatterAndGatherScaffold(ScatterAndGather):
             error_msg = f"Exception in ScatterAndGatherScaffold control_flow: {secure_format_exception(e)}"
             self.log_exception(fl_ctx, error_msg)
             self.system_panic(error_msg, fl_ctx)
+        finally:
+            self._close_round()
