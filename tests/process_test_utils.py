@@ -24,6 +24,7 @@ import uuid
 import psutil
 
 _OWNER_ENV = "NVFLARE_TEST_PROCESS_OWNER"
+_DEFAULT_CLEANUP_GRACE = 5.0
 
 
 def process_running(process):
@@ -59,7 +60,7 @@ class OwnedProcesses:
     are signalled. Popen owners reap the direct children.
     """
 
-    def __init__(self, grace=5.0, process_factory=None):
+    def __init__(self, grace=_DEFAULT_CLEANUP_GRACE, process_factory=None):
         self.grace = grace
         self.process_factory = process_factory or subprocess.Popen
         self.token = uuid.uuid4().hex
@@ -118,7 +119,9 @@ class OwnedProcesses:
         callbacks, self.callbacks = self.callbacks, []
         for callback in callbacks:
             attempt(callback)
-        for action in ("terminate", "kill"):
+        # A short SIGTERM grace period should expedite escalation. The OS still
+        # needs time to schedule and finish exiting a process after SIGKILL.
+        for action, wait_timeout in (("terminate", self.grace), ("kill", max(self.grace, _DEFAULT_CLEANUP_GRACE))):
             attempt(lambda: self.capture(include_orphans=True))
             for process in list(self.identities):
                 try:
@@ -137,7 +140,7 @@ class OwnedProcesses:
                     pass
                 except Exception as error:
                     errors.append(error)
-            deadline = time.monotonic() + self.grace
+            deadline = time.monotonic() + wait_timeout
             for process in self.processes:
                 try:
                     process.wait(timeout=max(0.0, deadline - time.monotonic()))
@@ -166,7 +169,7 @@ class OwnedProcesses:
             raise RuntimeError(f"Process cleanup failed; survivors={survivors}; errors={[str(e) for e in errors]}")
 
 
-def run_owned_process(args, *, cwd=None, env=None, timeout=300.0, cleanup_grace=5.0):
+def run_owned_process(args, *, cwd=None, env=None, timeout=300.0, cleanup_grace=_DEFAULT_CLEANUP_GRACE):
     """Capture output without inherited pipe hangs and clean every owned child on every exit."""
     with (
         tempfile.TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as stdout,

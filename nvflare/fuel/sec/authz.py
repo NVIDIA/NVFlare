@@ -398,10 +398,6 @@ class Authorizer(object):
         if not isinstance(ctx, AuthzContext):
             return False, f"ctx must be AuthzContext but got {type(ctx)}"
 
-        if "super" == ctx.user.role:
-            # use this for testing purpose
-            return True, ""
-
         authorized, err = self.evaluate(ctx)
         if not authorized:
             if err:
