@@ -19,7 +19,7 @@ The job recipe and client training script are in the example directory.
 - :github_nvflare_link:`client.py <examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow/client.py>`
 
 The recipe enables server-side tracking with ``add_experiment_tracking(recipe, "mlflow")``.
-In ``client.py``, :class:`MLflowWriter<nvflare.app_opt.tracking.mlflow.mlflow_writer.MLflowWriter>`
+In ``client.py``, :class:`MLflowWriter<nvflare.client.tracking.MLflowWriter>`
 records metrics such as ``local_accuracy`` as ``analytix_log_stats`` events.
 :class:`ConvertToFedEvent<nvflare.app_common.widgets.convert_to_fed_event.ConvertToFedEvent>`
 forwards them as ``fed.analytix_log_stats`` events to the server, where
