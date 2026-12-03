@@ -129,5 +129,5 @@ def test_site_query_projects_original_report_without_another_archive_read(archiv
     reader._read_exact_member = Mock(side_effect=AssertionError("unexpected member read"))
     assert reader.read_participant_summary("site-1") == participant
     fallback.assert_not_called()
-    with pytest.raises(WorkspaceResourceStatsError, match="no accepted resource report"):
+    with pytest.raises(archive_reader.ParticipantResourceStatsError, match="is not a participant in this job"):
         reader.read_participant_summary("unknown-site")
