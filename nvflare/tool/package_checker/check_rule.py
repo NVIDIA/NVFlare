@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID
 from cryptography.x509.verification import VerificationError
 
@@ -97,7 +98,16 @@ def check_identity_files(kit, config_file, config, fields, role, solution):
         material.append((path, result.data))
     (ca_path, root), (cert_path, chain), (key_path, key) = material
     leaf, *intermediates = chain
-    if key.public_key() != leaf.public_key():
+    public_key = leaf.public_key()
+    if role == NVFlareRole.ADMIN and not (
+        isinstance(key, rsa.RSAPrivateKey) and isinstance(public_key, rsa.RSAPublicKey)
+    ):
+        return CheckResult(
+            f"{cert_path} and {key_path} must use RSA for administrator authentication",
+            "Install an RSA administrator certificate and its matching private key.",
+            code="CREDENTIAL_KEY_TYPE_UNSUPPORTED",
+        )
+    if key.public_key() != public_key:
         return CheckResult(
             f"{key_path} does not match the public key in {cert_path}", solution, code="CREDENTIAL_KEY_MISMATCH"
         )

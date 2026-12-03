@@ -18,12 +18,18 @@ from unittest.mock import patch
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from nvflare.fuel.sec.cert_uri import job_ca_marker_uri
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
-from nvflare.tool.package_checker import ClientPackageChecker, ServerPackageChecker
-from nvflare.tool.package_checker.check_rule import CHECK_PASSED, CheckEndpointCredentials, CheckServerAvailable
+from nvflare.tool.package_checker import ClientPackageChecker, NVFlareConsolePackageChecker, ServerPackageChecker
+from nvflare.tool.package_checker.check_rule import (
+    CHECK_PASSED,
+    CheckEndpointCredentials,
+    CheckResult,
+    CheckServerAvailable,
+)
 from nvflare.tool.package_checker.package_checker import CheckStatus
 
 
@@ -41,6 +47,7 @@ def issuer():
     [
         ("server", "good", CHECK_PASSED),
         ("client", "good", CHECK_PASSED),
+        ("client", "EC key", CHECK_PASSED),
         ("client", "no EKU", CHECK_PASSED),
         ("client", "missing cert", "startup/identity.pem: No such file"),
         ("server", "missing key", "startup/identity.key: No such file"),
@@ -57,6 +64,9 @@ def issuer():
 def test_endpoint_credentials(tmp_path, issuer, role, condition, expected):
     root, intermediate, signing_key = issuer
     key, pub = generate_keys()
+    if condition == "EC key":
+        key = ec.generate_private_key(ec.SECP256R1())
+        pub = key.public_key()
     now = datetime.now(timezone.utc)
     day = timedelta(days=1)
     server_usage = (role == "server") != (condition == "wrong EKU")
@@ -88,6 +98,34 @@ def test_endpoint_credentials(tmp_path, issuer, role, condition, expected):
 
     result = CheckEndpointCredentials(role)(str(tmp_path))
     assert expected in result.problem
+
+
+@pytest.mark.parametrize("credentials_only", [False, True], ids=["preflight", "doctor"])
+def test_static_admin_rejects_matching_ec_credential_before_network(tmp_path, issuer, credentials_only):
+    root, intermediate, signing_key = issuer
+    key = ec.generate_private_key(ec.SECP256R1())
+    cert = generate_cert(Identity("alice"), intermediate.subject, signing_key, key.public_key())
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    admin = {"ca_cert": "rootCA.pem", "client_cert": "admin.crt", "client_key": "admin.key"}
+    (startup / "fed_admin.json").write_text(json.dumps({"admin": admin}))
+    (startup / "rootCA.pem").write_bytes(serialize_cert(root))
+    (startup / "admin.crt").write_bytes(serialize_cert(cert) + serialize_cert(intermediate))
+    (startup / "admin.key").write_bytes(serialize_pri_key(key))
+
+    checker = NVFlareConsolePackageChecker()
+    checker.init(str(tmp_path))
+    with (
+        patch.object(CheckServerAvailable, "__call__", return_value=CheckResult(CHECK_PASSED, "N/A")) as probe,
+        patch.object(checker, "check_dry_run", return_value=CheckStatus.PASS) as dry_run,
+    ):
+        assert checker.check(credentials_only=credentials_only) == CheckStatus.FAIL
+    diagnostic = checker.diagnostics[0]
+    assert diagnostic["code"] == "CREDENTIAL_KEY_TYPE_UNSUPPORTED"
+    assert "startup/admin.key" in diagnostic["message"]
+    assert "RSA" in diagnostic["hint"]
+    probe.assert_not_called()
+    dry_run.assert_not_called()
 
 
 @pytest.mark.parametrize("security", ["clear", "tls", "mtls"])
