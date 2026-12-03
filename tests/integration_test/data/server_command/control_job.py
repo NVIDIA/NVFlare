@@ -91,6 +91,11 @@ class CollabProbe:
         return "mutated"
 
     @publish
+    def is_holding(self):
+        run = Path(self.fl_ctx.get_workspace().get_run_dir(self.fl_ctx.get_job_id()))
+        return (run / "holding.json").exists()
+
+    @publish
     def check_direct_auth(self):
         caller = get_call_context().caller
         target = next(fqcn for fqcn, name in self.participants.items() if name == caller)
@@ -257,11 +262,17 @@ class ControlExecutor(Executor):
                 target = next(fqcn for fqcn, name in shareable["participants"].items() if name == "site-2")
                 deadline = time.monotonic() + 30
                 while True:
-                    reply = collab_call(cell, target, "site-2", "site-1")
-                    if reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK:
+                    # A lost reply can follow a successful call. Only retry the read-only probe.
+                    reply = collab_call(cell, target, "site-2", "site-1", "is_holding")
+                    if (
+                        reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
+                        and reply.payload[CallReplyKey.RESULT]
+                    ):
                         break
                     assert time.monotonic() < deadline, reply.headers
                     time.sleep(0.2)
+                reply = collab_call(cell, target, "site-2", "site-1")
+                assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK, reply.headers
                 assert reply.payload[CallReplyKey.RESULT] == "mutated"
             record(fl_ctx, "holding.json", {"job": fl_ctx.get_job_id(), "pid": os.getpid(), "source": nvflare.__file__})
             while not abort_signal.triggered and not (run / "release").exists():

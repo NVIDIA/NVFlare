@@ -21,6 +21,7 @@ import tempfile
 
 import pytest
 
+from nvflare.app_common.filters.exclude_vars import ExcludeVars
 from nvflare.job_config.api import FedApp, FedJob
 from nvflare.job_config.fed_app_config import ClientAppConfig
 from nvflare.recipe.utils import collect_non_local_scripts, set_per_site_config
@@ -159,6 +160,26 @@ class TestProdEnvValidation:
 
 class TestRecipeConfigMethods:
     """Test add_server_config and add_client_config methods in Recipe."""
+
+    @pytest.mark.parametrize(
+        "kwargs, expected", [({}, ["*"]), ({"tasks": "train"}, ["train"]), ({"tasks": ["train"]}, ["train"])]
+    )
+    def test_export_filter_tasks(self, tmp_path, kwargs, expected):
+        from nvflare.recipe.spec import Recipe
+
+        job = FedJob()
+        recipe = Recipe(job)
+        recipe.add_client_input_filter(ExcludeVars(["private"]), **kwargs)
+        recipe.add_client_output_filter(ExcludeVars(["private"]), **kwargs)
+        recipe.add_server_input_filter(ExcludeVars(["private"]), **kwargs)
+        recipe.add_server_output_filter(ExcludeVars(["private"]), **kwargs)
+        job.export_job(str(tmp_path))
+
+        config_dir = tmp_path / job.name / "app/config"
+        for site in ("client", "server"):
+            config = json.loads((config_dir / f"config_fed_{site}.json").read_text())
+            assert config["task_data_filters"][0]["tasks"] == expected
+            assert config["task_result_filters"][0]["tasks"] == expected
 
     def test_job_storage_is_private(self):
         from nvflare.recipe.spec import Recipe

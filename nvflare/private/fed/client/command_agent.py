@@ -112,6 +112,12 @@ class CommandAgent(object):
 
         with self.engine.new_context() as fl_ctx:
             topic = request.get_header(MessageHeaderKey.TOPIC)
+            fl_ctx.set_prop(
+                InternalFLContextKey.AUX_MESSAGE_ORIGIN,
+                request.get_header(MessageHeaderKey.ORIGIN),
+                private=True,
+                sticky=False,
+            )
             # Use receiver-owned Cell metadata. AuxRunner puts the peer's
             # public properties in a separate, sender-controlled context.
             origin = None

@@ -52,9 +52,12 @@ def wait_for(check, description, timeout=60):
     raise AssertionError(f"timed out waiting for {description}")
 
 
+# Each case provisions and runs a full secure federation (~1.5 min). Keep the cases that
+# reach distinct code: nested relays (a superset of direct and one-relay routing), plain
+# TLS, and ad hoc connections.
 @pytest.fixture(
-    params=[(0, "mtls"), (1, "mtls"), (2, "mtls"), (0, "tls"), (1, "tls"), (2, "tls"), (0, "mtls", True)],
-    ids=["direct-mtls", "relay-mtls", "nested-mtls", "direct-tls", "relay-tls", "nested-tls", "adhoc-mtls"],
+    params=[(2, "mtls"), (0, "tls"), (0, "mtls", True)],
+    ids=["nested-mtls", "direct-tls", "adhoc-mtls"],
 )
 def federation(tmp_path, monkeypatch, request):
     via_relay, connection_security = request.param[:2]
