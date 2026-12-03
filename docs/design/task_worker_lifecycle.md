@@ -283,6 +283,7 @@ policy or task state. A Kubernetes site can configure:
     "worker_timeout": 600,
     "settlement_timeout": 10,
     "poll_interval": 0.05,
+    "poll_read_retry_timeout": 30,
     "finalization_timeout": 30,
     "artifact_cleanup": "receipt"
   }
@@ -495,10 +496,25 @@ Elapsed deadlines use a monotonic clock; wall-clock timestamps are diagnostic.
 | `worker_timeout` | Optional absolute whole-worker lifetime, including queueing and artifact I/O; a job may shorten it. |
 | `result_wait_timeout` | Client API application execution through script exit/finalizers; framework result serialization pauses this deadline. |
 | `finalization_timeout` | Finite post-staging application finalization bound, default 30 seconds. Later checkpoint sealing and publication remain subject to the absolute worker deadline. |
+| `poll_read_retry_timeout` | Site-owned grace period for consecutive transient progress/completion read failures, default 30 seconds. Must be finite and nonnegative; zero disables retries across polls. |
 | `settlement_timeout` | Supervisor's bounded wait for terminal execution to settle, default 10 seconds; expiry fences further attempts and retains ownership/evidence. |
 | `cleanup_timeout` | Kubernetes cleanup-call bound; CP can continue reconciliation after CJ exits. |
 
 Resident job-mode Kubernetes `pending_timeout` remains a separate existing policy.
+The regular-file opener keeps a fixed 250 ms retry-wait budget for
+`EAGAIN`/`EWOULDBLOCK`. If a polling read is still unavailable, the supervisor
+yields between attempts within `poll_read_retry_timeout`. Only a fully successful
+polling pass resets this grace period. Cancellation and known worker/application
+deadlines still apply; an unreadable marker does not become a missing marker or
+restart an observed deadline. Tune the site setting for the shared filesystem.
+The longer grace period applies to progress/completion polling, not bootstrap
+or final payload reads, and does not qualify additional filesystem configurations.
+
+For parent-owned cleanup, a readable completion is preserved when a scheduler
+poll or settlement wait exhausts the execution deadline. Result validation
+continues while the parent retains any unconfirmed native cleanup. Missing or
+temporarily unreadable completions still follow the execution deadline checks.
+
 Exceeding a deadline does not prove settlement. The supervisor has no reset or
 automatic physical retry after unconfirmed settlement. CP crash/restart, permanent
 node loss or missing finalizer evidence requires operator reconciliation after

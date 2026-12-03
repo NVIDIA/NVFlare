@@ -48,12 +48,12 @@ def test_group_call_always_completes_parallel_slot(error):
 
     dispatcher._run_func(gcc, "train", (), {})
 
-    gcc.call_completed.assert_called_once_with()
     if error:
+        gcc.call_completed.assert_called_once_with()
         gcc.set_exception.assert_called_once_with(error)
-        gcc.set_result.assert_not_called()
+        gcc.complete_result.assert_not_called()
     else:
-        gcc.set_result.assert_called_once_with(result)
+        gcc.complete_result.assert_called_once_with(result)
         gcc.set_exception.assert_not_called()
 
 
@@ -124,7 +124,7 @@ def test_cancelled_group_future_completes_site():
         assert completed.wait(timeout=1.0)
         cancellation = gcc.set_exception.call_args.args[0]
         assert isinstance(cancellation, CancelledError)
-        gcc.set_result.assert_not_called()
+        gcc.complete_result.assert_not_called()
     finally:
         release_worker.set()
         executor.shutdown(wait=True, cancel_futures=True)

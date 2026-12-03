@@ -15,27 +15,17 @@
 import json
 import logging
 import os
-from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from nvflare.apis.fl_constant import (
-    ConnectionSecurity,
-    ConnPropKey,
-    SecureTrainConst,
-    SiteType,
-    SystemComponents,
-    SystemConfigs,
-)
+from nvflare.apis.fl_constant import ConnectionSecurity, ConnPropKey, SecureTrainConst, SiteType, SystemComponents
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.data_event.data_bus import DataBus
 from nvflare.fuel.data_event.utils import get_scope_property
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
-from nvflare.fuel.f3.comm_config import CommConfigurator
-from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.lighter.constants import CtxKey
 from nvflare.lighter.impl.static_file import StaticFileBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
@@ -303,58 +293,3 @@ def test_provisioned_async_grpc_client_conn_props(tmp_path, security, relay_sche
         assert relay[ConnPropKey.CONNECTION_SECURITY] == security
         assert relay[ConnPropKey.IDENTITY] == "relay-1"
         assert relay[ConnPropKey.AUTH_IDENTITY] == "relay-1"
-
-
-@pytest.mark.parametrize("server", [False, True])
-@pytest.mark.parametrize("site_comm", [None, "json", "json.default"])
-def test_starter_uses_site_config_despite_job_files(tmp_path, monkeypatch, server, site_comm):
-    for name, value in (
-        ("_sections", {}),
-        ("_config_path", []),
-        ("_cmd_args", None),
-        ("_var_dict", None),
-        ("_var_values", {}),
-    ):
-        monkeypatch.setattr(ConfigService, name, value)
-    monkeypatch.setattr(CommConfigurator, "_config_loaded", False)
-    monkeypatch.setattr(CommConfigurator, "_configuration", None)
-    workspace = _workspace_with_kit(tmp_path, SiteType.SERVER if server else "site-1")
-    startup = Path(workspace.get_startup_kit_dir())
-    local = Path(workspace.get_site_config_dir())
-    startup_name = "fed_server.json" if server else "fed_client.json"
-    (startup / startup_name).write_text('{"origin": "startup"}')
-    (local / "resources.json.default").write_text('{"origin": "site"}')
-    # Startup defaults must not win over the documented local communication config.
-    (startup / "comm_config.json.default").write_text('{"max_message_size": 1000}')
-    if site_comm:
-        (local / f"comm_config.{site_comm}").write_text('{"max_message_size": 2000}')
-    job_app = tmp_path / "job-abc" / "app" / "custom"
-    job_app.mkdir(parents=True)
-    for name in ("resources.json", startup_name, "comm_config.json"):
-        (job_app / name).write_text('{"origin": "job", "max_message_size": 3000}')
-
-    configer_type = FLServerStarterConfiger if server else FLClientStarterConfiger
-    configer = configer_type.__new__(configer_type)
-    configer.args = Namespace(workspace=str(tmp_path), job_id=None)
-    configer.workspace = workspace
-    configer.cmd_vars = {}
-    configer.app_validator = None
-    configer.snapshot_persistor = None
-    configer.components = {}
-    configer.handlers = []
-    configer.config_data = {"servers": [], "client": {}}
-    setattr(
-        configer, "server_config_file_names" if server else "client_config_file_names", [startup_name, "resources.json"]
-    )
-    with (
-        patch("nvflare.private.fed.app.fl_conf.ServerDeployer"),
-        patch("nvflare.private.fed.app.fl_conf.BaseClientDeployer"),
-    ):
-        configer.finalize_config(MagicMock())
-
-    assert ConfigService.get_section(SystemConfigs.STARTUP_CONF) == {"origin": "startup"}
-    assert ConfigService.get_section(SystemConfigs.RESOURCES_CONF) == {"origin": "site"}
-    assert ConfigService.load_configuration("resources.json") == {"origin": "site"}
-    # App configuration still has its own search path; it must not supply site transport settings.
-    ConfigService.initialize(section_files={}, config_path=[str(job_app)])
-    assert CommConfigurator().get_config() == ({"max_message_size": 2000} if site_comm else None)

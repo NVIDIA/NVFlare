@@ -251,6 +251,67 @@ class TestConfigService:
         assert v == value
 
 
+class TestConfigPrecedence:
+    @pytest.fixture(autouse=True)
+    def isolate_config(self, monkeypatch):
+        for name, value in (
+            ("_sections", {}),
+            ("_config_path", []),
+            ("_cmd_args", None),
+            ("_var_dict", None),
+            ("_var_values", {}),
+        ):
+            monkeypatch.setattr(ConfigService, name, value)
+        monkeypatch.delenv("NVFLARE_PRECEDENCE_TEST", raising=False)
+
+    @pytest.mark.parametrize("early_read", [False, True])
+    @pytest.mark.parametrize("winner", ["args", "set", "config", "env", "default"])
+    def test_precedence_is_independent_of_earlier_default(self, tmp_path, monkeypatch, early_read, winner):
+        name = "precedence_test"
+        if early_read:
+            assert ConfigService.get_int_var(name, default=99) == 99
+        priority = ["args", "set", "config", "env", "default"].index(winner)
+        args = Namespace(precedence_test=10) if priority == 0 else Namespace()
+        overrides = {name: 20} if priority <= 1 else {}
+        config = {name: 30} if priority <= 2 else {}
+        if priority <= 3:
+            monkeypatch.setenv("NVFLARE_PRECEDENCE_TEST", "40")
+        ConfigService.initialize({}, [str(tmp_path)], parsed_args=args, var_dict=overrides)
+
+        assert ConfigService.get_int_var(name, config, default=50) == (priority + 1) * 10
+
+    def test_each_lookup_uses_its_requested_sources_and_default(self):
+        name = "precedence_test"
+        first, second = {name: 7}, {name: 42}
+        assert ConfigService.get_int_var(name, [first, second]) == 7
+        assert ConfigService.get_int_var(name, [second, first]) == 42
+        assert ConfigService.get_int_var(name, default=5) == 5
+
+    def test_added_and_replaced_sections_take_effect(self):
+        name = "precedence_test"
+        assert ConfigService.get_int_var(name, "section", default=5) == 5
+        ConfigService.add_section("section", {name: 7})
+        assert ConfigService.get_int_var(name, "section") == 7
+        ConfigService.add_section("section", {name: 42})
+        assert ConfigService.get_int_var(name, "section") == 42
+        ConfigService.add_section("section", {name: 99}, overwrite_existing=False)
+        assert ConfigService.get_int_var(name, "section") == 42
+        assert ConfigService.get_var_values()[name] == 42
+
+    @pytest.mark.parametrize("getter, expected", [("get_float_var", 7.0), ("get_str_var", "7"), ("get_bool_var", True)])
+    def test_each_getter_converts_its_value(self, getter, expected):
+        config = {"precedence_test": 7}
+        assert ConfigService.get_int_var("precedence_test", config) == 7
+        value = getattr(ConfigService, getter)("precedence_test", config)
+        assert value == expected
+        assert type(value) is type(expected)
+
+    def test_dict_getter_converts_after_string_getter(self):
+        config = {"precedence_test": '{"workers": 3}'}
+        assert ConfigService.get_str_var("precedence_test", config) == config["precedence_test"]
+        assert ConfigService.get_dict_var("precedence_test", config) == {"workers": 3}
+
+
 def _write(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")

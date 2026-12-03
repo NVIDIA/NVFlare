@@ -19,7 +19,7 @@ Start with a command
    # All participants in one finished job
    nvflare resources --job JOB_ID
 
-   # Add one participant's startup capacity
+   # Read one participant's measurements and startup capacity
    nvflare resources --job JOB_ID --site site-1
 
    # Return the structured report
@@ -34,9 +34,11 @@ Use the normal administrator startup kit and permissions for your deployment;
 see :ref:`CLI options and errors <resources_cli>`, or
 :ref:`Python API access <flare_api_resource_utilization>`.
 
-Reports become queryable after server finalization, not while training is
-running. For live training statistics use ``nvflare job stats``; for system
-monitoring see :ref:`monitoring`.
+Reports become queryable after server finalization. For running-job diagnostics,
+use ``nvflare job stats``. The optional
+:github_nvflare_link:`JobStatsReporter <nvflare/app_common/widgets/job_stats_reporter.py>`
+can sample client process memory (RSS) and GPU metrics during tasks.
+For system monitoring, see :ref:`monitoring`.
 
 Read the output
 ===============
@@ -46,24 +48,20 @@ This example uses synthetic data to demonstrate the CLI format.
 .. literalinclude:: resource_statistics/examples/job_resources.out
    :language: text
 
-The capacity-time table combines each execution's visible resources and duration.
+The **Visible capacity over time** table combines each execution's visible resources and duration.
 For example, a GPU count of two over ten minutes contributes one-third of
 a GPU-hour. CPU and memory use core-hours and GiB-hours. These values describe
 available capacity over time, not how busy those resources were.
 
-``AVG CPU USED`` is different: it divides recorded CPU work by the
-shared participant duration. In this example, site-1 used 180 CPU seconds over
-600 seconds, averaging 0.3 CPUs despite having 32 logical CPU units visible.
-The CLI uses ``cores`` as a short label for logical CPU units. CPU capacity can
-be fractional when a CPU-time quota applies. The ``--site`` detail shows the
-job-process startup capacity; in task mode this is
-the coordinator, not its workers. GPU counts there are integers; capacity-time
-can be fractional. Text shows at most two decimal places without
-trailing zeros, and positive values below 0.01 as ``<0.01``. JSON keeps full
-report precision.
+``CPU WORK`` shows recorded CPU time in milliseconds, seconds, or core-hours.
+``AVG CORES`` divides that work by the shared participant duration. In this
+example, site-1 used 180 CPU seconds over 600 seconds, averaging 0.3 logical
+CPUs with 32 visible at startup. CPU capacity can be fractional when a CPU-time
+quota applies. The ``--site`` view shows one participant's measurements and the
+job's overall reporting coverage. Its startup capacity describes the job
+process, which is the coordinator in task mode. JSON keeps full report precision.
 
-The utilization table groups average CPU use and message payload;
-capacity-time is shown separately. Message quantities use GiB, where 1 GiB is 1,073,741,824 bytes.
+Message payload uses B, KiB, MiB, or GiB according to size.
 ``PAYLOAD SENT`` and ``PAYLOAD RECEIVED`` are separate counters for the job's
 messaging processes. They include repeated transfers and control payloads,
 but not network headers. See :ref:`resource_statistics_message_traffic` for
@@ -110,8 +108,7 @@ readable final resource summary appear as gaps and do not contribute to totals.
 The view is not a permanent history of deleted jobs.
 
 The following example shows two jobs with data, one without a usable report,
-and one still running. Identical names do not merge jobs: the job ID identifies
-each row.
+and one still running. Each entry shows the full job ID, even when names match.
 
 .. literalinclude:: resource_statistics/examples/study_resources.out
    :language: text

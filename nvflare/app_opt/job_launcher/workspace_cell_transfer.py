@@ -652,7 +652,7 @@ def _initialize_workspace_config(workspace_root: str) -> None:
     if os.path.isdir(startup_dir):
         config_path.append(startup_dir)
     CommConfigurator.reload_from_dir(site_config_dir)
-    # Clear scalar values last so bootstrap reads during reload cannot leave cached defaults.
+    # Clear recorded bootstrap values after loading the site's communication settings.
     ConfigService.refresh_config_path(config_path)
 
 

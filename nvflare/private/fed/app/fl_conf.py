@@ -80,6 +80,18 @@ class FLServerStarterConfiger(JsonConfigurator):
 
         config_files = workspace.get_config_files_for_startup(is_server=True, for_job=True if args.job_id else False)
 
+        # Imports and component constructors must see site settings and startup overrides.
+        ConfigService.initialize(
+            section_files={
+                SystemConfigs.STARTUP_CONF: os.path.basename(config_files[0]),
+                SystemConfigs.RESOURCES_CONF: os.path.basename(config_files[1]),
+            },
+            config_path=[workspace.get_site_config_dir(), workspace.get_startup_kit_dir()],
+            parsed_args=args,
+            var_dict=self.cmd_vars,
+        )
+        CommConfigurator.reload_from_dir(workspace.get_site_config_dir())
+
         JsonConfigurator.__init__(
             self,
             config_file_name=config_files,
@@ -206,18 +218,6 @@ class FLServerStarterConfiger(JsonConfigurator):
         self.deployer = deployer
         self.site_org = build_ctx["site_org"]
 
-        ConfigService.initialize(
-            section_files={
-                SystemConfigs.STARTUP_CONF: os.path.basename(self.server_config_file_names[0]),
-                SystemConfigs.RESOURCES_CONF: os.path.basename(self.server_config_file_names[1]),
-            },
-            config_path=[self.workspace.get_site_config_dir(), self.workspace.get_startup_kit_dir()],
-            parsed_args=self.args,
-            var_dict=self.cmd_vars,
-        )
-        # Communication settings belong to local/, even when that directory has no config.
-        CommConfigurator.reload_from_dir(self.workspace.get_site_config_dir())
-
 
 # Components that only the client parent process uses (job scheduling and launching).
 _CLIENT_PARENT_ONLY_COMPONENTS = (SystemComponents.RESOURCE_MANAGER, SystemComponents.RESOURCE_CONSUMER)
@@ -249,6 +249,18 @@ class FLClientStarterConfiger(JsonConfigurator):
             self.cmd_vars = {}
 
         config_files = workspace.get_config_files_for_startup(is_server=False, for_job=True if args.job_id else False)
+
+        # Imports and component constructors must see site settings and startup overrides.
+        ConfigService.initialize(
+            section_files={
+                SystemConfigs.STARTUP_CONF: os.path.basename(config_files[0]),
+                SystemConfigs.RESOURCES_CONF: os.path.basename(config_files[1]),
+            },
+            config_path=[workspace.get_site_config_dir(), workspace.get_startup_kit_dir()],
+            parsed_args=args,
+            var_dict=self.cmd_vars,
+        )
+        CommConfigurator.reload_from_dir(workspace.get_site_config_dir())
 
         JsonConfigurator.__init__(
             self,
@@ -469,18 +481,6 @@ class FLClientStarterConfiger(JsonConfigurator):
         self.site_org = build_ctx["site_org"]
         self.base_deployer = BaseClientDeployer()
         self.base_deployer.build(build_ctx)
-
-        ConfigService.initialize(
-            section_files={
-                SystemConfigs.STARTUP_CONF: os.path.basename(self.client_config_file_names[0]),
-                SystemConfigs.RESOURCES_CONF: os.path.basename(self.client_config_file_names[1]),
-            },
-            config_path=[self.workspace.get_site_config_dir(), self.workspace.get_startup_kit_dir()],
-            parsed_args=self.args,
-            var_dict=self.cmd_vars,
-        )
-        # Communication settings belong to local/, even when that directory has no config.
-        CommConfigurator.reload_from_dir(self.workspace.get_site_config_dir())
 
 
 class PrivacyConfiger(JsonConfigurator):

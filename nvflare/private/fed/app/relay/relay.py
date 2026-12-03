@@ -30,6 +30,7 @@ from nvflare.fuel.f3.cellnet.defs import ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.net_agent import NetAgent
 from nvflare.fuel.f3.cellnet.utils import make_reply
+from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import SSL_ROOT_CERT, enhance_credential_info
 from nvflare.fuel.f3.endpoint import EndpointMonitor, EndpointState
@@ -157,6 +158,16 @@ def parse_arguments():
 
 def main(args):
     workspace = Workspace(root_dir=args.workspace)
+    cmd_vars = parse_vars(args.set)
+    site_config_dir = workspace.get_site_config_dir()
+    os.makedirs(site_config_dir, exist_ok=True)
+    ConfigService.initialize(
+        section_files={},
+        config_path=[site_config_dir, workspace.get_startup_kit_dir()],
+        parsed_args=args,
+        var_dict=cmd_vars,
+    )
+    CommConfigurator.reload_from_dir(site_config_dir)
     for name in [WorkspaceConstants.RESTART_FILE, WorkspaceConstants.SHUTDOWN_FILE]:
         try:
             f = workspace.get_file_path_in_root(name)
@@ -218,17 +229,11 @@ def main(args):
     if configured_identity_map:
         auth_identity_map.update(configured_identity_map)
 
-    cmd_vars = parse_vars(args.set)
     secure_train = cmd_vars.get("secure_train", False)
     logger.debug(f"{cmd_vars=} {secure_train=}")
 
     stop_event = threading.Event()
     monitor = CellnetMonitor(stop_event, args.workspace)
-
-    ConfigService.initialize(
-        section_files={},
-        config_path=[args.workspace],
-    )
 
     root_cert_path = search_file(SSL_ROOT_CERT, args.workspace)
     if not root_cert_path:

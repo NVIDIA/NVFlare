@@ -112,13 +112,29 @@ placed in ``startup/`` or ``local/`` as listed below:
   ``comm_config.json`` or ``fed_*.json`` file inside a job does not change site
   settings.
 - ``comm_config.json`` is read only from ``local/``. When it is absent, communication
-  variables come from ``NVFLARE_*`` environment variables or their built-in defaults.
-- For configuration variables, command-line ``--set`` values take precedence over
-  configuration files, then ``NVFLARE_*`` environment variables, then built-in
-  defaults.
+  variables use explicit startup overrides, ``NVFLARE_*`` environment variables,
+  or their built-in defaults.
+- For variables read through ``ConfigService``, precedence is: parsed startup
+  arguments, command-line ``--set`` values, the configuration dictionary or section
+  requested by the caller, ``NVFLARE_*`` environment variables, then the caller's
+  default. If the caller supplies several configuration sources, the first source
+  containing the variable wins. Relay startup registers its arguments and ``--set``
+  values using the same rule.
+- Site configuration is registered before site components are constructed. Resolved
+  job configuration is registered before job components are constructed. Variable
+  getters resolve their loaded sources on every call; previously recorded values
+  are diagnostic information and cannot override a later lookup.
 - Job processes read job configuration from the job's own folder. A job tunes its
   behavior through the variables and component arguments in its job configuration,
   not by shipping replacement site files.
+- Component constructor arguments are passed from the resolved ``args`` dictionary;
+  they are not automatically replaced by same-named ``--set`` or environment values.
+  See :ref:`variable_resolution` for references inside those arguments.
+
+Most components read their settings during initialization. Changing a file or an
+environment variable does not automatically reconfigure an existing component or
+connection. Reload the relevant configuration and recreate affected components, or
+restart the process, as appropriate.
 
 See the sections below for more in-depth information about the different capabilities and types of configuration files:
 

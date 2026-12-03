@@ -67,6 +67,10 @@ class ConfigService:
 
     Only JSON file loading is supported. A config named "x" may exist as x.json or the lower-priority
     fallback x.json.default (CONFIG_EXTENSIONS).
+
+    Variable getters resolve startup arguments, variable overrides, the requested config sources,
+    environment variables, and defaults in that order on every call. Recorded values are diagnostic
+    information, not a source for subsequent lookups.
     """
 
     CONFIG_EXTENSIONS = (".json", ".json.default")
@@ -133,7 +137,7 @@ class ConfigService:
 
     @classmethod
     def reset(cls):
-        """Reset the ConfigServer to its initial state. All registered sections and cached var values
+        """Reset the ConfigServer to its initial state. All registered sections and recorded var values
         are cleared.  This method is mainly used for test purpose.
 
         Returns:
@@ -147,7 +151,7 @@ class ConfigService:
 
     @classmethod
     def refresh_config_path(cls, config_path: List[str]):
-        """Prioritize new config paths and invalidate cached scalar values.
+        """Prioritize new config paths and clear recorded scalar values.
 
         Keep registered sections, command arguments, and variable overrides.
         This is useful when config files become available after initialization.
@@ -284,8 +288,6 @@ class ConfigService:
 
     @classmethod
     def _any_var(cls, func, name, conf, default):
-        if name in cls._var_values:
-            return cls._var_values.get(name)
         v = cls._get_from_config(func, name, conf, default)
         if v is not None:
             cls._var_values[name] = v
@@ -470,7 +472,9 @@ class ConfigService:
 
     @classmethod
     def get_var_values(cls):
-        """Get cached var values.
+        """Get the most recently resolved non-None values for diagnostics.
+
+        This record does not participate in variable resolution.
 
         Returns:
 
