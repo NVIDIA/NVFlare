@@ -124,16 +124,26 @@ controlled clock and fake process instead of waiting for a real CLI watchdog.
 ## CI execution and coverage
 
 Before moving or adding a suite, check the actual workflow/runner command that
-collects it. Directory placement alone does not schedule a test. Preserve intended
-OS/Python coverage, dependency setup, and coverage reporting when splitting suites.
+collects it. `tests/unit_test/`, `tests/integration_test/fast/` and
+`tests/integration_test/slow/` are each collected as a whole directory, so placing
+a suite there schedules it; a test anywhere else runs only when a command names
+it. When a suite needs a dependency that `.[dev]` does not install, add the
+install to the runner that collects it, so the suite runs in CI instead of
+skipping.
 
 The GitHub pre-merge workflow runs `tests/unit_test/` on every OS/Python
-combination and runs no integration suites, so its coverage upload reflects unit
-tests only. Integration CI runs the whole `tests/integration_test/fast/` directory
-with `ci/run_integration.sh fast`: one serial pytest invocation, outside xdist.
-Placing a suite in that directory schedules it. A suite that needs an optional
-dependency must skip with a visible reason when the dependency is absent; keep
-skip reasons visible in CI logs, for example with pytest `-rs`.
+combination, and its coverage upload reflects unit tests only. Three separate
+jobs install dependencies the unit-test jobs lack: `flower-runtime` runs
+`tests/integration_test/fast/flower_runtime_test.py` against two Flower versions
+and is the only integration suite in the workflow, while `hf-client-api-tests`
+and `distillation-backend-tests` run unit tests against real Hugging Face and
+distillation backends. Integration CI runs the whole
+`tests/integration_test/fast/` directory with `ci/run_integration.sh fast`: one
+serial pytest invocation, outside xdist. The runner installs Playwright Chromium
+for the Dashboard browser suite first, and afterwards repeats the W&B policy
+tests against W&B 0.31. A suite that needs an optional dependency must skip with a
+visible reason when the dependency is absent; the runner passes pytest `-rs` so
+skip reasons appear in CI logs.
 
 The fast directory also includes harness cleanup regressions and concurrency
 cases whose product-deadlock watchdog must live in a separate process. Temporary

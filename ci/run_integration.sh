@@ -24,7 +24,9 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BUILD_TYPE=numpy
 TEST_FOLDER="tests/integration_test"
 PYTHON_BIN=(python)
-PYTEST_ARGS=(-v --log-cli-level=INFO --capture=no)
+PYTEST_ARGS=(-v -rs --log-cli-level=INFO --capture=no)
+PLAYWRIGHT_VERSION=1.64.1
+WANDB_POLICY_SDK_VERSION=0.31.0
 XGBOOST_REQUIREMENTS_FILE="${REPO_ROOT}/examples/advanced/xgboost/requirements.txt"
 XGBOOST_FEDERATED_WHEEL_URL="${XGBOOST_FEDERATED_WHEEL_URL:-}"
 
@@ -138,6 +140,21 @@ print("xgboost.federated import succeeded")
 PY
 }
 
+install_dashboard_browser() {
+    echo "Installing Playwright Chromium for the Dashboard browser tests..."
+    "${PYTHON_BIN[@]}" -m pip install "playwright==${PLAYWRIGHT_VERSION}" || return $?
+    "${PYTHON_BIN[@]}" -m playwright install --with-deps chromium
+}
+
+run_wandb_policy_tests() {
+    # W&B 0.31 needs click>=8.2, which the dev extras pin lower, so upgrade only after the main run.
+    echo "Run W&B endpoint policy tests with SDK ${WANDB_POLICY_SDK_VERSION}..."
+    "${PYTHON_BIN[@]}" -m pip install "wandb==${WANDB_POLICY_SDK_VERSION}" || return $?
+    "${PYTHON_BIN[@]}" -m pytest "${PYTEST_ARGS[@]}" \
+        "${REPO_ROOT}/tests/unit_test/app_opt/tracking/wandb_receiver_test.py" \
+        fast/wandb_endpoint_policy_test.py
+}
+
 run_system_test() {
     local test_mode=$1
     local status
@@ -169,7 +186,9 @@ run_pytest_mode() {
     local test_mode=$1
     case $test_mode in
         fast)
-            run_pytest fast
+            install_dashboard_browser || return $?
+            run_pytest fast || return $?
+            run_wandb_policy_tests
             ;;
         slow)
             install_xgboost_federated_wheel || return $?

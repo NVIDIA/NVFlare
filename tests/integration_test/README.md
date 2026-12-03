@@ -24,7 +24,8 @@ such as GPUs, the federated XGBoost wheel, or dataset downloads.
 
 The Dashboard browser suite, `fast/dashboard_validation_ui_test.py`, runs against the shipped static pages
 and an isolated live Flask backend. It needs Playwright and a browser, and skips when Playwright is not
-installed. To run it with an installed Google Chrome, run these commands from the repository root.
+installed. `ci/run_integration.sh fast` installs Playwright and its Chromium. To run the suite with an
+installed Google Chrome instead, run these commands from the repository root.
 
 ```bash
 python -m pip install playwright==1.64.1
@@ -51,8 +52,12 @@ pre-merge workflow does not run these suites. Do not append them to an xdist uni
 run: the HF/Gloo suite, for example, skips under pytest-xdist.
 
 `fast/f3_heartbeat_backpressure_test.py` exercises live F3 connections under
-heartbeat and application-worker backpressure. It is part of the same serial
-premerge matrix and coverage selection.
+heartbeat and application-worker backpressure.
+
+`fast/wandb_endpoint_policy_test.py` runs with whichever W&B SDK is installed. W&B 0.31 needs
+`click>=8.2`, which the dev extras pin lower below Python 3.14, so `ci/run_integration.sh fast`
+upgrades W&B to 0.31 after the main run and repeats this suite and
+`tests/unit_test/app_opt/tracking/wandb_receiver_test.py` against it.
 
 The slow suite includes XGBoost recipe tests that require the federated XGBoost wheel. CI installs it
 through `ci/run_integration.sh slow`. For direct local pytest runs, install the wheel from
