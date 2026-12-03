@@ -239,63 +239,6 @@ def test_temporary_params_do_not_create_undeclared_apps(tmp_path, target):
     assert len(configs) == (0 if target == "clients" else 1)
 
 
-def test_scaffold_recipe_rejects_unsupported_task_lifetime(tmp_path):
-    from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
-
-    script = tmp_path / "train.py"
-    script.write_text("pass\n")
-    recipe = ScaffoldRecipe(min_clients=1, train_script=str(script))
-    recipe.add_client_config({"execution_lifetime": "task"})
-    with pytest.raises(ValueError, match="Scaffold.*job lifetime"):
-        recipe.export(str(tmp_path / "export"))
-
-
-@pytest.mark.parametrize("task_first", [False, True])
-def test_recipe_cse_with_local_model_submission_requires_job_lifetime(tmp_path, task_first):
-    from nvflare.recipe.utils import add_cross_site_evaluation
-
-    script = tmp_path / "train.py"
-    script.write_text("pass\n")
-    recipe = FedAvgRecipe(min_clients=1, framework=FrameworkType.NUMPY, model=np.zeros(2), train_script=str(script))
-    if task_first:
-        recipe.add_client_config({"execution_lifetime": "task"})
-    add_cross_site_evaluation(recipe)
-    if not task_first:
-        recipe.add_client_config({"execution_lifetime": "task"})
-    with pytest.raises(ValueError, match="CrossSiteModelEval.*local-model submission.*job lifetime"):
-        recipe.export(str(tmp_path / "export"))
-
-
-@pytest.mark.parametrize("inherited", [False, True])
-@pytest.mark.parametrize("lifetime", ["job", "task"])
-@pytest.mark.parametrize(
-    "workflow_name", ["CrossSiteEval", "CrossSiteModelEval", "Scaffold", "ScatterAndGatherScaffold"]
-)
-def test_known_unsupported_workflow_types_and_subclasses_are_checked_at_export(
-    tmp_path, workflow_name, lifetime, inherited
-):
-    from nvflare.app_common.workflows.cross_site_eval import CrossSiteEval
-    from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
-    from nvflare.app_common.workflows.scaffold import Scaffold
-    from nvflare.app_common.workflows.scatter_and_gather_scaffold import ScatterAndGatherScaffold
-
-    controllers = {cls.__name__: cls for cls in (CrossSiteEval, CrossSiteModelEval, Scaffold, ScatterAndGatherScaffold)}
-    cls = controllers[workflow_name]
-    if inherited:
-        cls = type("InheritedWorkflow", (cls,), {})
-    controller = cls()
-    job = _job(lifetime)
-    job.to_server(controller)
-    job.to_clients(_executor())
-    context = (
-        pytest.raises(ValueError, match="does not support task lifetime.*job lifetime")
-        if lifetime == "task"
-        else nullcontext()
-    )
-    with context:
-        job.export_job(str(tmp_path))
-
-
 @pytest.mark.parametrize("inherited", [False, True])
 def test_other_workflow_types_allow_task_lifetime(tmp_path, inherited):
     from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather

@@ -80,7 +80,7 @@ below.
    * - ``svm-sklearn``
      - Constructor
    * - ``fedce-pt``
-     - Use job lifetime; previous local model and score history are not restored between workers
+     - Client config; task scripts must restore the previous local model and score history
    * - ``fedavg-tf``, ``fedopt-tf``
      - Client config
    * - ``lr``

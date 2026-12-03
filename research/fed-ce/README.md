@@ -43,6 +43,11 @@ The example uses `FedCERecipe` with `SimEnv` to run the six documented clients:
 `client_PROSTATEx`. The client training script returns model differences and uses `PTFedCEHelper` to construct
 and validate the leave-one-out model required by FedCE.
 
+This job selects job lifetime so the client retains its previous local model,
+minus-model score history, and optimizer state between rounds. Task-lifetime
+clients must save and restore that state through
+`flare.system_info()["task_checkpoint"]`.
+
 Run six clients on two GPUs, with the workspace under `/tmp`:
 
 ```bash

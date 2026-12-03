@@ -757,6 +757,8 @@ def add_cross_site_evaluation(
     if hasattr(recipe, "add_cse_validator_if_needed"):
         recipe.add_cse_validator_if_needed()
 
+    recipe._cse_requires_job_lifetime = True
+    recipe._cse_participating_clients = participating_clients
     # Mark that CSE has been added to prevent duplicate calls
     recipe._cse_added = True
 
