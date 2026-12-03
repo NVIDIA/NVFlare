@@ -246,20 +246,27 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         with self._lock:
             has_zero_steps = False
             has_rejected = False
+            ok_keys = []
             for key, sub_dxo in dxos.items():
                 status = self.dxo_aggregators[key]._check_accept(sub_dxo, contributor_name, contribution_round, fl_ctx)
                 if status == _AcceptStatus.REJECTED:
                     has_rejected = True
                 elif status == _AcceptStatus.ZERO_STEPS:
                     has_zero_steps = True
+                else:
+                    ok_keys.append(key)
             if has_rejected:
                 if not is_unknown_task:
                     self._rejected_nonzero = True
+                    if has_zero_steps:
+                        self._zero_step_skipped = True
                 return False
-            if has_zero_steps:
+            if has_zero_steps and not is_unknown_task:
                 self._zero_step_skipped = True
+            if not ok_keys:
                 return False
-            for key, sub_dxo in dxos.items():
+            for key in ok_keys:
+                sub_dxo = dxos[key]
                 try:
                     accepted = self.dxo_aggregators[key].accept(sub_dxo, contributor_name, contribution_round, fl_ctx)
                 except Exception:
@@ -291,14 +298,12 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             total_accepted = sum(
                 self.dxo_aggregators[key].aggregation_helper.get_len() for key in self.expected_data_kind
             )
-            if total_accepted == 0:
-                rejected = self._rejected_nonzero or (
-                    self._zero_step_skipped and bool(fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0))
-                )
-                if rejected:
+            all_zero_steps = False
+            if total_accepted == 0 and self._zero_step_skipped:
+                if self._rejected_nonzero or fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0):
                     raise RuntimeError("no accepted contributions to aggregate")
-                if self._zero_step_skipped:
-                    self.log_warning(fl_ctx, "All results reported 0 steps, keeping the global model.")
+                self.log_warning(fl_ctx, "All results reported 0 steps, keeping the global model.")
+                all_zero_steps = True
 
             result_dxo_dict = dict()
             # Aggregate the expected DXO(s)
@@ -306,13 +311,19 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                 aggregated_dxo = self.dxo_aggregators[key].aggregate(fl_ctx)
                 if key == self._single_dxo_key:  # return single DXO with aggregation results
                     self._publish_aggregation_stats(fl_ctx)
-                    return aggregated_dxo.to_shareable()
+                    shareable = aggregated_dxo.to_shareable()
+                    if all_zero_steps:
+                        shareable.set_header(AppConstants.ALL_ZERO_STEPS, True)
+                    return shareable
                 self.log_info(fl_ctx, f"Aggregated contributions matching key '{key}'.")
                 result_dxo_dict.update({key: aggregated_dxo})
             # return collection of DXOs with aggregation results
             self._publish_aggregation_stats(fl_ctx)
             collection_dxo = DXO(data_kind=DataKind.COLLECTION, data=result_dxo_dict)
-            return collection_dxo.to_shareable()
+            shareable = collection_dxo.to_shareable()
+            if all_zero_steps:
+                shareable.set_header(AppConstants.ALL_ZERO_STEPS, True)
+            return shareable
         finally:
             self._zero_step_skipped = False
             self._rejected_nonzero = False

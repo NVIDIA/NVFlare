@@ -396,3 +396,45 @@ def test_permission_check_remains_responsive_during_acceptance():
         assert not gatherer.lock.blocked.is_set()
     assert gatherer.can_accept_submission("site-1", request, FLContext()) == ReturnCode.OK
     assert from_shareable(gatherer.aggregate()).data["weight"] == 1.5
+
+
+def test_end_gather_preserves_global_model_on_all_zero_round():
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
+    from nvflare.app_common.ccwf.comps.simple_model_shareable_generator import SimpleModelShareableGenerator
+
+    aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+    aggregator.handle_event(EventType.START_RUN, FLContext())
+    gatherer = _make_gatherer(aggregator=aggregator)
+    initial_model = make_model_learnable({"weight": np.array([7.0])}, {"meta_key": "keep"})
+    gatherer.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, initial_model, private=True, sticky=True)
+
+    for site in ("site-1", "site-2"):
+        result = DXO(
+            DataKind.WEIGHTS, {"weight": np.array([99.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+        ).to_shareable()
+        result.set_header(AppConstants.CURRENT_ROUND, 0)
+        result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        result.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+        fl_ctx = FLContext()
+        fl_ctx.put(ReservedKey.ENGINE, Mock(), private=True, sticky=False)
+        assert gatherer.gather(site, result, fl_ctx).get_return_code() == ReturnCode.OK
+
+    ctl = SwarmClientController()
+    ctl.shareable_generator = SimpleModelShareableGenerator()
+    ctl.record_last_result = Mock()
+    ctl.get_config_prop = lambda key, default=None: {AppConstants.NUM_ROUNDS: 2}.get(key, default)
+    ctl._scatter = Mock()
+    ctl.memory_gc_rounds = 0
+
+    with patch.object(ctl.shareable_generator, "shareable_to_learnable") as mock_s2l:
+        ctl._end_gather(gatherer)
+
+    mock_s2l.assert_not_called()
+    ctl.record_last_result.assert_called_once()
+    recorded_model = ctl.record_last_result.call_args.args[2]
+    np.testing.assert_allclose(recorded_model[ModelLearnableKey.WEIGHTS]["weight"], [7.0])
+    assert recorded_model[ModelLearnableKey.META] == {"meta_key": "keep"}
+    ctl._scatter.assert_called_once()

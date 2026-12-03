@@ -1053,3 +1053,111 @@ def test_all_error_round_with_ignore_result_error_keeps_model(monkeypatch):
     assert controller._current_round == 1
     assert len(saved_rounds) == 1
     np.testing.assert_allclose(saved_rounds[0]["w"], [10.0, 20.0])
+
+
+def test_all_zero_round_preserves_metadata_with_full_model_shareable_generator(monkeypatch):
+    clients, fl_ctx, _, persistor, controller, comm, panic = _setup_sag_controller(
+        monkeypatch, expected_data_kind=DataKind.WEIGHT_DIFF, num_rounds=1
+    )
+    controller._global_weights = make_model_learnable({"w": np.array([10.0, 20.0])}, {"custom_meta": "keep-me"})
+    saved = []
+    persistor.save.side_effect = lambda learnable, ctx: saved.append(copy.deepcopy(learnable))
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        assignments = [comm.process_task_request(client, fl_ctx) for client in clients]
+        for client, (task_name, task_id, task_data) in zip(clients, assignments):
+            result = DXO(
+                DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+            ).to_shareable()
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            comm.process_submission(client, task_name, task_id, result, fl_ctx)
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert len(saved) == 1
+    np.testing.assert_allclose(saved[0][ModelLearnableKey.WEIGHTS]["w"], [10.0, 20.0])
+    assert saved[0][ModelLearnableKey.META] == {"custom_meta": "keep-me"}
+
+
+def test_all_zero_round_bypasses_fedopt_shareable_generator(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from nvflare.app_opt.pt.fedopt import PTFedOptModelShareableGenerator
+
+    clients = [Client(f"site-{i}", f"token-{i}") for i in range(1, 3)]
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = clients
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    engine.new_context.side_effect = lambda: fl_ctx
+    aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+    aggregator.handle_event(EventType.START_RUN, fl_ctx)
+
+    model = torch.nn.BatchNorm1d(2)
+    initial_state = {
+        "weight": np.array([1.0, 1.0], dtype=np.float32),
+        "bias": np.array([0.0, 0.0], dtype=np.float32),
+        "running_mean": np.array([4.0, 6.0], dtype=np.float32),
+        "running_var": np.array([1.0, 1.0], dtype=np.float32),
+        "num_batches_tracked": np.array(5),
+    }
+    persistor = Mock(spec=LearnablePersistor)
+    persistor.load.return_value = make_model_learnable(copy.deepcopy(initial_state), {"custom_meta": "keep-me"})
+
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.5)
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5)
+    shareable_gen = PTFedOptModelShareableGenerator(source_model=model, device="cpu")
+    shareable_gen.model = model
+    shareable_gen.optimizer = optimizer
+    shareable_gen.lr_scheduler = scheduler
+
+    components = {
+        "aggregator": aggregator,
+        "persistor": persistor,
+        "shareable_generator": shareable_gen,
+    }
+    engine.get_component.side_effect = components.get
+    controller = ScatterAndGather(
+        min_clients=2,
+        num_rounds=1,
+        persistor_id="persistor",
+        persist_every_n_rounds=1,
+        snapshot_every_n_rounds=0,
+        memory_gc_rounds=0,
+    )
+    comm = WFCommServer()
+    comm._engine = engine
+    controller.set_communicator(comm)
+    controller.initialize(fl_ctx)
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+    saved = []
+    persistor.save.side_effect = lambda learnable, ctx: saved.append(copy.deepcopy(learnable))
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        assignments = [comm.process_task_request(client, fl_ctx) for client in clients]
+        for client, (task_name, task_id, task_data) in zip(clients, assignments):
+            result = DXO(
+                DataKind.WEIGHT_DIFF,
+                {"weight": np.array([1.0, 1.0], dtype=np.float32)},
+                meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0},
+            ).to_shareable()
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            comm.process_submission(client, task_name, task_id, result, fl_ctx)
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert len(saved) == 1
+    np.testing.assert_allclose(saved[0][ModelLearnableKey.WEIGHTS]["running_mean"], [4.0, 6.0])
+    assert saved[0][ModelLearnableKey.META] == {"custom_meta": "keep-me"}
+    assert optimizer.param_groups[0]["lr"] == 0.5

@@ -714,7 +714,14 @@ class SwarmClientController(ClientSideController):
         # aggr_result could be just weight diffs, not full weights!
         # need to call shareable_to_learnable to get full weights.
         self.log_debug(fl_ctx, f"aggr result: {aggr_result}")
-        global_weights = self.shareable_generator.shareable_to_learnable(aggr_result, fl_ctx)
+        if aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+            global_weights = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL)
+            if not global_weights:
+                self.log_error(fl_ctx, "All results reported 0 steps and no global model is available.")
+                self.update_status(action="aggregate", error=ReturnCode.EXECUTION_EXCEPTION)
+                return
+        else:
+            global_weights = self.shareable_generator.shareable_to_learnable(aggr_result, fl_ctx)
         self.record_last_result(fl_ctx, gatherer.for_round, global_weights)
 
         # are we done with training?
