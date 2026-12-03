@@ -213,7 +213,7 @@ def test_missing_report_does_not_invent_received_bytes_from_another_sender():
     server_row = next(line for line in output.splitlines()[traffic_heading + 1 :] if line.startswith("server"))
     assert re.split(r"\s{2,}", server_row.strip()) == ["server", "—", "—", "—", "—"]
     site_row = next(line for line in output.splitlines()[traffic_heading + 1 :] if line.startswith("site-1"))
-    assert re.split(r"\s{2,}", site_row.strip()) == ["site-1", "1800 s", "0.5", "1 GiB", "3 GiB"]
+    assert re.split(r"\s{2,}", site_row.strip()) == ["site-1", "1800 core-s", "0.5", "1 GiB", "3 GiB"]
 
 
 @pytest.mark.parametrize("cpu_partial", [False, True])
@@ -244,7 +244,7 @@ def test_cpu_average_preserves_its_own_quality_and_shared_duration(capacity, dur
     output = render_job_resources(_job_summary(participant))
 
     assert _site_cell(output, "AVG CORES") == ("—" if not duration else "0.2*" if cpu_partial else "0.2")
-    assert _site_cell(output, "CPU WORK") == ("2 s*" if cpu_partial else "2 s")
+    assert _site_cell(output, "CPU WORK") == ("2 core-s*" if cpu_partial else "2 core-s")
     if capacity == "no_gpu":
         assert _site_cell(output, "CPU VISIBLE") == "0.02*"
         assert _site_cell(output, "MEM VISIBLE GiB-h") == "0.18*"
@@ -297,7 +297,7 @@ def test_study_shows_each_full_job_id_once_with_capacity_work_and_optional_traff
     initial_output = render_study_resources(study)
     assert initial_output.count(job["job_id"]) == 1
     assert f"{job['job_id']}  hello-pt  [FINISHED:COMPLETED]\n  Visible: CPU 8 core-h" in initial_output
-    assert "GPU 2 GPU-h\n  CPU work 1800 s" in initial_output
+    assert "GPU 2 GPU-h\n  CPU work 1800 core-s" in initial_output
     assert "Visible capacity over time totals" in initial_output
     assert "Payload sent" not in initial_output
 
@@ -384,9 +384,9 @@ def test_positive_small_quantities_are_not_displayed_as_zero():
     output = render_job_resources(_job_summary(participant))
     assert _site_cell(output, "TIME") == "1 ms"
     assert _site_cell(output, "AVG CORES") == "<0.01"
-    assert _site_cell(output, "CPU WORK") == "<0.01 ms"
+    assert _site_cell(output, "CPU WORK") == "<0.01 core-ms"
     assert _site_cell(output, "GPU-h") == "<0.01"
-    assert "CPU work <0.01 ms" in output
+    assert "CPU work <0.01 core-ms" in output
 
 
 def test_capacity_and_utilization_are_separate_in_job_tables_and_totals():
@@ -402,7 +402,7 @@ def test_capacity_and_utilization_are_separate_in_job_tables_and_totals():
     capacity_totals, usage_totals = usage.split("Recorded CPU work and payload traffic totals")
     assert "Visible capacity over time totals" in capacity_totals
     assert "CPU work " not in capacity_totals
-    assert "CPU work 1800 s | Payload sent 1 B | Payload received 2 B" in usage_totals
+    assert "CPU work 1800 core-s | Payload sent 1 B | Payload received 2 B" in usage_totals
     assert "core-h" not in usage_totals
 
 
@@ -452,7 +452,7 @@ def test_memory_capacity_distinguishes_a_zero_limit_from_an_unavailable_observat
     output = render_job_resources(_job_summary(participant), participant)
 
     assert _site_cell(output, "MEM VISIBLE GiB-h") == table_value
-    assert f"RAM visible at startup: {detail}" in output
+    assert f"RAM: {detail}" in output
 
 
 @pytest.mark.parametrize("duration", [None, 60])
@@ -494,8 +494,50 @@ def test_short_job_shows_cpu_work_and_payload_at_participant_scale():
     server["resource_utilization"]["cpu_consumed"]["cpu_seconds"] = 0.490931
     summary["participants"].append(_accepted_entry("server", "server", record=server))
     output = render_job_resources(summary)
-    assert _site_cell(output, "CPU WORK") == "323 ms"
-    assert _site_cell(output, "CPU WORK", "server") == "491 ms"
+    assert _site_cell(output, "CPU WORK") == "323 core-ms"
+    assert _site_cell(output, "CPU WORK", "server") == "491 core-ms"
     assert _site_cell(output, "AVG CORES") == "0.04"
     assert _site_cell(output, "PAYLOAD SENT") == "12.9 KiB"
     assert _site_cell(output, "PAYLOAD RECEIVED") == "11.1 KiB"
+
+
+@pytest.mark.parametrize(
+    "value,elapsed,work",
+    [
+        (0.9994, "999 ms", "999 core-ms"),
+        (0.9996, "1s", "1 core-s"),
+        (1, "1s", "1 core-s"),
+        (3599.994, "59m59s", "3599.99 core-s"),
+        (3599.999, "59m59s", "1 core-h"),
+    ],
+)
+def test_time_units_advance_when_the_work_value_rounds_to_the_boundary(value, elapsed, work):
+    participant = _participant()
+    participant["duration_seconds"] = value
+    participant["resource_utilization"]["cpu_consumed"]["cpu_seconds"] = value
+
+    output = render_job_resources(_job_summary(participant))
+
+    assert _site_cell(output, "TIME") == elapsed
+    assert _site_cell(output, "CPU WORK") == work
+
+
+@pytest.mark.parametrize(
+    "size,expected",
+    [
+        (1023, "1023 B"),
+        (1024, "1 KiB"),
+        (2**20 - 52, "1023.9 KiB"),
+        (2**20 - 1, "1 MiB"),
+        (2**30 - 52_429, "1023.9 MiB"),
+        (2**30 - 1, "1 GiB"),
+    ],
+)
+def test_payload_units_advance_when_the_value_rounds_to_the_boundary(size, expected):
+    participant = _participant()
+    participant["resource_utilization"]["message_traffic"] = {"sent_bytes": size, "received_bytes": 0}
+    participant["issues"].clear()
+
+    output = render_job_resources(_job_summary(participant))
+
+    assert _site_cell(output, "PAYLOAD SENT") == expected

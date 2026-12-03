@@ -53,7 +53,8 @@ For example, a GPU count of two over ten minutes contributes one-third of
 a GPU-hour. CPU and memory use core-hours and GiB-hours. These values describe
 available capacity over time, not how busy those resources were.
 
-``CPU WORK`` shows recorded CPU time in milliseconds, seconds, or core-hours.
+``CPU WORK`` shows recorded CPU time in ``core-ms``, ``core-s``, or ``core-h``.
+``TIME`` shows elapsed time.
 ``AVG CORES`` divides that work by the shared participant duration. In this
 example, site-1 used 180 CPU seconds over 600 seconds, averaging 0.3 logical
 CPUs with 32 visible at startup. CPU capacity can be fractional when a CPU-time
