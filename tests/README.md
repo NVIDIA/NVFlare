@@ -144,6 +144,21 @@ for the Dashboard browser suite first. A suite that needs an optional dependency
 must skip with a visible reason when the dependency is absent; the runner passes
 pytest `-rs` so skip reasons appear in CI logs.
 
+Rules for adding tests to CI:
+
+- Do not add an integration suite to `.github/workflows/premerge.yml`, as a step,
+  a job, or a script the workflow calls. Pre-merge runs unit tests only.
+- Do not add or extend a list of test files for CI to run. The directory is the
+  selection: put the suite in `tests/unit_test/`, `tests/integration_test/fast/`
+  or `tests/integration_test/slow/` and it is collected.
+- `fast/` means cheap to run, not "runs before merge". Do not place a suite there
+  to make it gate pull requests.
+- When a behavior must gate every pull request, cover its decisions in a unit
+  test with the runtime boundary faked, and keep the real-boundary check in
+  integration.
+- A new pre-merge job, or a new dependency install in the workflow, needs a
+  maintainer's agreement first; propose it instead of adding it.
+
 The fast directory also includes harness cleanup regressions and concurrency
 cases whose product-deadlock watchdog must live in a separate process. Temporary
 Git repositories explicitly disable commit signing; they must work even when the
@@ -157,10 +172,11 @@ scan or a focused passing run does not establish that an entire suite is stable.
 - Audit the actual target branch, including release-only additions; a scan of
   `main` does not establish that a release branch has the same tests.
 - Does the case launch an interpreter, shell, CLI, policy engine, or process tree,
-  including through a helper? If so, verify integration placement and CI selection.
+  including through a helper? If so, verify integration placement.
 - What observable behavior is verified, and which concrete regression fails it?
 - Does the chosen layer match the real boundaries and resources exercised?
 - Are the asserted preconditions observed before the action that depends on them?
 - Would the wrong implementation fail promptly, rather than hang or pass after a gate times out?
 - Are clocks, fixtures, and worker errors isolated, and all workers cleaned up after assertion/startup failure?
 - Does the actual CI command collect the case with the intended matrix, dependencies, coverage, and visible skips?
+- Does the change add an integration suite, a test-file list, or a test job to the pre-merge workflow? If so, reject it.
