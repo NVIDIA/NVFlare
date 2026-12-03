@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import builtins
 import json
+import runpy
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
@@ -160,6 +162,55 @@ def test_sqlite_driver_opens_the_canonical_path_with_percent_characters(tracking
     assert not (root / "metrics..db").exists()
 
 
+@pytest.mark.parametrize("use_default", [False, True])
+def test_sqlite_driver_cannot_open_a_truncated_database_path(tracking_context, tmp_path, use_default):
+    root = Path(tracking_context.get_workspace().get_result_root("job"))
+    outside_db = tmp_path / "outside.db"
+    with sqlite3.connect(outside_db) as connection:
+        connection.execute("CREATE TABLE marker (value TEXT)")
+    original = outside_db.read_bytes()
+    if use_default:
+        result_root = tmp_path / "job?workspace"
+        result_root.mkdir()
+        (tmp_path / "job").symlink_to(outside_db)
+        tracking_context.get_workspace.return_value = MagicMock(
+            get_result_root=lambda _: str(result_root), get_resources_file_path=lambda: None
+        )
+        receiver = MLflowReceiver()
+        expected_db = result_root / "mlflow.db"
+    else:
+        (root / "metrics").symlink_to(outside_db)
+        receiver = MLflowReceiver(tracking_uri=f"sqlite:///{root}/metrics%3Fround.db")
+        expected_db = root / "metrics?round.db"
+
+    # Drivers that can represent the filename may open it. Drivers that
+    # parse the question mark as a delimiter must fail before use.
+    try:
+        uri = receiver._get_tracking_uri(tracking_context)
+    except ValueError as error:
+        assert "validated SQLite database path" in str(error)
+    else:
+        receiver_module.MlflowClient(tracking_uri=uri).search_experiments()
+        assert expected_db.is_file()
+    assert outside_db.read_bytes() == original
+
+
+def test_remote_backend_does_not_require_sqlalchemy(tracking_context, monkeypatch):
+    uri = "https://tracking.example.invalid"
+    _set_job_study(tracking_context, "study-a")
+    _set_study_uris(tracking_context, {"study-a": uri})
+    import_module = builtins.__import__
+
+    def import_without_sqlalchemy(name, *args, **kwargs):
+        if name == "sqlalchemy" or name.startswith("sqlalchemy."):
+            raise ModuleNotFoundError("SQLAlchemy is unavailable")
+        return import_module(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_sqlalchemy)
+    receiver_class = runpy.run_path(receiver_module.__file__)["MLflowReceiver"]
+    assert receiver_class()._get_tracking_uri(tracking_context) == uri
+
+
 @pytest.mark.parametrize("uris", ["*", ["*"], {"study-a": None}, {"study-a": "*"}])
 def test_site_policy_does_not_allow_wildcards_or_malformed_entries(tracking_context, uris):
     _set_study_uris(tracking_context, uris)
@@ -197,13 +248,14 @@ def test_artifact_directory_symlink_escape_is_rejected(tracking_context, tmp_pat
 
 @pytest.mark.parametrize("process_type", [ProcessType.SERVER_JOB, ProcessType.CLIENT_JOB])
 @pytest.mark.parametrize("study", ["study-a", "study-b"])
-def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, process_type, study):
+@pytest.mark.parametrize("job_uri", [None, ""])
+def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, process_type, study, job_uri):
     endpoints = {"study-a": "https://tracking-a.example", "study-b": "https://tracking-b.example"}
     _set_study_uris(tracking_context, endpoints)
     _set_job_study(tracking_context, study, scope="study-b" if study == "study-a" else "study-a")
     tracking_context.get_process_type.return_value = process_type
     tracking_context.get_engine().get_clients.return_value = [SimpleNamespace(name="site-1")]
-    receiver = MLflowReceiver()
+    receiver = MLflowReceiver(tracking_uri=job_uri)
     with patch.object(receiver_module, "MlflowClient") as client, patch("mlflow.set_tracking_uri") as set_global:
         receiver.initialize(tracking_context)
         client.assert_called_once_with(tracking_uri=endpoints[study])
@@ -215,7 +267,7 @@ def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, proces
     assert MLflowReceiver(tracking_uri=endpoints[study])._get_tracking_uri(tracking_context) == endpoints[study]
 
     _set_job_study(tracking_context, "unconfigured")
-    assert MLflowReceiver()._get_tracking_uri(tracking_context).endswith("/job/mlflow.db")
+    assert MLflowReceiver(tracking_uri=job_uri)._get_tracking_uri(tracking_context).endswith("/job/mlflow.db")
 
 
 def test_default_sqlite_backend_records_metrics_without_http(tracking_context, monkeypatch):
@@ -279,6 +331,45 @@ def test_text_upload_rechecks_run_artifact_destination(tracking_context, tmp_pat
     with pytest.raises(ValueError, match="artifact"):
         receiver.save(tracking_context, data.to_dxo().to_shareable(), "site-1")
     client.log_text.assert_not_called()
+
+
+def test_text_upload_uses_the_artifact_writers_file_uri_rules(tracking_context, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    receiver = MLflowReceiver()
+    receiver.initialize(tracking_context)
+    client = receiver.get_mlflow_client("site-1")
+    run_id = receiver.get_run_id("site-1")
+    artifact_uri = client.get_run(run_id).info.artifact_uri
+    db_path = Path(tracking_context.get_workspace().get_result_root("job")) / "mlflow.db"
+    data = AnalyticsData("note", "test text", AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="note.txt")
+    shareable = data.to_dxo().to_shareable()
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("UPDATE runs SET artifact_uri = ? WHERE run_uuid = ?", ("FILE" + artifact_uri[4:], run_id))
+    with pytest.raises(ValueError, match="job-local artifact"):
+        receiver.save(tracking_context, shareable, "site-1")
+    assert not list(tmp_path.rglob("note.txt"))
+
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("UPDATE runs SET artifact_uri = ? WHERE run_uuid = ?", (artifact_uri, run_id))
+    receiver.save(tracking_context, shareable, "site-1")
+    expected = Path(url2pathname(urlsplit(artifact_uri).path)) / "note.txt"
+    assert list(tmp_path.rglob("note.txt")) == [expected]
+    assert expected.read_text() == "test text"
+
+
+def test_site_approved_text_upload_avoids_the_artifact_lookup(tracking_context):
+    receiver = MLflowReceiver()
+    receiver._site_approved_tracking_uri = True
+    client = MagicMock()
+    receiver.mlflow_clients["site-1"] = client
+    receiver.run_ids["site-1"] = "run"
+    data = AnalyticsData("note", "test text", AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="note.txt")
+
+    receiver.save(tracking_context, data.to_dxo().to_shareable(), "site-1")
+
+    client.get_run.assert_not_called()
+    client.log_text.assert_called_once_with(run_id="run", text="test text", artifact_file="note.txt")
 
 
 def test_site_resource_override_does_not_inherit_default_approvals(tracking_context):

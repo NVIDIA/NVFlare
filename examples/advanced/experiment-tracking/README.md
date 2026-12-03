@@ -278,7 +278,7 @@ add_experiment_tracking(
     recipe,
     "mlflow",
     tracking_config={
-            "kw_args": {"experiment_name": "local-client-experiment"},
+        "kw_args": {"experiment_name": "local-client-experiment"},
     },
     client_side=True,
     server_side=False,

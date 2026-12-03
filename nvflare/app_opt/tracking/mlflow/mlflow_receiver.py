@@ -23,7 +23,7 @@ from urllib.request import url2pathname
 
 from mlflow.entities import Metric, Param, RunTag
 from mlflow.tracking.client import MlflowClient
-from sqlalchemy.engine import URL
+from mlflow.utils.file_utils import local_file_uri_to_path
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName, TrackConst
 from nvflare.apis.dxo import from_shareable
@@ -112,22 +112,23 @@ class MLflowReceiver(AnalyticsReceiver):
         workspace = fl_ctx.get_workspace()
         job_id = fl_ctx.get_job_id()
         result_root = os.path.realpath(workspace.get_result_root(job_id))
+        job_uri = self.tracking_uri or None
         site_uri = self._get_study_tracking_uri(fl_ctx, workspace)
         if site_uri is not None:
-            if self.tracking_uri is not None and self.tracking_uri != site_uri:
+            if job_uri is not None and job_uri != site_uri:
                 raise ValueError("tracking_uri conflicts with the site's MLflow endpoint for this study")
             self._site_approved_tracking_uri = True
             return site_uri
 
-        if not self.tracking_uri:
+        if job_uri is None:
             mlflow_db = resolve_path_under_root(result_root, "mlflow.db", "MLflow database")
-            return URL.create("sqlite", database=mlflow_db).render_as_string()
+            return self._sqlite_uri(mlflow_db)
 
-        uri = urlsplit(self.tracking_uri)
+        uri = urlsplit(job_uri)
         if uri.query or uri.fragment or uri.netloc:
             raise ValueError("tracking_uri must be a job-local store or configured for the study")
-        if self.tracking_uri.startswith("sqlite:///"):
-            path = unquote(self.tracking_uri[len("sqlite:///") :], errors="strict")
+        if job_uri.startswith("sqlite:///"):
+            path = unquote(job_uri[len("sqlite:///") :], errors="strict")
             if path in ("", ":memory:"):
                 raise ValueError("tracking_uri must specify a job-local database path")
         elif uri.scheme == "file":
@@ -140,8 +141,17 @@ class MLflowReceiver(AnalyticsReceiver):
         relative_path = os.path.relpath(os.path.abspath(path), result_root)
         path = resolve_path_under_root(result_root, relative_path, "tracking_uri")
         if uri.scheme == "sqlite":
-            return URL.create("sqlite", database=path).render_as_string()
+            return self._sqlite_uri(path)
         return pathlib.Path(path).as_uri()
+
+    @staticmethod
+    def _sqlite_uri(path):
+        from sqlalchemy.engine import URL, make_url
+
+        uri = URL.create("sqlite", database=path).render_as_string()
+        if make_url(uri).database != path:
+            raise ValueError("tracking_uri cannot represent the validated SQLite database path")
+        return uri
 
     @staticmethod
     def _get_study_tracking_uri(fl_ctx: FLContext, workspace):
@@ -301,10 +311,13 @@ class MLflowReceiver(AnalyticsReceiver):
             # The operator-approved backend owns its artifact routing too.
             return None
         uri = urlsplit(artifact_uri)
-        if uri.scheme != "file" or uri.netloc or uri.query or uri.fragment:
+        if not artifact_uri.startswith("file:///") or uri.netloc or uri.query or uri.fragment:
             raise ValueError("unapproved MLflow backend must use job-local artifact storage")
+        path = local_file_uri_to_path(artifact_uri)
+        if not os.path.isabs(path):
+            raise ValueError("MLflow artifact storage must use an absolute file URI")
         run_dir = os.path.realpath(fl_ctx.get_workspace().get_run_dir(fl_ctx.get_job_id()))
-        path = os.path.realpath(url2pathname(uri.path))
+        path = os.path.realpath(path)
         return resolve_path_under_root(run_dir, os.path.relpath(path, run_dir), "MLflow artifact storage")
 
     def _get_or_create_experiment(
@@ -351,8 +364,8 @@ class MLflowReceiver(AnalyticsReceiver):
 
             if data.kwargs.get("path", None):
                 artifact_file = data.kwargs["path"]
-                artifact_root = self._validate_artifact_uri(mlflow_client.get_run(run_id).info.artifact_uri, fl_ctx)
-                if artifact_root is not None:
+                if not self._site_approved_tracking_uri:
+                    artifact_root = self._validate_artifact_uri(mlflow_client.get_run(run_id).info.artifact_uri, fl_ctx)
                     resolve_path_under_root(artifact_root, artifact_file, "MLflow artifact file")
                 mlflow_client.log_text(run_id=run_id, text=data.value, artifact_file=artifact_file)
         elif data.data_type == AnalyticsDataType.MODEL:

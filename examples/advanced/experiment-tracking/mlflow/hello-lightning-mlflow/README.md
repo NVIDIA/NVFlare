@@ -156,12 +156,14 @@ trainer = Trainer(
 
 ### Change Experiment Details
 
+Configure a remote endpoint for the study in the receiving site's `mlflow_study_tracking_uris` setting.
+The job can set experiment and run metadata independently of that endpoint.
+
 ```python
 add_experiment_tracking(
     recipe=recipe,
     tracking_type="mlflow",
     tracking_config={
-        "tracking_uri": "http://my-mlflow-server:5000",
         "kw_args": {
             "experiment_name": "my-lightning-experiment",
             "run_name": "run-001",
