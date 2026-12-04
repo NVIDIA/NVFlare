@@ -317,6 +317,7 @@ class RxTask:
 
         self.stream_future = StreamFuture(self.sid, self.headers)
         self.stream_future.receiving_endpoint = message.get_prop(MessagePropKey.ENDPOINT)
+        self.stream_future.receiving_connection = message.get_prop(MessagePropKey.CONNECTION)
         self.stream_future.set_size(self.size)
 
     def _update_sender_flow_control(self, message: Message):

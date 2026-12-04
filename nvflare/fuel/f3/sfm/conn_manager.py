@@ -231,7 +231,19 @@ class ConnManager(ConnMonitor):
 
         return sfm_endpoint.connections
 
-    def send_message(self, endpoint: Endpoint, app_id: int, headers: Optional[dict], payload: BytesAlike):
+    def has_connection_on_connector(self, name: str, handle: str) -> bool:
+        route = self.sfm_endpoints.get(name)
+        return bool(route and route.endpoint.state == EndpointState.READY and route.get_connection_on_connector(handle))
+
+    def send_message(
+        self,
+        endpoint: Endpoint,
+        app_id: int,
+        headers: Optional[dict],
+        payload: BytesAlike,
+        *,
+        connector_handle: Optional[str] = None,
+    ):
         """Send a message to endpoint for app
 
         The message is asynchronous, no response is expected.
@@ -241,6 +253,7 @@ class ConnManager(ConnMonitor):
             app_id: Application ID
             headers: headers, optional
             payload: message payload, optional
+            connector_handle: restrict delivery to this connector, when provided
 
         Raises:
             CommError: If any error happens while sending the data
@@ -266,8 +279,14 @@ class ConnManager(ConnMonitor):
 
         stream_id = sfm_endpoint.next_stream_id()
 
-        # When multiple connections, round-robin by stream ID
-        sfm_conn = sfm_endpoint.get_connection(stream_id)
+        # Select the connection used for the actual send, since the routing
+        # check may have raced with a disconnect or a replacement handshake.
+        if connector_handle is not None:
+            sfm_conn = sfm_endpoint.get_connection_on_connector(connector_handle)
+            if not sfm_conn:
+                raise CommError(CommError.CLOSED, f"Configured connector to {endpoint.name} is unavailable")
+        else:
+            sfm_conn = sfm_endpoint.get_connection(stream_id)
         if not sfm_conn:
             log.error("Logic error, ready endpoint has no connections")
             raise CommError(CommError.ERROR, f"Endpoint {endpoint.name} has no connection")
