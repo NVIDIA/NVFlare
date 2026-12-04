@@ -656,6 +656,64 @@ class TestInTimeAccumulateWeightedAggregator:
         with pytest.raises(RuntimeError, match="no accepted contributions"):
             aggregator.aggregate(fl_ctx)
 
+    def test_collection_zero_step_with_malformed_member_counts_as_rejection(self):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS}
+        )
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        malformed = DXO(
+            DataKind.COLLECTION,
+            {
+                "weights": DXO(DataKind.WEIGHTS, {"w": np.array([10.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}),
+                "metrics": {"loss": 0.5},
+            },
+        ).to_shareable()
+        malformed.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        malformed.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+
+        assert aggregator.accept(malformed, fl_ctx) is False
+        with pytest.raises(RuntimeError, match="no accepted contributions"):
+            aggregator.aggregate(fl_ctx)
+
+    def test_collection_positive_step_with_malformed_member_rejects_atomically(self):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS}
+        )
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        malformed = DXO(
+            DataKind.COLLECTION,
+            {
+                "weights": DXO(DataKind.WEIGHTS, {"w": np.array([10.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}),
+                "metrics": {"loss": 0.5},
+            },
+        ).to_shareable()
+        malformed.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        malformed.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+
+        assert aggregator.accept(malformed, fl_ctx) is False
+        assert aggregator.dxo_aggregators["weights"].aggregation_helper.get_len() == 0
+
+        valid = DXO(
+            DataKind.COLLECTION,
+            {
+                "weights": DXO(DataKind.WEIGHTS, {"w": np.array([4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 2}),
+                "metrics": DXO(DataKind.METRICS, {"loss": np.array([0.25])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 2}),
+            },
+        ).to_shareable()
+        valid.set_peer_props({ReservedKey.IDENTITY_NAME: "site-2"})
+        valid.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+
+        assert aggregator.accept(valid, fl_ctx) is True
+        result = from_shareable(aggregator.aggregate(fl_ctx))
+        np.testing.assert_allclose(result.data["weights"].data["w"], [4.0])
+        np.testing.assert_allclose(result.data["metrics"].data["loss"], [0.25])
+
     def test_aggregate_publishes_aggregation_stats(self):
         agg = InTimeAccumulateWeightedAggregator(exclude_vars="bias")
         agg._initialize(agg.aggregation_weights, agg.exclude_vars, agg.expected_data_kind)

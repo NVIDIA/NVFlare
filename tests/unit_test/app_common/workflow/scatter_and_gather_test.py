@@ -1161,3 +1161,65 @@ def test_all_zero_round_bypasses_fedopt_shareable_generator(monkeypatch):
     np.testing.assert_allclose(saved[0][ModelLearnableKey.WEIGHTS]["running_mean"], [4.0, 6.0])
     assert saved[0][ModelLearnableKey.META] == {"custom_meta": "keep-me"}
     assert optimizer.param_groups[0]["lr"] == 0.5
+
+
+def test_scaffold_all_zero_round_preserves_model_metadata_and_global_controls(monkeypatch):
+    clients = [Client("site-1", "token-1"), Client("site-2", "token-2")]
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = clients
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    engine.new_context.side_effect = lambda: fl_ctx
+    persistor = Mock(spec=LearnablePersistor)
+    persistor.load.return_value = make_model_learnable({"w": np.array([3.0])}, {"custom_meta": "keep-me"})
+    aggregator = InTimeAccumulateWeightedAggregator(
+        expected_data_kind={
+            AppConstants.MODEL_WEIGHTS: DataKind.WEIGHTS,
+            AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DataKind.WEIGHT_DIFF,
+        }
+    )
+    aggregator.handle_event(EventType.START_RUN, fl_ctx)
+    components = {
+        "aggregator": aggregator,
+        "persistor": persistor,
+        "shareable_generator": FullModelShareableGenerator(),
+    }
+    engine.get_component.side_effect = components.get
+    controller = ScatterAndGatherScaffold(
+        min_clients=2, num_rounds=1, persistor_id="persistor", snapshot_every_n_rounds=0
+    )
+    comm = WFCommServer()
+    comm._engine = engine
+    controller.set_communicator(comm)
+    controller.initialize(fl_ctx)
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+    saved = []
+    persistor.save.side_effect = lambda learnable, ctx: saved.append(copy.deepcopy(learnable))
+
+    def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
+        comm.broadcast(task, fl_ctx, min_responses=min_responses, wait_time_after_min_received=0)
+        assignments = [comm.process_task_request(client, fl_ctx) for client in clients]
+        for client, (task_name, task_id, task_data) in zip(clients, assignments):
+            result = DXO(
+                DataKind.COLLECTION,
+                {
+                    AppConstants.MODEL_WEIGHTS: DXO(
+                        DataKind.WEIGHTS, {"w": np.array([9.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+                    ),
+                    AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DXO(DataKind.WEIGHT_DIFF, {"w": np.array([2.0])}),
+                },
+            ).to_shareable()
+            result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
+            result.set_cookie_jar(dict(task_data.get_cookie_jar()))
+            result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            comm.process_submission(client, task_name, task_id, result, fl_ctx)
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_not_called()
+    assert len(saved) == 1
+    np.testing.assert_allclose(saved[0][ModelLearnableKey.WEIGHTS]["w"], [3.0])
+    assert saved[0][ModelLearnableKey.META] == {"custom_meta": "keep-me"}
+    np.testing.assert_allclose(controller._global_ctrl_weights["w"], [0.0])

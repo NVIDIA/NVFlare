@@ -15,7 +15,7 @@
 from threading import Lock
 from typing import Any, Dict, Union
 
-from nvflare.apis.dxo import DXO, DataKind, from_shareable
+from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
@@ -23,7 +23,7 @@ from nvflare.apis.shareable import Shareable
 from nvflare.app_common.abstract.aggregator import Aggregator
 from nvflare.app_common.aggregators.dxo_aggregator import DXOAggregator, _AcceptStatus
 from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey
-from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
 
 
 def _is_nested_aggregation_weights(aggregation_weights):
@@ -223,16 +223,19 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                     self._rejected_nonzero = True
             return False
 
-        # Preserve partial collections: only present expected DXOs are considered.
+        # Preserve partial collections: only present expected keys are considered.
+        # A present non-DXO value stays in dxos so preflight rejects the whole collection atomically.
         dxos = {}
         for key in self.expected_data_kind.keys():
             if key == self._single_dxo_key:  # expecting a single DXO
                 sub_dxo = dxo
             else:  # expecting a collection of DXOs
-                sub_dxo = dxo.data.get(key)
+                if not isinstance(dxo.data, dict) or key not in dxo.data:
+                    self.log_warning(fl_ctx, f"Collection does not contain DXO for key {key}.")
+                    continue
+                sub_dxo = dxo.data[key]
             if not isinstance(sub_dxo, DXO):
                 self.log_warning(fl_ctx, f"Collection does not contain DXO for key {key} but {type(sub_dxo)}.")
-                continue
             dxos[key] = sub_dxo
 
         if not dxos:
@@ -241,6 +244,17 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
                 with self._lock:
                     self._rejected_nonzero = True
             return False
+
+        model_dxo = dxos.get(AppConstants.MODEL_WEIGHTS)
+        ctrl_dxo = dxos.get(AlgorithmConstants.SCAFFOLD_CTRL_DIFF)
+        if isinstance(model_dxo, DXO) and isinstance(ctrl_dxo, DXO):
+            model_steps = model_dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND)
+            if model_steps is not None and ctrl_dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND) is None:
+                dxos[AlgorithmConstants.SCAFFOLD_CTRL_DIFF] = DXO(
+                    data_kind=ctrl_dxo.data_kind,
+                    data=ctrl_dxo.data,
+                    meta={**(ctrl_dxo.meta or {}), MetaKey.NUM_STEPS_CURRENT_ROUND: model_steps},
+                )
 
         # Keep the collection preflight and accumulation atomic with respect to other accepts and aggregation.
         with self._lock:
