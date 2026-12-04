@@ -63,7 +63,7 @@ output directly after **Install**; the remaining sections keep their order.
 | 4 | Data | When the example uses data |
 | 5 | Model | When the example defines or loads a model |
 | 6 | Client Code | Always |
-| 7 | Server-Side Workflow | Always |
+| 7 | Server-Side Workflow | When the example has custom server code |
 | 8 | Job Recipe Code | Always |
 | 9 | Prepare Data | When data or assets must be prepared before the run |
 | 10 | Run Job | Always |
@@ -161,19 +161,23 @@ Show the federated part of the client with an excerpt from the source file:
 
 ### 7. Server-Side Workflow
 
-- **Recipe-provided workflow** (for example `FedAvgRecipe` with a Client API
-  script, or `FedBuffRecipe` with a Collab client): name the recipe with a link to its API
-  documentation, list the workflow steps, and state that the example needs no
-  custom server code.
-- **Custom workflow** (Collab API examples with a `server.py` or a
-  `@collab.main` function): show an excerpt of the workflow and explain the
-  calls to clients and the aggregation.
+Include this section when the example defines its own server workflow, such as
+a Collab API `server.py` or `@collab.main` function. Show an excerpt of the
+workflow and explain the calls to clients and the aggregation.
+
+Omit it when a recipe provides the server workflow, as `FedAvgRecipe` does for
+a Client API script or `FedBuffRecipe` does for a Collab client. The example
+then has no server code to show; **Job Recipe Code** describes the workflow.
 
 ### 8. Job Recipe Code
 
 Show the recipe construction from `job.py` and the environment it runs in, for
 example `recipe.execute(SimEnv(num_clients=2))`. Explain the arguments a user is
 likely to change.
+
+When the recipe provides the server workflow, name the recipe with a link to
+its API documentation, list the workflow steps it runs, and state that the
+example needs no custom server code.
 
 ### 9. Prepare Data
 
@@ -243,6 +247,8 @@ the APIs used here.
 - [ ] The Data and Prepare Data sections give the source, license, split,
       location, and preparation commands.
 - [ ] Code excerpts match the source files and link to them.
-- [ ] The client and server sections match the APIs the example uses.
+- [ ] The client and server sections match the APIs the example uses; a
+      recipe-provided workflow is described under **Job Recipe Code**, not in a
+      Server-Side Workflow section.
 - [ ] Defaults, output paths, and artifact names match the code.
 - [ ] Relative links resolve.
