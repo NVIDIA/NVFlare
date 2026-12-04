@@ -38,14 +38,9 @@ The :github_nvflare_link:`runnable NumPy example
    cd examples/advanced/collab/fedbuff/numpy_async_reproducible
    python job.py --num-clients 2 --run-seed 10
 
-The :github_nvflare_link:`CIFAR-10 replay example
-<examples/advanced/collab/fedbuff/pt_async_cifar10_reproducible>` uses the same
-``FedBuffRecipe`` and shared execution adapter with a seeded PyTorch trainer and
-logical CIFAR data shards. It resets client optimizer and loader state per
-assignment so a logical client's result does not depend on its physical worker.
-
 Its ``make_recipe()`` returns a regular ``FedBuffRecipe`` and ``make_plan()``
-builds the plan passed to it. The same run from Python, in the example folder:
+builds the plan passed to it. The same run from Python, in the
+``numpy_async_reproducible`` folder:
 
 .. code-block:: python
 
@@ -54,6 +49,12 @@ builds the plan passed to it. The same run from Python, in the example folder:
 
    recipe = make_recipe(run_seed=10)
    run = recipe.execute(FedBuffSimEnv(num_clients=2, simulation_plan=make_plan(10)))
+
+The :github_nvflare_link:`CIFAR-10 replay example
+<examples/advanced/collab/fedbuff/pt_async_cifar10_reproducible>` uses the same
+``FedBuffRecipe`` and shared execution adapter with a seeded PyTorch trainer and
+logical CIFAR data shards. It resets client optimizer and loader state per
+assignment so a logical client's result does not depend on its physical worker.
 
 ``FedBuffRecipe`` consumes an ``async_execution`` plan through its shared
 execution adapter. ``logical_sequence`` names assignments in reservation order.
