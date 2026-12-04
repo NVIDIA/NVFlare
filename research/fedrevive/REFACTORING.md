@@ -3,7 +3,7 @@
 This is Stage 5 of the [FedRevive roadmap](https://github.com/NVIDIA/NVFlare/issues/5572).
 It uses the shared [FedBuff recipe](https://github.com/NVIDIA/NVFlare/pull/5573),
 [knowledge distillation and synthesis helpers](https://github.com/NVIDIA/NVFlare/pull/5613),
-and [reproducible SimEnv](https://github.com/NVIDIA/NVFlare/pull/5780) from NVFlare.
+and FedBuff simulation plans (introduced in [#5780](https://github.com/NVIDIA/NVFlare/pull/5780)) from NVFlare.
 The [README](README.md) covers data preparation, CLI options, and experiment artifacts.
 
 ## What FedRevive composes
@@ -17,8 +17,8 @@ The [README](README.md) covers data preparation, CLI options, and experiment art
   is still scaled by its staleness weight. A separate FedAvg transform checks
   that each publication uses contributions from a single base version.
 - **Execution.** Every arrival mode uses `FedBuffRecipe` with the same model
-  operations, observer, and update transform. `SimEnv` preflights a supplied or
-  generated plan before training and compares actual logical events with the
+  operations, observer, and update transform. FedBuff preflights a supplied or
+  generated plan (passed to `FedBuffSimEnv` as `simulation_plan`) before training and compares actual logical events with the
   preflight during execution.
 - **Paper scheduling.** The reference scheduler releases a logical client after
   its training phase, so it can receive a new assignment while an earlier upload

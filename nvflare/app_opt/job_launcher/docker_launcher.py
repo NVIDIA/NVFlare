@@ -1,4 +1,4 @@
-# Copyright (c) 2024, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2024-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -109,6 +109,7 @@ class DockerStatus:
 
 
 TERMINAL_STATUSES = {DockerStatus.EXITED, DockerStatus.DEAD}
+_CONTAINER_REMOVAL_TIMEOUT = 30
 # Docker tmpfs mounts are commonly owned by root; use sticky world-writable mode so the
 # non-root job-container user can initialize ephemeral top-level workspace directories.
 _WORKSPACE_TMPFS_MODE = 0o1777
@@ -287,6 +288,7 @@ class DockerJobHandle(JobHandleSpec):
         self._create_absence_deadline = time.monotonic() + docker_client.api.timeout if create_pending else None
         self._exit_watch_done = threading.Event()
         self._exit_watcher = None
+        self._removal_watcher = None
         self._terminating = False
         self._exit_confirmed = False
         if watch_exit and container is not None:
@@ -414,12 +416,67 @@ class DockerJobHandle(JobHandleSpec):
     def can_restart(self):
         return self._exit_confirmed and not self._is_terminating()
 
+    def _wait_for_removal(self, container, conflict):
+        """Bound removal observation and require Docker to confirm absence."""
+        try:
+            wait_result = container.wait(condition="removed", timeout=_CONTAINER_REMOVAL_TIMEOUT)
+            self.docker_client.containers.get(self.container_id)
+        except docker.errors.NotFound:
+            self.logger.debug(f"removed container {self.container_name}")
+            return
+        wait_error = wait_result.get("Error") if isinstance(wait_result, dict) else None
+        if isinstance(wait_error, dict) and wait_error.get("Message"):
+            raise docker.errors.APIError(f"{conflict}; removal failed: {wait_error['Message']}") from conflict
+        raise conflict
+
+    def _watch_container_removal(self, container, conflict):
+        try:
+            self._wait_for_removal(container, conflict)
+        except Exception as e:
+            self.logger.warning(f"error confirming removal of container {self.container_name}: {e}")
+
+    def _start_removal_watcher(self, container, conflict):
+        """Confirm a pending removal once, without blocking status callers."""
+        watcher = None
+        try:
+            with self._state_lock:
+                if self._removal_watcher is not None:
+                    return
+                watcher = threading.Thread(
+                    target=self._watch_container_removal,
+                    args=(container, conflict),
+                    name=f"docker-job-remove-{self.container_name}",
+                    daemon=True,
+                )
+                self._removal_watcher = watcher
+            watcher.start()
+        except Exception as e:
+            with self._state_lock:
+                if self._removal_watcher is watcher:
+                    self._removal_watcher = None
+            self.logger.warning(f"error starting removal confirmation for container {self.container_name}: {e}")
+
+    def _remove_or_wait(self, container, wait_for_removal=True):
+        """Confirm a delete conflict inline for cancellation, or off-thread for status calls."""
+        try:
+            container.remove(force=True)
+        except docker.errors.APIError as e:
+            status_code = getattr(getattr(e, "response", None), "status_code", None)
+            explanation = str(getattr(e, "explanation", ""))
+            if status_code != 409 or not re.search(r"removal of container .* is already in progress", explanation):
+                raise
+            if wait_for_removal:
+                self._wait_for_removal(container, e)
+            else:
+                self._start_removal_watcher(container, e)
+        else:
+            self.logger.debug(f"removed container {self.container_name}")
+
     def _remove_container(self):
         """Remove the container after it has reached a terminal state."""
         try:
             container = self.docker_client.containers.get(self.container_id)
-            container.remove(force=True)
-            self.logger.debug(f"removed container {self.container_name}")
+            self._remove_or_wait(container, wait_for_removal=False)
         except docker.errors.NotFound:
             pass  # already gone
         except docker.errors.APIError as e:
@@ -468,12 +525,12 @@ class DockerJobHandle(JobHandleSpec):
             if container is None:
                 return
             if container.status == DockerStatus.CREATED:
-                container.remove(force=True)
+                self._remove_or_wait(container)
                 self._set_terminal_state(JobReturnCode.ABORTED)
                 return
             container.stop(timeout=0)
             self._set_terminal_state(JobReturnCode.ABORTED)
-            container.remove(force=True)
+            self._remove_or_wait(container)
         except docker.errors.NotFound:
             self.logger.info(f"container {self.container_name} not found during termination; assuming terminated")
             self._set_terminal_state(JobReturnCode.ABORTED)

@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from nvflare.apis.simulation_plan import validate_simulation_plan
+from nvflare.collab.fedbuff.simulation_plan import validate_simulation_plan
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def test_cifar_replay_plan_and_export(replay_package, tmp_path):
     recipe.export(str(tmp_path / "job"))
     config = next((tmp_path / "job").rglob("config_fed_server.json"))
     server = next(item for item in json.loads(config.read_text())["components"] if item["id"] == "_server")
-    assert server["path"] == "nvflare.collab.fedbuff_recipe.FedBuffWorkflow"
+    assert server["path"] == "nvflare.collab.fedbuff.recipe.FedBuffWorkflow"
     assert server["args"]["num_rounds"] == 2
     assert "simulation_plan" not in config.read_text()
 

@@ -41,9 +41,11 @@ from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.zip_utils import get_all_file_paths
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
 from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
+from nvflare.private.fed.server import job_runner as subject
 from nvflare.private.fed.server.fed_server import FederatedServer
 from nvflare.private.fed.server.job_runner import JobRunner, _FinishedJobState
 from nvflare.private.fed.server.message_send import ClientReply
+from nvflare.private.fed.server.server_state import HotState
 from nvflare.private.fed.utils.job_cert_utils import write_job_cert
 from tests.timing_utils import ManualClock
 
@@ -2031,9 +2033,6 @@ def test_accepted_startup_abort_survives_client_teardown_failure(failure_code):
 
 @pytest.mark.parametrize("abort_requested", [True, False])
 def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requested):
-    import nvflare.private.fed.server.job_runner as subject
-    from nvflare.private.fed.server.server_state import HotState
-
     runner, ctx, engine, job, sites = _make_runner_inputs()
     job.run_aborted = False
     job.required_sites = ["site-1"]
@@ -2060,7 +2059,7 @@ def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requeste
         return [ClientReply("token-1", "site-1", None, None)]
 
     engine.start_client_job.side_effect = startup_timeout
-    monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock()))
+    monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock(), Lock=Lock))
     monkeypatch.setattr(
         subject,
         "time",

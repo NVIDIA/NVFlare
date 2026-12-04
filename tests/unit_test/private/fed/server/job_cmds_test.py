@@ -59,6 +59,7 @@ from nvflare.private.fed.server.job_cmds import (
     _create_get_job_log_cmd_parser,
     _create_list_job_cmd_parser,
 )
+from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from tests.resource_stats_report_test_utils import _participant_summary, _resource_summary
 from tests.timing_utils import ObservedLock, ThreadGroup, join_thread
@@ -673,7 +674,7 @@ def test_same_submit_token_different_content_conflicts(monkeypatch):
     assert engine.job_def_manager.create_count == 1
 
 
-def test_delete_job_marks_submit_record_job_deleted():
+def test_delete_job_marks_submit_record_job_deleted(tmp_path):
     manager = _FakeSubmitTokenJobDefManager()
     submitter = {"name": "submitter", "org": "org", "role": "role"}
     record = manager.new_submit_record(
@@ -689,6 +690,7 @@ def test_delete_job_marks_submit_record_job_deleted():
     )
     engine = _FakeEngine()
     engine.job_def_manager = manager
+    engine.job_runner = JobRunner(str(tmp_path))
     conn = _MockConnection(
         app_ctx=engine,
         props={
@@ -2915,6 +2917,32 @@ def test_resource_query_projects_site_from_observed_summary(resource_query_engin
     engine.job_def_manager.get_resource_summary.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "status,message",
+    [
+        (None, "The selected site is not a participant in this job."),
+        ("missing", "The selected site has no accepted resource report."),
+        ("disabled", "Resource reporting was disabled for the selected site."),
+    ],
+)
+def test_site_query_returns_actionable_error_from_the_report_roster(
+    resource_query_engine, monkeypatch, status, message
+):
+    monkeypatch.setenv("NVFLARE_SECURE_LOGGING", "1")
+    engine = resource_query_engine()
+    summary = _resource_summary()
+    summary["participants"][0]["participant_name"] = "site-2"
+    if status:
+        summary["participants"].append({"participant_name": "site-1", "role": "client", "status": status})
+    engine.job_def_manager.get_resource_summary.side_effect = lambda *_: summary
+    conn = _resource_query_connection(engine)
+
+    JobCommandModule().get_job_resources(conn, ["get_job_resources", "job-1", "--site", "site-1"])
+
+    assert not conn.dicts
+    assert conn.errors == [(message, {MetaKey.STATUS: MetaStatusValue.ERROR, MetaKey.INFO: message})]
+
+
 def _staged_log_deletion_case(tmp_path, monkeypatch, external_log_root=False):
     root = tmp_path / "workspace"
     (root / "startup").mkdir(parents=True)
@@ -2926,6 +2954,7 @@ def _staged_log_deletion_case(tmp_path, monkeypatch, external_log_root=False):
     monkeypatch.setattr(manager, "_get_job_store", lambda fl_ctx: store)
     engine = _FakeServerEngine(workspace)
     engine.job_def_manager = manager
+    engine.job_runner = JobRunner(str(root))
     engine.get_component = lambda name: manager
     engine.get_client_from_name = lambda name: None
     engine.fire_event = lambda event_type, fl_ctx: None

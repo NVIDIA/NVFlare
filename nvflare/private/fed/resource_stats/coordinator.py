@@ -71,20 +71,27 @@ def report_component(name: str) -> str:
     return f"{RESOURCE_STATS}_{sha256(name.encode('utf-8')).hexdigest()}"
 
 
+class ParticipantResourceStatsError(ValueError):
+    """A site-selection error with a message safe to show to the caller."""
+
+
 def project_participant(summary: dict, name: str) -> dict:
     for entry in summary["participants"]:
-        if entry["participant_name"] == name:
-            if "status" in entry:
-                raise ValueError(f"participant {name} has no accepted resource report")
-            return {
-                "schema_version": SCHEMA_VERSION,
-                "kind": KIND_PARTICIPANT_SUMMARY,
-                "job_id": summary["job_id"],
-                "participant_name": name,
-                "reported_at": entry["reported_at"],
-                **participant_measurements(entry),
-            }
-    raise ValueError(f"participant {name} is not in the resource report roster")
+        if entry["participant_name"] != name:
+            continue
+        if entry.get("status") == "disabled":
+            raise ParticipantResourceStatsError("Resource reporting was disabled for the selected site.")
+        if "status" in entry:
+            raise ParticipantResourceStatsError("The selected site has no accepted resource report.")
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "kind": KIND_PARTICIPANT_SUMMARY,
+            "job_id": summary["job_id"],
+            "participant_name": name,
+            "reported_at": entry["reported_at"],
+            **participant_measurements(entry),
+        }
+    raise ParticipantResourceStatsError("The selected site is not a participant in this job.")
 
 
 class ResourceReportStore:

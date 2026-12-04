@@ -14,11 +14,9 @@
 
 """In-time aggregation with callbacks that process results as they arrive.
 
-Response callbacks can run concurrently on backend result-delivery threads, so
-callbacks that mutate shared state must synchronize access to that state.
+Collab delivers response callbacks one at a time per object. The blocking
+group call returns after the callbacks finish updating the round totals.
 """
-
-import threading
 
 from collab.response_callbacks.np_utils import parse_array_def
 
@@ -32,7 +30,6 @@ class _AggrResult:
     def __init__(self):
         self.total = 0
         self.count = 0
-        self.lock = threading.Lock()
 
 
 class NPFedAvgInTime:
@@ -91,7 +88,6 @@ class NPFedAvgInTime:
 
     def _accept_train_result(self, gcc, result, aggr_result: _AggrResult):
         self.logger.info(f"[{collab.call_info}] got train result from {collab.caller} {result}")
-        with aggr_result.lock:
-            aggr_result.total += result
-            aggr_result.count += 1
+        aggr_result.total += result
+        aggr_result.count += 1
         return None
