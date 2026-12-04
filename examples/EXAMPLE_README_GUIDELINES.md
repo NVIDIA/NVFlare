@@ -158,6 +158,17 @@ Name the model, the file that defines it, and how the initial global weights
 are created (defined in code, a downloaded checkpoint, or a prepared file).
 Note pretrained weights that are downloaded at run time.
 
+### Client, server, and recipe in one file
+
+A Collab API example may define its client, server workflow, and recipe in one
+file, as [Hello FedAvg with the Collab API](hello-world/hello-collab/README.md)
+does in `job.py`. Keep **Client Code**, **Server-Side Workflow**, and
+**Job Recipe Code** as separate sections; each shows the excerpt of that file
+that it describes and names the class or function, for example "the
+`Trainer` class", "the `@collab.main` method `FedAvg.run`", and "`make_recipe()`"
+in `job.py`. Name code elements
+rather than linking line numbers, which change as the file is edited.
+
 ### 6. Client Code
 
 Show the federated part of the client with an excerpt from the source file:
@@ -256,7 +267,9 @@ the APIs used here.
       example's `requirements.txt`.
 - [ ] The Data and Prepare Data sections give the source, license, split,
       location, and preparation commands.
-- [ ] Code excerpts match the source files and link to them.
+- [ ] Code excerpts match the source files and link to them; when one file
+      holds the client, server, and recipe, each section names the part it
+      shows.
 - [ ] The client and server sections match the APIs the example uses; a
       recipe-provided workflow is described under **Job Recipe Code**, not in a
       Server-Side Workflow section.
