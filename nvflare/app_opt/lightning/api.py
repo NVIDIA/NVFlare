@@ -53,12 +53,16 @@ FL_META_KEY = "__fl_meta__"
 
 
 def _excluded_global_eval_callbacks():
-    excluded = [Checkpoint, EarlyStopping, getattr(pl.callbacks, "WeightAveraging", None)]
+    names = ("Checkpoint", "EarlyStopping", "WeightAveraging", "ModelPruning")
+    excluded = [
+        Checkpoint,
+        EarlyStopping,
+        getattr(pl.callbacks, "WeightAveraging", None),
+        getattr(pl.callbacks, "ModelPruning", None),
+    ]
     lp_callbacks = sys.modules.get("lightning.pytorch.callbacks")
     if lp_callbacks is not None:
-        excluded.extend(
-            getattr(lp_callbacks, name, None) for name in ("Checkpoint", "EarlyStopping", "WeightAveraging")
-        )
+        excluded.extend(getattr(lp_callbacks, name, None) for name in names)
     return tuple(cls for cls in excluded if cls is not None)
 
 
@@ -107,8 +111,8 @@ def patch(
             fit validation loop once on the received global model at the start of each round, and its metrics are
             sent with that round's result for model selection. This costs one validation pass per sync and needs
             validation batches and at least one epoch-level validation metric. The loggers receive no metrics from
-            that run, and ``ModelCheckpoint``, ``EarlyStopping`` and ``WeightAveraging`` callbacks are left out of
-            it; other callbacks' validation hooks see it.
+            that run, and ``ModelCheckpoint``, ``EarlyStopping``, ``WeightAveraging`` and ``ModelPruning`` callbacks
+            are left out of it; other callbacks' validation hooks see it.
             Defaults to `None` (one FL round per ``fit()``).
 
     Hooks:
@@ -704,7 +708,8 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
                         persistent_iters[id(dl)] = (dl, getattr(dl, "_iterator", None))
                         dl._iterator = None
                 try:
-                    call._call_lightning_module_hook(trainer, "on_validation_model_zero_grad")
+                    if getattr(trainer.lightning_module, "automatic_optimization", True):
+                        call._call_lightning_module_hook(trainer, "on_validation_model_zero_grad")
                     loop.run()
                 finally:
                     for dl, stashed_iter in persistent_iters.values():

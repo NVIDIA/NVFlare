@@ -2659,6 +2659,8 @@ def test_step_sync_global_model_validation_excludes_lightning_pytorch_callbacks(
     callbacks = [checkpoint, early_stopping]
     if hasattr(lp.callbacks, "WeightAveraging"):
         callbacks.append(lp.callbacks.WeightAveraging())
+    if hasattr(lp.callbacks, "ModelPruning"):
+        callbacks.append(lp.callbacks.ModelPruning("l1_unstructured", amount=0.5, prune_on_train_epoch_end=False))
 
     with _flare(fake, config=_TRAIN_WITH_EVAL):
         trainer = lp.Trainer(
@@ -3161,3 +3163,78 @@ def test_step_sync_global_model_validation_calls_on_validation_model_zero_grad()
 
     assert module.zero_grad_calls == 3
     assert module.grad_norms_in_val == [0.0] * 6
+
+
+def test_step_sync_global_model_validation_preserves_pending_manual_gradients():
+    class _ManualTwoOptNet(pl.LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.param_a = torch.nn.Parameter(torch.ones(1))
+            self.param_b = torch.nn.Parameter(torch.ones(1))
+            self.step_idx = 0
+
+        def training_step(self, batch, batch_idx):
+            opt_a, opt_b = self.optimizers()
+            loss = self.param_a.sum() + self.param_b.sum()
+            self.manual_backward(loss)
+            if self.step_idx % 2 == 0:
+                opt_a.step()
+                opt_a.zero_grad()
+            else:
+                opt_b.step()
+                opt_b.zero_grad()
+            self.step_idx += 1
+
+        def validation_step(self, batch, batch_idx):
+            self.log("val_loss", (self.param_a + self.param_b).sum(), on_step=False, on_epoch=True)
+
+        def configure_optimizers(self):
+            return [
+                torch.optim.SGD([self.param_a], lr=0.1),
+                torch.optim.SGD([self.param_b], lr=0.1),
+            ]
+
+    fake = _FakeFlare(
+        [("train", FLModel(params={"param_a": torch.ones(1), "param_b": torch.ones(1)})) for _ in range(2)]
+    )
+
+    _fit_with_step_sync(
+        fake,
+        _ManualTwoOptNet(),
+        _loader(4),
+        val_loader=_loader(2),
+        sync_every_n_steps=1,
+        max_epochs=1,
+        config=_TRAIN_WITH_EVAL,
+    )
+
+    assert len(fake.sent) == 2
+    assert fake.sent[0].params["param_a"].item() == pytest.approx(0.9)
+    assert fake.sent[0].params["param_b"].item() == pytest.approx(1.0)
+    assert fake.sent[1].params["param_a"].item() == pytest.approx(1.0)
+    assert fake.sent[1].params["param_b"].item() == pytest.approx(0.8)
+
+
+def test_step_sync_global_model_validation_excludes_model_pruning():
+    module = RecordingNet()
+    pruning = pl.callbacks.ModelPruning(
+        "l1_unstructured", amount=0.5, prune_on_train_epoch_end=False, make_pruning_permanent=False
+    )
+    fake = _FakeFlare(_train_tasks(2))
+
+    _fit_with_step_sync(
+        fake,
+        module,
+        _loader(4),
+        val_loader=_loader(2),
+        sync_every_n_steps=2,
+        max_epochs=1,
+        config=_TRAIN_WITH_EVAL,
+        callbacks=[pruning],
+    )
+
+    assert fake.steps() == [2, 2]
+    assert "fc.weight" in fake.sent[0].params
+    assert "fc.weight" in fake.sent[1].params
+    assert hasattr(module.fc, "weight_orig")

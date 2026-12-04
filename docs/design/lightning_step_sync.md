@@ -471,7 +471,10 @@ enforces NVFlare's exchange order: a send without a preceding receive fails.
   peak GPU memory per sync.
 - A warning in the fit-per-round docs that `max_steps` rounds without per-epoch reshuffling train on the same first
   N batches every round.
-- Fit-per-round sends a round without optimizer steps, which FedAvg weights as 1 (#5748).
+- In fit-per-round mode, a fit that reaches `on_train_end` with zero optimizer steps sends the module's current
+  state with `NUM_STEPS_CURRENT_ROUND=0` and no generated algorithm update (buffers such as BatchNorm running
+  statistics may have changed, and FedAvg-family aggregation skips the reply); with settings such as
+  `limit_train_batches=0`, Lightning bypasses both training hooks and the task can remain pending (#5748).
 - A supported way for a callback to skip the current batch (Lightning-AI/pytorch-lightning#22151).
 - Strategies with a separate master copy of the weights (FSDP, DeepSpeed, Megatron): load the global model through
   the strategy.
