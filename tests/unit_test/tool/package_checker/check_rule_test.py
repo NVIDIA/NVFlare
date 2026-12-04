@@ -23,6 +23,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID
 
 from nvflare.fuel.sec.cert_uri import job_ca_marker_uri
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
+from nvflare.private.fed.utils.identity_utils import IdentityAsserter
 from nvflare.tool.package_checker import ClientPackageChecker, NVFlareConsolePackageChecker, ServerPackageChecker
 from nvflare.tool.package_checker.check_rule import (
     CHECK_PASSED,
@@ -47,7 +48,8 @@ def issuer():
     [
         ("server", "good", CHECK_PASSED),
         ("client", "good", CHECK_PASSED),
-        ("client", "EC key", CHECK_PASSED),
+        ("server", "EC key", "must use RSA"),
+        ("client", "EC key", "must use RSA"),
         ("client", "no EKU", CHECK_PASSED),
         ("client", "missing cert", "startup/identity.pem: No such file"),
         ("server", "missing key", "startup/identity.key: No such file"),
@@ -63,10 +65,11 @@ def issuer():
 )
 def test_endpoint_credentials(tmp_path, issuer, role, condition, expected):
     root, intermediate, signing_key = issuer
-    key, pub = generate_keys()
     if condition == "EC key":
         key = ec.generate_private_key(ec.SECP256R1())
         pub = key.public_key()
+    else:
+        key, pub = generate_keys()
     now = datetime.now(timezone.utc)
     day = timedelta(days=1)
     server_usage = (role == "server") != (condition == "wrong EKU")
@@ -97,6 +100,11 @@ def test_endpoint_credentials(tmp_path, issuer, role, condition, expected):
         (startup / "identity.key").write_bytes(b"bad PEM" if condition == "malformed key" else pem)
 
     result = CheckEndpointCredentials(role)(str(tmp_path))
+    if condition == "EC key":
+        asserter = IdentityAsserter(str(startup / "identity.key"), str(startup / "identity.pem"))
+        with pytest.raises(TypeError):
+            asserter.sign_common_name("registration-nonce")
+        assert result.code == "CREDENTIAL_KEY_TYPE_UNSUPPORTED"
     assert expected in result.problem
 
 

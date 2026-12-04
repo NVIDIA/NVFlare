@@ -99,12 +99,11 @@ def check_identity_files(kit, config_file, config, fields, role, solution):
     (ca_path, root), (cert_path, chain), (key_path, key) = material
     leaf, *intermediates = chain
     public_key = leaf.public_key()
-    if role == NVFlareRole.ADMIN and not (
-        isinstance(key, rsa.RSAPrivateKey) and isinstance(public_key, rsa.RSAPublicKey)
-    ):
+    # Startup-kit identities use RSA-PSS challenges independently of transport security.
+    if not (isinstance(key, rsa.RSAPrivateKey) and isinstance(public_key, rsa.RSAPublicKey)):
         return CheckResult(
-            f"{cert_path} and {key_path} must use RSA for administrator authentication",
-            "Install an RSA administrator certificate and its matching private key.",
+            f"{cert_path} and {key_path} must use RSA for {role} authentication",
+            "Install an RSA identity certificate and its matching private key.",
             code="CREDENTIAL_KEY_TYPE_UNSUPPORTED",
         )
     if key.public_key() != public_key:
