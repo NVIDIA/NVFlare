@@ -6,10 +6,10 @@ Each execution contributes its visible capacity multiplied by its duration.
 
 synthetic-capacity-normal  Synthetic capacity contract example  [FINISHED:COMPLETED]
   Visible: CPU 6.69 core-h | RAM 13.38 GiB-h | GPU 0.33 GPU-h
-  CPU work 300 s | Payload sent 3 GiB | Payload received 3 GiB
+  CPU work 300 core-s | Payload sent 3 GiB | Payload received 3 GiB
 synthetic-capacity-second-job  Synthetic capacity contract example  [FINISHED:COMPLETED]
   Visible: CPU 2 core-h | RAM 4 GiB-h | GPU 0.17 GPU-h
-  CPU work 150 s | Payload sent 3 GiB | Payload received 3 GiB
+  CPU work 150 core-s | Payload sent 3 GiB | Payload received 3 GiB
 synthetic-no-resource-archive  Synthetic missing archive  [FINISHED:COMPLETED]
   — no valid resource summary
 synthetic-running  Synthetic running job  [RUNNING]
@@ -19,6 +19,6 @@ Visible capacity over time totals
   CPU 8.69 core-h | RAM 17.38 GiB-h | GPU 0.5 GPU-h
 
 Recorded CPU work and payload traffic totals
-  CPU work 450 s | Payload sent 6 GiB | Payload received 6 GiB
+  CPU work 450 core-s | Payload sent 6 GiB | Payload received 6 GiB
 
 * = incomplete; — = unavailable.

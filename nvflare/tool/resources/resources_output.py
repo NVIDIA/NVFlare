@@ -73,7 +73,8 @@ def _duration(value) -> str:
     if value is None:
         return _MISSING
     if 0 < value < 1:
-        return _milliseconds(value)
+        milliseconds = _milliseconds(value)
+        return "1s" if milliseconds == "1000" else _with_unit(milliseconds, "ms")
     seconds = int(value)
     hours, seconds = divmod(seconds, 3600)
     minutes, seconds = divmod(seconds, 60)
@@ -117,26 +118,29 @@ def _with_unit(value: str, unit: str) -> str:
 
 
 def _milliseconds(seconds) -> str:
-    return _with_unit(_number(seconds, 0.001, decimals=0 if seconds >= 0.001 else 2), "ms")
+    return _number(seconds, 0.001, decimals=0 if seconds >= 0.001 else 2)
 
 
 def _cpu_work(seconds) -> str:
     if seconds is None:
         return _MISSING
     if 0 < seconds < 1:
-        return _milliseconds(seconds)
-    if seconds >= _HOUR:
+        milliseconds = _milliseconds(seconds)
+        return "1 core-s" if milliseconds == "1000" else _with_unit(milliseconds, "core-ms")
+    if round(seconds, 2) >= _HOUR:
         return _with_unit(_number(seconds, _HOUR), "core-h")
-    return _with_unit(_number(seconds), "s")
+    return _with_unit(_number(seconds), "core-s")
 
 
 def _payload_size(size) -> str:
     if size is None:
         return _MISSING
-    for divisor, unit in ((_GIB, "GiB"), (2**20, "MiB"), (2**10, "KiB")):
-        if size >= divisor:
+    if size < 1024:
+        return f"{size} B"
+    for divisor, unit in ((2**10, "KiB"), (2**20, "MiB")):
+        if size < divisor * 1024 and round(size / divisor, 1) < 1024:
             return _with_unit(_number(size, divisor, decimals=1), unit)
-    return f"{size} B"
+    return _with_unit(_number(size, _GIB, decimals=1), "GiB")
 
 
 def _table(headers: list[str], rows: list[list[str]]) -> list[str]:
@@ -218,7 +222,7 @@ def _startup_capacity(participant: dict) -> list[str]:
     capacity = participant.get("resource_capacity", {})
     return [
         f"CPU: {_with_unit(_number(capacity.get('cpu', {}).get('units')), 'visible units')}",
-        f"RAM visible at startup: {_with_unit(_number(capacity.get('memory', {}).get('bytes'), _GIB), 'GiB')}",
+        f"RAM: {_with_unit(_number(capacity.get('memory', {}).get('bytes'), _GIB), 'GiB')}",
         f"GPU: {_with_unit(str(capacity.get('gpu', {}).get('count', _MISSING)), 'GPUs')}",
     ]
 
@@ -304,4 +308,12 @@ def render_study_resources(summary: dict) -> str:
     show_legend = any("*" in line or _MISSING in line for line in lines)
     if show_legend:
         lines.extend(["", "* = incomplete; — = unavailable."])
+    selection = summary["selection"]
+    if "since" in selection or "until" in selection:
+        period = []
+        if "since" in selection:
+            period.append(f"at or after {selection['since']}")
+        if "until" in selection:
+            period.append(f"before {selection['until']}")
+        lines.insert(1, f"Whole-job totals for jobs started {' and '.join(period)}.")
     return "\n".join(lines)
