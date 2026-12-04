@@ -13,11 +13,16 @@
 # limitations under the License.
 import copy
 import re
+from functools import partial
+from inspect import isroutine
+from threading import Event, Lock
+from weakref import WeakValueDictionary
 
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.tree_utils import Forest, Node, build_forest
 
+from ._delivery import ObjectDelivery, current_delivery
 from .constants import CollabMethodArgName
 from .context import Context, get_call_context, set_call_context
 from .decorators import (
@@ -28,7 +33,7 @@ from .decorators import (
     is_publish,
     supports_context,
 )
-from .module_wrapper import wrap_if_module
+from .module_wrapper import ModuleWrapper, wrap_if_module
 from .proxy import Proxy
 
 
@@ -49,6 +54,10 @@ class App:
         self._workspace = None
         self._managed_objects = {}  # id => obj
         self.logger = get_obj_logger(self)
+        self._delivery_executor = None
+        self._deliveries = WeakValueDictionary()
+        self._delivery_lock = Lock()
+        self._delivery_closed = Event()
         self._collab_interface = {"": get_object_publish_interface(self)}
         self.add_collab_object(name, obj)
 
@@ -119,6 +128,51 @@ class App:
         self._collab_objs[name] = obj
         self._collab_interface[name] = get_object_publish_interface(obj)
         self._add_managed_object(obj)
+
+    def _get_published_method(self, name, method_name):
+        # The advertised interface limits what can be resolved remotely. Look
+        # up the live callable because initialization may replace the receiver.
+        interface = self.get_target_object_publish_interface(name)
+        if interface is None or interface.get_method(method_name) is None:
+            return None, None
+        target = self._collab_objs[name] if name else self
+        method = self.find_collab_method(target, method_name)
+        if method is None:
+            return None, None
+        owner = getattr(method, "__self__", None)
+        return (target if owner is None else owner), method
+
+    def _close_delivery(self):
+        self._delivery_closed.set()
+        with self._delivery_lock:
+            deliveries = list(self._deliveries.values())
+        for delivery in deliveries:
+            delivery.cancel_pending()
+
+    def _delivery_for(self, owner):
+        # Wrappers of the same module share its globals and use the same queue.
+        key = owner.module_name if isinstance(owner, ModuleWrapper) else id(owner)
+        with self._delivery_lock:
+            delivery = self._deliveries.get(key)
+            if delivery is None:
+                delivery = ObjectDelivery(self, owner)
+                self._deliveries[key] = delivery
+            return delivery
+
+    def _callback_delivery(self, callback):
+        if callback is None or self._delivery_executor is None:
+            return None
+        while isinstance(callback, partial):
+            callback = callback.func
+        owner = getattr(callback, "__self__", None)
+        if owner is not None:
+            return self._delivery_for(owner)
+        if not isroutine(callback):
+            return self._delivery_for(callback)
+        active = current_delivery()
+        if active is not None and active.app is self:
+            return active
+        return self._delivery_for(self.obj)
 
     def get_collab_objects(self):
         return self._collab_objs

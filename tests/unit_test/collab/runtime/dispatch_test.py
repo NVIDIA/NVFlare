@@ -298,11 +298,26 @@ def test_remote_user_function_is_submitted_to_collab_executor():
     assert client.thread_name.startswith("collab_call")
 
 
+def test_invalid_payload_returns_process_exception_to_transport():
+    app = ClientApp(_SuccessfulClient())
+    app.name = "site-1"
+    request = new_cell_message(_trusted_headers("site-1.client", "succeed"), ["malformed"])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        reply = _submit_app_method(request, app, MagicMock(), executor)
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.PROCESS_EXCEPTION
+    assert reply.payload[CallReplyKey.ERROR] == "request payload must be a dict"
+
+
 def test_remote_call_after_executor_shutdown_returns_error_reply():
     executor = ThreadPoolExecutor(max_workers=1)
     executor.shutdown()
 
-    reply = _submit_app_method(MagicMock(), MagicMock(), MagicMock(), executor)
+    app = ClientApp(_SuccessfulClient())
+    app.name = "site-1"
+    request = new_cell_message(_trusted_headers("site-1.client", "succeed"), {})
+
+    reply = _submit_app_method(request, app, MagicMock(), executor)
 
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.PROCESS_EXCEPTION
     assert reply.payload[CallReplyKey.ERROR] == (
