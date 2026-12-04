@@ -1,16 +1,16 @@
 # Async with reproducible simulation
 
 This dataset-free companion to the [basic NumPy FedBuff example](../numpy_async/README.md)
-shows the complete `FedBuffRecipe` + `SimEnv(reprod=True, plan=...)` path. It uses
+shows the complete `FedBuffRecipe` + `FedBuffSimEnv(simulation_plan=...)` path. It uses
 small NumPy models so replay can be checked without downloading a dataset or
 installing PyTorch.
 
-`job.py` constructs an ordinary `FedBuffRecipe`. Its workflow has no simulation
-arguments or branches: the shared async execution adapter in `FedBuffWorkflow`
-connects assignment reservation, accepted results, and model publication to
-the simulator. `make_plan()` supplies fixed acceptance order or virtual timing
-only to `SimEnv`. The same recipe can execute in `ProdEnv` with live arrivals.
-No example-specific recipe subclass or scheduler is required.
+`job.py` constructs an ordinary `FedBuffRecipe` and runs it with
+`FedBuffSimEnv`, which carries the plan from `make_plan()`: a fixed acceptance
+order or virtual timing. The workflow replays it through the same async
+execution adapter it uses for live arrivals. The recipe itself has no plan, so
+it runs unchanged in `SimEnv` or `ProdEnv` with live arrivals, and an exported
+job is always live. No example-specific recipe subclass or scheduler is required.
 
 ## Run
 
@@ -49,14 +49,10 @@ The complete program is in [job.py](job.py). Its essential wiring is:
 
 ```python
 from numpy_async_reproducible.job import make_plan, make_recipe
-from nvflare.recipe import SimEnv
+from nvflare.collab import FedBuffSimEnv
 
-recipe = make_recipe(run_seed=10)  # Returns FedBuffRecipe.
-run = recipe.execute(SimEnv(
-    num_clients=2,
-    reprod=True,
-    plan=make_plan(run_seed=10, mode="fixed"),
-))
+recipe = make_recipe(run_seed=10)  # FedBuffRecipe
+run = recipe.execute(FedBuffSimEnv(num_clients=2, simulation_plan=make_plan(run_seed=10, mode="fixed")))
 ```
 
 `make_plan()` lists logical names, acceptance IDs, and per-assignment training
@@ -68,7 +64,7 @@ persistent data or optimizer state must separate or reset it by logical name.
 The NumPy model operations are example code and can be replaced for another
 task. The recipe and plan can be imported independently for experiments.
 
-The simulator stores the plan in the workspace and writes `assignments.jsonl`,
+The FedBuff workflow saves the plan as `simulation_plan.json` and writes `assignments.jsonl`,
 `dispatch.jsonl`, `accepted.jsonl`, retained `models/` and `results/`, and
 `run.jsonl` under
 `<workspace-root>/collab_numpy_async_reproducible/server/simulate_job/simulation/`.

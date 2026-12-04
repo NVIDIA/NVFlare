@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reproducible NumPy FedBuff simulation with simulator-owned plans."""
+"""Reproducible NumPy FedBuff simulation: a plain FedBuffRecipe replayed with FedBuffSimEnv."""
 
 import argparse
 from pathlib import Path
@@ -21,8 +21,7 @@ import numpy as np
 from numpy_async_reproducible.model import NumpyModelOps
 from numpy_async_reproducible.seed_policy import SeedPolicy
 
-from nvflare.collab import FedBuffRecipe, collab
-from nvflare.recipe import SimEnv
+from nvflare.collab import FedBuffRecipe, FedBuffSimEnv, collab
 
 
 class NumpyModelLoader:
@@ -119,14 +118,12 @@ def main():
     parser.add_argument("--plan-mode", choices=("fixed", "timed"), default="fixed")
     parser.add_argument("--workspace-root", default="/tmp/nvflare/collab")
     args = parser.parse_args()
-    run = make_recipe(args.run_seed).execute(
-        SimEnv(
-            num_clients=args.num_clients,
-            workspace_root=args.workspace_root,
-            reprod=True,
-            plan=make_plan(args.run_seed, args.plan_mode),
-        )
+    env = FedBuffSimEnv(
+        num_clients=args.num_clients,
+        workspace_root=args.workspace_root,
+        simulation_plan=make_plan(args.run_seed, args.plan_mode),
     )
+    run = make_recipe(args.run_seed).execute(env)
     print("Job status:", run.get_status())
     print("Results:", run.get_result())
 
