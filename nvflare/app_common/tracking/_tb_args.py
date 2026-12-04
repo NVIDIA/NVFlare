@@ -14,8 +14,9 @@
 
 """Argument compatibility helpers for the TensorBoard writer facades."""
 
+from decimal import Decimal
 from numbers import Real
-from typing import Optional
+from typing import Optional, Union
 
 UNSET = object()
 
@@ -32,12 +33,12 @@ def resolve_argument(value, name: str, alias: str, kwargs: dict):
 
 
 def normalize_scalar_options(
-    walltime: Optional[Real] = None, new_style: bool = False, double_precision: bool = False
+    walltime: Optional[Union[Real, Decimal]] = None, new_style: bool = False, double_precision: bool = False
 ) -> dict:
     """Validate scalar options and normalize real numeric timestamps for transport."""
     options = {}
     if walltime is not None:
-        if isinstance(walltime, bool) or not isinstance(walltime, Real):
+        if isinstance(walltime, bool) or not isinstance(walltime, (Real, Decimal)):
             raise TypeError(f"Expect walltime to be a real numeric scalar, but got {type(walltime)}")
         options["walltime"] = float(walltime)
     for name, value in (("new_style", new_style), ("double_precision", double_precision)):

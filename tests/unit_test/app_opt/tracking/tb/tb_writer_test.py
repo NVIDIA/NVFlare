@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from datetime import datetime
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -104,7 +105,10 @@ def test_invalid_scalar_flags_fail_before_sending(writer_and_sender, option, val
 
 
 @pytest.mark.parametrize("method,value", [("add_scalar", 0.5), ("add_scalars", {"train": 0.5})])
-@pytest.mark.parametrize("walltime", [None, 0, 0.0, 123, 123.5, np.float32(123.25), np.int64(123)])
+@pytest.mark.parametrize(
+    "walltime",
+    [None, 0, 0.0, 123, 123.5, np.float32(123.25), np.int64(123), pytest.param(Decimal("123.25"), id="decimal")],
+)
 def test_valid_walltime_is_preserved(writer_and_sender, method, value, walltime):
     writer, send = writer_and_sender
     getattr(writer, method)("loss", value, walltime=walltime)
@@ -117,8 +121,8 @@ def test_valid_walltime_is_preserved(writer_and_sender, method, value, walltime)
 
 
 @pytest.mark.parametrize("method,value", [("add_scalar", 0.5), ("add_scalars", {"train": 0.5})])
-@pytest.mark.parametrize("walltime", [np.float32(123.25), np.int64(123)])
-def test_numpy_walltime_reaches_event_file(writer_and_sender, tmp_path, method, value, walltime):
+@pytest.mark.parametrize("walltime", [np.float32(123.25), np.int64(123), pytest.param(Decimal("123.25"), id="decimal")])
+def test_numeric_walltime_reaches_event_file(writer_and_sender, tmp_path, method, value, walltime):
     writer, send = writer_and_sender
     getattr(writer, method)("loss", value, global_step=0, walltime=walltime)
 

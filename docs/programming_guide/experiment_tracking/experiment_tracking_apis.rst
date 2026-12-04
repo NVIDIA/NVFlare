@@ -68,9 +68,9 @@ FLARE keywords remain supported: ``scalar`` for ``scalar_value``, and ``tag`` /
 its legacy alias raises ``TypeError``. The writers also validate scalar options
 before sending a record: ``walltime`` must be ``None`` or a real numeric scalar
 (booleans are rejected), and ``new_style`` / ``double_precision`` must be booleans.
-Real numeric timestamps, including NumPy integer and floating-point scalars, are
-converted to Python ``float`` values for transport. Invalid option types raise
-``TypeError`` in the calling process.
+Real numeric timestamps, including NumPy integer and floating-point scalars and
+``decimal.Decimal`` values, are converted to Python ``float`` values for transport.
+Invalid option types raise ``TypeError`` in the calling process.
 
 With ``TBAnalyticsReceiver``, ``walltime`` overrides the event timestamp in
 seconds since the epoch. For ``add_scalar``, ``new_style=True`` writes a tensor

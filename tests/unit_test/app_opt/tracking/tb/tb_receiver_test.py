@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -256,13 +257,14 @@ class TestTBAnalyticsReceiver:
         "options,tensor_summary",
         [({"new_style": "False"}, False), ({"new_style": True, "double_precision": "yes"}, True)],
     )
-    def test_invalid_scalar_format_keeps_valid_timestamp(self, tmp_path, options, tensor_summary):
+    @pytest.mark.parametrize("walltime", [np.float32(123.25), pytest.param(Decimal("123.25"), id="decimal")])
+    def test_invalid_scalar_format_keeps_valid_timestamp(self, tmp_path, options, tensor_summary, walltime):
         receiver = TBAnalyticsReceiver()
         fl_ctx = _make_fl_ctx(tmp_path / "run")
         receiver.initialize(fl_ctx)
         try:
             shareable = create_analytic_dxo(
-                tag="loss", value=0.75, data_type=AnalyticsDataType.SCALAR, walltime=np.float32(123.25), **options
+                tag="loss", value=0.75, data_type=AnalyticsDataType.SCALAR, walltime=walltime, **options
             ).to_shareable()
             receiver.save(fl_ctx, shareable, "site-1")
         finally:
