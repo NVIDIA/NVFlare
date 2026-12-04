@@ -178,10 +178,12 @@ model.
 | Area | Capabilities |
 |---|---|
 | Federated applications | Training and fine-tuning, evaluation and cross-site validation, analytics and statistics, site-local data processing, and custom multi-site computation |
-| Models and frameworks | Any model type or ML/AI framework through extensible Python APIs, with maintained integrations and examples for PyTorch, TensorFlow, JAX, scikit-learn, XGBoost, Hugging Face, NeMo, and Flower |
+| Models and frameworks | Any model type or ML/AI framework through extensible Python APIs, with maintained integrations and examples for PyTorch, TensorFlow, JAX, scikit-learn, XGBoost (tree-based bagging/cyclic), Hugging Face, NeMo, and Flower |
 | Algorithms and workflows | FedAvg, FedProx, FedOpt, SCAFFOLD, Ditto, cyclic and swarm learning, horizontal and vertical FL, and custom server- or client-controlled workflows |
 | Privacy, security, and governance | Site-controlled authorization, audit logging, secure provisioning, differential privacy, homomorphic encryption, private set intersection, and confidential computing options |
 | Runtime and operations | Local simulation, proof-of-concept environments, production provisioning, cloud and on-premises deployment, resiliency, monitoring, and experiment tracking |
+
+Integration with [custom XGBoost federated features](examples/advanced/xgboost/README.md) is deprecated as of 2.10. Existing APIs remain available in 2.10. Tree-based bagging/cyclic with standard XGBoost remains supported.
 
 FLARE's component and event architecture lets applications replace or extend controllers, aggregators, executors,
 filters, persistence, communication, and deployment behavior without rewriting the entire system.

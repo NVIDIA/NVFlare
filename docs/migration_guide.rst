@@ -27,6 +27,14 @@ Verify with ``nvflare system version``. Leftover 2.9 peers are rejected before
 endpoint attachment and cannot replace a 2.10 connection. This procedure
 includes a server outage and does not resume running jobs across the upgrade.
 
+XGBoost Deprecation
+-------------------
+
+NVFlare's integration with custom XGBoost federated features is deprecated
+as of NVFlare 2.10. This covers horizontal/vertical federated histogram
+training and encryption plugins. Existing APIs remain available in 2.10.
+Tree-based bagging/cyclic with standard XGBoost remains supported.
+
 MLflow Tracking Backend by Study
 --------------------------------
 

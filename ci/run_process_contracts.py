@@ -72,6 +72,7 @@ TESTS = (
     "tests/integration_test/fast/worker_process_cleanup_test.py",
     "tests/integration_test/fast/workspace_cleanup_process_test.py",
     "tests/integration_test/fast/workspace_transfer_bootstrap_mtls_test.py",
+    "tests/integration_test/fast/xgboost_deprecation_test.py",
 )
 
 SMOKE = (
