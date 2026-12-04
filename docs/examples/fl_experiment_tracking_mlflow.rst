@@ -6,122 +6,73 @@ FL Experiment Tracking with MLflow
 Introduction
 -------------
 
-The example for experiment tracking with MLflow has clients streaming their statistics to the server through
-events and the server writing the statistics to MLflow. This is similar to the :ref:`tensorboard_streaming` example
-but uses MLflow as a back end for experiment tracking. This example is in the advanced examples folder under 
-experiment-tracking, in the "mlflow" directory.
-
-The setup of this exercise consists of one **server** and two **clients**. The clients stream their statistics to
-the server as events with :class:`MLflowWriter<nvflare.app_opt.tracking.mlflow.mlflow_writer.MLflowWriter>`,
-and only the server writes data to the MLflow tracking server with
-:class:`MLflowReceiver<nvflare.app_opt.tracking.mlflow.mlflow_receiver.MLflowReceiver>`. This allows the server to
-be the only party that needs to deal with authentication and communication with the MLflow tracking server, and
-streamlines and reduces the communication by buffering the data to send.
-
-
-Let's get started. Make sure you have an environment with NVIDIA FLARE installed as described in
-:ref:`getting_started`. First clone the repo:
-
-.. code-block:: shell
-
-  $ git clone https://github.com/NVIDIA/NVFlare.git
-
-Now remember to activate your NVIDIA FLARE Python virtual environment from the installation guide.
-
-Install the required dependencies (NVFlare/examples/advanced/experiment-tracking/mlflow).
-
-.. code-block:: shell
-
-  (nvflare-env) $ python3 -m pip install -r requirements.txt
-
-When running, make sure to set `PYTHONPATH` to include the custom files of the example (replacing the path below
-with the appropriate path to the directory containing the "pt" directory with custom files):
-
-.. code-block:: shell
-
-  (nvflare-env) $ export PYTHONPATH=${YOUR PATH TO NVFLARE}/examples/advanced/experiment-tracking
+This example trains a PyTorch image classifier with one server and two clients.
+The clients stream metrics to the server as NVFlare events. The server buffers
+the events and records the metrics in MLflow.
 
 Adding MLflow Logging to Configurations
 ------------------------------------------------
 
-Inside the example, job configuration and tracking setup are defined in the job script and client script:
+The job recipe and client training script are in the example directory.
 
 - :github_nvflare_link:`job.py <examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow/job.py>`
 - :github_nvflare_link:`client.py <examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow/client.py>`
 
-Take a look at the components section of the client config at line 24.
-The first component is the ``pt_learner`` which contains the initialization, training, and validation logic.
-``learner_with_mlflow.py`` (under NVFlare/examples/advanced/experiment-tracking/pt) contains the code written for the MLflowWriter syntax.
+The recipe enables server-side tracking with ``add_experiment_tracking(recipe, "mlflow")``.
+In ``client.py``, :class:`MLflowWriter<nvflare.client.tracking.MLflowWriter>`
+records metrics such as ``local_accuracy`` as ``analytix_log_stats`` events.
+:class:`ConvertToFedEvent<nvflare.app_common.widgets.convert_to_fed_event.ConvertToFedEvent>`
+forwards them as ``fed.analytix_log_stats`` events to the server, where
+:class:`MLflowReceiver<nvflare.app_opt.tracking.mlflow.mlflow_receiver.MLflowReceiver>`
+writes them to the configured MLflow backend.
 
-The :class:`MLflowWriter<nvflare.app_opt.tracking.mlflow.mlflow_writer.MLflowWriter>` mimics the syntax of mlflow, to make it easier to use existing code
-that is using MLflow for metrics tracking. Instead of writing to the MLflow tracking server, however, the MLflowWriter creates and sends an event
-within NVFlare with the information to track.
+Run the Example
+---------------
 
-Finally, :class:`ConvertToFedEvent<nvflare.app_common.widgets.convert_to_fed_event.ConvertToFedEvent>` converts local events to federated events.
-This changes the event ``analytix_log_stats`` into a fed event ``fed.analytix_log_stats``, which will then be streamed from the clients to the server.
+Set up and activate an NVIDIA FLARE Python environment as described in
+:ref:`getting_started`. From the directory where you want to clone NVFlare,
+install the example's dependencies, download CIFAR-10, and start the simulator.
 
-Under the component section in the server config, we have the
-:class:`MLflowReceiver<nvflare.app_opt.tracking.mlflow.mlflow_receiver.MLflowReceiver>`. This component receives
-events from the clients and internally buffers them before writing to the MLflow tracking server. The default
-"buffer_flush_time" is one second, but this can be configured as an arg in the component config for MLflowReceiver.
+.. code-block:: shell
 
-Notice how the accepted event type ``"fed.analytix_log_stats"`` matches the output of
-:class:`ConvertToFedEvent<nvflare.app_common.widgets.convert_to_fed_event.ConvertToFedEvent>` in the client config.
-
-
-Adding MLflow Logging to Your Code
--------------------------------------------
-
-In this exercise, all of the MLflow code additions are in the training script:
-
-- :github_nvflare_link:`client.py <examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow/client.py>`
-
-First we must initialize our MLflow writer we defined in the client config:
-
-See initialization and logging usage directly in:
-
-- :github_nvflare_link:`client.py <examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow/client.py>`
-
-The ``LearnerExecutor`` passes in the component dictionary into the ``parts`` parameter of ``initialize()``.
-We can then access the ``MLflowWriter`` component we defined in ``config_fed_client.json``
-by using the ``self.analytic_sender_id`` as the key in the ``parts`` dictionary.
-Note that ``self.analytic_sender_id`` defaults to ``"analytic_sender"``,
-but we can also define it in the client config to be passed into the constructor.
-
-Now that our writer is set to ``MLflowWriter``,
-we can write and stream training metrics to the server in ``local_train()``:
-
-The script logs training and validation metrics through the MLflow tracking integration during local training.
-
-You can see the currently supported methods for MLflowWriter in
-:class:`MLflowWriter<nvflare.app_opt.tracking.mlflow.mlflow_writer.MLflowWriter>`.
-
-
-Train the Model, Federated!
----------------------------
-
-.. |ExampleApp| replace:: hello-pt-mlflow
-.. include:: run_fl_system.rst
+   git clone --branch 2.8 https://github.com/NVIDIA/NVFlare.git
+   cd NVFlare/examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow
+   python3 -m pip install -r ../requirements.txt
+   (cd ../.. && ./prepare_data.sh)
+   python3 job.py
 
 
 Viewing the MLflow UI
 ---------------------------------
-By default, MLflow will create an experiment log directory under a directory named "mlruns" in the
-workspace. For example, if your server workspace is located at "/example_workspace/workspace/example_project/prod_00/server-1",
-then you can launch the MLflow UI with:
+The simulator prints the results directory when the job finishes. By default,
+the server creates ``mlflow.db`` under
+``/tmp/nvflare/jobs/workdir/fedavg_mlflow/server``. If you used a different
+workspace, search its server directory. Use the absolute path returned by
+``find`` in the SQLite URI.
 
 .. code-block:: shell
 
-   mlflow ui --backend-store-uri /example_workspace/workspace/example_project/prod_00/server-1
+   find /tmp/nvflare/jobs/workdir/fedavg_mlflow/server -type f -name mlflow.db
+   mlflow ui --backend-store-uri "sqlite:////absolute/path/to/mlflow.db"
 
+Open the address printed by ``mlflow ui`` to view the recorded metrics.
+For a site-configured HTTP or HTTPS tracking endpoint, open that service's UI.
+For a site-configured local SQLite or FileStore backend, run ``mlflow ui``
+from a host that can access the store. Pass the configured URI as
+``--backend-store-uri``. For example, use this command for a site-configured
+SQLite database.
 
-.. include:: access_result.rst
+.. code-block:: shell
 
-.. include:: shutdown_fl_system.rst
+   mlflow ui --backend-store-uri "sqlite:////srv/mlflow/tracking.db"
 
-Congratulations!
+For a FileStore backend, use its configured ``file:`` URI. If the installed
+MLflow version requires FileStore opt-in, set ``MLFLOW_ALLOW_FILE_STORE=true``
+in the UI process's environment.
 
-Now you will be able to see the live training metrics of each client from MLflow, streamed from the server.
+.. code-block:: shell
+
+   MLFLOW_ALLOW_FILE_STORE=true mlflow ui --backend-store-uri "file:///srv/mlflow/mlruns"
 
 The full source code for this exercise can be found in
 :github_nvflare_link:`examples/advanced/experiment-tracking/mlflow <examples/advanced/experiment-tracking/mlflow>`.
