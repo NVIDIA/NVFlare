@@ -658,6 +658,23 @@ def test_disk_recipe_rejects_incompatible_components(tmp_path, kwargs):
         FedAvgRecipe(min_clients=1, train_script="train.py", enable_disk_aggregation=True, **options)
 
 
+@pytest.mark.parametrize("recipe_cls", [FedAvgRecipe, FedProxRecipe])
+def test_disk_recipe_rejects_evaluation_helpers(recipe_cls):
+    from nvflare.recipe.utils import add_cross_site_evaluation, add_final_global_evaluation
+
+    for helper in (add_cross_site_evaluation, add_final_global_evaluation):
+        recipe = recipe_cls(
+            min_clients=1,
+            train_script="train.py",
+            initial_ckpt="/server/model.safetensors",
+            enable_disk_aggregation=True,
+        )
+        with pytest.raises(ValueError, match="enable_disk_aggregation=True"):
+            helper(recipe)
+        assert not getattr(recipe, "_cse_added", False)
+        assert "locator_id" not in recipe._job.comp_ids
+
+
 def test_disk_recipe_exports_reconstructable_diff_and_exclusions(tmp_path):
     script = tmp_path / "train.py"
     script.write_text("pass\n")
