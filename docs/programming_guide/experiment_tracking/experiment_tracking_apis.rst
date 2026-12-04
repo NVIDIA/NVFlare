@@ -66,9 +66,11 @@ TensorBoard scalar argument names and positional order shown above. Existing
 FLARE keywords remain supported: ``scalar`` for ``scalar_value``, and ``tag`` /
 ``scalars`` for ``main_tag`` / ``tag_scalar_dict``. Supplying both an argument and
 its legacy alias raises ``TypeError``. The writers also validate scalar options
-before sending a record: ``walltime`` must be ``None``, an integer, or a float
+before sending a record: ``walltime`` must be ``None`` or a real numeric scalar
 (booleans are rejected), and ``new_style`` / ``double_precision`` must be booleans.
-Invalid option types raise ``TypeError`` in the calling process.
+Real numeric timestamps, including NumPy integer and floating-point scalars, are
+converted to Python ``float`` values for transport. Invalid option types raise
+``TypeError`` in the calling process.
 
 With ``TBAnalyticsReceiver``, ``walltime`` overrides the event timestamp in
 seconds since the epoch. For ``add_scalar``, ``new_style=True`` writes a tensor
@@ -76,6 +78,11 @@ summary; adding ``double_precision=True`` stores that tensor as float64.
 ``double_precision`` has no effect when ``new_style=False``. The writers'
 ``flush()`` methods are compatibility no-ops; the receiver flushes and closes its
 event files when the run ends.
+
+For records from generic logging APIs or older senders, ``TBAnalyticsReceiver``
+validates each incoming scalar option independently. An invalid option produces a
+warning and uses its default, so invalid timestamp metadata does not drop the
+metric or discard valid formatting options.
 
 After you've modified the training code, you can use the NVFlare's job configuration to configure the system to stream the logs appropriately.
 

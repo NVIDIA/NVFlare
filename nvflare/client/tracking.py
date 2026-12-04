@@ -17,7 +17,7 @@ from typing import Dict, Optional
 
 from nvflare.apis.analytix import AnalyticsDataType, LogWriterName
 from nvflare.app_common.metrics_exchange.metrics_sender import MetricsSender
-from nvflare.app_common.tracking._tb_args import UNSET, resolve_argument, validate_scalar_options
+from nvflare.app_common.tracking._tb_args import UNSET, normalize_scalar_options, resolve_argument
 
 from . import api as client_api
 from .api_context import APIContext
@@ -107,22 +107,17 @@ class SummaryWriter(_BaseWriter):
             tag (str): Data identifier.
             scalar_value (float): Value to send. The legacy keyword ``scalar`` is also accepted.
             global_step (optional, int): Global step value. If omitted, TensorBoard records this at step 0.
-            walltime (optional, int or float): Override the event timestamp in seconds since the epoch.
+            walltime (optional, real number): Override the event timestamp in seconds since the epoch.
             new_style (bool): Store the scalar in a tensor summary instead of simple_value.
             double_precision (bool): Use float64 when new_style is True.
             **kwargs: Additional arguments to pass to the receiver side.
 
         Raises:
-            TypeError: walltime must be None or a non-bool int/float, and the format flags must be bools.
+            TypeError: walltime must be None or a real numeric scalar (excluding bool).
+                The format flags must be bools.
         """
         scalar_value = resolve_argument(scalar_value, "scalar_value", "scalar", kwargs)
-        validate_scalar_options(walltime, new_style, double_precision)
-        if walltime is not None:
-            kwargs["walltime"] = walltime
-        if new_style:
-            kwargs["new_style"] = new_style
-        if double_precision:
-            kwargs["double_precision"] = double_precision
+        kwargs.update(normalize_scalar_options(walltime, new_style, double_precision))
         log(
             key=tag,
             value=scalar_value,
@@ -147,17 +142,15 @@ class SummaryWriter(_BaseWriter):
             main_tag (str): The parent name for the tags. The legacy keyword ``tag`` is also accepted.
             tag_scalar_dict (dict): Tag/value pairs. The legacy keyword ``scalars`` is also accepted.
             global_step (optional, int): Global step value. If omitted, TensorBoard records these at step 0.
-            walltime (optional, int or float): Override the event timestamp in seconds since the epoch.
+            walltime (optional, real number): Override the event timestamp in seconds since the epoch.
             **kwargs: Additional arguments to pass to the receiver side.
 
         Raises:
-            TypeError: walltime must be None or a non-bool int/float.
+            TypeError: walltime must be None or a real numeric scalar (excluding bool).
         """
         main_tag = resolve_argument(main_tag, "main_tag", "tag", kwargs)
         tag_scalar_dict = resolve_argument(tag_scalar_dict, "tag_scalar_dict", "scalars", kwargs)
-        validate_scalar_options(walltime)
-        if walltime is not None:
-            kwargs["walltime"] = walltime
+        kwargs.update(normalize_scalar_options(walltime))
         log(
             key=main_tag,
             value=tag_scalar_dict,

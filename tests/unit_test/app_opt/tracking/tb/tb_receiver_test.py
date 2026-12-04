@@ -14,16 +14,21 @@
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-from nvflare.apis.analytix import AnalyticsDataType
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
+from nvflare.app_opt.tracking.tb import tb_event_writer
 from nvflare.app_opt.tracking.tb.tb_receiver import TBAnalyticsReceiver
+from nvflare.app_opt.tracking.tb.tb_writer import TBWriter
 
 
 def _make_fl_ctx(run_dir: Path) -> FLContext:
@@ -201,6 +206,76 @@ class TestTBAnalyticsReceiver:
         assert len(recall_events) == 1
         assert recall_events[0].step == 5
         assert recall_events[0].value == pytest.approx(0.7)
+
+    @pytest.mark.parametrize(
+        "data_type",
+        [AnalyticsDataType.SCALAR, AnalyticsDataType.SCALARS, AnalyticsDataType.METRIC, AnalyticsDataType.METRICS],
+    )
+    @pytest.mark.parametrize(
+        "walltime", ["123.25", True, np.array(123.25), pytest.param(10**1000, id="overflowing_integer")]
+    )
+    def test_generic_write_with_invalid_walltime_preserves_metric(self, tmp_path, monkeypatch, data_type, walltime):
+        # Isolate the receiver writer's clock without changing the shared time module.
+        monkeypatch.setattr(tb_event_writer, "time", SimpleNamespace(time=lambda: 456.0))
+        receiver = TBAnalyticsReceiver()
+        receiver.log_error = Mock()
+        fl_ctx = _make_fl_ctx(tmp_path / "run")
+        fl_ctx.get_identity_name = Mock(return_value="site-1")
+        receiver.handle_event(EventType.START_RUN, fl_ctx)
+        multiple = data_type in (AnalyticsDataType.SCALARS, AnalyticsDataType.METRICS)
+        writer = TBWriter()
+        writer.sender = Mock()
+        try:
+            writer.write(
+                "loss",
+                {"train": 0.75} if multiple else 0.75,
+                data_type,
+                global_step=0,
+                walltime=walltime,
+                new_style=True,
+                double_precision=True,
+            )
+            shareable = create_analytic_dxo(**writer.sender.add.call_args.kwargs).to_shareable()
+            fl_ctx.set_prop(FLContextKey.EVENT_DATA, shareable, private=True, sticky=False)
+            receiver.handle_event(ANALYTIC_EVENT_TYPE, fl_ctx)
+        finally:
+            receiver.handle_event(EventType.END_RUN, fl_ctx)
+
+        receiver.log_error.assert_not_called()
+        log_dir = tmp_path / "run" / "tb_events" / "site-1"
+        accumulator = _read_accumulator(log_dir / "loss_train" if multiple else log_dir)
+        if multiple:
+            event = accumulator.Scalars("loss")[0]
+            assert event.value == 0.75
+        else:
+            event = accumulator.Tensors("loss")[0]
+            assert event.tensor_proto.double_val[0] == 0.75
+        assert (event.step, event.wall_time) == (0, 456.0)
+
+    @pytest.mark.parametrize(
+        "options,tensor_summary",
+        [({"new_style": "False"}, False), ({"new_style": True, "double_precision": "yes"}, True)],
+    )
+    def test_invalid_scalar_format_keeps_valid_timestamp(self, tmp_path, options, tensor_summary):
+        receiver = TBAnalyticsReceiver()
+        fl_ctx = _make_fl_ctx(tmp_path / "run")
+        receiver.initialize(fl_ctx)
+        try:
+            shareable = create_analytic_dxo(
+                tag="loss", value=0.75, data_type=AnalyticsDataType.SCALAR, walltime=np.float32(123.25), **options
+            ).to_shareable()
+            receiver.save(fl_ctx, shareable, "site-1")
+        finally:
+            receiver.finalize(fl_ctx)
+
+        accumulator = _read_accumulator(tmp_path / "run" / "tb_events" / "site-1")
+        if tensor_summary:
+            event = accumulator.Tensors("loss")[0]
+            assert event.tensor_proto.float_val[0] == 0.75
+        else:
+            event = accumulator.Scalars("loss")[0]
+            assert event.value == 0.75
+        assert event.wall_time == 123.25
 
     def test_initialize_accepts_relative_tb_folder(self, tmp_path):
         receiver = TBAnalyticsReceiver(tb_folder="tb_events")

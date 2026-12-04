@@ -86,7 +86,7 @@ def test_missing_or_duplicate_arguments_fail_before_sending(writer_and_sender, m
 
 
 @pytest.mark.parametrize("method,value", [("add_scalar", 0.5), ("add_scalars", {"train": 0.5})])
-@pytest.mark.parametrize("walltime", ["123.0", datetime(2026, 1, 1), np.array(123.0), True])
+@pytest.mark.parametrize("walltime", ["123.0", datetime(2026, 1, 1), np.array(123.0), True, np.bool_(True)])
 def test_invalid_walltime_fails_before_sending(writer_and_sender, method, value, walltime):
     writer, send = writer_and_sender
     with pytest.raises(TypeError, match="walltime"):
@@ -104,7 +104,7 @@ def test_invalid_scalar_flags_fail_before_sending(writer_and_sender, option, val
 
 
 @pytest.mark.parametrize("method,value", [("add_scalar", 0.5), ("add_scalars", {"train": 0.5})])
-@pytest.mark.parametrize("walltime", [None, 0, 0.0, 123, 123.5])
+@pytest.mark.parametrize("walltime", [None, 0, 0.0, 123, 123.5, np.float32(123.25), np.int64(123)])
 def test_valid_walltime_is_preserved(writer_and_sender, method, value, walltime):
     writer, send = writer_and_sender
     getattr(writer, method)("loss", value, walltime=walltime)
@@ -112,6 +112,21 @@ def test_valid_walltime_is_preserved(writer_and_sender, method, value, walltime)
     send.assert_called_once()
     data = AnalyticsData.from_dxo(create_analytic_dxo(**send.call_args.kwargs))
     assert data.kwargs.get("walltime") == walltime
+    if walltime is not None:
+        assert type(data.kwargs["walltime"]) is float
+
+
+@pytest.mark.parametrize("method,value", [("add_scalar", 0.5), ("add_scalars", {"train": 0.5})])
+@pytest.mark.parametrize("walltime", [np.float32(123.25), np.int64(123)])
+def test_numpy_walltime_reaches_event_file(writer_and_sender, tmp_path, method, value, walltime):
+    writer, send = writer_and_sender
+    getattr(writer, method)("loss", value, global_step=0, walltime=walltime)
+
+    accumulator = _receive_and_read(send, tmp_path)
+    if method == "add_scalars":
+        accumulator = EventAccumulator(str(tmp_path / "tb_events" / "site-1" / "loss_train")).Reload()
+    event = accumulator.Scalars("loss")[0]
+    assert (event.step, event.wall_time, event.value) == (0, float(walltime), 0.5)
 
 
 @pytest.mark.parametrize("positional", [False, True])
