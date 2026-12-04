@@ -96,12 +96,22 @@ An optional short "What you'll learn" list may follow for teaching examples.
    python -m pip install "nvflare[PT]"
    ```
 
-   For a source checkout, install that checkout in editable mode
-   (`python -m pip install -e ".[PT]"`) so the example and NVFlare revision
-   stay aligned. Link the
+   For a source checkout, install that checkout in editable mode so the example
+   and NVFlare revision stay aligned. The editable install runs from the
+   repository root; show the move back to the example folder afterwards, as
+   [Hello PyTorch](hello-world/hello-pt/README.md#install) does:
+
+   ```bash
+   git clone https://github.com/NVIDIA/NVFlare.git
+   cd NVFlare
+   python -m pip install -e ".[PT]"
+   cd examples/hello-world/hello-pt
+   ```
+
+   Link the
    [installation guide](https://nvflare.readthedocs.io/en/main/installation.html)
    for local wheels and other options.
-4. Install the example's own dependencies:
+4. Install the example's own dependencies from the example folder:
    `python -m pip install -r requirements.txt`. Install NVFlare explicitly in
    the previous step rather than relying on `requirements.txt` for it; a
    version pin in `requirements.txt` follows
