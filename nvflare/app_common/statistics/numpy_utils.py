@@ -73,7 +73,9 @@ def get_std_histogram_buckets(nums: np.ndarray, num_bins: int = 10, br: Optional
                 and np.array_equal(buckets, np.linspace(low, high, int(num_bins) + 1))
             )
         if equal_width:
-            counts, _ = np.histogram(nums, bins=num_bins, range=(low, high))
+            # A normalized sample position can underflow to zero within the first bin.
+            with np.errstate(under="ignore"):
+                counts, _ = np.histogram(nums, bins=num_bins, range=(low, high))
         else:
             counts, _ = np.histogram(nums, bins=buckets)
     else:

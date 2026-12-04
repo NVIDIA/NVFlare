@@ -68,9 +68,16 @@ class TestDtypeToDataType:
 
 
 class TestSharedHistogramGrid:
-    @pytest.mark.parametrize("num_bins", [1, 3, 64])
-    def test_float64_uses_equal_width_counting(self, num_bins):
-        br = BinRange(-1, 1)
+    @pytest.mark.parametrize(
+        "num_bins,br",
+        [
+            (1, BinRange(-1, 1)),
+            (3, BinRange(-1, 1)),
+            (64, BinRange(-1, 1)),
+            (64, BinRange(0, 64 * np.finfo(float).tiny)),
+        ],
+    )
+    def test_float64_uses_equal_width_counting(self, num_bins, br):
         edges = np.histogram_bin_edges(np.empty(0), bins=num_bins, range=br)
         nums = np.concatenate((np.nextafter(edges, -np.inf), edges, np.nextafter(edges, np.inf)))
         counts, _ = np.histogram(nums, bins=edges)
@@ -80,8 +87,22 @@ class TestSharedHistogramGrid:
         histogram.assert_called_once()
         kwargs = histogram.call_args.kwargs
         assert isinstance(kwargs["bins"], (int, np.integer)) and kwargs["bins"] == num_bins
-        assert kwargs["range"] == (-1.0, 1.0)
+        assert kwargs["range"] == br
         assert all(type(bound) is float for bound in kwargs["range"])
+        np.testing.assert_array_equal([b.sample_count for b in buckets], counts)
+        assert np.asarray([b.low_value for b in buckets]).tobytes() == edges[:-1].tobytes()
+        assert np.asarray([b.high_value for b in buckets]).tobytes() == edges[1:].tobytes()
+
+    def test_sample_position_underflow_preserves_histogram(self):
+        nums = np.array([0.0, 1e-300, 1.0, 1e100])
+        stats = DFStatisticsCore()
+        stats.data = {"train": pd.DataFrame({"value": nums})}
+        with np.errstate(under="raise"):
+            policy = np.geterr()
+            edges = np.histogram_bin_edges(np.empty(0), bins=2, range=(0.0, 1e100))
+            counts, _ = np.histogram(nums, bins=edges)
+            buckets = stats.histogram("train", "value", 2, 0.0, 1e100).bins
+            assert np.geterr() == policy
         np.testing.assert_array_equal([b.sample_count for b in buckets], counts)
         assert np.asarray([b.low_value for b in buckets]).tobytes() == edges[:-1].tobytes()
         assert np.asarray([b.high_value for b in buckets]).tobytes() == edges[1:].tobytes()
