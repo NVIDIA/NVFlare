@@ -30,7 +30,7 @@ def replay_package(monkeypatch):
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab"
+    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab/fedbuff"
     monkeypatch.syspath_prepend(str(folder))
     return importlib.import_module("pt_async_cifar10_reproducible")
 
@@ -54,6 +54,12 @@ def test_cifar_replay_plan_and_export(replay_package, tmp_path):
     assert server["path"] == "nvflare.collab.fedbuff.recipe.FedBuffWorkflow"
     assert server["args"]["num_rounds"] == 2
     assert "simulation_plan" not in config.read_text()
+    # Package-qualified component paths cannot be shadowed by the launch folder's own modules.
+    client_config = next((tmp_path / "job").rglob("config_fed_client.json")).read_text()
+    assert '"pt_async_cifar10_reproducible.trainer.Cifar10Trainer"' in client_config
+    package = config.parent.parent / "custom" / "pt_async_cifar10_reproducible"
+    for module in ("trainer", "model", "pt_seed", "seed_policy", "async_aggregator"):
+        assert (package / f"{module}.py").is_file()
 
     args.plan_mode = "timed"
     args.horizon = 2

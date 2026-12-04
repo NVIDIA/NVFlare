@@ -4,9 +4,6 @@ This research project implements [FedRevive](https://arxiv.org/abs/2511.00655)
 with the NVIDIA FLARE Collab API. It targets the CIFAR-10 experiment in the
 paper and provides FedAvg, FedBuff, and FedRevive through one entry point.
 
-See the [component migration notes](REFACTORING.md) for how the research
-workflow uses the shared FedBuff recipe, KD helpers, and FedBuff simulation plans.
-
 FedRevive retains the ordinary parameter-space update from an asynchronous
 client and supplements stale updates with server-side data-free knowledge
 distillation (DFKD). Recent returned client models act as teachers, a
@@ -573,6 +570,10 @@ Figures 1–3 show historical runs with seed 10 and the pre-migration Collab
 workflow. Both FedRevive configurations used teacher-mean synthesis targets
 and the earlier warmup and KD sampling rules. The paper reports averages over
 three seeds.
+
+On CIFAR-10 with seed 10, FedRevive accepted the same sequence of client updates
+before and after the refactor. After 250 global model updates, test accuracy
+was 20.89% before and 20.76% after. [Run details and code revisions](https://github.com/NVIDIA/NVFlare/issues/5572)
 
 ### Default delay schedule
 

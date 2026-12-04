@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from examples.advanced.collab.numpy_async.job import NumpyModelOps
+from examples.advanced.collab.fedbuff.numpy_async.job import NumpyModelOps
 from nvflare.apis.signal import Signal
 from nvflare.collab import FedBuffRecipe, collab
 from nvflare.collab.api.app import ClientApp, ServerApp
@@ -417,7 +417,7 @@ def test_abort_stops_admission_and_closes_observer():
 
 def _numpy_module(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "examples" / "advanced"))
-    return importlib.import_module("collab.numpy_async.job")
+    return importlib.import_module("collab.fedbuff.numpy_async.job")
 
 
 def test_recipe_export_round_trip_loads_model_components(tmp_path, monkeypatch):
@@ -454,7 +454,7 @@ def test_cifar_recipe_uses_library_scheduler_and_step_weights(monkeypatch, tmp_p
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    folder = Path(__file__).resolve().parents[4] / "examples/advanced/collab/pt_async_cifar10"
+    folder = Path(__file__).resolve().parents[4] / "examples/advanced/collab/fedbuff/pt_async_cifar10"
     # Example scripts use directory-local imports. Keep test module caches isolated.
     names = ("job", "async_aggregator", "model", "trainer", "cifar10_data")
     saved = {name: sys.modules.pop(name, None) for name in names}
@@ -493,7 +493,7 @@ def test_cifar_recipe_uses_library_scheduler_and_step_weights(monkeypatch, tmp_p
 
 def test_cifar_model_ops_own_cpu_snapshots_and_preserve_nonfloating_buffers():
     torch = pytest.importorskip("torch")
-    from examples.advanced.collab.pt_async_cifar10.model import PTModelOps
+    from examples.advanced.collab.fedbuff.pt_async_cifar10.model import PTModelOps
 
     initial = {"w": torch.tensor([10.0], requires_grad=True), "counter": torch.tensor(5)}
     coordinator = FedBuffTrainingCoordinator(initial, PTModelOps(), 1, 2, buffer_size=2, weight_metric="num_steps")
@@ -513,7 +513,7 @@ def test_cifar_model_ops_own_cpu_snapshots_and_preserve_nonfloating_buffers():
 def test_cifar_training_keeps_optimizer_scheduler_and_num_steps(monkeypatch, tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
-    folder = Path(__file__).resolve().parents[4] / "examples/advanced/collab/pt_async_cifar10"
+    folder = Path(__file__).resolve().parents[4] / "examples/advanced/collab/fedbuff/pt_async_cifar10"
     saved = {name: sys.modules.pop(name, None) for name in ("model", "trainer")}
     monkeypatch.syspath_prepend(str(folder))
     previous = get_call_context()
