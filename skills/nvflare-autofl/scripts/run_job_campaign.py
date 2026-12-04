@@ -106,6 +106,7 @@ CANDIDATE_MANIFEST_SCHEMA_VERSION = "nvflare.autofl.candidate.v1"
 CANDIDATE_MANIFEST_STATUSES = {"prepared", "ready_for_external_execution", "keep", "discard", "crash", "abandoned"}
 CAMPAIGN_METADATA_SCHEMA_VERSION = "nvflare.autofl.campaign.v1"
 METRIC_DIRECTION_CONTRACT_VERSION = 1
+FRESH_CAMPAIGN_GUIDANCE = "Keep the existing .nvflare/autofl history and initialize the job in a fresh workspace."
 CAMPAIGN_METADATA_PATH = ".nvflare/autofl/campaign.json"
 CANDIDATE_ROOT = ".nvflare/autofl/candidates"
 BEST_SNAPSHOT_ROOT = ".nvflare/autofl/snapshots/best"
@@ -3344,7 +3345,7 @@ def restore_campaign_settings(args: argparse.Namespace, metadata: Dict[str, Any]
     ):
         raise ValueError(
             "campaign was initialized with legacy mode='min' without native metric-direction provenance. "
-            "Delete the campaign's .nvflare/autofl directory or start in a fresh workspace, then initialize again."
+            f"{FRESH_CAMPAIGN_GUIDANCE}"
         )
     explicit = getattr(args, "_explicit_settings", set())
     changed = False
@@ -4131,10 +4132,7 @@ def candidate_campaign_config(
     if drift:
         message = f"candidate changes objective metric invariants: {', '.join(drift)}"
         if {"mode", "job_key_metric_mode"} & set(drift):
-            message += (
-                "; the direction contract changed, so delete the campaign's .nvflare/autofl directory "
-                "(or start in a fresh workspace) and initialize again"
-            )
+            message += f". The metric direction changed. {FRESH_CAMPAIGN_GUIDANCE}"
         raise ValueError(message)
     candidate_config["objective"] = dict(current_config.get("objective", {}))
     current_paths = current_config.get("trust_contract", {}).get("allowed_edit_paths", []) or []

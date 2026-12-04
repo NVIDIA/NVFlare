@@ -3596,7 +3596,7 @@ def test_resuming_legacy_minimization_campaign_requires_fresh_initialization(tmp
     assert runner.main(["initialize", str(job)]) == 2
     stderr = capsys.readouterr().err
     assert "native metric-direction provenance" in stderr
-    assert ".nvflare/autofl" in stderr
+    assert "Keep the existing .nvflare/autofl history" in stderr
     assert "fresh workspace" in stderr
 
     # The campaign never silently flips to maximization: no state was rewritten.
@@ -4540,7 +4540,8 @@ def test_legacy_campaign_without_mode_still_rejects_candidate_direction_change()
     with pytest.raises(ValueError, match="objective metric invariants: mode") as exc:
         runner.candidate_campaign_config(candidate, current, SimpleNamespace(metric="accuracy"), {})
 
-    assert "delete the campaign's .nvflare/autofl directory" in str(exc.value)
+    assert "Keep the existing .nvflare/autofl history" in str(exc.value)
+    assert "fresh workspace" in str(exc.value)
 
 
 def test_evaluate_resumes_legacy_max_campaign_without_job_key_metric(tmp_path, monkeypatch):
