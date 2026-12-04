@@ -33,6 +33,12 @@ Start recipe scripts by creating a concrete recipe class. Examples include
 ``FedAvgRecipe``, ``FedProxRecipe``, ``CyclicRecipe``, ``FedOptRecipe``, ``FedStatsRecipe``, and
 the XGBoost recipes listed by ``nvflare recipe list``.
 
+.. deprecated:: 2.10
+
+   The XGBoost recipes (``XGBBaggingRecipe``, ``XGBHorizontalRecipe``, and
+   ``XGBVerticalRecipe``) and the underlying NVFlare XGBoost integration are
+   deprecated. Existing APIs remain available in 2.10.
+
 Constructor parameters are public when they are documented in the recipe guide
 or returned by:
 

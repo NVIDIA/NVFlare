@@ -1,4 +1,9 @@
 # Federated XGBoost
+
+> **Deprecated as of NVFlare 2.10:** NVFlare's XGBoost integration, including
+> tree-based bagging/cyclic and horizontal/vertical histogram-based training,
+> is deprecated. Existing APIs remain available in 2.10.
+
 Several mechanisms have been proposed for training an XGBoost model in a federated learning setting.
 In these examples, we illustrate the use of NVFlare to carry out *horizontal* federated learning using two approaches: histogram-based collaboration and tree-based collaboration.
 And *vertical* federated learning using histogram-based collaboration.

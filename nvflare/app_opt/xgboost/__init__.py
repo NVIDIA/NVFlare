@@ -1,4 +1,4 @@
-# Copyright (c) 2022, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2022-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,5 +13,10 @@
 # limitations under the License.
 
 from nvflare.app_opt.xgboost.recipes import XGBBaggingRecipe
+from nvflare.fuel.utils.deprecated import warn_deprecated
+
+warn_deprecated(
+    "NVFlare's XGBoost integration is deprecated as of NVFlare 2.10. Existing APIs remain available in 2.10."
+)
 
 __all__ = ["XGBBaggingRecipe"]

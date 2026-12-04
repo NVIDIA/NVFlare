@@ -4,6 +4,12 @@
 Hello XGBoost
 #####################
 
+.. deprecated:: 2.10
+
+   NVFlare's XGBoost integration is deprecated as of NVFlare 2.10.
+   Existing APIs remain available in 2.10. This includes tree-based
+   bagging/cyclic and horizontal/vertical histogram-based training.
+
 Overview
 ========
 

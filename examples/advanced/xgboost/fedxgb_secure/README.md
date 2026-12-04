@@ -1,4 +1,9 @@
 # Secure Federated XGBoost with Homomorphic Encryption
+
+> **Deprecated as of NVFlare 2.10:** NVFlare's XGBoost integration, including
+> tree-based bagging/cyclic and horizontal/vertical histogram-based training,
+> is deprecated. Existing APIs remain available in 2.10.
+
 This example illustrates the use of NVIDIA FLARE enabling secure federated [XGBoost](https://github.com/dmlc/xgboost) under both horizontal and vertical collaborations.
 The examples are based on a [finance dataset](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) to perform fraud detection.
 
