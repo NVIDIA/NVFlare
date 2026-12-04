@@ -21,8 +21,9 @@ from unittest.mock import MagicMock
 import pytest
 
 import nvflare.fuel.f3.streaming.byte_streamer as byte_streamer_module
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey, ReturnCode
 from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.streaming.byte_streamer import ByteStreamer, TxTask
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC, StreamDataType, StreamHeaderKey
@@ -77,7 +78,9 @@ def test_error_context_expiry_cleanup_uses_queue_without_scanning_context_map(mo
     monkeypatch.setattr(ByteStreamer, "error_context_map", NoScanDict())
 
     def task(sid):
-        return SimpleNamespace(sid=sid, cell=MagicMock(), target="receiver", channel="ch", topic="tp", headers={})
+        return SimpleNamespace(
+            sid=sid, cell=MagicMock(), target="receiver", channel="ch", topic="tp", headers={}, target_peer=None
+        )
 
     ByteStreamer._retain_error_context(task(1))
     now[0] = byte_streamer_module.STREAM_ERROR_CONTEXT_TTL - 1
@@ -202,6 +205,57 @@ class TestByteStreamerAckWatchdog:
         assert type(error) is StreamError
         assert "sender=sender failed_destination=receiver" in str(error)
         error_callback.assert_called_once_with(message)
+
+    @pytest.mark.parametrize("late", [False, True])
+    def test_pinned_stream_errors_require_authenticated_peer(self, monkeypatch, late):
+        cell = MagicMock()
+        cell.my_info.fqcn = "sender"
+        streamer = ByteStreamer(cell)
+        error_callback = MagicMock()
+        streamer.register_error_callback(error_callback)
+        peer = object()
+        task = TxTask(
+            cell=cell,
+            chunk_size=1,
+            channel="ch",
+            topic="tp",
+            target="receiver",
+            headers={StreamHeaderKey.STREAM_REQ_ID: "request"},
+            stream=DummyStream([b"x"]),
+            reliable=False,
+            secure=False,
+            optional=False,
+            target_peer=peer,
+        )
+        monkeypatch.setattr(ByteStreamer, "error_context_map", OrderedDict())
+        monkeypatch.setattr(ByteStreamer, "tx_task_map", {task.sid: task})
+        if late:
+            task.stop()
+
+        for origin, connection in [("other-admin", object()), ("receiver", object()), ("receiver", peer)]:
+            message = Message(
+                {
+                    MessageHeaderKey.ORIGIN: origin,
+                    StreamHeaderKey.STREAM_ID: task.sid,
+                    StreamHeaderKey.STREAM_REQ_ID: "request",
+                    StreamHeaderKey.CHANNEL: "ch",
+                    StreamHeaderKey.TOPIC: "tp",
+                    StreamHeaderKey.ERROR_MSG: "rejected",
+                    StreamHeaderKey.FAILED_DESTINATION: "receiver",
+                }
+            )
+            message.set_prop(MessagePropKey.ENDPOINT, Endpoint(origin))
+            message.set_prop(MessagePropKey.CONNECTION, connection)
+            streamer._error_handler(message)
+            if connection is not peer:
+                error_callback.assert_not_called()
+                assert task.stopped is late
+            else:
+                error_callback.assert_called_once_with(message)
+
+        assert task.stopped
+        if not late:
+            assert "rejected" in str(task.stream_future.exception(timeout=WAIT_TIMEOUT))
 
     def test_non_optional_forward_error_does_not_bypass_reliable_retry(self):
         cell = MagicMock()
@@ -1011,6 +1065,34 @@ class TestReliableByteStreamer:
         assert args[3].get_header(StreamHeaderKey.DATA_TYPE) == StreamDataType.ERROR
         assert "retry thread ended due to error: boom" in args[3].get_header(StreamHeaderKey.ERROR_MSG)
         assert kwargs["optional"] is True
+
+    def test_terminal_stream_error_cannot_reach_replacement_connection(self, monkeypatch, retry_scheduler):
+        task, cell = self._make_reliable_task(monkeypatch, retry_scheduler)
+        original = object()
+        connection = original
+        task.target_peer = original
+        delivered = []
+
+        def send(channel, topic, target, message, **kwargs):
+            peer = message.get_prop(MessagePropKey.TARGET_AUTH_PEER)
+            if peer is not None and peer is not connection:
+                return {target: ReturnCode.TARGET_UNREACHABLE}
+            delivered.append((connection, message))
+            return {}
+
+        cell.fire_and_forget.side_effect = send
+        task.send_pending_buffer()
+        assert len(delivered) == 1
+        assert delivered[0][0] is original
+        assert delivered[0][1].get_prop(MessagePropKey.TARGET_AUTH_PEER) is original
+
+        connection = object()
+        task.stop(StreamError("stream failed"))
+
+        terminal_frame = cell.fire_and_forget.call_args.args[3]
+        assert terminal_frame.get_header(StreamHeaderKey.DATA_TYPE) == StreamDataType.ERROR
+        assert terminal_frame.get_prop(MessagePropKey.TARGET_AUTH_PEER) is original
+        assert len(delivered) == 1
 
     def test_retry_timeout_stops_stream_after_releasing_retry_lock(self, monkeypatch, retry_scheduler):
         task, _ = self._make_reliable_task(monkeypatch, retry_scheduler)
