@@ -113,7 +113,8 @@ def test_simulator_client_config_rejects_conflicting_resources(tmp_path):
     local_dir.mkdir()
     (local_dir / "resources.json").write_text('{"client": {"retry_timeout": "30"}, "components": [{"id": "b"}]}')
 
-    deployer = SimulatorDeployer()
+    with patch("nvflare.private.fed.app.deployer.simulator_deployer.get_open_ports", return_value=[8002]):
+        deployer = SimulatorDeployer()
     try:
         with pytest.raises(RuntimeError, match=r"resources\.json: type conflict in element 'retry_timeout'"):
             deployer._create_simulator_client_config("site-1", argparse.Namespace(workspace=str(tmp_path)))
