@@ -22,9 +22,9 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
-from model import ModerateCNN, get_model_params, load_model_params
-from pt_seed import seed_worker, torch_seed_scope
-from seed_policy import SeedPolicy
+from pt_async_cifar10_reproducible.model import ModerateCNN, get_model_params, load_model_params
+from pt_async_cifar10_reproducible.pt_seed import seed_worker, torch_seed_scope
+from pt_async_cifar10_reproducible.seed_policy import SeedPolicy
 from torch.utils.data import DataLoader, Subset
 from torchvision import datasets, transforms
 

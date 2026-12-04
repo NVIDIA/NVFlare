@@ -16,7 +16,6 @@
 
 import importlib
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,28 +24,19 @@ import pytest
 
 from nvflare.collab.fedbuff.simulation_plan import validate_simulation_plan
 
-# The example runs as ``python job.py`` with flat imports; other examples use the same module names.
-_EXAMPLE_MODULES = ("job", "trainer", "model", "seed_policy", "pt_seed", "async_aggregator", "cifar10_data")
-
 
 @pytest.fixture
-def replay_example(monkeypatch):
+def replay_package(monkeypatch):
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab/fedbuff/pt_async_cifar10_reproducible"
+    folder = Path(__file__).resolve().parents[3] / "examples/advanced/collab/fedbuff"
     monkeypatch.syspath_prepend(str(folder))
-    saved = {name: sys.modules.pop(name) for name in _EXAMPLE_MODULES if name in sys.modules}
-    try:
-        yield SimpleNamespace(job=importlib.import_module("job"), trainer=importlib.import_module("trainer"))
-    finally:
-        for name in _EXAMPLE_MODULES:
-            sys.modules.pop(name, None)
-        sys.modules.update(saved)
+    return importlib.import_module("pt_async_cifar10_reproducible")
 
 
-def test_cifar_replay_plan_and_export(replay_example, tmp_path):
-    job = replay_example.job
+def test_cifar_replay_plan_and_export(replay_package, tmp_path):
+    job = importlib.import_module(f"{replay_package.__name__}.job")
     args = job.define_parser().parse_args(
         ["--num-clients", "1", "--num-logical-clients", "2", "--num-rounds", "2", "--buffer-size", "1"]
     )
@@ -64,11 +54,12 @@ def test_cifar_replay_plan_and_export(replay_example, tmp_path):
     assert server["path"] == "nvflare.collab.fedbuff.recipe.FedBuffWorkflow"
     assert server["args"]["num_rounds"] == 2
     assert "simulation_plan" not in config.read_text()
-    # Components load from the flat modules bundled with the job.
-    assert '"trainer.Cifar10Trainer"' in next((tmp_path / "job").rglob("config_fed_client.json")).read_text()
-    custom = config.parent.parent / "custom"
+    # Package-qualified component paths cannot be shadowed by the launch folder's own modules.
+    client_config = next((tmp_path / "job").rglob("config_fed_client.json")).read_text()
+    assert '"pt_async_cifar10_reproducible.trainer.Cifar10Trainer"' in client_config
+    package = config.parent.parent / "custom" / "pt_async_cifar10_reproducible"
     for module in ("trainer", "model", "pt_seed", "seed_policy", "async_aggregator"):
-        assert (custom / f"{module}.py").is_file()
+        assert (package / f"{module}.py").is_file()
 
     args.plan_mode = "timed"
     args.horizon = 2
@@ -77,9 +68,9 @@ def test_cifar_replay_plan_and_export(replay_example, tmp_path):
     assert timed["timing"]["starts"] == [0.0, 0.0]
 
 
-def test_cifar_replay_training_seed_resets_worker_state(replay_example, monkeypatch, tmp_path):
+def test_cifar_replay_training_seed_resets_worker_state(replay_package, monkeypatch, tmp_path):
     torch = pytest.importorskip("torch")
-    module = replay_example.trainer
+    module = importlib.import_module(f"{replay_package.__name__}.trainer")
     site = SimpleNamespace(site_name="worker-a", is_aborted=False, call_info="test")
     monkeypatch.setattr(module, "collab", site)
     np.save(tmp_path / "site-1.npy", np.arange(8))

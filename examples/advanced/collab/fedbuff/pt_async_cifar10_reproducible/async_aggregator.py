@@ -21,7 +21,7 @@ import random
 
 import numpy as np
 import torch
-from model import ModerateCNN, get_model_params, load_model_params
+from pt_async_cifar10_reproducible.model import ModerateCNN, get_model_params, load_model_params
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from torchvision import datasets, transforms

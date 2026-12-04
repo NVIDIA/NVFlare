@@ -16,13 +16,20 @@
 
 import argparse
 import math
+import sys
+from pathlib import Path
 
-from async_aggregator import Cifar10ModelLoader, Cifar10Observer
-from model import PTModelOps
-from seed_policy import SeedPolicy
-from trainer import Cifar10Trainer
+# `python job.py` puts only this folder on sys.path. Import the example as a package so its
+# components keep package-qualified names in the job config, which a working folder with its
+# own job.py or model.py cannot shadow.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nvflare.collab import FedBuffRecipe, FedBuffSimEnv
+from pt_async_cifar10_reproducible.async_aggregator import Cifar10ModelLoader, Cifar10Observer  # noqa: E402
+from pt_async_cifar10_reproducible.model import PTModelOps  # noqa: E402
+from pt_async_cifar10_reproducible.seed_policy import SeedPolicy  # noqa: E402
+from pt_async_cifar10_reproducible.trainer import Cifar10Trainer  # noqa: E402
+
+from nvflare.collab import FedBuffRecipe, FedBuffSimEnv  # noqa: E402
 
 JOB_NAME = "collab_pt_async_cifar10_reproducible"
 DEFAULT_DATA_ROOT = "/tmp/cifar10"
@@ -30,7 +37,7 @@ DEFAULT_SPLIT_PREFIX = "/tmp/cifar10_splits/cifar10_fedavg"
 
 
 def prepare_splits(num_logical_clients: int, alpha: float, seed: int) -> str:
-    from cifar10_data import split_and_save
+    from pt_async_cifar10_reproducible.cifar10_data import split_and_save
 
     return split_and_save(DEFAULT_SPLIT_PREFIX, num_logical_clients, alpha, seed)
 
