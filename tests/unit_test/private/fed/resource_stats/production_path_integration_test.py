@@ -12,36 +12,29 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Focused integration coverage for the production resource-statistics path.
+"""Verify late resource reports through authenticated server receipt and queries."""
 
-This test deliberately stops at deterministic in-process boundaries.  It uses
-the real authenticated server request handler, coordinator, final workspace
-bundle, admin command reader, and human renderer.  CellNet serialization and a
-live job-store backend are covered by their own subsystem tests rather than by
-opening a network connection here.
-"""
-
-import io
 import threading
-from contextlib import nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
-from zipfile import ZIP_DEFLATED, ZipFile
 
+from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey, RunStatus
-from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
+from nvflare.apis.storage import WORKSPACE
+from nvflare.app_common.job_schedulers.job_scheduler import DefaultJobScheduler
+from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
 from nvflare.fuel.f3.traffic_stats import PeerTrafficCounters
-from nvflare.private.defs import CellMessageHeaderKeys, JobFailureMsgKey, new_cell_message
+from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
 from nvflare.private.fed.resource_stats.collector import JobResourceCollector, assemble_participant_summary
-from nvflare.private.fed.resource_stats.coordinator import ResourceStatsCoordinator
 from nvflare.private.fed.resource_stats.handoff import read_terminal_handoff, write_terminal_handoff
 from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes, sum_job_totals
 from nvflare.private.fed.resource_stats.message_traffic import snapshot_message_traffic
+from nvflare.private.fed.server import job_runner
 from nvflare.private.fed.server.fed_server import FederatedServer
 from nvflare.private.fed.server.job_cmds import JobCommandModule
-from nvflare.private.fed.server.job_runner import JobRunner
+from nvflare.private.fed.server.server_state import HotState
 from nvflare.tool.resources.resources_output import render_job_resources
 
 
@@ -69,15 +62,6 @@ class _Connection:
 
     def append_error(self, value, meta=None):
         self.errors.append((value, meta))
-
-
-def _workspace_zip(run_dir):
-    stream = io.BytesIO()
-    with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
-        for path in sorted(run_dir.rglob("*")):
-            if path.is_file():
-                archive.write(path, path.relative_to(run_dir).as_posix())
-    return stream.getvalue()
 
 
 def _terminal_handoff(run_dir, *, seconds, cpu_units, memory_bytes, gpu_count, sent_bytes=0, received_bytes=0):
@@ -111,14 +95,52 @@ def _terminal_handoff(run_dir, *, seconds, cpu_units, memory_bytes, gpu_count, s
     return read_terminal_handoff(run_dir, expected_generation="test-launch")
 
 
-def test_authenticated_report_to_workspace_query_and_human_output(tmp_path):
-    job_id = "job-20260917-001"
-    participant_name = "site-1"
-    run_dir = tmp_path / job_id
-    coordinator = ResourceStatsCoordinator()
-    coordinator.start_job(job_id, [participant_name], run_dir)
+def test_authenticated_report_arrives_after_terminal_publication_and_slot_release(tmp_path, monkeypatch):
+    manager = SimpleJobDefManager(uri_root=str(tmp_path / "jobs"))
+    store = FilesystemStorage()
+    monkeypatch.setattr(manager, "_get_job_store", lambda _ctx: store)
+    ctx = FLContext()
+    job_id = manager.create({JobMetaKey.JOB_NAME.value: "hello-pt"}, b"job archive", ctx)[JobMetaKey.JOB_ID]
+    participant_name, generation = "site-1", "test-epoch"
+    manager.start_resource_run(job_id, generation, [participant_name], ctx)
+    manager.set_status(job_id, RunStatus.RUNNING, ctx)
+    runner = job_runner.JobRunner(str(tmp_path))
+    scheduler = DefaultJobScheduler()
+    scheduler.restore_scheduled_job(job_id)
+    runner.running_jobs[job_id] = manager.get_job(job_id, ctx)
+    workspace_bytes = b"already published workspace"
+    runner._save_workspace = lambda context, _state, jid: manager.save_workspace(jid, workspace_bytes, context)
+    engine = SimpleNamespace(
+        job_def_manager=manager,
+        resource_query_lock=threading.Lock(),
+        get_component=lambda _: manager,
+        get_cell=lambda: None,
+        lock=threading.Lock(),
+        run_processes={},
+        exception_run_processes={},
+        job_completion_times={job_id: 0.0},
+        remove_exception_process=lambda jid: None,
+        fire_event=scheduler.handle_event,
+    )
+    engine.new_context = FLContextManager(engine=engine).new_context
+    monkeypatch.setattr(job_runner, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=lambda _: runner.stop()))
+    runner._job_complete_process(engine)
+    assert not scheduler.scheduled_jobs
+    assert manager.get_job(job_id, ctx).meta[JobMetaKey.STATUS] == RunStatus.FINISHED_COMPLETED
+    assert runner._client_cleanup_deadlines[job_id] == 60.0
 
-    client_report = assemble_participant_summary(
+    module = JobCommandModule()
+    before = _Connection(engine, job_id)
+    module.get_job_resources(before, ["get_job_resources", job_id])
+    assert before.dicts[0][0]["resource_summary"]["participants"][0]["status"] == "missing"
+    monkeypatch.setattr(module, "_is_resource_job_authorized", lambda *_: True)
+    previous_study = _Connection(engine, job_id)
+    module.get_study_resources(previous_study, ["get_study_resources"])
+    assert previous_study.dicts[0][0]["totals"]["resource_utilization"]["message_traffic"] == {"status": "unavailable"}
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    report = assemble_participant_summary(
         job_id=job_id,
         participant_name=participant_name,
         child_handoff=_terminal_handoff(
@@ -131,118 +153,36 @@ def test_authenticated_report_to_workspace_query_and_human_output(tmp_path):
             received_bytes=3_000_000,
         ),
     )
-    participant_bytes = canonical_json_bytes(client_report)
-
-    # Drive the existing authenticated terminal-outcome request handler.  The
-    # untrusted ORIGIN says something else; the token-owned registration binds
-    # these bytes to the readable participant name "site-1".
-    job_runner = JobRunner(str(tmp_path))
-    job_runner.resource_stats = coordinator
-    job_runner._pending_client_outcomes = {job_id: {participant_name}}
     server = object.__new__(FederatedServer)
     server.logger = MagicMock()
-    server.client_manager = MagicMock()
-    server.client_manager.is_from_authorized_client.return_value = True
-    registered_client = MagicMock()
-    registered_client.name = participant_name
-    server.client_manager.clients = {"token-1": registered_client}
-    server.engine = SimpleNamespace(job_runner=job_runner)
+    server.server_state = HotState()
+    server.client_manager = SimpleNamespace(
+        is_from_authorized_client=lambda token: token == "token-1",
+        clients={"token-1": SimpleNamespace(name=participant_name)},
+    )
+    server.engine = engine
     request = new_cell_message(
+        {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "spoofed-participant"},
         {
-            CellMessageHeaderKeys.TOKEN: "token-1",
-            MessageHeaderKey.ORIGIN: "spoofed-participant",
-        },
-        {
-            JobFailureMsgKey.JOB_ID: job_id,
-            JobFailureMsgKey.CODE: 0,
-            JobFailureMsgKey.REASON: "",
-            JobFailureMsgKey.RESOURCE_REPORT: {
-                JobFailureMsgKey.PARTICIPANT_SUMMARY: participant_bytes,
-            },
+            JobOutcomeMsgKey.JOB_ID: job_id,
+            JobOutcomeMsgKey.RESOURCE_GENERATION: generation,
+            JobOutcomeMsgKey.RESOURCE_REPORT: canonical_json_bytes(report),
         },
     )
+    reply = server.process_job_outcome(request)
+    assert reply.payload == {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: "accepted"}
 
-    reply = FederatedServer.process_job_failure(server, request)
-
-    assert reply.payload == {JobFailureMsgKey.RESOURCE_REPORT_STATUS: "accepted"}
-    assert not job_runner.is_client_outcome_pending(job_id, participant_name)
-
-    # Exercise the real server-parent handoff assembly path for the second
-    # expected participant so final coverage is complete.
-    job_runner.bind_server_resource_generation(job_id, "test-launch")
-    _terminal_handoff(
-        run_dir,
-        seconds=2240,
-        cpu_units=2,
-        memory_bytes=16 * 2**30,
-        gpu_count=0,
-        sent_bytes=3_000_000,
-        received_bytes=4_500_000,
-    )
-    fl_ctx = MagicMock()
-    fl_ctx.get_workspace.return_value.get_run_dir.return_value = str(run_dir)
-    JobRunner._accept_server_resource_report(
-        job_runner,
-        job_id,
-        fl_ctx,
-    )
-
-    finalized = coordinator.finalize_job(job_id)
-    workspace_zip = _workspace_zip(run_dir)
-
-    # Read through the production admin command exactly as the public Session
-    # API does.  The mocked manager represents only the durable job-store I/O;
-    # summary validation, known archive paths, participant selection, and response
-    # construction are all production code.
-    staged_paths = []
-    stored_workspace_path = tmp_path / "stored-workspace"
-    stored_workspace_path.write_bytes(workspace_zip)
-
-    def _stage_workspace(jid, download_dir, component, download_file, fl_ctx):
-        archive_path = Path(download_dir) / jid / download_file
-        archive_path.parent.mkdir(parents=True)
-        archive_path.symlink_to(stored_workspace_path)
-        staged_paths.append(archive_path)
-
-    manager = MagicMock(spec=JobDefManagerSpec)
-    manager.get_storage_for_download.side_effect = _stage_workspace
-    manager.get_storage_component.side_effect = AssertionError("resource query must not materialize workspace bytes")
-    engine = SimpleNamespace(
-        job_def_manager=manager, new_context=lambda: nullcontext(None), resource_query_lock=threading.Lock()
-    )
-    connection = _Connection(engine, job_id)
-    JobCommandModule().get_job_resources(
-        connection,
-        ["get_job_resources", job_id, "--site", participant_name],
-    )
-
-    assert connection.errors == []
-    manager.get_storage_for_download.assert_called_once()
-    manager.get_storage_component.assert_not_called()
-    assert len(staged_paths) == 1
-    assert not staged_paths[0].exists()
-    assert stored_workspace_path.exists()
-    result, _meta = connection.dicts[0]
-    assert result["resource_summary"] == finalized
-    assert "job_name" not in result["resource_summary"]
+    after = _Connection(engine, job_id)
+    module.get_job_resources(after, ["get_job_resources", job_id, "--site", participant_name])
+    result = after.dicts[0][0]
+    assert result["participant_summary"] == report
     assert result["job_name"] == "hello-pt"
-    assert result["participant_summary"] == client_report
+    assert "GPU" in render_job_resources(result["resource_summary"], result["participant_summary"])
+    totals = sum_job_totals(result["resource_summary"]["participants"])
+    assert totals["resource_time"]["cpu"]["unit_seconds"] == 17788
+    study = _Connection(engine, job_id)
+    module.get_study_resources(study, ["get_study_resources"])
+    assert study.dicts[0][0]["jobs"][0]["totals"] == totals
 
-    mismatch_connection = _Connection(engine, job_id)
-    mismatch_connection._props[JobCommandModule.JOB].meta[JobMetaKey.JOB_NAME.value] = "renamed-job"
-    JobCommandModule().get_job_resources(
-        mismatch_connection,
-        ["get_job_resources", job_id],
-    )
-    assert mismatch_connection.errors == []
-    assert mismatch_connection.dicts[0][0]["resource_summary"] == finalized
-    assert mismatch_connection.dicts[0][0]["job_name"] == "renamed-job"
-
-    assert [item["participant_name"] for item in finalized["participants"]] == [participant_name, "server"]
-    totals = sum_job_totals(finalized["participants"])
-    assert totals["resource_utilization"]["message_traffic"] == {"sent_bytes": 8000000, "received_bytes": 7500000}
-    assert totals["resource_time"]["cpu"]["unit_seconds"] == 22268
-
-    output = render_job_resources(finalized, result["participant_summary"], job_name=result["job_name"])
-    assert "showing site-1" in output
-    assert "CPU: 8 visible units" in output
+    assert manager.get_job(job_id, ctx).meta[JobMetaKey.STATUS] == RunStatus.FINISHED_COMPLETED
+    assert store.get_data(manager.job_uri(job_id), WORKSPACE) == workspace_bytes

@@ -77,6 +77,7 @@ from nvflare.fuel.utils.secret_utils import has_secret_refs
 from nvflare.job_config.defs import ExecutionLifetime
 from nvflare.job_config.task_execution import get_client_execution_lifetime
 from nvflare.private.fed.client.task_runtime import JobHandleWithTaskWorkers
+from nvflare.private.fed.resource_stats.handoff import SERVER_HANDOFF_GENERATION, server_handoff_dir
 from nvflare.private.fed.utils.job_cert_utils import JobCertError, require_job_cert
 from nvflare.utils.job_launcher_utils import (
     get_cj_resource_spec,
@@ -530,6 +531,10 @@ class SlurmJobLauncher(JobLauncherSpec):
         secret_env.update(get_credential_env(job_args))
         mounts = list(self._study_mounts(runtime)) if sandbox != "none" else []
         if sandbox != "none":
+            launch_generation = fl_ctx.get_prop(SERVER_HANDOFF_GENERATION)
+            if launch_generation:
+                handoff_path = str(server_handoff_dir(self.config.workspace_path, launch_generation))
+                mounts.append(BindMount(handoff_path, handoff_path, "rw"))
             parent_mount = _file_parent_mount(str(job_args[JobProcessArgs.PARENT_URL][1]), self.config.workspace_path)
             if parent_mount:
                 if any(_paths_overlap(parent_mount.destination, mount.destination) for mount in mounts):

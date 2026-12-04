@@ -4,9 +4,8 @@
 Resources
 **********************
 
-``nvflare resources`` reads saved resource reports after a job has
-finished and the server has finalized them. It shows observed capacity,
-recorded CPU work and message payload sent
+``nvflare resources`` reads saved resource reports for jobs in a terminal
+state. It shows observed capacity, recorded CPU work, and message payload sent
 and received. For the collection methods and interpretation, start with
 :ref:`resource_statistics`.
 
@@ -62,10 +61,11 @@ participant. A study query shows each job's totals. An asterisk marks an
 incomplete value and a dash means no usable value. See :ref:`resource_statistics`
 for sample output, units and rounding.
 
-Study queries check each job's normal resource-read permission before archive
+Study queries check each job's normal resource-read permission before report
 access, rows, totals, or coverage counts. Nonterminal jobs and jobs without a
-readable final summary do not contribute to numeric totals. The view covers
-only jobs still retained in the job store.
+readable summary do not contribute to numeric totals. The view covers
+only jobs still retained in the job store. Reports received after completion
+can fill gaps in later queries.
 
 For a bounded query, the text output adds a line under the title such as
 ``Whole-job totals for jobs started at or after 2026-10-01T00:00:00+00:00 and before 2026-11-01T00:00:00+00:00.``
@@ -79,7 +79,7 @@ timezone-ambiguous start times from rows, totals, and coverage. A result of
 unusable start time.
 
 The default wait for resource queries is 300 seconds. A client timeout leaves
-the server's archive read running.
+the server's report scan running.
 
 Structured output and errors
 ============================
@@ -95,9 +95,9 @@ plus ``data.participant`` when ``--site`` is requested. A study envelope contain
 The server's ``data.summary.selection`` contains ``study_name``. For bounded
 queries, both selection objects include the supplied ``since`` or ``until``
 bounds as normalized UTC strings, plus ``time_scope`` set to
-``"whole_jobs_by_start_time"``. Absent bounds are omitted. Reports and archive
-readers support only the current schema ``1.0``. The format and example files
-are described in :ref:`resource_statistics_reports`.
+``"whole_jobs_by_start_time"``. Absent bounds are omitted. Reports use schema
+``1.0``. The format and example files are described in
+:ref:`resource_statistics_reports`.
 
 Requests with date bounds return ``INVALID_ARGS`` in the following cases.
 

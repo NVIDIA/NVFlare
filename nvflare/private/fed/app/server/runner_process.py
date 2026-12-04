@@ -22,7 +22,11 @@ import threading
 from nvflare.apis.fl_constant import ConfigVarName, JobConstants, SiteType, SystemConfigs
 from nvflare.apis.job_launcher_spec import JobProcessEnv, pop_credential_env
 from nvflare.apis.workspace import Workspace
-from nvflare.app_opt.job_launcher.workspace_cell_transfer import download_workspace, upload_results_on_shutdown
+from nvflare.app_opt.job_launcher.workspace_cell_transfer import (
+    ENV_WORKSPACE_OWNER_FQCN,
+    download_workspace,
+    upload_results_on_shutdown,
+)
 from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
 from nvflare.fuel.sec.authn import set_add_auth_headers_filters
@@ -34,7 +38,11 @@ from nvflare.private.fed.app.fl_conf import FLServerStarterConfiger
 from nvflare.private.fed.app.job_process_cleanup import shutdown_job_process_runtime
 from nvflare.private.fed.app.utils import monitor_parent_process
 from nvflare.private.fed.resource_stats.collector import JobResourceCollector
-from nvflare.private.fed.resource_stats.handoff import launch_generation_from_options, write_terminal_handoff
+from nvflare.private.fed.resource_stats.handoff import (
+    launch_generation_from_options,
+    server_handoff_dir,
+    write_terminal_handoff,
+)
 from nvflare.private.fed.resource_stats.message_traffic import snapshot_message_traffic
 from nvflare.private.fed.server.server_app_runner import ServerAppRunner
 from nvflare.private.fed.server.server_state import HotState
@@ -150,14 +158,18 @@ def main(args):
             cell = getattr(server, "cell", None)
 
             def _archive_results():
-                if resource_collector:
+                if resource_collector and launch_generation:
                     try:
                         report = resource_collector.finish(
                             message_traffic=snapshot_message_traffic(cell, incomplete=message_traffic_incomplete)
                         )
-                        write_terminal_handoff(
-                            workspace.get_run_dir(args.job_id), report, launch_generation=launch_generation
+                        # Isolated jobs include the handoff in their normal results transfer.
+                        handoff_dir = (
+                            workspace.get_run_dir(args.job_id)
+                            if os.environ.get(ENV_WORKSPACE_OWNER_FQCN)
+                            else server_handoff_dir(workspace.get_root_dir(), launch_generation)
                         )
+                        write_terminal_handoff(handoff_dir, report, launch_generation=launch_generation)
                     except Exception as e:
                         if logger:
                             try:

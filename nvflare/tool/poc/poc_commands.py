@@ -34,6 +34,7 @@ import nvflare.lighter
 from nvflare.apis.utils.format_check import name_check
 from nvflare.cli_exception import CLIException
 from nvflare.cli_unknown_cmd_exception import CLIUnknownCmdException
+from nvflare.fuel.flare_api.api_spec import JobFinishing
 from nvflare.fuel.utils.gpu_utils import get_host_gpu_ids
 from nvflare.lighter.constants import CtxKey, PropKey, ProvisionMode
 from nvflare.lighter.prov_utils import prepare_builders, prepare_packager
@@ -1358,6 +1359,8 @@ def prepare_poc(cmd_args):
                 project_conf_path,
                 force=force,
             )
+    except JobFinishing:
+        raise
     except CLIException as e:
         output_error("INVALID_ARGS", exit_code=4, detail=str(e))
         raise SystemExit(4)
@@ -2003,6 +2006,8 @@ def stop_poc(cmd_args):
                 print_human("Stopping POC system; waiting for shutdown to complete...")
         with _quiet_cli_streams(json_mode):
             stop_result = _stop_poc(poc_workspace, excluded, services_list, wait=not no_wait)
+    except JobFinishing:
+        raise
     except CLIException as e:
         output_error("INVALID_ARGS", exit_code=4, detail=str(e))
         raise SystemExit(4)
@@ -2472,6 +2477,8 @@ def clean_poc(cmd_args):
     try:
         with _quiet_cli_streams(json_mode):
             _clean_poc(poc_workspace, force=getattr(cmd_args, "force", False))
+    except JobFinishing:
+        raise
     except CLIException as e:
         output_error("INVALID_ARGS", exit_code=4, detail=str(e))
         raise SystemExit(4)

@@ -66,6 +66,7 @@ from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.drivers.file_driver import SCHEME as SHARED_FILE_SCHEME
 from nvflare.fuel.f3.drivers.file_driver import parse_file_url
 from nvflare.private.fed.client.task_runtime import JobLaunchOptions, get_job_launch_options
+from nvflare.private.fed.resource_stats.handoff import SERVER_HANDOFF_GENERATION, server_handoff_dir
 from nvflare.private.fed.utils.job_cert_utils import job_startup_files, require_job_cert
 from nvflare.utils.job_launcher_utils import (
     DOCKER_JOB_CONTAINER_KWARGS,
@@ -914,7 +915,7 @@ class DockerJobLauncher(JobLauncherSpec):
         # Give the job an isolated workspace view. The root tmpfs must be writable by the non-root
         # container user because server job startup may create ephemeral storage dirs such as
         # snapshot-storage and jobs-storage.
-        # startup/local are read-only, and only this job's workspace is read-write and persistent on the host.
+        # startup/local are read-only. Writable binds belong to this launch only.
         job_workspace_name = WorkspaceConstants.WORKSPACE_PREFIX + str(job_id)
         host_job_workspace = _safe_workspace_child_path(workspace, job_workspace_name)
         host_startup_dir = _safe_workspace_child_path(
@@ -974,6 +975,14 @@ class DockerJobLauncher(JobLauncherSpec):
                     read_only=False,
                 ),
             ]
+            launch_generation = fl_ctx.get_prop(SERVER_HANDOFF_GENERATION)
+            if launch_generation:
+                handoff_dir = server_handoff_dir(workspace, launch_generation)
+                mounts.append(
+                    docker.types.Mount(
+                        target=posixpath.join(workspace_mount, handoff_dir.name), source=str(handoff_dir), type="bind"
+                    )
+                )
             for dataset_mount in data_mounts:
                 mounts.append(
                     docker.types.Mount(

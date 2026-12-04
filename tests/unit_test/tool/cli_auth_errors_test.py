@@ -209,3 +209,46 @@ def test_run_routes_missing_handler_to_invalid_args_envelope(capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["error_code"] == "INVALID_ARGS"
     assert "unknown command: bogus" in payload["message"].lower()
+
+
+@pytest.mark.parametrize("command", ["stop", "prepare", "clean"])
+@pytest.mark.parametrize("finishing", [True, False])
+def test_poc_shutdown_handlers_preserve_pending_completion(monkeypatch, capsys, tmp_path, command, finishing):
+    import sys
+
+    from nvflare.fuel.flare_api.api_spec import JobFinishing
+    from nvflare.tool.poc import poc_commands
+    from nvflare.tool.poc.service_constants import FlareServiceConstants as SC
+
+    workspace = tmp_path / "poc"
+    workspace.mkdir()
+    sentinel = workspace / "keep.txt"
+    sentinel.write_text("workspace must survive pending shutdown")
+    project = {"name": "example_project"}
+    services = {SC.FLARE_SERVER: "server", SC.FLARE_PROJ_ADMIN: "admin@nvidia.com"}
+    error = JobFinishing("System shutdown was not sent; still archiving") if finishing else RuntimeError("real failure")
+    stop = MagicMock(side_effect=error)
+    provision = MagicMock()
+    monkeypatch.setattr(
+        sys, "argv", ["nvflare", "--format", "json", "poc", command] + (["--force"] if command != "stop" else [])
+    )
+    monkeypatch.setattr(poc_commands, "get_poc_workspace", lambda: str(workspace))
+    monkeypatch.setattr(poc_commands, "_get_active_startup_kit_id_safely", lambda: None)
+    monkeypatch.setattr(poc_commands, "setup_service_config", lambda _: (project, services))
+    monkeypatch.setattr(poc_commands, "is_poc_ready", lambda *_: True)
+    monkeypatch.setattr(poc_commands, "is_poc_running", lambda *_: True)
+    monkeypatch.setattr(poc_commands, "_stop_poc", stop)
+    monkeypatch.setattr(poc_commands, "prepare_poc_provision", provision)
+    monkeypatch.setattr(poc_commands, "_clean_poc_config", MagicMock())
+    monkeypatch.setattr(cli_output, "_output_format", "json")
+
+    with pytest.raises(SystemExit) as caught:
+        cli_mod.run("nvflare")
+
+    assert caught.value.code == (3 if finishing else 5)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error_code"] == ("JOB_FINISHING" if finishing else "INTERNAL_ERROR")
+    assert str(error) in payload["message"]
+    stop.assert_called_once()
+    provision.assert_not_called()
+    assert sentinel.exists()

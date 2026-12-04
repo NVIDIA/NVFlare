@@ -97,7 +97,7 @@ def audit_records(tmp_path, monkeypatch):
 
 
 def make_engine(manager):
-    return SimpleNamespace(job_def_manager=manager, new_context=lambda: nullcontext(object()))
+    return SimpleNamespace(job_def_manager=manager, lock=Lock(), new_context=lambda: nullcontext(object()))
 
 
 def make_job(status=RunStatus.FINISHED_COMPLETED.value):
@@ -467,7 +467,6 @@ def test_abort_request_after_server_exit_does_not_claim_dispatch(audit_records, 
     runner.abort_client_run = MagicMock()
     tracked_job = SimpleNamespace(job_id=JOB_ID, run_aborted=False)
     runner.running_jobs[JOB_ID] = tracked_job
-    runner._pending_client_outcomes[JOB_ID] = {"site-a"}
     engine.job_runner = runner
     fl_ctx = FLContext()
     fl_ctx.set_prop(ReservedKey.ENGINE, engine, private=True, sticky=False)
@@ -477,7 +476,6 @@ def test_abort_request_after_server_exit_does_not_claim_dispatch(audit_records, 
     JobCommandModule().abort_job(conn, ["abort_job", JOB_ID])
 
     assert tracked_job.run_aborted
-    assert runner._pending_client_outcomes[JOB_ID] == {"site-a"}
     engine.abort_app_on_server.assert_not_called()
     runner.abort_client_run.assert_not_called()
     [event] = records()
