@@ -148,6 +148,10 @@ install_dashboard_browser() {
 
 run_flower_runtime_tests() {
     # Flower pins older FastAPI, Starlette and Uvicorn than the dev extras install, so add it after the main run.
+    if ! "${PYTHON_BIN[@]}" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+        echo "Skipping Flower runtime tests: Flower requires Python 3.11 or later."
+        return 0
+    fi
     echo "Run Flower runtime tests..."
     "${PYTHON_BIN[@]}" -m pip install "${FLOWER_REQUIREMENT}" || return $?
     NVFLARE_REQUIRE_FLOWER_RUNTIME=1 "${PYTHON_BIN[@]}" -m pytest "${PYTEST_ARGS[@]}" \

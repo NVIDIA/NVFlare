@@ -59,7 +59,7 @@ without it. Flower pins older FastAPI, Starlette and Uvicorn than the developmen
 `ci/run_integration.sh fast` installs Flower after the main run and then runs this suite with
 `NVFLARE_REQUIRE_FLOWER_RUNTIME=1`, which turns a missing runtime into a failure. That run writes
 its results to `flower_runtime_test.xml`; `integration_test.xml` from the main run lists the suite as
-skipped.
+skipped. On Python older than 3.11 the runner prints a message and skips this phase.
 
 The slow suite includes XGBoost recipe tests that require the federated XGBoost wheel. CI installs it
 through `ci/run_integration.sh slow`. For direct local pytest runs, install the wheel from
