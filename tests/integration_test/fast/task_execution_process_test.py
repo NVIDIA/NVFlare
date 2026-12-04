@@ -1002,7 +1002,7 @@ def test_lazy_result_file_count_does_not_exhaust_descriptors(tmp_path):
     subprocess.run([sys.executable, "-c", script, str(tmp_path / "attempts")], check=True, timeout=30)
 
 
-def test_replacement_cj_reclaims_crash_left_upload_links(tmp_path):
+def test_replacement_cj_reclaims_crash_left_upload_links(tmp_path, isolated_fobs):
     torch = pytest.importorskip("torch")
     from nvflare.app_opt.pt.decomposers import TensorDecomposer
     from nvflare.fuel.utils import fobs
@@ -1016,7 +1016,9 @@ def test_replacement_cj_reclaims_crash_left_upload_links(tmp_path):
         from nvflare.fuel.utils import fobs
         from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore
         from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity
+        from nvflare.private.fed.utils.fed_utils import nvflare_fobs_initialize
 
+        nvflare_fobs_initialize()
         fobs.register(TensorDecomposer)
         store = FileTaskArtifactStore(sys.argv[1], lazy_result_tensors=True)
         identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
