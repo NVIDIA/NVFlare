@@ -26,7 +26,6 @@ if __name__ == "__main__":
 
     job = FedAvgJob(name="fedavg", n_clients=n_clients, num_rounds=num_rounds, initial_model=SimpleNetwork())
     receiver = MLflowReceiver(
-        tracking_uri="file:///tmp/nvflare/jobs/workdir/server/simulate_job/mlruns",
         kw_args={
             "experiment_name": "nvflare-fedavg-experiment",
             "run_name": "nvflare-fedavg-with-mlflow",

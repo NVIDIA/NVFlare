@@ -6,6 +6,57 @@ Migration Guide
 
 This guide covers API and configuration changes when upgrading between FLARE releases.
 
+Tracking Backend Approval on the 2.7 Branch
+===========================================
+
+Review the changes below if your jobs use MLflow, Weights & Biases, or custom
+container streaming. Container streams now support only exact ``dict``,
+``list``, ``set``, and ``collections.OrderedDict`` values. Convert custom
+container subclasses to one of these types before sending or registration.
+See the :github_nvflare_link:`streaming guide
+<examples/advanced/streaming/README.md>` for the supported wire types.
+
+MLflow Tracking Backend by Site
+-------------------------------
+
+Jobs that previously supplied an external ``tracking_uri`` must use an endpoint
+approved by the receiving site's administrator. Configure one endpoint per
+receiving site in its canonical ``local/resources.json`` or its
+``resources.json.default`` fallback:
+
+.. code-block:: json
+
+   {
+     "mlflow_tracking_uri": "https://mlflow.example.com"
+   }
+
+The job author enables tracking with
+``add_experiment_tracking(recipe, "mlflow")``. An older job with the exact configured URI remains
+valid; a different URI fails during receiver initialization. Without a site
+endpoint, omit ``tracking_uri`` to use job-local SQLite; the database and
+artifacts stay inside the job results. Every FileStore backend, including one
+under the job results, requires site approval. If your MLflow version requires
+FileStore opt-in, set
+``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process.
+
+A job-local run using MLflow's built-in ``Default`` experiment may point to
+artifacts outside the job and be rejected. Use a named experiment; the
+receiver's default name is ``FLARE FL Experiment``. See
+:doc:`programming_guide/experiment_tracking/experiment_tracking_apis`
+for the configuration and storage rules.
+
+Weights & Biases Backend Approval
+---------------------------------
+
+Jobs using ``WandBReceiver`` with a custom ``wandb_args.settings.base_url``
+require receiving-site approval unless the URL matches that site's
+``WANDB_BASE_URL``. When that variable is unset, the receiver uses the saved
+global W&B host, with the cloud endpoint as the final default. Add trusted URLs
+to ``wandb_base_urls`` in the receiving site's canonical ``local/resources.json``
+or its default fallback. Apply this at every site running the receiver, including
+client-side tracking. Job settings cannot provide proxy overrides or disable TLS
+verification. See :ref:`experiment_tracking_log_writer` for configuration.
+
 Upgrading from 2.7.0/2.7.1 to 2.7.2
 ======================================
 
