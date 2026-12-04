@@ -141,6 +141,48 @@ def test_preflight_rejects_identity_tokens_before_http(context, monkeypatch):
     post.assert_not_called()
 
 
+def test_preflight_does_not_use_hostname_key_for_custom_port(context, monkeypatch, tmp_path):
+    key = "a" * 40
+    netrc_file = tmp_path / "netrc"
+    netrc_file.write_text(f"machine tracking.example\n login user\n password {key}\n")
+    netrc_file.chmod(0o600)
+    monkeypatch.setenv("NETRC", str(netrc_file))
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    post = MagicMock()
+    monkeypatch.setattr(subject.requests, "post", post)
+
+    # Requests finds the hostname entry, but the SDK does not use it for
+    # a backend with an explicit nondefault port.
+    assert subject.requests.utils.get_netrc_auth("https://tracking.example:8443") is not None
+    with pytest.raises(ValueError, match="No W&B API key"):
+        subject._verify_backend("https://tracking.example:8443")
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "netrc_setting, filename",
+    [("~/credentials.netrc", "credentials.netrc"), (None, "_netrc")],
+)
+def test_preflight_uses_sdk_netrc_path(context, monkeypatch, tmp_path, netrc_setting, filename):
+    key = "a" * 40
+    netrc_file = tmp_path / filename
+    netrc_file.write_text(f"machine tracking.example:8443\n login user\n password {key}\n")
+    netrc_file.chmod(0o600)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("WANDB_API_KEY", raising=False)
+    if netrc_setting:
+        monkeypatch.setenv("NETRC", netrc_setting)
+    else:
+        monkeypatch.delenv("NETRC", raising=False)
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"data": {"viewer": {"id": "user"}}}
+    post = MagicMock(return_value=response)
+    monkeypatch.setattr(subject.requests, "post", post)
+
+    subject._verify_backend("https://tracking.example:8443")
+    assert post.call_args.kwargs["auth"] == ("api", key)
+
+
 @pytest.mark.parametrize("default", [False, True])
 def test_operator_approval_accepts_exact_backend_and_sdk_settings_objects(context, default):
     approve(context, ["https://tracking.example/"], default=default)

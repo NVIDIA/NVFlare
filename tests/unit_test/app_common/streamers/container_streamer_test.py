@@ -132,7 +132,7 @@ def test_retriever_rejects_unsupported_container_at_registration():
         (ProcessType.SERVER_PARENT, True, "relay.source.job"),
     ],
 )
-def test_legacy_container_rejection_completes_only_its_retrieval_from_the_expected_peer(
+def test_legacy_container_rejection_cannot_complete_waiter_from_unverified_origin(
     process_type, custom_route, expected_origin
 ):
     engine = Mock(spec=ClientRunManager)
@@ -204,9 +204,9 @@ def test_legacy_container_rejection_completes_only_its_retrieval_from_the_expect
     engine.send_aux_request.side_effect = send_aux_request
     try:
         retriever.handle_event(EventType.START_RUN, fl_ctx)
-        result = retriever.retrieve_container("source", fl_ctx, timeout=0.5, name="model")
-        assert result == (ReturnCode.UNSUPPORTED_CONTAINER_TYPE, None)
-        assert waiter_ready == [False, False, False, True]
+        result = retriever.retrieve_container("source", fl_ctx, timeout=0.01, name="model")
+        assert result == (ReturnCode.TIMEOUT, None)
+        assert waiter_ready == [False, False, False, False]
         assert stream_replies == [ReturnCode.EXECUTION_EXCEPTION] * 4
         assert not retriever.tx_table
         assert not streamer.tx_table
