@@ -20,7 +20,7 @@
    the result only if that client's outcome is still pending, the SJ result is not closed, and no failure
    or abort has been applied before it.
 3. An applied failure or abort is never lost afterwards: not when the SJ later reports success, when
-   startup finishes, when optional statistics validation ends, or when cancellation finishes.
+   startup succeeds, when optional statistics validation ends, or when cancellation finishes.
 4. An outcome that is not applied resolves that client's pending slot and nothing else. A missing outcome
    never changes the result.
 5. An operator abort decides the result if it arrives while the SJ is running or while the job is still
@@ -28,6 +28,8 @@
    changes.
 6. Without an applied failure or abort, the result is the SJ's own: an error report or a non-zero exit is
    a failure, otherwise the job completed.
+7. A job whose startup fails is published as failed to run, or as aborted if an operator abort or an
+   unsafe-component refusal was applied first. No other client outcome changes that.
 
 Each test starts real handlers on worker threads and lets exactly one of them advance at a time, from one
 pause point to the next. Pause points are the calls a handler makes outside the lifecycle locks: optional
@@ -49,7 +51,7 @@ from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
-from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
+from nvflare.private.defs import ERROR_MSG_PREFIX, CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
 from nvflare.private.fed.server import job_runner as job_runner_module
 from nvflare.private.fed.server import server_engine as server_engine_module
 from nvflare.private.fed.server.fed_server import FederatedServer
@@ -72,11 +74,13 @@ FAILURE_STATUS = {
 
 
 def status_required_by_rule(events):
-    closed = sj_failed = aborted = False
+    closed = sj_failed = aborted = refused_as_unsafe = False
     applied_failure = None
     pending = set(SITES)
     for kind, *detail in events:
-        if kind == "sj_report":
+        if kind == "start_failed":
+            return RunStatus.FINISHED_ABORTED if aborted or refused_as_unsafe else RunStatus.FAILED_TO_RUN
+        elif kind == "sj_report":
             closed = True
             sj_failed = sj_failed or detail[0]
         elif kind == "sj_exit":
@@ -92,6 +96,7 @@ def status_required_by_rule(events):
             pending.discard(site)
             if applies and code in FAILURE_STATUS:
                 applied_failure = FAILURE_STATUS[code]
+                refused_as_unsafe = code == ProcessExitCode.UNSAFE_COMPONENT
     if aborted:
         return RunStatus.FINISHED_ABORTED
     if applied_failure:
@@ -179,6 +184,8 @@ class Interleaver:
         for operation in self.operations:
             if operation.thread is not None:
                 operation.thread.join(STEP_TIMEOUT)
+                if operation.thread.is_alive():
+                    pytest.fail(f"{operation.name} never finished, steps so far: {self.steps}")
             if operation.error is not None:
                 self.problems.append(f"{operation.name} raised {operation.error!r}")
         return taken
@@ -193,6 +200,7 @@ class Federation:
         self.statuses = []
         self.replies = []
         self.finishing = False
+        self.start_fails = False
         self.now = 0.0
 
         self.clients = {
@@ -258,7 +266,9 @@ class Federation:
     def _wait_for_start_replies(self, *_args):
         self.interleaver.pause("start_replies")
         self.runner.ask_to_stop = True
-        reply = Message(topic="start", body="")
+        if self.start_fails:
+            self.events.append(("start_failed",))
+        reply = Message(topic="start", body=f"{ERROR_MSG_PREFIX}: cannot start" if self.start_fails else "")
         reply.set_header(MsgHeader.RETURN_CODE, ReturnCode.OK)
         return [ClientReply(client.token, client.name, None, reply) for client in self.clients.values()]
 
@@ -325,7 +335,8 @@ class Federation:
     def problems(self):
         found = list(self.interleaver.problems)
         expected = status_required_by_rule(self.events)
-        if self.statuses != [RunStatus.DISPATCHED, RunStatus.RUNNING, expected]:
+        running = [] if self.start_fails else [RunStatus.RUNNING]
+        if self.statuses != [RunStatus.DISPATCHED, *running, expected]:
             found.append(f"published {[s.value for s in self.statuses]}, the rule requires {expected.value}")
         if any(code != F3ReturnCode.OK for code in self.replies):
             found.append(f"client outcome replies were {self.replies}")
@@ -412,9 +423,11 @@ def test_client_outcome_against_server_job_end(explore, code, report, exit_code)
     assert not broken, describe(broken)
 
 
+@pytest.mark.parametrize("start_fails", [False, True])
 @pytest.mark.parametrize("code", CLIENT_CODES)
-def test_client_outcome_while_startup_waits_for_start_replies(explore, code):
+def test_client_outcome_while_startup_waits_for_start_replies(explore, code, start_fails):
     def operations(federation):
+        federation.start_fails = start_fails
         startup = federation.interleaver.add("startup", federation.start_job)
         federation.interleaver.add(
             "client",
