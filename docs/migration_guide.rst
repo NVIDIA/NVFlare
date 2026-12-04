@@ -27,6 +27,44 @@ Verify with ``nvflare system version``. Leftover 2.9 peers are rejected before
 endpoint attachment and cannot replace a 2.10 connection. This procedure
 includes a server outage and does not resume running jobs across the upgrade.
 
+MLflow Tracking Backend by Study
+--------------------------------
+
+In 2.9 a job might use ``add_experiment_tracking(recipe, "mlflow",
+{"tracking_uri": "https://mlflow.example.com"})``. To migrate that job to 2.10,
+the site administrator adds one endpoint for the job's study in the receiving
+site's ``local/resources.json`` or its ``resources.json.default`` fallback.
+
+.. code-block:: json
+
+   {
+     "mlflow_study_tracking_uris": {
+       "cardiology": "https://mlflow.example.com"
+     }
+   }
+
+The job author enables tracking with ``add_experiment_tracking(recipe, "mlflow")``
+and submits the job under the ``cardiology`` study. The receiver automatically
+uses the endpoint for that study. An older job that still supplies the exact
+configured URI works as before. A conflicting URI produces an initialization
+error before the receiver opens an MLflow client. A study without an endpoint
+uses job-local SQLite by default.
+
+If a job selects MLflow's built-in ``Default`` experiment and its artifact
+location is outside the job, the receiver reports an initialization error.
+To use job-local tracking, set ``kw_args["experiment_name"]`` to a new
+experiment name such as ``training``, or omit that option to use the
+NVFlare-generated name.
+
+Jobs that previously specified a FileStore URI can use job-local SQLite by
+omitting the URI, or continue using FileStore when the operator configures it
+for the study. For MLflow versions that require a FileStore opt-in, such as
+3.15.1, set ``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's
+environment. A configured backend controls its artifact destination.
+
+See :doc:`programming_guide/experiment_tracking/experiment_tracking_apis` for
+operator configuration and job-local storage rules.
+
 Weights & Biases Backend Approval
 ---------------------------------
 

@@ -1,0 +1,20 @@
+Resources recorded for finalized jobs in study cancer-research.
+Whole-job totals for jobs started at or after 2026-10-01T00:00:00+00:00 and before 2026-11-01T00:00:00+00:00.
+Jobs: 2 found | 1 with data | 0 without data | 1 not finalized
+
+Visible capacity over time
+Each execution contributes its visible capacity multiplied by its duration.
+
+synthetic-capacity-normal  Synthetic capacity contract example  [FINISHED:COMPLETED]
+  Visible: CPU 6.69 core-h | RAM 13.38 GiB-h | GPU 0.33 GPU-h
+  CPU work 300 core-s | Payload sent 3 GiB | Payload received 3 GiB
+synthetic-running  Synthetic running job  [RUNNING]
+  — not finalized (excluded)
+
+Visible capacity over time totals
+  CPU 6.69 core-h | RAM 13.38 GiB-h | GPU 0.33 GPU-h
+
+Recorded CPU work and payload traffic totals
+  CPU work 300 core-s | Payload sent 3 GiB | Payload received 3 GiB
+
+* = incomplete; — = unavailable.
