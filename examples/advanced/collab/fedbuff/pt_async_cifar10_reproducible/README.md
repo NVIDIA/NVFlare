@@ -39,39 +39,7 @@ python -m pip install -r requirements.txt
 For other installation options, see the
 [NVFlare installation guide](https://nvflare.readthedocs.io/en/main/installation.html).
 
-## Run the example
-
-Download CIFAR-10, then run a short replay:
-
-```bash
-./prepare_data.sh
-python job.py --num-rounds 1 --aggregation-epochs 1
-```
-
-| Setting | Default |
-| --- | --- |
-| Physical simulator clients | 2 |
-| Logical clients (CIFAR shards) | 8 |
-| Logical assignments in flight (`--concurrency`) | All shards (8) |
-| Buffer size | 4 |
-| Minimum open slots | 1 |
-| Global publications (`--num-rounds`) | 100 |
-| Plan mode | `fixed` |
-| Device | `cpu` |
-| Workspace root | `/tmp/nvflare/collab` |
-
-The CLI prepares eight logical CIFAR shards by default and runs them on two
-physical simulator clients with eight logical assignments in flight. The
-fixed plan swaps the first two accepted IDs; later IDs are accepted in order.
-
-The FedBuff workflow writes `simulation_plan.json`, `assignments.jsonl`, `dispatch.jsonl`,
-`accepted.jsonl`, retained `models/` and `results/`, and `run.jsonl`
-under `<workspace-root>/<job>/server/simulate_job/simulation/`. Timed runs
-also write `phases.jsonl`. The CIFAR observer writes model snapshots,
-accuracy history, TensorBoard data, and `final_model/global_model.pt` in
-the server run directory.
-
-## Code structure
+## Code Structure
 
 ```text
 pt_async_cifar10_reproducible/
@@ -89,7 +57,25 @@ pt_async_cifar10_reproducible/
 The folder includes its CIFAR model, data splitter, evaluator, and trainer so
 the catalog download works independently of the basic example.
 
-## Client-side workflow
+## Data
+
+This example uses the [CIFAR-10](https://www.cs.toronto.edu/~kriz/cifar.html)
+dataset, downloaded to `/tmp/cifar10` by the preparation step. `job.py` splits
+it into Dirichlet shards, one per logical client: eight by default
+(`--num-logical-clients`), with alpha 0.5 (`--alpha`) and split seed 0
+(`--split-seed`), under `/tmp/cifar10_splits/`. The trainer selects a shard by
+logical client name, so the same logical client trains on the same shard
+whichever physical worker runs it.
+
+## Model
+
+The example trains the same ModerateCNN as the
+[basic example](../pt_async_cifar10/README.md#model), defined in
+[`model.py`](model.py). `Cifar10ModelLoader` in
+[`async_aggregator.py`](async_aggregator.py) creates the initial weights from
+`--setup-seed`.
+
+## Client Code
 
 The trainer accepts the plan's per-assignment seed, selects data by logical
 client name, and creates a fresh loader and optimizer for each assignment. Its
@@ -127,7 +113,7 @@ logical assignment. It differs from the basic example's persistent per-site
 optimizer and cosine scheduler. The learning rate here follows a deterministic
 assignment-index cosine schedule.
 
-## Server-side workflow
+## Job Recipe Code
 
 From the example folder:
 
@@ -142,12 +128,59 @@ run = recipe.execute(FedBuffSimEnv(num_clients=2, simulation_plan=make_plan(args
 ```
 
 `make_recipe()` builds a standard `FedBuffRecipe` with the trainer,
-`Cifar10ModelLoader`, `Cifar10Observer` and `PTModelOps`. `make_plan()`
+`Cifar10ModelLoader`, `Cifar10Observer` and `PTModelOps`. `FedBuffRecipe`
+provides the server workflow, so the example needs no custom server code; see
+the [basic example](../pt_async_cifar10/README.md#job-recipe-code) for its steps. `make_plan()`
 supplies `num_rounds * buffer_size` logical assignments and training seeds. The
 fixed order is compatible with the active logical-client rule: a client is
 assigned again only after its earlier result is accepted.
 
-## Customize the run
+## Prepare Data
+
+Download CIFAR-10 to `/tmp/cifar10`:
+
+```bash
+./prepare_data.sh
+```
+
+Prepare the data once before the run, so simulated clients do not download it
+at the same time. `job.py` then creates the logical client shards described
+under [Data](#data).
+
+## Run Job
+
+After preparing the data, run a short replay:
+
+```bash
+python job.py --num-rounds 1 --aggregation-epochs 1
+```
+
+| Setting | Default |
+| --- | --- |
+| Physical simulator clients | 2 |
+| Logical clients (CIFAR shards) | 8 |
+| Logical assignments in flight (`--concurrency`) | All shards (8) |
+| Buffer size | 4 |
+| Minimum open slots | 1 |
+| Global publications (`--num-rounds`) | 100 |
+| Plan mode | `fixed` |
+| Device | `cpu` |
+| Workspace root | `/tmp/nvflare/collab` |
+
+The CLI prepares eight logical CIFAR shards by default and runs them on two
+physical simulator clients with eight logical assignments in flight. The
+fixed plan swaps the first two accepted IDs; later IDs are accepted in order.
+
+## Output
+
+The FedBuff workflow writes `simulation_plan.json`, `assignments.jsonl`, `dispatch.jsonl`,
+`accepted.jsonl`, retained `models/` and `results/`, and `run.jsonl`
+under `<workspace-root>/<job>/server/simulate_job/simulation/`. Timed runs
+also write `phases.jsonl`. The CIFAR observer writes model snapshots,
+accuracy history, TensorBoard data, and `final_model/global_model.pt` in
+the server run directory.
+
+## Customize the Run
 
 See all options:
 
@@ -169,7 +202,7 @@ batches, with one virtual unit each for download, training, and upload.
 `--horizon 2` stops before the first upload; the observer still saves the
 initial model as the final model. All started physical calls are drained.
 
-## Export a deployable job
+## Export and Deploy
 
 From this directory:
 
@@ -196,7 +229,7 @@ across library versions, or restart recovery. See the
 [simulation guide](../../../../../docs/user_guide/data_scientist_guide/reproducible_simulation.rst)
 for the exact replay boundary.
 
-## Next steps
+## Next Steps
 
 The [NumPy replay example](../numpy_async_reproducible/README.md) shows the
 same plans without a dataset, and the

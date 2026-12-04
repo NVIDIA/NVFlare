@@ -1,7 +1,8 @@
 # Small FedBuffRecipe example
 
 This NumPy example adds a constant local delta using buffered asynchronous
-training. It requires no dataset, PyTorch, or KD components.
+training with the Collab API and `FedBuffRecipe`. It requires no dataset,
+PyTorch, or KD components.
 
 ## Install
 
@@ -27,28 +28,7 @@ cd examples/advanced/collab/fedbuff/numpy_async
 The example has no other dependencies. For other installation options, see the
 [NVFlare installation guide](https://nvflare.readthedocs.io/en/main/installation.html).
 
-## Run the example
-
-From this directory:
-
-```bash
-python job.py --num-clients 2 --num-rounds 4 --buffer-size 2
-```
-
-| Setting | Default |
-| --- | --- |
-| Simulated clients (and concurrent assignments) | 2 |
-| Global publications (`--num-rounds`) | 4 |
-| Buffer size | 2 |
-| Minimum open slots | 1 |
-
-`--num-rounds` counts global publications; clients may remain in flight across
-rounds. Results use the normal Collab run result mechanism. Each successful run
-saves `schedule.json` and `final_weights.npy` in the server run directory under
-`/tmp/nvflare/simulation/numpy_async`. Actual arrival order depends on execution
-timing.
-
-## Code structure
+## Code Structure
 
 ```text
 numpy_async/
@@ -56,10 +36,24 @@ numpy_async/
 └── README.md
 ```
 
-## Client-side workflow
+The client, model components, and recipe are all in [`job.py`](job.py); the
+sections below name the part of that file they show.
 
-`ArrayClient` returns the standard `(model, metrics, metadata)` tuple. This is
-its published method from [`job.py`](job.py):
+## Model
+
+The model is a dictionary with one NumPy array. `ArrayModelLoader` in `job.py`
+supplies the initial weights, and `NumpyModelOps` handles arithmetic:
+
+```python
+class ArrayModelLoader:
+    def load_model(self):
+        return {"weights": np.zeros(3, dtype=np.float32)}
+```
+
+## Client Code
+
+`ArrayClient` in `job.py` returns the standard `(model, metrics, metadata)` tuple
+from its published method:
 
 ```python
 class ArrayClient:
@@ -74,11 +68,10 @@ class ArrayClient:
         return updated, {}, metadata
 ```
 
-## Server-side workflow
+## Job Recipe Code
 
-`ArrayModelLoader` supplies initial weights and `ArrayObserver` records results.
-`FedBuffRecipe` handles assignments, versions, buffering, and lifecycle;
-`NumpyModelOps` handles arithmetic:
+`make_recipe()` in `job.py` builds the recipe, and `main()` runs it with
+`SimEnv`:
 
 ```python
 recipe = FedBuffRecipe(
@@ -96,7 +89,38 @@ recipe = FedBuffRecipe(
 run = recipe.execute(SimEnv(num_clients=num_clients))
 ```
 
-## Customize the run
+`FedBuffRecipe` provides the server workflow, so the example needs no custom
+server code. It handles assignments, versions, buffering, and lifecycle;
+`ArrayObserver` records results. See
+[the FedBuff recipe guide](../../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst) for independent
+imports, observer hooks, weighting, transformations, and failure behavior.
+
+## Run Job
+
+From this directory:
+
+```bash
+python job.py --num-clients 2 --num-rounds 4 --buffer-size 2
+```
+
+| Setting | Default |
+| --- | --- |
+| Simulated clients (and concurrent assignments) | 2 |
+| Global publications (`--num-rounds`) | 4 |
+| Buffer size | 2 |
+| Minimum open slots | 1 |
+
+`--num-rounds` counts global publications; clients may remain in flight across
+rounds.
+
+## Output
+
+Results use the normal Collab run result mechanism. Each successful run saves
+`schedule.json` and `final_weights.npy` in the server run directory under
+`/tmp/nvflare/simulation/numpy_async`. Actual arrival order depends on execution
+timing.
+
+## Customize the Run
 
 See all options:
 
@@ -105,11 +129,9 @@ python job.py --help
 ```
 
 `--num-clients`, `--num-rounds`, `--buffer-size` and `--min-open-slots` set the
-corresponding `FedBuffRecipe` arguments. See
-[the FedBuff recipe guide](../../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst) for independent
-imports, observer hooks, weighting, transformations, and failure behavior.
+corresponding `FedBuffRecipe` arguments.
 
-## Export a deployable job
+## Export and Deploy
 
 From this directory:
 
@@ -119,7 +141,7 @@ python -c "from job import make_recipe; make_recipe().export('/tmp/nvflare/jobs/
 
 The exported job is written under `/tmp/nvflare/jobs/job_config/numpy_async`.
 
-## Next steps
+## Next Steps
 
 For fixed acceptance, virtual timing and isolated seed streams, use the separate
 [reproducible NumPy example](../numpy_async_reproducible/README.md).

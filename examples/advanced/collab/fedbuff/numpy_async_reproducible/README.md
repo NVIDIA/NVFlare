@@ -38,38 +38,7 @@ The example has no other dependencies; only the optional
 installation options, see the
 [NVFlare installation guide](https://nvflare.readthedocs.io/en/main/installation.html).
 
-## Run the example
-
-From this directory:
-
-```bash
-python job.py --num-clients 2 --run-seed 10
-```
-
-| Setting | Default |
-| --- | --- |
-| Physical simulator clients | 2 |
-| Run seed | 10 |
-| Plan mode | `fixed` |
-| Logical assignments | 4 (`alice`, `bob`, `bob`, `alice`) |
-| Acceptance order | `[1, 0, 2, 3]` |
-| Workspace root | `/tmp/nvflare/collab` |
-
-The run uses four logical assignments with acceptance order `[1, 0, 2, 3]`. It
-starts with `alice` and `bob`; `bob` is assigned again only after `bob`'s first
-result is accepted, and likewise for `alice`. This preserves the
-active-logical-client eligibility rule even when one physical worker executes
-both clients.
-
-The FedBuff workflow saves the plan as `simulation_plan.json` and writes `assignments.jsonl`,
-`dispatch.jsonl`, `accepted.jsonl`, retained `models/` and `results/`, and
-`run.jsonl` under
-`<workspace-root>/collab_numpy_async_reproducible/server/simulate_job/simulation/`.
-Timed runs also write `phases.jsonl`. The observer saves `final_weights.npy` in
-the server run directory. Use a fresh workspace root for independent runs.
-These artifacts are run evidence; they are not restart checkpoints.
-
-## Code structure
+## Code Structure
 
 ```text
 numpy_async_reproducible/
@@ -81,7 +50,14 @@ numpy_async_reproducible/
 └── README.md
 ```
 
-## Client-side workflow
+## Model
+
+The model is a dictionary of NumPy arrays. `NumpyModelLoader` in
+[`components.py`](components.py) supplies the initial weights, and
+`NumpyModelOps` in [`model.py`](model.py) handles model arithmetic. The NumPy
+model operations are example code and can be replaced for another task.
+
+## Client Code
 
 `SeededNumpyClient.train()` in [`components.py`](components.py) applies the
 supplied plan seed; without a plan it derives the same seed locally:
@@ -120,7 +96,7 @@ class SeededNumpyClient:
 and logical name. A client with persistent data or optimizer state must separate
 or reset it by logical name.
 
-## Server-side workflow
+## Job Recipe Code
 
 The complete program is in [job.py](job.py). Its essential wiring, run from the
 example folder, is:
@@ -134,12 +110,47 @@ run = recipe.execute(FedBuffSimEnv(num_clients=2, simulation_plan=make_plan(run_
 ```
 
 `make_recipe()` builds a `FedBuffRecipe` with the client, `NumpyModelLoader`,
-`FinalWeightsObserver` and `NumpyModelOps`. The NumPy model operations are
-example code and can be replaced for another task. `make_plan()` lists logical
+`FinalWeightsObserver` and `NumpyModelOps`. `FedBuffRecipe` provides the server
+workflow, so the example needs no custom server code; the
+[FedBuff recipe guide](../../../../../docs/user_guide/data_scientist_guide/fedbuff_recipe.rst)
+describes it. `make_plan()` lists logical
 names, acceptance IDs, and per-assignment training seeds. The recipe and plan
 can be imported independently for experiments.
 
-## Customize the run
+## Run Job
+
+From this directory:
+
+```bash
+python job.py --num-clients 2 --run-seed 10
+```
+
+| Setting | Default |
+| --- | --- |
+| Physical simulator clients | 2 |
+| Run seed | 10 |
+| Plan mode | `fixed` |
+| Logical assignments | 4 (`alice`, `bob`, `bob`, `alice`) |
+| Acceptance order | `[1, 0, 2, 3]` |
+| Workspace root | `/tmp/nvflare/collab` |
+
+The run uses four logical assignments with acceptance order `[1, 0, 2, 3]`. It
+starts with `alice` and `bob`; `bob` is assigned again only after `bob`'s first
+result is accepted, and likewise for `alice`. This preserves the
+active-logical-client eligibility rule even when one physical worker executes
+both clients.
+
+## Output
+
+The FedBuff workflow saves the plan as `simulation_plan.json` and writes `assignments.jsonl`,
+`dispatch.jsonl`, `accepted.jsonl`, retained `models/` and `results/`, and
+`run.jsonl` under
+`<workspace-root>/collab_numpy_async_reproducible/server/simulate_job/simulation/`.
+Timed runs also write `phases.jsonl`. The observer saves `final_weights.npy` in
+the server run directory. Use a fresh workspace root for independent runs.
+These artifacts are run evidence; they are not restart checkpoints.
+
+## Customize the Run
 
 See all options:
 
@@ -163,7 +174,7 @@ delays on a virtual clock. In timed mode, `make_plan()` replaces acceptance IDs
 with starts, delay profiles, and a horizon. Its horizon is 8, after all four
 planned uploads.
 
-## Export a deployable job
+## Export and Deploy
 
 From this directory:
 
@@ -190,7 +201,7 @@ every GPU used explicitly. Recreate loader workers when assignment seeds change.
 These helpers do not guarantee deterministic kernels or equality across
 devices and software versions.
 
-## Next steps
+## Next Steps
 
 The [reproducible simulation guide](../../../../../docs/user_guide/data_scientist_guide/reproducible_simulation.rst)
 describes plan validation, timing, evidence, and determinism limits. The
