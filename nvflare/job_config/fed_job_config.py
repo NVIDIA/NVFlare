@@ -13,16 +13,13 @@
 # limitations under the License.
 import ast
 import builtins
-import functools
 import inspect
 import json
 import os
 import shutil
 import sys
-import sysconfig
 import uuid
 from enum import Enum
-from site import getsitepackages, getusersitepackages
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import Dict, List
 
@@ -487,14 +484,6 @@ class FedJobConfig:
     def _resolved_path(path):
         return os.path.normcase(os.path.realpath(os.path.abspath(path)))
 
-    @staticmethod
-    @functools.cache
-    def _installed_package_roots():
-        roots = [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
-        roots.extend(getsitepackages())
-        roots.append(getusersitepackages())
-        return frozenset(FedJobConfig._resolved_path(root) for root in roots if root)
-
     @classmethod
     def _is_path_within(cls, path, root):
         path = cls._resolved_path(path)
@@ -577,7 +566,7 @@ class FedJobConfig:
         source_file, source_root = self._validate_source_path(source_file, source_root)
 
         package = module_parts[0]
-        if package in FL_PACKAGES or package in self.app_packages or source_root in self._installed_package_roots():
+        if package in FL_PACKAGES or package in self.app_packages:
             return
 
         if os.path.basename(source_file) == "__init__.py":
