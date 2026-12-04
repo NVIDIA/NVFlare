@@ -159,12 +159,54 @@ class BLIPLoRAModel(torch.nn.Module):
     """LoRA-wrapped BLIP-VQA model for NVFlare server-side model initialization.
 
     Delegates to BLIPBackend so the LoRA configuration is defined in one place.
+    When ``lora_only=True``, only LoRA weights (and when ``include_lora_a=False``,
+    only ``lora_B`` weights) are exposed in ``state_dict()`` to halve communication
+    payload under Shared-LoRA-A federation.
     """
 
-    def __init__(self, model_name_or_path: str = "", lora_r: int = 16, lora_alpha: int = 32, lora_dropout: float = 0.1):
+    def __init__(
+        self,
+        model_name_or_path: str = "",
+        lora_r: int = 16,
+        lora_alpha: int = 32,
+        lora_dropout: float = 0.1,
+        lora_only: bool = False,
+        include_lora_a: bool = True,
+    ):
         super().__init__()
+        self.lora_only = bool(lora_only)
+        self.include_lora_a = bool(include_lora_a)
         model, _ = BLIPBackend().build_model_and_processor(model_name_or_path, lora_r, lora_alpha, lora_dropout, "cpu")
-        self.model = model
+        if self.lora_only:
+            self._lora_state = {}
+            for name, param in model.named_parameters():
+                if "lora_" not in name:
+                    continue
+                if not self.include_lora_a and "lora_A" in name:
+                    continue
+                self._lora_state["model." + name] = param.detach().cpu().to(torch.float32).clone()
+            self.model = None
+        else:
+            self._lora_state = None
+            self.model = model
+
+    def state_dict(self, *args, destination=None, prefix="", keep_vars=False):  # type: ignore[override]
+        if self._lora_state is not None:
+            out = {} if destination is None else destination
+            for k, v in self._lora_state.items():
+                out[prefix + k] = v.clone()
+            return out
+        return super().state_dict(*args, destination=destination, prefix=prefix, keep_vars=keep_vars)
+
+    def load_state_dict(self, state_dict, strict: bool = True, assign: bool = False):  # type: ignore[override]
+        if self._lora_state is not None:
+            for k, v in state_dict.items():
+                tensor = torch.from_numpy(v) if not isinstance(v, torch.Tensor) else v
+                self._lora_state[k] = tensor.detach().cpu().to(torch.float32).clone()
+            return torch.nn.modules.module._IncompatibleKeys([], [])
+        return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
     def forward(self, **kwargs):
+        if self.model is None:
+            raise NotImplementedError("BLIPLoRAModel(lora_only=True) is a LoRA-only server state container.")
         return self.model(**kwargs)
