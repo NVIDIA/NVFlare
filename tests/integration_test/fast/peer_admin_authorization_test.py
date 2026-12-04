@@ -51,6 +51,11 @@ from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provision import prepare_project
 from nvflare.lighter.provisioner import Provisioner
 from nvflare.private.defs import CellChannel, RequestHeader
+from tests.evaluation_audit_test_utils import (
+    EVALUATION_LEARNER_PATH,
+    assert_evaluation_audit_records,
+    install_evaluation_audit_learner,
+)
 from tests.peer_admin_test_utils import _write_json
 from tests.process_test_utils import OwnedProcesses
 from tests.task_audit_test_utils import MODEL_SOURCE_VALUE, RESULT_MARKER, TASK_MARKER
@@ -137,6 +142,7 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, monkeypatch
             ]
         )
         config["components"].append({"id": "probe", "path": "tests.peer_admin_test_utils.PeerAdminProbe", "args": args})
+        config["class_allow_list"].append(EVALUATION_LEARNER_PATH)
         path.write_text(json.dumps(config))
 
     owner = OwnedProcesses()
@@ -405,6 +411,7 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, monkeypatch
             }
         )
         config_path.write_text(json.dumps(config))
+        install_evaluation_audit_learner(config_path, config)
         job_id = admin.submit_job(str(job))
         for name in ("site-1", "site-2"):
             wait_for(lambda name=name: (children / f"{name}.json").exists())
@@ -482,6 +489,11 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, monkeypatch
                     name: [json.loads(line) for line in path.read_text().splitlines()]
                     for name, path in job_audit_paths.items()
                 }
+                if not all(
+                    any(event.get("action") == "evaluation.execution.returned" for event in records[name])
+                    for name in ("site-1", "site-2")
+                ):
+                    return None
             except (FileNotFoundError, json.JSONDecodeError):
                 # A different process may be finishing its last append/flush.
                 return None
@@ -507,7 +519,7 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, monkeypatch
                 assert set(event) <= {"event_id", "reference", "timestamp", "user", "action", "job", "scope", "message"}
                 assert all(isinstance(value, str) for value in event.values()), event
                 assert event["timestamp"].endswith("+00:00"), event
-                if event.get("action", "").startswith(("task.", "workflow.")):
+                if event.get("action", "").startswith(("task.", "workflow.", "evaluation.")):
                     assert event["job"] == job_id, event
                     assert event["user"] == "unknown", event
                     serialized = json.dumps(event)
@@ -525,7 +537,7 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, monkeypatch
         records_by_site = {name: {event["event_id"]: event for event in events} for name, events in job_records.items()}
         for name, events in job_records.items():
             for event in events:
-                if event.get("action", "").startswith(("task.", "workflow.")) and event.get("reference"):
+                if event.get("action", "").startswith(("task.", "workflow.", "evaluation.")) and event.get("reference"):
                     assert event["reference"] in records_by_site[name], event
 
         server_job_audit = job_records["localhost"]
@@ -659,6 +671,8 @@ def test_enrolled_peer_cannot_read_client_file(tmp_path, with_relay, monkeypatch
         summary["task_workflow_audit_records"] = (
             "verified job-process records, legacy references and private payload exclusion"
         )
+        assert_evaluation_audit_records(job_records, _one_task_record)
+        summary["evaluation_audit_records"] = "verified both clients' execution and the server's result handling"
         for name in ("site-1", "site-2"):
             notifications = [json.loads(line) for line in (evidence[name] / "received.jsonl").read_text().splitlines()]
             prefix = "relay-1." if with_relay else ""
