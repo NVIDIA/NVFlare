@@ -17,8 +17,10 @@
 import json
 import os
 import stat
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import quote, unquote
 
 import pytest
 
@@ -69,7 +71,8 @@ def _controller(job):
 
 
 def _plan_prop(job):
-    return (_controller(job).props or {}).get(SIMULATION_PLAN_PROP)
+    value = (_controller(job).props or {}).get(SIMULATION_PLAN_PROP)
+    return value and unquote(value)
 
 
 def _exported_plan_props(job_dir):
@@ -108,7 +111,7 @@ def test_plan_reaches_server_only_as_a_run_scoped_file(monkeypatch, tmp_path):
     assert seen["plan"] == FIXED_PLAN
     assert seen["mode"] == 0o600
     # This launch's server config carries only the file path, on the controller that runs the workflow.
-    assert seen["props"] == [seen["path"]]
+    assert seen["props"] == [quote(seen["path"])]
     # The plan never enters the job configuration, so it is not copied to clients or scanned.
     assert "logical_sequence" not in seen["job"]
     assert seen["secrets"] == []
@@ -226,6 +229,63 @@ def test_server_exec_params_replacing_the_workflow_are_rejected_before_launch(mo
     job = recipe.finalize()
     assert job.job.min_clients == 2
     assert key not in job._deploy_map["server"].get_app_config().additional_params
+
+
+@pytest.mark.parametrize(
+    "name,as_dir",
+    [("config_fed_server.json", False), ("config_fed_server.conf", False), ("config_fed_server.json", True)],
+)
+def test_bundled_server_config_is_rejected_before_launch(monkeypatch, tmp_path, name, as_dir):
+    # Files bundled into the server config folder are copied over the generated config, and the
+    # server loads config_fed_server with any extension, so a bundled one could run another workflow.
+    source = tmp_path / "bundle"
+    source.mkdir()
+    (source / name).write_text("{}")
+    recipe = _recipe(monkeypatch)
+    job = recipe.finalize()
+    job.add_file_to_server(str(source if as_dir else source / name), app_folder_type="config")
+    with patch.object(SimEnv, "deploy", autospec=True) as launch:
+        with pytest.raises(ValueError, match="bundled with the server app .* replaces the generated server config"):
+            recipe.run(_env(tmp_path))
+    launch.assert_not_called()
+    assert job.job.min_clients == 2
+
+
+@pytest.mark.parametrize("name,dest_dir", [("other.json", None), ("config_fed_server.json", "extra")])
+def test_other_bundled_server_files_still_run_a_plan(monkeypatch, tmp_path, name, dest_dir):
+    source = tmp_path / name
+    source.write_text("{}")
+    recipe = _recipe(monkeypatch)
+    recipe.finalize().add_file_to_server(str(source), dest_dir=dest_dir, app_folder_type="config")
+    seen = []
+    _run(recipe, _env(tmp_path), lambda job: seen.append(_plan_prop(job)))
+    assert seen[0] is not None
+
+
+def test_plan_path_survives_config_substitution(monkeypatch, tmp_path):
+    # The server resolves {name} references in config strings; a temporary directory whose name
+    # contains one must still reach the workflow unchanged.
+    from nvflare.fuel.utils.json_scanner import JsonScanner
+    from nvflare.fuel.utils.wfconf import resolve_var_refs
+
+    temp_dir = tmp_path / "{SITE_NAME}"
+    temp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+    seen = {}
+
+    def observe(job):
+        seen["path"] = _plan_prop(job)
+        job.export_job(str(tmp_path / "deployed"))
+        config = json.loads(next((tmp_path / "deployed").rglob("config_fed_server.json")).read_text())
+        resolve_var_refs(JsonScanner(config), {"SITE_NAME": "server"})
+        props = [wf["args"].get("props", {}) for wf in config["workflows"]]
+        seen["resolved"] = next(p[SIMULATION_PLAN_PROP] for p in props if SIMULATION_PLAN_PROP in p)
+        seen["exists"] = os.path.exists(unquote(seen["resolved"]))
+
+    _run(_recipe(monkeypatch), _env(tmp_path), observe)
+    assert "{SITE_NAME}" in seen["path"]
+    assert unquote(seen["resolved"]) == seen["path"]
+    assert seen["exists"]
 
 
 def test_other_server_exec_params_still_run_a_plan(monkeypatch, tmp_path):

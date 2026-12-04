@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from functools import cached_property, partial
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote
 
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
@@ -394,6 +395,7 @@ class FedBuffWorkflow:
         """Load this run's plan, if FedBuffSimEnv provided one; traces go under the run directory."""
         if not plan_path:
             return None
+        plan_path = unquote(plan_path)  # FedBuffSimEnv percent-encodes it against config substitution
         # Plans are simulation-only: a POC or production server ignores the property and runs live.
         if not fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False):
             logger.warning(f"Ignoring the {SIMULATION_PLAN_PROP} property: simulation plans run only in the simulator.")

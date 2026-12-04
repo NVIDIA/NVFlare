@@ -17,12 +17,16 @@
 import json
 import os
 import tempfile
+from urllib.parse import quote
 
 from nvflare.apis.job_def import SERVER_SITE_NAME
 from nvflare.collab.fedbuff.recipe import FedBuffWorkflow
 from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP, load_simulation_plan, validate_simulation_plan
 from nvflare.collab.runtime.controller import CollabController
 from nvflare.recipe.sim_env import SimEnv
+
+# The server loads config_fed_server with any supported extension.
+_SERVER_CONFIG_STEM = "config_fed_server"
 
 
 class FedBuffSimEnv(SimEnv):
@@ -72,7 +76,8 @@ class FedBuffSimEnv(SimEnv):
                 json.dump(self.simulation_plan, stream)
             # Only this launch's server config carries the plan path, as an app property of the
             # controller that runs the FedBuffWorkflow; the plan itself stays in the private file.
-            controller.props = {**(configured_props or {}), SIMULATION_PLAN_PROP: plan_path}
+            # Percent-encoded so the server's {name} config substitution cannot rewrite the path.
+            controller.props = {**(configured_props or {}), SIMULATION_PLAN_PROP: quote(plan_path)}
             # Replay maps logical clients onto the simulated pool, so the job floor
             # cannot exceed that pool (the rule the simulator used to apply).
             job_config.min_clients = min(configured_min_clients, self.num_clients)
@@ -114,6 +119,12 @@ def _fedbuff_controller(job) -> tuple[CollabController | None, str | None]:
     if overridden:
         keys = ", ".join(repr(key) for key in overridden)
         return None, f"server parameters override {keys}, which replaces the checked workflow"
+    # Files bundled into the server config folder are copied over the generated config.
+    bundled = [
+        src for src, dest_dir, folder in app_config.file_sources if _bundles_server_config(src, dest_dir, folder)
+    ]
+    if bundled:
+        return None, f"a file bundled with the server app ({bundled[0]}) replaces the generated server config"
     workflows = [f"{type(wf.controller).__name__} '{wf.id}'" for wf in app_config.workflows]
     controllers = [wf.controller for wf in app_config.workflows if isinstance(wf.controller, CollabController)]
     if not controllers:
@@ -127,3 +138,10 @@ def _fedbuff_controller(job) -> tuple[CollabController | None, str | None]:
     if not isinstance(server_obj, FedBuffWorkflow):
         return None, f"the CollabController runs server object '{server_obj_id}' of type {type(server_obj).__name__}"
     return controllers[0], None
+
+
+def _bundles_server_config(src, dest_dir, app_folder_type) -> bool:
+    if app_folder_type != "config" or os.path.normpath(dest_dir or ".") != ".":
+        return False
+    names = os.listdir(src) if os.path.isdir(src) else [os.path.basename(src)]
+    return any(name.split(".")[0] == _SERVER_CONFIG_STEM for name in names)
