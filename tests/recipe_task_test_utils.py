@@ -97,6 +97,9 @@ def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch
                     ctx.set_prop(FLContextKey.TASK_ATTEMPT_ID, f"attempt-{index}", private=True, sticky=True)
                     result = adapter.execute(name, data, ctx, Signal())
                     assert result.get_return_code() == ReturnCode.OK, (site, name, index, result)
+                    # Compare received values, like the recorded baseline: the executor may
+                    # return local tensor-file references that become tensors on the wire.
+                    result = fobs.loads(fobs.dumps(result, fobs_ctx={"native": True}))
                     actual_model = FLModelUtils.from_shareable(result)
                     expected_model = FLModelUtils.from_shareable(expected)
                     assert actual_model.params_type == expected_model.params_type
