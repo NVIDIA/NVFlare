@@ -18,13 +18,14 @@ import json
 import os
 import stat
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.collab import FedBuffRecipe, FedBuffSimEnv, collab
-from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_ENV, SIMULATION_PLAN_FILE, SimulationPlanRuntime
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_FILE, SIMULATION_PLAN_PROP, SimulationPlanRuntime
+from nvflare.collab.runtime.controller import CollabController
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
 from nvflare.recipe import SimEnv
 
@@ -35,11 +36,6 @@ FIXED_PLAN = {
     "format_version": 1,
     "async_execution": {"logical_sequence": ["a", "b"], "arrival_sequence": [1, 0]},
 }
-
-
-@pytest.fixture(autouse=True)
-def _no_plan_env(monkeypatch):
-    monkeypatch.delenv(SIMULATION_PLAN_ENV, raising=False)
 
 
 def _recipe(monkeypatch, **options):
@@ -67,6 +63,20 @@ def _job_text(job_dir):
     return "\n".join(path.read_text() for path in job_dir.rglob("*.json"))
 
 
+def _controller(job):
+    workflows = job._deploy_map["server"].get_app_config().workflows
+    return next(wf.controller for wf in workflows if isinstance(wf.controller, CollabController))
+
+
+def _plan_prop(job):
+    return (_controller(job).props or {}).get(SIMULATION_PLAN_PROP)
+
+
+def _exported_plan_props(job_dir):
+    config = json.loads(next(job_dir.rglob("config_fed_server.json")).read_text())
+    return [wf["args"].get("props", {}).get(SIMULATION_PLAN_PROP) for wf in config["workflows"]]
+
+
 def _run(recipe, env, observe):
     """Run the recipe; SimEnv's simulator launch is replaced by observe(job), which sees the job as deployed."""
 
@@ -83,9 +93,8 @@ def test_plan_reaches_server_only_as_a_run_scoped_file(monkeypatch, tmp_path):
     seen = {}
 
     def observe(job):
-        path = job.job.simulator_env[SIMULATION_PLAN_ENV]
+        path = _plan_prop(job)
         seen["path"] = path
-        seen["parent_env"] = os.environ.get(SIMULATION_PLAN_ENV)
         with open(path, encoding="utf-8") as stream:
             seen["plan"] = json.load(stream)
         seen["mode"] = stat.S_IMODE(os.stat(path).st_mode)
@@ -93,51 +102,38 @@ def test_plan_reaches_server_only_as_a_run_scoped_file(monkeypatch, tmp_path):
         seen["job"] = _job_text(tmp_path / "deployed")
         seen["meta"] = _job_meta(tmp_path / "deployed")
         seen["secrets"] = warn_on_potential_secrets_in_job_dir(str(tmp_path / "deployed"))
+        seen["props"] = _exported_plan_props(tmp_path / "deployed")
 
     _run(recipe, _env(tmp_path), observe)
     assert seen["plan"] == FIXED_PLAN
     assert seen["mode"] == 0o600
-    # Scoped to this job's simulator launch; the parent process environment never holds it.
-    assert seen["parent_env"] is None
+    # This launch's server config carries only the file path, on the controller that runs the workflow.
+    assert seen["props"] == [seen["path"]]
     # The plan never enters the job configuration, so it is not copied to clients or scanned.
-    assert "logical_sequence" not in seen["job"] and "simulation_plan" not in seen["job"]
+    assert "logical_sequence" not in seen["job"]
     assert seen["secrets"] == []
     # Replay maps two logical clients onto one simulated client.
     assert seen["meta"]["min_clients"] == 1
 
     # Cleared after the run.
-    assert recipe.finalize().job.simulator_env is None
-    assert SIMULATION_PLAN_ENV not in os.environ
+    assert _plan_prop(recipe.finalize()) is None
     assert not os.path.exists(seen["path"])
     recipe.finalize().export_job(str(tmp_path / "after"))
+    assert set(_exported_plan_props(tmp_path / "after")) == {None}
     assert _job_meta(tmp_path / "after")["min_clients"] == 2
 
 
-def test_concurrent_live_launches_get_no_plan(monkeypatch, tmp_path):
-    # While a planned run is launching, other simulator launches in the same process, through a
-    # plain SimEnv or FedJob.simulator_run directly, build their environment without the plan.
-    planned = _recipe(monkeypatch)
-    live = _recipe(monkeypatch)
-    direct = _recipe(monkeypatch).finalize()
-    launched = []
-
-    def spawn(args, shell, env):
-        launched.append(env.get(SIMULATION_PLAN_ENV))
-        if len(launched) == 1:
-            # The planned launch is in progress: start the others now, from the same process.
-            live.run(SimEnv(num_clients=1, workspace_root=str(tmp_path / "live")))
-            direct.simulator_run(str(tmp_path / "direct"), n_clients=1)
-        process = Mock()
-        process.wait.return_value = 0
-        return process
-
-    with patch("nvflare.job_config.fed_job_config.popen_in_new_session", side_effect=spawn):
-        planned.run(_env(tmp_path / "planned"))
-
-    assert len(launched) == 3
-    assert launched[0] is not None  # the planned launch
-    assert launched[1:] == [None, None]  # the live SimEnv run and the direct FedJob.simulator_run
-    assert SIMULATION_PLAN_ENV not in os.environ
+def test_live_run_ignores_an_inherited_plan_variable(monkeypatch, tmp_path):
+    # The plan reaches the server only through a FedBuffSimEnv launch's config; the variable the
+    # plan used to travel in has no effect on a plain SimEnv run of the same recipe.
+    plan_file = tmp_path / "plan.json"
+    plan_file.write_text(json.dumps(FIXED_PLAN))
+    monkeypatch.setenv("NVFLARE_FEDBUFF_SIMULATION_PLAN", str(plan_file))
+    recipe = _recipe(monkeypatch)
+    seen = []
+    _run(recipe, _env(tmp_path / "planned"), lambda job: seen.append(_plan_prop(job)))
+    _run(recipe, SimEnv(num_clients=1, workspace_root=str(tmp_path / "live")), lambda job: seen.append(_plan_prop(job)))
+    assert seen[0] is not None and seen[1] is None
 
 
 @pytest.mark.parametrize("num_clients,explicit,expected", [(1, None, 1), (4, None, 2), (4, 1, 1)])
@@ -167,7 +163,7 @@ def test_live_runs_keep_concurrency_floor_and_set_no_plan(monkeypatch, tmp_path,
     _run(
         recipe,
         live_env(num_clients=1, workspace_root=str(tmp_path)),
-        lambda job: seen.update(min_clients=job.job.min_clients, plan=job.job.simulator_env),
+        lambda job: seen.update(min_clients=job.job.min_clients, plan=_plan_prop(job)),
     )
     assert seen == {"min_clients": 2, "plan": None}
 
@@ -214,6 +210,35 @@ def test_plan_with_an_unused_fedbuff_workflow_is_rejected_before_launch(monkeypa
     )
     launch.assert_not_called()
     assert recipe.finalize().job.min_clients == 2
+
+
+@pytest.mark.parametrize("key", ["workflows", "components"])
+def test_server_exec_params_replacing_the_workflow_are_rejected_before_launch(monkeypatch, tmp_path, key):
+    # server_exec_params are written over the generated server config and could select another workflow.
+    recipe = _recipe(monkeypatch)
+    override = {key: [{"id": "controller", "path": "other.Controller", "args": {}}]}
+    with patch.object(SimEnv, "deploy", autospec=True) as launch:
+        with pytest.raises(
+            ValueError, match=f"server parameters override '{key}', which replaces the checked workflow"
+        ):
+            recipe.run(_env(tmp_path), server_exec_params=override)
+    launch.assert_not_called()
+    job = recipe.finalize()
+    assert job.job.min_clients == 2
+    assert key not in job._deploy_map["server"].get_app_config().additional_params
+
+
+def test_other_server_exec_params_still_run_a_plan(monkeypatch, tmp_path):
+    seen = {}
+    recipe = _recipe(monkeypatch)
+
+    def launch(_env, job):
+        seen["params"] = dict(job._deploy_map["server"].get_app_config().additional_params)
+        return job.name
+
+    with patch.object(SimEnv, "deploy", autospec=True, side_effect=launch):
+        recipe.run(_env(tmp_path), server_exec_params={"timeout": 30})
+    assert seen["params"]["timeout"] == 30
 
 
 @pytest.mark.parametrize("change", ["missing", "ambiguous"])
@@ -265,14 +290,15 @@ def test_invalid_meta_props_min_clients_is_rejected_before_launch(monkeypatch, t
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_existing_simulator_env_is_kept_and_restored(monkeypatch, tmp_path, fail):
+def test_existing_server_props_are_kept_and_restored(monkeypatch, tmp_path, fail):
     recipe = _recipe(monkeypatch)
-    job_config = recipe.finalize().job
-    job_config.simulator_env = {"OMP_NUM_THREADS": "1"}
+    recipe.set_server_prop("tag", "x")
+    controller = _controller(recipe.finalize())
+    original = controller.props
     seen = {}
 
     def observe(job):
-        seen.update(job.job.simulator_env)
+        seen.update(_controller(job).props)
         if fail:
             raise RuntimeError("deploy failed")
 
@@ -281,8 +307,8 @@ def test_existing_simulator_env_is_kept_and_restored(monkeypatch, tmp_path, fail
             _run(recipe, _env(tmp_path), observe)
     else:
         _run(recipe, _env(tmp_path), observe)
-    assert seen["OMP_NUM_THREADS"] == "1" and SIMULATION_PLAN_ENV in seen
-    assert job_config.simulator_env == {"OMP_NUM_THREADS": "1"}
+    assert seen["tag"] == "x" and SIMULATION_PLAN_PROP in seen
+    assert controller.props is original and original == {"tag": "x"}
 
 
 def test_failed_deployment_restores_state(monkeypatch, tmp_path):
@@ -290,12 +316,12 @@ def test_failed_deployment_restores_state(monkeypatch, tmp_path):
     seen = {}
 
     def fail(job):
-        seen["path"] = job.job.simulator_env[SIMULATION_PLAN_ENV]
+        seen["path"] = _plan_prop(job)
         raise RuntimeError("deploy failed")
 
     with pytest.raises(RuntimeError, match="deploy failed"):
         _run(recipe, _env(tmp_path), fail)
-    assert recipe.finalize().job.simulator_env is None
+    assert _plan_prop(recipe.finalize()) is None
     assert not os.path.exists(seen["path"])
     assert recipe.finalize().job.min_clients == 2
 
@@ -343,7 +369,7 @@ def test_plan_strings_reach_the_server_unchanged(monkeypatch, tmp_path):
     seen = {}
 
     def observe(job):
-        with open(job.job.simulator_env[SIMULATION_PLAN_ENV], encoding="utf-8") as stream:
+        with open(_plan_prop(job), encoding="utf-8") as stream:
             seen["plan"] = json.load(stream)
 
     _run(_recipe(monkeypatch), _env(tmp_path, simulation_plan=plan), observe)
@@ -358,17 +384,19 @@ def test_workflow_builds_runtime_from_the_plan_file(monkeypatch, tmp_path):
         get_job_id=lambda: "simulate_job",
         get_prop=lambda key, default=None: key == FLContextKey.SIMULATE_MODE or default,
     )
-    assert workflow._create_plan_runtime(fl_ctx) is None
-
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(FIXED_PLAN))
-    monkeypatch.setenv(SIMULATION_PLAN_ENV, str(plan_file))
-    runtime = workflow._create_plan_runtime(fl_ctx)
+    # Without the launch's plan property the workflow runs live, whatever the environment holds.
+    monkeypatch.setenv("NVFLARE_FEDBUFF_SIMULATION_PLAN", str(plan_file))
+    assert workflow._create_plan_runtime(fl_ctx, None) is None
+    assert not (run_dir / "simulation").exists()
+
+    runtime = workflow._create_plan_runtime(fl_ctx, str(plan_file))
     assert runtime.trace_dir == run_dir / "simulation"
     assert json.loads((run_dir / "simulation" / SIMULATION_PLAN_FILE).read_text()) == FIXED_PLAN
 
 
-def test_poc_and_production_servers_ignore_the_plan_variable(monkeypatch, tmp_path, caplog):
+def test_poc_and_production_servers_ignore_the_plan_property(monkeypatch, tmp_path, caplog):
     # Only the simulator marks the server job context as simulated; elsewhere the workflow runs live.
     workflow = _recipe(monkeypatch).server
     run_dir = tmp_path / "job"
@@ -379,9 +407,8 @@ def test_poc_and_production_servers_ignore_the_plan_variable(monkeypatch, tmp_pa
     )
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(FIXED_PLAN))
-    monkeypatch.setenv(SIMULATION_PLAN_ENV, str(plan_file))
 
-    assert workflow._create_plan_runtime(fl_ctx) is None
+    assert workflow._create_plan_runtime(fl_ctx, str(plan_file)) is None
     assert "simulation plans run only in the simulator" in caplog.text
     assert not (run_dir / "simulation").exists()
 

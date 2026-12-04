@@ -20,7 +20,7 @@ import tempfile
 
 from nvflare.apis.job_def import SERVER_SITE_NAME
 from nvflare.collab.fedbuff.recipe import FedBuffWorkflow
-from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_ENV, load_simulation_plan, validate_simulation_plan
+from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP, load_simulation_plan, validate_simulation_plan
 from nvflare.collab.runtime.controller import CollabController
 from nvflare.recipe.sim_env import SimEnv
 
@@ -41,7 +41,7 @@ class FedBuffSimEnv(SimEnv):
     def deploy(self, job):
         if self.simulation_plan is None:
             return super().deploy(job)
-        mismatch = _fedbuff_workflow_mismatch(job)
+        controller, mismatch = _fedbuff_controller(job)
         if mismatch:
             sections = ", ".join(f"'{key}'" for key in self.simulation_plan if key != "format_version")
             raise ValueError(
@@ -53,7 +53,7 @@ class FedBuffSimEnv(SimEnv):
         job_config = job.job
         configured_min_clients = job_config.min_clients
         configured_meta_props = job_config.meta_props
-        configured_simulator_env = job_config.simulator_env
+        configured_props = controller.props
         # meta_props are written after min_clients, so a min_clients there is the job's effective floor.
         meta_min_clients = (configured_meta_props or {}).get("min_clients")
         if meta_min_clients is not None:
@@ -70,8 +70,9 @@ class FedBuffSimEnv(SimEnv):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(self.simulation_plan, stream)
-            # Only this job's simulator launch sees the variable; the parent environment is not changed.
-            job_config.simulator_env = {**(configured_simulator_env or {}), SIMULATION_PLAN_ENV: plan_path}
+            # Only this launch's server config carries the plan path, as an app property of the
+            # controller that runs the FedBuffWorkflow; the plan itself stays in the private file.
+            controller.props = {**(configured_props or {}), SIMULATION_PLAN_PROP: plan_path}
             # Replay maps logical clients onto the simulated pool, so the job floor
             # cannot exceed that pool (the rule the simulator used to apply).
             job_config.min_clients = min(configured_min_clients, self.num_clients)
@@ -84,7 +85,7 @@ class FedBuffSimEnv(SimEnv):
         finally:
             job_config.min_clients = configured_min_clients
             job_config.meta_props = configured_meta_props
-            job_config.simulator_env = configured_simulator_env
+            controller.props = configured_props
             os.remove(plan_path)
 
 
@@ -98,25 +99,31 @@ def _load_plan(value) -> dict | None:
     raise TypeError("simulation_plan must be a dictionary, a JSON file path, or None")
 
 
-def _fedbuff_workflow_mismatch(job) -> str | None:
-    """Describe why the job's executing server object is not a FedBuffWorkflow, or return None."""
+def _fedbuff_controller(job) -> tuple[CollabController | None, str | None]:
+    """Return the CollabController that runs the job's FedBuffWorkflow, or why there is none."""
     # The plan is consumed only by the server object the job's CollabController runs, so check
     # that object, not every registered component. FedJob has no public accessor for an app's
     # components; read its deploy map only here.
     server_app = getattr(job, "_deploy_map", {}).get(SERVER_SITE_NAME)
     if server_app is None:
-        return "the job has no server app"
+        return None, "the job has no server app"
     app_config = server_app.get_app_config()
+    # Server parameters (including server_exec_params) are written over the generated server
+    # config, so overriding these keys would replace what is checked below.
+    overridden = [key for key in ("workflows", "components") if key in app_config.additional_params]
+    if overridden:
+        keys = ", ".join(repr(key) for key in overridden)
+        return None, f"server parameters override {keys}, which replaces the checked workflow"
     workflows = [f"{type(wf.controller).__name__} '{wf.id}'" for wf in app_config.workflows]
     controllers = [wf.controller for wf in app_config.workflows if isinstance(wf.controller, CollabController)]
     if not controllers:
-        return f"the server runs {', '.join(workflows) or 'no workflow'}, not a CollabController"
+        return None, f"the server runs {', '.join(workflows) or 'no workflow'}, not a CollabController"
     if len(controllers) > 1:
-        return f"the executing server object is ambiguous: the server runs {', '.join(workflows)}"
+        return None, f"the executing server object is ambiguous: the server runs {', '.join(workflows)}"
     server_obj_id = controllers[0].server_obj_id
     server_obj = app_config.components.get(server_obj_id)
     if server_obj is None:
-        return f"the CollabController server object '{server_obj_id}' is missing"
+        return None, f"the CollabController server object '{server_obj_id}' is missing"
     if not isinstance(server_obj, FedBuffWorkflow):
-        return f"the CollabController runs server object '{server_obj_id}' of type {type(server_obj).__name__}"
-    return None
+        return None, f"the CollabController runs server object '{server_obj_id}' of type {type(server_obj).__name__}"
+    return controllers[0], None

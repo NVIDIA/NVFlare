@@ -21,7 +21,7 @@ import sys
 import uuid
 from enum import Enum
 from tempfile import TemporaryDirectory, mkdtemp
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from nvflare.fuel.utils.class_utils import get_component_init_parameters
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
@@ -70,8 +70,6 @@ class FedJobConfig:
         self.min_clients = min_clients
         self.mandatory_clients = mandatory_clients
         self.meta_props = meta_props
-        # Extra environment entries for simulator launches of this job only; never exported.
-        self.simulator_env: Optional[Dict[str, str]] = None
         self.app_packages = []
 
         self.fed_apps: Dict[str, FedAppConfig] = {}
@@ -336,7 +334,6 @@ class FedJobConfig:
                     args.append("-l" + str(log_config))
 
                 new_env = os.environ.copy()
-                new_env.update(self.simulator_env or {})
                 process = popen_in_new_session(args, shell=False, env=new_env)
 
                 return_code = process.wait()

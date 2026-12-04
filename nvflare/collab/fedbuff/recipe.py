@@ -17,7 +17,6 @@
 import json
 import logging
 import math
-import os
 import queue
 import threading
 from contextlib import ExitStack, contextmanager
@@ -34,7 +33,7 @@ from nvflare.collab.api import ContextKey
 from nvflare.collab.fedbuff.replay import AsyncExecutionAdapter, run_async_execution
 from nvflare.collab.fedbuff.simulation_plan import (
     ASYNC_EXECUTION,
-    SIMULATION_PLAN_ENV,
+    SIMULATION_PLAN_PROP,
     SIMULATION_PLAN_FILE,
     SimulationPlanRuntime,
     load_simulation_plan,
@@ -391,16 +390,15 @@ class FedBuffWorkflow:
         self.update_transform = update_transform
         self.call_timeout = call_timeout
 
-    def _create_plan_runtime(self, fl_ctx) -> SimulationPlanRuntime | None:
+    def _create_plan_runtime(self, fl_ctx, plan_path) -> SimulationPlanRuntime | None:
         """Load this run's plan, if FedBuffSimEnv provided one; traces go under the run directory."""
-        plan_path = os.environ.get(SIMULATION_PLAN_ENV)
         if not plan_path:
             return None
-        # Plans are simulation-only: a POC or production server ignores the variable and runs live.
+        # Plans are simulation-only: a POC or production server ignores the property and runs live.
         if not fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False):
-            logger.warning(f"Ignoring {SIMULATION_PLAN_ENV}: simulation plans run only in the simulator.")
+            logger.warning(f"Ignoring the {SIMULATION_PLAN_PROP} property: simulation plans run only in the simulator.")
             return None
-        logger.info(f"Replaying the FedBuff simulation plan from {SIMULATION_PLAN_ENV}.")
+        logger.info("Replaying the FedBuff simulation plan provided by FedBuffSimEnv.")
         plan = load_simulation_plan(plan_path)
         workspace = fl_ctx.get_engine().get_workspace()
         trace_dir = Path(workspace.get_run_dir(fl_ctx.get_job_id())) / "simulation"
@@ -589,7 +587,7 @@ class FedBuffWorkflow:
         names = sorted(client.name for client in collab.clients)
         with ExitStack() as cleanup:
             # Create the runtime first so a failure during setup still leaves the saved plan and run.jsonl.
-            runtime = self._create_plan_runtime(collab.fl_ctx)
+            runtime = self._create_plan_runtime(collab.fl_ctx, collab.get_app_prop(SIMULATION_PLAN_PROP))
             if runtime is not None:
                 cleanup.callback(runtime.finalize)
             observer_close = getattr(self.observer, "close", None)

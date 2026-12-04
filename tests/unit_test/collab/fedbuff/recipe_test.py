@@ -110,7 +110,7 @@ def _execute(observer, clients, *, abort=None, runtime=None, **options):
     server._abort_signal = signal
     if runtime is not None:
         # The workflow builds its own runtime from its plan; inject the test's runtime.
-        workflow._create_plan_runtime = lambda fl_ctx: runtime
+        workflow._create_plan_runtime = lambda fl_ctx, plan_path: runtime
     previous = get_call_context()
     try:
         with ThreadPoolExecutor(max_workers=len(clients)) as workers:

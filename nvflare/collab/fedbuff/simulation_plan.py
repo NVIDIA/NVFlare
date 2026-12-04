@@ -16,7 +16,8 @@
 
 FedBuffSimEnv carries a plan for one simulator run; recipes never hold one, so it is
 never exported. For that run it hands the plan to the server-side FedBuffWorkflow as a
-private file located through SIMULATION_PLAN_ENV; the workflow owns the runtime and its traces.
+private file whose path is the SIMULATION_PLAN_PROP app property of that launch's server
+config; the workflow owns the runtime and its traces.
 """
 
 import hashlib
@@ -31,9 +32,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 SIMULATION_PLAN_FILE = "simulation_plan.json"
-# Set by FedBuffSimEnv for one simulator run to the path of a private plan file; read by the
-# server-side FedBuffWorkflow. The plan itself never enters a job configuration.
-SIMULATION_PLAN_ENV = "NVFLARE_FEDBUFF_SIMULATION_PLAN"
+# Server app property set by FedBuffSimEnv for one simulator launch to the path of a private
+# plan file; read by the server-side FedBuffWorkflow. The plan itself never enters a job config.
+SIMULATION_PLAN_PROP = "fedbuff_simulation_plan"
 ASYNC_EXECUTION = "async_execution"
 FORMAT_VERSION = 1
 PHASES = ("download", "train", "upload")
