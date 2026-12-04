@@ -94,7 +94,13 @@ def _get_base_url(settings):
 def _get_netrc_key(base_url):
     # W&B indexes netrc entries by URL netloc, including nondefault ports.
     # Requests' helper strips the port before looking up the machine name.
-    path = os.environ.get("NETRC") or str(Path.home() / ".netrc")
+    configured_path = os.environ.get("NETRC")
+    if configured_path:
+        path = Path(configured_path).expanduser()
+    else:
+        path = Path.home() / ".netrc"
+        if not path.exists() and (Path.home() / "_netrc").exists():
+            path = Path.home() / "_netrc"
     try:
         entry = netrc(path).authenticators(urlsplit(base_url).netloc)
     except (FileNotFoundError, OSError, NetrcParseError):
@@ -105,8 +111,9 @@ def _get_netrc_key(base_url):
 def _verify_backend(base_url):
     if os.environ.get("WANDB_IDENTITY_TOKEN_FILE"):
         raise ValueError("W&B identity-token credentials cannot be verified by this preflight")
-    credentials = requests.utils.get_netrc_auth(base_url)
-    key = os.environ.get("WANDB_API_KEY") or _get_netrc_key(base_url) or (credentials[1] if credentials else None)
+    # Use the same port-sensitive netrc lookup as the W&B SDK. Requests strips
+    # nondefault ports when looking up netrc and can select a different key.
+    key = os.environ.get("WANDB_API_KEY") or _get_netrc_key(base_url)
     if not key:
         raise ValueError("No W&B API key available for the selected backend")
     response = requests.post(
