@@ -1,4 +1,4 @@
-nvflare>=2.9.2,<2.10.0
+nvflare>=2.8.4,<2.9.0
 torch
 torchvision
 mlflow

@@ -519,12 +519,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         topic = request.get_header(MessageHeaderKey.TOPIC)
         with self.new_context() as fl_ctx:
             fl_ctx.set_prop(
-                FLContextKey.CLIENT_NAME,
-                request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
-                private=True,
-                sticky=False,
-            )
-            fl_ctx.set_prop(
                 InternalFLContextKey.AUX_MESSAGE_ORIGIN,
                 request.get_header(MessageHeaderKey.ORIGIN),
                 private=True,
