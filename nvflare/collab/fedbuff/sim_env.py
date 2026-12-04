@@ -19,14 +19,12 @@ import os
 import tempfile
 from urllib.parse import quote
 
+from nvflare.apis.fl_constant import JobConstants
 from nvflare.apis.job_def import SERVER_SITE_NAME
 from nvflare.collab.fedbuff.recipe import FedBuffWorkflow
 from nvflare.collab.fedbuff.simulation_plan import SIMULATION_PLAN_PROP, load_simulation_plan, validate_simulation_plan
 from nvflare.collab.runtime.controller import CollabController
 from nvflare.recipe.sim_env import SimEnv
-
-# The server loads config_fed_server with any supported extension.
-_SERVER_CONFIG_STEM = "config_fed_server"
 
 
 class FedBuffSimEnv(SimEnv):
@@ -141,7 +139,10 @@ def _fedbuff_controller(job) -> tuple[CollabController | None, str | None]:
 
 
 def _bundles_server_config(src, dest_dir, app_folder_type) -> bool:
+    # The server loads config/config_fed_server.json, which the generator writes at the config
+    # root before copying bundled files; only a copy onto that file replaces it. Names are
+    # compared case-insensitively because the copy overwrites it on a case-insensitive filesystem.
     if app_folder_type != "config" or os.path.normpath(dest_dir or ".") != ".":
         return False
     names = os.listdir(src) if os.path.isdir(src) else [os.path.basename(src)]
-    return any(name.split(".")[0] == _SERVER_CONFIG_STEM for name in names)
+    return any(name.casefold() == JobConstants.SERVER_JOB_CONFIG for name in names)

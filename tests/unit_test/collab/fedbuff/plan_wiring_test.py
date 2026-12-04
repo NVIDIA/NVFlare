@@ -233,11 +233,12 @@ def test_server_exec_params_replacing_the_workflow_are_rejected_before_launch(mo
 
 @pytest.mark.parametrize(
     "name,as_dir",
-    [("config_fed_server.json", False), ("config_fed_server.conf", False), ("config_fed_server.json", True)],
+    [("config_fed_server.json", False), ("CONFIG_FED_SERVER.JSON", False), ("config_fed_server.json", True)],
 )
 def test_bundled_server_config_is_rejected_before_launch(monkeypatch, tmp_path, name, as_dir):
-    # Files bundled into the server config folder are copied over the generated config, and the
-    # server loads config_fed_server with any extension, so a bundled one could run another workflow.
+    # Files bundled into the server config folder are copied after the config is generated, so one
+    # landing on config_fed_server.json (in any case, on a case-insensitive filesystem) could run
+    # another workflow.
     source = tmp_path / "bundle"
     source.mkdir()
     (source / name).write_text("{}")
@@ -251,7 +252,16 @@ def test_bundled_server_config_is_rejected_before_launch(monkeypatch, tmp_path, 
     assert job.job.min_clients == 2
 
 
-@pytest.mark.parametrize("name,dest_dir", [("other.json", None), ("config_fed_server.json", "extra")])
+@pytest.mark.parametrize(
+    "name,dest_dir",
+    [
+        ("other.json", None),
+        ("config_fed_server.json", "extra"),
+        ("config_fed_server.json.bak", None),
+        ("config_fed_server.conf", None),
+        ("config_fed_server.json.default", None),
+    ],
+)
 def test_other_bundled_server_files_still_run_a_plan(monkeypatch, tmp_path, name, dest_dir):
     source = tmp_path / name
     source.write_text("{}")
