@@ -17,19 +17,21 @@
 1. The server job (SJ) result is closed to clients once the server parent has received the SJ's final
    status report or has observed its process exit.
 2. A client outcome is applied once, when its authenticated handler takes the lifecycle locks. It changes
-   the result only if that client's outcome is still pending, the SJ result is not closed, and no failure
-   or abort has been applied before it.
+   the result only if its code is a failure code (FAILURE_STATUS below), that client's outcome is still
+   pending, the SJ result is not closed, and no failure or abort has been applied before it.
 3. An applied failure or abort is never lost afterwards: not when the SJ later reports success, when
    startup succeeds, when optional statistics validation ends, or when cancellation finishes.
 4. An outcome that is not applied resolves that client's pending slot and nothing else. A missing outcome
    never changes the result.
-5. An operator abort decides the result if it arrives while the SJ is running or while the job is still
-   waiting for client outcomes. Once the server parent has started archiving the job, the result no longer
-   changes.
-6. Without an applied failure or abort, the result is the SJ's own: an error report or a non-zero exit is
-   a failure, otherwise the job completed.
-7. A job whose startup fails is published as failed to run, or as aborted if an operator abort or an
-   unsafe-component refusal was applied first. No other client outcome changes that.
+5. An operator abort decides the result if it arrives before the server parent selects the result. The
+   result is selected once the SJ has ended and, after a successful SJ, the client outcomes have arrived or
+   timed out. Nothing changes it afterwards.
+6. Without an applied failure or abort, the result is the SJ's own. The job failed if the SJ reported an
+   error, if it exited with a failure code the server parent recognizes (SERVER_JOB_EXIT_STATUS below), or
+   if it exited with any non-zero code without a final report. Otherwise the job completed, which includes
+   a success report followed by an unrecognized non-zero exit code.
+7. A job whose startup fails is published as failed to run, or as aborted if an abort was applied first,
+   such as an unsafe-component refusal. No other client outcome changes that.
 
 Each test starts real handlers on worker threads and lets exactly one of them advance at a time, from one
 pause point to the next. Pause points are the calls a handler makes outside the lifecycle locks: optional
@@ -73,19 +75,31 @@ FAILURE_STATUS = {
 }
 
 
+SERVER_JOB_EXIT_STATUS = {
+    ProcessExitCode.EXCEPTION: RunStatus.FINISHED_EXECUTION_EXCEPTION,
+    ProcessExitCode.CONFIG_ERROR: RunStatus.FINISHED_EXECUTION_EXCEPTION,
+    ProcessExitCode.UNSAFE_COMPONENT: RunStatus.FINISHED_EXECUTION_EXCEPTION,
+    JobReturnCode.EXECUTION_ERROR: RunStatus.FINISHED_EXECUTION_EXCEPTION,
+    ProcessExitCode.INFRASTRUCTURE_ERROR: RunStatus.FINISHED_ABNORMAL,
+    JobReturnCode.ABORTED: RunStatus.FINISHED_ABORTED,
+}
+UNRECOGNIZED_EXIT_CODE = 2
+KILLED = -9
+
+
 def status_required_by_rule(events):
-    closed = sj_failed = aborted = refused_as_unsafe = False
-    applied_failure = None
+    closed = aborted = refused_as_unsafe = reported = reported_error = False
+    applied_failure = exit_code = None
     pending = set(SITES)
     for kind, *detail in events:
         if kind == "start_failed":
             return RunStatus.FINISHED_ABORTED if aborted or refused_as_unsafe else RunStatus.FAILED_TO_RUN
         elif kind == "sj_report":
-            closed = True
-            sj_failed = sj_failed or detail[0]
+            closed = reported = True
+            reported_error = reported_error or detail[0]
         elif kind == "sj_exit":
             closed = True
-            sj_failed = sj_failed or detail[0] != 0
+            exit_code = detail[0]
         elif kind == "operator_abort":
             aborted = True
         elif kind == "missing_outcome":
@@ -101,7 +115,15 @@ def status_required_by_rule(events):
         return RunStatus.FINISHED_ABORTED
     if applied_failure:
         return applied_failure
-    return RunStatus.FINISHED_EXECUTION_EXCEPTION if sj_failed else RunStatus.FINISHED_COMPLETED
+    if reported_error:
+        return RunStatus.FINISHED_EXECUTION_EXCEPTION
+    if exit_code in SERVER_JOB_EXIT_STATUS:
+        return SERVER_JOB_EXIT_STATUS[exit_code]
+    if reported:
+        return RunStatus.FINISHED_COMPLETED
+    if exit_code == KILLED:
+        return RunStatus.FINISHED_ABNORMAL
+    return RunStatus.FINISHED_EXECUTION_EXCEPTION if exit_code else RunStatus.FINISHED_COMPLETED
 
 
 class Operation:
@@ -409,7 +431,14 @@ CLIENT_CODES = [
     ProcessExitCode.UNSAFE_COMPONENT,
     0,
 ]
-SERVER_JOB_ENDINGS = [("ok", 0), ("error", 0), (None, ProcessExitCode.EXCEPTION), ("ok", ProcessExitCode.EXCEPTION)]
+SERVER_JOB_ENDINGS = [
+    ("ok", 0),
+    ("error", 0),
+    (None, ProcessExitCode.EXCEPTION),
+    ("ok", ProcessExitCode.EXCEPTION),
+    ("ok", UNRECOGNIZED_EXIT_CODE),
+    (None, UNRECOGNIZED_EXIT_CODE),
+]
 
 
 @pytest.mark.parametrize("code", CLIENT_CODES)
