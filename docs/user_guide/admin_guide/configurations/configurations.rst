@@ -68,7 +68,7 @@ placed in ``startup/`` or ``local/`` as listed below:
      - Provisioning
      - Site identity, endpoints and credentials. In secure mode, signed startup
        content is verified when the site starts; regenerate it by provisioning
-       rather than editing it.
+       rather than editing it. Relays read ``rootCA.pem`` only from ``startup/``.
    * - ``resources.json``
      - ``local/``
      - Site admin
@@ -123,8 +123,9 @@ placed in ``startup/`` or ``local/`` as listed below:
   files precede the applicable parent/job files; lexical filename order breaks
   ties within each group, with the earlier filename winning.
 - **Communication-file scope is process-specific.** Provisioned servers, clients,
-  their job processes and relays read ``comm_config.json`` only from ``local/``.
-  When it is absent, supported startup overrides, environment variables and
+  their job processes and relays read only ``local/comm_config.json``, or
+  ``local/comm_config.json.default`` when it is absent; copies in subfolders of
+  ``local/`` are ignored. When neither file exists, supported startup overrides, environment variables and
   built-in defaults apply. The simulator and ``IPCAgent`` search their own
   configuration folders; the ``local/``-only rule does not cover them.
 - **Supported runtime overrides have a fixed priority.** Parsed startup arguments

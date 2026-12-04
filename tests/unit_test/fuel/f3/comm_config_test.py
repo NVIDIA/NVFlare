@@ -65,3 +65,19 @@ def test_reload_applies_to_new_readers_without_changing_existing_configuration(
 
     assert CommConfigurator().get_heartbeat_interval(60) == (updated if updated is not None else fallback)
     assert existing.get_heartbeat_interval(60) == (initial if initial is not None else fallback)
+
+
+@pytest.mark.parametrize("site_file", [None, "comm_config.json", "comm_config.json.default"])
+def test_reload_reads_only_the_top_level_site_file(tmp_path, monkeypatch, site_file):
+    monkeypatch.setattr(CommConfigurator, "_config_loaded", False)
+    monkeypatch.setattr(CommConfigurator, "_configuration", None)
+    nested = tmp_path / "custom" / "pkg"
+    nested.mkdir(parents=True)
+    (nested / "comm_config.json").write_text('{"heartbeat_interval": 7}')
+    site_data = {"heartbeat_interval": 25}
+    if site_file:
+        (tmp_path / site_file).write_text(json.dumps(site_data))
+
+    CommConfigurator.reload_from_dir(str(tmp_path))
+
+    assert CommConfigurator().get_config() == (site_data if site_file else None)

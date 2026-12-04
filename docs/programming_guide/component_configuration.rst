@@ -279,8 +279,10 @@ directories in lexical order.
 
 This generic lookup behavior also serves callers such as the simulator and
 ``IPCAgent``, which use their own configuration folders. Provisioned server/client
-parents and job processes, and relays, explicitly restrict communication-file
-lookup to the site's ``local/`` directory.
+parents and job processes, and relays, read only ``local/comm_config.json`` or
+``local/comm_config.json.default``, without searching subfolders. Their startup and
+resource sections come from the exact files selected for startup: when no search
+roots are given, ``load_config_dict`` loads an existing named file as named.
 
 Missing Values, Conversions and Updates
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
