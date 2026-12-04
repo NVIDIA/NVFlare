@@ -42,7 +42,7 @@ from nvflare.fuel.sec.authn import (
     is_message_origin_trusted,
 )
 from nvflare.fuel.utils.argument_utils import parse_vars
-from nvflare.fuel.utils.config_service import ConfigService, search_file
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.log_utils import configure_logging
 from nvflare.fuel.utils.url_utils import make_url
 from nvflare.private.defs import ClientType
@@ -235,9 +235,9 @@ def main(args):
     stop_event = threading.Event()
     monitor = CellnetMonitor(stop_event, args.workspace)
 
-    root_cert_path = search_file(SSL_ROOT_CERT, args.workspace)
-    if not root_cert_path:
-        raise ValueError(f"cannot find {SSL_ROOT_CERT} from config path {args.workspace}")
+    root_cert_path = workspace.get_file_path_in_startup(SSL_ROOT_CERT)
+    if not os.path.isfile(root_cert_path):
+        raise ValueError(f"cannot find {SSL_ROOT_CERT} in {workspace.get_startup_kit_dir()}")
 
     credentials = {
         DriverParams.CA_CERT.value: root_cert_path,

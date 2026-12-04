@@ -53,6 +53,18 @@ FL_MODULES = ["server", "client", "app_common", "private"]
 _logger = logging.getLogger(__name__)
 
 
+def _register_site_config(workspace: Workspace, config_files: list, args, cmd_vars: dict):
+    ConfigService.initialize(
+        section_files={},
+        config_path=[workspace.get_site_config_dir(), workspace.get_startup_kit_dir()],
+        parsed_args=args,
+        var_dict=cmd_vars,
+    )
+    ConfigService.add_section(SystemConfigs.STARTUP_CONF, ConfigService.load_config_dict(config_files[0]))
+    ConfigService.add_section(SystemConfigs.RESOURCES_CONF, ConfigService.load_config_dict(config_files[1]))
+    CommConfigurator.reload_from_dir(workspace.get_site_config_dir())
+
+
 class FLServerStarterConfiger(JsonConfigurator):
     """FL Server startup configure."""
 
@@ -79,18 +91,7 @@ class FLServerStarterConfiger(JsonConfigurator):
             self.cmd_vars = {}
 
         config_files = workspace.get_config_files_for_startup(is_server=True, for_job=True if args.job_id else False)
-
-        # Imports and component constructors must see site settings and startup overrides.
-        ConfigService.initialize(
-            section_files={
-                SystemConfigs.STARTUP_CONF: os.path.basename(config_files[0]),
-                SystemConfigs.RESOURCES_CONF: os.path.basename(config_files[1]),
-            },
-            config_path=[workspace.get_site_config_dir(), workspace.get_startup_kit_dir()],
-            parsed_args=args,
-            var_dict=self.cmd_vars,
-        )
-        CommConfigurator.reload_from_dir(workspace.get_site_config_dir())
+        _register_site_config(workspace, config_files, args, self.cmd_vars)
 
         JsonConfigurator.__init__(
             self,
@@ -249,18 +250,7 @@ class FLClientStarterConfiger(JsonConfigurator):
             self.cmd_vars = {}
 
         config_files = workspace.get_config_files_for_startup(is_server=False, for_job=True if args.job_id else False)
-
-        # Imports and component constructors must see site settings and startup overrides.
-        ConfigService.initialize(
-            section_files={
-                SystemConfigs.STARTUP_CONF: os.path.basename(config_files[0]),
-                SystemConfigs.RESOURCES_CONF: os.path.basename(config_files[1]),
-            },
-            config_path=[workspace.get_site_config_dir(), workspace.get_startup_kit_dir()],
-            parsed_args=args,
-            var_dict=self.cmd_vars,
-        )
-        CommConfigurator.reload_from_dir(workspace.get_site_config_dir())
+        _register_site_config(workspace, config_files, args, self.cmd_vars)
 
         JsonConfigurator.__init__(
             self,

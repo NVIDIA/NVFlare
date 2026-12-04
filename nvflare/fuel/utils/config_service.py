@@ -231,12 +231,15 @@ class ConfigService:
             for example: file_basename = config_fed_server.json
             what the function does is to search for config file that matches
             config_fed_server.[json|json.default]
-            search_dirs: which directories to search; defaults to the parent dir of file_basename.
-                Pass cls._config_path to search the config path.
+            search_dirs: which directories to search. When omitted, an existing file_basename is loaded
+                as named; otherwise its parent dir is searched. Pass cls._config_path to search the config path.
 
         Returns: Dictionary from the configuration, or None if not found and raise_exception is False.
         """
-        path = cls._find_config_file(file_basename, search_dirs)
+        if not search_dirs and os.path.isfile(file_basename):
+            path = file_basename
+        else:
+            path = cls._find_config_file(file_basename, search_dirs)
         if path is None:
             if raise_exception:
                 raise FileNotFoundError(cls.config_not_found_msg(file_basename, search_dirs))

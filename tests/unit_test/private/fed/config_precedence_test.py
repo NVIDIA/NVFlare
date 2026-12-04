@@ -102,6 +102,33 @@ def test_site_settings_are_ready_before_component_construction(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("server", [False, True])
+@pytest.mark.parametrize("stray_file", ["startup", "resources"])
+def test_site_sections_come_from_the_selected_site_files(tmp_path, monkeypatch, server, stray_file):
+    ws = workspace(tmp_path, server)
+    startup_name = "fed_server.json" if server else "fed_client.json"
+    startup_data = {"origin": "startup", "servers": [{"service": {"scheme": "grpc", "target": "server:8002"}}]}
+    if not server:
+        startup_data["client"] = {"name": "site-1"}
+    (tmp_path / "startup" / startup_name).write_text(json.dumps(startup_data))
+    (tmp_path / "local" / "resources.json.default").write_text('{"origin": "site"}')
+    stray = tmp_path / "local" / "custom" / "copy"
+    stray.mkdir(parents=True)
+    stray_name = startup_name if stray_file == "startup" else "resources.json"
+    (stray / stray_name).write_text(
+        json.dumps({"origin": "stray", "components": [{"id": "stray", "path": SUPPORT + ".CommunicationReader"}]})
+    )
+    monkeypatch.chdir(tmp_path)
+    config_type = fl_conf.FLServerStarterConfiger if server else fl_conf.FLClientStarterConfiger
+    with patch.object(fl_conf, "ServerDeployer"), patch.object(fl_conf, "BaseClientDeployer"):
+        config = config_type(ws, Namespace(workspace=str(tmp_path), job_id=None), kv_list=["uid=site-1"])
+        config.configure()
+
+    assert ConfigService.get_section(SystemConfigs.STARTUP_CONF)["origin"] == "startup"
+    assert ConfigService.get_section(SystemConfigs.RESOURCES_CONF)["origin"] == "site"
+    assert "stray" not in config.components
+
+
+@pytest.mark.parametrize("server", [False, True])
 @pytest.mark.parametrize("override", [False, True])
 def test_resolved_job_settings_are_ready_in_component_constructors(tmp_path, server, override):
     ws = workspace(tmp_path, server)
@@ -160,10 +187,52 @@ def test_relay_registers_settings_before_communication_construction(tmp_path, mo
 
     monkeypatch.setattr(relay, "configure_logging", lambda *args: None)
     monkeypatch.setattr(relay, "CellnetMonitor", lambda *args: None)
-    monkeypatch.setattr(relay, "search_file", lambda *args: str(tmp_path / "inert-cert"))
+    (tmp_path / "startup" / "rootCA.pem").write_text("inert")
     monkeypatch.setattr(relay, "enhance_credential_info", lambda *args: None)
     monkeypatch.setattr(relay, "Cell", construct_cell)
     monkeypatch.setattr(relay.flare_decomposers, "register", lambda: None)
     with pytest.raises(ReachedCommunicationBoundary):
         relay.main(args)
     assert observed == [42 if override else 17 if file_present else 31]
+
+
+@pytest.mark.parametrize("provisioned_ca", [False, True])
+def test_relay_uses_the_provisioned_root_certificate(tmp_path, monkeypatch, provisioned_ca):
+    workspace(tmp_path, server=False)
+    parent = {
+        ConnPropKey.ADDRESS: "server:8002",
+        ConnPropKey.SCHEME: "grpc",
+        ConnPropKey.FQCN: FQCN.ROOT_SERVER,
+        ConnPropKey.IDENTITY: "server",
+        ConnPropKey.CONNECTION_SECURITY: ConnectionSecurity.CLEAR,
+    }
+    relay_config = {"project_name": "test", "server_identity": "server", "identity": "relay-1", "connect_to": parent}
+    (tmp_path / "startup" / "relay.json").write_text(json.dumps(relay_config))
+    provisioned = tmp_path / "startup" / "rootCA.pem"
+    if provisioned_ca:
+        provisioned.write_text("provisioned")
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "rootCA.pem").write_text("archived")
+    observed = []
+
+    class ReachedCommunicationBoundary(Exception):
+        pass
+
+    def record_credentials(credentials):
+        observed.append(credentials[relay.DriverParams.CA_CERT.value])
+        raise ReachedCommunicationBoundary()
+
+    monkeypatch.setattr(relay, "configure_logging", lambda *args: None)
+    monkeypatch.setattr(relay, "CellnetMonitor", lambda *args: None)
+    monkeypatch.setattr(relay, "enhance_credential_info", record_credentials)
+    monkeypatch.setattr(relay.flare_decomposers, "register", lambda: None)
+    args = Namespace(workspace=str(tmp_path), relay_config="relay.json", set=[])
+    if provisioned_ca:
+        with pytest.raises(ReachedCommunicationBoundary):
+            relay.main(args)
+        assert observed == [str(provisioned)]
+    else:
+        with pytest.raises(ValueError, match="rootCA.pem"):
+            relay.main(args)
+        assert observed == []
