@@ -75,7 +75,7 @@ def test_step_ca_stops_login_child_and_releases_port(monkeypatch, tmp_path, inte
 
 @pytest.mark.skipif(os.name != "posix", reason="Admin certificate caching requires POSIX file locking")
 @pytest.mark.parametrize("provider", ["step_ca", "custom"])
-def test_json_auth_login_isolates_provider_child_stdout(tmp_path, provider):
+def test_json_auth_login_isolates_provider_stdout(tmp_path, provider):
     home = tmp_path / "home"
     home.mkdir()
     kit = tmp_path / "admin"
@@ -98,6 +98,7 @@ def test_json_auth_login_isolates_provider_child_stdout(tmp_path, provider):
             "provider_config": {"step_bin": str(step_bin), "ca_url": "https://ca.example.org", "provisioner": "oidc"},
         }
     else:
+        buffered_prompt = prompt + "\n"
         (tmp_path / "test_login_provider.py").write_text(
             "import subprocess\n"
             "import sys\n\n"
@@ -105,6 +106,7 @@ def test_json_auth_login_isolates_provider_child_stdout(tmp_path, provider):
             f"    child_code = {f'print({prompt!r})'!r}\n"
             "    subprocess.run([sys.executable, '-c', child_code], check=True, timeout=10)\n"
             "    subprocess.run([sys.executable, '-c', child_code], stdout=sys.stdout, check=True, timeout=10)\n"
+            f"    sys.__stdout__.write({buffered_prompt!r})\n"
             "    raise ValueError('private provider failure')\n",
             encoding="utf-8",
         )
@@ -128,16 +130,18 @@ def test_json_auth_login_isolates_provider_child_stdout(tmp_path, provider):
     python_paths = [str(tmp_path), str(repo)]
     if os.environ.get("PYTHONPATH"):
         python_paths.append(os.environ["PYTHONPATH"])
+    env = {**os.environ, "HOME": str(home), "PYTHONPATH": os.pathsep.join(python_paths)}
+    env.pop("PYTHONUNBUFFERED", None)
     result = run_owned_process(
         [sys.executable, "-m", "nvflare.cli", "auth", "login", "--startup-kit", str(kit), "--format", "json"],
         cwd=repo,
-        env={**os.environ, "HOME": str(home), "PYTHONPATH": os.pathsep.join(python_paths)},
+        env=env,
         timeout=60,
     )
 
     assert result.returncode == 2, (result.stdout, result.stderr)
     assert prompt not in result.stdout
-    assert result.stderr.count(prompt) == (1 if provider == "step_ca" else 2)
+    assert result.stderr.count(prompt) == (1 if provider == "step_ca" else 3)
     reply = json.loads(result.stdout)
     assert reply["error_code"] == "AUTH_FAILED"
     assert reply["data"]["auth_code"] == "AUTH_ADMIN_ISSUANCE_FAILED"

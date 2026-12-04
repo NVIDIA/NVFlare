@@ -14,6 +14,8 @@
 
 import argparse
 import json
+import os
+import sys
 from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
@@ -23,7 +25,7 @@ from nvflare import cli as cli_mod
 from nvflare.cli_exception import CLIException
 from nvflare.fuel.common.excepts import AdminCertAcquisitionError
 from nvflare.fuel.flare_api.api_spec import AuthenticationError, AuthorizationError
-from nvflare.tool import cli_output, cli_schema
+from nvflare.tool import auth_cli, cli_output, cli_schema
 from nvflare.tool.resources import resources_cli
 
 
@@ -187,6 +189,29 @@ def test_auth_login_closes_session_if_status_lookup_fails(monkeypatch, capsys):
     assert exc.value.code == 5
     assert json.loads(capsys.readouterr().out)["error_code"] == "INTERNAL_ERROR"
     session.close.assert_called_once()
+
+
+@pytest.mark.parametrize("error", [BrokenPipeError, KeyboardInterrupt])
+def test_auth_login_restores_stdout_if_the_final_flush_fails(monkeypatch, capfd, error):
+    monkeypatch.setattr(cli_output, "_output_format", "json")
+    original_fd = os.fstat(1)
+    original_inheritable = os.get_inheritable(1)
+    stdout = MagicMock(wraps=sys.stdout)
+    stdout.flush.side_effect = [None, error()]
+
+    with monkeypatch.context() as streams:
+        streams.setattr(sys, "stdout", stdout)
+        with pytest.raises(error), auth_cli._login_output():
+            os.write(1, b"provider output\n")
+
+        assert sys.stdout is stdout
+        assert os.path.samestat(os.fstat(1), original_fd)
+        assert os.get_inheritable(1) == original_inheritable
+        os.write(1, b"result output\n")
+
+    captured = capfd.readouterr()
+    assert captured.out == "result output\n"
+    assert captured.err == "provider output\n"
 
 
 def test_auth_logout_dispatches_local_cache_operation(monkeypatch, capsys):

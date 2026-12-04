@@ -107,13 +107,18 @@ def _login_output():
         yield
         return
 
-    sys.stdout.flush()
+    stdout = sys.stdout
+    stdout.flush()
     stdout_inheritable = os.get_inheritable(1)
     saved_stdout = os.dup(1)
     try:
         os.dup2(2, 1)
         with redirect_stdout(sys.stderr):
-            yield
+            try:
+                yield
+            finally:
+                # A provider can write buffered output through a retained stdout handle.
+                stdout.flush()
     finally:
         try:
             os.dup2(saved_stdout, 1, inheritable=stdout_inheritable)
