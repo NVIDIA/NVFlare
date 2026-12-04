@@ -4581,3 +4581,186 @@ def test_non_stopped_rejection_does_not_wait_for_group_exit(env, monkeypatch):
         assert wait_calls == []
     finally:
         backend.finalize(FLContext())
+
+
+def test_result_wait_nonzero_exit_after_late_result_ready_is_fatal(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+
+    accepted_result = Shareable()
+    accepted_result.set_return_code(ReturnCode.OK)
+    accepted_result["payload"] = "late"
+    task_id_holder = {}
+
+    def accept_task(topic, target, request):
+        task_id_holder["task_id"] = request.payload[MsgKey.TASK_ID]
+        return _task_accepted_reply()
+
+    def deliver_result_then_nonzero_exit(_trainer):
+        env.cell.deliver(
+            Topic.RESULT_READY,
+            trainer.trainer_fqcn,
+            {
+                MsgKey.SESSION_ID: trainer.session_id,
+                MsgKey.TASK_ID: task_id_holder["task_id"],
+                MsgKey.RESULT: accepted_result,
+            },
+        )
+        trainer.process.exit(3)
+        return "trainer process group exited (rc=3)"
+
+    env.cell.on_request = accept_task
+    monkeypatch.setattr(backend, "_trainer_liveness_error", deliver_result_then_nonzero_exit)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        assert backend._abort is True
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_result_wait_abort_during_liveness_check_with_clean_exit_returns_aborted(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    abort_signal = Signal()
+
+    env.cell.on_request = lambda *_args: _task_accepted_reply()
+
+    def abort_and_clean_exit(_trainer):
+        abort_signal.trigger("cancelled")
+        trainer.process.exit(0)
+        return "trainer process group exited (rc=0)"
+
+    monkeypatch.setattr(backend, "_trainer_liveness_error", abort_and_clean_exit)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, abort_signal)
+        assert result.get_return_code() == ReturnCode.TASK_ABORTED
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_result_wait_clean_exit_after_late_result_ready_returns_accepted_result(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+
+    accepted_result = Shareable()
+    accepted_result.set_return_code(ReturnCode.OK)
+    accepted_result["payload"] = "accepted"
+    task_id_holder = {}
+
+    def accept_task(topic, target, request):
+        task_id_holder["task_id"] = request.payload[MsgKey.TASK_ID]
+        return _task_accepted_reply()
+
+    def deliver_result_then_clean_exit(_trainer):
+        env.cell.deliver(
+            Topic.RESULT_READY,
+            trainer.trainer_fqcn,
+            {
+                MsgKey.SESSION_ID: trainer.session_id,
+                MsgKey.TASK_ID: task_id_holder["task_id"],
+                MsgKey.RESULT: accepted_result,
+            },
+        )
+        trainer.process.exit(0)
+        return "trainer process group exited (rc=0)"
+
+    env.cell.on_request = accept_task
+    monkeypatch.setattr(backend, "_trainer_liveness_error", deliver_result_then_clean_exit)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        assert result["payload"] == "accepted"
+    finally:
+        backend.finalize(FLContext())
+
+
+@pytest.mark.parametrize(
+    "reply_factory",
+    [
+        lambda: None,
+        lambda: make_cell_reply(CellReturnCode.TARGET_UNREACHABLE),
+        lambda: make_cell_reply(CellReturnCode.COMM_ERROR),
+    ],
+)
+def test_ambiguous_transport_error_uses_short_exit_wait_for_live_trainer(env, monkeypatch, reply_factory):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    wait_timeouts = []
+
+    env.cell.on_request = lambda *_args: reply_factory()
+
+    def record_wait(_trainer, timeout, abort_signal=None):
+        wait_timeouts.append(timeout)
+        return False
+
+    monkeypatch.setattr(backend, "_await_group_exit", record_wait)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        assert wait_timeouts == [ebp._AMBIGUOUS_STOP_EXIT_WAIT]
+        assert wait_timeouts[0] < backend._result_source_disconnect_grace()
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_ambiguous_transport_error_exiting_trainer_finishes_within_short_bound(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    wait_timeouts = []
+
+    env.cell.on_request = lambda *_args: make_cell_reply(CellReturnCode.COMM_ERROR)
+
+    def exit_during_short_wait(_trainer, timeout, abort_signal=None):
+        wait_timeouts.append(timeout)
+        trainer.process.exit(0)
+        return True
+
+    monkeypatch.setattr(backend, "_await_group_exit", exit_during_short_wait)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        assert wait_timeouts == [ebp._AMBIGUOUS_STOP_EXIT_WAIT]
+        dxo = from_shareable(result)
+        assert dxo.get_meta_prop("NUM_STEPS_CURRENT_ROUND") == 0
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_confirmed_session_stopped_uses_full_disconnect_grace(env, monkeypatch):
+    from nvflare.client.cell.defs import TaskRejectReason
+
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    wait_timeouts = []
+
+    def reject_stopped(topic, target, request):
+        return make_cell_reply(
+            CellReturnCode.OK,
+            body={
+                MsgKey.REPLY_TOPIC: Topic.TASK_FAILED,
+                MsgKey.TASK_ID: request.payload[MsgKey.TASK_ID],
+                MsgKey.REASON: "session stopped",
+                MsgKey.REASON_CODE: TaskRejectReason.SESSION_STOPPED,
+            },
+        )
+
+    def record_wait(_trainer, timeout, abort_signal=None):
+        wait_timeouts.append(timeout)
+        trainer.process.exit(0)
+        return True
+
+    env.cell.on_request = reject_stopped
+    monkeypatch.setattr(backend, "_await_group_exit", record_wait)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        assert wait_timeouts == [backend._result_source_disconnect_grace()]
+    finally:
+        backend.finalize(FLContext())
