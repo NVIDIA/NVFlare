@@ -55,11 +55,10 @@ For a former `Counter`, use `collections.Counter(received_dict)` on the receiver
 attributes your application needs there.
 
 The four supported types keep their wire names during a rolling upgrade. Patch every server or client
-that receives container streams. For an unsupported type from an older sender, a patched retriever
-returns `UNSUPPORTED_CONTAINER_TYPE` when it can match the rejection to the authenticated peer and
-retrieval. A custom engine can enable this response by implementing
-`StreamableEngine.get_stream_peer_origin()`. Without that origin, the retrieval can time out. Direct
-streaming reports a generic stream failure.
+that receives container streams. An unsupported type from an older sender is rejected before
+construction. On this release branch, the declared origin is not bound to the transport peer,
+so the retriever waits for its configured timeout instead of accepting the stream's claimed
+retrieval ID as proof of identity. Direct streaming reports a generic stream failure.
 
 Note that the container streamer split the stream by the top level entries. All the sub entries of a top entry are expected to be
 sent as a whole, therefore the memory is determined by the largest entry at top level.

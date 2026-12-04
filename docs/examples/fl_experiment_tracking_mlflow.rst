@@ -35,7 +35,7 @@ install the example's dependencies, download CIFAR-10, and start the simulator.
 
 .. code-block:: shell
 
-   git clone https://github.com/NVIDIA/NVFlare.git
+   git clone --branch 2.7 https://github.com/NVIDIA/NVFlare.git
    cd NVFlare/examples/advanced/experiment-tracking/mlflow/hello-pt-mlflow
    python3 -m pip install -r ../requirements.txt
    (cd ../.. && ./prepare_data.sh)
