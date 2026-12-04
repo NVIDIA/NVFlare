@@ -1,6 +1,6 @@
 # MLflow Experiment Tracking with NVIDIA FLARE
 
-The example requirements target the upcoming NVFlare 2.8.4 release. Until it is
+The example requirements target the upcoming NVFlare 2.7.4 release. Until it is
 published, install NVFlare from this branch with `pip install -e .` at the
 repository root and install the other listed dependencies separately.
  

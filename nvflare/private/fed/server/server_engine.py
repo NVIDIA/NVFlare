@@ -618,7 +618,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             secure=secure,
         )
 
-    def get_stream_peer_origin(self, site_name: str, fl_ctx: FLContext) -> str | None:
+    def get_stream_peer_origin(self, site_name: str, fl_ctx: FLContext) -> Optional[str]:
         target = self._get_aux_msg_target(site_name)
         return AuxRunner._get_target_fqcn(target, fl_ctx) if target is not None else None
 

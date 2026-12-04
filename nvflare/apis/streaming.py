@@ -13,7 +13,7 @@
 # limitations under the License.
 from abc import ABC, abstractmethod
 from builtins import dict as StreamContext
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
@@ -166,7 +166,7 @@ def stream_done_cb_signature(stream_ctx: StreamContext, fl_ctx: FLContext, **kwa
 class StreamableEngine(ABC):
     """This class defines requirements for streaming capable engines."""
 
-    def get_stream_peer_origin(self, site_name: str, fl_ctx: FLContext) -> str | None:
+    def get_stream_peer_origin(self, site_name: str, fl_ctx: FLContext) -> Optional[str]:
         """Return the expected authenticated origin of a retrieval from this site.
 
         The origin must identify the actual remote endpoint selected by this

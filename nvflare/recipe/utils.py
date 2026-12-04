@@ -95,7 +95,7 @@ def add_experiment_tracking(
         recipe: Recipe instance to augment with experiment tracking.
         tracking_type: Type of tracking to enable ("mlflow", "tensorboard", or "wandb").
         tracking_config: Optional configuration dict for the tracking receiver. For MLflow, omitting
-            this uses the site's study backend or job-local SQLite. The configuration becomes part
+            this uses the site's approved backend or job-local SQLite. The configuration becomes part
             of the job definition; configure credentials in the executing site's environment.
         client_side: If True, add tracking to all clients (each client tracks locally).
         server_side: If True, add tracking to server (aggregates metrics from all clients). Default: True.

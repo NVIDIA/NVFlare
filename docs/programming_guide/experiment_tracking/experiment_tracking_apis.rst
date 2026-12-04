@@ -144,12 +144,12 @@ For example, here we add the ``MLflowReceiver`` component to the components conf
 
 The receiver arguments select the experiment, run, tags, and artifact location.
 
-When a study has a configured endpoint, the receiver uses it automatically
+When a site has a configured endpoint, the receiver uses it automatically
 and lets the tracking backend select the artifact location.
 For other jobs, ``tracking_uri=None`` creates ``mlflow.db`` in the receiving site's
 job result directory. An explicit job-local SQLite database must resolve
 inside that directory. Job-local artifact paths must stay inside the job run
-directory. A FileStore backend requires a site-configured study endpoint.
+directory. A FileStore backend requires a site-configured endpoint.
 If the installed MLflow version requires FileStore opt-in, set
 ``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's environment.
 
@@ -157,20 +157,18 @@ For job-local tracking, use a named experiment when the built-in ``Default``
 experiment's artifact location is outside the job directory. Set
 ``kw_args["experiment_name"]`` to a new name or let NVFlare choose one.
 
-Site operators configure a single endpoint per study in ``local/resources.json``
+Site operators configure a single endpoint per receiving site in ``local/resources.json``
 or its ``resources.json.default`` fallback.
 
 .. code-block:: json
 
   {
-    "mlflow_study_tracking_uris": {
-      "cardiology": "https://mlflow.example.com:5000"
-    }
+    "mlflow_tracking_uri": "https://mlflow.example.com:5000"
   }
 
 Apply this setting at each site that runs a receiver. Job authors use
-``add_experiment_tracking(recipe, "mlflow")`` and submit the job under the study.
-An explicit job URI must match the study endpoint exactly. Job configuration
+``add_experiment_tracking(recipe, "mlflow")``.
+An explicit job URI must match the site's endpoint exactly. Job configuration
 and MLflow environment variables cannot authorize other backends. Configure
 only backends trusted with the site's credentials, tracking data, and artifacts.
 

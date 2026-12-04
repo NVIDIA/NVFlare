@@ -196,17 +196,17 @@ Visit your W&B dashboard at https://wandb.ai
 
 ## Adding Tracking to Your Own Recipe
 
-The receiving site sets one external MLflow endpoint per study in
-`mlflow_study_tracking_uris` in `local/resources.json`. The receiver uses that
+The receiving site sets its external MLflow endpoint in
+`mlflow_tracking_uri` in `local/resources.json`. The receiver uses that
 endpoint automatically and otherwise writes to job-local SQLite. See the
 [tracking configuration guide](../../../docs/programming_guide/experiment_tracking/experiment_tracking_apis.rst)
 for deployment and upgrade details.
 
-The MLflow example requirements target the upcoming 2.8.4 release. Until that
+The MLflow example requirements target the upcoming 2.7.4 release. Until that
 package is published, install NVFlare from this branch with `pip install -e .`
 at the repository root, then install the remaining dependencies listed in the
 example requirements separately. `pip install -r requirements.txt` will work
-once 2.8.4 is published.
+once 2.7.4 is published.
 
 ### Server-Side Tracking (Centralized)
 

@@ -73,9 +73,9 @@ def _set_job_study(fl_ctx, study, scope=None):
     fl_ctx.get_prop.side_effect = lambda key, default=None: meta if key == ReservedKey.JOB_META else default
 
 
-def _set_study_uris(fl_ctx, uris):
+def _set_site_uri(fl_ctx, uri):
     path = Path(fl_ctx.get_workspace().get_site_config_dir()) / "resources.json"
-    path.write_text(json.dumps({"mlflow_study_tracking_uris": uris}))
+    path.write_text(json.dumps({"mlflow_tracking_uri": uri}))
 
 
 @pytest.mark.parametrize("process_type", [ProcessType.SERVER_JOB, ProcessType.CLIENT_JOB])
@@ -157,10 +157,9 @@ def test_unapproved_filestore_cannot_write_through_an_experiment_symlink(trackin
     assert (outside / "meta.yaml").read_bytes() == original_metadata
 
 
-def test_study_can_configure_a_filestore(tracking_context):
+def test_site_can_configure_a_filestore(tracking_context):
     store_uri = (Path(tracking_context.get_workspace().get_result_root("job")) / "mlruns").as_uri()
-    _set_job_study(tracking_context, "study-a")
-    _set_study_uris(tracking_context, {"study-a": store_uri})
+    _set_site_uri(tracking_context, store_uri)
     assert MLflowReceiver(tracking_uri=store_uri)._get_tracking_uri(tracking_context) == store_uri
 
 
@@ -216,8 +215,7 @@ def test_sqlite_driver_cannot_open_a_truncated_database_path(tracking_context, t
 
 def test_remote_backend_does_not_require_sqlalchemy(tracking_context, monkeypatch):
     uri = "https://tracking.example.invalid"
-    _set_job_study(tracking_context, "study-a")
-    _set_study_uris(tracking_context, {"study-a": uri})
+    _set_site_uri(tracking_context, uri)
     import_module = builtins.__import__
 
     def import_without_sqlalchemy(name, *args, **kwargs):
@@ -230,21 +228,25 @@ def test_remote_backend_does_not_require_sqlalchemy(tracking_context, monkeypatc
     assert receiver_class()._get_tracking_uri(tracking_context) == uri
 
 
-@pytest.mark.parametrize("uris", ["*", ["*"], {"study-a": None}, {"study-a": "*"}])
-def test_site_policy_does_not_allow_wildcards_or_malformed_entries(tracking_context, uris):
-    _set_study_uris(tracking_context, uris)
-    with pytest.raises(ValueError, match="mlflow_study_tracking_uris"):
+@pytest.mark.parametrize(
+    "uri", ["*", "", None, ["https://tracking.example.invalid"], {"study-a": "https://tracking.example.invalid"}]
+)
+def test_site_policy_does_not_allow_wildcards_or_malformed_entries(tracking_context, uri):
+    _set_site_uri(tracking_context, uri)
+    if uri is None:
+        assert MLflowReceiver()._get_tracking_uri(tracking_context).endswith("/job/mlflow.db")
+        return
+    with pytest.raises(ValueError, match="mlflow_tracking_uri"):
         MLflowReceiver()._get_tracking_uri(tracking_context)
 
 
 def test_job_config_cannot_approve_its_own_backend(tracking_context):
     uri = "https://tracking.example.invalid"
-    _set_job_study(tracking_context, "study-a")
     app_config = Path(tracking_context.get_workspace().get_app_config_dir("job"))
     app_config.mkdir(parents=True)
-    (app_config / "resources.json").write_text(json.dumps({"mlflow_study_tracking_uris": {"study-a": uri}}))
+    (app_config / "resources.json").write_text(json.dumps({"mlflow_tracking_uri": uri}))
     # Even process-global application/resources sections are not the authority.
-    with patch.object(ConfigService, "get_section", return_value={"mlflow_study_tracking_uris": {"study-a": uri}}):
+    with patch.object(ConfigService, "get_section", return_value={"mlflow_tracking_uri": uri}):
         with pytest.raises(ValueError, match="tracking_uri"):
             MLflowReceiver(tracking_uri=uri)._get_tracking_uri(tracking_context)
 
@@ -266,27 +268,25 @@ def test_artifact_directory_symlink_escape_is_rejected(tracking_context, tmp_pat
 
 
 @pytest.mark.parametrize("process_type", [ProcessType.SERVER_JOB, ProcessType.CLIENT_JOB])
-@pytest.mark.parametrize("study", ["study-a", "study-b"])
 @pytest.mark.parametrize("job_uri", [None, ""])
-def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, process_type, study, job_uri):
-    endpoints = {"study-a": "https://tracking-a.example", "study-b": "https://tracking-b.example"}
-    _set_study_uris(tracking_context, endpoints)
-    _set_job_study(tracking_context, study, scope="study-b" if study == "study-a" else "study-a")
+def test_site_routes_to_approved_endpoint_without_a_job_uri(tracking_context, process_type, job_uri):
+    uri = "https://tracking.example.invalid"
+    _set_site_uri(tracking_context, uri)
+    _set_job_study(tracking_context, "job-supplied-study", scope="other-scope")
     tracking_context.get_process_type.return_value = process_type
     tracking_context.get_engine().get_clients.return_value = [SimpleNamespace(name="site-1")]
     receiver = MLflowReceiver(tracking_uri=job_uri)
     with patch.object(receiver_module, "MlflowClient") as client, patch("mlflow.set_tracking_uri") as set_global:
         receiver.initialize(tracking_context)
-        client.assert_called_once_with(tracking_uri=endpoints[study])
+        client.assert_called_once_with(tracking_uri=uri)
         set_global.assert_not_called()
 
-    other_study = "study-b" if study == "study-a" else "study-a"
     with pytest.raises(ValueError, match="conflicts"):
-        MLflowReceiver(tracking_uri=endpoints[other_study])._get_tracking_uri(tracking_context)
-    assert MLflowReceiver(tracking_uri=endpoints[study])._get_tracking_uri(tracking_context) == endpoints[study]
+        MLflowReceiver(tracking_uri="https://another.example.invalid")._get_tracking_uri(tracking_context)
+    assert MLflowReceiver(tracking_uri=uri)._get_tracking_uri(tracking_context) == uri
 
-    _set_job_study(tracking_context, "unconfigured")
-    assert MLflowReceiver(tracking_uri=job_uri)._get_tracking_uri(tracking_context).endswith("/job/mlflow.db")
+    _set_job_study(tracking_context, "another-job-supplied-study")
+    assert MLflowReceiver(tracking_uri=job_uri)._get_tracking_uri(tracking_context) == uri
 
 
 def test_default_sqlite_backend_records_metrics_without_http(tracking_context, monkeypatch):
@@ -330,8 +330,7 @@ def test_job_local_default_experiment_reports_how_to_choose_a_safe_name(tracking
 
 
 def test_approved_backend_selects_its_own_experiment_artifact_location(tracking_context):
-    _set_job_study(tracking_context, "study-a")
-    _set_study_uris(tracking_context, {"study-a": "https://tracking.example.invalid"})
+    _set_site_uri(tracking_context, "https://tracking.example.invalid")
     receiver = MLflowReceiver(artifact_location="../job-supplied-artifacts")
     with patch.object(receiver_module, "MlflowClient") as client_class:
         client = client_class.return_value
@@ -429,9 +428,8 @@ def test_site_approved_text_upload_avoids_the_artifact_lookup(tracking_context):
 
 def test_site_resource_override_does_not_inherit_default_approvals(tracking_context):
     uri = "https://tracking.example.invalid"
-    _set_job_study(tracking_context, "study-a")
     local = Path(tracking_context.get_workspace().get_site_config_dir())
-    (local / "resources.json.default").write_text(json.dumps({"mlflow_study_tracking_uris": {"study-a": uri}}))
+    (local / "resources.json.default").write_text(json.dumps({"mlflow_tracking_uri": uri}))
     assert MLflowReceiver(tracking_uri=uri)._get_tracking_uri(tracking_context) == uri
     (local / "resources.json").write_text("{}")
 

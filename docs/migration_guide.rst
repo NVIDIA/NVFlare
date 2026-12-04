@@ -16,25 +16,22 @@ container subclasses to one of these types before sending or registration.
 See the :github_nvflare_link:`streaming guide
 <examples/advanced/streaming/README.md>` for the supported wire types.
 
-MLflow Tracking Backend by Study
---------------------------------
+MLflow Tracking Backend by Site
+-------------------------------
 
 Jobs that previously supplied an external ``tracking_uri`` must use an endpoint
 approved by the receiving site's administrator. Configure one endpoint per
-study in that site's canonical ``local/resources.json`` or its
+receiving site in its canonical ``local/resources.json`` or its
 ``resources.json.default`` fallback:
 
 .. code-block:: json
 
    {
-     "mlflow_study_tracking_uris": {
-       "cardiology": "https://mlflow.example.com"
-     }
+     "mlflow_tracking_uri": "https://mlflow.example.com"
    }
 
 The job author enables tracking with
-``add_experiment_tracking(recipe, "mlflow")`` and submits the job under the
-``cardiology`` study. An older job with the exact configured URI remains
+``add_experiment_tracking(recipe, "mlflow")``. An older job with the exact configured URI remains
 valid; a different URI fails during receiver initialization. Without a site
 endpoint, the receiver uses job-local SQLite and confines local SQLite and
 FileStore paths to the job results. A FileStore backend outside the job needs

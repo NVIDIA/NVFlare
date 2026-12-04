@@ -22,8 +22,8 @@ In production federated learning, researchers typically don't have direct access
 ### Set up the FL workspace
 
 The receiver writes to SQLite in the server's job result directory by default.
-To use a shared MLflow server, the site operator sets the study's endpoint in
-`mlflow_study_tracking_uris` in the server's `local/resources.json` and starts the
+To use a shared MLflow server, the site operator sets `mlflow_tracking_uri`
+in the server's `local/resources.json` and starts the
 tracking service. The same recipe works with either destination.
 
 Ensure you have created and started the secure FL workspace:
@@ -100,8 +100,8 @@ python job.py --n_clients 8 --num_rounds 50 --alpha 1.0 \
 
 ### Remote MLflow Server
 
-The operator can assign a remote URL to the study in `local/resources.json`.
-Submit the same job under that study. The receiver uses its configured URL.
+The operator can assign a remote URL to the site in `local/resources.json`.
+The receiver uses its configured URL for every job using MLflow tracking.
 
 ## Implementation Details
 
@@ -170,7 +170,7 @@ JOB_RESULT="/absolute/path/to/downloaded/job-id"
 mlflow ui --backend-store-uri "sqlite:///${JOB_RESULT}/workspace/mlflow.db" --host 127.0.0.1 --port 5000
 ```
 
-Open `http://localhost:5000` and find the runs for the job ID. For a study with a
+Open `http://localhost:5000` and find the runs for the job ID. For a site with a
 configured external endpoint, open that service's UI.
 
 ### Metrics Available
@@ -237,7 +237,7 @@ add_experiment_tracking(
 
 ### MLFlow Server Not Accessible
 
-If the receiver cannot reach the configured MLflow service, verify the study's URL, service status, and network access from the receiving site.
+If the receiver cannot reach the configured MLflow service, verify the site's URL, service status, and network access from the receiving site.
 
 ### Job Submission Fails
 

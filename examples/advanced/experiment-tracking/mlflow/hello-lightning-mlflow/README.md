@@ -157,7 +157,7 @@ trainer = Trainer(
 
 ### Change Experiment Details
 
-Configure a remote endpoint for the study in the receiving site's `mlflow_study_tracking_uris` setting.
+Configure a remote endpoint in the receiving site's `mlflow_tracking_uri` setting.
 The job can set experiment and run metadata independently of that endpoint.
 
 ```python

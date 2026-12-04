@@ -50,7 +50,7 @@ recipe.run()
 **Key points**:
 - `server_side=False` leaves metric handling on the clients.
 - The helper configures receivers for local events (not `fed.` events).
-- Each client writes to its own job-local SQLite database unless its administrator configures a study backend.
+- Each client writes to its own job-local SQLite database unless its administrator configures a site backend.
 
 ## Setup
 
@@ -115,7 +115,7 @@ Unlike server-side tracking, there is **no event conversion** to federated event
 1. **`MLflowReceiver`** (deployed to each NVFlare Client)
    - Listens for **local event**: `analytix_log_stats` (NOT `fed.analytix_log_stats`)
    - Writes metrics to a job-local SQLite database by default
-   - Sends metrics to a remote backend only when the site approves one for the study
+   - Sends metrics to a remote backend only when the site approves one
 
 2. **No `ConvertToFedEvent` widget**
    - Local events stay local
@@ -123,7 +123,7 @@ Unlike server-side tracking, there is **no event conversion** to federated event
 
 ### Result
 
-Each client has a separate MLflow store by default. A configured study backend
+Each client has a separate MLflow store by default. A configured site backend
 receives that site's metrics.
 
 ### Key Terminology
@@ -154,8 +154,8 @@ To avoid confusion:
 
 ### Configure the Tracking Backend
 
-Each site's administrator can configure an external MLflow URL for the study in
-`mlflow_study_tracking_uris` in the site's `local/resources.json`. Otherwise,
+Each site's administrator can configure an external MLflow URL in
+`mlflow_tracking_uri` in the site's `local/resources.json`. Otherwise,
 the receiver creates a job-local SQLite database. A job-supplied URI can only
 select a SQLite database inside that same job-result directory.
 
@@ -173,7 +173,7 @@ add_experiment_tracking(
 
 ### Remote MLflow Server
 
-Set the study's endpoint in `mlflow_study_tracking_uris` in each receiving site's
+Set `mlflow_tracking_uri` in each receiving site's
 `local/resources.json`, then enable client-side tracking in the recipe.
 
 The receiver selects that approved endpoint automatically. Configure MLflow

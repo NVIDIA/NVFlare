@@ -28,7 +28,7 @@ from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsD
 from nvflare.apis.dxo import from_shareable
 from nvflare.apis.fl_constant import ProcessType, ReservedKey
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.job_def import JobMetaKey, get_job_meta_study
+from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.utils.file_utils import resolve_path_under_root
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
@@ -67,9 +67,9 @@ class MLflowReceiver(AnalyticsReceiver):
 
         Args:
             tracking_uri (Optional[str], optional): MLflow tracking server URI. When this is not specified, metrics
-                go to the study's site-configured endpoint or to a local SQLite database in the job result directory.
-                An explicit URI must match the configured study endpoint, or identify a job-local SQLite database when a study
-                endpoint is absent. Remote tracking servers must be started before running the job. Defaults to None.
+                go to the site's configured endpoint or to a local SQLite database in the job result directory.
+                An explicit URI must match the configured endpoint, or identify a job-local SQLite database when no endpoint
+                is configured. Remote tracking servers must be started before running the job. Defaults to None.
             kw_args (Optional[dict], optional): keyword arguments:
                 "experiment_name" (str): Specifies the experiment name. If not specified, the default name of "FLARE FL Experiment" will be used.
                 "run_name" (str): Specifies the run name
@@ -80,7 +80,7 @@ class MLflowReceiver(AnalyticsReceiver):
                 When provided, it displays as run description field on the MLflow UI.
                 You can use Markdown syntax for the description.
             artifact_location (Optional[str], optional): Relative artifact location for job-local tracking.
-                A configured study backend uses its own artifact location. Currently only text is supported.
+                A configured site backend uses its own artifact location. Currently only text is supported.
             events (optional, List[str]): A list of event that this receiver will handle.
             buffer_flush_time (int, optional): The time in seconds between deliveries of event data to the MLflow tracking server. The
                 data is buffered and then delivered to the MLflow tracking server in batches, and
@@ -113,10 +113,10 @@ class MLflowReceiver(AnalyticsReceiver):
         job_id = fl_ctx.get_job_id()
         result_root = os.path.realpath(workspace.get_result_root(job_id))
         job_uri = self.tracking_uri or None
-        site_uri = self._get_study_tracking_uri(fl_ctx, workspace)
+        site_uri = self._get_site_tracking_uri(workspace)
         if site_uri is not None:
             if job_uri is not None and job_uri != site_uri:
-                raise ValueError("tracking_uri conflicts with the site's MLflow endpoint for this study")
+                raise ValueError("tracking_uri conflicts with the site's MLflow endpoint")
             self._site_approved_tracking_uri = True
             return site_uri
 
@@ -126,7 +126,7 @@ class MLflowReceiver(AnalyticsReceiver):
 
         uri = urlsplit(job_uri)
         if not job_uri.startswith("sqlite:///") or uri.query or uri.fragment or uri.netloc:
-            raise ValueError("tracking_uri must use job-local SQLite or a backend configured for the study")
+            raise ValueError("tracking_uri must use job-local SQLite or the site's configured backend")
         path = unquote(job_uri[len("sqlite:///") :], errors="strict")
         if path in ("", ":memory:"):
             raise ValueError("tracking_uri must specify a job-local database path")
@@ -147,7 +147,7 @@ class MLflowReceiver(AnalyticsReceiver):
         return uri
 
     @staticmethod
-    def _get_study_tracking_uri(fl_ctx: FLContext, workspace):
+    def _get_site_tracking_uri(workspace):
         resources_file = workspace.get_resources_file_path()
         resources = {}
         if resources_file and os.path.isfile(resources_file):
@@ -155,15 +155,10 @@ class MLflowReceiver(AnalyticsReceiver):
                 resources = json.load(f)
         if not isinstance(resources, dict):
             raise ValueError("site resources must be a JSON object")
-        endpoints = resources.get("mlflow_study_tracking_uris", {})
-        if not isinstance(endpoints, dict) or any(
-            not study or not isinstance(uri, str) or not uri.strip() or uri == "*" for study, uri in endpoints.items()
-        ):
-            raise ValueError("site mlflow_study_tracking_uris must map study names to nonempty tracking URIs")
-        # The server assigns the study during submission. Privacy scope is
-        # separate job-supplied metadata and cannot select a tracking backend.
-        study = get_job_meta_study(fl_ctx.get_prop(ReservedKey.JOB_META))
-        return endpoints.get(study)
+        uri = resources.get("mlflow_tracking_uri")
+        if uri is not None and (not isinstance(uri, str) or not uri.strip() or uri == "*"):
+            raise ValueError("site mlflow_tracking_uri must be a nonempty tracking URI")
+        return uri
 
     def initialize(self, fl_ctx: FLContext):
         """Initializes MlflowClient for each site.

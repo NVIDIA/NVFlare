@@ -84,7 +84,7 @@ Using the Recipe API, you can add experiment tracking with just one line using `
 #### Example: Using MLFlow
 
 Enable tracking in [job.py](./cifar10_fedavg_mlflow/job.py). The receiving site
-selects the study endpoint. When none is configured, the receiver uses
+selects the site endpoint. When none is configured, the receiver uses
 job-local SQLite.
 
 ```python
@@ -111,7 +111,7 @@ Result can be found in : workspaces/secure_workspace/admin@nvidia.com/transfer/7
 ```
 
 For the default SQLite backend, follow the [local MLflow UI instructions](./cifar10_fedavg_mlflow/README.md#mlflow-ui)
-to open the downloaded `workspace/mlflow.db`. For an external study backend,
+to open the downloaded `workspace/mlflow.db`. For an external site backend,
 find the runs for the job ID in that service's UI.
 
 ![mlflow](figs/mlflow.png)
