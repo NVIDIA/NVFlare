@@ -6,8 +6,8 @@ FedBuff Training Recipe
 ``FedBuffRecipe`` runs buffered, actual-arrival training over the
 :ref:`Collaboration API <collab_api>`. It uses the existing controller, executor,
 serialization and execution environments. The
-:github_nvflare_link:`NumPy example <examples/advanced/collab/numpy_async>` and
-:github_nvflare_link:`CIFAR-10 example <examples/advanced/collab/pt_async_cifar10>`
+:github_nvflare_link:`NumPy example <examples/advanced/collab/fedbuff/numpy_async>` and
+:github_nvflare_link:`CIFAR-10 example <examples/advanced/collab/fedbuff/pt_async_cifar10>`
 demonstrate the same workflow with example-owned model helpers.
 
 ``model_loader``, ``model_ops`` and the optional ``observer`` run on the server.
@@ -161,8 +161,8 @@ Model Operations and Ownership
 Supply ``ModelOps`` with four methods: ``snapshot``, ``validate``,
 ``difference`` and ``apply``. Operations leave inputs unchanged; ``apply`` must
 return a new state. The concrete helpers live in the
-:github_nvflare_link:`NumPy example <examples/advanced/collab/numpy_async/job.py>`
-and :github_nvflare_link:`PyTorch example <examples/advanced/collab/pt_async_cifar10/model.py>`.
+:github_nvflare_link:`NumPy example <examples/advanced/collab/fedbuff/numpy_async/job.py>`
+and :github_nvflare_link:`PyTorch example <examples/advanced/collab/fedbuff/pt_async_cifar10/model.py>`.
 They validate keys/shapes/dtypes/finite values, aggregate floating entries and
 preserve non-floating global buffers. PyTorch snapshots are detached CPU tensors.
 The async examples use float32 and expose no precision setting. Aggregation uses
@@ -259,7 +259,7 @@ distinct within that module.
        disk evidence and model history, owned by ``FedBuffWorkflow``.
      - Recipe construction, exported job configuration and production arrivals.
    * - :github_nvflare_link:`Reproducible simulation example
-       <examples/advanced/collab/numpy_async_reproducible>`
+       <examples/advanced/collab/fedbuff/numpy_async_reproducible>`
      - A complete ``FedBuffRecipe`` composition with independent client seed
        streams and simulation plans for fixed acceptance or virtual timing.
      - Shared execution controls, retained model/result evidence and numerical
@@ -287,7 +287,7 @@ Actual arrivals depend on training/RPC timing; fixed seeds alone do not make the
 reproducible. :ref:`Reproducible Simulation Plans <reproducible_simulation>`
 describe the fixed acceptance and virtual-time controls for this
 same recipe. The
-:github_nvflare_link:`reproducible example <examples/advanced/collab/numpy_async_reproducible>`
+:github_nvflare_link:`reproducible example <examples/advanced/collab/fedbuff/numpy_async_reproducible>`
 shows an ordinary ``FedBuffRecipe`` run with a simulation plan, seed
 helpers and retained experiment evidence. Its concrete model and seed helpers
 remain example code, outside the installed SDK. A new async algorithm can

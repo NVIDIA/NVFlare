@@ -16,17 +16,22 @@
 
 import argparse
 import math
+import sys
 from pathlib import Path
 
-from pt_async_cifar10_reproducible.async_aggregator import Cifar10ModelLoader, Cifar10Observer
-from pt_async_cifar10_reproducible.model import PTModelOps
-from pt_async_cifar10_reproducible.seed_policy import SeedPolicy
-from pt_async_cifar10_reproducible.trainer import Cifar10Trainer
+# `python job.py` puts only this folder on sys.path. Import the example as a package so its
+# components keep package-qualified names in the job config, which a working folder with its
+# own job.py or model.py cannot shadow.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nvflare.collab import FedBuffRecipe, FedBuffSimEnv
+from pt_async_cifar10_reproducible.async_aggregator import Cifar10ModelLoader, Cifar10Observer  # noqa: E402
+from pt_async_cifar10_reproducible.model import PTModelOps  # noqa: E402
+from pt_async_cifar10_reproducible.seed_policy import SeedPolicy  # noqa: E402
+from pt_async_cifar10_reproducible.trainer import Cifar10Trainer  # noqa: E402
+
+from nvflare.collab import FedBuffRecipe, FedBuffSimEnv  # noqa: E402
 
 JOB_NAME = "collab_pt_async_cifar10_reproducible"
-EXAMPLE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_ROOT = "/tmp/cifar10"
 DEFAULT_SPLIT_PREFIX = "/tmp/cifar10_splits/cifar10_fedavg"
 
@@ -126,9 +131,6 @@ def make_recipe(args) -> FedBuffRecipe:
         max_call_threads_for_client=max(100, args.num_clients),
     )
     recipe.set_client_prop("data_root", DEFAULT_DATA_ROOT)
-    # Bundle the complete example for both the exported job and catalog download.
-    recipe.add_server_file(str(EXAMPLE_DIR))
-    recipe.add_client_file(str(EXAMPLE_DIR))
     return recipe
 
 
