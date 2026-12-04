@@ -68,6 +68,14 @@ Pod for diagnostics after removing only the CJ settlement finalizer. Existing
 server deployments must grant the parent service account ``patch`` on Pods; the
 shipped server Helm Role includes it.
 
+A Secret DELETE acknowledgement also does not finish credential cleanup: a
+follow-up GET must show that the captured Secret UID is gone. A Secret finalizer
+can keep cleanup pending. After observing the original Pod's shutdown and
+releasing its settlement finalizer, the parent continues credential reconciliation
+independently of any same-name replacement Pod, which it does not modify.
+Deletion requests and observed Kubernetes state do not guarantee physical release;
+missing or ambiguous shutdown evidence retains ownership for reconciliation.
+
 CP retains attempt identities to fence delayed requests and lost replies. The
 trusted task launcher ``max_attempts`` setting (positive integer, default 10,000)
 bounds all retained identities per job, including locally rejected launches.
