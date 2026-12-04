@@ -17,8 +17,8 @@
 import numpy as np
 import pytest
 
-from examples.advanced.collab.numpy_async.job import NumpyModelOps
-from nvflare.collab.fedbuff_recipe import FedBuffResult, FedBuffTrainingCoordinator
+from examples.advanced.collab.fedbuff.numpy_async.job import NumpyModelOps
+from nvflare.collab.fedbuff.recipe import FedBuffResult, FedBuffTrainingCoordinator
 
 
 def model(value):
