@@ -181,9 +181,14 @@ def test_plan_with_a_non_fedbuff_job_is_rejected_before_launch(tmp_path):
         name="fedavg", min_clients=1, num_rounds=1, train_script=str(train_script), model=[[1.0]]
     )
     with patch.object(SimEnv, "deploy", autospec=True) as launch:
-        with pytest.raises(ValueError, match="run only FedBuff jobs; job 'fedavg' does not run a FedBuffWorkflow"):
+        with pytest.raises(ValueError) as error:
             recipe.run(_env(tmp_path))
+    assert str(error.value) == (
+        "FedBuffSimEnv simulation plan ('async_execution') requires a FedBuffWorkflow; job 'fedavg' does not "
+        "run one: the server runs FedAvg 'controller', not a CollabController."
+    )
     launch.assert_not_called()
+    assert recipe._job.job.min_clients == 1  # unchanged
 
 
 class _OtherServer:
@@ -201,10 +206,37 @@ def test_plan_with_an_unused_fedbuff_workflow_is_rejected_before_launch(monkeypa
         job_name="aux", server=_OtherServer(), client=_Client(), server_objects={"buffer": workflow}, min_clients=2
     )
     with patch.object(SimEnv, "deploy", autospec=True) as launch:
-        with pytest.raises(ValueError, match="job 'aux' does not run a FedBuffWorkflow"):
+        with pytest.raises(ValueError) as error:
             recipe.run(_env(tmp_path))
+    assert str(error.value) == (
+        "FedBuffSimEnv simulation plan ('async_execution') requires a FedBuffWorkflow; job 'aux' does not "
+        "run one: the CollabController runs server object '_server' of type _OtherServer."
+    )
     launch.assert_not_called()
     assert recipe.finalize().job.min_clients == 2
+
+
+@pytest.mark.parametrize("change", ["missing", "ambiguous"])
+def test_missing_or_ambiguous_server_object_is_reported_before_launch(monkeypatch, tmp_path, change):
+    from nvflare.collab.runtime.controller import CollabController
+
+    recipe = _recipe(monkeypatch)
+    job = recipe.finalize()
+    app_config = job._deploy_map["server"].get_app_config()
+    if change == "missing":
+        del app_config.components["_server"]
+        expected = "the CollabController server object '_server' is missing"
+    else:
+        job.to_server(CollabController(server_obj_id="_server"), id="controller2")
+        expected = (
+            "the executing server object is ambiguous: "
+            "the server runs CollabController 'controller', CollabController 'controller2'"
+        )
+    with patch.object(SimEnv, "deploy", autospec=True) as launch:
+        with pytest.raises(ValueError, match=f"job 'plan_wiring' does not run one: {expected}.$"):
+            recipe.run(_env(tmp_path))
+    launch.assert_not_called()
+    assert job.job.min_clients == 2
 
 
 @pytest.mark.parametrize("value", [2, "2"])

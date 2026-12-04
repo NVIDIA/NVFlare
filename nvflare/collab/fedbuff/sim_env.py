@@ -41,9 +41,12 @@ class FedBuffSimEnv(SimEnv):
     def deploy(self, job):
         if self.simulation_plan is None:
             return super().deploy(job)
-        if not _runs_fedbuff_workflow(job):
+        mismatch = _fedbuff_workflow_mismatch(job)
+        if mismatch:
+            sections = ", ".join(f"'{key}'" for key in self.simulation_plan if key != "format_version")
             raise ValueError(
-                f"FedBuffSimEnv simulation plans run only FedBuff jobs; job '{job.name}' does not run a FedBuffWorkflow."
+                f"FedBuffSimEnv simulation plan ({sections}) requires a FedBuffWorkflow; "
+                f"job '{job.name}' does not run one: {mismatch}."
             )
         from nvflare.private.fed.server.job_meta_validator import MAX_CLIENTS
 
@@ -95,15 +98,25 @@ def _load_plan(value) -> dict | None:
     raise TypeError("simulation_plan must be a dictionary, a JSON file path, or None")
 
 
-def _runs_fedbuff_workflow(job) -> bool:
+def _fedbuff_workflow_mismatch(job) -> str | None:
+    """Describe why the job's executing server object is not a FedBuffWorkflow, or return None."""
     # The plan is consumed only by the server object the job's CollabController runs, so check
     # that object, not every registered component. FedJob has no public accessor for an app's
     # components; read its deploy map only here.
     server_app = getattr(job, "_deploy_map", {}).get(SERVER_SITE_NAME)
     if server_app is None:
-        return False
+        return "the job has no server app"
     app_config = server_app.get_app_config()
+    workflows = [f"{type(wf.controller).__name__} '{wf.id}'" for wf in app_config.workflows]
     controllers = [wf.controller for wf in app_config.workflows if isinstance(wf.controller, CollabController)]
-    return len(controllers) == 1 and isinstance(
-        app_config.components.get(controllers[0].server_obj_id), FedBuffWorkflow
-    )
+    if not controllers:
+        return f"the server runs {', '.join(workflows) or 'no workflow'}, not a CollabController"
+    if len(controllers) > 1:
+        return f"the executing server object is ambiguous: the server runs {', '.join(workflows)}"
+    server_obj_id = controllers[0].server_obj_id
+    server_obj = app_config.components.get(server_obj_id)
+    if server_obj is None:
+        return f"the CollabController server object '{server_obj_id}' is missing"
+    if not isinstance(server_obj, FedBuffWorkflow):
+        return f"the CollabController runs server object '{server_obj_id}' of type {type(server_obj).__name__}"
+    return None
