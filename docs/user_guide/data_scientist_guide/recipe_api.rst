@@ -35,9 +35,10 @@ the XGBoost recipes listed by ``nvflare recipe list``.
 
 .. deprecated:: 2.10
 
-   The XGBoost recipes (``XGBBaggingRecipe``, ``XGBHorizontalRecipe``, and
-   ``XGBVerticalRecipe``) and the underlying NVFlare XGBoost integration are
-   deprecated. Existing APIs remain available in 2.10.
+   ``XGBHorizontalRecipe`` and ``XGBVerticalRecipe`` depend on custom XGBoost
+   federated features and are deprecated. Existing APIs remain available in 2.10.
+   ``XGBBaggingRecipe`` uses standard XGBoost and remains supported for both
+   bagging and cyclic training.
 
 Constructor parameters are public when they are documented in the recipe guide
 or returned by:

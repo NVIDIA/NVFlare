@@ -6,9 +6,10 @@ Federated XGBoost with NVFlare
 
 .. deprecated:: 2.10
 
-   NVFlare's XGBoost integration is deprecated as of NVFlare 2.10.
-   Existing APIs remain available in 2.10. This includes tree-based
-   bagging/cyclic and horizontal/vertical histogram-based training.
+   NVFlare's integration with custom XGBoost federated features is deprecated
+   as of NVFlare 2.10. This covers horizontal/vertical federated histogram
+   training and encryption plugins. Existing APIs remain available in 2.10.
+   Tree-based bagging/cyclic with standard XGBoost remains supported.
 
 XGBoost (https://github.com/dmlc/xgboost) is an open-source project that
 implements machine learning algorithms under the Gradient Boosting framework.

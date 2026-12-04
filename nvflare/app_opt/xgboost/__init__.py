@@ -13,10 +13,5 @@
 # limitations under the License.
 
 from nvflare.app_opt.xgboost.recipes import XGBBaggingRecipe
-from nvflare.fuel.utils.deprecated import warn_deprecated
-
-warn_deprecated(
-    "NVFlare's XGBoost integration is deprecated as of NVFlare 2.10. Existing APIs remain available in 2.10."
-)
 
 __all__ = ["XGBBaggingRecipe"]
