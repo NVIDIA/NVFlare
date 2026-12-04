@@ -401,6 +401,84 @@ def test_report_can_refresh_custom_export_from_previous_run(tmp_path, monkeypatc
     assert "updated-model" in (tmp_path / "exports/report.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("shared", ["report", "summary", "both"])
+def test_report_preserves_another_campaigns_custom_exports(tmp_path, monkeypatch, shared):
+    reporter = _load_reporter()
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for campaign in (first, second):
+        campaign.mkdir()
+        _write_campaign(campaign)
+    report = tmp_path / "shared.md"
+    summary = tmp_path / "shared.json"
+    _generate(reporter, first, monkeypatch, "--output", str(report), "--summary-json", str(summary))
+    before = (report.read_bytes(), summary.read_bytes())
+    flags = []
+    if shared in {"report", "both"}:
+        flags.extend(["--output", str(report)])
+    if shared in {"summary", "both"}:
+        flags.extend(["--summary-json", str(summary)])
+
+    with pytest.raises(ValueError, match="would replace an unrecognized file"):
+        _generate(reporter, second, monkeypatch, *flags)
+    assert (report.read_bytes(), summary.read_bytes()) == before
+    assert not (second / "autofl_final_report.md").exists()
+    assert not (second / "autofl_report_summary.json").exists()
+
+
+def test_same_campaign_can_retry_after_only_markdown_was_published(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    flags = ["--output", "exports/report.md", "--summary-json", "exports/summary.json"]
+    _generate(reporter, tmp_path, monkeypatch, *flags)
+    (tmp_path / "exports/summary.json").unlink()
+
+    _generate(reporter, tmp_path, monkeypatch, *flags, "--agent-model", "recovered")
+    assert "recovered" in (tmp_path / "exports/report.md").read_text()
+    assert json.loads((tmp_path / "exports/summary.json").read_bytes())["agent_context"]["model"] == "recovered"
+
+
+@pytest.mark.parametrize("flag,name", [("--output", "shared.md"), ("--summary-json", "shared.json")])
+def test_report_preserves_export_created_after_validation(tmp_path, monkeypatch, flag, name):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    destination = tmp_path / name
+
+    def concurrent_export(*args):
+        destination.write_text("other campaign")
+
+    monkeypatch.setattr(reporter, "refresh_plot", concurrent_export)
+    with pytest.raises(FileExistsError):
+        reporter.generate(reporter.parse_args([str(tmp_path), flag, str(destination)]))
+    assert destination.read_text() == "other campaign"
+
+
+@pytest.mark.parametrize("plot_available", [False, True])
+def test_new_plot_preserves_other_campaigns_concurrent_export(tmp_path, monkeypatch, plot_available):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    destination = tmp_path / "shared.png"
+    other_plot = reporter.PNG_SIGNATURE + b"other campaign"
+
+    def concurrent_plot(results, output, metric, mode):
+        destination.write_bytes(other_plot)
+        if not plot_available:
+            return "Plotting dependency unavailable"
+        output.write_bytes(reporter.PNG_SIGNATURE + b"current campaign")
+
+    monkeypatch.setattr(reporter, "refresh_plot", concurrent_plot)
+    args = reporter.parse_args([str(tmp_path), "--progress", str(destination)])
+    if plot_available:
+        with pytest.raises(ValueError, match="progress plot destination appeared during export"):
+            reporter.generate(args)
+        assert not (tmp_path / "autofl_report_summary.json").exists()
+    else:
+        summary = reporter.generate(args)
+        assert summary["artifacts"]["progress_plot_available"] is False
+        assert "Plotting dependency unavailable" in summary["warnings"]
+    assert destination.read_bytes() == other_plot
+
+
 def test_custom_plot_refresh_requires_matching_campaign_evidence(tmp_path, monkeypatch):
     reporter = _load_reporter()
     campaign = tmp_path / "campaign"

@@ -344,7 +344,27 @@ def is_campaign_plot(path: Path, root: Path, summary_plot: bool) -> bool:
     return False
 
 
-def validate_report_destinations(outputs: Dict[str, Path], root: Path, results: Path, state: Path) -> None:
+def is_campaign_report(path: Path, results: str, state: str) -> bool:
+    with path.open("rb") as stream:
+        if stream.readline(64).rstrip() != b"# Auto-FL Final Report":
+            return False
+        # The released report format ends with seven artifact lines and a short appendix.
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 64 * 1024))
+        _, section, footer = stream.read().rpartition(b"\n## Report Artifacts\n")
+    if not section:
+        return False
+    lines = footer.splitlines()
+    return all(
+        f"- {label}: `{value}`".encode("utf-8") in lines
+        for label, value in (
+            ("Results ledger", results),
+            ("Campaign state", state),
+            ("Markdown report", str(canonical_path(path))),
+        )
+    )
+
+
+def validate_report_destinations(outputs: Dict[str, Path], root: Path, results: Path, state: Path) -> set[str]:
     suffixes = {"output": ".md", "summary-json": ".json", "progress": ".png"}
     for option, path in outputs.items():
         for component in (path, *path.parents):
@@ -362,30 +382,35 @@ def validate_report_destinations(outputs: Dict[str, Path], root: Path, results: 
 
     # Check all destinations before reading ownership evidence from the previous summary.
     previous = read_provenance(outputs["summary-json"])
-    is_summary = previous.get("schema_version") == SUMMARY_SCHEMA_VERSION
     artifacts = previous.get("artifacts")
+    state_path = str(canonical_path(state))
+    results_path = str(canonical_path(results))
+    is_summary = (
+        previous.get("schema_version") == SUMMARY_SCHEMA_VERSION
+        and isinstance(artifacts, dict)
+        and artifacts.get("campaign_state") == state_path
+        and artifacts.get("results") == results_path
+        and artifacts.get("summary_json") == str(canonical_path(outputs["summary-json"]))
+    )
     summary_plot = (
         is_summary
-        and isinstance(artifacts, dict)
-        and artifacts.get("campaign_state") == str(canonical_path(state))
-        and artifacts.get("results") == str(canonical_path(results))
-        and artifacts.get("summary_json") == str(canonical_path(outputs["summary-json"]))
         and artifacts.get("progress_plot") == str(canonical_path(outputs["progress"]))
         and artifacts.get("progress_plot_available") is True
     )
+    fresh = set()
     for option, path in outputs.items():
         if not path.exists():
+            fresh.add(option)
             continue
         if path.is_file():
-            if option == "output":
-                with path.open("rb") as stream:
-                    if stream.readline(64).rstrip() == b"# Auto-FL Final Report":
-                        continue
+            if option == "output" and is_campaign_report(path, results_path, state_path):
+                continue
             elif option == "summary-json" and is_summary:
                 continue
             elif option == "progress" and is_campaign_plot(path, root, summary_plot):
                 continue
         raise ValueError(f"report output --{option} would replace an unrecognized file; choose a new filename: {path}")
+    return fresh
 
 
 @contextmanager
@@ -1493,6 +1518,23 @@ def is_png(path: Path) -> bool:
         return False
 
 
+def publish_new_plot(results: Path, output: Path, metric: str, mode: str) -> Tuple[Optional[str], bool]:
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as staging:
+            staged = Path(staging) / output.name
+            warning = refresh_plot(results, staged, metric, mode)
+            if warning or not staged.is_file():
+                return warning, False
+            try:
+                os.link(staged, output)
+            except FileExistsError as exc:
+                raise ValueError(f"progress plot destination appeared during export: {output}") from exc
+            return None, is_png(staged)
+    except OSError as exc:
+        return f"Could not publish the progress plot at {output}: {exc}", False
+
+
 def compact_lineage(lineage: Sequence[str], edge_items: int = 4) -> str:
     if len(lineage) <= edge_items * 2 + 1:
         return " -> ".join(lineage)
@@ -1521,7 +1563,7 @@ def read_agent_context(path: Optional[Path], args: argparse.Namespace) -> Dict[s
     return context
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, create_only: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
     try:
@@ -1530,7 +1572,11 @@ def atomic_write_text(path: Path, text: str) -> None:
         ) as f:
             temp_path = Path(f.name)
             f.write(text)
-        os.replace(temp_path, path)
+        if create_only:
+            # Another campaign may have published into a shared export directory since validation.
+            os.link(temp_path, path)
+        else:
+            os.replace(temp_path, path)
     finally:
         if temp_path and temp_path.exists():
             temp_path.unlink()
@@ -1988,7 +2034,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     }
     validate_output_paths(outputs, protected_paths)
     validate_output_create_patterns(outputs, root, allowed_create_patterns)
-    validate_report_destinations(outputs, root, results_path, state_path)
+    fresh = validate_report_destinations(outputs, root, results_path, state_path)
     verify_no_pending_candidates(root, state, records)
     mode = metric_mode(config, state)
     metric, requested_metric, metric_source, metric_contract_source = metric_contract(config, state, args)
@@ -2004,10 +2050,13 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             f"Best observed row {observed_best.name} was not retained; the report identifies retained candidate {best.name}."
         )
 
-    plot_warning = refresh_plot(results_path, progress_path, metric, mode)
+    if "progress" in fresh:
+        plot_warning, progress_plot_available = publish_new_plot(results_path, progress_path, metric, mode)
+    else:
+        plot_warning = refresh_plot(results_path, progress_path, metric, mode)
+        progress_plot_available = is_png(progress_path)
     if plot_warning:
         warnings.append(plot_warning)
-    progress_plot_available = is_png(progress_path)
     if not progress_plot_available:
         warnings.append(
             f"Progress plot at {progress_path} is missing or is not a valid PNG; the report was generated without "
@@ -2104,8 +2153,10 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             "report": str(report_path.resolve()),
         },
     }
-    atomic_write_text(report_path, report_markdown(summary, records))
-    atomic_write_text(summary_path, json.dumps(summary, indent=2, sort_keys=True) + "\n")
+    atomic_write_text(report_path, report_markdown(summary, records), create_only="output" in fresh)
+    atomic_write_text(
+        summary_path, json.dumps(summary, indent=2, sort_keys=True) + "\n", create_only="summary-json" in fresh
+    )
     return summary
 
 

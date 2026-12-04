@@ -185,9 +185,10 @@ export directory. Use the physical path to that directory. The helper rejects
 symbolic links in output paths except for the standard macOS `/tmp` and
 `/var` aliases. To refresh a custom PNG, use the same summary and plot paths
 as the previous report or the progress path recorded by the campaign runner.
-The runner's missing-Pillow placeholder can also be refreshed. Existing
-Markdown and JSON must be recognizable Auto-FL artifacts. If a previous
-summary exceeds the 16 MiB verification limit, use fresh export filenames.
+The runner's missing-Pillow placeholder can also be refreshed. To refresh an
+existing Markdown report or JSON summary, its recorded ledger, campaign state,
+and destination must match the current export. Use fresh filenames for a
+different campaign or if a previous summary exceeds the 16 MiB verification limit.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in
