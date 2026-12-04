@@ -569,8 +569,11 @@ pool checkpoints, and TensorBoard events in the NVFlare run directory.
 Figures 1–3 show historical runs with seed 10 and the pre-migration Collab
 workflow. Both FedRevive configurations used teacher-mean synthesis targets
 and the earlier warmup and KD sampling rules. The paper reports averages over
-three seeds. [#5572](https://github.com/NVIDIA/NVFlare/issues/5572) records the
-exact commits and results of the 250-publication CIFAR-10 comparison.
+three seeds.
+
+On CIFAR-10 with seed 10, FedRevive accepted the same sequence of client updates
+before and after the refactor. After 250 global model updates, test accuracy
+was 20.89% before and 20.76% after. [Run details and code revisions](https://github.com/NVIDIA/NVFlare/issues/5572)
 
 ### Default delay schedule
 
