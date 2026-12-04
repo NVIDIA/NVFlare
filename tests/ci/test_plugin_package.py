@@ -43,6 +43,8 @@ def package(tmp_path):
         ("claude", "agents", 42, "Unsupported Claude manifest fields: agents"),
         ("claude", "displayNmae", "NVIDIA FLARE", "Unsupported Claude manifest fields: displayNmae"),
         ("cursor", "displayName", None, "Cursor displayName"),
+        ("cursor", "agents", 42, "Unsupported Cursor manifest fields: agents"),
+        ("cursor", "icon", "./assets/nvidia.png", "Unsupported Cursor manifest fields: icon"),
         ("cursor", "logo", "../assets/nvidia.png", "Cursor logo"),
         ("cursor", "skills", "../skills", "Cursor skill discovery"),
         ("codex", "requires_local_executor", False, "Codex local executor"),

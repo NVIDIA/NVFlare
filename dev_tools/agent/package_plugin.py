@@ -125,8 +125,8 @@ def check_path_collisions(names: Iterable[str]) -> None:
     seen = {}
     for name in names:
         parts = name.split("/")
-        # Windows ZIP extraction rewrites these names, which can overwrite a different entry.
-        if any(c in name for c in '<>:"|?*'):
+        # Ordinary Windows path components cannot contain ASCII control characters or this punctuation.
+        if any(ord(c) < 32 or c in '<>:"|?*' for c in name):
             raise ValueError(f"Package path cannot be extracted portably: {name!r}")
         for depth, part in enumerate(parts, start=1):
             # Windows resolves device names even with spaces before a file extension.

@@ -125,7 +125,16 @@ def test_writer_rejects_colliding_paths_before_creating_output(snapshot, tmp_pat
 
 @pytest.mark.parametrize(
     "name",
-    ["refs/readme.md.", "refs /a.md", "refs/a?.md", "refs/AUX.md", "refs/NUL/guide.md", "refs/lPt² .tar.gz"],
+    [
+        "refs/readme.md.",
+        "refs /a.md",
+        "refs/a?.md",
+        "refs/AUX.md",
+        "refs/NUL/guide.md",
+        "refs/lPt² .tar.gz",
+        "refs/with\ttab.md",
+        "refs/sub\x1fdir/guide.md",
+    ],
 )
 def test_writer_rejects_nonportable_windows_names_before_creating_output(tmp_path, name):
     output = tmp_path / "builds" / "candidate"

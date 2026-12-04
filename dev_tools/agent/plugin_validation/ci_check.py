@@ -103,15 +103,17 @@ def validate_manifests(package, schema):
     validate_codex_interface(package, codex.get("interface"))
 
     cursor = manifests[".cursor-plugin/plugin.json"]
+    claude = manifests[".claude-plugin/plugin.json"]
+    # This skills-only plugin declares shared metadata, branding and skill discovery.
+    for client, manifest, icon_field in (("Cursor", cursor, "logo"), ("Claude", claude, "icon")):
+        supported_fields = {*package_plugin.IDENTITY_FIELDS, "displayName", "skills", icon_field}
+        unsupported = sorted(manifest.keys() - supported_fields)
+        require(not unsupported, f"Unsupported {client} manifest fields: {', '.join(unsupported)}")
+
     require(cursor.get("skills") == "./skills/", "Cursor skill discovery path differs")
     require(cursor.get("displayName") == "NVIDIA FLARE", "Incorrect Cursor displayName")
     require(cursor.get("logo") == package_plugin.PLUGIN_ICON, "Incorrect Cursor logo path")
 
-    claude = manifests[".claude-plugin/plugin.json"]
-    # This skills-only plugin declares shared metadata, branding and skill discovery.
-    supported_fields = {*package_plugin.IDENTITY_FIELDS, "displayName", "icon", "skills"}
-    unsupported = sorted(claude.keys() - supported_fields)
-    require(not unsupported, f"Unsupported Claude manifest fields: {', '.join(unsupported)}")
     require(claude.get("skills", "./skills/") in ("./skills/", ["./skills/"]), "Claude skill discovery path differs")
     require(claude.get("displayName") == "NVIDIA FLARE", "Incorrect Claude displayName")
     require(claude.get("icon") == f"./{package_plugin.CLAUDE_ICON}", "Incorrect Claude directory icon path")
