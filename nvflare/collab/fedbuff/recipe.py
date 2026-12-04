@@ -34,8 +34,8 @@ from nvflare.collab.api import ContextKey
 from nvflare.collab.fedbuff.replay import AsyncExecutionAdapter, run_async_execution
 from nvflare.collab.fedbuff.simulation_plan import (
     ASYNC_EXECUTION,
-    SIMULATION_PLAN_PROP,
     SIMULATION_PLAN_FILE,
+    SIMULATION_PLAN_PROP,
     SimulationPlanRuntime,
     load_simulation_plan,
 )
