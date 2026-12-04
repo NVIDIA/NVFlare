@@ -15,18 +15,22 @@
 import gc
 import inspect
 import logging
+import random
 import threading
 import weakref
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 import pytorch_lightning as pl
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from pytorch_lightning.callbacks import EarlyStopping
+from pytorch_lightning.loggers import CSVLogger
 from pytorch_lightning.trainer.states import TrainerFn
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -1919,8 +1923,8 @@ def _pl_trainer(**kwargs):
     return pl.Trainer(**options)
 
 
-def _fit_with_step_sync(fake, module, loader, sync_every_n_steps, val_loader=None, **trainer_kwargs):
-    with _flare(fake):
+def _fit_with_step_sync(fake, module, loader, sync_every_n_steps, val_loader=None, config=None, **trainer_kwargs):
+    with _flare(fake, config=config):
         trainer = _pl_trainer(**trainer_kwargs)
         lightning_patch(trainer, sync_every_n_steps=sync_every_n_steps)
         trainer.fit(module, train_dataloaders=loader, val_dataloaders=val_loader)
@@ -2346,8 +2350,11 @@ def test_step_sync_does_not_warn_within_the_trainer_limit(caplog):
 
 
 class _UnsizedDataset(torch.utils.data.IterableDataset):
+    def __init__(self, num_samples=4):
+        self.num_samples = num_samples
+
     def __iter__(self):
-        return iter(_loader(4).dataset)
+        return iter(_loader(self.num_samples).dataset)
 
 
 def test_step_sync_does_not_warn_without_a_trainer_step_limit(caplog):
@@ -2670,12 +2677,331 @@ def test_patch_rejects_invalid_sync_every_n_steps(invalid):
             lightning_patch(trainer, sync_every_n_steps=invalid)
 
 
-def test_patch_rejects_step_sync_with_train_with_evaluation():
-    config = {ConfigKey.TASK_EXCHANGE: {ConfigKey.TRAIN_WITH_EVAL: True}}
-    with _flare(_FakeFlare([]), config=config):
+_TRAIN_WITH_EVAL = {ConfigKey.TASK_EXCHANGE: {ConfigKey.TRAIN_WITH_EVAL: True}}
+
+
+def _distinct_round_model(round_idx):
+    weight = torch.tensor([[float(round_idx), 0.0], [0.0, -float(round_idx)]])
+    return FLModel(params={"fc.weight": weight, "fc.bias": torch.zeros(2)}, current_round=round_idx, meta={})
+
+
+def test_step_sync_with_train_with_evaluation_sends_the_global_model_metrics_of_each_round():
+    tasks = [("train", _distinct_round_model(r)) for r in range(3)]
+    fake = _FakeFlare(tasks)
+    val_inputs, val_labels = _loader(2).dataset.tensors
+
+    _fit_with_step_sync(
+        fake,
+        RecordingNet(),
+        _loader(6),
+        sync_every_n_steps=2,
+        val_loader=_loader(2),
+        config=_TRAIN_WITH_EVAL,
+        max_epochs=1,
+    )
+
+    assert fake.steps() == [2, 2, 2]
+    for (_, global_model), sent in zip(tasks, fake.sent):
+        logits = val_inputs @ global_model.params["fc.weight"].T
+        assert set(sent.metrics) == {"val_loss", "accuracy"}
+        assert sent.metrics["val_loss"] == pytest.approx(F.cross_entropy(logits, val_labels).item())
+        assert sent.metrics["accuracy"] == pytest.approx((logits.argmax(1) == val_labels).float().mean().item())
+
+
+class DropoutNet(TinyLightningNet):
+    def __init__(self):
+        super().__init__()
+        self.draws = []
+
+    def training_step(self, batch, batch_idx):
+        inputs, labels = batch
+        loss = F.cross_entropy(self.fc(F.dropout(inputs, 0.5)), labels)
+        self.draws.append((loss.item(), random.random(), float(np.random.rand())))
+        self.log("train_loss", loss)
+        return loss
+
+    def validation_step(self, batch, batch_idx):
+        assert self.logger.experiment is not None
+        random.random()
+        np.random.rand()
+        loss = super().validation_step(batch, batch_idx)
+        self.log("val_step_loss", loss, on_step=True, on_epoch=True, batch_size=batch[0].shape[0])
+        return loss
+
+
+def _fit_dropout_net_with_in_fit_checks(tmp_path, config):
+    pl.seed_everything(0)
+    module, logger, events = DropoutNet(), CSVLogger(tmp_path / "logs"), []
+    checkpoint = pl.callbacks.ModelCheckpoint(monitor="val_loss", dirpath=tmp_path / "ckpt", save_top_k=1)
+    early_stopping = EarlyStopping(monitor="val_loss", patience=100)
+    shared_generator = torch.Generator().manual_seed(123)
+    trainer = _fit_with_step_sync(
+        _FakeFlare(_train_tasks(6)),
+        module,
+        DataLoader(_loader(8).dataset, batch_size=1, shuffle=True, generator=shared_generator),
+        sync_every_n_steps=2,
+        val_loader=DataLoader(_loader(2).dataset, batch_size=2, generator=shared_generator),
+        config=config,
+        max_epochs=2,
+        val_check_interval=3,
+        logger=logger,
+        log_every_n_steps=1,
+        enable_checkpointing=True,
+        callbacks=[checkpoint, early_stopping, ValidationEvents(events)],
+    )
+    return dict(
+        draws=module.draws,
+        global_step=trainer.global_step,
+        logged=Path(logger.log_dir, "metrics.csv").read_text(),
+        best_score=float(checkpoint.best_model_score),
+        best_k=sorted(float(v) for v in checkpoint.best_k_models.values()),
+        early_stopping=(early_stopping.wait_count, float(early_stopping.best_score)),
+        callback_metrics=sorted(trainer.callback_metrics),
+        val_progress=trainer.fit_loop.epoch_loop.val_loop.batch_progress.state_dict(),
+        validations=len(events),
+    )
+
+
+def test_step_sync_global_model_validation_leaves_training_and_in_fit_validation_unchanged(tmp_path):
+    without = _fit_dropout_net_with_in_fit_checks(tmp_path / "without", config=None)
+    with_eval = _fit_dropout_net_with_in_fit_checks(tmp_path / "with", config=_TRAIN_WITH_EVAL)
+
+    other_callbacks_see_both = with_eval.pop("validations")
+    in_fit_only = without.pop("validations")
+    assert with_eval == without
+    assert other_callbacks_see_both == in_fit_only + 6
+
+
+def test_step_sync_global_model_validation_preserves_datamodule_sampler_generators():
+    val_dataset = _loader(4).dataset
+    sampler_gen = torch.Generator().manual_seed(321)
+    expected_state = sampler_gen.get_state()
+
+    class _GeneratorDataModule(pl.LightningDataModule):
+        def train_dataloader(self):
+            return _loader(6)
+
+        def val_dataloader(self):
+            return [
+                DataLoader(
+                    val_dataset,
+                    batch_size=2,
+                    sampler=torch.utils.data.RandomSampler(val_dataset, generator=sampler_gen),
+                )
+            ]
+
+    with _flare(_FakeFlare(_train_tasks(2)), config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(max_epochs=1, check_val_every_n_epoch=None, val_check_interval=100)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        trainer.fit(RecordingNet(), datamodule=_GeneratorDataModule())
+
+    assert torch.equal(sampler_gen.get_state(), expected_state)
+
+
+def test_step_sync_global_model_validation_excludes_lightning_pytorch_callbacks(tmp_path):
+    lp = pytest.importorskip("lightning.pytorch")
+
+    class NativeLightningNet(lp.LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(2, 2)
+
+        def training_step(self, batch, batch_idx):
+            inputs, labels = batch
+            loss = F.cross_entropy(self.fc(inputs), labels)
+            self.log("train_loss", loss)
+            return loss
+
+        def validation_step(self, batch, batch_idx):
+            inputs, labels = batch
+            loss = F.cross_entropy(self.fc(inputs), labels)
+            self.log("val_loss", loss, on_step=False, on_epoch=True)
+            return loss
+
+        def configure_optimizers(self):
+            return torch.optim.SGD(self.parameters(), lr=0.1)
+
+    tasks = [("train", _distinct_round_model(r)) for r in range(3)]
+    fake = _FakeFlare(tasks)
+    val_inputs, val_labels = _loader(2).dataset.tensors
+    checkpoint = lp.callbacks.ModelCheckpoint(monitor="val_loss", dirpath=tmp_path)
+    early_stopping = lp.callbacks.EarlyStopping(monitor="val_loss", patience=100, strict=False)
+    callbacks = [checkpoint, early_stopping]
+    if hasattr(lp.callbacks, "WeightAveraging"):
+        callbacks.append(lp.callbacks.WeightAveraging())
+    if hasattr(lp.callbacks, "ModelPruning"):
+        callbacks.append(lp.callbacks.ModelPruning("l1_unstructured", amount=0.5, prune_on_train_epoch_end=False))
+
+    with _flare(fake, config=_TRAIN_WITH_EVAL):
+        trainer = lp.Trainer(
+            max_epochs=1,
+            check_val_every_n_epoch=None,
+            val_check_interval=100,
+            logger=False,
+            enable_checkpointing=True,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            callbacks=callbacks,
+        )
+        lightning_patch(trainer, sync_every_n_steps=2)
+        trainer.fit(NativeLightningNet(), _loader(8), val_dataloaders=_loader(2))
+
+    assert fake.steps() == [2, 2, 2]
+    assert checkpoint.best_model_score is None
+    assert early_stopping.wait_count == 0
+    for (_, global_model), sent in zip(tasks, fake.sent):
+        logits = val_inputs @ global_model.params["fc.weight"].T
+        assert sent.metrics["val_loss"] == pytest.approx(F.cross_entropy(logits, val_labels).item())
+
+
+@pytest.mark.skipif(not hasattr(pl.callbacks, "WeightAveraging"), reason="requires Lightning WeightAveraging")
+def test_step_sync_global_model_validation_scores_the_received_weights_under_weight_averaging():
+    tasks = [("train", _distinct_round_model(r)) for r in range(3)]
+    fake = _FakeFlare(tasks)
+    val_inputs, val_labels = _loader(2).dataset.tensors
+
+    _fit_with_step_sync(
+        fake,
+        RecordingNet(),
+        _loader(6),
+        sync_every_n_steps=2,
+        val_loader=_loader(2),
+        config=_TRAIN_WITH_EVAL,
+        max_epochs=1,
+        callbacks=[pl.callbacks.WeightAveraging()],
+    )
+
+    assert fake.steps() == [2, 2, 2]
+    for (_, global_model), sent in zip(tasks, fake.sent):
+        logits = val_inputs @ global_model.params["fc.weight"].T
+        assert sent.metrics["val_loss"] == pytest.approx(F.cross_entropy(logits, val_labels).item())
+
+
+def test_step_sync_global_model_validation_keeps_epoch_end_checkpointing_between_validation_epochs(tmp_path):
+    checkpoint = pl.callbacks.ModelCheckpoint(
+        monitor="val_loss", dirpath=tmp_path, save_on_train_epoch_end=True, every_n_epochs=1
+    )
+    fake = _FakeFlare(_train_tasks(4))
+
+    trainer = _fit_with_step_sync(
+        fake,
+        RecordingNet(),
+        _loader(4),
+        sync_every_n_steps=2,
+        val_loader=_loader(2),
+        config=_TRAIN_WITH_EVAL,
+        max_epochs=2,
+        check_val_every_n_epoch=2,
+        enable_checkpointing=True,
+        callbacks=[checkpoint],
+    )
+
+    assert trainer.global_step == 8
+    assert fake.steps() == [2, 2, 2, 2]
+    assert checkpoint.best_model_score is not None
+
+
+class StepOnlyValidationNet(RecordingNet):
+    def validation_step(self, batch, batch_idx):
+        inputs, labels = batch
+        self.log("val_loss", F.cross_entropy(self.fc(inputs), labels), on_step=True, on_epoch=False)
+
+
+@pytest.mark.parametrize(
+    "module_class, val_loader, trainer_kwargs",
+    [
+        (RecordingNet, None, {}),
+        (RecordingNet, _loader(2), {"limit_val_batches": 0}),
+        (RecordingNet, DataLoader(_UnsizedDataset(num_samples=0), batch_size=1), {}),
+        (StepOnlyValidationNet, _loader(2), {}),
+    ],
+    ids=["no-val-loader", "no-val-batches", "empty-iterable", "step-only-metrics"],
+)
+def test_step_sync_with_train_with_evaluation_requires_validation_metrics(module_class, val_loader, trainer_kwargs):
+    fake = _FakeFlare(_train_tasks(2))
+    with pytest.raises(RuntimeError, match="no epoch-level validation metrics"):
+        _fit_with_step_sync(
+            fake,
+            module_class(),
+            _loader(4),
+            sync_every_n_steps=2,
+            val_loader=val_loader,
+            config=_TRAIN_WITH_EVAL,
+            max_epochs=1,
+            **trainer_kwargs,
+        )
+    assert fake.sent == []
+
+
+@pytest.mark.skipif(
+    not (hasattr(torch, "mps") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available()),
+    reason="MPS not available",
+)
+def test_step_sync_global_model_validation_preserves_mps_rng_state():
+    class MpsRngNet(TinyLightningNet):
+        def validation_step(self, batch, batch_idx):
+            torch.rand(4, device="mps")
+            return super().validation_step(batch, batch_idx)
+
+    torch.mps.manual_seed(0)
+    expected_state = torch.mps.get_rng_state()
+    _fit_with_step_sync(
+        _FakeFlare(_train_tasks(2)),
+        MpsRngNet(),
+        _loader(4),
+        sync_every_n_steps=2,
+        val_loader=_loader(2),
+        config=_TRAIN_WITH_EVAL,
+        max_epochs=1,
+        check_val_every_n_epoch=None,
+        val_check_interval=100,
+    )
+    assert torch.equal(torch.mps.get_rng_state(), expected_state)
+
+
+def test_step_sync_global_model_validation_snapshots_and_restores_mps_rng_when_available():
+    events = []
+    saved_state = torch.tensor([1, 2, 3], dtype=torch.uint8)
+
+    class MpsTraceNet(TinyLightningNet):
+        def validation_step(self, batch, batch_idx):
+            events.append("val_step")
+            return super().validation_step(batch, batch_idx)
+
+    with (
+        patch.object(torch.backends.mps, "is_available", return_value=True),
+        patch.object(torch.mps, "get_rng_state", side_effect=lambda: events.append("get") or saved_state),
+        patch.object(torch.mps, "set_rng_state", side_effect=lambda state: events.append(("set", state))),
+    ):
+        _fit_with_step_sync(
+            _FakeFlare(_train_tasks(1)),
+            MpsTraceNet(),
+            _loader(2),
+            sync_every_n_steps=2,
+            val_loader=_loader(2),
+            config=_TRAIN_WITH_EVAL,
+            max_epochs=1,
+            check_val_every_n_epoch=None,
+            val_check_interval=100,
+        )
+
+    assert events == ["get", "val_step", "val_step", ("set", saved_state)]
+
+
+def test_lightning_keeps_the_private_attributes_global_model_validation_relies_on():
+    with _flare(_FakeFlare(_train_tasks(1))):
         trainer = _pl_trainer(max_epochs=1)
-        with pytest.raises(ValueError, match="train_with_evaluation"):
-            lightning_patch(trainer, sync_every_n_steps=2)
+    connector = trainer._logger_connector
+    for name in ("_callback_metrics", "_logged_metrics", "_progress_bar_metrics", "_first_loop_iter", "_current_fx"):
+        assert hasattr(connector, name), f"Lightning {pl.__version__} dropped _LoggerConnector.{name}"
+    assert callable(connector.log_metrics)
+    loop = trainer.fit_loop.epoch_loop.val_loop
+    assert callable(loop.run)
+    assert isinstance(loop._has_run, bool)
+    assert isinstance(loop._seen_batches_per_dataloader, dict)
+    assert callable(loop._data_source.is_defined)
+    loop.batch_progress.load_state_dict(loop.batch_progress.state_dict())
+    assert "_last_val_time" in inspect.getsource(type(loop).on_run_end)
 
 
 _ROUND_HOOKS = ["on_fl_receive", "on_fl_model_loaded", "on_fl_before_send"]
@@ -2882,3 +3208,203 @@ def test_fl_callback_keeps_its_public_surface():
         assert callable(getattr(FLCallback, name))
     assert issubclass(FLCallback, _FLCallbackBase)
     assert not issubclass(_StepSyncFLCallback, FLCallback)
+
+
+def test_step_sync_global_model_validation_isolates_reload_dataloaders_every_n_epochs(tmp_path):
+    class _StepDependentDataModule(pl.LightningDataModule):
+        def __init__(self):
+            super().__init__()
+            self.built_at_steps = []
+
+        def train_dataloader(self):
+            return _loader(4)
+
+        def val_dataloader(self):
+            step = self.trainer.global_step
+            self.built_at_steps.append(step)
+            val = 0.5 if step >= 8 else 2.0
+            ds = torch.utils.data.TensorDataset(torch.full((2, 2), val), torch.zeros(2, 2))
+            return DataLoader(ds, batch_size=2)
+
+    class _BatchMeanValNet(RecordingNet):
+        def validation_step(self, batch, batch_idx):
+            loss = batch[0].mean()
+            self.log("val_loss", loss, on_epoch=True, batch_size=batch[0].shape[0])
+            return loss
+
+    dm = _StepDependentDataModule()
+    checkpoint = pl.callbacks.ModelCheckpoint(monitor="val_loss", mode="min", dirpath=tmp_path, save_top_k=1)
+
+    with _flare(_FakeFlare(_train_tasks(2)), config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(
+            max_epochs=2,
+            reload_dataloaders_every_n_epochs=1,
+            enable_checkpointing=True,
+            callbacks=[checkpoint],
+        )
+        lightning_patch(trainer, sync_every_n_steps=4)
+        trainer.fit(
+            _BatchMeanValNet(),
+            datamodule=dm,
+        )
+
+    assert dm.built_at_steps == [0, 4, 8]
+    assert float(checkpoint.best_model_score) == 0.5
+    assert "epoch=1-step=8.ckpt" in checkpoint.best_model_path
+
+
+def test_step_sync_global_model_validation_isolates_unbuilt_scheduled_loader():
+    class _TrackingDataModule(pl.LightningDataModule):
+        def __init__(self):
+            super().__init__()
+            self.built_at_steps = []
+
+        def train_dataloader(self):
+            return _loader(4)
+
+        def val_dataloader(self):
+            step = self.trainer.global_step
+            self.built_at_steps.append(step)
+            ds = torch.utils.data.TensorDataset(torch.full((2, 2), float(step)), torch.zeros(2, 2))
+            return DataLoader(ds, batch_size=2)
+
+    class _BatchMeanValNet(RecordingNet):
+        def validation_step(self, batch, batch_idx):
+            loss = batch[0].mean()
+            self.log("val_loss", loss, on_epoch=True, batch_size=batch[0].shape[0])
+            return loss
+
+    dm = _TrackingDataModule()
+
+    with _flare(_FakeFlare(_train_tasks(2)), config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(max_epochs=2, check_val_every_n_epoch=2, reload_dataloaders_every_n_epochs=0)
+        lightning_patch(trainer, sync_every_n_steps=4)
+        trainer.fit(_BatchMeanValNet(), datamodule=dm)
+
+    assert dm.built_at_steps == [0, 4, 8]
+    assert float(trainer.callback_metrics["val_loss"]) == 8.0
+
+
+def test_step_sync_zero_step_on_train_end_resets_metrics_for_subsequent_validate():
+    class _ZeroStepOnSecondRoundNet(RecordingNet):
+        def on_train_batch_start(self, batch, batch_idx):
+            if self.trainer.global_step >= 2:
+                self.trainer.should_stop = True
+                return -1
+
+    fake = _FakeFlare([("train", _round_model(0)), ("train", _round_model(1)), ("evaluate", _round_model(2))])
+
+    with _flare(fake, config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(max_epochs=1)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        fl_cb = next(cb for cb in trainer.callbacks if isinstance(cb, _StepSyncFLCallback))
+        trainer.fit(_ZeroStepOnSecondRoundNet(), train_dataloaders=_loader(4), val_dataloaders=_loader(2))
+        assert fl_cb.metrics is None
+        fake.clear()
+        trainer.validate(RecordingNet(), dataloaders=_loader(2))
+
+    assert len(fake.sent) == 2
+    assert fake.sent[1].params is None
+    assert "val_loss" in fake.sent[1].metrics
+
+
+def test_step_sync_global_model_validation_calls_on_validation_model_zero_grad():
+    class _ZeroGradCheckNet(RecordingNet):
+        def __init__(self):
+            super().__init__()
+            self.zero_grad_calls = 0
+            self.grad_norms_in_val = []
+
+        def on_validation_model_zero_grad(self):
+            self.zero_grad_calls += 1
+            super().on_validation_model_zero_grad()
+
+        def validation_step(self, batch, batch_idx):
+            grad = self.fc.weight.grad
+            self.grad_norms_in_val.append(0.0 if grad is None else float(grad.abs().max()))
+            return super().validation_step(batch, batch_idx)
+
+    module = _ZeroGradCheckNet()
+    fake = _FakeFlare(_train_tasks(2))
+
+    _fit_with_step_sync(
+        fake, module, _loader(4), val_loader=_loader(2), sync_every_n_steps=2, max_epochs=1, config=_TRAIN_WITH_EVAL
+    )
+
+    assert module.zero_grad_calls == 3
+    assert module.grad_norms_in_val == [0.0] * 6
+
+
+def test_step_sync_global_model_validation_preserves_pending_manual_gradients():
+    class _ManualTwoOptNet(pl.LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.param_a = torch.nn.Parameter(torch.ones(1))
+            self.param_b = torch.nn.Parameter(torch.ones(1))
+            self.step_idx = 0
+
+        def training_step(self, batch, batch_idx):
+            opt_a, opt_b = self.optimizers()
+            loss = self.param_a.sum() + self.param_b.sum()
+            self.manual_backward(loss)
+            if self.step_idx % 2 == 0:
+                opt_a.step()
+                opt_a.zero_grad()
+            else:
+                opt_b.step()
+                opt_b.zero_grad()
+            self.step_idx += 1
+
+        def validation_step(self, batch, batch_idx):
+            self.log("val_loss", (self.param_a + self.param_b).sum(), on_step=False, on_epoch=True)
+
+        def configure_optimizers(self):
+            return [
+                torch.optim.SGD([self.param_a], lr=0.1),
+                torch.optim.SGD([self.param_b], lr=0.1),
+            ]
+
+    fake = _FakeFlare(
+        [("train", FLModel(params={"param_a": torch.ones(1), "param_b": torch.ones(1)})) for _ in range(2)]
+    )
+
+    _fit_with_step_sync(
+        fake,
+        _ManualTwoOptNet(),
+        _loader(4),
+        val_loader=_loader(2),
+        sync_every_n_steps=1,
+        max_epochs=1,
+        config=_TRAIN_WITH_EVAL,
+    )
+
+    assert len(fake.sent) == 2
+    assert fake.sent[0].params["param_a"].item() == pytest.approx(0.9)
+    assert fake.sent[0].params["param_b"].item() == pytest.approx(1.0)
+    assert fake.sent[1].params["param_a"].item() == pytest.approx(1.0)
+    assert fake.sent[1].params["param_b"].item() == pytest.approx(0.8)
+
+
+def test_step_sync_global_model_validation_excludes_model_pruning():
+    module = RecordingNet()
+    pruning = pl.callbacks.ModelPruning(
+        "l1_unstructured", amount=0.5, prune_on_train_epoch_end=False, make_pruning_permanent=False
+    )
+    fake = _FakeFlare(_train_tasks(2))
+
+    _fit_with_step_sync(
+        fake,
+        module,
+        _loader(4),
+        val_loader=_loader(2),
+        sync_every_n_steps=2,
+        max_epochs=1,
+        config=_TRAIN_WITH_EVAL,
+        callbacks=[pruning],
+    )
+
+    assert fake.steps() == [2, 2]
+    assert "fc.weight" in fake.sent[0].params
+    assert "fc.weight" in fake.sent[1].params
+    assert hasattr(module.fc, "weight_orig")
