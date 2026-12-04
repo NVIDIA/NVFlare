@@ -17,7 +17,7 @@ from typing import Dict, Optional
 
 from nvflare.apis.analytix import AnalyticsDataType, LogWriterName
 from nvflare.app_common.metrics_exchange.metrics_sender import MetricsSender
-from nvflare.app_common.tracking._tb_args import UNSET, normalize_scalar_options, resolve_argument
+from nvflare.app_common.tracking._tb_args import UNSET, WallTime, normalize_scalar_options, resolve_argument
 
 from . import api as client_api
 from .api_context import APIContext
@@ -96,7 +96,7 @@ class SummaryWriter(_BaseWriter):
         tag: str,
         scalar_value: float = UNSET,
         global_step: Optional[int] = None,
-        walltime: Optional[float] = None,
+        walltime: Optional[WallTime] = None,
         new_style: bool = False,
         double_precision: bool = False,
         **kwargs,
@@ -133,7 +133,7 @@ class SummaryWriter(_BaseWriter):
         main_tag: str = UNSET,
         tag_scalar_dict: dict = UNSET,
         global_step: Optional[int] = None,
-        walltime: Optional[float] = None,
+        walltime: Optional[WallTime] = None,
         **kwargs,
     ):
         """Sends scalars.

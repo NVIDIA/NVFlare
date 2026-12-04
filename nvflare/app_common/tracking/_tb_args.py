@@ -16,7 +16,12 @@
 
 from decimal import Decimal
 from numbers import Real
-from typing import Optional, Union
+from typing import Any, Optional, TypeAlias, Union
+
+import numpy as np
+
+# Include concrete scalar types for static checkers alongside runtime Real subclasses.
+WallTime: TypeAlias = Union[float, Real, Decimal, np.integer[Any], np.floating[Any]]
 
 UNSET = object()
 
@@ -33,7 +38,7 @@ def resolve_argument(value, name: str, alias: str, kwargs: dict):
 
 
 def normalize_scalar_options(
-    walltime: Optional[Union[Real, Decimal]] = None, new_style: bool = False, double_precision: bool = False
+    walltime: Optional[WallTime] = None, new_style: bool = False, double_precision: bool = False
 ) -> dict:
     """Validate scalar options and normalize real numeric timestamps for transport."""
     options = {}

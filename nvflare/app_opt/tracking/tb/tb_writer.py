@@ -15,7 +15,7 @@
 from typing import Optional
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType, LogWriterName
-from nvflare.app_common.tracking._tb_args import UNSET, normalize_scalar_options, resolve_argument
+from nvflare.app_common.tracking._tb_args import UNSET, WallTime, normalize_scalar_options, resolve_argument
 from nvflare.app_common.tracking.log_writer import LogWriter
 
 
@@ -39,7 +39,7 @@ class TBWriter(LogWriter):
         tag: str,
         scalar_value: float = UNSET,
         global_step: Optional[int] = None,
-        walltime: Optional[float] = None,
+        walltime: Optional[WallTime] = None,
         new_style: bool = False,
         double_precision: bool = False,
         **kwargs,
@@ -68,7 +68,7 @@ class TBWriter(LogWriter):
         main_tag: str = UNSET,
         tag_scalar_dict: dict = UNSET,
         global_step: Optional[int] = None,
-        walltime: Optional[float] = None,
+        walltime: Optional[WallTime] = None,
         **kwargs,
     ):
         """Sends scalars.
