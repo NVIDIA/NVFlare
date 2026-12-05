@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import datetime
+import json
 import os
 import pathlib
 import shutil
@@ -47,6 +48,7 @@ from nvflare.fuel.utils.zip_utils import unzip_all_from_bytes, zip_directory_to_
 from nvflare.security.logging import secure_format_exception
 
 _OBJ_TAG_SCHEDULED = "scheduled"
+_UNREADABLE_JOB_WARN_INTERVAL_SECS = 60.0
 _SUBMIT_RECORD_URI_ROOT = "job_submit_records"
 _SUBMIT_RECORD_JOB_INDEX_URI_ROOT = "job_submit_record_index"
 _SUBMIT_RECORD_URIS_KEY = "submit_record_uris"
@@ -141,6 +143,7 @@ class SimpleJobDefManager(JobDefManagerSpec):
             os.path.dirname(uri_root), _SUBMIT_RECORD_JOB_INDEX_URI_ROOT
         )
         self._submit_record_lock = threading.Lock()
+        self._unreadable_job_warn_times: Dict[str, float] = {}
 
     def _get_job_store(self, fl_ctx):
         engine = fl_ctx.get_engine()
@@ -515,35 +518,47 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
     def get_jobs_to_schedule(self, fl_ctx: FLContext) -> List[Job]:
         job_filter = _ScheduleJobFilter(self._get_job_store(fl_ctx))
-        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED, skip_missing=True)
+        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED, skip_unreadable=True)
         return job_filter.result
 
-    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_missing: bool = False):
+    def _log_unreadable_job_warning(self, fl_ctx: FLContext, jid: str, err: Exception):
+        now = time.monotonic()
+        last_warned = self._unreadable_job_warn_times.get(jid)
+        if last_warned is None or (now - last_warned) >= _UNREADABLE_JOB_WARN_INTERVAL_SECS:
+            self._unreadable_job_warn_times[jid] = now
+            self.log_warning(
+                fl_ctx,
+                f"Skipping unreadable job {jid} during scheduling scan: {secure_format_exception(err)}",
+            )
+
+    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_unreadable: bool = False):
         store = self._get_job_store(fl_ctx)
         obj_uris = store.list_objects(self.uri_root, without_tag=skip_tag)
         self.log_debug(fl_ctx, f"objects to scan: {len(obj_uris)}")
         if not obj_uris:
+            if skip_unreadable:
+                self._unreadable_job_warn_times.clear()
             return
 
+        unreadable_jids = set()
         for uri in obj_uris:
             jid = pathlib.PurePath(uri).name
             job_uri = self.job_uri(jid)
             try:
                 meta = store.get_meta(job_uri)
-            except StorageException as e:
-                if skip_missing:
-                    try:
-                        exists = store.object_exists(job_uri)
-                    except NotImplementedError:
-                        raise e
-                    if not exists:
-                        self.log_debug(fl_ctx, f"Skipping job {jid} deleted during scan: {secure_format_exception(e)}")
-                        continue
-                raise
-            if meta:
-                ok = job_filter.filter_job(JobInfo(meta, jid, job_uri))
-                if not ok:
+                if meta and not job_filter.filter_job(JobInfo(meta, jid, job_uri)):
                     break
+            except (StorageException, json.JSONDecodeError, ValueError, OSError) as e:
+                if not skip_unreadable:
+                    raise
+                unreadable_jids.add(jid)
+                self._log_unreadable_job_warning(fl_ctx, jid, e)
+                continue
+
+        if skip_unreadable and self._unreadable_job_warn_times:
+            for stale_jid in list(self._unreadable_job_warn_times):
+                if stale_jid not in unreadable_jids:
+                    self._unreadable_job_warn_times.pop(stale_jid, None)
 
     def get_jobs_by_status(self, status: Union[RunStatus, List[RunStatus]], fl_ctx: FLContext) -> List[Job]:
         """Get jobs that are in the specified status
