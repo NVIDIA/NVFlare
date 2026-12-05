@@ -190,9 +190,9 @@ run_pytest_mode() {
     local status
     case $test_mode in
         fast)
-            install_dashboard_browser || return $?
-            run_pytest fast
+            install_dashboard_browser
             status=$?
+            run_pytest fast || status=$?
             run_flower_runtime_tests || status=$?
             return $status
             ;;

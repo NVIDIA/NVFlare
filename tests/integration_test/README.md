@@ -24,8 +24,9 @@ such as GPUs, the federated XGBoost wheel, or dataset downloads.
 
 The Dashboard browser suite, `fast/dashboard_validation_ui_test.py`, runs against the shipped static pages
 and an isolated live Flask backend. It needs Playwright and a browser, and skips when Playwright is not
-installed. `ci/run_integration.sh fast` installs Playwright and its Chromium. To run the suite with an
-installed Google Chrome instead, run these commands from the repository root.
+installed. `ci/run_integration.sh fast` installs Playwright and its Chromium; if that install fails, the
+other fast suites still run and the stage fails at the end. To run the suite with an installed Google
+Chrome instead, run these commands from the repository root.
 
 ```bash
 python -m pip install playwright==1.64.1
