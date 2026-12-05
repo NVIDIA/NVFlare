@@ -133,10 +133,16 @@ def resolve_model_snapshot(
             "status": "missing",
         }
 
+    snapshot_path = Path(resolved_path)
+    if not allow_download:
+        if snapshot_path.parent.name != "snapshots" or not _COMMIT_SHA_RE.fullmatch(snapshot_path.name):
+            raise ValueError("Hub cache did not return a snapshot path with a full commit SHA")
+        revision = snapshot_path.name
+
     return {
         "download_authorized": allow_download,
         "identifier": identifier,
-        "resolved_path": str(Path(resolved_path).resolve()),
+        "resolved_path": str(snapshot_path.resolve()),
         "repo_type": repo_type,
         "revision": revision,
         "source": "hub_download_or_cache" if allow_download else "hub_cache",
