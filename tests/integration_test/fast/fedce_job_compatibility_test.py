@@ -19,6 +19,7 @@ import math
 import os
 import runpy
 import shutil
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -80,14 +81,26 @@ def _synthetic_segmentation_data(root):
         (datalists / f"{site}.json").write_text(json.dumps({"training": records[:2], "validation": records[2:]}))
 
 
-@pytest.mark.timeout(600)
-@pytest.mark.parametrize("fedce_mode", ["plus", "times"])
-def test_shipped_fedce_job_and_task_preserve_client_state(tmp_path, monkeypatch, fedce_mode, replay_recipe_tasks):
+@pytest.fixture(autouse=True)
+def _worker_environment(monkeypatch):
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(ROOT), os.environ.get("PYTHONPATH", ""))))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         monkeypatch.setenv(name, "1")
     monkeypatch.delenv("NVFLARE_HOME", raising=False)
+
+
+@pytest.fixture(scope="module", params=["plus", "times"])
+def run_resident_job(tmp_path_factory, request):
+    # Share one simulator run per mode, and launch it only after the requesting test's fixtures are ready.
+    @cache
+    def run():
+        return _run_resident_job(tmp_path_factory.mktemp(f"fedce_{request.param}"), request.param)
+
+    return run
+
+
+def _run_resident_job(tmp_path, fedce_mode):
     data = tmp_path / "data"
     _synthetic_segmentation_data(data)
     model_class = runpy.run_path(str(RESEARCH / "model.py"))["UNet"]
@@ -133,7 +146,7 @@ def test_shipped_fedce_job_and_task_preserve_client_state(tmp_path, monkeypatch,
     recipe._add_to_client_apps(RecipeTaskRecorder())
     env = SimEnv(clients=CLIENTS, num_threads=2, workspace_root=str(tmp_path / "simulation"))
     with OwnedProcesses(grace=10) as owner:
-        with monkeypatch.context() as launch:
+        with pytest.MonkeyPatch.context() as launch:
             launch.setattr(fed_job_config, "popen_in_new_session", owner.start)
             run = recipe.execute(env)
             result = run.get_result(clean_up=False)
@@ -141,7 +154,12 @@ def test_shipped_fedce_job_and_task_preserve_client_state(tmp_path, monkeypatch,
     root = Path(result)
     deployed = list(root.rglob("shipped_client.py"))
     assert len(deployed) >= 2 and all(p.read_bytes() == source.read_bytes() for p in deployed)
+    return recipe, root, model.state_dict()
 
+
+@pytest.mark.timeout(600)
+def test_shipped_fedce_job_preserves_previous_model_and_score_history(run_resident_job):
+    _, root, initial_state = run_resident_job()
     for site in CLIENTS:
         minus_scores = [0.0]
         pids = set()
@@ -167,7 +185,12 @@ def test_shipped_fedce_job_and_task_preserve_client_state(tmp_path, monkeypatch,
     assert len(model_files) == 1
     final = torch.load(model_files[0], map_location="cpu", weights_only=True)["model"]
     assert all(torch.isfinite(value).all() for value in final.values())
-    assert any(not torch.equal(final[name], value) for name, value in model.state_dict().items())
+    assert any(not torch.equal(final[name], value) for name, value in initial_state.items())
+
+
+@pytest.mark.timeout(600)
+def test_shipped_fedce_job_and_task_preserve_client_state(tmp_path, run_resident_job, replay_recipe_tasks):
+    recipe, root, _ = run_resident_job()
     recipe.add_client_config({"execution_lifetime": "task"})
     task_root = replay_recipe_tasks(recipe, root, tmp_path / "task", _equal, sites=CLIENTS)
     for site in CLIENTS:
