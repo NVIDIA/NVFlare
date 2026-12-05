@@ -17,10 +17,9 @@ from collections import deque
 
 import pytest
 
-from nvflare.apis.fl_context import FLContext
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP, SimulationPlanRuntime
 from nvflare.collab import FedBuffScheduleState
-from nvflare.collab.replayable_execution import AsyncExecutionAdapter, run_async_execution
+from nvflare.collab.fedbuff.replay import AsyncExecutionAdapter, run_async_execution
+from nvflare.collab.fedbuff.simulation_plan import SimulationPlanRuntime
 
 
 class _CounterState:
@@ -72,8 +71,6 @@ def test_generic_async_adapter_replays_non_fedbuff_algorithm(tmp_path, retain_ar
         },
         tmp_path,
     )
-    fl_ctx = FLContext()
-    fl_ctx.set_prop(SIMULATION_PLAN_PROP, runtime)
     state = _CounterState(finish_version)
     results = deque()
     accepted = []
@@ -96,7 +93,7 @@ def test_generic_async_adapter_replays_non_fedbuff_algorithm(tmp_path, retain_ar
         aborted=lambda: False,
         on_accept=on_accept,
     )
-    run_async_execution(adapter, fl_ctx)
+    run_async_execution(adapter, runtime)
     runtime.assert_consumed()
     assert accepted == [1, 0][:finish_version]
     assert state.model == finish_version
@@ -124,8 +121,6 @@ def test_fixed_replay_drains_early_finish_before_releasing_bases(
         },
         tmp_path,
     )
-    fl_ctx = FLContext()
-    fl_ctx.set_prop(SIMULATION_PLAN_PROP, runtime)
     state = _CounterState(finish_version=1)
     submitted = {}
     responses = deque()
@@ -154,7 +149,7 @@ def test_fixed_replay_drains_early_finish_before_releasing_bases(
         aborted=lambda: False,
         on_accept=lambda assignment, version, site: accepted.append(assignment.assignment_id),
     )
-    run_async_execution(adapter, fl_ctx)
+    run_async_execution(adapter, runtime)
     runtime.assert_consumed()
 
     assert accepted == [0] and state.version == 1
@@ -201,8 +196,6 @@ def test_ordered_replay_discards_failed_unaccepted_uploads(tmp_path, retain_arti
         },
         tmp_path,
     )
-    fl_ctx = FLContext()
-    fl_ctx.set_prop(SIMULATION_PLAN_PROP, runtime)
     submissions = {}
     remaining = iter(result_order)
 
@@ -235,7 +228,7 @@ def test_ordered_replay_discards_failed_unaccepted_uploads(tmp_path, retain_arti
         aborted=lambda: False,
         make_planning_state=make_state,
     )
-    run_async_execution(adapter, fl_ctx)
+    run_async_execution(adapter, runtime)
     runtime.finalize()
     assert json.loads((tmp_path / "run.jsonl").read_text())["logical_trace_verified"] is True
     assert json.loads((tmp_path / "accepted.jsonl").read_text())["assignment_id"] == 0
@@ -268,8 +261,6 @@ def test_start_time_replay_discards_failed_unaccepted_upload(tmp_path, caplog, r
         },
         tmp_path,
     )
-    fl_ctx = FLContext()
-    fl_ctx.set_prop(SIMULATION_PLAN_PROP, runtime)
     submissions = {}
     remaining = iter(result_order)
 
@@ -297,7 +288,7 @@ def test_start_time_replay_discards_failed_unaccepted_upload(tmp_path, caplog, r
         aborted=lambda: False,
         make_planning_state=make_state,
     )
-    run_async_execution(adapter, fl_ctx)
+    run_async_execution(adapter, runtime)
     runtime.finalize()
     assert json.loads((tmp_path / "run.jsonl").read_text())["logical_trace_verified"] is True
     assert [json.loads(line)["assignment_id"] for line in (tmp_path / "accepted.jsonl").read_text().splitlines()] == [0]
@@ -325,8 +316,6 @@ def test_temporary_artifacts_are_removed_after_planned_abort(tmp_path):
         },
         tmp_path,
     )
-    fl_ctx = FLContext()
-    fl_ctx.set_prop(SIMULATION_PLAN_PROP, runtime)
     aborted = [False]
 
     def make_state():
@@ -348,7 +337,7 @@ def test_temporary_artifacts_are_removed_after_planned_abort(tmp_path):
         make_planning_state=make_state,
     )
     with pytest.raises(RuntimeError, match="planned async workflow aborted"):
-        run_async_execution(adapter, fl_ctx)
+        run_async_execution(adapter, runtime)
     runtime.finalize()
     assert json.loads((tmp_path / "run.jsonl").read_text())["logical_trace_verified"] is None
     assert not list(tmp_path.glob("work-*"))
@@ -367,5 +356,5 @@ def test_generic_async_adapter_uses_live_path_without_plan():
         normalize=lambda result, assignment: result,
         aborted=lambda: False,
     )
-    run_async_execution(adapter, FLContext())
+    run_async_execution(adapter)
     assert called == ["live"]

@@ -1,14 +1,26 @@
-<!-- External contributors must link an existing NVIDIA/NVFlare GitHub issue below.
+<!-- PR description guidance by change type
+https://github.com/NVIDIA/NVFlare/blob/main/CONTRIBUTING.md#pull-request-description-guidance -->
+
+### Description (Issues or Proposals)
+
+<!-- Describe the problem this PR fixes or the improvement it proposes, and explain why the change is needed.
+External contributors must link an existing NVIDIA/NVFlare GitHub issue.
 Repository collaborators with write, maintain, or admin access may remove the issue reference when it does not apply. -->
-Fixes # .
+Fixes #ISSUE_NUMBER
 
-### Description
+### Approach
 
-Describe what changes and why the change is needed.
-Follow the [PR description guidance](https://github.com/NVIDIA/NVFlare/blob/main/CONTRIBUTING.md#pull-request-description-guidance) for the relevant change types.
+<!-- Describe the design or implementation and how it addresses the problem or delivers the improvement.
+Link any relevant design documents and summarize the key decisions here. -->
 
-<!-- Scale detail to scope and impact. Link existing design documents and summarize key decisions.
-Include architecture and alternatives where relevant. Report validation below. -->
+### Alternative Approach
+
+<!-- Summarize the alternatives you considered and the trade-offs that led to the chosen approach.
+Use "None considered" when applicable. -->
+
+### Risks
+
+<!-- Describe affected users or components, likely failure modes, compatibility impact, and any mitigations. -->
 
 ### Types of changes
 <!--- Put an `x` in all the boxes that apply, and remove the not applicable items -->
@@ -22,7 +34,3 @@ Include architecture and alternatives where relevant. Report validation below. -
 ### Testing
 
 <!-- List commands and results, behavior checks, and anything that could not be verified. -->
-
-### Risk
-
-<!-- Describe affected users/components, likely failure modes, and compatibility impact. -->

@@ -122,6 +122,7 @@ class AsyncNumAssessor(Assessor):
             )
 
         accepted = True
+        selection_changed = False
         if report.model_updates:
             self.log_info(fl_ctx, f"got reported {len(report.model_updates)} model versions")
             for model_version, model_update in report.model_updates.items():
@@ -173,7 +174,8 @@ class AsyncNumAssessor(Assessor):
                             fl_ctx,
                             f"got update from device {k} but it's not in device selection",
                         )
-                    self.current_selection.pop(k, None)
+                    if self.current_selection.pop(k, None) is not None:
+                        selection_changed = True
                     if self.device_reuse:
                         self.used_devices.pop(k, None)
 
@@ -193,10 +195,20 @@ class AsyncNumAssessor(Assessor):
 
             # recompute selection
             num_holes = self.device_selection_size - len(self.current_selection)
-            if num_holes >= self.min_hole_to_fill:
+            if num_holes >= self.min_hole_to_fill and (selection_changed or self._usable_devices()):
                 self._fill_selection(fl_ctx)
+            elif selection_changed:
+                # Publish completed selections even when too few slots need refilling.
+                self.current_selection_version += 1
         else:
             self.log_debug(fl_ctx, "no model updates")
+            if (
+                self.current_model_version > 0
+                and report.available_devices
+                and self.device_selection_size - len(self.current_selection) >= self.min_hole_to_fill
+                and self._usable_devices()
+            ):
+                self._fill_selection(fl_ctx)
 
         # reply
         if self.current_model_version == 0:
@@ -218,13 +230,20 @@ class AsyncNumAssessor(Assessor):
         )
         return accepted, reply.to_shareable()
 
+    def _usable_devices(self):
+        usable_devices = set(self.available_devices) - set(self.used_devices)
+        state = self.updates.get(self.current_model_version)
+        if isinstance(state, _ModelState):
+            # Reusing a device is safe only after the model version advances.
+            usable_devices.difference_update(state.devices)
+        return usable_devices
+
     def _fill_selection(self, fl_ctx: FLContext):
         num_holes = self.device_selection_size - len(self.current_selection)
         self.log_info(fl_ctx, f"filling {num_holes} holes in selection list")
         if num_holes > 0:
             self.current_selection_version += 1
-            # remove all used devices from available devices
-            usable_devices = set(self.available_devices.keys()) - set(self.used_devices.keys())
+            usable_devices = self._usable_devices()
             if usable_devices:
                 for _ in range(num_holes):
                     device_id = random.choice(list(usable_devices))

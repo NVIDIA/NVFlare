@@ -16,9 +16,19 @@
 
 import pytest
 
-from nvflare.apis.dxo import from_shareable
-from nvflare.edge.mud import StateUpdateReply, StateUpdateReport
-from tests.edge_num_test_utils import forward, make_workflow, numeric_update, report
+from nvflare.apis.dxo import DXO, from_shareable
+from nvflare.apis.fl_context import FLContext
+from nvflare.edge.aggregators.num_dxo_factory import NumDXOAggrFactory
+from nvflare.edge.assessors import num
+from nvflare.edge.constants import CookieKey, EdgeApiStatus
+from nvflare.edge.executors.edge_model_executor import EdgeModelExecutor
+from nvflare.edge.executors.hug import TaskInfo
+from nvflare.edge.mud import BaseState, Device, StateUpdateReply, StateUpdateReport
+from nvflare.edge.updaters.emd import EdgeModelUpdater
+from nvflare.edge.web.models.device_info import DeviceInfo
+from nvflare.edge.web.models.result_report import ResultReport
+from nvflare.edge.web.models.task_request import TaskRequest
+from tests.edge_num_test_utils import forward, make_workflow, numeric_update, quiet, report
 
 
 @pytest.mark.parametrize("replay", [False, True])
@@ -170,3 +180,150 @@ def test_updater_partial_overlap_rejects_only_that_version(overlap_first):
     assert set(sent.model_updates) == {1}
     assert assessor.current_model_version == 2
     assert assessor.current_model.data["value"] == 5.5
+
+
+def test_reuse_waits_for_distinct_devices_and_recovers_from_empty_selection():
+    assessor, updater, ctx = make_workflow(threshold=3)
+    assert updater.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)[0]
+    assert forward(updater, assessor, ctx)[0]
+    assert assessor.current_selection == {"B": 1}
+    assert updater.current_state.device_selection == {"B": 1}
+    assert not updater.current_state.is_device_selected("A", 0)[0]
+
+    # The previously accepted device cannot increase the aggregate on replay.
+    assert not updater.process_child_update(report(numeric_update(1, ["A"], 20)), ctx)[0]
+    selection_version = assessor.current_selection_version
+    assert not assessor.process_child_update(report(numeric_update(1, ["A"], 20)), ctx)[0]
+    assert assessor.current_selection_version == selection_version
+    assert assessor.updates[1].aggregator.value == 10
+
+    assert updater.process_child_update(report(numeric_update(1, ["B"], 1)), ctx)[0]
+    assert forward(updater, assessor, ctx)[0]
+    assert assessor.current_model_version == 1
+    assert assessor.current_selection == {}
+    assert updater.current_state.device_selection == {}
+    assert assessor.used_devices == {}
+    restored = BaseState.from_shareable(assessor.start_task(ctx))
+    assert restored.device_selection == {}
+    assert not restored.is_device_selected("A", 0)[0]
+
+    # A newly available device can fill the empty pool without a model update.
+    availability = StateUpdateReport(
+        1, updater.current_state.device_selection_version, None, {"C": Device("C", "site", 1.0)}
+    )
+    assert updater.process_child_update(availability.to_shareable(), ctx)[0]
+    accepted, sent = forward(updater, assessor, ctx)
+    assert accepted and sent.model_updates is None
+    assert assessor.current_selection == {"C": 1}
+    assert updater.current_state.device_selection == {"C": 1}
+    assert updater.process_child_update(report(numeric_update(1, ["C"], 4)), ctx)[0]
+    assert forward(updater, assessor, ctx)[0]
+    assert assessor.current_model_version == 2
+    assert assessor.current_model.data["value"] == 5
+    assert assessor.updates[1].aggregator.count == 3
+    assert len(assessor.current_selection) == 2
+    assert set(assessor.current_selection.values()) == {2}
+    device = next(iter(assessor.current_selection))
+    assert updater.current_state.is_device_selected(device, 1) == (True, 2)
+    assert updater.process_child_update(report(numeric_update(2, [device], 7)), ctx)[0]
+    assert forward(updater, assessor, ctx)[0]
+    assert assessor.updates[2].devices == {device: 1.0}
+    assert not updater.process_child_update(report(numeric_update(1, [device], 99)), ctx)[0]
+    assert assessor.updates[1].aggregator.value == 15
+
+
+def test_sync_reuse_uses_contributed_model_not_original_selection(monkeypatch):
+    # Keep A's V1 selection when B and C advance the model, independently
+    # of set iteration order. A will request its task only after V2 exists.
+    monkeypatch.setattr(num.random, "choice", max)
+    ctx = FLContext()
+    assessor = quiet(num.NumAssessor(2, 10, 3, 3, device_reuse=True))
+    updater = quiet(EdgeModelUpdater(NumDXOAggrFactory(), None))
+    task = TaskInfo(assessor.start_task(ctx))
+    task.id = "numeric-test"
+    task.name = "train"
+    task.round = 0
+    task.task = updater.start_task(task.task, ctx)
+    executor = quiet(EdgeModelExecutor("numeric"))
+    executor._updater = updater
+    executor._pending_task = task
+
+    def sync():
+        accepted, sent = forward(updater, assessor, ctx)
+        assert accepted
+        task.task = updater.current_state
+        return sent
+
+    def request(device, cookie=None):
+        return executor.process_edge_task_request(TaskRequest(DeviceInfo(device), None, "job", cookie or {}), task, ctx)
+
+    def complete(device, response, value):
+        assert response.status == EdgeApiStatus.OK
+        reply = executor.process_edge_result_report(
+            ResultReport(
+                DeviceInfo(device),
+                None,
+                "job",
+                task.id,
+                task.name,
+                result=DXO("number", {"value": value, "count": 1}).to_dict(),
+                cookie=response.cookie,
+            ),
+            task,
+            ctx,
+        )
+        assert reply.status == EdgeApiStatus.OK
+
+    for device in ("A", "B", "C"):
+        assert request(device).status == EdgeApiStatus.RETRY
+    sync()
+    assert assessor.current_model_version == 1
+    assert assessor.current_selection == {"A": 1, "B": 1, "C": 1}
+    for device, value in (("B", 2), ("C", 4)):
+        response = request(device)
+        assert response.cookie[CookieKey.MODEL_VERSION] == 1
+        complete(device, response, value)
+    sync()
+    assert assessor.current_model_version == 2
+    assert assessor.current_selection["A"] == 1
+    assert assessor.used_devices["A"] == 1
+
+    a = request("A")
+    assert a.cookie[CookieKey.MODEL_VERSION] == 2
+    assert a.cookie[CookieKey.DEVICE_SELECTION_ID] == 1
+    complete("A", a, 10)
+    sync()
+    assert assessor.updates[2].aggregator.value == 10
+    assert "A" not in assessor.current_selection
+    assert request("A", a.cookie).status == EdgeApiStatus.RETRY
+    selection_version = assessor.current_selection_version
+    accepted, _ = assessor.process_child_update(report(numeric_update(2, ["A"], 99)), ctx)
+    assert not accepted
+    assert assessor.current_selection_version == selection_version
+    assert assessor.updates[2].aggregator.value == 10
+
+    # A report of availability alone must refill the hole, without
+    # requiring another result from an already selected device.
+    assert request("D").status == EdgeApiStatus.RETRY
+    assert sync().model_updates is None
+    d = request("D")
+    assert d.cookie[CookieKey.MODEL_VERSION] == 2
+    complete("D", d, 6)
+    sync()
+    assert assessor.current_model_version == 3
+    assert assessor.updates[2].aggregator.value == 16
+    assert assessor.updates[2].aggregator.count == 2
+    assert assessor.current_model.data["value"] == 9.5
+
+
+def test_sync_consumed_selection_is_published_below_refill_threshold():
+    ctx = FLContext()
+    assessor = quiet(num.NumAssessor(3, 10, 3, 2, min_hole_to_fill=2, device_reuse=True))
+    devices = {d: Device(d, "site", 1.0) for d in ("A", "B")}
+    assessor.process_child_update(StateUpdateReport(0, 0, None, devices).to_shareable(), ctx)
+    selection_version = assessor.current_selection_version
+    accepted, reply = assessor.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)
+    assert accepted
+    state = StateUpdateReply.from_shareable(reply)
+    assert state.device_selection == {"B": 1}
+    assert state.device_selection_version > selection_version

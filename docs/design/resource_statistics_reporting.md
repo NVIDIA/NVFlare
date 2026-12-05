@@ -387,8 +387,10 @@ A study row contains `job_id`, `job_name`, `job_status`, and
 `resource_data: "included"|"unavailable"|"nonterminal"`. Only included rows have
 derived `totals`. Coverage records `selected_jobs`, `included_jobs`,
 `unavailable_jobs`, and `nonterminal_jobs` as integers. The study
-`selection` contains `study_name`, and `generated_at` is the query time. Study
-totals sum only included-job totals and preserve their per-field quality.
+`selection` contains only `study_name` for an unbounded query. A bounded query
+also includes each supplied bound (`since` or `until`) normalized to UTC and
+`time_scope: "whole_jobs_by_start_time"`. The `generated_at` field is the query
+time. Study totals sum only included-job totals and preserve their per-field quality.
 Unavailable and nonterminal jobs remain explicit coverage gaps, so the
 **included-jobs subtotal** is not a claim about all selected jobs.
 
@@ -402,9 +404,12 @@ identifies the affected metric with `observation_incomplete`. Source reports and
 independent measurements remain available.
 
 The CLI uses the existing success/error envelope. Job JSON data contains
-`selection: {job_id, site}`, `summary`, and an optional `participant`; study JSON
-data contains `selection: {study}` and `summary`. The CLI rejects `--site` without
-`--job`; a job query may also specify its study. The `--schema` option describes
+`selection: {job_id, site}`, `summary`, and an optional `participant`. Study JSON
+data contains `selection` and `summary`. An unbounded query has `selection: {study}`.
+A bounded query adds each supplied normalized bound (`since` or `until`) and
+`time_scope: "whole_jobs_by_start_time"` to that selection. Either `--since` or
+`--until` requires `--study` and cannot be combined with `--job`. The CLI rejects
+`--site` without `--job`. A job query may also specify its study. The `--schema` option describes
 the command interface, not the report-format schema. Authorization,
 nonterminal-job, and unavailable-data errors remain distinguishable. Text output
 rounds only for display and lists affected metrics as incomplete or unavailable.
@@ -415,11 +420,12 @@ JSON retains native numbers, per-metric status, and detailed scope-level issue c
 Summary publication uses accepted reports from the parent ledger. Residual private
 handoff files cannot prevent publication or discard accepted reports.
 
-Public records use a strict schema: readers reject unknown fields and
-unsupported versions. Adding a field, including an optional field, or changing
-permitted enum values, units, or field meanings requires a new schema version.
-Populating an optional field already defined by the schema does not change the
-version.
+Participant reports and archived summaries use a strict schema. Readers reject
+unknown fields and unsupported versions. Adding a field, including an optional
+field, or changing permitted enum values, units, or field meanings requires a
+new schema version. Populating an optional field already defined by the schema
+does not change the version. The bounds in a study query's `selection` describe
+the query response and leave the report schema unchanged.
 
 Mixed-version peers exchange statistics only when the reader supports the
 producer's version. There is no implicit conversion or version negotiation. An

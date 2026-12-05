@@ -8,12 +8,12 @@ site-1  10m0s   5.33                10.67              0.33
 server  10m10s  1.36                2.71               0
 
 Recorded CPU work and payload traffic per participant
-SITE    CPU WORK  AVG CORES  PAYLOAD SENT  PAYLOAD RECEIVED
-site-1  180 s     0.3        1 GiB         2 GiB
-server  120 s     0.2        2 GiB         1 GiB
+SITE    CPU WORK    AVG CORES  PAYLOAD SENT  PAYLOAD RECEIVED
+site-1  180 core-s  0.3        1 GiB         2 GiB
+server  120 core-s  0.2        2 GiB         1 GiB
 
 Visible capacity over time totals
   CPU 6.69 core-h | RAM 13.38 GiB-h | GPU 0.33 GPU-h
 
 Recorded CPU work and payload traffic totals
-  CPU work 300 s | Payload sent 3 GiB | Payload received 3 GiB
+  CPU work 300 core-s | Payload sent 3 GiB | Payload received 3 GiB

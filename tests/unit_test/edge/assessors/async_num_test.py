@@ -116,3 +116,16 @@ def test_partial_overlap_rejects_only_one_version_and_generates_model(overlap_fi
     assert assessor.process_child_update(report(numeric_update(1, ["B"], 1)), ctx)[0]
     assert assessor.updates[1].devices == {"A": 1.0, "B": 1.0}
     assert (assessor.updates[1].aggregator.value, assessor.updates[1].aggregator.count) == (11, 2)
+
+
+def test_consumed_selection_is_published_even_below_refill_threshold():
+    ctx = FLContext()
+    assessor = make_assessor(ctx, threshold=2, device_reuse=True)
+    assessor.min_hole_to_fill = 2
+    selection_version = assessor.current_selection_version
+    accepted, reply = assessor.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)
+    assert accepted
+    state = StateUpdateReply.from_shareable(reply)
+    assert state.device_selection == {"B": 1}
+    assert state.device_selection_version > selection_version
+    assert "A" not in assessor.used_devices

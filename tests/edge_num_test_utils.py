@@ -50,9 +50,9 @@ def make_assessor(ctx, threshold=2, history=3, device_reuse=False):
     return assessor
 
 
-def make_workflow(history=None):
+def make_workflow(history=None, threshold=2):
     ctx = FLContext()
-    assessor = make_assessor(ctx, device_reuse=True)
+    assessor = make_assessor(ctx, threshold=threshold, device_reuse=True)
     updater = quiet(EdgeModelUpdater(NumDXOAggrFactory(), history))
     updater.start_task(assessor.start_task(ctx), ctx)
     return assessor, updater, ctx

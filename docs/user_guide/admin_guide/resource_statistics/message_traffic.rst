@@ -28,8 +28,8 @@ Read the output
 ===============
 
 ``PAYLOAD SENT`` and ``PAYLOAD RECEIVED`` show the two directions independently.
-Each value uses B, KiB, MiB, or GiB according to its size. JSON reports keep
-the byte counts.
+Each value uses B, KiB, MiB, or GiB according to its size. If rounding reaches
+the next unit, the CLI uses that unit. JSON reports keep the exact byte counts.
 
 .. code-block:: shell
 
