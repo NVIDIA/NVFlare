@@ -58,7 +58,7 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
         super().__init__()
         if not optimizer_args:
             self.logger.warning("No optimizer_args provided. Using FedOpt with SGD and lr 1.0")
-            optimizer_args = {"path": "torch.optim.SGD", "args": {"lr": 1.0}}
+            optimizer_args = {"path": "torch.optim.SGD", "args": {"lr": 1.0}, "config_type": "dict"}
 
         if not isinstance(optimizer_args, dict):
             raise TypeError(
