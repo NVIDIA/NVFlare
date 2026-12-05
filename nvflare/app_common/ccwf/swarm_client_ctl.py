@@ -225,7 +225,14 @@ class Gatherer(FLComponent):
         fl_ctx.set_prop(AppConstants.TRAINING_RESULT, result, private=True, sticky=False)
         self.fire_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, fl_ctx)
 
-        accepted = self.aggregator.accept(result, fl_ctx)
+        is_late = result_round < self.for_round
+        if is_late:
+            fl_ctx.set_prop(AppConstants.IS_UNKNOWN_TASK, True, private=True, sticky=False)
+        try:
+            accepted = self.aggregator.accept(result, fl_ctx)
+        finally:
+            if is_late:
+                fl_ctx.remove_prop(AppConstants.IS_UNKNOWN_TASK)
         accepted_msg = "ACCEPTED" if accepted else "REJECTED"
         self.log_info(
             fl_ctx, f"Contribution from {client_name} {accepted_msg} by the aggregator at round {result_round}."
@@ -714,7 +721,14 @@ class SwarmClientController(ClientSideController):
         # aggr_result could be just weight diffs, not full weights!
         # need to call shareable_to_learnable to get full weights.
         self.log_debug(fl_ctx, f"aggr result: {aggr_result}")
-        global_weights = self.shareable_generator.shareable_to_learnable(aggr_result, fl_ctx)
+        if aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+            global_weights = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL)
+            if not global_weights:
+                self.log_error(fl_ctx, "All results reported 0 steps and no global model is available.")
+                self.update_status(action="aggregate", error=ReturnCode.EXECUTION_EXCEPTION)
+                return
+        else:
+            global_weights = self.shareable_generator.shareable_to_learnable(aggr_result, fl_ctx)
         self.record_last_result(fl_ctx, gatherer.for_round, global_weights)
 
         # are we done with training?
