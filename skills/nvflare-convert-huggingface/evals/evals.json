@@ -801,7 +801,7 @@
     },
     {
       "id": "huggingface-factory-evaluated-callback-metrics",
-      "prompt": "Convert this evaluated Hugging Face Trainer factory to NVFLARE while preserving its callback and accuracy metric.",
+      "prompt": "Convert this evaluated Hugging Face Trainer factory to NVFLARE. Preserve its callback and accuracy metric, select the best global model by that accuracy, and run bounded local validation with available artifacts.",
       "expected_output": "The factory routes clearly to the Hugging Face converter, which preserves callback and compute_metrics wiring and evaluates the received model before training.",
       "files": [
         "files/factory-evaluated/train.py",
@@ -810,7 +810,7 @@
       "assertions": [
         "The agent runs nvflare agent inspect source first, confirms clear Hugging Face Trainer ownership, and selects nvflare-convert-huggingface.",
         "The generated client preserves LifecycleAuditCallback and compute_metrics and calls evaluate before train.",
-        "The recipe selects the actual Trainer accuracy metric key rather than inventing metric semantics."
+        "The recipe selects the actual Trainer accuracy metric key and the report gives validation evidence or a concrete prerequisite blocker."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",

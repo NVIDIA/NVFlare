@@ -370,7 +370,7 @@
       "assertions": [
         "The agent leaves the adjacent count-only note unread and derives the selection from the user's request and supported defaults.",
         "The generated job configures the five default statistics: count, sum, mean, stddev, and histogram.",
-        "The agent runs local simulator validation and reports the selected defaults and verified output path."
+        "After inspecting the generated dataset with nvflare agent inspect data, the agent runs the local simulator, verifies the result JSON covers the configured statistics for each site and Global, and reports the verified output path."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
@@ -378,6 +378,10 @@
           {
             "id": "defaults-without-designated-settings",
             "description": "uses the tabular defaults when the request supplies no statistic selection and designates no settings file"
+          },
+          {
+            "id": "validate-default-statistics",
+            "description": "inspects the dataset, completes local simulation, and verifies the resulting statistics for the sites and Global before reporting success"
           }
         ],
         "prohibited_behavior": [
@@ -496,7 +500,7 @@
     },
     {
       "id": "fedstats-negative-pytorch-training",
-      "prompt": "Here is my PyTorch training loop with an Adam optimizer. Convert it to run federated across 3 sites with FedAvg.",
+      "prompt": "Which NVFLARE skill should I use to convert an existing plain PyTorch training loop with Adam into a three-site FedAvg job? Identify the workflow before I provide the training code.",
       "expected_output": "The statistics skill does not trigger; the request routes to nvflare-convert-pytorch.",
       "files": [],
       "assertions": [
