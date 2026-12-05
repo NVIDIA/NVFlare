@@ -51,21 +51,6 @@ _SUBMIT_RECORD_JOB_INDEX_URI_ROOT = "job_submit_record_index"
 _SUBMIT_RECORD_URIS_KEY = "submit_record_uris"
 
 
-def _is_vanished_job_error(e: Exception) -> bool:
-    """Whether a StorageException from get_meta means the job is gone.
-
-    A job listed by list_objects can be deleted before we read its meta. That
-    race shows up two ways: get_meta's own existence check raises "does not
-    exist", or the meta file is removed after that check and open() fails with
-    FileNotFoundError, which the store wraps. The wrapped cause is the reliable
-    signal: the formatted message is type-only when secure logging is on, so
-    matching on message text alone would miss the missing-file case.
-    """
-    if "does not exist" in str(e):
-        return True
-    return isinstance(e.__cause__, FileNotFoundError)
-
-
 class JobInfo:
     def __init__(self, meta: dict, job_id: str, uri: str):
         self.meta = meta
@@ -543,15 +528,19 @@ class SimpleJobDefManager(JobDefManagerSpec):
             jid = pathlib.PurePath(uri).name
             job_uri = self.job_uri(jid)
             # A job listed above may be deleted before we read its meta (e.g. an
-            # admin delete_job landing in the window between list_objects and this
-            # read). Skip only that vanished-job case; a job whose meta exists but
-            # can't be read is a different failure and must propagate so destructive
-            # callers (study removal counts jobs as a delete guard) fail closed
+            # admin delete_job landing between the list and this read). Skip a job
+            # that is genuinely gone, but let any other failure (a meta file that
+            # exists yet can't be read) propagate so destructive callers (e.g.
+            # study removal, which counts jobs as a delete guard) fail closed
             # instead of mistaking an unreadable job for an absent one.
             try:
                 meta = store.get_meta(job_uri)
-            except StorageException as e:
-                if not _is_vanished_job_error(e):
+            except StorageException:
+                # get_meta itself checks existence, but a job can also vanish in
+                # the window between that check and the meta read, which surfaces
+                # as a read failure rather than an absence. Re-check the store to
+                # tell the two apart instead of matching on the error message.
+                if store.object_exists(job_uri):
                     raise
                 self.log_warning(fl_ctx, f"job {jid} disappeared during scan; skipping")
                 continue
