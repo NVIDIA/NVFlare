@@ -44,6 +44,7 @@ from nvflare.apis.utils.job_submit_token import (
 )
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.zip_utils import unzip_all_from_bytes, zip_directory_to_bytes
+from nvflare.security.logging import secure_format_exception
 
 _OBJ_TAG_SCHEDULED = "scheduled"
 _SUBMIT_RECORD_URI_ROOT = "job_submit_records"
@@ -514,10 +515,10 @@ class SimpleJobDefManager(JobDefManagerSpec):
 
     def get_jobs_to_schedule(self, fl_ctx: FLContext) -> List[Job]:
         job_filter = _ScheduleJobFilter(self._get_job_store(fl_ctx))
-        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED)
+        self._scan(job_filter, fl_ctx, skip_tag=_OBJ_TAG_SCHEDULED, skip_missing=True)
         return job_filter.result
 
-    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None):
+    def _scan(self, job_filter: _JobFilter, fl_ctx: FLContext, skip_tag=None, skip_missing: bool = False):
         store = self._get_job_store(fl_ctx)
         obj_uris = store.list_objects(self.uri_root, without_tag=skip_tag)
         self.log_debug(fl_ctx, f"objects to scan: {len(obj_uris)}")
@@ -527,7 +528,18 @@ class SimpleJobDefManager(JobDefManagerSpec):
         for uri in obj_uris:
             jid = pathlib.PurePath(uri).name
             job_uri = self.job_uri(jid)
-            meta = store.get_meta(job_uri)
+            try:
+                meta = store.get_meta(job_uri)
+            except StorageException as e:
+                if skip_missing:
+                    try:
+                        exists = store.object_exists(job_uri)
+                    except NotImplementedError:
+                        raise e
+                    if not exists:
+                        self.log_debug(fl_ctx, f"Skipping job {jid} deleted during scan: {secure_format_exception(e)}")
+                        continue
+                raise
             if meta:
                 ok = job_filter.filter_job(JobInfo(meta, jid, job_uri))
                 if not ok:

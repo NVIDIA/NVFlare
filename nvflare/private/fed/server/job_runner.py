@@ -995,7 +995,11 @@ class JobRunner(FLComponent):
                     # no clients registered yet - don't try to schedule!
                     continue
 
-                approved_jobs = job_manager.get_jobs_to_schedule(fl_ctx)
+                try:
+                    approved_jobs = job_manager.get_jobs_to_schedule(fl_ctx)
+                except Exception as e:
+                    self.log_error(fl_ctx, f"Error getting jobs to schedule: {secure_format_exception(e)}")
+                    continue
                 self.log_debug(
                     fl_ctx, f"{fl_ctx.get_identity_name()} Got approved_jobs: {approved_jobs} from the job_manager"
                 )
