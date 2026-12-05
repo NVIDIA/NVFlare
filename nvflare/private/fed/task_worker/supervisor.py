@@ -463,6 +463,7 @@ class TaskSupervisor:
         read_retry_deadline = None
         last_read_error = None
         settlement_error = None
+        settlement_rechecked = False
 
         def remaining_time():
             execution_deadline = deadline
@@ -482,7 +483,8 @@ class TaskSupervisor:
                 self._cancel(attempt)
             elif isinstance(settlement_error, TaskSettlementError):
                 self._fence(attempt)
-            raise settlement_error
+            # Preserve an explicit scheduler cause without the polling sentinel.
+            raise settlement_error from settlement_error.__cause__
 
         while True:
             if self._aborted(attempt, abort_signal):
@@ -511,6 +513,23 @@ class TaskSupervisor:
                     # Retry the completion read without restarting settlement.
                     if completion_available():
                         return status
+                    if self._aborted(attempt, abort_signal):
+                        return self._cancel(attempt)
+                    remaining_time()
+                    if not settlement_rechecked:
+                        # Accounting may have confirmed settlement during the
+                        # read retry. Observe it once, without another wait.
+                        status = attempt.handle.poll()
+                        settlement_rechecked = True
+                        # Completion may have appeared during that observation.
+                        # Keep this check within the same read retry budget.
+                        if completion_available():
+                            return status
+                        if self._aborted(attempt, abort_signal):
+                            return self._cancel(attempt)
+                        remaining_time()
+                    if status.settled and status.phase == TaskExecutionPhase.TERMINAL:
+                        return self._confirm_settlement(attempt, status)
                     raise_settlement_error()
                 status = attempt.handle.poll()
                 if parent_cleanup:

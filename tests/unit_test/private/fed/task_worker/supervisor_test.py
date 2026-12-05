@@ -339,6 +339,9 @@ def test_completion_read_retries_preserve_settlement_failure(polling, grace, fai
         "other": RuntimeError("original scheduler failure"),
     }
     error = errors[failure]
+    cause = RuntimeError("native cleanup failed") if failure == "settlement" else None
+    if cause is not None:
+        error.__cause__ = cause
     after_settlement = False
 
     def poll():
@@ -369,6 +372,8 @@ def test_completion_read_retries_preserve_settlement_failure(polling, grace, fai
     with pytest.raises(type(error)) as raised:
         polling.supervisor.run(**polling.attempt)
     assert raised.value is error
+    assert raised.value.__suppress_context__
+    assert raised.value.__cause__ is cause
     assert 110 + grace <= polling.now < 110 + grace + 0.3
     polling.handle.poll.assert_called_once()
     polling.handle.wait_for_settlement.assert_called_once_with(timeout=10.0)
@@ -386,7 +391,7 @@ def test_completion_retry_after_settlement_failure_respects_missing_abort_and_de
 
     def read_completion(identity):
         polling.reads += 1
-        if polling.reads == 1 or (outcome == "missing" and polling.reads == 3):
+        if polling.reads == 1 or (outcome == "missing" and polling.reads >= 3):
             raise IncompleteTaskArtifactError("not yet published") from FileNotFoundError()
         polling.now += 0.25
         raise BlockingIOError(errno.EAGAIN, "completion temporarily unreadable")
@@ -418,10 +423,165 @@ def test_completion_retry_after_settlement_failure_respects_missing_abort_and_de
             assert raised.value is error
         else:
             assert str(raised.value) == "task worker timed out"
-    polling.handle.poll.assert_called_once()
+    assert polling.handle.poll.call_count == (2 if outcome == "missing" else 1)
     polling.handle.wait_for_settlement.assert_called_once()
     polling.handle.cancel.assert_called_once()
     assert len(polling.waits) == 1
+    assert not polling.supervisor.owns_execution
+    assert not polling.supervisor.settlement_unconfirmed
+
+
+@pytest.mark.parametrize("failure", ["timeout", "settlement"])
+@pytest.mark.parametrize("outcome", ["abort", "worker_timeout", "result_timeout"])
+@pytest.mark.parametrize("stage", ["read", "poll"])
+def test_missing_completion_retry_rechecks_abort_and_deadlines(polling, failure, outcome, stage):
+    error = (
+        TimeoutError("original settlement timeout")
+        if failure == "timeout"
+        else TaskSettlementError("original settlement failure", UNSETTLED)
+    )
+
+    def arrive():
+        if outcome == "abort":
+            polling.attempt["abort_signal"].trigger(True)
+        else:
+            polling.now = 101.0
+
+    def read_completion(identity):
+        polling.reads += 1
+        assert polling.reads <= 4
+        if polling.reads == 2:
+            raise BlockingIOError(errno.EAGAIN, "completion temporarily unreadable")
+        if polling.reads == 3 and stage == "read":
+            arrive()
+        raise IncompleteTaskArtifactError("not yet published") from FileNotFoundError()
+
+    def poll():
+        if polling.reads == 3 and stage == "poll":
+            arrive()
+        return UNSETTLED
+
+    polling.attempt["store"].read_completion = read_completion
+    polling.attempt["launcher"].completion_requires_settlement = False
+    polling.attempt["launcher"].cleanup_owned_by_parent = True
+    polling.attempt["options"] = TaskSupervisorOptions(worker_timeout=1 if outcome == "worker_timeout" else None)
+    if outcome == "result_timeout":
+        polling.attempt["deadline_provider"] = lambda: 101.0
+    polling.handle.poll.side_effect = poll
+    polling.handle.wait_for_settlement.side_effect = error
+    if outcome == "abort":
+        assert polling.supervisor.run(**polling.attempt).aborted
+    else:
+        with pytest.raises(TimeoutError, match="task worker timed out"):
+            polling.supervisor.run(**polling.attempt)
+    assert polling.reads == (3 if stage == "read" else 4)
+    assert polling.handle.poll.call_count == (1 if stage == "read" else 2)
+    polling.handle.wait_for_settlement.assert_called_once()
+    polling.handle.cancel.assert_called_once()
+    assert not polling.supervisor.owns_execution
+    assert not polling.supervisor.settlement_unconfirmed
+
+
+@pytest.mark.parametrize("state", ["PREEMPTED", "TIMEOUT", "FAILED", "cancelled", "unconfirmed"])
+def test_settlement_observed_after_completion_read_retry_preserves_recovery(polling, state):
+    status = replace(
+        SETTLED,
+        exit_code=137,
+        retryable=state != "FAILED",
+        failure_reason=state,
+        cancel_requested=state == "cancelled",
+        settled=state != "unconfirmed",
+    )
+    error = TimeoutError("accounting is still catching up")
+    launch = polling.attempt["launcher"].launch_task.side_effect
+
+    def missing_completion(request):
+        handle = launch(request)
+        (_payload(polling.attempt).parent / "completion.json").unlink()
+        return handle
+
+    read_completion = polling.attempt["store"].read_completion
+
+    def transient_completion(identity):
+        polling.reads += 1
+        if polling.reads == 2:
+            raise BlockingIOError(errno.EAGAIN, "completion temporarily unreadable")
+        return read_completion(identity)
+
+    polling.attempt["store"].read_completion = transient_completion
+    polling.attempt["launcher"].completion_requires_settlement = False
+    polling.attempt["launcher"].cleanup_owned_by_parent = True
+    polling.attempt["launcher"].launch_task.side_effect = missing_completion
+    polling.handle.poll.side_effect = [UNSETTLED, status]
+    polling.handle.wait_for_settlement.side_effect = error
+    expected = (
+        TimeoutError
+        if state == "unconfirmed"
+        else TaskExecutionInterrupted if state in ("PREEMPTED", "TIMEOUT") else IncompleteTaskArtifactError
+    )
+    with pytest.raises(expected) as raised:
+        polling.supervisor.run(**polling.attempt)
+    if state == "unconfirmed":
+        assert raised.value is error
+        polling.handle.cancel.assert_called_once()
+    else:
+        polling.handle.cancel.assert_not_called()
+    assert polling.handle.poll.call_count == 2
+    polling.handle.wait_for_settlement.assert_called_once()
+    assert not polling.supervisor.owns_execution
+    assert not polling.supervisor.settlement_unconfirmed
+
+
+@pytest.mark.parametrize("retry", ["available", "busy_available", "busy_missing"])
+def test_completion_published_during_settlement_recheck_is_preserved(polling, retry):
+    error = TimeoutError("accounting is still catching up")
+    launch = polling.attempt["launcher"].launch_task.side_effect
+    completion = _payload(polling.attempt).parent / "completion.json"
+    saved = []
+
+    def delay_completion(request):
+        handle = launch(request)
+        saved.append(completion.read_bytes())
+        completion.unlink()
+        return handle
+
+    def poll():
+        if polling.reads == 3:
+            completion.write_bytes(saved[0])
+        return UNSETTLED
+
+    read_completion = polling.attempt["store"].read_completion
+
+    def transient_completion(identity):
+        polling.reads += 1
+        assert polling.reads <= 6
+        if polling.reads == 2 or (polling.reads == 4 and retry != "available"):
+            raise BlockingIOError(errno.EAGAIN, "completion temporarily unreadable")
+        if polling.reads == 5 and retry == "busy_missing":
+            completion.unlink()
+        return read_completion(identity)
+
+    polling.attempt["store"].read_completion = transient_completion
+    polling.attempt["launcher"].completion_requires_settlement = False
+    polling.attempt["launcher"].cleanup_owned_by_parent = True
+    polling.attempt["launcher"].launch_task.side_effect = delay_completion
+    polling.attempt["options"] = TaskSupervisorOptions(poll_read_retry_timeout=0.5)
+    polling.handle.poll.side_effect = poll
+    polling.handle.wait_for_settlement.side_effect = [error, SETTLED]
+    polling.handle.result_received = Mock()
+    if retry == "busy_missing":
+        with pytest.raises(TimeoutError) as raised:
+            polling.supervisor.run(**polling.attempt)
+        assert raised.value is error
+        polling.handle.cancel.assert_called_once()
+        polling.handle.wait_for_settlement.assert_called_once()
+    else:
+        assert polling.supervisor.run(**polling.attempt).result["value"] == 2
+        polling.handle.cancel.assert_not_called()
+        polling.handle.result_received.assert_called_once()
+        assert polling.handle.wait_for_settlement.call_count == 2  # Includes the normal parent cleanup handoff.
+    assert polling.handle.poll.call_count == 2
+    assert len(polling.waits) == (1 if retry == "available" else 2)
     assert not polling.supervisor.owns_execution
     assert not polling.supervisor.settlement_unconfirmed
 
