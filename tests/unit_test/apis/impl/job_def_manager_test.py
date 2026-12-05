@@ -195,9 +195,11 @@ class TestJobManager(unittest.TestCase):
 
     def test_scan_skips_job_whose_meta_file_is_deleted_on_disk(self):
         # End-to-end over the real FilesystemStorage, reproducing a job deleted in
-        # the window after get_meta's own existence check but before it reads the
+        # the window after the scan lists the store but before get_meta reads the
         # meta file: the read fails ("failed to read content"), yet object_exists
         # reports the job gone, so the scan skips it instead of aborting the pass.
+        # The deletion happens during the read (not before listing) because
+        # list_objects only returns jobs that still have a meta file.
         base_dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, base_dir, ignore_errors=True)
         uri_root = os.path.join(base_dir, "jobs")
@@ -209,11 +211,17 @@ class TestJobManager(unittest.TestCase):
         job_id = "job-abc"
         job_uri = os.path.join(uri_root, job_id)
         store.create_object(job_uri, b"job-data", {"some": "meta"})
-        os.remove(os.path.join(store._object_path(job_uri), "meta"))
+        meta_path = os.path.join(store._object_path(job_uri), "meta")
 
-        def get_meta_skipping_existence_check(uri):
-            # Bypass get_meta's own early existence check to reach the meta read,
-            # mimicking a job that vanished between that check and the read.
+        read_attempts = []
+
+        def get_meta_deleting_meta(uri):
+            # Delete the meta file the moment the scan asks for it, landing the
+            # job in the window between listing and reading. Delegate to the real
+            # read afterwards so the failure is the genuine one the scan must skip.
+            if uri.endswith(job_id):
+                os.remove(meta_path)
+            read_attempts.append(uri)
             return _read(os.path.join(store._object_path(uri), "meta"))
 
         scanned = []
@@ -225,11 +233,33 @@ class TestJobManager(unittest.TestCase):
 
         job_filter.filter_job.side_effect = filter_job
 
-        with mock.patch.object(store, "get_meta", side_effect=get_meta_skipping_existence_check):
+        with mock.patch.object(store, "get_meta", side_effect=get_meta_deleting_meta):
             with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
                 self.job_manager._scan(job_filter, self.fl_ctx)
 
+        # The failing read was genuinely reached, and the job was skipped, not scanned.
+        assert read_attempts, "scan never attempted the meta read"
         assert job_id not in scanned
+
+    def test_scan_propagates_read_failure_when_presence_check_unsupported(self):
+        # A custom store that doesn't implement object_exists (the base raises
+        # NotImplementedError) can't tell a vanished job from an unreadable one.
+        # The scan must then keep the prior fail-closed behavior and surface the
+        # read error instead of dropping the job on the strength of a missing check.
+        store = mock.MagicMock(spec=StorageSpec)
+        store.list_objects.return_value = ["root/job-a"]
+        store.get_meta.side_effect = StorageException("failed to read content: [Errno 2] No such file or directory: 'meta'")
+        store.object_exists.side_effect = NotImplementedError(
+            "authoritative object presence is not supported by this storage provider"
+        )
+
+        job_filter = mock.MagicMock()
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            with self.assertRaises(StorageException):
+                self.job_manager._scan(job_filter, self.fl_ctx)
+
+        job_filter.filter_job.assert_not_called()
 
     def test_scan_propagates_unreadable_meta(self):
         # A meta file that exists but can't be read is a different failure from a

@@ -535,12 +535,24 @@ class SimpleJobDefManager(JobDefManagerSpec):
             # instead of mistaking an unreadable job for an absent one.
             try:
                 meta = store.get_meta(job_uri)
-            except StorageException:
+            except StorageException as err:
                 # get_meta itself checks existence, but a job can also vanish in
                 # the window between that check and the meta read, which surfaces
                 # as a read failure rather than an absence. Re-check the store to
                 # tell the two apart instead of matching on the error message.
-                if store.object_exists(job_uri):
+                try:
+                    present = store.object_exists(job_uri)
+                except NotImplementedError:
+                    # This store has no authoritative presence check, so we can't
+                    # tell a vanished job from an unreadable one. Keep the prior
+                    # behavior and surface the read error rather than dropping the
+                    # job, which could mislead a caller counting jobs as a guard.
+                    self.log_warning(
+                        fl_ctx,
+                        f"job store does not support object_exists; treating job {jid} read failure as fatal",
+                    )
+                    raise err
+                if present:
                     raise
                 self.log_warning(fl_ctx, f"job {jid} disappeared during scan; skipping")
                 continue
