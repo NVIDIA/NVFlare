@@ -98,8 +98,13 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   root so resolution never depends on the validation command's working
   directory. An absolute local identifier must omit `--source-root`; the option
   resolves relative identifiers and is not a sandbox boundary.
-- Only when the user authorizes downloading the specific public Hub artifact if
-  uncached, rerun its resolver once with the matching canonical invocation:
+- Local and cache-only resolution stay offline. Before an authorized
+  download, tell the user that the resolver sends the repository ID to the
+  configured Hugging Face Hub endpoint (normally huggingface.co) and writes
+  the pinned snapshot to the selected cache. Both the network revision lookup
+  and download require `--allow-download`. Only when the user authorizes
+  downloading the specific public Hub artifact if uncached, rerun its resolver
+  once with the matching canonical invocation:
 
   ```bash
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
