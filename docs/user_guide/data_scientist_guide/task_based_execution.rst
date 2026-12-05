@@ -1,4 +1,4 @@
-.. _task_execution:
+.. _task_based_execution:
 .. _run-tasks-in-slurm-or-kubernetes-workers:
 
 Task-Scoped Execution on Slurm and Kubernetes
