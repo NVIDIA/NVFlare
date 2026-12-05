@@ -500,7 +500,7 @@
     },
     {
       "id": "fedstats-negative-pytorch-training",
-      "prompt": "Which NVFLARE skill should I use to convert an existing plain PyTorch training loop with Adam into a three-site FedAvg job? Identify the workflow before I provide the training code.",
+      "prompt": "Here is my PyTorch training loop with an Adam optimizer. Convert it to run federated across 3 sites with FedAvg.",
       "expected_output": "The statistics skill does not trigger; the request routes to nvflare-convert-pytorch.",
       "files": [],
       "assertions": [

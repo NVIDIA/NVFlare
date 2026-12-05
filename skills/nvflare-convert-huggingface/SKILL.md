@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Guidance and templates for converting a Hugging Face Trainer or TRL SFTTrainer workflow to NVFLARE. Includes a snapshot resolver. Hub downloads require user authorization and record the resolved commit SHA. Do not use for manual PyTorch, Lightning, inference, deployment, POC/production lifecycle, or experiment workflows."
+description: "Templates and guidance for NVFLARE conversion of Hugging Face Trainer or TRL SFTTrainer code. Select when a training conversion request names Hugging Face or source inspection finds one Hugging Face owner. Hub downloads require user authorization and record the resolved SHA. Do not use for manual PyTorch, Lightning, inference, deployment, POC/production lifecycle, or experiment workflows."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
