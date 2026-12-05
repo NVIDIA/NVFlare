@@ -4,9 +4,6 @@ This research project implements [FedRevive](https://arxiv.org/abs/2511.00655)
 with the NVIDIA FLARE Collab API. It targets the CIFAR-10 experiment in the
 paper and provides FedAvg, FedBuff, and FedRevive through one entry point.
 
-See the [component migration notes](REFACTORING.md) for how the research
-workflow uses the shared FedBuff recipe, KD helpers, and reproducible SimEnv.
-
 FedRevive retains the ordinary parameter-space update from an asynchronous
 client and supplements stale updates with server-side data-free knowledge
 distillation (DFKD). Recent returned client models act as teachers, a
@@ -21,8 +18,9 @@ reported in the paper. It is intentionally separate from the other NVIDIA
 FLARE CIFAR-10 examples.
 
 The default `--arrival-mode simulated` generates the paper's seeded schedule
-before launching SimEnv. SimEnv preflights it with placeholder uploads, then
-executes and verifies its logical events on the physical worker pool.
+and runs the `FedBuffRecipe` with `FedReviveSimEnv`, a `FedBuffSimEnv` that
+carries the plan. FedBuff preflights it with placeholder uploads, then executes and
+verifies its logical events on the physical worker pool.
 All arrival modes use the same `FedBuffRecipe` and FedRevive update transform.
 Use `--arrival-mode actual` for live arrivals or `--arrival-mode replay` to
 supply a saved or externally generated plan.
@@ -115,13 +113,13 @@ behavior.
 
 | Component | Responsibility |
 | --- | --- |
-| `nvflare.collab.fedbuff_recipe` | Shared assignment acceptance, buffered publication, Collab calls, one bounded receipt queue and lifecycle |
+| `nvflare.collab.fedbuff.recipe` | Shared assignment acceptance, buffered publication, Collab calls, one bounded receipt queue and lifecycle |
 | `update.py` | Optional `FedReviveUpdate`: proxies, shared teacher history, revival gates and delta blending |
 | `dfkd.py` | Conditional generator, optimized latent/embedding tensors, Reptile update, weighted per-teacher objectives and sampling |
 | `schedule_standard.py`, `schedule_shifted.py` | Paper planner and examples of log-normal and trace-based delay sampling |
 | `schedule_simple.py` | Minimal sampler with uniform delays for every phase |
 | `plot_plan.py` | Plot a saved plan and estimate peak temporary payload storage |
-| `SimEnv` with a replay plan | Explicit assignment and acceptance order or timing, with evidence in the run's `simulation/` directory |
+| `FedBuffRecipe` with `FedBuffSimEnv(simulation_plan=...)` | Explicit assignment and acceptance order or timing, with evidence in the run's `simulation/` directory |
 | `server.py` | Separate initial model loader, FedRevive model operations, and CIFAR evaluation/artifact observer |
 
 Concurrency bounds active logical assignments. Physical sites bound concurrent
@@ -146,8 +144,8 @@ The observer retains experiment evidence:
 | `simulation/phases.jsonl`, `simulation/accepted.jsonl` | Observed timed phases and acceptance events checked against preflight |
 | `simulation/run.jsonl` | Input plan SHA-256, final logical trace verification, and timing |
 
-The generated plan is saved under `server/local/simulation_plan.json` in
-the job workspace. Pass this file to `--simulation-plan` with a fresh
+The generated plan is saved as `server/simulate_job/simulation/simulation_plan.json`
+in the job workspace, next to the traces. Pass this file to `--simulation-plan` with a fresh
 workspace to replay the schedule.
 
 At the horizon the workflow releases bases for assignments that will never
@@ -393,10 +391,11 @@ and also accepts the existing `--max-model-versions` spelling.
 alone do not make actual arrivals reproducible. This mode shares the algorithm
 components but does not reproduce the paper's logical participation schedule.
 
-## Replay a simulator plan
+## Replay a simulation plan
 
 Use replay mode to run the same recipe with a fixed sequence or a virtual timing
-plan supplied through `SimEnv`. For example, save this as `plan.json` after
+plan: `job.py` passes the file given with `--simulation-plan` to `FedReviveSimEnv`
+(a `FedBuffSimEnv`). For example, save this as `plan.json` after
 preparing the shards above:
 
 ```json
@@ -501,8 +500,8 @@ The callback returns a finite nonnegative duration and receives a NumPy RNG
 derived from the run seed, assignment ID, and phase. For programmatic use, pass
 it directly to `make_simulation_plan()`. The generator uses the shared
 `FedBuffScheduleState` for reservations, refill limits, and publication counts.
-To change the participation policy, emit an ordered SimEnv plan from your own
-generator. SimEnv preflights the resulting JSON against the workflow before training.
+To change the participation policy, emit an ordered FedBuff simulation plan from your own
+generator. FedBuff preflights the resulting JSON against the workflow before training.
 
 ### Visualize a plan before running it
 
@@ -522,7 +521,7 @@ plans and acceptance positions for fixed plans. Faded spans show phases still
 open at the displayed plan boundary. Use `--first-assignment` to inspect later
 reservations by zero-based assignment ID. In Python, import
 `plot_simulation_plan` from `plot_plan` to get a Matplotlib figure from a plan
-dictionary or JSON path. Use SimEnv preflight to check feasibility against the
+dictionary or JSON path. FedBuff's preflight checks feasibility against the
 configured recipe.
 
 Timed plans with explicit `base_versions` and `retain_artifacts: false` show a
@@ -571,6 +570,10 @@ Figures 1–3 show historical runs with seed 10 and the pre-migration Collab
 workflow. Both FedRevive configurations used teacher-mean synthesis targets
 and the earlier warmup and KD sampling rules. The paper reports averages over
 three seeds.
+
+On CIFAR-10 with seed 10, FedRevive accepted the same sequence of client updates
+before and after the refactor. After 250 global model updates, test accuracy
+was 20.89% before and 20.76% after. [Run details and code revisions](https://github.com/NVIDIA/NVFlare/issues/5572)
 
 ### Default delay schedule
 
@@ -628,7 +631,7 @@ runs used the same CIFAR-10 shards, setup and run seed 10, two physical workers,
 and a logical concurrency limit of 100. The buffer size and refill threshold
 were both one. The server estimated class proportions with 64 probes and
 generated synthetic images every ten versions using teacher-mean targets.
-SimEnv verified the accepted updates against each run's own plan.
+FedBuff verified the accepted updates against each run's own plan.
 
 ![FedRevive test accuracy by publication and simulated time for the three delay planners](figs/planner_accuracy.png)
 

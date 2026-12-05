@@ -9,8 +9,8 @@ file's location is not evidence that new cases belong there.
 | Location | What belongs here | Examples |
 | --- | --- | --- |
 | `tests/unit_test/` | Component behavior and policy in one interpreter, with external boundaries controlled by the test. | Deadline decisions with a fake clock/process; config validation; aggregation math; serialization; cancellation after a fake request handler has entered. |
-| `tests/integration_test/fast/` | Small, bounded interactions across real runtime boundaries, suitable for premerge CI. | Interpreter/CLI startup and exit; process trees and reaping; IPC; live Cells, sockets, or mTLS; distributed ranks; a minimal workflow across components. |
-| `tests/integration_test/slow/` | Integration scenarios whose duration or resource/dependency needs require nightly or dedicated CI. | Extended federated training; large models/data; expensive provisioning; GPU scenarios; scenarios requiring downloads or specialized environments. |
+| `tests/integration_test/fast/` | Bounded interactions across real runtime boundaries that need no extra setup; each scenario takes seconds to about a minute. | Interpreter/CLI startup and exit; process trees and reaping; IPC; live Cells, sockets, or mTLS; distributed ranks; a minimal workflow across components. |
+| `tests/integration_test/slow/` | Long integration scenarios, or ones that need extra setup such as GPUs, the federated XGBoost wheel, or dataset downloads. | Extended federated training; large models/data; expensive provisioning; GPU scenarios; scenarios requiring downloads or specialized environments. |
 
 Short runtime does not make a process or transport lifecycle test a unit test.
 Executing a real Bash script or Python CLI is an integration test even when
@@ -124,20 +124,43 @@ controlled clock and fake process instead of waiting for a real CLI watchdog.
 ## CI execution and coverage
 
 Before moving or adding a suite, check the actual workflow/runner command that
-collects it. Directory placement alone does not schedule a test. Preserve intended
-OS/Python coverage, dependency setup, and coverage reporting when splitting suites.
+collects it. `tests/unit_test/`, `tests/integration_test/fast/` and
+`tests/integration_test/slow/` are each collected as a whole directory, so placing
+a suite there schedules it; a test anywhere else runs only when a command names
+it. When a suite needs a dependency that `.[dev]` does not install, add the
+install to the runner that collects it, so the suite runs in CI instead of
+skipping.
 
-The merge queue, pushes and manual runs (not pull requests) run the extracted
-process/transport suites serially in a fresh pytest invocation, outside the unit
-xdist run. Their selection is `ci/run_process_contracts.py`: every unit-test
-OS/Python combination runs the `--smoke` subset, and the coverage job runs the
-full list with `--cov-append`. The secure server command authorization
-integration test follows the same rule. Pull-request coverage uploads therefore
-omit contract coverage. Other integration suites have their own CI
-selections; do not add every fast suite to this specific runner. Keep
-conditional skip reasons visible in CI logs, for example with pytest `-rs`.
+The GitHub pre-merge workflow runs `tests/unit_test/` on every OS/Python
+combination and no integration suites, and its coverage upload reflects unit
+tests only. Two separate jobs, `hf-client-api-tests` and
+`distillation-backend-tests`, run unit tests against real Hugging Face and
+distillation backends that the unit-test jobs do not install. Integration CI
+runs the whole `tests/integration_test/fast/` directory with
+`ci/run_integration.sh fast`: one serial pytest invocation, outside xdist. The
+runner installs Playwright Chromium for the Dashboard browser suite first.
+Flower pins older web-server packages than the development environment, so the
+runner installs Flower after the main run and then runs
+`fast/flower_runtime_test.py`. A suite that needs an optional dependency must
+skip with a visible reason when the dependency is absent; the runner passes
+pytest `-rs` so skip reasons appear in CI logs.
 
-The shared selection also includes harness cleanup regressions and concurrency
+Rules for adding tests to CI:
+
+- Do not add an integration suite to `.github/workflows/premerge.yml`, as a step,
+  a job, or a script the workflow calls. Pre-merge runs unit tests only.
+- Do not add or extend a list of test files for CI to run. The directory is the
+  selection: put the suite in `tests/unit_test/`, `tests/integration_test/fast/`
+  or `tests/integration_test/slow/` and it is collected.
+- `fast/` means cheap to run, not "runs before merge". Do not place a suite there
+  to make it gate pull requests.
+- When a behavior must gate every pull request, cover its decisions in a unit
+  test with the runtime boundary faked, and keep the real-boundary check in
+  integration.
+- A new pre-merge job, or a new dependency install in the workflow, needs a
+  maintainer's agreement first; propose it instead of adding it.
+
+The fast directory also includes harness cleanup regressions and concurrency
 cases whose product-deadlock watchdog must live in a separate process. Temporary
 Git repositories explicitly disable commit signing; they must work even when the
 invoking user's Git configuration requires a signing key.
@@ -150,10 +173,11 @@ scan or a focused passing run does not establish that an entire suite is stable.
 - Audit the actual target branch, including release-only additions; a scan of
   `main` does not establish that a release branch has the same tests.
 - Does the case launch an interpreter, shell, CLI, policy engine, or process tree,
-  including through a helper? If so, verify integration placement and CI selection.
+  including through a helper? If so, verify integration placement.
 - What observable behavior is verified, and which concrete regression fails it?
 - Does the chosen layer match the real boundaries and resources exercised?
 - Are the asserted preconditions observed before the action that depends on them?
 - Would the wrong implementation fail promptly, rather than hang or pass after a gate times out?
 - Are clocks, fixtures, and worker errors isolated, and all workers cleaned up after assertion/startup failure?
 - Does the actual CI command collect the case with the intended matrix, dependencies, coverage, and visible skips?
+- Does the change add an integration suite, a test-file list, or a test job to the pre-merge workflow? If so, reject it.

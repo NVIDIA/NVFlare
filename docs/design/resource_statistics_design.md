@@ -237,11 +237,19 @@ nvflare resources --job JOB_ID
 nvflare resources --job JOB_ID --site site-1
 nvflare resources --job JOB_ID --study STUDY_NAME
 nvflare resources --study STUDY_NAME
+nvflare resources --study STUDY_NAME --since 2026-10-01 --until 2026-11-01
 nvflare resources --job JOB_ID --format json
 nvflare resources --schema
 ```
 
 A job query searches the default study unless `--study` specifies another study.
+A study query can include either or both bounds. It includes jobs with a recorded
+start at or after `--since` and before `--until`. A bare date means midnight UTC.
+ISO timestamps without an offset are interpreted as UTC, and timestamps with an
+offset are converted to UTC. Bounded queries skip jobs whose recorded start is
+missing, invalid, or lacks a time zone. Each matching job contributes its full
+recorded usage to the period in which it started, even if it finishes later.
+
 The command presents capacity-time and utilization per participant, including in
 the selected-site view. Participant detail labels the raw snapshot **Job-process
 startup capacity**. For task jobs, this describes the coordinator rather than an

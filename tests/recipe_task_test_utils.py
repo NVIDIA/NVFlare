@@ -54,12 +54,12 @@ class RecipeTaskRecorder(FLComponent):
             self._index += 1
 
 
-def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch):
+def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch, sites=("site-1", "site-2")):
     export_dir = root / "export"
     recipe.export(str(export_dir))
     job = export_dir / recipe.name
     deploy_map = json.loads((job / "meta.json").read_text())["deploy_map"]
-    for site in ("site-1", "site-2"):
+    for site in sites:
         apps = [app for app, sites in deploy_map.items() if site in sites or ALL_SITES in sites]
         assert len(apps) == 1, deploy_map
         app = job / apps[0]

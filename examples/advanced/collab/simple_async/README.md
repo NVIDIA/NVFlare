@@ -162,6 +162,6 @@ model.eval()
 
 - [Response callbacks](https://github.com/NVIDIA/NVFlare/blob/main/examples/advanced/collab/response_callbacks/avg_intime.py) uses a response
   callback within **blocking, round-based** group calls.
-- [CIFAR-10 FedBuff](https://github.com/NVIDIA/NVFlare/blob/main/examples/advanced/collab/pt_async_cifar10/README.md) adds buffered aggregation,
+- [CIFAR-10 FedBuff](https://github.com/NVIDIA/NVFlare/blob/main/examples/advanced/collab/fedbuff/pt_async_cifar10/README.md) adds buffered aggregation,
   scheduling controls, evaluation, and checkpointing.
 - [All Collab examples](https://github.com/NVIDIA/NVFlare/blob/main/examples/advanced/collab/README.md) lists the other available examples.
