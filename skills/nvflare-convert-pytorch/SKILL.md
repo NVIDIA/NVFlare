@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Guide agent-assisted conversion of plain or manual PyTorch training code into an NVFLARE job. Adapt model configuration examples and runnable Client API training and FedAvg job templates. Use local source inspection, model exchange, simulation, and requested job export. Select when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner for training conversion."
+description: "Guide conversion of plain or manual PyTorch training code into an NVFLARE job. Adapt model configuration examples and runnable Client API and FedAvg templates for model exchange, local simulation, and requested export. Select when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Do not use for Lightning, other frameworks, deployment, POC/production lifecycle, or experiment workflows."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

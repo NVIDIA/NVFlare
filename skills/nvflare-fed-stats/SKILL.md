@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Guide an agent to build and validate an NVFLARE FedStatsRecipe job for tabular or image data across sites. Select statistics from the request and dataset, with defaults when unspecified. Adapt statistic configuration examples and runnable client templates for loading local tabular data or computing image counts and pixel histograms. Use for federated statistics outside model conversion, hierarchical statistics, deployment, and job diagnosis."
+description: "Guide an agent to build and validate an NVFLARE FedStatsRecipe job for tabular or image data across sites. Select statistics from the request and dataset, with defaults when unspecified. Adapt statistic configuration examples and runnable client templates for local tabular data, image counts, and pixel histograms. Do not use for model training conversion, hierarchical statistics, deployment, POC/production lifecycle, or failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
