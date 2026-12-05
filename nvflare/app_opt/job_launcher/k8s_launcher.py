@@ -485,12 +485,9 @@ class K8sJobHandle(JobHandleSpec):
                 if secret.metadata.uid == self.credential_secret_uid:
                     if not self._credential_pending_logged:
                         self.logger.warning(
-                            "job %s credential Secret %s/%s UID %s: still present after DELETE; "
+                            "job %s: credential Secret still present after DELETE; "
                             "cleanup remains pending; check Secret finalizers",
                             self.job_id,
-                            self.namespace,
-                            self.credential_secret_name,
-                            self.credential_secret_uid,
                         )
                         self._credential_pending_logged = True
                     return False
@@ -1309,6 +1306,7 @@ class K8sJobLauncher(JobLauncherSpec):
         credential_secret_uid = None
         created_pod = None
         pod_create_attempted = False
+        creating_credentials = False
         workspace_reservations = []
         try:
             startup_secret_name = self._ensure_startup_secret(site_name, startup_dir)
@@ -1407,7 +1405,9 @@ class K8sJobLauncher(JobLauncherSpec):
             )
             # Validate/construct the cleanup owner before creating credentials.
             # Even a Secret create with an uncertain reply now has a retained handle.
+            creating_credentials = True
             credential_secret_name, credential_secret_uid = self._ensure_job_credential_secret(pod_name, credential_env)
+            creating_credentials = False
             job_handle.credential_secret_name = credential_secret_name
             job_handle.credential_secret_uid = credential_secret_uid
             pod_manifest = job_handle.get_manifest()
@@ -1471,7 +1471,13 @@ class K8sJobLauncher(JobLauncherSpec):
                 job_handle.terminate()
                 publish_job_handle(job_handle, fl_ctx)
                 job_handle.poll()
-                self.logger.error(f"failed to launch job {job_id}: {e}")
+                if creating_credentials:
+                    # Secret API errors can embed request/response credential data.
+                    status = getattr(e, "status", None)
+                    failure = f"HTTP {status}" if isinstance(status, int) else type(e).__name__
+                    self.logger.error("failed to launch job %s (%s)", job_id, failure)
+                else:
+                    self.logger.error(f"failed to launch job {job_id}: {e}")
                 return job_handle
             workspace_transfer.remove_job(raw_job_id)
             raise
