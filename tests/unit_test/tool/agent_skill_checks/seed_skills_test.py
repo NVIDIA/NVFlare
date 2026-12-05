@@ -1027,6 +1027,9 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "<skill-dir>/scripts/resolve_model_snapshot.py --source local --source-root" in hf_validation
     assert "<skill-dir>/scripts/resolve_model_snapshot.py --source hub <org/model>" in hf_validation
     assert "--source hub --repo-type dataset <org/dataset>" in hf_validation
+    assert "--source hub --revision <commit-sha> <org/model>" in hf_validation
+    assert "--source hub --repo-type dataset --revision <commit-sha> <org/dataset>" in hf_validation
+    assert "Carry the same requested commit SHA through the authorized retry" in normalized_hf_validation
     assert "--source hub --allow-download <org/model>" in hf_validation
     assert "--source hub --repo-type dataset --allow-download <org/dataset>" in hf_validation
     assert "specific public Hub artifact" in normalized_hf_validation

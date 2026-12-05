@@ -94,6 +94,15 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset <org/dataset>
   ```
 
+  When the request or source specifies a Hub revision, pass `--revision` on
+  the initial cache-only lookup. For a requested commit SHA, use:
+
+  ```bash
+  python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --revision <commit-sha> <org/model>
+  python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --revision <commit-sha> <org/dataset>
+  ```
+
+  A miss at that revision is a blocker even if the default revision is cached.
   A relative local identifier requires the absolute original source-project
   root so resolution never depends on the validation command's working
   directory. An absolute local identifier must omit `--source-root`; the option
@@ -101,23 +110,27 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
 - Local and cache-only resolution stay offline. Before an authorized
   download, tell the user that the resolver sends the repository ID to the
   configured Hugging Face Hub endpoint (normally huggingface.co) and writes
-  the snapshot at the resolved commit SHA to the selected cache. Both the
-  network revision lookup and download require `--allow-download`. Only when the user authorizes
-  downloading the specific public Hub artifact if uncached, rerun its resolver
-  once with the matching canonical invocation:
+  the snapshot at the requested or resolved commit SHA to the selected cache.
+  Both the network revision lookup and download require `--allow-download`
+  and use anonymous requests. Only when the user authorizes downloading the
+  specific public Hub artifact if uncached, rerun its resolver once with the
+  matching canonical invocation:
 
   ```bash
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --allow-download <org/dataset>
   ```
 
-  For an authorized download with no specified SHA, the resolver looks up the
-  current revision using the matching public `HfApi().model_info(...).sha` or
+  Carry the same requested commit SHA through the authorized retry with
+  `--revision <commit-sha>`. If the requested branch or tag is missing from
+  cache, an online retry requires an approved commit SHA for that ref.
+  For an authorized download with no specified revision, the resolver looks
+  up the current revision using the matching public `HfApi().model_info(...).sha` or
   `HfApi().dataset_info(...).sha` result, validates the full immutable
   40-character commit SHA, passes it to `snapshot_download`, and records it in
-  the result. When the user has approved a specific full SHA, pass it with
-  `--revision`. For a model repository, use the returned immutable `revision` and `resolved_path` for the
-  server and every client. For a dataset repository, pass `resolved_path` only
+  the result. For a model repository, use the returned immutable `revision`
+  and `resolved_path` for the server and every client. For a dataset
+  repository, pass `resolved_path` only
   to a source-compatible local dataset loader; if the source cannot load that
   snapshot layout, ask or fail closed rather than inventing a loader. Do not run
   a preceding `snapshot_download(..., local_files_only=True)` probe, copy
