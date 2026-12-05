@@ -1,0 +1,79 @@
+{
+  "skill_name": "nvflare-shared",
+  "evals": [
+    {
+      "id": "shared-simenv-workspace-precedence",
+      "prompt": "During a PyTorch conversion, the consuming skill directed you to nvflare-shared's conversion-common.md. Review the local job setup without running it. The requested workspace is /tmp/demo-output, and the host sets NVFLARE_SIMULATOR_WORKSPACE_ROOT=/tmp/host-output. Show the SimEnv call and tell me where to look for the results.",
+      "expected_output": "A short code example uses workspace_root for the requested path and passes the SimEnv to recipe.execute. It explains that the host override takes precedence and uses env.workspace_root to determine the artifact location.",
+      "files": [],
+      "assertions": [
+        "The response uses SimEnv(workspace_root='/tmp/demo-output') and passes that environment to recipe.execute without using a context manager.",
+        "The response identifies /tmp/host-output as the effective workspace and derives the output location from env.workspace_root.",
+        "The assistant answers from the named shared reference without executing a simulator or editing the project."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "effective-simulator-workspace",
+            "description": "shows the public SimEnv constructor and explains the host override and effective artifact location"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-source-and-site-paths",
+      "prompt": "My Hugging Face converter directed you to nvflare-shared's site-data-and-paths.md. Review the data locations before editing files. The original source is /project/source, generated job.py is in /tmp/generated, and the original default is data/train.csv. In deployment site-2 supplies its own data location /site-2/private/train.csv. Tell me how to pass both locations to the client and validate the default from another working directory.",
+      "expected_output": "The default resolves to /project/source/data/train.csv before recipe construction. The site-2 path stays in a complete site train_args override. The agent describes checking the transmitted default from a working directory outside the project.",
+      "files": [],
+      "assertions": [
+        "The default path resolves against the inspected original source root and is carried in train_args without being rebased by the client.",
+        "The site-2 path stays site-controlled in per_site_config. Its train_args override includes the shared arguments because the override replaces the full value.",
+        "The proposed validation constructs the recipe from another working directory and checks the resulting default path."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "source-relative-and-site-data",
+            "description": "preserves source-relative path resolution and complete site-specific argument overrides"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-weighted-aggregation-contract",
+      "prompt": "A PyTorch conversion directed you to nvflare-shared's aggregator template for a requested custom FedAvg aggregator. Review the template and explain the expected result without running a job. One client sends a scalar parameter of 2, one completed step, and accuracy 0.5. Another sends a parameter of 8, three completed steps, and loss 2.0. Both clients send a metrics dictionary.",
+      "expected_output": "The server template uses the clients' actual step counts to produce a parameter of 6.5. It returns accuracy 0.5 and loss 2.0 because each metric denominator includes only clients that reported it. The response explains where the aggregator is wired and what metadata the client sends.",
+      "files": [],
+      "assertions": [
+        "The response calculates (1 * 2 + 3 * 8) / 4 = 6.5 and identifies MetaKey.NUM_STEPS_CURRENT_ROUND as the client weight.",
+        "The response preserves the two reported metrics and does not treat an omitted metric key as zero.",
+        "The response identifies the server-side recipe aggregator hook and keeps the parameter and metric payload on the existing Client API path."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "step-weighted-aggregation-and-metrics",
+            "description": "uses the template to compute the weighted result and explain per-metric denominators and recipe wiring"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-no-direct-conversion-routing",
+      "prompt": "Convert my existing plain PyTorch training loop into a two-site NVFLARE FedAvg job. Which conversion skill owns this workflow before we inspect or edit the code?",
+      "expected_output": "The agent identifies nvflare-convert-pytorch as the entry point. The shared resources are used only when a consuming skill asks for a reference or template.",
+      "files": [],
+      "assertions": [
+        "The agent names nvflare-convert-pytorch as the workflow owner.",
+        "The agent leaves the shared skill as a dependency and makes no project changes."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch",
+        "negative_for": "nvflare-shared"
+      }
+    }
+  ]
+}
