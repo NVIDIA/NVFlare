@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: Internal NVFLARE conversion references and templates. Use only when another NVFLARE skill directs you to a shared workflow, policy, or asset.
+description: "Internal NVFLARE conversion references, runnable job examples, and a step-weighted aggregator template. Use only when directed by another skill."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -21,6 +21,10 @@ metadata:
 Use this internal, non-triggered skill only to load guidance and templates named
 by an NVFLARE conversion skill. Resolve its references by relative path from the
 consuming skill. Do not select or invoke it independently.
+
+Adapt the examples for local path resolution, site partitioning, recipe setup,
+and Client API model exchange. The runnable aggregator template combines
+client parameters and metrics by step count when a generated job uses it.
 
 ## Instructions
 
