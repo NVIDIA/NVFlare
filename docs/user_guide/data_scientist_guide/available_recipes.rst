@@ -34,16 +34,15 @@ see :ref:`recipe_api`.
 Client Execution Lifetime
 =========================
 
-NVFlare 2.10 adds the task-lifetime options below. With the default
-``execution_lifetime="job"`` setting, client compute stays alive across tasks.
-With ``execution_lifetime="task"``, each client task runs in a fresh worker on
-a configured Kubernetes or Slurm site. The server workflow and its
-aggregation state continue across rounds.
+NVFlare 2.10 adds task-scoped execution options. The default, job-scoped
+execution (``execution_lifetime="job"``), keeps client compute alive across
+tasks. With task-scoped execution (``execution_lifetime="task"``), each client
+task attempt runs in a fresh worker on a configured Kubernetes or Slurm site.
+The server workflow and its aggregation state continue across rounds.
 
-Use task lifetime when releasing worker memory between tasks is worth the
-repeated process startup, data loading, and checkpoint I/O. Use job lifetime
-when retaining that state in memory is preferable. Job-lifetime deployments
-also support GPU training.
+Use task-scoped execution when releasing worker memory between tasks is worth
+the repeated process startup, data loading, and checkpoint I/O. Use job-scoped
+execution to retain that state in memory. Both settings support GPU training.
 
 Restarting workers adds overhead. The site backend manages CPU and GPU
 allocation independently of the recipe's lifetime choice.
@@ -51,8 +50,8 @@ allocation independently of the recipe's lifetime choice.
 For site prerequisites, worker and coordinator budgets, checkpoint handling,
 and a submission walkthrough, see :ref:`task_execution`.
 
-The table below lists how to select task lifetime for the built-in recipe
-catalog. Names match ``nvflare recipe list``. For rows marked **Constructor**,
+The table below lists how to select task-scoped execution for the built-in
+recipe catalog. Names match ``nvflare recipe list``. For rows marked **Constructor**,
 pass ``execution_lifetime="task"`` to the recipe constructor. For rows marked
 **Client config**, call the common helper before exporting the job:
 
@@ -60,16 +59,15 @@ pass ``execution_lifetime="task"`` to the recipe constructor. For rows marked
 
     recipe.add_client_config({"execution_lifetime": "task"})
 
-These options configure task execution. A training script that retains local
-state across tasks must also implement checkpoint restoration, as described
-below.
+A training script that needs local state across workers must implement
+checkpoint restoration, as described below.
 
 .. list-table:: Recipe execution-lifetime options
    :header-rows: 1
    :widths: 58 42
 
    * - Recipe catalog names
-     - Task-lifetime selection
+     - Task-scoped execution
    * - ``fedavg``, ``fedavg-pt``
      - Constructor
    * - ``fedopt-pt``, ``fedprox-pt``

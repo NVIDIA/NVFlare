@@ -1,16 +1,21 @@
 .. _task_execution:
+.. _run-tasks-in-slurm-or-kubernetes-workers:
 
-Run Tasks in Slurm or Kubernetes Workers
-========================================
+Task-Scoped Execution on Slurm and Kubernetes
+=============================================
 
-NVFlare 2.10 supports running each client task attempt in a fresh Slurm
-allocation or Kubernetes Pod. A client parent (CP) starts a client job (CJ)
-at each site. With ``execution_lifetime="task"``, CJ coordinates federation
-communication while CP launches and cleans up the compute workers. The server
-workflow continues across tasks and rounds.
+NVFlare 2.10 lets you choose the lifetime of client compute. A client parent
+(CP) starts a client job (CJ) at each site. In job-scoped execution (the
+default), CJ runs successive tasks in the same job runtime. In task-scoped
+execution, CJ stays resident to coordinate federation communication while CP
+launches and cleans up a fresh Slurm allocation or Kubernetes Pod for each
+client task attempt. In both modes, the server workflow continues across tasks
+and rounds.
 
-When to use task lifetime
--------------------------
+.. _when-to-use-task-lifetime:
+
+When to use task-scoped execution
+---------------------------------
 
 * Release worker GPUs while other sites finish their tasks or the server
   aggregates results. The scheduler can reuse those GPUs after worker cleanup
@@ -26,13 +31,16 @@ When to use task lifetime
 Fresh workers repeat startup, imports, data loading, and checkpoint I/O. Compare
 that overhead with the time and resources retained between tasks by your job.
 
-.. list-table:: Client execution lifetimes
+.. list-table:: Job-scoped and task-scoped execution
    :header-rows: 1
    :widths: 24 38 38
 
    * - Behavior
-     - Job lifetime (default)
-     - Task lifetime
+     - Job-scoped execution (default)
+     - Task-scoped execution
+   * - Client configuration
+     - ``execution_lifetime="job"``
+     - ``execution_lifetime="task"``
    * - Compute location
      - The resident CJ executes successive tasks.
      - A fresh worker executes each task attempt.
@@ -54,7 +62,8 @@ workspace. Copy ``local/resources.json.default`` to ``local/resources.json``
 when an active override does not exist. Keep one supported client job launcher
 and add ``task_execution.launcher`` to that same file. Preserve the site's other
 components, then restart or roll out CP to load the settings. Reapply the
-override if deployment preparation regenerates the workspace.
+override if deployment preparation regenerates the workspace. See
+:ref:`Configuration Files <configurations>` for the site file formats and defaults.
 
 Each site manages its own storage and scheduler access. Shared task artifacts
 need coherent storage within that site. Participating sites can use separate
@@ -117,8 +126,8 @@ Site IT follows the :doc:`Kubernetes task deployment guide
 * **Dataset access.** Verify a real sample in a worker Pod using the intended
   image and UID/GID. A dataset mounted only in CJ also needs a worker mount.
   Site IT configures worker dataset PVCs and Secret references through the
-  selected study in ``local/study_runtime.yaml``. In task mode, those study
-  datasets and Secrets are supplied to the worker.
+  selected study in ``local/study_runtime.yaml``. With task-scoped execution,
+  the worker receives the study datasets and Secrets.
 * **Worker connectivity.** Allow worker-to-CJ Pod traffic on the dynamic Cell
   listener through cluster routing and NetworkPolicy. Workers also need
   access to the configured images and shared job artifacts.
@@ -131,17 +140,19 @@ launcher-owned security and workspace settings.
 After changing the prepared kit, stage it with ``nvflare deploy k8s stage``
 and apply the Helm upgrade. Verify the settings mounted in the running CP.
 
-Researcher selects task lifetime
---------------------------------
+.. _researcher-selects-task-lifetime:
 
-1. Confirm with Site IT which sites support task lifetime, the approved study
-   and images, and the worker-visible dataset paths.
+Researcher opts in to task-scoped execution
+-------------------------------------------
+
+1. Confirm with Site IT which sites support task-scoped execution, the
+   approved study and images, and the worker-visible dataset paths.
 2. Check :ref:`recipe_execution_lifetime` for supported recipes. Task workers
    support ``ClientAPIExecutor``, ``StatisticsExecutor``, and ``NPTrainer``.
    Client API scripts must use in-process execution
    (``launch_external_process=False`` when constructing a recipe).
-3. Select task lifetime before exporting. For an existing recipe, use the
-   common client configuration helper:
+3. Select task-scoped execution before exporting. For an existing recipe, use
+   the common client configuration helper:
 
    .. code-block:: python
 
@@ -183,13 +194,13 @@ Researcher selects task lifetime
    CJ image from job metadata or the site's study settings.
 
 5. Preserve the application state needed by the next worker and submit the
-   exported job through the normal NVFlare CLI. Local simulation uses job
-   lifetime. Configuring task workers at a site also permits ordinary
-   job-lifetime applications through that site's job launcher.
+   exported job through the normal NVFlare CLI. Local simulation uses
+   job-scoped execution. Sites that configure task workers can also run
+   job-scoped applications through their job launcher.
 
-Task lifetime rejects SCAFFOLD workflows and cross-site evaluation that asks
-clients to submit local models. FedCE's retained local state also requires
-job lifetime. Worker component configs reject ``execution_scope`` and
+SCAFFOLD workflows and cross-site evaluation that asks clients to submit local
+models require job-scoped execution. FedCE also requires job-scoped execution
+to retain local state. Worker component configs reject ``execution_scope`` and
 ``component_dependencies``. Evaluation of a server-provided global model is
 supported. See the recipe compatibility table for additional restrictions.
 
@@ -296,7 +307,7 @@ Use the :doc:`Slurm cleanup procedure
 <../admin_guide/deployment/kubernetes_task_launcher>` before restarting or
 resubmitting affected work.
 
-Kubernetes CJ cancellation has a known ownership issue after Pod API errors,
-tracked in `#5791 <https://github.com/NVIDIA/NVFlare/issues/5791>`_. In that
-case, Site IT must check the exact CJ Pod UID and its credential Secret as well
-as the task workers before treating cleanup as complete.
+After a Kubernetes API error during CJ cancellation, Site IT must verify
+shutdown of the CJ Pod by UID and removal of its credential Secret, in addition
+to confirming worker shutdown. The known CJ cleanup issue is tracked in
+`#5791 <https://github.com/NVIDIA/NVFlare/issues/5791>`_.
