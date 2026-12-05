@@ -100,6 +100,10 @@ That's it! Your training script (with Client API) and job definition work togeth
 
 See the **Learn More** section at the bottom for detailed guides and resources.
 
+For ``execution_lifetime="task"``, custom resident client components that read or
+edit result tensors must declare ``requires_materialized_task_result(task_name)``.
+See :ref:`task_result_callbacks` for the migration example and memory trade-off.
+
 Client API Reference
 ====================
 

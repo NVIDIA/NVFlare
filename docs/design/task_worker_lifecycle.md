@@ -360,10 +360,17 @@ of worker lifetime and original attempt-file cleanup. All result copies and uplo
 transactions share that ownership; the last holder removes the private upload links.
 Filesystems without hard links use a bounded-buffer copy. Files are opened only
 while serving an item, so descriptor use does not grow with tensor count.
+The copy fallback logs a warning because it requires extra temporary disk space.
+Upload pins are transient and do not require a per-link directory durability barrier;
+worker artifacts and checkpoints retain their durability barriers.
 Upload directories identify their owning CJ process. After CP confirms prior
 CJ/worker shutdown, a replacement CJ reclaims the previous generation's upload
 links before recovering or starting an assignment. Current-generation result
 copies and transfers keep their links; the worker's durable result stays available.
+Storage errors during orphan reconciliation are logged and leave the orphan for
+a later retry without failing the task. Symlinks and non-directory entries with
+reserved upload names remain invalid. Process ownership keeps reconciliation
+safe for concurrent executors and active readers sharing a root in one CJ.
 
 Single-tensor receive files are hard-linked when possible; otherwise serialization
 writes one tensor at a time. Receive scratch files are released in `finally`.

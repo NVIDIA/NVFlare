@@ -14,6 +14,7 @@
 
 """Locally owned, verified task tensor files, independent of worker lifetime."""
 
+import io
 import json
 import os
 import struct
@@ -69,14 +70,29 @@ class _TensorFileRef:
         """
         header = json.dumps({key: self._entry}, separators=(",", ":")).encode("utf-8")
         header += b" " * (-len(header) % 8)
+        data_offset = 8 + len(header)
         with open(self._path, "rb") as stream:
             if not os.path.samestat(os.fstat(stream.fileno()), self._identity):
                 raise ValueError("task tensor upload file was replaced")
             stream.seek(self._offset)
-            data = stream.read(self._size)
-        if len(data) != self._size:
-            raise ValueError("task tensor artifact was truncated before upload")
-        return struct.pack("<Q", len(header)) + header + data
+            # Preallocate one bytes buffer. BytesIO.getvalue() shares its backing
+            # bytes once all buffer views are released, avoiding a tensor-sized
+            # read followed by a second tensor-sized concatenation allocation.
+            with io.BytesIO() as output:
+                output.seek(data_offset + self._size - 1)
+                output.write(b"\0")
+                output.seek(0)
+                output.write(struct.pack("<Q", len(header)))
+                output.write(header)
+                with output.getbuffer() as buffer:
+                    position = data_offset
+                    while position < len(buffer):
+                        with buffer[position:] as remaining:
+                            count = stream.readinto(remaining)
+                        if not count:
+                            raise ValueError("task tensor artifact was truncated before upload")
+                        position += count
+                return output.getvalue()
 
     def materialize(self):
         return load(self.serialize(self.key))[self.key]

@@ -1048,3 +1048,73 @@ def test_replacement_cj_reclaims_crash_left_upload_links(tmp_path, isolated_fobs
     del result
     gc.collect()
     assert not list(root.glob(".tensor-upload-*"))
+
+
+def test_unremovable_orphan_does_not_fail_a_task(native_task, monkeypatch, caplog):
+    from nvflare.private.fed.task_worker import artifacts
+
+    root, custom, context, policy = native_task
+    orphan = root / "job-1" / ".nvflare" / "task-execution" / "attempts" / (".tensor-upload-" + "0" * 32 + "-abcdefgh")
+    orphan.mkdir(parents=True)
+    (orphan / "keep").write_bytes(b"unremovable orphan")
+    rmtree = artifacts.shutil.rmtree
+
+    def fail_one(path, *args, **kwargs):
+        if Path(path) == orphan:
+            raise PermissionError("orphan is not removable")
+        return rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts.shutil, "rmtree", fail_one)
+    adapter, data = _adapter(custom, context, policy)
+    try:
+        result = adapter.execute("train", data, context, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        np.testing.assert_array_equal(from_shareable(result).data["w"], [2, 3])
+        assert "orphan is not removable" in caplog.text
+        assert (orphan / "keep").read_bytes() == b"unremovable orphan"
+    finally:
+        adapter.handle_event(EventType.END_RUN, context)
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_result_event_tensor_edits_require_materialization_declaration(native_task, caplog, declared):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load
+
+    from nvflare.apis.fl_component import FLComponent
+    from nvflare.apis.utils.event import fire_event_to_components
+    from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
+
+    class ResultEditor(FLComponent):
+        def requires_materialized_task_result(self, task_name):
+            return declared and task_name == "train"
+
+        def handle_event(self, event_type, fl_ctx):
+            if event_type == EventType.AFTER_TASK_EXECUTION:
+                from_shareable(fl_ctx.get_prop(FLContextKey.TASK_RESULT)).data["w"].add_(7)
+
+    _, custom, context, policy = native_task
+    editor = ResultEditor()
+    context.get_engine().get_all_components = lambda: {"editor": editor}
+    register_framework_decomposers("pytorch", "pytorch")
+    adapter, _ = _adapter(custom, context, policy)
+    adapter.executor_spec["args"].update(params_exchange_format="pytorch", server_expected_format="pytorch")
+    data = DXO(DataKind.WEIGHTS, {"w": torch.arange(5.0)}).to_shareable()
+    sender = None
+    try:
+        result = adapter.execute("train", data, context, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        context.set_prop(FLContextKey.TASK_RESULT, result, private=True, sticky=False)
+        fire_event_to_components(EventType.AFTER_TASK_EXECUTION, [editor], context)
+        if declared:
+            assert not context.get_prop(FLContextKey.EXCEPTIONS)
+        else:
+            assert isinstance(context.get_prop(FLContextKey.EXCEPTIONS)[editor.name], AttributeError)
+            assert "Exception when handling event" in caplog.text
+        sender = TensorDownloadable({"wire": from_shareable(result).data["w"]}, 1024)
+        expected = torch.arange(5.0) + 1 + (7 if declared else 0)
+        assert torch.equal(load(sender.produce_item(0))["wire"], expected)
+    finally:
+        if sender is not None:
+            sender.release()
+        adapter.handle_event(EventType.END_RUN, context)

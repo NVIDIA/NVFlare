@@ -14,6 +14,7 @@
 
 """Immutable local artifacts for handoff between a supervisor and a task worker."""
 
+import errno
 import hashlib
 import json
 import logging
@@ -181,10 +182,15 @@ class _TensorFileSource:
                 name = uuid.uuid4().hex + ".safetensors"
                 pinned = os.path.join(self._upload_owner.path, name)
                 try:
-                    _link_regular(path, pinned, stream)
-                except OSError:
+                    _link_regular(path, pinned, stream, durable=False)
+                except OSError as error:
                     # Some filesystems forbid links. Copy with bounded buffers,
                     # retaining the checksum and independent local-file lifetime.
+                    _LOGGER.warning(
+                        "Cannot hard-link task upload tensor %s; copying it with extra temporary disk space: %s",
+                        entry["file"],
+                        error,
+                    )
                     stream.seek(0)
 
                     def copy(output):
@@ -269,8 +275,8 @@ def _checkpoint_payload_path(path, reference):
     return f"{path}.{reference.sha256}.bin"
 
 
-def _link_regular(source, destination, stream):
-    """Install a hard link to the verified inode without following path replacements."""
+def _link_regular(source, destination, stream, *, durable=True):
+    """Pin the verified inode; only transient upload pins may skip directory sync."""
     source_fd = _open_directory(os.path.dirname(source))
     try:
         target_fd = _open_directory(os.path.dirname(destination), create=True)
@@ -290,7 +296,8 @@ def _link_regular(source, destination, stream):
                     expected.st_ino,
                 ):
                     raise ValueError("checkpoint payload changed during publication")
-                os.fsync(target_fd)
+                if durable:
+                    os.fsync(target_fd)
             except BaseException:
                 os.unlink(os.path.basename(destination), dir_fd=target_fd)
                 raise
@@ -482,30 +489,38 @@ class FileTaskArtifactStore:
         All executors in this process share an owner identity, so active result
         copies and transfers in the current generation keep their upload links.
         This is not a liveness probe or permission to overlap CJ generations.
+        Storage errors leave pins for a later retry without blocking assignments.
         """
         try:
             directory_fd = _open_directory(self.root_dir)
+            try:
+                current_prefix = _upload_owner_prefix()
+                for name in os.listdir(directory_fd):
+                    if not re.fullmatch(r"\.tensor-upload-[0-9a-f]{32}-[a-z0-9_]{8}", name):
+                        continue
+                    path = os.path.join(self.root_dir, name)
+                    try:
+                        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                        if not stat.S_ISDIR(info.st_mode):
+                            raise ValueError("refusing to release invalid task upload directory")
+                        if name.startswith(current_prefix):
+                            continue
+                        if os.path.lexists(os.path.join(path, "identity.json")):
+                            continue  # A valid attempt ID may resemble the private pin prefix.
+                        shutil.rmtree(path)
+                    except FileNotFoundError:
+                        pass  # Another executor in this CJ may already have reconciled it.
+                    except OSError as error:
+                        _LOGGER.warning("Could not remove orphaned task upload directory %s: %s", path, error)
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
         except FileNotFoundError:
-            return
-        try:
-            current_prefix = _upload_owner_prefix()
-            for name in os.listdir(directory_fd):
-                if not re.fullmatch(r"\.tensor-upload-(?:[0-9a-f]{32}-)?[a-z0-9_]{8}", name):
-                    continue
-                if name.startswith(current_prefix):
-                    continue
-                try:
-                    info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
-                    if not stat.S_ISDIR(info.st_mode):
-                        raise ValueError("refusing to release invalid task upload directory")
-                    if os.path.lexists(os.path.join(self.root_dir, name, "identity.json")):
-                        continue  # A valid attempt ID may resemble the private pin prefix.
-                    shutil.rmtree(os.path.join(self.root_dir, name))
-                except FileNotFoundError:
-                    pass  # Another executor in this CJ may already have reconciled it.
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+            pass
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise ValueError("refusing to release invalid task upload directory") from error
+            _LOGGER.warning("Could not reconcile task upload directories in %s: %s", self.root_dir, error)
 
     def attempt_dir(self, identity: TaskAttemptIdentity) -> str:
         if not isinstance(identity, TaskAttemptIdentity):

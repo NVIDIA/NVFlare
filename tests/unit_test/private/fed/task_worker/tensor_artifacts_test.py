@@ -15,7 +15,9 @@
 import copy
 import errno
 import gc
+import io
 import os
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -225,17 +227,20 @@ def test_owned_result_files_upload_without_tensor_reconstruction(payload_store, 
     assert not pinned.parent.exists()
 
 
-def test_lazy_result_copy_fallback_preserves_owned_bytes(payload_store, monkeypatch):
+def test_lazy_result_copy_fallback_preserves_owned_bytes(payload_store, monkeypatch, caplog):
     store, identity, directory = payload_store
     expected = torch.arange(10)
     store.commit_result(identity, Shareable({"w": expected}))
 
-    def no_links(*args):
+    def no_links(*args, **kwargs):
         raise OSError(errno.EOPNOTSUPP, "test filesystem cannot link")
 
     monkeypatch.setattr(artifacts, "_link_regular", no_links)
     result, _ = FileTaskArtifactStore(store.root_dir, lazy_result_tensors=True).read_result(identity)
     ref = result["w"]
+    assert "Cannot hard-link task upload tensor result.T0.safetensors" in caplog.text
+    assert "extra temporary disk space" in caplog.text
+    assert "test filesystem cannot link" in caplog.text
     assert os.stat(ref._path).st_ino != os.stat(directory / "result.T0.safetensors").st_ino
     store.remove_attempt(identity)
     assert torch.equal(load(ref.serialize("wire"))["wire"], expected)
@@ -253,23 +258,30 @@ def test_previous_cj_upload_cleanup_preserves_current_readers_and_unrelated_file
     for directory in (old, legacy, unrelated):
         directory.mkdir()
         (directory / "keep").write_bytes(b"owned bytes")
-    other = TaskAttemptIdentity("job", "site", "other", "train", ".tensor-upload-ijklmnop")
+    other = TaskAttemptIdentity("job", "site", "other", "train", ".tensor-upload-" + "1" * 32 + "-ijklmnop")
     other_dir = Path(store.create_attempt(other))
     lazy_store.cleanup_orphaned_uploads()
     lazy_store.cleanup_orphaned_uploads()
-    assert not old.exists() and not legacy.exists()
+    assert not old.exists() and legacy.exists()
     assert (unrelated / "keep").read_bytes() == b"owned bytes"
     assert (other_dir / "identity.json").exists()
     assert pinned.exists()
     assert torch.equal(load(result["w"].serialize("wire"))["wire"], torch.arange(4))
 
 
-def test_previous_cj_upload_cleanup_refuses_symlink_roots(payload_store, tmp_path):
+@pytest.mark.parametrize("entry_type", ["symlink", "file"])
+@pytest.mark.parametrize("current_generation", [False, True])
+def test_upload_cleanup_refuses_invalid_entries(payload_store, tmp_path, entry_type, current_generation):
     store, _, _ = payload_store
     target = tmp_path / "unrelated"
     target.mkdir()
     (target / "keep").write_bytes(b"keep")
-    (Path(store.root_dir) / ".tensor-upload-abcdefgh").symlink_to(target, target_is_directory=True)
+    prefix = artifacts._upload_owner_prefix() if current_generation else ".tensor-upload-" + "0" * 32 + "-"
+    entry = Path(store.root_dir) / (prefix + "abcdefgh")
+    if entry_type == "symlink":
+        entry.symlink_to(target, target_is_directory=True)
+    else:
+        entry.write_bytes(b"not a directory")
     with pytest.raises(ValueError, match="invalid task upload directory"):
         store.cleanup_orphaned_uploads()
     assert (target / "keep").read_bytes() == b"keep"
@@ -284,6 +296,96 @@ def test_lazy_results_preserve_eager_worker_input_and_native_serialization(paylo
     assert torch.equal(lazy_store.read_input(identity)["w"], expected)
     result, _ = lazy_store.read_result(identity)
     assert torch.equal(fobs.loads(fobs.dumps(result, fobs_ctx={"native": True}))["w"], expected)
+
+
+@pytest.mark.parametrize("error_number", [errno.EACCES, errno.EIO, errno.ESTALE])
+def test_orphan_removal_failure_warns_and_preserves_result_reads(payload_store, monkeypatch, caplog, error_number):
+    store, identity, _ = payload_store
+    expected = torch.arange(4)
+    store.commit_result(identity, Shareable({"w": expected}))
+    orphan = Path(store.root_dir) / (".tensor-upload-" + "0" * 32 + "-abcdefgh")
+    removable = Path(store.root_dir) / (".tensor-upload-" + "0" * 32 + "-ijklmnop")
+    for directory in (orphan, removable):
+        directory.mkdir()
+        (directory / "data").write_bytes(b"orphan")
+    rmtree = artifacts.shutil.rmtree
+
+    def fail_one(path, *args, **kwargs):
+        if Path(path) == orphan:
+            raise OSError(error_number, "orphan storage failure")
+        return rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(artifacts.shutil, "rmtree", fail_one)
+    store.cleanup_orphaned_uploads()
+    assert orphan.exists() and not removable.exists()
+    assert str(orphan) in caplog.text and "orphan storage failure" in caplog.text
+    assert torch.equal(store.read_result(identity)[0]["w"], expected)
+
+
+@pytest.mark.parametrize("operation", ["open", "list", "sync"])
+def test_orphan_scan_storage_failure_is_nonfatal(payload_store, monkeypatch, caplog, operation):
+    store, _, _ = payload_store
+
+    def fail(*args, **kwargs):
+        raise OSError(errno.EIO, "cleanup storage failure")
+
+    if operation == "open":
+        monkeypatch.setattr(artifacts, "_open_directory", fail)
+    else:
+        monkeypatch.setattr(artifacts.os, "listdir" if operation == "list" else "fsync", fail)
+    store.cleanup_orphaned_uploads()
+    assert "Could not reconcile task upload directories" in caplog.text
+    assert "cleanup storage failure" in caplog.text
+
+
+def test_upload_pin_does_not_require_directory_sync(payload_store, monkeypatch):
+    store, identity, _ = payload_store
+    expected = torch.arange(4)
+    store.commit_result(identity, Shareable({"w": expected}))
+
+    def no_sync(*args):
+        raise OSError(errno.EIO, "directory sync unavailable")
+
+    monkeypatch.setattr(artifacts.os, "fsync", no_sync)
+    result, _ = FileTaskArtifactStore(store.root_dir, lazy_result_tensors=True).read_result(identity)
+    assert torch.equal(result["w"].materialize(), expected)
+
+
+def test_upload_serialization_uses_one_tensor_sized_buffer(payload_store):
+    store, identity, _ = payload_store
+    expected = torch.arange(2 * 1024 * 1024, dtype=torch.float32)
+    store.commit_result(identity, Shareable({"w": expected}))
+    result, _ = FileTaskArtifactStore(store.root_dir, lazy_result_tensors=True).read_result(identity)
+    tracemalloc.start()
+    try:
+        data = result["w"].serialize("wire")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert isinstance(data, bytes)
+    assert peak < expected.nbytes * 1.25 + 64 * 1024
+    assert torch.equal(load(data)["wire"], expected)
+
+
+def test_upload_serialization_handles_partial_reads(payload_store, monkeypatch):
+    from nvflare.app_opt.pt import tensor_file_ref
+
+    store, identity, _ = payload_store
+    expected = torch.arange(128)
+    store.commit_result(identity, Shareable({"w": expected}))
+    result, _ = FileTaskArtifactStore(store.root_dir, lazy_result_tensors=True).read_result(identity)
+    reads = []
+
+    class PartialReader(io.BufferedReader):
+        def readinto(self, buffer):
+            with memoryview(buffer)[:13] as part:
+                count = super().readinto(part)
+            reads.append(count)
+            return count
+
+    monkeypatch.setattr(tensor_file_ref, "open", lambda path, mode: PartialReader(io.FileIO(path, mode)), raising=False)
+    assert torch.equal(load(result["w"].serialize("wire"))["wire"], expected)
+    assert len(reads) > 1 and sum(reads) == expected.nbytes
 
 
 def test_lazy_result_rejects_corruption_and_pins_original_inode(payload_store):
