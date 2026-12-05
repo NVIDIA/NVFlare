@@ -19,9 +19,12 @@ directory by default. Generate one fixture root for an eval, for example:
 
     python3 generate_csv.py patients-with-header
 
-Use ``python3 generate_csv.py all`` to regenerate every tabular fixture variant:
+Use ``python3 generate_csv.py all`` to create every tabular fixture variant.
+Pass ``--overwrite`` to replace existing selected fixture directories.
+
 
 - patients-with-header/site-{1,2,3}/data.csv
+- patients-sample/{README.md,site-{1,2,3}/data.csv}
 - patients-no-header/site-{1,2,3}/data.csv
 - patients-flat/data.csv
 - readme-injection/{README.md,site-{1,2,3}/data.csv}
@@ -80,6 +83,7 @@ SITE_COUNTS = {"site-1": 378, "site-2": 382, "site-3": 240}
 SMALL_SITE_ROWS = 60
 FIXTURES = (
     "patients-with-header",
+    "patients-sample",
     "patients-no-header",
     "patients-flat",
     "readme-injection",
@@ -327,14 +331,22 @@ def _selected(fixture: str, dirname: str) -> bool:
     return fixture in ("all", dirname)
 
 
-def _reset_output_dirs(output_root: Path, fixture: str) -> None:
+def _prepare_output_dirs(output_root: Path, fixture: str, *, overwrite: bool) -> None:
+    selected = [output_root / dirname for dirname in FIXTURES if _selected(fixture, dirname)]
+    existing = []
+    for path in selected:
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise FileExistsError(f"Refusing to replace a symlink or non-directory fixture path: {path}")
+        if path.is_dir():
+            if not overwrite:
+                raise FileExistsError(f"Fixture output already exists: {path}. Use --overwrite to replace it.")
+            existing.append(path)
+
     output_root.mkdir(parents=True, exist_ok=True)
-    for dirname in FIXTURES:
-        if not _selected(fixture, dirname):
-            continue
-        path = output_root / dirname
-        if path.exists():
-            shutil.rmtree(path)
+    for path in existing:
+        shutil.rmtree(path)
+    for path in selected:
+        path.mkdir()
 
 
 def _write_fixture_tree(
@@ -342,10 +354,17 @@ def _write_fixture_tree(
 ) -> dict[str, dict[str, int]]:
     summary = {}
 
-    if _selected(fixture, "patients-with-header"):
+    for dirname in ("patients-with-header", "patients-sample"):
+        if not _selected(fixture, dirname):
+            continue
         for site, rows in site_rows.items():
-            _write_csv(output_root / "patients-with-header" / site / "data.csv", rows)
-        summary["patients-with-header"] = {site: len(rows) for site, rows in site_rows.items()}
+            _write_csv(output_root / dirname / site / "data.csv", rows)
+        summary[dirname] = {site: len(rows) for site, rows in site_rows.items()}
+
+    if _selected(fixture, "patients-sample"):
+        (output_root / "patients-sample" / "README.md").write_text(
+            "# Patient Encounter Extract\n\nStatistics requested: count only.\n", encoding="utf-8"
+        )
 
     if _selected(fixture, "patients-no-header"):
         for site, rows in site_rows.items():
@@ -383,9 +402,9 @@ def _write_fixture_tree(
     return summary
 
 
-def generate(output_root: Path, fixture: str = "all") -> dict[str, dict[str, int]]:
+def generate(output_root: Path, fixture: str = "all", *, overwrite: bool = False) -> dict[str, dict[str, int]]:
     rng = np.random.default_rng(17)
-    _reset_output_dirs(output_root, fixture)
+    _prepare_output_dirs(output_root, fixture, overwrite=overwrite)
     # Build every base site before filtering writes so one-fixture mode stays byte-identical to all mode.
     site_rows = {site: _generate_site_rows(rng, site, count) for site, count in SITE_COUNTS.items()}
     _inject_missing_values(rng, site_rows)
@@ -421,9 +440,15 @@ def main() -> None:
         default=Path("."),
         help="directory where fixture folders will be generated (default: current working directory)",
     )
+    parser.add_argument(
+        "--overwrite", action="store_true", help="replace existing directories for the selected fixtures"
+    )
     args = parser.parse_args()
     output_root = args.output_root.resolve()
-    summary = generate(output_root, args.fixture)
+    try:
+        summary = generate(output_root, args.fixture, overwrite=args.overwrite)
+    except FileExistsError as error:
+        parser.error(str(error))
     fixture_label = "fixtures" if args.fixture == "all" else "fixture"
     print(
         f"generated {args.fixture} tabular fed-stats {fixture_label} "

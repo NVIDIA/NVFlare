@@ -5,6 +5,27 @@ Recipe construction, export, package inspection, simulation, terminal evidence,
 and reporting. Run these Trainer-specific checks only after the shared ladder
 reaches the applicable phase, and stop at the first failure.
 
+## Required Preflight Before Simulation
+
+Complete the applicable checks before launching the simulator.
+
+- **Client arguments.** Parse the exact generated `train_args` with the runtime
+  client parser. Run separate rejection checks for a misspelled option and an
+  abbreviated option, following the [parser checks below](#generated-trainer-contract).
+- **Server and client parameters.** Compare model state using the
+  [parameter checks below](#parameter-checks) after resolving the required model
+  artifacts.
+- **Relative local data paths.** When the source uses a project-relative local
+  file or directory, construct the recipe from a fresh working directory outside
+  the source project. Verify the path in the final `train_args` against the
+  inspected source root. This applies to paths in source code as well as
+  command-line defaults.
+
+Record the command and observed result for each check. For the relative path
+check, state when the source has no project-relative local data path. A failed
+or blocked required check stops validation at that rung. Report the concrete
+blocker and leave the job as an unvalidated draft if the check cannot be completed.
+
 ## Generated Trainer Contract
 
 - Adapt `../assets/client_with_eval.py`, `../assets/server_model.py`, and
@@ -23,8 +44,10 @@ reaches the applicable phase, and stop at the first failure.
   unused argument. When the generated client uses `HfArgumentParser`, construct
   it with `allow_abbrev=False` and parse with the same project and framework
   dataclass types. When it preserves `argparse` or another parser, use that
-  parser instead. Test the exact arguments produced by the generated job helper;
-  do not append an argument only in preflight that the recipe will not deliver.
+  parser instead. If needed, make the runtime parser callable in isolation so
+  preflight can use it without initializing the Client API. Test the exact
+  arguments produced by the generated job helper; do not append an argument
+  only in preflight that the recipe will not deliver.
 - Run intentional typo and abbreviation rejection cases through the shared
   assertion-wrapper rule. `HfArgumentParser.parse_args_into_dataclasses()` may
   raise `ValueError` for unused arguments rather than `SystemExit`; the wrapper
@@ -39,16 +62,17 @@ reaches the applicable phase, and stop at the first failure.
   `train_args` values. Do not assume shell parsing or call internal command
   splitters. If a required value contains whitespace and no documented
   structured argument surface exists, fail closed.
-- Only when source inspection found a source-project-relative local file or
-  directory argument, change to a fresh working directory outside the project,
+- When source inspection found a source-project-relative local data file or
+  directory, change to a fresh working directory outside the project,
   construct the Recipe with that relative source value, and inspect the final
-  `train_args`. Require the source argument name to be unchanged and its
+  `train_args`. Preserve the source argument name when it has one. Require the
   transmitted value to be absolute and equal to the expected location under
   the explicit inspected source-project root before running the full simulation.
   `SOURCE_DIR` is that root only when generated `job.py` is colocated with the
   source; a read-only-source flow must validate against the separate original
   root. Skip this path-specific check when the source has no local path argument.
-  Do not pass absolute local paths, per-site paths, Hub identifiers, or URLs
+  A relative path literal in a source data-loading call qualifies as a local path
+  argument. Do not pass absolute local paths, per-site paths, Hub identifiers, or URLs
   through the relative-path test; validate their classification using
   `../../nvflare-shared/references/site-data-and-paths.md` instead.
 
@@ -74,8 +98,13 @@ reaches the applicable phase, and stop at the first failure.
   root so resolution never depends on the validation command's working
   directory. An absolute local identifier must omit `--source-root`; the option
   resolves relative identifiers and is not a sandbox boundary.
-- Only when the user authorizes downloading the specific public Hub artifact if
-  uncached, rerun its resolver once with the matching canonical invocation:
+- Local and cache-only resolution stay offline. Before an authorized
+  download, tell the user that the resolver sends the repository ID to the
+  configured Hugging Face Hub endpoint (normally huggingface.co) and writes
+  the pinned snapshot to the selected cache. Both the network revision lookup
+  and download require `--allow-download`. Only when the user authorizes
+  downloading the specific public Hub artifact if uncached, rerun its resolver
+  once with the matching canonical invocation:
 
   ```bash
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
@@ -149,10 +178,10 @@ reaches the applicable phase, and stop at the first failure.
 
 ## Standard Execution Checks
 
-- Follow the shared compile, construction, export, package-inspection, and one
-  final foreground simulation path. Do not add separate Recipe-method,
-  argument-transport, simulator-process, or export-dispatch probes when the
-  maintained job asset compiles and the public validation rungs pass.
+- Follow the shared compile, construction, export, and package-inspection
+  rules. Once the required preflight passes, use the selected foreground
+  simulation path. Use the shared ladder and the checks above as evidence for
+  recipe construction, argument delivery, and simulator execution.
 - Require terminal completion evidence, positive per-round training step
   counts, and finite source-backed evaluation metrics for the claimed stage.
 - Confirm the requested budget appears once, metrics advance across requested
@@ -181,6 +210,8 @@ reaches the applicable phase, and stop at the first failure.
 
 ## Report
 
-Report commands, exit codes, terminal status, metric keys/values, parameter
-scope, checkpoint mode, process/rank count, exact workspace/export/result paths,
-and unresolved validation blockers with concrete reasons.
+Report each preflight result separately from the simulator's terminal
+status. If a required check remains unverified, report preflight as incomplete
+alongside any successful simulation outcome. Include commands, exit codes, metric
+keys and values, parameter scope, checkpoint mode, process and rank counts,
+exact workspace/export/result paths, and concrete reasons for any blockers.
