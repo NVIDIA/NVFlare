@@ -102,7 +102,9 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --revision <commit-sha> <org/dataset>
   ```
 
-  A miss at that revision is a blocker even if the default revision is cached.
+  A successful Hub cache lookup reports the snapshot's commit SHA in
+  `revision` even when the requested ref was a branch or tag. A miss at the
+  requested revision is a blocker even if the default revision is cached.
   A relative local identifier requires the absolute original source-project
   root so resolution never depends on the validation command's working
   directory. An absolute local identifier must omit `--source-root`; the option

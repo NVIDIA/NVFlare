@@ -162,8 +162,8 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     local_collision = tmp_path / "org" / "model"
     local_collision.mkdir(parents=True)
-    hub_snapshot = tmp_path / "hub-snapshot"
-    hub_snapshot.mkdir()
+    hub_snapshot = tmp_path / "models--org--model" / "snapshots" / ("a" * 40)
+    hub_snapshot.mkdir(parents=True)
     calls = []
 
     def snapshot_download(**kwargs):
@@ -188,6 +188,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
         }
     ]
     assert result["resolved_path"] == str(hub_snapshot.resolve())
+    assert result["revision"] == hub_snapshot.name
     assert result["repo_type"] == "model"
     assert result["source"] == "hub_cache"
 
@@ -322,7 +323,8 @@ def test_huggingface_model_resolver_uses_public_api_for_revision_lookup(monkeypa
     assert module._resolve_hub_revision("org/model", "model") == revision
 
 
-def test_huggingface_model_resolver_preserves_dataset_cache_revision(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("requested_revision", ["main", "v1", "d" * 40])
+def test_huggingface_model_resolver_reports_dataset_cache_commit(monkeypatch, tmp_path, capsys, requested_revision):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     revision = "d" * 40
     dataset_snapshot = tmp_path / "datasets--org--data" / "snapshots" / revision
@@ -338,7 +340,7 @@ def test_huggingface_model_resolver_preserves_dataset_cache_revision(monkeypatch
 
     monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
 
-    assert module.main(["--source", "hub", "--repo-type", "dataset", "--revision", revision, "org/data"]) == 0
+    assert module.main(["--source", "hub", "--repo-type", "dataset", "--revision", requested_revision, "org/data"]) == 0
     result = json.loads(capsys.readouterr().out)
 
     assert calls == [
@@ -347,7 +349,7 @@ def test_huggingface_model_resolver_preserves_dataset_cache_revision(monkeypatch
             "local_files_only": True,
             "repo_id": "org/data",
             "repo_type": "dataset",
-            "revision": revision,
+            "revision": requested_revision,
             "token": False,
         }
     ]
