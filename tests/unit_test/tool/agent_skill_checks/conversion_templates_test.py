@@ -37,6 +37,7 @@ PT_TEMPLATES = SKILLS_ROOT / "nvflare-convert-pytorch" / "assets"
 LIGHTNING_TEMPLATES = SKILLS_ROOT / "nvflare-convert-lightning" / "assets"
 HF_TEMPLATES = SKILLS_ROOT / "nvflare-convert-huggingface" / "assets"
 HF_SCRIPTS = SKILLS_ROOT / "nvflare-convert-huggingface" / "scripts"
+HF_HUB_ENDPOINT = "https://huggingface.co"
 SHARED_TEMPLATES = SKILLS_ROOT / "nvflare-shared" / "assets"
 
 
@@ -80,22 +81,27 @@ def test_huggingface_model_resolver_loads_exception_from_legacy_public_utils(mon
     def snapshot_download(**_kwargs):
         return "/cached/snapshot"
 
+    validated_ids = []
     hub_module.snapshot_download = snapshot_download
+    hub_module.constants = types.SimpleNamespace(ENDPOINT=HF_HUB_ENDPOINT)
     utils_module.LocalEntryNotFoundError = _LegacyLocalEntryNotFoundError
+    utils_module.validate_repo_id = validated_ids.append
     monkeypatch.setitem(sys.modules, "huggingface_hub", hub_module)
     monkeypatch.setitem(sys.modules, "huggingface_hub.utils", utils_module)
     monkeypatch.delitem(sys.modules, "huggingface_hub.errors", raising=False)
 
-    loaded_download, loaded_error = module._load_huggingface_hub()
+    loaded_download, loaded_error, endpoint = module._load_huggingface_hub("org/model")
 
+    assert validated_ids == ["org/model"]
     assert loaded_download is snapshot_download
     assert loaded_error is _LegacyLocalEntryNotFoundError
+    assert endpoint == HF_HUB_ENDPOINT
 
 
 def test_huggingface_model_resolver_does_not_treat_missing_bare_local_path_as_hub(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
 
-    def unexpected_hub_load():
+    def unexpected_hub_load(_identifier):
         raise AssertionError("an explicit local path must not load huggingface_hub")
 
     monkeypatch.setattr(module, "_load_huggingface_hub", unexpected_hub_load)
@@ -174,7 +180,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
         pass
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, HF_HUB_ENDPOINT))
 
     result = module.resolve_model_snapshot("org/model", source="hub")
 
@@ -204,10 +210,12 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
         calls.append(kwargs)
         raise _CacheMiss("not cached")
 
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, HF_HUB_ENDPOINT))
 
     assert module.main(["--source", "hub", "org/model"]) == 0
-    result = json.loads(capsys.readouterr().out)
+    output = capsys.readouterr()
+    result = json.loads(output.out)
+    assert output.err == ""
 
     assert calls == [
         {
@@ -220,6 +228,7 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
     ]
     assert result == {
         "download_authorized": False,
+        "hub_token_used": False,
         "identifier": "org/model",
         "reason": "not_cached",
         "repo_type": "model",
@@ -230,7 +239,7 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
     }
 
 
-def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path):
+def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     revision = "a" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
@@ -241,10 +250,11 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
         pass
 
     def snapshot_download(**kwargs):
+        assert f"revision={revision!r}, token=False" in capsys.readouterr().err
         calls.append(kwargs)
         return str(snapshot_dir)
 
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, HF_HUB_ENDPOINT))
 
     result = module.resolve_model_snapshot(
         "org/model",
@@ -265,6 +275,7 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
     ]
     assert result == {
         "download_authorized": True,
+        "hub_token_used": False,
         "identifier": "org/model",
         "resolved_path": str(snapshot_dir.resolve()),
         "repo_type": "model",
@@ -274,7 +285,7 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
     }
 
 
-def test_huggingface_model_resolver_resolves_revision_for_authorized_download(monkeypatch, tmp_path):
+def test_huggingface_model_resolver_resolves_revision_for_authorized_download(monkeypatch, tmp_path, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     revision = "b" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
@@ -288,10 +299,23 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
         calls.append(kwargs)
         return str(snapshot_dir)
 
-    monkeypatch.setattr(module, "_resolve_hub_revision", lambda identifier, repo_type: revision)
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
+    def resolve_revision(identifier, repo_type):
+        assert (identifier, repo_type) == ("org/model", "model")
+        output = capsys.readouterr()
+        assert "Destination='https://hub.example.invalid:8443'" in output.err
+        assert "repo_type=model, repo_id='org/model'" in output.err
+        assert "revision='look up the current commit', token=False" in output.err
+        assert all(value not in output.err for value in ("example-user", "example-secret", "example-query"))
+        assert output.out == ""
+        return revision
 
-    result = module.resolve_model_snapshot("org/model", source="hub", allow_download=True)
+    endpoint = "https://example-user:example-secret@hub.example.invalid:8443/api?key=example-query"
+    monkeypatch.setattr(module, "_resolve_hub_revision", resolve_revision)
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, endpoint))
+
+    assert module.main(["--source", "hub", "--allow-download", "org/model"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["hub_token_used"] is False
 
     assert calls == [
         {
@@ -338,7 +362,7 @@ def test_huggingface_model_resolver_reports_dataset_cache_commit(monkeypatch, tm
         calls.append(kwargs)
         return str(dataset_snapshot)
 
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, HF_HUB_ENDPOINT))
 
     assert module.main(["--source", "hub", "--repo-type", "dataset", "--revision", requested_revision, "org/data"]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -394,7 +418,7 @@ def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorize
         return revision
 
     monkeypatch.setattr(module, "_resolve_hub_revision", resolve_revision)
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, HF_HUB_ENDPOINT))
 
     result = module.resolve_model_snapshot(
         "org/data",
@@ -422,13 +446,33 @@ def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorize
 def test_huggingface_model_resolver_requires_immutable_revision_for_download(monkeypatch, revision):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
 
-    def unexpected_hub_load():
+    def unexpected_hub_load(_identifier):
         raise AssertionError("an invalid revision must fail before loading huggingface_hub")
 
     monkeypatch.setattr(module, "_load_huggingface_hub", unexpected_hub_load)
 
     with pytest.raises(ValueError, match="40-character commit SHA"):
         module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
+
+
+@pytest.mark.parametrize("allow_download", [False, True])
+def test_huggingface_model_resolver_rejects_snapshot_for_a_different_commit(monkeypatch, tmp_path, allow_download):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    snapshot = tmp_path / "models--org--model" / "snapshots" / ("b" * 40)
+    snapshot.mkdir(parents=True)
+
+    class _CacheMiss(Exception):
+        pass
+
+    def snapshot_download(**kwargs):
+        assert kwargs["revision"] == "a" * 40
+        assert kwargs["local_files_only"] is not allow_download
+        return str(snapshot)
+
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, HF_HUB_ENDPOINT))
+
+    with pytest.raises(ValueError, match="does not match the requested commit SHA"):
+        module.resolve_model_snapshot("org/model", source="hub", allow_download=allow_download, revision="a" * 40)
 
 
 def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(monkeypatch):
@@ -440,7 +484,7 @@ def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(mo
     def snapshot_download(**_kwargs):
         raise _CacheMiss("authorized resolution failed")
 
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, HF_HUB_ENDPOINT))
 
     with pytest.raises(_CacheMiss, match="authorized resolution failed"):
         module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision="a" * 40)

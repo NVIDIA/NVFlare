@@ -30,7 +30,12 @@ def make_hf_argument_parser(dataclass_types):
 
 
 def main(trainer_factory, *, evaluate_before_train=True):
-    """Run one persistent patched Trainer in single-process or distributed mode."""
+    """Run one persistent patched Trainer in single-process or distributed mode.
+
+    The client exchanges model parameters and metrics with the NVFLARE server
+    and reads the configured site datasets. The Trainer may write checkpoints
+    and logs to its configured output locations.
+    """
     flare.init()
     trainer = trainer_factory()
     flare.patch(trainer)

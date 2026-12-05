@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Guidance and runnable NVFLARE job templates for Hugging Face Trainer or TRL SFTTrainer conversion and local simulation. Select when a training conversion request names Hugging Face or source inspection finds one Hugging Face owner. Resolve local or cached model and dataset snapshots. With user approval, use --allow-download for anonymous Hub requests and report the commit SHA. Do not use for manual PyTorch, Lightning, inference, deployment, POC/production lifecycle, or experiment workflows."
+description: "Use when a conversion request names Hugging Face or source inspection finds one Hugging Face owner. Convert Trainer or TRL SFTTrainer code into runnable NVFLARE jobs and validate in local simulation. Resolve local or cached model and dataset snapshots. With user approval, use --allow-download for anonymous Hub requests and report the commit SHA. Do not use for manual PyTorch, Lightning, inference, deployment, POC/production lifecycle, or experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -16,14 +16,14 @@ metadata:
 
 # NVFLARE Convert Hugging Face
 
-## Use When
+## Purpose
 
 Use when converting training code built around `transformers.Trainer`, `Seq2SeqTrainer`,
 TRL `SFTTrainer`, or another Trainer subclass. Support full-model and PEFT/LoRA
 fine-tuning, datasets/tokenizers, Trainer callbacks and metrics, checkpoint continuity,
 and replicated `torch.distributed` training.
 
-## Do Not Use When
+## Limitations
 
 Do not use for an `AutoModel` driven by a manual PyTorch loop without a
 Hugging Face Trainer (route to `nvflare-convert-pytorch`), PyTorch Lightning
@@ -47,21 +47,24 @@ user's purpose is to understand data distribution; handle conversion later as a 
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/resolve_model_snapshot.py` | Resolve a local or Hub model/dataset snapshot and emit JSON evidence. | Identifier; required `--source`; optional source-root, download, revision, cache, and repository-type flags. |
+| `scripts/resolve_model_snapshot.py` | Verify model and dataset snapshot availability before running the converted job and emit JSON evidence. | Identifier; required `--source`; optional source-root, download, revision, cache, and repository-type flags. |
 
-Use `run_script()` only during the validation phase after loading `references/huggingface-validation.md`. For example:
+Use `run_script()` only during validation after loading `references/huggingface-validation.md`.
+Before asking for approval, explain that Hub requests send the repository ID and revision and may write to the cache.
+Pass `--allow-download` only after the user authorizes anonymous Hub access for that specific public artifact.
 
-- `run_script("scripts/resolve_model_snapshot.py", ["--source", "local", "--source-root", "<absolute-source-root>", "<configured-path>"])`
-- `run_script("scripts/resolve_model_snapshot.py", ["--source", "hub", "<org/model>"])`
+## Examples
 
-## Workflow
+- Check a local model path with `run_script("scripts/resolve_model_snapshot.py", ["--source", "local", "--source-root", "<absolute-source-root>", "<configured-path>"])`.
+- Check the offline Hub cache with `run_script("scripts/resolve_model_snapshot.py", ["--source", "hub", "<org/model>"])`.
+
+## Instructions
 
 1. Load `../nvflare-shared/references/conversion-common.md` and apply it for the
    whole conversion; this SKILL.md states only the framework-specific deltas.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case; it no longer holds the
-   data-location or partitioning contracts, whose invariants `conversion-common.md`
-   owns. Load `../nvflare-shared/references/site-data-and-paths.md` for generated
+   data-location or partitioning contracts in the common reference above. Load `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
 2. Inspect before editing with `nvflare agent inspect source <path> --format json`
    plus direct source reading. Load `references/huggingface-detection.md` during

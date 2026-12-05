@@ -1,7 +1,17 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Standard Hugging Face Trainer FedAvg job template.
+"""Runnable Hugging Face Trainer FedAvg job template for local validation.
+
+By default, running this file starts a local simulation. If ``--workspace_root``
+is omitted, the job creates a private ``nvflare-hf-trainer-*`` directory under
+the system temporary directory. A non-empty ``NVFLARE_SIMULATOR_WORKSPACE_ROOT``
+takes precedence for the effective workspace root. The job prints the path to
+the retained results under the job ID in that root.
+
+Recipe construction temporarily changes the process working directory to the
+job directory so relative files can be packaged. The original working directory
+is restored on success or failure.
 
 Copy this file beside ``client.py``, ``server_model.py``, and packaged
 project-local modules such as ``model.py``. Adapt the client argument names and
@@ -42,7 +52,7 @@ def resolve_source_local_path(value: str | Path, *, source_root: str | Path) -> 
 
 @contextmanager
 def _source_directory():
-    """Resolve Recipe resources beside this job without retaining a cwd change."""
+    """Use the job directory for relative files and restore the caller's working directory on exit."""
     original_cwd = Path.cwd()
     os.chdir(SOURCE_DIR)
     try:

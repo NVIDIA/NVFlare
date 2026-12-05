@@ -18,12 +18,13 @@ them before constructing `job.py`. This file covers only the plain-PyTorch
 
 For a normal PyTorch-to-FedAvg conversion, keep the `job.py` recipe construction
 small and portable. Run `recipe show fedavg-pt --format json` first and follow
-`../../nvflare-shared/references/pytorch-family-recipe-construction.md`. The
-example below contains only the workflow-specific constructor values; add
-optional recipe keywords and decomposers only as directed by that capability
-profile:
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
+Use the example in the generated `job.py` with the model and job settings from
+source inspection and the user's request. Add optional recipe keywords and
+decomposers only as directed by that capability profile.
 
 ```python
+# Validate the converted PyTorch client in a local FedAvg simulation.
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe.sim_env import SimEnv
 
@@ -47,15 +48,12 @@ env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)
 ```
 
-Use a recipe model dict with the same constructor arguments used by the
-client-side model whenever reconstruction depends on any constructor value:
-
-```python
-model={"class_path": "model.ModelClass", "args": model_args}
-```
-
-Prefer `class_path` at recipe construction time; `path` is the normalized key
-used in exported job config, and recipes accept it as an alias.
+In the example, `recipe_model` tells the server how to reconstruct the converted
+PyTorch model. Set `class_path` to the model class and put all constructor values
+needed to match the client model in `args`, including dimensions, class counts,
+dropout settings, or embedding sizes. Share the values through a small constant,
+a configuration file, or explicit `train_args`. Prefer `class_path` during recipe
+construction. Exported job configs use `path`, which recipes also accept.
 
 The maintained `hello-pt` example uses the in-process recipe defaults. The
 conversion profile may intentionally differ by selecting tensor-native
@@ -64,22 +62,17 @@ optimization when the selected recipe exposes those capabilities. The shared
 construction reference is the single source of truth for their prerequisites,
 ordering, and decomposer-registration rules.
 
-The server-side recipe model and the client-side training model must construct
-the same architecture. If the model constructor needs dimensions, class counts,
-dropout settings, embedding sizes, or other architecture arguments, pass the
-same values on both sides. Prefer a small shared constant, JSON/config file, or
-explicit `train_args` values over hard-coded divergent defaults.
-
 Follow the shared construction reference for `key_metric` capability, exact
 client-metric matching, and lower-is-better metric direction.
 
-Use these portable imports when writing custom Job API code:
+For a plain-PyTorch conversion that uses the Job API directly, use the public
+imports for job construction, client packaging, and local validation.
 
-```python
-from nvflare.job_config.api import FedJob
-from nvflare.job_config.script_runner import ScriptRunner
-from nvflare.recipe.sim_env import SimEnv
-```
+| Public import | Role in the converted job |
+| --- | --- |
+| `from nvflare.job_config.api import FedJob` | Define the federated job and configure server and client components. |
+| `from nvflare.job_config.script_runner import ScriptRunner` | Package and run the converted Client API training script on each client. |
+| `from nvflare.recipe.sim_env import SimEnv` | Run the configured job locally to validate the conversion. |
 
 Do not inspect large NVFLARE modules to recover these imports unless validation
 shows that the installed version differs.

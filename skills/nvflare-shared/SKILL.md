@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Internal NVFLARE conversion guides, examples, and a runnable step-weighted aggregator. Use only when another NVFLARE skill directs you here."
+description: "Use only when an NVFLARE skill requests shared conversion guidance or the runnable step-weighted aggregator template."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -18,22 +18,27 @@ metadata:
 
 ## Purpose
 
-Use this internal, non-triggered skill only to load guidance and templates named
-by an NVFLARE conversion skill. Resolve its references by relative path from the
-consuming skill. Do not select or invoke it independently.
+Use this internal, non-triggered skill only to load guidance and assets
+requested by a consuming NVFLARE conversion skill. Resolve paths relative to
+that skill.
 
-Adapt the examples for local path resolution, site partitioning, recipe setup,
-and Client API model exchange. The runnable aggregator template combines
-client parameters and metrics by step count when a generated job uses it.
+The shared references cover local path resolution, site partitioning, recipe
+setup, and Client API model exchange. During job execution, the runnable
+`WeightedAggregator` in `assets/aggregator.py` checks step counts and metric
+values, averages client parameters and eligible metrics by step count, and logs
+aggregation activity.
 
 ## Instructions
 
-1. Load only the reference named by the consuming skill for the current phase.
-2. Treat `conversion-common.md` as the canonical standard-path policy and
-   `dependency-install.md` as the canonical dependency-install policy.
-3. Apply assets as templates; preserve their public interfaces and adapt only
-   the task-specific fields.
-4. Do not copy shared policy into a consuming skill or another reference.
+1. Use only the reference named by the consuming skill for the current phase.
+2. Follow `references/conversion-common.md` for the standard conversion path.
+   Use `references/dependency-install.md` for requested dependency checks or
+   installs, or when the next step needs a missing or incompatible package.
+3. Adapt only the task-specific fields in the selected asset. Keep its public
+   interfaces intact. For custom step-weighted aggregation, add the adapted
+   `WeightedAggregator` to the generated job through the recipe's `aggregator=` hook.
+4. Link to shared policies from consuming skills and references so they use the
+   canonical guidance.
 
 ## Inputs
 

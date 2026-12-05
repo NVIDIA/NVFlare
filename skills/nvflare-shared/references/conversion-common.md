@@ -21,6 +21,12 @@ and pass `Path(...)`; do not substitute a string literal.
 
 ## Generated Source And Runtime Output
 
+Before editing or running a command that writes files, tell the user which
+files and directories will be created or updated and where. Keep writes within
+the chosen source and runtime roots, checking effective output paths and
+avoiding symlinks below those roots. Use an authorized destination or obtain
+approval before writing beyond the requested scope.
+
 Keep generated source beside the writable training source, in the same directory
 as the project-local training modules it packages. Put the workspace, export,
 models, and logs in a host-provided runtime directory or one temporary
@@ -178,7 +184,7 @@ Boundary") only when this short form does not settle the case.
 
 ## User Input And Authorization
 
-- Ask only to resolve a missing required conversion-semantics decision, such as
+- For conversion semantics, ask only to resolve a missing required decision, such as
   a genuinely ambiguous FL algorithm, a required model/constructor value that is
   not statically clear, or an unclear metric direction. Fail closed on that
   decision when no answer channel is available. The dependency phase is a

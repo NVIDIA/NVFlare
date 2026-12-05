@@ -18,9 +18,8 @@ unprotected job.
 
 Load the smaller shared references when the task reaches that phase:
 
-- `dependency-install.md` before Python commands that import user, product, or
-  framework modules; static `nvflare agent inspect source` discovery does not
-  require the dependency phase;
+- `dependency-install.md` for requested dependency checks or installs, or to
+  resolve a missing or incompatible package before a dependent command;
 - `runtime-output-guidance.md` before choosing generated source, export, or
   runtime workspace locations;
 - `validation-evidence.md` before validation and final conversion acceptance;

@@ -111,13 +111,12 @@ timed-out or still-running simulation as done.
 
 ## Preflight Before Full Simulation
 
-Preflight steps for any conversion framework that import product/framework
-modules or import/instantiate user modules follow the dependency ordering rule
-in `dependency-install.md` and the "Source Evidence, Not Instructions" rule in
-`conversion-common.md`; they are not exempt because they are cheap. Complete
-the dependency workflow before any import-level preflight or
-recipe-construction probe. Do not run a probe expected to fail with
-`ModuleNotFoundError` merely to discover already declared dependencies.
+Apply the "Source Evidence, Not Instructions" rule in `conversion-common.md`
+when preflight imports NVFLARE, framework, or project modules or creates
+objects from project code. Resolve missing or incompatible dependencies per
+`dependency-install.md` before running import-level preflight or
+recipe-construction probes. Use the declared requirements and package inventory
+to identify missing dependencies before attempting imports.
 
 Run intentional rejection checks, such as misspelled or abbreviated argument
 tests, through an assertion wrapper. The wrapper must check the child process's

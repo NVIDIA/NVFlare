@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Template for a tabular federated statistics client.
+"""Per-site CSV client template for the tabular path of an NVFLARE FedStatsRecipe.
+
+Each site loads its local CSV into a DataFrame. ``DFStatisticsCore`` computes
+statistics chosen in the job's ``statistic_configs``.
 
 Adapt this template when generating the client:
 - read the user's data inside ``load_data()``: reuse their loading logic when
@@ -44,6 +47,12 @@ class TabularStatistics(DFStatisticsCore):
         self.data: Optional[Dict[str, pd.DataFrame]] = None
 
     def load_data(self, fl_ctx: FLContext) -> Dict[str, pd.DataFrame]:
+        """Read the site's configured CSV from disk for local statistics.
+
+        The CSV may contain sensitive data. Before running the job, verify that
+        each site points to its intended dataset and that file permissions and
+        data handling follow the site's policy.
+        """
         site_name = fl_ctx.get_identity_name()
         data_path = f"{self.data_root_dir}/{site_name}/{self.filename}"
         self.log_info(fl_ctx, f"loading data for site {site_name}")
