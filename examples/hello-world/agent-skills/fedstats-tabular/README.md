@@ -30,6 +30,7 @@ npx skills add "<nvflare-repo>/skills" --skill '*' -a codex -a claude-code -y
 
 ```text
 fedstats-tabular/
+├── PROMPT.md               # prompt for the coding agent
 ├── README.md
 ├── generate_data.py        # creates deterministic per-site CSV files
 ├── requirements.txt
@@ -47,7 +48,13 @@ python generate_data.py
 
 ## Run Agent Workflow
 
-Open this directory in Codex or Claude Code and use this prompt:
+Open this directory in Codex or Claude Code and ask it to follow `PROMPT.md`:
+
+```text
+Follow the instructions in PROMPT.md
+```
+
+`PROMPT.md` contains this prompt, which you can also paste directly:
 
 ```text
 I have tabular data from multiple sites in ./data. Calculate federated
