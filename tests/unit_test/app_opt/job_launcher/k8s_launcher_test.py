@@ -3757,13 +3757,17 @@ class TestK8sCredentialTransport:
         finally:
             _exit_patches(patches)
 
-    def test_uncertain_secret_create_keeps_owner_without_guessing_secret_uid(self):
+    @pytest.mark.parametrize(
+        "create_error",
+        [ConnectionError("credential-error-value-canary"), _FakeApiException(500, "secret-api-value-canary")],
+    )
+    def test_uncertain_secret_create_keeps_owner_without_guessing_secret_uid(self, create_error, caplog):
         patches = _make_k8s_launcher_patches()
         launcher, api = self._setup(patches)
 
         def create_secret(namespace, body):
             if body["metadata"]["name"] == _EXPECTED_CRED_SECRET_NAME:
-                raise ConnectionError("lost Secret create reply")
+                raise create_error
             return SimpleNamespace(metadata=SimpleNamespace(uid="startup-secret"))
 
         api.create_namespaced_secret.side_effect = create_secret
@@ -3789,6 +3793,11 @@ class TestK8sCredentialTransport:
             handle.wait()
             assert handle.poll() == JobReturnCode.EXCEPTION
             self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
+            assert "credential-error-value-canary" not in caplog.text
+            assert "secret-api-value-canary" not in caplog.text
+            assert _EXPECTED_CRED_SECRET_NAME not in caplog.text
+            assert "failed to launch job" in caplog.text
+            assert ("HTTP 500" if getattr(create_error, "status", None) else "ConnectionError") in caplog.text
         finally:
             _exit_patches(patches)
 
@@ -5578,6 +5587,8 @@ def test_credential_secret_delete_waits_for_owned_uid_disappearance(tmp_path, se
     transfer = handle.workspace_transfer = Mock()
     secret = _credential_for(handle)
     secret.metadata.finalizers = ["site.example/retain"]
+    secret.data = {"sensitive-key-canary": "credential-data-value-canary"}
+    secret.string_data = {"plaintext-key-canary": "credential-plaintext-value-canary"}
     api = handle.api_instance
     api.read_namespaced_pod.return_value = _exited_cj(handle, exit_code=0)
     # DELETE is accepted, but a Secret finalizer keeps the exact UID readable.
@@ -5590,7 +5601,6 @@ def test_credential_secret_delete_waits_for_owned_uid_disappearance(tmp_path, se
     owner.release.assert_not_called()
     transfer.remove_job.assert_not_called()
     api.delete_namespaced_secret.assert_called_once()
-    assert "credential Secret default/job-credentials UID secret-uid" in caplog.text
     assert "still present after DELETE" in caplog.text
     assert "finalizers" in caplog.text
     # An unavailable verification GET must also retain the identity.
@@ -5606,6 +5616,16 @@ def test_credential_secret_delete_waits_for_owned_uid_disappearance(tmp_path, se
     handle.wait()
     assert handle.poll() == JobReturnCode.SUCCESS
     assert caplog.text.count("still present after DELETE") == 1
+    for sensitive in (
+        "job-credentials",
+        "secret-uid",
+        "site.example/retain",
+        "sensitive-key-canary",
+        "credential-data-value-canary",
+        "plaintext-key-canary",
+        "credential-plaintext-value-canary",
+    ):
+        assert sensitive not in caplog.text
     owner.release.assert_called_once()
     transfer.remove_job.assert_called_once_with("job-1")
     api.delete_namespaced_secret.assert_called_once_with(
