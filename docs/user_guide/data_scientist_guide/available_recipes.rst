@@ -48,7 +48,7 @@ Restarting workers adds overhead. The site backend manages CPU and GPU
 allocation independently of the recipe's lifetime choice.
 
 For site prerequisites, worker and coordinator budgets, checkpoint handling,
-and a submission walkthrough, see :ref:`task_based_execution`.
+and a submission walkthrough, see :ref:`task_scoped_execution`.
 
 The table below lists how to select task-scoped execution for the built-in
 recipe catalog. Names match ``nvflare recipe list``. For rows marked **Constructor**,
