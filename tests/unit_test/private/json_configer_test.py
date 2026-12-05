@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import re
 import threading
 
 import pytest
@@ -867,16 +868,24 @@ def test_merging_config_files_keeps_earlier_scalars_and_combines_components(tmp_
     "later_data, expected_error",
     [
         ({"x": "2", "components": [{"id": "b"}]}, "type conflict in element 'x'"),
-        ({"nested": {"x": "2"}, "components": [{"id": "b"}]}, "type conflict in element 'x'"),
+        ({"admin": {"admin_timeout": 10}}, "type conflict in element 'admin.admin_timeout'"),
+        ({"servers": [{"admin_timeout": 10}]}, "type conflict in element 'servers[0].admin_timeout'"),
         ({"servers": [{}, {}], "components": [{"id": "b"}]}, "list length conflict in element 'servers'"),
     ],
 )
 def test_merging_conflicting_config_files_fails_with_file_name(tmp_path, later_data, expected_error):
     first = _write_json(
         tmp_path / "fed_client.json",
-        {"x": 1, "nested": {"x": 1}, "servers": [{"name": "s"}], "components": [{"id": "a"}]},
+        {
+            "x": 1,
+            "admin": {"admin_timeout": 10.0},
+            "servers": [{"name": "s", "admin_timeout": 10.0}],
+            "components": [{"id": "a"}],
+        },
     )
     second = _write_json(tmp_path / "x__resources.json", later_data)
 
-    with pytest.raises(RuntimeError, match=rf"Error processing config file .*x__resources\.json: {expected_error}"):
+    with pytest.raises(
+        RuntimeError, match=r"Error processing config file .*x__resources\.json: " + re.escape(expected_error)
+    ):
         JsonConfigurator([first, second], base_pkgs=[], module_names=[])

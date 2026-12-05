@@ -8,6 +8,19 @@ Configuration Files
 
 FLARE job and core site configuration files are `JSON <https://www.json.org/json-en.html>`_.
 A ``.json.default`` file is used when the matching ``.json`` file does not exist.
+
+Site startup merges ``fed_server.json``, ``fed_client.json`` or ``fed_admin.json``
+with ``resources.json`` and any extra resource files. When two files set the same
+key to values of the same JSON type, the earlier file wins; ``components`` lists
+are combined. Startup stops with an error naming the file and the key path
+(for example ``admin.admin_timeout``) when the files set the same key to:
+
+- values of different JSON types, for example ``"admin_timeout": 10`` in one file
+  and ``10.0`` in the other;
+- lists of different lengths;
+- lists whose items are not objects, such as a list of strings.
+
+To fix it, remove the redundant setting or give it the same JSON type.
 The generic configuration loader no longer supports HOCON (``.conf``) or
 OmegaConf (``.yml``/``.yaml``), including their ``.default`` variants.
 
