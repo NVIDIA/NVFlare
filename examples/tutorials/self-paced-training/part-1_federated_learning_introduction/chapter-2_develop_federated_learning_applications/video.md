@@ -8,9 +8,9 @@
 
 ## [Image Data Statistics](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter2/part1-chapter2-02.1.2-federated_stats_image.mp4)
 
-## [Client API Video](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter2/part1-chapter2-02.2-client_api_in_depth.mp4)
-
 ## [Convert Pytorch Lighning to FL](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter2/part1-chapter2-02.3-convert_pytorch_lightning.mp4)
+
+## [Client API Video](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter2/part1-chapter2-02.2-client_api_in_depth.mp4)
 
 ## [Convert ML to FL](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter2/part1-chapter2-02.4.0-convert_machine_learning.mp4)
 
