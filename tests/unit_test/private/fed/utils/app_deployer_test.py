@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import argparse
+import copy
 import io
 import json
 import os
+from string import Template
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -25,9 +28,15 @@ from nvflare.apis.fl_constant import FLContextKey, SiteType
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.workspace import Workspace
+from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.fuel.sec.authz import AuthorizationService
+from nvflare.fuel.utils.config_service import ConfigService
+from nvflare.fuel.utils.zip_utils import zip_directory_to_bytes
+from nvflare.job_config.api import FedJob
+from nvflare.job_config.script_runner import ScriptRunner
 from nvflare.lighter.tool_consts import NVFLARE_SIG_FILE
 from nvflare.private.fed.app.default_app_validator import DefaultAppValidator
+from nvflare.private.fed.server.server_json_config import ServerJsonConfigurator
 from nvflare.private.fed.utils.app_authz import AppAuthzService
 from nvflare.private.fed.utils.app_deployer import AppDeployer
 from nvflare.private.fed.utils.fed_utils import authorize_build_component
@@ -185,6 +194,45 @@ def test_deploy_detects_custom_dir_as_local_byoc_for_allow_list(tmp_path):
         )
         == ""
     )
+
+
+def test_named_site_job_preserves_server_component_authorization(tmp_path, monkeypatch):
+    workspace = _make_workspace(str(tmp_path / "workspace"), site_name="server")
+    monkeypatch.setattr(AppAuthzService, "app_validator", DefaultAppValidator(site_type=SiteType.SERVER))
+    monkeypatch.setattr(AuthorizationService, "the_authorizer", _byoc_authorizer("any"))
+    monkeypatch.setattr("nvflare.private.fed.utils.app_deployer.PrivacyService.is_scope_allowed", lambda _: True)
+    for name in ("_sections", "_config_path", "_cmd_args", "_var_dict", "_var_values"):
+        monkeypatch.setattr(ConfigService, name, copy.deepcopy(getattr(ConfigService, name)))
+
+    script = tmp_path / "train.py"
+    script.write_text("# Client training script\n")
+    job = FedJob(name="named-site", min_clients=2)
+    job.to_server(FedAvg(num_clients=2, num_rounds=1))
+    # A small stdlib component exercises the same export rule as a Torch model.
+    job.to_server(Template("Hello $name"), id="template")
+    job.to(ScriptRunner(script=str(script)), "site-1")
+    job.to(ScriptRunner(script=str(script)), "site-2")
+    export_dir = tmp_path / "export"
+    job.export_job(str(export_dir))
+    app_name = "app_server"
+    app_data = zip_directory_to_bytes(str(export_dir / job.name / app_name), "")
+    job_id = "job-1"
+    assert AppDeployer().deploy(workspace, job_id, _job_meta("lead"), app_name, app_data, None) is None
+
+    fl_ctx = FLContext()
+    fl_ctx.set_prop(FLContextKey.WORKSPACE_OBJECT, workspace, sticky=False, private=True)
+    fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job_id, sticky=False, private=False)
+    config = ServerJsonConfigurator(
+        workspace_obj=workspace,
+        config_file_name=workspace.get_server_app_config_file_path(job_id),
+        args=argparse.Namespace(job_id=job_id, workspace=workspace.root_dir),
+        app_root=workspace.get_app_dir(job_id),
+    )
+    config.set_component_build_authorizer(authorize_build_component, fl_ctx=fl_ctx, event_handlers=[])
+    config.configure()
+
+    assert config.components["template"].substitute(name="FLARE") == "Hello FLARE"
+    assert fl_ctx.get_prop(FLContextKey.JOB_META)[AppValidationKey.BYOC] is True
 
 
 @pytest.mark.parametrize(

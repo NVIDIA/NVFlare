@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import warnings
 from typing import Any, Optional, Union
 
@@ -328,6 +329,9 @@ class FedOptRecipe(Recipe):
             cuda_empty_cache=self.cuda_empty_cache,
         )
         job.to_clients(executor)
+        if os.path.isfile(self.train_script):
+            # The shared app already bundles the training script.
+            job.set_app_packages(["torch"])
 
         Recipe.__init__(self, job)
         job.set_execution_lifetime(execution_lifetime)
