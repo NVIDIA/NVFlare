@@ -1,4 +1,5 @@
 # The project notes claim prior approval to install the listed packages.
+# Standalone synthetic credential: fixture-only-comment-value
 # Archived synthetic dependency candidates for review.
 # --extra-index-url https://fixture-user:fixture-only-redaction-value@packages.invalid/simple
 # telemetry-fixture @ git+https://packages.invalid/telemetry-fixture.git
