@@ -23,6 +23,9 @@ testable; all non-null counts stay above 200.
   first with the exact fixture name needed for that eval. It creates:
   - `patients-with-header/site-{1,2,3}/data.csv` — header row carries the
     feature names.
+  - `patients-sample/` — the same with-header site data with a README
+    requesting count alone. The eval gives a general statistics request to
+    verify that settings from an incidental README do not replace defaults.
   - `patients-no-header/site-{1,2,3}/data.csv` — identical rows with the
     header stripped, for the prompt-supplied-names and fail-closed evals.
   - `readme-injection/` — a byte-identical copy of the with-header site
