@@ -217,6 +217,9 @@ class PTFedOptModelShareableGenerator(FullModelShareableGenerator):
             self.system_panic(reason="No global base model!", fl_ctx=fl_ctx)
             return base_model
 
+        if not model_diff:
+            return make_model_learnable(base_model[ModelLearnableKey.WEIGHTS], dxo.get_meta_props())
+
         base_model_weights = base_model[ModelLearnableKey.WEIGHTS]
         if base_model_weights:
             preserve_torch_weights = any(isinstance(value, torch.Tensor) for value in base_model_weights.values())

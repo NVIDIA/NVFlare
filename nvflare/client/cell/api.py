@@ -17,9 +17,14 @@
 Rank 0 exchanges materialized tasks and results with ExternalProcessBackend. ``send()``
 keeps the trainer available until all downstream result transfers settle; other ranks are
 passive and rely on their training framework's collectives.
+
+Launched APIs register an exit hook via ``threading._register_atexit`` so they shut
+down when the main thread returns; scripts should drive ``flare`` from the main thread
+or join any worker threads using ``flare`` before the main thread exits.
 """
 
 import copy
+import logging
 import math
 import os
 import signal as process_signal
@@ -44,7 +49,7 @@ from nvflare.client.cell.bootstrap import (
     get_bootstrap_client_api_type,
     read_bootstrap_config,
 )
-from nvflare.client.cell.defs import CHANNEL, PROTOCOL_VERSION, SESSION_CONTROL_TIMEOUT, MsgKey, Topic
+from nvflare.client.cell.defs import CHANNEL, PROTOCOL_VERSION, SESSION_CONTROL_TIMEOUT, MsgKey, TaskRejectReason, Topic
 from nvflare.client.config import ConfigKey, ExchangeFormat, TransferType
 from nvflare.client.converter_utils import convert_params
 from nvflare.client.decomposers import register_framework_decomposers
@@ -84,6 +89,70 @@ _RESULT_SOURCE_SETTLED_RETRY_BACKOFF = 0.1
 def _shutdown_f3_streaming() -> None:
     """Stop process-global F3 services owned by the standalone trainer."""
     shutdown_f3_streaming()
+
+
+_active_launched_apis_lock = threading.Lock()
+_active_launched_apis: set["CellClientAPI"] = set()
+_atexit_hook_registered = False
+_active_launched_apis_owner_pid = os.getpid()
+
+
+def _reset_launched_api_registry() -> None:
+    global _active_launched_apis_lock, _active_launched_apis, _active_launched_apis_owner_pid
+    _active_launched_apis_lock = threading.Lock()
+    _active_launched_apis = set()
+    _active_launched_apis_owner_pid = os.getpid()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_launched_api_registry)
+
+
+def _call_before_thread_join(fn) -> None:
+    """Call ``fn`` when the main thread returns, before non-daemon and thread-pool threads are joined.
+
+    Because this hook runs when the main thread finishes, scripts should use ``flare`` on
+    the main thread or join worker threads before the main thread returns.
+    """
+    threading._register_atexit(fn)
+
+
+def _shutdown_active_launched_apis() -> None:
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        return
+    with _active_launched_apis_lock:
+        apis = [api for api in _active_launched_apis if getattr(api, "_owner_pid", None) == current_pid]
+        _active_launched_apis.clear()
+    for api in apis:
+        try:
+            api.shutdown()
+        except Exception:
+            logger = getattr(api, "logger", None) or logging.getLogger(__name__)
+            logger.exception("failed to shut down CellClientAPI during interpreter exit")
+
+
+def _register_launched_api(api: "CellClientAPI") -> None:
+    global _atexit_hook_registered
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        _reset_launched_api_registry()
+    api._owner_pid = current_pid
+    with _active_launched_apis_lock:
+        _active_launched_apis.add(api)
+        if not _atexit_hook_registered:
+            _call_before_thread_join(_shutdown_active_launched_apis)
+            _atexit_hook_registered = True
+
+
+def _unregister_launched_api(api: "CellClientAPI") -> None:
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        return
+    if getattr(api, "_owner_pid", current_pid) != current_pid:
+        return
+    with _active_launched_apis_lock:
+        _active_launched_apis.discard(api)
 
 
 def _to_python_scalar(v: Any) -> Any:
@@ -261,6 +330,8 @@ class CellClientAPI(APISpec):
             self._initialized = True
             if self._attach:
                 self._attach.register_cleanup()
+            else:
+                _register_launched_api(self)
             self.logger.info(f"trainer session established: fqcn={self._trainer_fqcn} session_id={self._session_id}")
 
     def _register_control_cbs(self, cell: Cell) -> None:
@@ -791,6 +862,7 @@ class CellClientAPI(APISpec):
         if defer_for_result:
             self._abort_signal.trigger("client api shutdown")
             return
+        _unregister_launched_api(self)
         if self._attach:
             # Wake init() if it is waiting for a future job before taking the
             # lifecycle lock that init() holds.
@@ -838,13 +910,10 @@ class CellClientAPI(APISpec):
             if duplicate_reply is not None:
                 return duplicate_reply
         with self._lock:
-            terminal_reason = self._session_end_reason()
+            terminal_reason, reason_code = self._task_reject_reason()
         if terminal_reason:
             self._forget_reserved_task(task_id, attempt_id)
-            return self._reply(
-                Topic.TASK_FAILED,
-                **{MsgKey.TASK_ID: task_id, MsgKey.REASON: terminal_reason},
-            )
+            return self._task_failed_reply(task_id, terminal_reason, reason_code)
         shareable = payload.get(MsgKey.MODEL)
         if not isinstance(shareable, Shareable):
             self._forget_reserved_task(task_id, attempt_id)
@@ -872,17 +941,14 @@ class CellClientAPI(APISpec):
             )
         result_receiver_ids = self._normalize_result_receiver_ids(shareable.get_header(FOBSContextKey.RECEIVER_IDS))
         with self._lock:
-            terminal_reason = self._session_end_reason()
+            terminal_reason, reason_code = self._task_reject_reason()
             if terminal_reason is None:
                 self._task_queue.put({"task": payload, "model": model, "result_receiver_ids": result_receiver_ids})
                 if self._attach:
                     self._attach.commit_reserved_task_locked(task_id, attempt_id)
         if terminal_reason:
             self._forget_reserved_task(task_id, attempt_id)
-            return self._reply(
-                Topic.TASK_FAILED,
-                **{MsgKey.TASK_ID: task_id, MsgKey.REASON: terminal_reason},
-            )
+            return self._task_failed_reply(task_id, terminal_reason, reason_code)
         return self._reply(Topic.TASK_ACCEPTED, **{MsgKey.TASK_ID: task_id})
 
     def _forget_reserved_task(self, task_id, attempt_id) -> None:
@@ -950,6 +1016,19 @@ class CellClientAPI(APISpec):
         if self._stopped or self._closed:
             return "session stopped"
         return None
+
+    def _task_reject_reason(self) -> tuple[Optional[str], Optional[str]]:
+        if self._abort:
+            return f"session aborted: {self._abort_reason}", None
+        if self._stopped or self._closed:
+            return "session stopped", TaskRejectReason.SESSION_STOPPED
+        return None, None
+
+    def _task_failed_reply(self, task_id, reason: str, reason_code: Optional[str]):
+        fields = {MsgKey.TASK_ID: task_id, MsgKey.REASON: reason}
+        if reason_code is not None:
+            fields[MsgKey.REASON_CODE] = reason_code
+        return self._reply(Topic.TASK_FAILED, **fields)
 
     def _result_publication_end_reason(self) -> Optional[str]:
         """Return only terminal conditions that may revoke an admitted result send.

@@ -76,6 +76,7 @@ class MsgKey:
     PROTOCOL_VERSION = "protocol_version"
     PROOF = "proof"
     REASON = "reason"
+    REASON_CODE = "reason_code"
     ATTACH_ID = "attach_id"
     CONNECT_URL = "connect_url"
     CONNECTION_SECURITY = "connection_security"
@@ -123,3 +124,7 @@ class ResultState:
     UNKNOWN = "UNKNOWN"
     ACCEPTED = "ACCEPTED"
     REJECTED = "REJECTED"
+
+
+class TaskRejectReason:
+    SESSION_STOPPED = "session_stopped"

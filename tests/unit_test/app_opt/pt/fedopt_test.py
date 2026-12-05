@@ -116,3 +116,22 @@ def test_fedopt_numpy_buffer_update_falls_back_to_model_state_when_base_weights_
 
     assert isinstance(weights["offset"], np.ndarray)
     assert np.allclose(weights["offset"], model_state["offset"].numpy() + model_diff["offset"])
+
+
+def test_fedopt_empty_model_diff_preserves_base_weights_and_skips_step():
+    model = SimpleModel()
+    generator = _make_generator(model)
+    generator.lr_scheduler = torch.optim.lr_scheduler.StepLR(generator.optimizer, step_size=1, gamma=0.5)
+
+    fl_ctx = FLContext()
+    base_weights = {name: value.detach().clone() + 2.0 for name, value in model.state_dict().items()}
+    fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base_weights, {}), private=True, sticky=True)
+    fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 1, private=True, sticky=False)
+
+    shareable = DXO(data_kind=DataKind.WEIGHT_DIFF, data={}).to_shareable()
+    learnable = generator.shareable_to_learnable(shareable, fl_ctx)
+    weights = learnable[ModelLearnableKey.WEIGHTS]
+
+    assert generator.lr_scheduler.last_epoch == 0
+    for name, value in base_weights.items():
+        assert torch.allclose(weights[name], value)
