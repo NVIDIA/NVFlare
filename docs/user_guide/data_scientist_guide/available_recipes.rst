@@ -80,7 +80,7 @@ below.
    * - ``svm-sklearn``
      - Constructor
    * - ``fedce-pt``
-     - Use job lifetime; previous local model and score history are not restored between workers
+     - Client config. The training program must checkpoint FedCE client state as described below.
    * - ``fedavg-tf``, ``fedopt-tf``
      - Client config
    * - ``lr``
@@ -122,6 +122,15 @@ with an ``input`` path for the last successfully committed local checkpoint
 (``None`` initially) and an ``output`` path for the new candidate checkpoint.
 The runtime promotes the candidate on successful local task completion. The
 server still supplies the global model for the next training task.
+
+With FedCE and ``execution_lifetime="task"``, each new worker runs the Python
+training program supplied as ``train_script``. Before computing the next
+contribution score, that program must restore the client's previous locally
+trained model and its history of minus-model validation scores from the checkpoint
+``input`` file. It must save the updated state to the checkpoint ``output`` file
+for the next task, including optimizer and random-number state when training
+depends on them. The shipped FedCE prostate research example implements this
+checkpoint contract and uses job lifetime by default.
 
 See the :github_nvflare_link:`PyTorch hello-world client
 <examples/hello-world/hello-pt/client.py>` for an example using native PyTorch

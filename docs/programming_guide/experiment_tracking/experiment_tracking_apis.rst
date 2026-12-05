@@ -42,8 +42,9 @@ Here are the APIs:
 .. code-block:: python
 
   class TBWriter(LogWriter):
-    def add_scalar(self, tag: str, scalar: float, global_step: Optional[int] = None, **kwargs):
-    def add_scalars(self, tag: str, scalars: dict, global_step: Optional[int] = None, **kwargs):
+    def add_scalar(self, tag, scalar_value, global_step=None, walltime=None,
+                   new_style=False, double_precision=False, **kwargs):
+    def add_scalars(self, main_tag, tag_scalar_dict, global_step=None, walltime=None, **kwargs):
 
 
   class WandBWriter(LogWriter):
@@ -59,6 +60,32 @@ Here are the APIs:
       def set_tag(self, key: str, tag: any) -> None:
       def set_tags(self, tags: dict) -> None:
 
+
+``TBWriter`` and ``nvflare.client.tracking.SummaryWriter`` accept the PyTorch
+TensorBoard scalar argument names and positional order shown above. Existing
+FLARE keywords remain supported: ``scalar`` for ``scalar_value``, and ``tag`` /
+``scalars`` for ``main_tag`` / ``tag_scalar_dict``. Supplying both an argument and
+its legacy alias raises ``TypeError``. The writers also validate scalar options
+before sending a record: ``walltime`` must be ``None`` or a real numeric scalar
+(booleans are rejected), and ``new_style`` / ``double_precision`` must be booleans.
+Real numeric timestamps, including NumPy integer and floating-point scalars and
+``decimal.Decimal`` values, are converted to Python ``float`` values for transport.
+Invalid option types raise ``TypeError`` in the calling process.
+Explicit ``False`` format flags and ``walltime=None`` are preserved in analytics
+records. Omitted options remain absent so custom receivers can apply their own
+defaults.
+
+With ``TBAnalyticsReceiver``, ``walltime`` overrides the event timestamp in
+seconds since the epoch. For ``add_scalar``, ``new_style=True`` writes a tensor
+summary; adding ``double_precision=True`` stores that tensor as float64.
+``double_precision`` has no effect when ``new_style=False``. The writers'
+``flush()`` methods are compatibility no-ops; the receiver flushes and closes its
+event files when the run ends.
+
+For records from generic logging APIs or older senders, ``TBAnalyticsReceiver``
+validates each incoming scalar option independently. An invalid option produces a
+warning and uses its default, so invalid timestamp metadata does not drop the
+metric or discard valid formatting options.
 
 After you've modified the training code, you can use the NVFlare's job configuration to configure the system to stream the logs appropriately.
 
