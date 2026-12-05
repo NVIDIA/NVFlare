@@ -144,6 +144,67 @@ handle evaluation-only tasks. Cross-site evaluation that asks clients to submit
 their previous local models is unsupported with task lifetime; use job lifetime
 for that workflow. See :ref:`recipe_api` for evaluation helpers.
 
+.. _task_result_callbacks:
+
+Task Result Callbacks
+---------------------
+
+PyTorch task-lifetime results are concrete tensors by default. Existing result-event
+callbacks continue to read and edit tensors without additional declarations.
+
+For a task-lifetime recipe, explicitly enable disk-backed PyTorch result upload
+with this client configuration before exporting the job:
+
+.. code-block:: python
+
+    recipe.add_client_config({"enable_task_result_disk_offload": True})
+
+The equivalent top-level client JSON field is
+``"enable_task_result_disk_offload": true``. It defaults to ``false`` and is
+independent of server-side ``enable_tensor_disk_offload``. On the optimized path,
+the resident Client Job (CJ) uploads saved tensor bytes and its result callbacks
+receive local file references. Training scripts still use ordinary tensors, and
+the receiver gets the same tensor values, shapes and dtypes.
+
+**Before opting in with custom client components:** if a resident callback reads
+or edits tensor values, add ``requires_materialized_task_result(task_name)`` to
+that component and return ``True`` for every task whose result it consumes.
+NVFlare queries this method before execution. For example, an existing CJ
+component that scales a training result's ``weight`` tensor can declare:
+
+.. code-block:: python
+
+    from nvflare.apis.dxo import from_shareable
+    from nvflare.apis.event_type import EventType
+    from nvflare.apis.fl_component import FLComponent
+    from nvflare.apis.fl_constant import FLContextKey, ReturnCode
+
+    class ScaleTrainingResult(FLComponent):
+        def requires_materialized_task_result(self, task_name):
+            return task_name == "train"
+
+        def handle_event(self, event_type, fl_ctx):
+            if event_type != EventType.AFTER_TASK_EXECUTION:
+                return
+            if fl_ctx.get_prop(FLContextKey.TASK_NAME) != "train":
+                return
+            result = fl_ctx.get_prop(FLContextKey.TASK_RESULT)
+            if result.get_return_code() == ReturnCode.OK:
+                from_shareable(result).data["weight"].mul_(0.5)
+
+This opts the matching tasks into concrete mapped tensors; callback edits are
+included in the upload. Configured job result filters and site privacy result
+filters receive concrete tensors automatically and need no additional hook.
+Components that only forward results or inspect ordinary result metadata can
+retain the default disk-backed upload behavior.
+
+On the optimized path, do not use a callback exception to reject a result:
+event-dispatch errors are logged and do not guarantee a task failure. Without the declaration, tensor
+operations on a file reference can fail and leave an unedited result to upload.
+Prefer a configured result filter for result transformations. Requesting
+concrete tensors can restore model-sized mapped memory in CJ, so declare only
+the tasks that need it.
+
 Fed Task
 ==============
 
