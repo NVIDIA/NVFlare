@@ -184,6 +184,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
             "local_files_only": True,
             "repo_id": "org/model",
             "revision": None,
+            "token": False,
         }
     ]
     assert result["resolved_path"] == str(hub_snapshot.resolve())
@@ -213,6 +214,7 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
             "local_files_only": True,
             "repo_id": "org/model",
             "revision": None,
+            "token": False,
         }
     ]
     assert result == {
@@ -257,6 +259,7 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
             "local_files_only": False,
             "repo_id": "org/model",
             "revision": revision,
+            "token": False,
         }
     ]
     assert result == {
@@ -295,6 +298,7 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
             "local_files_only": False,
             "repo_id": "org/model",
             "revision": revision,
+            "token": False,
         }
     ]
     assert result["revision"] == revision
@@ -307,8 +311,9 @@ def test_huggingface_model_resolver_uses_public_api_for_revision_lookup(monkeypa
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def model_info(self, *, repo_id):
+        def model_info(self, *, repo_id, token):
             assert repo_id == "org/model"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -317,9 +322,10 @@ def test_huggingface_model_resolver_uses_public_api_for_revision_lookup(monkeypa
     assert module._resolve_hub_revision("org/model", "model") == revision
 
 
-def test_huggingface_model_resolver_uses_dataset_repo_type_for_cache_only_lookup(monkeypatch, tmp_path, capsys):
+def test_huggingface_model_resolver_preserves_dataset_cache_revision(monkeypatch, tmp_path, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
-    dataset_snapshot = tmp_path / "datasets--org--data" / "snapshots" / ("d" * 40)
+    revision = "d" * 40
+    dataset_snapshot = tmp_path / "datasets--org--data" / "snapshots" / revision
     dataset_snapshot.mkdir(parents=True)
     calls = []
 
@@ -332,7 +338,7 @@ def test_huggingface_model_resolver_uses_dataset_repo_type_for_cache_only_lookup
 
     monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, _CacheMiss))
 
-    assert module.main(["--source", "hub", "--repo-type", "dataset", "org/data"]) == 0
+    assert module.main(["--source", "hub", "--repo-type", "dataset", "--revision", revision, "org/data"]) == 0
     result = json.loads(capsys.readouterr().out)
 
     assert calls == [
@@ -341,10 +347,12 @@ def test_huggingface_model_resolver_uses_dataset_repo_type_for_cache_only_lookup
             "local_files_only": True,
             "repo_id": "org/data",
             "repo_type": "dataset",
-            "revision": None,
+            "revision": revision,
+            "token": False,
         }
     ]
     assert result["repo_type"] == "dataset"
+    assert result["revision"] == revision
     assert result["resolved_path"] == str(dataset_snapshot.resolve())
 
 
@@ -354,8 +362,9 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def dataset_info(self, *, repo_id):
+        def dataset_info(self, *, repo_id, token):
             assert repo_id == "org/data"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -399,6 +408,7 @@ def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorize
             "repo_id": "org/data",
             "repo_type": "dataset",
             "revision": revision,
+            "token": False,
         }
     ]
     assert result["download_authorized"] is True

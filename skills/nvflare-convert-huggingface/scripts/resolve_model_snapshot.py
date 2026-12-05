@@ -38,9 +38,9 @@ def _resolve_hub_revision(identifier: str, repo_type: str) -> str:
 
     api = HfApi()
     if repo_type == "model":
-        revision = api.model_info(repo_id=identifier).sha
+        revision = api.model_info(repo_id=identifier, token=False).sha
     elif repo_type == "dataset":
-        revision = api.dataset_info(repo_id=identifier).sha
+        revision = api.dataset_info(repo_id=identifier, token=False).sha
     else:
         raise ValueError("repo_type must be 'model' or 'dataset'")
     if not _COMMIT_SHA_RE.fullmatch(revision or ""):
@@ -111,6 +111,7 @@ def resolve_model_snapshot(
             "repo_id": identifier,
             "cache_dir": cache_dir,
             "local_files_only": not allow_download,
+            "token": False,
         }
         if repo_type != "model":
             download_args["repo_type"] = repo_type
@@ -151,8 +152,8 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--source-root",
         help="Absolute original source-project root used to resolve a relative local identifier",
     )
-    parser.add_argument("--allow-download", action="store_true", help="Permit one normal cache-aware Hub download")
-    parser.add_argument("--revision", help="Optional full Hub commit SHA; authorized downloads resolve it when omitted")
+    parser.add_argument("--allow-download", action="store_true", help="Permit one anonymous, cache-aware Hub download")
+    parser.add_argument("--revision", help="Hub revision for cache lookup or a full commit SHA for downloads")
     parser.add_argument("--cache-dir", help="Optional Hugging Face cache directory")
     parser.add_argument(
         "--repo-type",
