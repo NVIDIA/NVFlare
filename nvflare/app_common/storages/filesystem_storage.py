@@ -128,7 +128,10 @@ def _read(path: str) -> bytes:
         with open(path, "rb") as f:
             content = f.read()
     except Exception as e:
-        raise StorageException(f"failed to read content: {secure_format_exception(e)}")
+        # keep the cause so callers can tell a missing file (FileNotFoundError)
+        # apart from a read that failed for another reason, without parsing the
+        # message (which is type-only when secure logging is on)
+        raise StorageException(f"failed to read content: {secure_format_exception(e)}") from e
 
     return content
 

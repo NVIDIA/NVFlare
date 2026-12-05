@@ -180,6 +180,43 @@ class TestJobManager(unittest.TestCase):
 
         job_filter.filter_job.assert_not_called()
 
+    def test_scan_skips_job_whose_meta_read_hits_missing_file(self):
+        # get_meta checks existence and then opens the meta file. A job deleted in
+        # between passes the existence check but fails the open with
+        # FileNotFoundError, which the store wraps in a StorageException whose
+        # message reads "failed to read content: ...". That is still a vanished job
+        # (not an unreadable one), so the scan must skip it rather than abort. The
+        # wrapped message differs between secure and non-secure logging, and the
+        # skip must not depend on which one is active.
+        for detail in ("<class 'FileNotFoundError'>", "FileNotFoundError: [Errno 2] No such file or directory: 'meta'"):
+            with self.subTest(detail=detail):
+                store = mock.MagicMock()
+                store.list_objects.return_value = ["root/job-a", "root/job-b"]
+
+                def get_meta(uri):
+                    if uri.endswith("job-a"):
+                        try:
+                            raise FileNotFoundError("meta")
+                        except FileNotFoundError as fnf:
+                            raise StorageException(f"failed to read content: {detail}") from fnf
+                    return {"some": "meta"}
+
+                store.get_meta.side_effect = get_meta
+
+                scanned = []
+                job_filter = mock.MagicMock()
+
+                def filter_job(info):
+                    scanned.append(info.job_id)
+                    return True
+
+                job_filter.filter_job.side_effect = filter_job
+
+                with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+                    self.job_manager._scan(job_filter, self.fl_ctx)
+
+                assert scanned == ["job-b"]
+
     def test_set_running_status_records_canonical_start_time(self):
         store = mock.MagicMock()
 
