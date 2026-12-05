@@ -169,6 +169,7 @@ CJ_SETTLEMENT_FINALIZER = "nvflare.nvidia.com/cj-settlement"
 _CJ_LAUNCH_ANNOTATION = "nvflare.nvidia.com/cj-launch"
 CLEANUP_TIMEOUT = 60.0
 REQUEST_TIMEOUT = 10.0
+CREATE_RECONCILIATION_TIMEOUT = 60.0
 SCHEDULED_EVENT_FAILURE_MAX_AGE = 60
 
 
@@ -359,6 +360,8 @@ class K8sJobHandle(JobHandleSpec):
         self._shutdown_confirmed = False
         self._pod_cleanup_complete = False
         self._credential_delete_sent = False
+        self._credential_pending_logged = False
+        self._create_absence_deadline = None
         self._resources_released = False
         self._delete_sent = False
         self._lock = threading.RLock()
@@ -460,27 +463,36 @@ class K8sJobHandle(JobHandleSpec):
                 self.logger.warning("credential Secret UID unconfirmed; cleanup remains pending")
                 return False
             if metadata.uid == self.credential_secret_uid:
-                if self._credential_delete_sent:
-                    return False  # A finalizer may retain the Secret after an accepted DELETE.
-                try:
-                    self.api_instance.delete_namespaced_secret(
+                if not self._credential_delete_sent:
+                    try:
+                        self.api_instance.delete_namespaced_secret(
+                            name=self.credential_secret_name,
+                            namespace=self.namespace,
+                            body={"preconditions": {"uid": self.credential_secret_uid}},
+                            _request_timeout=self._request_budget(deadline),
+                        )
+                    except Exception as error:
+                        if getattr(error, "status", None) != 404:
+                            raise
+                    self._credential_delete_sent = True
+                    # Acknowledgement is not disappearance. Confirm the owned UID
+                    # is gone, leaving any same-name replacement untouched.
+                    secret = self.api_instance.read_namespaced_secret(
                         name=self.credential_secret_name,
                         namespace=self.namespace,
-                        body={"preconditions": {"uid": self.credential_secret_uid}},
                         _request_timeout=self._request_budget(deadline),
                     )
-                except Exception as error:
-                    if getattr(error, "status", None) != 404:
-                        raise
-                self._credential_delete_sent = True
-                # Acknowledgement is not disappearance. Confirm the owned UID is
-                # gone, leaving any same-name replacement untouched.
-                secret = self.api_instance.read_namespaced_secret(
-                    name=self.credential_secret_name,
-                    namespace=self.namespace,
-                    _request_timeout=self._request_budget(deadline),
-                )
                 if secret.metadata.uid == self.credential_secret_uid:
+                    if not self._credential_pending_logged:
+                        self.logger.warning(
+                            "job %s credential Secret %s/%s UID %s: still present after DELETE; "
+                            "cleanup remains pending; check Secret finalizers",
+                            self.job_id,
+                            self.namespace,
+                            self.credential_secret_name,
+                            self.credential_secret_uid,
+                        )
+                        self._credential_pending_logged = True
                     return False
         except Exception as error:
             if getattr(error, "status", None) != 404:
@@ -652,13 +664,18 @@ class K8sJobHandle(JobHandleSpec):
         self._last_observed_running = False
         from kubernetes.client.rest import ApiException
 
+        # An early GET can overtake the failed create and return after the window.
+        # Only a read started after it can establish this launch's absence.
+        after_create_window = (
+            self._create_absence_deadline is not None and time.monotonic() >= self._create_absence_deadline
+        )
         try:
             pod = self.api_instance.read_namespaced_pod(
                 name=self.pod_name, namespace=self.namespace, _request_timeout=self._request_budget(deadline)
             )
         except ApiException as e:
             if getattr(e, "status", None) == 404:
-                self._record_missing_pod(deadline)
+                self._record_missing_pod(deadline, after_create_window)
             else:
                 self.logger.warning(f"failed to query pod for job {self.job_id} pod {self.pod_name}: {e}")
             return None
@@ -681,6 +698,17 @@ class K8sJobHandle(JobHandleSpec):
                 if self.task_owner is not None:
                     self.task_owner.attach_cj(self.pod_name, uid)
                 self.pod_uid = uid
+                self._create_absence_deadline = None
+            elif (
+                isinstance(uid, str)
+                and uid
+                and (annotations is None or isinstance(annotations, dict))
+                and (annotations or {}).get(_CJ_LAUNCH_ANNOTATION) != self._launch_id
+            ):
+                # A foreign Pod is evidence only about this launch's absence;
+                # it grants no authority to mutate that Pod.
+                self._record_missing_pod(deadline, after_create_window)
+                return None
         if not self.pod_uid or getattr(getattr(pod, "metadata", None), "uid", None) != self.pod_uid:
             if self._shutdown_confirmed:
                 # The original UID was observed stopped and its record is gone.
@@ -698,7 +726,19 @@ class K8sJobHandle(JobHandleSpec):
         self._record_shutdown_evidence(pod)
         return pod
 
-    def _record_missing_pod(self, deadline=None):
+    def _record_missing_pod(self, deadline=None, after_create_window=False):
+        if after_create_window and self._create_absence_deadline is not None and self.pod_uid is None:
+            self._request_budget(deadline)
+            self._create_absence_deadline = None
+            self._shutdown_confirmed = True
+            self.logger.warning(
+                "job %s Pod %s/%s launch %s: no matching Pod after the create reconciliation window; "
+                "finishing launch-failure cleanup. A Pod appearing later requires operator reconciliation",
+                self.job_id,
+                self.namespace,
+                self.pod_name,
+                self._launch_id,
+            )
         if not self._shutdown_confirmed:
             return
         if self.terminal_state is None:
@@ -1406,9 +1446,9 @@ class K8sJobLauncher(JobLauncherSpec):
             if credential_secret_name:
                 self._own_credential_secret(credential_secret_name, pod_name, created_pod)
         except Exception as e:
-            # A transport/5xx error can hide a successful create. Keep its
-            # workspace fenced; a later empty read is not proof it never ran.
-            rejected = getattr(e, "status", None) in {400, 401, 403, 404, 405, 413, 415, 422, 429}
+            # A transport/5xx error can hide a successful create. Retain its
+            # owner while observing within a bounded create reconciliation window.
+            rejected = getattr(e, "status", None) in {400, 401, 403, 404, 405, 409, 413, 415, 422, 429}
             if previous is None and created_pod is None and (not pod_create_attempted or rejected):
                 for directory, device, inode in workspace_reservations:
                     self._discard_empty_workspace(directory, device, inode)
@@ -1416,6 +1456,8 @@ class K8sJobLauncher(JobLauncherSpec):
                 # Keep the same handle and resources while reconciling acceptance.
                 # This also keeps a settlement-finalized Pod reachable after a lost reply.
                 job_handle.terminal_return_code = JobReturnCode.EXCEPTION
+                if created_pod is None:
+                    job_handle._create_absence_deadline = time.monotonic() + CREATE_RECONCILIATION_TIMEOUT
                 publish_job_handle(job_handle, fl_ctx)
                 job_handle.terminate()
                 self.logger.warning("job %s: Pod creation outcome uncertain; cleanup remains owned", job_id)

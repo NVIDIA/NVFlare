@@ -714,11 +714,25 @@ exists raises ``ValueError`` and preserves the files; use a new job identity or
 complete operator cleanup before reusing that identity.
 
 A failed pre-create preparation or definitive API rejection (for example quota
-403 or invalid manifest 422) releases only the freshly reserved empty directory,
-after checking that its inode has not changed. Nonempty directories and replaced
-paths remain untouched. A transport error, server error or name conflict can
-hide an admitted Pod, so its subtree stays fenced for operator reconciliation.
-A subsequent 404 alone does not authorize deleting that fence.
+403, name conflict 409 or invalid manifest 422) releases only the freshly reserved
+empty directory, after checking that its inode has not changed. Nonempty directories
+and replaced paths remain untouched.
+
+A transport or server error during Pod creation starts a 60-second reconciliation
+window while the handle retains ownership, reservations and credentials. A matching
+launch annotation captures the admitted Pod UID and requires that Pod's shutdown
+evidence. If no UID has been captured, a successful GET **started after the window**
+that returns 404 or a foreign launch annotation closes the launch as a launch
+exception, then retries normal credential cleanup before releasing ownership.
+An early read that finishes after the window and API/network errors do not count
+as absence. Each observation attempt remains bounded and the existing parent
+monitor continues retries; the window does not restart on each attempt.
+
+This finite reconciliation policy cannot rule out arbitrarily delayed admission.
+A Pod appearing after the launch was closed requires operator reconciliation by
+launch annotation and UID. The workspace subtree remains fenced, including after
+post-window absence, so a new launch cannot reuse it automatically. A timeout or
+404 never establishes shutdown of a Pod whose UID was already captured.
 
 Persistent files and CJ resume
 ------------------------------

@@ -3377,17 +3377,24 @@ spec:
     # -- create_namespaced_pod failure paths ----------------------------------
 
     def test_network_error_on_create_retains_handle_and_resources(self):
-        """A lost reply cannot prove that the Pod was never created."""
+        """Retain a lost create reply initially, then reconcile a never-admitted launch."""
         patches = _make_k8s_launcher_patches()
         launcher, mock_api = self._setup(patches)
         mock_api.create_namespaced_pod.side_effect = ConnectionError("network unreachable")
         try:
-            handle = launcher.launch_job(_make_launch_job_meta(), _make_launch_fl_ctx())
-            assert isinstance(handle, K8sJobHandle)
-            assert handle.terminal_state is None
-            assert handle.poll() == JobReturnCode.UNKNOWN
-            assert handle.terminal_return_code == JobReturnCode.EXCEPTION
-            self.mock_transfer.remove_job.assert_not_called()
+            with _launcher_clock() as clock:
+                handle = launcher.launch_job(_make_launch_job_meta(), _make_launch_fl_ctx())
+                assert isinstance(handle, K8sJobHandle)
+                assert handle.terminal_state is None
+                assert handle.poll() == JobReturnCode.UNKNOWN
+                assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+                self.mock_transfer.remove_job.assert_not_called()
+                mock_api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+                mock_api.read_namespaced_secret.side_effect = _FakeApiException(status=404)
+                clock.now = 60
+                handle.wait()
+                assert handle.poll() == JobReturnCode.EXCEPTION
+                self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
         finally:
             _exit_patches(patches)
 
@@ -4391,7 +4398,7 @@ def _launcher_clock(on_sleep=None):
         yield clock
 
 
-def _monitor_cj(handle, tmp_path, on_pending=None):
+def _monitor_cj(handle, tmp_path, on_pending=None, allocated_resource=None, resource_manager=None):
     """Run CP's CJ monitor to completion; return the replacement launches and the reported outcome."""
     from nvflare.apis.job_launcher_spec import JobHandleSpec
     from nvflare.private.fed.client.client_executor import (
@@ -4425,7 +4432,9 @@ def _monitor_cj(handle, tmp_path, on_pending=None):
         state.wake.wait.side_effect = lambda _interval: on_pending(executor)
         executor.run_processes["job-1"][_RUN_STATE_KEY] = state
     # An abrupt CJ exit leaves no process.rc in CP's separate private workspace.
-    executor._wait_child_process_finish(client, "job-1", None, None, None, str(tmp_path / "cp"), ctx)
+    executor._wait_child_process_finish(
+        client, "job-1", allocated_resource, None, resource_manager, str(tmp_path / "cp"), ctx
+    )
     assert not executor.run_processes
     assert ctx.get_prop(FLContextKey.JOB_RESTART_HANDLE) is None
     return executor._launch_job.call_count, client.send_request_before_shutdown.call_args.kwargs["request"].payload
@@ -5431,7 +5440,7 @@ def test_server_abort_keeps_real_cj_registration_until_late_settlement(tmp_path,
     api.delete_namespaced_secret.assert_called_once()
 
 
-@pytest.mark.parametrize("create_status", [403, 422, 429])
+@pytest.mark.parametrize("create_status", [403, 409, 422, 429])
 @pytest.mark.parametrize("cleanup_operation", ["read", "delete"])
 @pytest.mark.parametrize("cleanup_error", [_FakeApiException(status=503), ConnectionError("API outage")])
 def test_rejected_cj_create_retains_credential_cleanup_until_api_recovers(
@@ -5563,7 +5572,7 @@ def test_rejected_cj_create_accepts_confirmed_missing_credentials(tmp_path, monk
 
 
 @pytest.mark.parametrize("settlement", ["missing", "replacement-secret"])
-def test_credential_secret_delete_waits_for_owned_uid_disappearance(tmp_path, settlement):
+def test_credential_secret_delete_waits_for_owned_uid_disappearance(tmp_path, settlement, caplog):
     handle = _initialized_cj(tmp_path)
     owner = handle.task_owner = Mock()
     transfer = handle.workspace_transfer = Mock()
@@ -5581,6 +5590,9 @@ def test_credential_secret_delete_waits_for_owned_uid_disappearance(tmp_path, se
     owner.release.assert_not_called()
     transfer.remove_job.assert_not_called()
     api.delete_namespaced_secret.assert_called_once()
+    assert "credential Secret default/job-credentials UID secret-uid" in caplog.text
+    assert "still present after DELETE" in caplog.text
+    assert "finalizers" in caplog.text
     # An unavailable verification GET must also retain the identity.
     api.read_namespaced_secret.side_effect = _FakeApiException(status=503)
     assert handle.poll() == JobReturnCode.UNKNOWN
@@ -5593,6 +5605,7 @@ def test_credential_secret_delete_waits_for_owned_uid_disappearance(tmp_path, se
         secret.metadata.uid = "replacement-secret"
     handle.wait()
     assert handle.poll() == JobReturnCode.SUCCESS
+    assert caplog.text.count("still present after DELETE") == 1
     owner.release.assert_called_once()
     transfer.remove_job.assert_called_once_with("job-1")
     api.delete_namespaced_secret.assert_called_once_with(
@@ -5705,3 +5718,238 @@ def test_observation_budget_reaches_startup_diagnosis_and_cancellation(diagnosis
     handle.wait()
     assert handle.poll() == JobReturnCode.EXCEPTION
     owner.release.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "create_error", [_FakeApiException(status=500), _FakeApiException(status=503), ConnectionError()]
+)
+@pytest.mark.parametrize("observation", ["missing", "foreign"])
+def test_uncertain_cj_create_settles_absence_then_retries_credentials(
+    tmp_path, monkeypatch, create_error, observation, caplog
+):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = create_error
+    published = []
+    context.set_prop(FLContextKey.JOB_HANDLE_CALLBACK, published.append, private=True, sticky=False)
+    with _launcher_clock() as clock:
+        handle, service, transfer = _launch_cp_job(launcher, meta, context)
+        owner = service.get_or_create.return_value.add_job.return_value
+        workspace_transfer = transfer.get_or_create.return_value
+        if observation == "missing":
+            api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+        else:
+            api.read_namespaced_pod.return_value = SimpleNamespace(
+                metadata=SimpleNamespace(uid="foreign-pod", annotations={"nvflare.nvidia.com/cj-launch": "other"})
+            )
+        clock.now = 59
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert published == [handle]
+        assert handle.pod_uid is None
+        owner.release.assert_not_called()
+        workspace_transfer.remove_job.assert_not_called()
+        api.delete_namespaced_secret.assert_not_called()
+
+        # A fresh absence observation after the window permits credential cleanup,
+        # but an outage during that cleanup must still retain the original owner.
+        clock.now = 60
+        api.delete_namespaced_secret.side_effect = ConnectionError()
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.credential_secret_uid == "cred-uid"
+        owner.release.assert_not_called()
+        workspace_transfer.remove_job.assert_not_called()
+        api.delete_namespaced_secret.assert_called_once_with(
+            name="cj-credentials", namespace="site", body={"preconditions": {"uid": "cred-uid"}}, _request_timeout=10.0
+        )
+        api.delete_namespaced_secret.side_effect = None
+        handle.wait()
+        assert handle.poll() == JobReturnCode.EXCEPTION
+        owner.release.assert_called_once()
+        workspace_transfer.remove_job.assert_called_once_with(_TASK_JOB_ID)
+        assert os.path.isdir(handle.workspace_reservation[0])
+        assert f"launch {handle._launch_id}: no matching Pod" in caplog.text
+        api.delete_namespaced_pod.assert_not_called()
+        api.patch_namespaced_pod.assert_not_called()
+        api.create_namespaced_pod.assert_called_once()
+
+
+def test_conflicting_cj_create_rejects_without_touching_foreign_pod(tmp_path, monkeypatch):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = _FakeApiException(status=409)
+    api.read_namespaced_pod.return_value = SimpleNamespace(metadata=SimpleNamespace(uid="foreign", annotations={}))
+    handle, service, transfer = _launch_cp_job(launcher, meta, context)
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    assert handle.pod_uid is None
+    service.get_or_create.return_value.add_job.return_value.release.assert_called_once()
+    transfer.get_or_create.return_value.remove_job.assert_called_once_with(_TASK_JOB_ID)
+    api.read_namespaced_pod.assert_not_called()
+    api.delete_namespaced_pod.assert_not_called()
+    api.patch_namespaced_pod.assert_not_called()
+
+
+@pytest.mark.parametrize("observation", ["missing", "foreign"])
+def test_uncertain_create_does_not_use_absence_read_started_before_window(tmp_path, monkeypatch, observation):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = ConnectionError()
+    with _launcher_clock() as clock:
+        handle, service, _ = _launch_cp_job(launcher, meta, context)
+        owner = service.get_or_create.return_value.add_job.return_value
+
+        def read(**_kwargs):
+            clock.now = 61
+            if observation == "missing":
+                raise _FakeApiException(status=404)
+            return SimpleNamespace(metadata=SimpleNamespace(uid="foreign", annotations=None))
+
+        api.read_namespaced_pod.side_effect = read
+        clock.now = 59
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        owner.release.assert_not_called()
+        api.delete_namespaced_secret.assert_not_called()
+        assert handle.poll() == JobReturnCode.EXCEPTION
+        owner.release.assert_called_once()
+
+
+@pytest.mark.parametrize("read_error", [_FakeApiException(status=503), ConnectionError()])
+def test_uncertain_create_requires_successful_post_window_absence_read(tmp_path, monkeypatch, read_error):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = ConnectionError()
+    with _launcher_clock() as clock:
+        handle, service, _ = _launch_cp_job(launcher, meta, context)
+        owner = service.get_or_create.return_value.add_job.return_value
+        clock.now = 3600
+        api.read_namespaced_pod.side_effect = read_error
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        owner.release.assert_not_called()
+        api.delete_namespaced_secret.assert_not_called()
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+        assert handle.poll() == JobReturnCode.EXCEPTION
+        owner.release.assert_called_once()
+
+
+@pytest.mark.parametrize("observation", ["missing", "foreign"])
+def test_create_absence_observation_cannot_exceed_wait_deadline(tmp_path, monkeypatch, observation):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = ConnectionError()
+    with _launcher_clock() as clock:
+        handle, service, _ = _launch_cp_job(launcher, meta, context)
+        owner = service.get_or_create.return_value.add_job.return_value
+
+        def late_read(**_kwargs):
+            clock.now = 121
+            if observation == "missing":
+                raise _FakeApiException(status=404)
+            return SimpleNamespace(metadata=SimpleNamespace(uid="foreign", annotations={}))
+
+        clock.now = 60
+        api.read_namespaced_pod.side_effect = late_read
+        with pytest.raises(TimeoutError):
+            handle.wait()
+        owner.release.assert_not_called()
+        api.delete_namespaced_secret.assert_not_called()
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+        assert handle.poll() == JobReturnCode.EXCEPTION
+        owner.release.assert_called_once()
+
+
+@pytest.mark.parametrize("appears_at", [59, 61])
+def test_uncertain_create_finds_late_owned_pod_and_requires_its_shutdown(tmp_path, monkeypatch, appears_at):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = ConnectionError()
+    with _launcher_clock() as clock:
+        handle, service, _ = _launch_cp_job(launcher, meta, context)
+        owner = service.get_or_create.return_value.add_job.return_value
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        clock.now = appears_at
+        api.read_namespaced_pod.side_effect = None
+        pod = _make_pod_response(phase="Running")
+        pod.metadata.annotations = handle.get_manifest()["metadata"]["annotations"]
+        api.read_namespaced_pod.return_value = pod
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.pod_uid == pod.metadata.uid
+        owner.attach_cj.assert_called_once_with(handle.pod_name, pod.metadata.uid)
+        api.delete_namespaced_pod.assert_called_once_with(
+            name=handle.pod_name,
+            namespace="site",
+            body={"preconditions": {"uid": pod.metadata.uid}},
+            _request_timeout=10.0,
+        )
+        clock.now = 3600
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        owner.release.assert_not_called()
+        api.delete_namespaced_secret.assert_not_called()
+        api.read_namespaced_pod.side_effect = None
+        api.read_namespaced_pod.return_value = _exited_cj(handle)
+        handle.wait()
+        assert handle.poll() == JobReturnCode.EXCEPTION
+        owner.release.assert_called_once()
+
+
+def test_cp_monitor_retires_never_admitted_cj_after_create_window(tmp_path, monkeypatch):
+    from nvflare.private.defs import JobOutcomeMsgKey
+
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = ConnectionError()
+    api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    resource_manager = Mock()
+    allocation = {"num_of_gpus": 1}
+    with _launcher_clock():
+        handle, service, transfer = _launch_cp_job(launcher, meta, context)
+        owner = service.get_or_create.return_value.add_job.return_value
+        pending = []
+
+        def observe_pending(executor):
+            pending.append(True)
+            assert executor.run_processes["job-1"][RunProcessKey.JOB_HANDLE] is handle
+            owner.release.assert_not_called()
+            resource_manager.free_resources.assert_not_called()
+
+        launches, outcome = _monitor_cj(
+            handle,
+            tmp_path,
+            on_pending=observe_pending,
+            allocated_resource=allocation,
+            resource_manager=resource_manager,
+        )
+    assert pending == [True]
+    assert launches == 0
+    assert outcome[JobOutcomeMsgKey.CODE] == JobReturnCode.EXCEPTION
+    owner.release.assert_called_once()
+    resource_manager.free_resources.assert_called_once()
+    assert resource_manager.free_resources.call_args.kwargs["resources"] is allocation
+    transfer.get_or_create.return_value.remove_job.assert_called_once_with(_TASK_JOB_ID)
+
+
+def test_server_monitor_retires_never_admitted_job_after_abort(tmp_path, monkeypatch):
+    from nvflare.private.fed.server.server_engine import ServerEngine
+
+    isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = _FakeApiException(status=503)
+    api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    with _launcher_clock():
+        handle, service, _ = _launch_cp_job(launcher, meta, context)
+        owner = service.get_or_create.return_value.add_job.return_value
+        engine = ServerEngine.__new__(ServerEngine)
+        engine.lock = __import__("threading").Lock()
+        engine.logger = Mock()
+        engine.engine_info = Mock()
+        engine.exception_run_processes = {}
+        info = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}
+        engine.run_processes = {"job-1": info}
+        engine._remove_run_processes("job-1", max_wait=0)
+        assert engine.run_processes["job-1"] is info
+        engine.wait_for_complete(str(tmp_path), "job-1", handle)
+    assert "job-1" not in engine.run_processes
+    assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == JobReturnCode.EXCEPTION
+    owner.release.assert_called_once()
+    api.delete_namespaced_pod.assert_not_called()
