@@ -184,3 +184,83 @@ class TestJobManager(unittest.TestCase):
 
         meta = store.update_meta.call_args.kwargs["meta"]
         assert meta == {JobMetaKey.STATUS.value: RunStatus.FINISHED_ABNORMAL.value}
+
+    def test_scan_skips_job_deleted_before_meta_read(self):
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["jobs/gone", "jobs/valid"]
+        valid_meta = {
+            JobMetaKey.JOB_ID.value: "valid",
+            JobMetaKey.JOB_NAME.value: "valid_job",
+            JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value,
+            JobMetaKey.MIN_CLIENTS.value: 1,
+            JobMetaKey.MANDATORY_CLIENTS.value: [],
+            JobMetaKey.RESOURCE_SPEC.value: {},
+            JobMetaKey.DEPLOY_MAP.value: {"app": ["@ALL"]},
+            JobMetaKey.SUBMIT_TIME.value: 0.0,
+        }
+        store.get_meta.side_effect = [
+            StorageException("object jobs/gone does not exist"),
+            valid_meta,
+        ]
+        store.object_exists.return_value = False
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            self.job_manager.log_debug = mock.MagicMock()
+            jobs = self.job_manager.get_jobs_to_schedule(self.fl_ctx)
+
+        assert [job.job_id for job in jobs] == ["valid"]
+
+    def test_scan_propagates_storage_error_when_job_still_exists(self):
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["jobs/corrupt"]
+        store.get_meta.side_effect = StorageException("permission denied")
+        store.object_exists.return_value = True
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            with self.assertRaises(StorageException):
+                self.job_manager.get_jobs_to_schedule(self.fl_ctx)
+
+    def test_get_all_jobs_raises_when_listed_job_is_incomplete(self):
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["jobs/incomplete"]
+        store.get_meta.side_effect = StorageException("missing metadata")
+        # Even if object_exists returns False (e.g., archive missing while study meta remains),
+        # non-scheduling scans must still surface the storage error.
+        store.object_exists.return_value = False
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            with self.assertRaises(StorageException):
+                self.job_manager.get_all_jobs(self.fl_ctx)
+
+    def test_scan_preserves_storage_exception_when_object_exists_not_implemented(self):
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["jobs/unreadable"]
+        store.get_meta.side_effect = StorageException("read failed")
+        store.object_exists.side_effect = NotImplementedError()
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            with self.assertRaisesRegex(StorageException, "read failed"):
+                self.job_manager.get_jobs_to_schedule(self.fl_ctx)
+
+    def test_scan_skip_deleted_job_uses_secure_format_exception(self):
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["jobs/gone"]
+        err = StorageException("sensitive raw storage path /tmp/secret")
+        store.get_meta.side_effect = err
+        store.object_exists.return_value = False
+
+        with (
+            mock.patch.object(self.job_manager, "_get_job_store", return_value=store),
+            mock.patch(
+                "nvflare.apis.impl.job_def_manager.secure_format_exception",
+                return_value="REDACTED",
+            ) as mock_fmt,
+        ):
+            self.job_manager.log_debug = mock.MagicMock()
+            jobs = self.job_manager.get_jobs_to_schedule(self.fl_ctx)
+
+        assert jobs == []
+        mock_fmt.assert_called_once_with(err)
+        logged_msg = self.job_manager.log_debug.call_args[0][1]
+        assert "REDACTED" in logged_msg
+        assert "sensitive raw storage path" not in logged_msg
