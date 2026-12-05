@@ -1213,6 +1213,7 @@ class K8sJobLauncher(JobLauncherSpec):
             except AttributeError:
                 c = Configuration()
                 c.assert_hostname = False
+            c.retries = 0
             Configuration.set_default(c)
             self.core_v1 = core_v1_api.CoreV1Api()
         site_name = fl_ctx.get_identity_name()
@@ -1463,6 +1464,8 @@ class K8sJobLauncher(JobLauncherSpec):
                 self.logger.warning("job %s: Pod creation outcome uncertain; cleanup remains owned", job_id)
                 return job_handle
             if "job_handle" in locals():
+                if creating_credentials and rejected:
+                    job_handle.credential_secret_name = None
                 # No runtime was admitted, but credential cleanup is still owned.
                 # Publish before cleanup so the parent can retain/retry this handle.
                 job_handle._shutdown_confirmed = True

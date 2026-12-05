@@ -1915,6 +1915,17 @@ class TestK8sJobLauncherLaunchJob:
         finally:
             _exit_patches(patches)
 
+    def test_request_timeout_is_not_multiplied_by_sdk_transport_retries(self):
+        patches = _make_k8s_launcher_patches()
+        patches.append(patch.object(_k8s_client, "Configuration"))
+        launcher, mock_api = self._setup(patches)
+        self._prime_running(mock_api)
+        try:
+            launcher.launch_job(_make_launch_job_meta(), _make_launch_fl_ctx())
+            assert _k8s_client.Configuration.set_default.call_args.args[0].retries == 0
+        finally:
+            _exit_patches(patches)
+
     def test_handle_preserves_job_id_and_tracks_pod_name(self):
         patches = _make_k8s_launcher_patches()
         launcher, mock_api = self._setup(patches)
@@ -3798,6 +3809,33 @@ class TestK8sCredentialTransport:
             assert _EXPECTED_CRED_SECRET_NAME not in caplog.text
             assert "failed to launch job" in caplog.text
             assert ("HTTP 500" if getattr(create_error, "status", None) else "ConnectionError") in caplog.text
+        finally:
+            _exit_patches(patches)
+
+    @pytest.mark.parametrize(("create_status", "replace_status"), [(403, None), (422, None), (409, 403)])
+    def test_rejected_secret_write_fails_launch_without_pending_credential_cleanup(self, create_status, replace_status):
+        patches = _make_k8s_launcher_patches()
+        launcher, api = self._setup(patches)
+
+        def create_secret(namespace, body):
+            if body["metadata"]["name"] == _EXPECTED_CRED_SECRET_NAME:
+                raise _FakeApiException(create_status)
+            return SimpleNamespace(metadata=SimpleNamespace(uid="startup-secret"))
+
+        api.create_namespaced_secret.side_effect = create_secret
+        api.replace_namespaced_secret.side_effect = _FakeApiException(replace_status)
+        api.read_namespaced_secret.side_effect = _FakeApiException(status=403)
+        context = _make_cred_fl_ctx()
+        published = []
+        context.set_prop(FLContextKey.JOB_HANDLE_CALLBACK, published.append, private=True, sticky=False)
+        try:
+            handle = launcher.launch_job(_make_launch_job_meta(), context)
+            assert published == [handle]
+            assert handle.poll() == JobReturnCode.EXCEPTION
+            api.create_namespaced_pod.assert_not_called()
+            api.read_namespaced_secret.assert_not_called()
+            api.delete_namespaced_secret.assert_not_called()
+            self.mock_transfer.remove_job.assert_called_once_with(_JOB_UUID)
         finally:
             _exit_patches(patches)
 
