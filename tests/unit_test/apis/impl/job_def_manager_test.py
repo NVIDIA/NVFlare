@@ -130,6 +130,35 @@ class TestJobManager(unittest.TestCase):
             content = self.job_manager.get_content(meta, self.fl_ctx)
             assert content == data
 
+    def test_scan_skips_job_deleted_after_listing(self):
+        # A queued job can be deleted between list_objects and the per-job get_meta
+        # read (an ordinary admin delete_job). The scan must skip the vanished job
+        # instead of letting StorageException abort the whole pass, which would stop
+        # job scheduling until the server restarts.
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["root/job-a", "root/job-b"]
+
+        def get_meta(uri):
+            if uri.endswith("job-a"):
+                raise StorageException("job-a was deleted")
+            return {"some": "meta"}
+
+        store.get_meta.side_effect = get_meta
+
+        scanned = []
+        job_filter = mock.MagicMock()
+
+        def filter_job(info):
+            scanned.append(info.job_id)
+            return True
+
+        job_filter.filter_job.side_effect = filter_job
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            self.job_manager._scan(job_filter, self.fl_ctx)
+
+        assert scanned == ["job-b"]
+
     def test_set_running_status_records_canonical_start_time(self):
         store = mock.MagicMock()
 

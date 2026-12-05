@@ -527,7 +527,14 @@ class SimpleJobDefManager(JobDefManagerSpec):
         for uri in obj_uris:
             jid = pathlib.PurePath(uri).name
             job_uri = self.job_uri(jid)
-            meta = store.get_meta(job_uri)
+            # a job listed above may be deleted before we read its meta (e.g. an
+            # admin delete_job landing between the list and this read); skip it
+            # rather than letting the error abort the whole scan
+            try:
+                meta = store.get_meta(job_uri)
+            except StorageException:
+                self.log_warning(fl_ctx, f"job {jid} disappeared during scan; skipping")
+                continue
             if meta:
                 ok = job_filter.filter_job(JobInfo(meta, jid, job_uri))
                 if not ok:
