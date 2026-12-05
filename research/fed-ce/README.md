@@ -43,10 +43,10 @@ The example uses `FedCERecipe` with `SimEnv` to run the six documented clients:
 `client_PROSTATEx`. The client training script returns model differences and uses `PTFedCEHelper` to construct
 and validate the leave-one-out model required by FedCE.
 
-Local simulation with `SimEnv` requires the default job lifetime. To use task
-lifetime on a site configured with a Kubernetes or Slurm task launcher, call
-`recipe.add_client_config({"execution_lifetime": "task"})` before exporting
-the recipe, then submit the exported job to that site.
+Local simulation with `SimEnv` requires the default job lifetime. To deploy this
+example with task lifetime, each participating client site needs a Kubernetes
+or Slurm task launcher. Call `recipe.add_client_config({"execution_lifetime": "task"})`
+before exporting the recipe, then submit the exported job to the FL server.
 
 With task lifetime, the training program saves and restores the previous local
 model, minus-model score history, Adam optimizer, and random-number state through
