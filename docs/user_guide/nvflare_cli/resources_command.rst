@@ -30,6 +30,9 @@ Commands
    # Accessible retained jobs in a study
    nvflare resources --study STUDY_NAME
 
+   # Whole-job resource usage for jobs started in October UTC
+   nvflare resources --study STUDY_NAME --since 2026-10-01 --until 2026-11-01
+
 Arguments
 ==========
 
@@ -39,6 +42,12 @@ Arguments
 - ``--site``: select one participant and show its startup capacity. Requires ``--job``.
 - ``--format json``: return structured output for automation.
 - ``--schema``: print the command schema without connecting to a server.
+- ``--since DATE_OR_TIME`` and ``--until DATE_OR_TIME`` select jobs starting at
+  or after ``--since`` and before ``--until``. Use either or both with ``--study``
+  and omit ``--job``. A date means midnight UTC. ISO timestamps accept ``Z`` or
+  offsets such as ``-04:00`` and default to UTC when no offset is given. The CLI
+  normalizes bounds to UTC and preserves fractional seconds, omitting trailing
+  zeros.
 
 Bare ``nvflare resources`` displays help; in JSON mode, a missing selector
 returns an ``INVALID_ARGS`` error envelope. Use the standard startup-kit
@@ -58,17 +67,44 @@ access, rows, totals, or coverage counts. Nonterminal jobs and jobs without a
 readable final summary do not contribute to numeric totals. The view covers
 only jobs still retained in the job store.
 
+For a bounded query, the text output adds a line under the title such as
+``Whole-job totals for jobs started at or after 2026-10-01T00:00:00+00:00 and before 2026-11-01T00:00:00+00:00.``
+If you supply only one bound, the line shows only that bound. Each matching
+job contributes its whole recorded usage, even if it finishes outside the
+period. The unbounded text layout is unchanged.
+
+Bounded queries intentionally exclude jobs with missing, invalid, or
+timezone-ambiguous start times from rows, totals, and coverage. A result of
+``Jobs: 0 found`` can therefore mean that every accessible retained job had an
+unusable start time.
+
 The default wait for resource queries is 300 seconds. A client timeout leaves
 the server's archive read running.
 
 Structured output and errors
 ============================
 
+Add ``--format json`` to read results in automation. Use
+``nvflare resources --schema`` to discover supported arguments without a server
+connection. From Python, call :ref:`Session.get_study_resources() <flare_api_resource_utilization>`
+with the same bounds.
+
 For a job, the JSON envelope contains ``data.selection`` and ``data.summary``,
 plus ``data.participant`` when ``--site`` is requested. A study envelope contains
-``data.selection`` and ``data.summary`` with its job rows and computed totals. Reports and archive
+``data.selection`` with ``study`` and ``data.summary`` with the server's report.
+The server's ``data.summary.selection`` contains ``study_name``. For bounded
+queries, both selection objects include the supplied ``since`` or ``until``
+bounds as normalized UTC strings, plus ``time_scope`` set to
+``"whole_jobs_by_start_time"``. Absent bounds are omitted. Reports and archive
 readers support only the current schema ``1.0``. The format and example files
 are described in :ref:`resource_statistics_reports`.
+
+Requests with date bounds return ``INVALID_ARGS`` in the following cases.
+
+- A bound is present without ``--study``. Add ``--study STUDY_NAME``.
+- A bound is combined with ``--job``. Omit ``--job`` to filter a study.
+- A bound is an invalid date or timestamp.
+- ``--since`` is equal to or later than ``--until``.
 
 An unknown job returns ``JOB_NOT_FOUND``. For ``JOB_NOT_FINALIZED``, retry after
 the job finishes. Using ``--site`` without ``--job`` returns ``INVALID_ARGS``.

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Plain ownership of a task worker and its validated in-memory result.
+"""Plain ownership of a task worker and its validated durable result.
 
 The trusted caller supplies bootstrap configuration and a launch request factory,
 translates its own lifecycle events, and validates receipt replies before passing
@@ -128,7 +128,8 @@ class TaskSupervisor:
     a valid application completion. There is no automatic physical retry.
 
     Default cleanup follows confirmed settlement, a decoded successful result
-    and terminal receipt/closure. Uploads use the decoded in-memory result.
+    and terminal receipt/closure. Uploads retain decoded tensors or owned local
+    file references independently of worker lifetime and artifact filenames.
     ``retain_artifacts=True`` disables payload release. Completion and
     supervisor diagnostics remain after payload release in either case.
     """

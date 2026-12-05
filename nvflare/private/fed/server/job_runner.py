@@ -57,6 +57,8 @@ from nvflare.private.fed.resource_stats.collector import assemble_participant_su
 from nvflare.private.fed.resource_stats.coordinator import (
     RESOURCE_REPORT_ACCEPTED,
     RESOURCE_REPORT_DUPLICATE,
+    RESOURCE_REPORT_NOT_PROVIDED,
+    RESOURCE_REPORT_SERVER_ERROR,
     ResourceStatsCoordinator,
 )
 from nvflare.private.fed.resource_stats.handoff import (
@@ -162,6 +164,17 @@ class JobRunner(FLComponent):
         self._job_start_locks = weakref.WeakValueDictionary()
         # SUBMITTED while deploying, DISPATCHED once committed to launch.
         self._starting_jobs: dict[str, RunStatus] = {}
+
+    def get_job_blocking_shutdown(self):
+        """Return the ID of a job that is starting, or is tracked and not aborted; None if there is none."""
+        with self._start_lock:
+            if self._starting_jobs:
+                return sorted(self._starting_jobs)[0]
+        with self.lock:
+            for job_id, job in self.running_jobs.items():
+                if not job.run_aborted:
+                    return job_id
+        return None
 
     def is_client_outcome_pending(self, job_id: str, client_name: str) -> bool:
         with self.lock:
@@ -524,7 +537,11 @@ class JobRunner(FLComponent):
         participating_clients = [c.to_dict() for c in job_clients.values() if c.name in active_sites]
         job.meta[JobMetaKey.JOB_CLIENTS] = participating_clients
         with self.lock:
-            self._pending_client_outcomes[job_id].intersection_update(active_client_sites)
+            # A client failure may already have ended outcome collection while
+            # startup was waiting for replies. Do not recreate that barrier.
+            pending = self._pending_client_outcomes.get(job_id)
+            if pending is not None:
+                pending.intersection_update(active_client_sites)
         display_sites = ",".join(active_client_sites)
 
         self.log_info(fl_ctx, f"Started run: {job_id} for clients: {display_sites}")
@@ -553,11 +570,12 @@ class JobRunner(FLComponent):
                 connected_clients=engine.client_manager.clients, participants=participants
             )
 
-            self.abort_client_run(job_id, active_client_sites_names, fl_ctx)
-
-            err = engine.abort_app_on_server(job_id)
-            if err:
-                self.log_error(fl_ctx, f"Failed to abort the server for run: {job_id}: {err}")
+            try:
+                self.abort_client_run(job_id, active_client_sites_names, fl_ctx)
+            finally:
+                err = engine.abort_app_on_server(job_id)
+                if err:
+                    self.log_error(fl_ctx, f"Failed to abort the server for run: {job_id}: {err}")
 
     def abort_client_run(self, job_id, client_sites: List[str], fl_ctx):
         """Send the abort run command to the clients
@@ -612,49 +630,63 @@ class JobRunner(FLComponent):
                 if job_id not in engine.run_processes.keys():
                     job = self.running_jobs.get(job_id)
                     if job:
-                        with engine.lock:
-                            exception_process = engine.exception_run_processes.get(job_id)
-                            server_status = self._classify_finished_job_status(exception_process)
-                        abnormal = job.run_aborted or server_status != RunStatus.FINISHED_COMPLETED
-                        with self.lock:
-                            if abnormal:
-                                self._pending_client_outcomes.pop(job_id, None)
-                                outcome_deadline = self._client_outcome_deadlines.pop(job_id, None)
-                            pending = self._pending_client_outcomes.get(job_id)
-                            if pending:
-                                now = time.monotonic()
-                                deadline = self._client_outcome_deadlines.setdefault(
-                                    job_id, now + self.client_outcome_wait_timeout
-                                )
-                                if now < deadline:
-                                    continue
-                                unresolved = sorted(pending)
-                                pending.clear()
-                            else:
-                                unresolved = None
-                        if unresolved:
-                            self.logger.warning(
-                                f"Timed out after {self.client_outcome_wait_timeout} seconds waiting for client outcomes "
-                                f"for job ({job_id}): {unresolved}. Finalizing from the server outcome."
-                            )
                         with engine.new_context() as completion_ctx:
                             completion_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job.job_id, sticky=False)
-                            finished_state = self._finished_job_states.get(job.job_id)
-                            if finished_state is None:
-                                report_deadline = None
-                                if abnormal and self.resource_stats.has_job(job_id):
-                                    grace = min(FAILED_JOB_REPORT_GRACE_TIME, self.client_outcome_wait_timeout)
-                                    report_deadline = time.monotonic() + grace
-                                    if outcome_deadline is not None:
-                                        report_deadline = min(report_deadline, outcome_deadline)
-                                if job.run_aborted:
-                                    status = RunStatus.FINISHED_ABORTED
-                                else:
-                                    status = self._get_finished_job_status(engine, job, completion_ctx)
-                                finished_state = _FinishedJobState(status=status, report_deadline=report_deadline)
-                                self._finished_job_states[job.job_id] = finished_state
+                            unresolved = None
+                            with self.lock:
+                                finished_state = self._finished_job_states.get(job_id)
+                                first_completion = finished_state is None
+                                if first_completion:
+                                    with engine.lock:
+                                        status = (
+                                            RunStatus.FINISHED_ABORTED
+                                            if job.run_aborted
+                                            else self._get_finished_job_status(engine, job, completion_ctx)
+                                        )
+                                    abnormal = status != RunStatus.FINISHED_COMPLETED
+                                    outcome_deadline = None
+                                    if abnormal:
+                                        self._pending_client_outcomes.pop(job_id, None)
+                                        outcome_deadline = self._client_outcome_deadlines.pop(job_id, None)
+                                    else:
+                                        # Preserve the existing outcome barrier. Client reports
+                                        # still resolve it, but lose verdict authority at SJ end.
+                                        pending = self._pending_client_outcomes.get(job_id)
+                                        if pending:
+                                            now = time.monotonic()
+                                            deadline = self._client_outcome_deadlines.setdefault(
+                                                job_id, now + self.client_outcome_wait_timeout
+                                            )
+                                            if now < deadline:
+                                                continue
+                                            unresolved = sorted(pending)
+                                            pending.clear()
+                                    report_deadline = None
+                                    if abnormal and self.resource_stats.has_job(job_id):
+                                        grace = min(FAILED_JOB_REPORT_GRACE_TIME, self.client_outcome_wait_timeout)
+                                        report_deadline = time.monotonic() + grace
+                                        if outcome_deadline is not None:
+                                            report_deadline = min(report_deadline, outcome_deadline)
+                                    # Select atomically with accepted aborts, before any cleanup
+                                    # RPC or statistics grace; retries cannot rewrite the verdict.
+                                    finished_state = _FinishedJobState(status=status, report_deadline=report_deadline)
+                                    self._finished_job_states[job_id] = finished_state
+                            if unresolved:
+                                self.logger.warning(
+                                    f"Timed out after {self.client_outcome_wait_timeout} seconds waiting for client outcomes "
+                                    f"for job ({job_id}): {unresolved}. Finalizing from the server outcome."
+                                )
                             status = finished_state.status
-                            # Client cancellation has started. Other jobs can finish while these reports arrive.
+                            if first_completion and status != RunStatus.FINISHED_COMPLETED and not job.run_aborted:
+                                try:
+                                    self._abort_clients_after_server_failure(engine, job, completion_ctx)
+                                except Exception as e:
+                                    self.log_exception(
+                                        completion_ctx,
+                                        f"Failed to cancel clients for job ({job_id}): {secure_format_exception(e)}",
+                                    )
+                            # Preserve the existing failed/aborted statistics grace.
+                            # Continue polling other jobs while resource reports arrive.
                             if (
                                 finished_state.report_deadline is not None
                                 and time.monotonic() < finished_state.report_deadline
@@ -753,6 +785,8 @@ class JobRunner(FLComponent):
         if run_process is None:
             return RunStatus.FINISHED_COMPLETED
 
+        if run_process.get(RunProcessKey.ABORT_REQUESTED):
+            return RunStatus.FINISHED_ABORTED
         finished = run_process.get(RunProcessKey.PROCESS_FINISHED, False)
         process_return_code = run_process.get(RunProcessKey.PROCESS_RETURN_CODE)
         if process_return_code == ProcessExitCode.INFRASTRUCTURE_ERROR:
@@ -780,17 +814,18 @@ class JobRunner(FLComponent):
         return RunStatus.FINISHED_EXECUTION_EXCEPTION
 
     def _get_finished_job_status(self, engine, job, fl_ctx):
+        return self._classify_finished_job_status(engine.exception_run_processes.get(job.job_id))
+
+    def _abort_clients_after_server_failure(self, engine, job, fl_ctx):
+        """Dispatch cleanup after the verdict is selected, without holding lifecycle locks."""
         run_process = engine.exception_run_processes.get(job.job_id)
         if run_process is not None:
             self.log_info(fl_ctx, f"Try to abort job ({job.job_id}) on clients ...")
-
-            # stop client run
-            participants: Dict[str, Client] = run_process.get(RunProcessKey.PARTICIPANTS)
+            participants = run_process.get(RunProcessKey.PARTICIPANTS, {})
             active_client_sites_names = _get_active_job_participants(
                 connected_clients=engine.client_manager.clients, participants=participants
             )
             self.abort_client_run(job.job_id, active_client_sites_names, fl_ctx)
-        return self._classify_finished_job_status(run_process)
 
     def _save_workspace(
         self, fl_ctx: FLContext, finished_state: _FinishedJobState | None = None, job_id: str | None = None
@@ -960,7 +995,11 @@ class JobRunner(FLComponent):
                     # no clients registered yet - don't try to schedule!
                     continue
 
-                approved_jobs = job_manager.get_jobs_to_schedule(fl_ctx)
+                try:
+                    approved_jobs = job_manager.get_jobs_to_schedule(fl_ctx)
+                except Exception as e:
+                    self.log_error(fl_ctx, f"Error getting jobs to schedule: {secure_format_exception(e)}")
+                    continue
                 self.log_debug(
                     fl_ctx, f"{fl_ctx.get_identity_name()} Got approved_jobs: {approved_jobs} from the job_manager"
                 )
@@ -1044,16 +1083,16 @@ class JobRunner(FLComponent):
                                 # never launch a worker process, so mark them "disabled" instead of
                                 # letting them render as "missing" for a reason the server already knows.
                                 self.resource_stats.disable_clients(job_id, failed_clients)
+                            # Persist RUNNING before completion can select and publish a
+                            # terminal verdict for a server job that has already exited.
+                            job_manager.set_status(ready_job.job_id, RunStatus.RUNNING, fl_ctx)
                             with self.lock:
                                 self.running_jobs[job_id] = ready_job
-                            job_manager.set_status(ready_job.job_id, RunStatus.RUNNING, fl_ctx)
                             self.log_info(fl_ctx, f"Job: {job_id} started to run, status changed to RUNNING.")
                         except Exception as e:
+                            startup_aborted = False
                             if job_id:
-                                with self.lock:
-                                    if job_id in self.running_jobs:
-                                        del self.running_jobs[job_id]
-                                    self._pending_client_outcomes.pop(job_id, None)
+                                startup_aborted = self._discard_failed_start(job_id, engine)
                                 try:
                                     self._stop_run(job_id, fl_ctx)
                                 except Exception as stop_error:
@@ -1080,7 +1119,11 @@ class JobRunner(FLComponent):
                                 if self._check_job_status(
                                     job_manager, ready_job.job_id, RunStatus.FINISHED_ABORTED, fl_ctx
                                 ):
-                                    job_manager.set_status(ready_job.job_id, RunStatus.FAILED_TO_RUN, fl_ctx)
+                                    job_manager.set_status(
+                                        ready_job.job_id,
+                                        RunStatus.FINISHED_ABORTED if startup_aborted else RunStatus.FAILED_TO_RUN,
+                                        fl_ctx,
+                                    )
 
                             deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
                             if deploy_detail:
@@ -1098,6 +1141,22 @@ class JobRunner(FLComponent):
             thread.join()
         else:
             self.log_error(fl_ctx, "There's no Job Manager defined. Won't be able to run the jobs.")
+
+    def _discard_failed_start(self, job_id, engine):
+        """Discard startup bookkeeping and prevent a late waiter from recreating it."""
+        with self.lock:
+            job = self.running_jobs.pop(job_id, None)
+            self._client_outcome_deadlines.pop(job_id, None)
+            self._pending_client_outcomes.pop(job_id, None)
+            with engine.lock:
+                run_process = engine.run_processes.get(job_id)
+                exception = engine.exception_run_processes.pop(job_id, None)
+                aborted = bool(job and job.run_aborted) or bool(
+                    (exception or run_process or {}).get(RunProcessKey.ABORT_REQUESTED)
+                )
+                if run_process is not None:
+                    run_process[RunProcessKey.STARTUP_FAILED] = True
+                return aborted
 
     def abort_before_start(self, job_id: str, fl_ctx: FLContext):
         """Abort before launch and return the previous status, STARTING, or JOB_NOT_FOUND."""
@@ -1227,42 +1286,75 @@ class JobRunner(FLComponent):
     def _get_all_running_jobs(job_manager, fl_ctx):
         return job_manager.get_jobs_by_status([RunStatus.RUNNING, RunStatus.DISPATCHED], fl_ctx)
 
-    def stop_run(self, job_id: str, fl_ctx: FLContext):
-        self._stop_run(job_id, fl_ctx)
-        return self.mark_run_aborted(job_id, fl_ctx)
+    @staticmethod
+    def _is_server_job_running(engine, job_id: str) -> bool:
+        """Called under engine.lock, shared with SJ status updates and process exit."""
+        run_process = engine.run_processes.get(job_id)
+        return (
+            run_process is not None
+            and not run_process.get(RunProcessKey.PROCESS_FINISHED, False)
+            and not run_process.get(RunProcessKey.PROCESS_EXITED, False)
+            and not run_process.get(RunProcessKey.STARTUP_FAILED, False)
+        )
 
-    def mark_run_aborted(self, job_id: str, fl_ctx: FLContext):
-        job = self.running_jobs.get(job_id)
-        if job:
-            self.log_info(fl_ctx, f"Stop the job run: {job_id}")
-            fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job.job_id, sticky=False)
-            job.run_aborted = True
-            return ""
-        else:
-            self.log_info(fl_ctx, f"Job {job_id} is not running. It can not be stopped.")
-            return f"Job {job_id} is not running."
-
-    def fail_run(self, job_id: str, process_return_code: int, fl_ctx: FLContext):
+    # from_client on stop_run and fail_run is temporary. Remove it once operator aborts
+    # lose result authority at the same cutoff as clients (NVIDIA/NVFlare#5933).
+    def stop_run(self, job_id: str, fl_ctx: FLContext, *, from_client: bool = False):
         engine = fl_ctx.get_engine()
         with self.lock:
             with engine.lock:
+                if from_client and not self._is_server_job_running(engine, job_id):
+                    return ""
+                result = self._mark_run_aborted(job_id, fl_ctx, engine)
+        if not result:
+            # Record the accepted abort before a slow RPC can race SJ exit and
+            # completion. Its result remains successful even if cleanup finishes here.
+            self._stop_run(job_id, fl_ctx)
+        return result
+
+    def mark_run_aborted(self, job_id: str, fl_ctx: FLContext):
+        engine = fl_ctx.get_engine()
+        with self.lock:
+            with engine.lock:
+                return self._mark_run_aborted(job_id, fl_ctx, engine)
+
+    def _mark_run_aborted(self, job_id: str, fl_ctx: FLContext, engine):
+        """Record abort intent under both lifecycle locks, including during startup."""
+        job = self.running_jobs.get(job_id)
+        run_process = engine.run_processes.get(job_id)
+        if (job is None and run_process is None) or (
+            run_process is not None and run_process.get(RunProcessKey.STARTUP_FAILED)
+        ):
+            self.log_info(fl_ctx, f"Job {job_id} is not running. It can not be stopped.")
+            return f"Job {job_id} is not running."
+        if job is not None:
+            job.run_aborted = True
+        if run_process is not None:
+            # The process exists before running_jobs registration. Preserve the
+            # accepted abort there so a clean SJ exit cannot erase a startup abort.
+            run_process = engine.exception_run_processes.get(job_id, run_process)
+            run_process[RunProcessKey.ABORT_REQUESTED] = True
+            run_process[RunProcessKey.PROCESS_RETURN_CODE] = JobReturnCode.ABORTED
+            engine.exception_run_processes[job_id] = run_process
+        self.log_info(fl_ctx, f"Stop the job run: {job_id}")
+        fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job_id, sticky=False)
+        return ""
+
+    def fail_run(self, job_id: str, process_return_code: int, fl_ctx: FLContext, *, from_client: bool = False):
+        engine = fl_ctx.get_engine()
+        with self.lock:
+            with engine.lock:
+                # A client failure is authoritative only while SJ is executing.
+                # Check under the lock used by UPDATE_RUN_STATUS and process exit,
+                # including the window before the completion loop runs.
+                if from_client and not self._is_server_job_running(engine, job_id):
+                    return ""
                 if job_id not in self.running_jobs and job_id not in engine.run_processes:
                     job_is_active = False
                 else:
                     job_is_active = True
-                    # Keep this synchronized with ServerEngine.wait_for_complete(), which
-                    # may record the SJ's own exit code at the same time.
-                    run_process = engine.exception_run_processes.get(job_id)
-                    if run_process is None:
-                        run_process = engine.run_processes.get(job_id)
-                    if run_process is None:
-                        run_process = {RunProcessKey.PARTICIPANTS: {}}
-                    existing_code = run_process.get(RunProcessKey.PROCESS_RETURN_CODE)
-                    if existing_code != ProcessExitCode.INFRASTRUCTURE_ERROR and (
-                        existing_code is None or process_return_code != JobReturnCode.ABORTED
-                    ):
-                        run_process[RunProcessKey.PROCESS_RETURN_CODE] = process_return_code
-                    engine.exception_run_processes[job_id] = run_process
+                    if not self._record_run_failure(job_id, process_return_code, engine):
+                        return ""
             if not job_is_active:
                 self.log_info(fl_ctx, f"Job {job_id} is not running. It can not be failed.")
                 return f"Job {job_id} is not running."
@@ -1279,6 +1371,60 @@ class JobRunner(FLComponent):
             self.log_info(fl_ctx, f"Job {job_id} is not running. It can not be failed.")
             return f"Job {job_id} is not running."
 
+    def _record_run_failure(self, job_id, process_return_code, engine):
+        """Record failure under runner.lock and engine.lock, without cancellation I/O."""
+        run_process = engine.exception_run_processes.get(job_id)
+        if run_process is None:
+            run_process = engine.run_processes.get(job_id)
+        if run_process is None:
+            run_process = {RunProcessKey.PARTICIPANTS: {}}
+        if run_process.get(RunProcessKey.STARTUP_FAILED) or run_process.get(RunProcessKey.ABORT_REQUESTED):
+            return False
+        existing_code = run_process.get(RunProcessKey.PROCESS_RETURN_CODE)
+        if existing_code != ProcessExitCode.INFRASTRUCTURE_ERROR and (
+            existing_code is None or process_return_code != JobReturnCode.ABORTED
+        ):
+            run_process[RunProcessKey.PROCESS_RETURN_CODE] = process_return_code
+        engine.exception_run_processes[job_id] = run_process
+        return True
+
+    def process_client_outcome(self, job_id, client_name, code, resource_report, fl_ctx):
+        """Commit an eligible outcome before optional report validation, then dispatch cleanup."""
+        engine = fl_ctx.get_engine()
+        cancel = False
+        with self.lock:
+            pending = client_name in self._pending_client_outcomes.get(job_id, ())
+            with engine.lock:
+                if pending and self._is_server_job_running(engine, job_id):
+                    if code == ProcessExitCode.UNSAFE_COMPONENT:
+                        cancel = not self._mark_run_aborted(job_id, fl_ctx, engine)
+                    elif code in (
+                        ProcessExitCode.CONFIG_ERROR,
+                        ProcessExitCode.EXCEPTION,
+                        ProcessExitCode.INFRASTRUCTURE_ERROR,
+                        JobReturnCode.ABORTED,
+                    ):
+                        failure_code = ProcessExitCode.EXCEPTION if code == ProcessExitCode.CONFIG_ERROR else code
+                        cancel = self._record_run_failure(job_id, failure_code, engine)
+                        if cancel:
+                            self._pending_client_outcomes.pop(job_id, None)
+
+        report_status = RESOURCE_REPORT_NOT_PROVIDED
+        if resource_report is not None:
+            try:
+                report_status = self.accept_client_resource_report(job_id, client_name, resource_report)
+            except Exception as e:
+                self.logger.error(
+                    f"Failed to accept resource report for job/client {job_id}/{client_name}: "
+                    f"{secure_format_exception(e)}"
+                )
+                report_status = RESOURCE_REPORT_SERVER_ERROR
+        if cancel:
+            self._stop_run(job_id, fl_ctx)
+        if pending:
+            self.resolve_client_outcome(job_id, client_name)
+        return report_status
+
     def stop_all_runs(self, fl_ctx: FLContext):
         engine = fl_ctx.get_engine()
         for job_id in engine.run_processes.keys():
@@ -1293,6 +1439,6 @@ class JobRunner(FLComponent):
             if job_id in self.running_jobs:
                 del self.running_jobs[job_id]
             self._pending_client_outcomes.pop(job_id, None)
-            self._client_outcome_deadlines.pop(job_id, None)
             self._server_resource_generations.pop(job_id, None)
+            self._client_outcome_deadlines.pop(job_id, None)
         self.scheduler.remove_scheduled_job(job_id)

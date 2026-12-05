@@ -14,7 +14,7 @@
 
 """Run asynchronous CIFAR-10 training with ``FedBuffRecipe``.
 
-From the ``examples/advanced/collab/pt_async_cifar10`` directory:
+From the ``examples/advanced/collab/fedbuff/pt_async_cifar10`` directory:
 
     ./prepare_data.sh
     python job.py

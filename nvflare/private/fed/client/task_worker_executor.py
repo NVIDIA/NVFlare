@@ -33,6 +33,7 @@ from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.task_launcher_spec import TaskLaunchRequest
 from nvflare.apis.utils.analytix_utils import send_analytic_dxo
 from nvflare.apis.utils.task_utils import materialize_lazy_download_refs
+from nvflare.app_common.utils.task_result_utils import requires_materialized_task_result
 from nvflare.app_common.utils.tensor_disk_offload_context import _TENSOR_DISK_OFFLOAD_ROOT_DIR
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.fobs import FOBSContextKey
@@ -58,10 +59,22 @@ _TASK_ROUTE = (CellChannel.SERVER_COMMAND, ServerCommandNames.GET_TASK)
 class TaskWorkerExecutor(Executor):
     """Trusted runtime adapter constructed from authorized inert application specs."""
 
-    def __init__(self, executor, components, policy, *, worker_timeout=None, result_wait_timeout=None):
+    def __init__(
+        self,
+        executor,
+        components,
+        policy,
+        *,
+        worker_timeout=None,
+        result_wait_timeout=None,
+        enable_task_result_disk_offload=False,
+    ):
         super().__init__()
         if not isinstance(policy, TaskExecutionPolicy):
             raise TypeError("task adapter requires trusted site policy")
+        if not isinstance(enable_task_result_disk_offload, bool):
+            raise TypeError("enable_task_result_disk_offload must be bool")
+        self.enable_task_result_disk_offload = enable_task_result_disk_offload
         self.executor_spec = copy.deepcopy(executor)
         self.component_specs = copy.deepcopy(components)
         self.policy = policy
@@ -234,8 +247,14 @@ class TaskWorkerExecutor(Executor):
             workspace = fl_ctx.get_prop(FLContextKey.WORKSPACE_OBJECT) or fl_ctx.get_workspace()
             runtime_root = self._runtime_root(workspace, identity.job_id)
             store = FileTaskArtifactStore(
-                os.path.join(runtime_root, "attempts"), max_payload_bytes=self.policy.max_payload_bytes
+                os.path.join(runtime_root, "attempts"),
+                max_payload_bytes=self.policy.max_payload_bytes,
+                lazy_result_tensors=self.enable_task_result_disk_offload
+                and not requires_materialized_task_result(task_name, fl_ctx),
             )
+            # CP admits a replacement CJ only after the previous CJ/workers have
+            # stopped. Reconcile crash-left pins before reading retained results.
+            store.cleanup_orphaned_uploads()
             checkpoint_key = hashlib.sha256(
                 json.dumps([self.executor_spec, task_name], sort_keys=True).encode("utf-8")
             ).hexdigest()

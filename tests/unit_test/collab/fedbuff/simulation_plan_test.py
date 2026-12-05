@@ -17,7 +17,7 @@ import json
 
 import pytest
 
-from nvflare.apis.simulation_plan import (
+from nvflare.collab.fedbuff.simulation_plan import (
     ASYNC_EXECUTION,
     PlannedAsyncEvents,
     SimulationPlanRuntime,
