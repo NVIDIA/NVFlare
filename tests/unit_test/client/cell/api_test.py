@@ -2356,15 +2356,28 @@ class TestReceiveSend:
             api.shutdown()
 
     @pytest.mark.parametrize(
-        "mask_value,expect_error",
-        [(True, False), (False, True), (1, True)],
-        ids=["unchanged", "changed", "dtype-changed"],
+        "exchange_format,mask_values,expected_error,expected_mask_diff",
+        [
+            pytest.param(ExchangeFormat.PYTORCH, [True], None, None, id="pytorch-unchanged"),
+            pytest.param(ExchangeFormat.PYTORCH, [False], "PyTorch boolean tensor", None, id="pytorch-changed"),
+            pytest.param(ExchangeFormat.PYTORCH, [1], "PyTorch boolean tensor", None, id="pytorch-dtype-changed"),
+            pytest.param(ExchangeFormat.NUMPY, [True], None, None, id="numpy-unchanged"),
+            pytest.param(ExchangeFormat.NUMPY, [False], "NumPy boolean array", None, id="numpy-changed"),
+            pytest.param(ExchangeFormat.NUMPY, [[True]], "NumPy boolean array", None, id="numpy-shape-changed"),
+            pytest.param(ExchangeFormat.NUMPY, [2.0], None, [1.0], id="numpy-bool-to-float"),
+        ],
     )
-    def test_diff_transfer_uses_received_model_state(self, bootstrap_path, env, mask_value, expect_error):
-        torch = pytest.importorskip("torch")
+    def test_diff_transfer_uses_received_model_state(
+        self, bootstrap_path, env, exchange_format, mask_values, expected_error, expected_mask_diff
+    ):
         import numpy as np
 
-        _set_formats(bootstrap_path, ExchangeFormat.PYTORCH, ExchangeFormat.NUMPY)
+        mask = np.asarray(mask_values)
+        if exchange_format == ExchangeFormat.PYTORCH:
+            torch = pytest.importorskip("torch")
+            mask = torch.from_numpy(mask)
+
+        _set_formats(bootstrap_path, exchange_format, ExchangeFormat.NUMPY)
         api = _init_api(bootstrap_path, env)
         try:
             api._task_exchange[ConfigKey.TRANSFER_TYPE] = cell_api.TransferType.DIFF
@@ -2373,10 +2386,10 @@ class TestReceiveSend:
                 model=FLModel(params={"w": np.asarray([1.0]), "mask": np.asarray([True])}),
             )
             received = api.receive()
-            assert isinstance(received.params["w"], torch.Tensor)
-            output = FLModel(params={"w": received.params["w"] + 3, "mask": torch.tensor([mask_value])})
-            if expect_error:
-                with pytest.raises(RuntimeError, match="changed PyTorch boolean tensor 'mask'"):
+            assert isinstance(received.params["w"], type(mask))
+            output = FLModel(params={"w": received.params["w"] + 3, "mask": mask})
+            if expected_error:
+                with pytest.raises(RuntimeError, match=f"changed {expected_error} 'mask'"):
                     api.send(output, clear_cache=False)
                 assert all(topic != Topic.RESULT_READY for topic, _, _ in env.requests)
                 return
@@ -2385,6 +2398,8 @@ class TestReceiveSend:
             (result_payload,) = [p for t, _, p in env.requests if t == Topic.RESULT_READY]
             result_model = FLModelUtils.from_shareable(result_payload[MsgKey.RESULT])
             assert result_model.params_type == ParamsType.DIFF
+            if expected_mask_diff is not None:
+                np.testing.assert_array_equal(result_model.params.pop("mask"), expected_mask_diff)
             assert set(result_model.params) == {"w"}
             assert isinstance(result_model.params["w"], np.ndarray)
             np.testing.assert_array_equal(result_model.params["w"], np.asarray([3.0]))

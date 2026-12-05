@@ -143,9 +143,11 @@ When ``params_transfer_type=TransferType.DIFF`` is set and the client sends full
 parameters, the Client API subtracts the received value from the returned value
 for each key present in both dictionaries. PyTorch's ``state_dict()`` includes
 persistent buffers as well as model weights. The Client API skips unchanged
-``torch.bool`` tensors, such as fixed attention masks, and raises an error naming
-the key if a boolean tensor's value or dtype changed. Other shared values must support subtraction.
-An automatic DIFF update needs at least one subtractable shared key.
+PyTorch boolean tensors and NumPy boolean arrays, such as fixed
+attention masks. It raises an error naming the key if a PyTorch boolean tensor
+changes value, shape, or dtype, or if two NumPy boolean arrays for the same key
+differ in value or shape. Other shared values use their framework's subtraction
+rules. An automatic DIFF update needs at least one subtractable shared key.
 
 Keep the received parameters and their tensors unmodified until ``flare.send()``
 computes the update. For example, PyTorch's ``load_state_dict(..., assign=True)``

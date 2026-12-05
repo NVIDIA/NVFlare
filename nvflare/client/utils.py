@@ -15,6 +15,8 @@
 import sys
 from typing import Dict
 
+import numpy as np
+
 from .config import ExchangeFormat
 
 
@@ -27,10 +29,10 @@ def numerical_params_diff(original: Dict, new: Dict) -> Dict:
 
     Returns:
         A dict mapping shared keys to new values minus their original values.
-        Unchanged PyTorch boolean tensors are omitted.
+        Unchanged PyTorch boolean tensors and NumPy boolean arrays are omitted.
 
     Raises:
-        ValueError: A shared PyTorch boolean tensor changed.
+        ValueError: A shared PyTorch boolean tensor changed, or a pair of shared NumPy boolean arrays differ.
         RuntimeError: There are no parameter differences to send.
     """
     # PyTorch tensor values already require PyTorch to be loaded.
@@ -51,6 +53,17 @@ def numerical_params_diff(original: Dict, new: Dict) -> Dict:
                 continue
             raise ValueError(
                 f"cannot compute an additive diff for changed PyTorch boolean tensor {key!r}. "
+                "Omit this key from the returned parameters if it should be excluded from aggregation."
+            )
+        if (
+            isinstance(original_value, np.ndarray)
+            and isinstance(new_value, np.ndarray)
+            and original_value.dtype == new_value.dtype == np.bool_
+        ):
+            if np.array_equal(original_value, new_value):
+                continue
+            raise ValueError(
+                f"cannot compute an additive diff for changed NumPy boolean array {key!r}. "
                 "Omit this key from the returned parameters if it should be excluded from aggregation."
             )
         if isinstance(new_value, list) and isinstance(original_value, list):
