@@ -25,7 +25,7 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey, RunStatus, job_from_meta
 from nvflare.apis.storage import OUTPUTS, WORKSPACE, StorageException, StorageSpec
-from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
+from nvflare.app_common.storages.filesystem_storage import FilesystemStorage, _read
 from nvflare.fuel.utils.zip_utils import zip_directory_to_bytes
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
 
@@ -144,6 +144,9 @@ class TestJobManager(unittest.TestCase):
             return {"some": "meta"}
 
         store.get_meta.side_effect = get_meta
+        # The scan re-checks the store to tell a genuinely vanished job apart from
+        # a meta file that exists but can't be read. job-a is gone; job-b is intact.
+        store.object_exists.side_effect = lambda uri: not uri.endswith("job-a")
 
         scanned = []
         job_filter = mock.MagicMock()
@@ -158,6 +161,75 @@ class TestJobManager(unittest.TestCase):
             self.job_manager._scan(job_filter, self.fl_ctx)
 
         assert scanned == ["job-b"]
+
+    def test_scan_skips_job_deleted_after_existence_check(self):
+        # A job can vanish in the window between get_meta's own existence check and
+        # the meta read, which surfaces as a read failure ("failed to read content")
+        # rather than an absence. The scan must still recognize the job as gone and
+        # skip it instead of letting the read error stop the scheduling thread.
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["root/job-a", "root/job-b"]
+
+        def get_meta(uri):
+            if uri.endswith("job-a"):
+                raise StorageException("failed to read content: [Errno 2] No such file or directory: 'meta'")
+            return {"some": "meta"}
+
+        store.get_meta.side_effect = get_meta
+        # job-a is gone by the time the scan re-checks; job-b is still intact.
+        store.object_exists.side_effect = lambda uri: not uri.endswith("job-a")
+
+        scanned = []
+        job_filter = mock.MagicMock()
+
+        def filter_job(info):
+            scanned.append(info.job_id)
+            return True
+
+        job_filter.filter_job.side_effect = filter_job
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            self.job_manager._scan(job_filter, self.fl_ctx)
+
+        assert scanned == ["job-b"]
+
+    def test_scan_skips_job_whose_meta_file_is_deleted_on_disk(self):
+        # End-to-end over the real FilesystemStorage, reproducing a job deleted in
+        # the window after get_meta's own existence check but before it reads the
+        # meta file: the read fails ("failed to read content"), yet object_exists
+        # reports the job gone, so the scan skips it instead of aborting the pass.
+        base_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base_dir, ignore_errors=True)
+        uri_root = os.path.join(base_dir, "jobs")
+        os.makedirs(uri_root, exist_ok=True)
+        # Point the job manager at the same uri_root the store serves so job uris
+        # resolve inside it (production keeps these aligned).
+        self.job_manager.uri_root = uri_root
+        store = FilesystemStorage(root_dir=base_dir, uri_root=uri_root)
+        job_id = "job-abc"
+        job_uri = os.path.join(uri_root, job_id)
+        store.create_object(job_uri, b"job-data", {"some": "meta"})
+        os.remove(os.path.join(store._object_path(job_uri), "meta"))
+
+        def get_meta_skipping_existence_check(uri):
+            # Bypass get_meta's own early existence check to reach the meta read,
+            # mimicking a job that vanished between that check and the read.
+            return _read(os.path.join(store._object_path(uri), "meta"))
+
+        scanned = []
+        job_filter = mock.MagicMock()
+
+        def filter_job(info):
+            scanned.append(info.job_id)
+            return True
+
+        job_filter.filter_job.side_effect = filter_job
+
+        with mock.patch.object(store, "get_meta", side_effect=get_meta_skipping_existence_check):
+            with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+                self.job_manager._scan(job_filter, self.fl_ctx)
+
+        assert job_id not in scanned
 
     def test_scan_propagates_unreadable_meta(self):
         # A meta file that exists but can't be read is a different failure from a
@@ -179,43 +251,6 @@ class TestJobManager(unittest.TestCase):
                 self.job_manager._scan(job_filter, self.fl_ctx)
 
         job_filter.filter_job.assert_not_called()
-
-    def test_scan_skips_job_whose_meta_read_hits_missing_file(self):
-        # get_meta checks existence and then opens the meta file. A job deleted in
-        # between passes the existence check but fails the open with
-        # FileNotFoundError, which the store wraps in a StorageException whose
-        # message reads "failed to read content: ...". That is still a vanished job
-        # (not an unreadable one), so the scan must skip it rather than abort. The
-        # wrapped message differs between secure and non-secure logging, and the
-        # skip must not depend on which one is active.
-        for detail in ("<class 'FileNotFoundError'>", "FileNotFoundError: [Errno 2] No such file or directory: 'meta'"):
-            with self.subTest(detail=detail):
-                store = mock.MagicMock()
-                store.list_objects.return_value = ["root/job-a", "root/job-b"]
-
-                def get_meta(uri):
-                    if uri.endswith("job-a"):
-                        try:
-                            raise FileNotFoundError("meta")
-                        except FileNotFoundError as fnf:
-                            raise StorageException(f"failed to read content: {detail}") from fnf
-                    return {"some": "meta"}
-
-                store.get_meta.side_effect = get_meta
-
-                scanned = []
-                job_filter = mock.MagicMock()
-
-                def filter_job(info):
-                    scanned.append(info.job_id)
-                    return True
-
-                job_filter.filter_job.side_effect = filter_job
-
-                with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
-                    self.job_manager._scan(job_filter, self.fl_ctx)
-
-                assert scanned == ["job-b"]
 
     def test_set_running_status_records_canonical_start_time(self):
         store = mock.MagicMock()
