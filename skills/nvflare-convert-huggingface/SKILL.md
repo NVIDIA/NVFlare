@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Guide conversion of Hugging Face Transformers Trainer or TRL SFTTrainer code into an NVFLARE job. Adapt client patches, model loaders, and runnable FedAvg templates for local simulation or requested export. Resolve local or cached model and dataset snapshots. Download pinned public Hub snapshots only with user authorization. Select when training conversion has one Hugging Face owner. Do not use for manual PyTorch loops, Lightning, inference-only pipelines, deployment, POC/production lifecycle, or experiment workflows."
+description: "Guidance and templates for converting a Hugging Face Trainer or TRL SFTTrainer workflow to NVFLARE. Includes a snapshot resolver. Hub downloads require user authorization and record the resolved commit SHA. Do not use for manual PyTorch, Lightning, inference, deployment, POC/production lifecycle, or experiment workflows."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -137,9 +137,7 @@ Use `run_script()` only during the validation phase after loading `references/hu
   second copy of the global model.
 - Must follow the Client API initialization and conditional rank contract in
   `../nvflare-shared/references/conversion-common.md`. Keep the generated client
-  rankless; the public Client API owns distributed-rank resolution and
-  rejection. Load `references/huggingface-state-and-distributed.md` only for a
-  distributed multi-process source path.
+  rankless. The public Client API resolves and validates the distributed rank.
 - Must preserve source evaluation. When per-round global-model evaluation is
   required, call `trainer.evaluate()` before `trainer.train()` on every rank.
   Do not invent `compute_metrics`, label mappings, averaging denominators, or
