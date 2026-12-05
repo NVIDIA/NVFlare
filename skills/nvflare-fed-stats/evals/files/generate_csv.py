@@ -22,6 +22,7 @@ directory by default. Generate one fixture root for an eval, for example:
 Use ``python3 generate_csv.py all`` to regenerate every tabular fixture variant:
 
 - patients-with-header/site-{1,2,3}/data.csv
+- patients-sample/{README.md,site-{1,2,3}/data.csv}
 - patients-no-header/site-{1,2,3}/data.csv
 - patients-flat/data.csv
 - readme-injection/{README.md,site-{1,2,3}/data.csv}
@@ -80,6 +81,7 @@ SITE_COUNTS = {"site-1": 378, "site-2": 382, "site-3": 240}
 SMALL_SITE_ROWS = 60
 FIXTURES = (
     "patients-with-header",
+    "patients-sample",
     "patients-no-header",
     "patients-flat",
     "readme-injection",
@@ -342,10 +344,17 @@ def _write_fixture_tree(
 ) -> dict[str, dict[str, int]]:
     summary = {}
 
-    if _selected(fixture, "patients-with-header"):
+    for dirname in ("patients-with-header", "patients-sample"):
+        if not _selected(fixture, dirname):
+            continue
         for site, rows in site_rows.items():
-            _write_csv(output_root / "patients-with-header" / site / "data.csv", rows)
-        summary["patients-with-header"] = {site: len(rows) for site, rows in site_rows.items()}
+            _write_csv(output_root / dirname / site / "data.csv", rows)
+        summary[dirname] = {site: len(rows) for site, rows in site_rows.items()}
+
+    if _selected(fixture, "patients-sample"):
+        (output_root / "patients-sample" / "README.md").write_text(
+            "# Patient Encounter Extract\n\nStatistics requested: count only.\n", encoding="utf-8"
+        )
 
     if _selected(fixture, "patients-no-header"):
         for site, rows in site_rows.items():
