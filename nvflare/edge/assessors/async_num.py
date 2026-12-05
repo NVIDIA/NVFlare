@@ -1,4 +1,4 @@
-# Copyright (c) 2025, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2025-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -32,9 +32,11 @@ class _ModelState:
         self.last_update_time = None
 
     def accept(self, model_update: ModelUpdate, fl_ctx: FLContext):
-        self.last_update_time = time.time()
-        self.devices.update(model_update.devices)
-        return self.aggregator.accept(model_update.update, fl_ctx)
+        accepted = self.aggregator.accept(model_update.update, fl_ctx)
+        if accepted:
+            self.last_update_time = time.time()
+            self.devices.update(model_update.devices)
+        return accepted
 
 
 class AsyncNumAssessor(Assessor):
@@ -120,6 +122,7 @@ class AsyncNumAssessor(Assessor):
             )
 
         accepted = True
+        selection_changed = False
         if report.model_updates:
             self.log_info(fl_ctx, f"got reported {len(report.model_updates)} model versions")
             for model_version, model_update in report.model_updates.items():
@@ -143,11 +146,25 @@ class AsyncNumAssessor(Assessor):
                     self.log_error(fl_ctx, f"No model state for version {model_version}")
                     continue
 
-                accepted = model_state.accept(model_update, fl_ctx)
+                overlap = model_state.devices.keys() & model_update.devices.keys()
+                if overlap:
+                    # Reject the indivisible aggregate without losing other versions in this report.
+                    if overlap != model_update.devices.keys():
+                        self.log_warning(
+                            fl_ctx,
+                            f"partial overlap in model V{model_version}: "
+                            "cannot separate already accepted devices from a preaggregated update",
+                        )
+                    update_accepted = False
+                else:
+                    update_accepted = model_state.accept(model_update, fl_ctx)
+                accepted = update_accepted and accepted
                 self.log_info(
                     fl_ctx,
-                    f"processed child update V{model_version} with {len(model_update.devices)} devices: {accepted=}",
+                    f"processed child update V{model_version} with {len(model_update.devices)} devices: {update_accepted=}",
                 )
+                if not update_accepted:
+                    continue
 
                 # remove reported devices from selection, and from used devices if device_reuse is enabled
                 # indicating that the reported devices becomes available again for reuse
@@ -157,7 +174,8 @@ class AsyncNumAssessor(Assessor):
                             fl_ctx,
                             f"got update from device {k} but it's not in device selection",
                         )
-                    self.current_selection.pop(k, None)
+                    if self.current_selection.pop(k, None) is not None:
+                        selection_changed = True
                     if self.device_reuse:
                         self.used_devices.pop(k, None)
 
@@ -177,10 +195,20 @@ class AsyncNumAssessor(Assessor):
 
             # recompute selection
             num_holes = self.device_selection_size - len(self.current_selection)
-            if num_holes >= self.min_hole_to_fill:
+            if num_holes >= self.min_hole_to_fill and (selection_changed or self._usable_devices()):
                 self._fill_selection(fl_ctx)
+            elif selection_changed:
+                # Publish completed selections even when too few slots need refilling.
+                self.current_selection_version += 1
         else:
             self.log_debug(fl_ctx, "no model updates")
+            if (
+                self.current_model_version > 0
+                and report.available_devices
+                and self.device_selection_size - len(self.current_selection) >= self.min_hole_to_fill
+                and self._usable_devices()
+            ):
+                self._fill_selection(fl_ctx)
 
         # reply
         if self.current_model_version == 0:
@@ -202,13 +230,20 @@ class AsyncNumAssessor(Assessor):
         )
         return accepted, reply.to_shareable()
 
+    def _usable_devices(self):
+        usable_devices = set(self.available_devices) - set(self.used_devices)
+        state = self.updates.get(self.current_model_version)
+        if isinstance(state, _ModelState):
+            # Reusing a device is safe only after the model version advances.
+            usable_devices.difference_update(state.devices)
+        return usable_devices
+
     def _fill_selection(self, fl_ctx: FLContext):
         num_holes = self.device_selection_size - len(self.current_selection)
         self.log_info(fl_ctx, f"filling {num_holes} holes in selection list")
         if num_holes > 0:
             self.current_selection_version += 1
-            # remove all used devices from available devices
-            usable_devices = set(self.available_devices.keys()) - set(self.used_devices.keys())
+            usable_devices = self._usable_devices()
             if usable_devices:
                 for _ in range(num_holes):
                     device_id = random.choice(list(usable_devices))

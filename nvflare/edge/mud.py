@@ -60,8 +60,8 @@ class BaseState:
         Args:
             model_version: version of model. 0 means no model available.
             model: data of the model.
-            device_selection_version: version of device selection. 0 means no devices selected.
-            device_selection: selected devices.
+            device_selection_version: version of device selection. 0 means no selection has been made.
+            device_selection: selected devices; may be empty after selected devices finish.
         """
         check_non_negative_int("model_version", model_version)
         check_non_negative_int("device_selection_version", device_selection_version)
@@ -75,7 +75,7 @@ class BaseState:
         if model_version == 0 and model:
             raise ValueError(f"invalid model_version {model_version} when model is provided")
 
-        if device_selection_version > 0 and not device_selection:
+        if device_selection_version > 0 and device_selection is None:
             raise ValueError(
                 f"invalid device_selection_version {device_selection_version} when device_selection is not provided"
             )
@@ -407,7 +407,7 @@ class StateUpdateReply:
         check_non_negative_int("model_version", model_version)
         check_non_negative_int("device_selection_version", device_selection_version)
 
-        if device_selection:
+        if device_selection is not None:
             check_object_type("device_selection", device_selection, dict)
 
         if model:
@@ -431,7 +431,8 @@ class StateUpdateReply:
             result[PropKey.MODEL] = self.model
 
         result.set_header(PropKey.DEVICE_SELECTION_VERSION, self.device_selection_version)
-        if self.device_selection:
+        if self.device_selection is not None:
+            # An empty selection clears the previous selection; None omits it.
             result[PropKey.DEVICE_SELECTION] = self.device_selection
 
         return result
