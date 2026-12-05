@@ -2544,6 +2544,48 @@ def test_server_missing_generation_or_report_never_uses_old_or_unbound_file(tmp_
     assert diagnostic_path.exists()
 
 
+def test_job_runner_run_survives_get_jobs_to_schedule_exception(tmp_path):
+    from nvflare.apis.storage import StorageException
+    from nvflare.private.fed.server.server_state import HotState
+
+    runner = JobRunner(workspace_root=str(tmp_path))
+    runner.scheduler = MagicMock()
+    runner.scheduler.schedule_job.return_value = (None, {})
+    runner.log_error = MagicMock()
+    runner.log_debug = MagicMock()
+
+    job_manager = MagicMock()
+    call_count = 0
+
+    def side_effect(_fl_ctx):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise StorageException("deleted mid-scan")
+        runner.ask_to_stop = True
+        return []
+
+    job_manager.get_jobs_to_schedule.side_effect = side_effect
+
+    engine = MagicMock()
+    engine.get_component.return_value = job_manager
+    engine.server.server_state = HotState(host="localhost", port=8002, ssid="test")
+    engine.get_clients.return_value = [MagicMock()]
+
+    fl_ctx = MagicMock()
+    fl_ctx.get_engine.return_value = engine
+
+    with (
+        _patch_job_runner_sleep(None),
+        patch.object(runner, "_job_complete_process"),
+    ):
+        runner.run(fl_ctx)
+
+    assert call_count == 2
+    runner.log_error.assert_called_once()
+    runner.scheduler.schedule_job.assert_called_once()
+
+
 @pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR])
 def test_accepted_startup_abort_survives_client_teardown_failure(failure_code):
     runner, ctx, engine, job, _ = _make_runner_inputs()
