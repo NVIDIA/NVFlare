@@ -101,8 +101,8 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
 - Local and cache-only resolution stay offline. Before an authorized
   download, tell the user that the resolver sends the repository ID to the
   configured Hugging Face Hub endpoint (normally huggingface.co) and writes
-  the pinned snapshot to the selected cache. Both the network revision lookup
-  and download require `--allow-download`. Only when the user authorizes
+  the snapshot at the resolved commit SHA to the selected cache. Both the
+  network revision lookup and download require `--allow-download`. Only when the user authorizes
   downloading the specific public Hub artifact if uncached, rerun its resolver
   once with the matching canonical invocation:
 
@@ -111,12 +111,12 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --allow-download <org/dataset>
   ```
 
-  In that authorized invocation, the resolver uses the matching public
-  `HfApi().model_info(...).sha` or
+  For an authorized download with no specified SHA, the resolver looks up the
+  current revision using the matching public `HfApi().model_info(...).sha` or
   `HfApi().dataset_info(...).sha` result, validates the full immutable
-  40-character commit SHA, and passes it to `snapshot_download`. An already
-  audited full SHA may instead be supplied with `--revision`. For a model
-  repository, use the returned immutable `revision` and `resolved_path` for the
+  40-character commit SHA, passes it to `snapshot_download`, and records it in
+  the result. When the user has approved a specific full SHA, pass it with
+  `--revision`. For a model repository, use the returned immutable `revision` and `resolved_path` for the
   server and every client. For a dataset repository, pass `resolved_path` only
   to a source-compatible local dataset loader; if the source cannot load that
   snapshot layout, ask or fail closed rather than inventing a loader. Do not run

@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Internal NVFLARE conversion references, runnable job examples, and a step-weighted aggregator template. Use only when directed by another skill."
+description: "Internal references and code templates for NVFLARE conversion skills. Use only when another skill directs you here."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
