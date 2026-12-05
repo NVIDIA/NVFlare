@@ -30,7 +30,7 @@ from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_lear
 from nvflare.app_common.aggregators.dxo_aggregator import DXOAggregator
 from nvflare.app_common.aggregators.intime_accumulate_model_aggregator import InTimeAccumulateWeightedAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey
-from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
 
 
@@ -713,6 +713,38 @@ class TestInTimeAccumulateWeightedAggregator:
         result = from_shareable(aggregator.aggregate(fl_ctx))
         np.testing.assert_allclose(result.data["weights"].data["w"], [4.0])
         np.testing.assert_allclose(result.data["metrics"].data["loss"], [0.25])
+
+    def test_scaffold_positive_steps_keep_unweighted_control_delta_average(self):
+        aggregator = InTimeAccumulateWeightedAggregator(
+            expected_data_kind={
+                AppConstants.MODEL_WEIGHTS: DataKind.WEIGHTS,
+                AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DataKind.WEIGHT_DIFF,
+            }
+        )
+        aggregator._initialize(aggregator.aggregation_weights, aggregator.exclude_vars, aggregator.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        for site_name, steps, weight, ctrl_diff in [
+            ("site-1", 1, 10.0, 1.0),
+            ("site-2", 3, 20.0, 3.0),
+        ]:
+            shareable = DXO(
+                DataKind.COLLECTION,
+                {
+                    AppConstants.MODEL_WEIGHTS: DXO(
+                        DataKind.WEIGHTS, {"w": np.array([weight])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: steps}
+                    ),
+                    AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DXO(DataKind.WEIGHT_DIFF, {"w": np.array([ctrl_diff])}),
+                },
+            ).to_shareable()
+            shareable.set_peer_props({ReservedKey.IDENTITY_NAME: site_name})
+            shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+            assert aggregator.accept(shareable, fl_ctx) is True
+
+        result = from_shareable(aggregator.aggregate(fl_ctx))
+        np.testing.assert_allclose(result.data[AppConstants.MODEL_WEIGHTS].data["w"], [17.5])
+        np.testing.assert_allclose(result.data[AlgorithmConstants.SCAFFOLD_CTRL_DIFF].data["w"], [2.0])
 
     def test_aggregate_publishes_aggregation_stats(self):
         agg = InTimeAccumulateWeightedAggregator(exclude_vars="bias")

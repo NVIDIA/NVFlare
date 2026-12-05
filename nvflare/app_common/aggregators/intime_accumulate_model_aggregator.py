@@ -22,7 +22,7 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.abstract.aggregator import Aggregator
 from nvflare.app_common.aggregators.dxo_aggregator import DXOAggregator, _AcceptStatus
-from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey
+from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey, is_zero_step_count
 from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
 
 
@@ -249,7 +249,7 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         ctrl_dxo = dxos.get(AlgorithmConstants.SCAFFOLD_CTRL_DIFF)
         if isinstance(model_dxo, DXO) and isinstance(ctrl_dxo, DXO):
             model_steps = model_dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND)
-            if model_steps is not None and ctrl_dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND) is None:
+            if is_zero_step_count(model_steps) and ctrl_dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND) is None:
                 dxos[AlgorithmConstants.SCAFFOLD_CTRL_DIFF] = DXO(
                     data_kind=ctrl_dxo.data_kind,
                     data=ctrl_dxo.data,
