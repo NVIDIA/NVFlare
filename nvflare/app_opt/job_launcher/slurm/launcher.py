@@ -68,6 +68,7 @@ from nvflare.app_opt.job_launcher.study_runtime import (
     study_runtime_file_path,
 )
 from nvflare.client.cell.attach_rendezvous import ATTACH_COMM_CONFIG
+from nvflare.fuel.f3.comm_config import load_site_comm_config
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.drivers.file_driver import ROOT_DIR as SHARED_FILE_ROOT_DIR
 from nvflare.fuel.f3.drivers.file_driver import SCHEME as SHARED_FILE_SCHEME
@@ -269,9 +270,7 @@ def _file_parent_mount(parent_url: str, workspace_path: str) -> Optional[BindMou
 def _file_attach_mount(workspace: Workspace, workspace_path: str) -> Optional[BindMount]:
     """Bind mount for a site-configured shared-file Client API Attach root."""
     try:
-        comm_config = ConfigService.load_config_dict(
-            "comm_config.json", [workspace.get_site_config_dir()], raise_exception=False
-        )
+        comm_config = load_site_comm_config(workspace.get_site_config_dir())
     except Exception as e:
         raise SlurmLauncherError("cannot load site-local comm_config.json for Client API Attach") from e
     if not isinstance(comm_config, dict):
