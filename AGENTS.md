@@ -5,6 +5,7 @@
 - Keep edits scoped to the task; do not modify unrelated files in a dirty worktree.
 - Start with targeted tests for changed files, then run broader checks as needed.
 - Before adding, changing, or moving tests, read and follow the [test placement and authoring rules](tests/README.md#choosing-the-test-layer).
+- Do not add integration tests, test-file lists, or new test jobs to `.github/workflows/premerge.yml` or `ci/`. Pre-merge runs `tests/unit_test/` only; integration suites go in `tests/integration_test/fast/` or `slow/` and are collected by directory. See the [CI rules](tests/README.md#ci-execution-and-coverage).
 - Before adding or restructuring an example README, follow the [Example README Guidelines](examples/EXAMPLE_README_GUIDELINES.md).
 - For AI-authored test changes, apply the test review checklist to the actual target branch, including helper/fixture process launches and release-only tests. Do not claim a full audit from a pattern scan or a focused passing run.
 - Before pushing or opening a PR, run the project style check (`./runtest.sh -s`, or the closest scoped equivalent when justified). If it cannot be run, state that clearly before pushing.

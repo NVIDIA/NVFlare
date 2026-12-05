@@ -347,15 +347,41 @@ on a shared job filesystem. PyTorch tensors use adjacent per-tensor safetensors
 files. Unfiltered CJ input hooks receive local lazy references with metadata and
 byte sizes, rather than tensors supporting arithmetic; workers receive mapped
 tensors. If input filters apply, CJ resolves inputs eagerly before task-data events.
-CJ result callbacks/filters receive mapped tensors, and their edits are transmitted.
-Clearing `TASK_DATA` before result filters keeps its existing ordering.
+CJ returns concrete result tensors by default, preserving existing event callbacks.
+The client application can explicitly set `enable_task_result_disk_offload: true`
+to keep verified local references for result upload. Active result filters still
+receive concrete tensors. With that option enabled, a resident component that reads or edits tensor results
+in event callbacks must declare `requires_materialized_task_result(task_name) -> True`
+for those tasks, matching the Client API job-lifetime contract. Those tasks use
+mapped tensors, including their private edits before transmission. Clearing
+`TASK_DATA` before result filters keeps its existing ordering.
+
+Result upload reads saved tensor bytes without reconstructing the full model as
+mapped tensors. Private upload links preserve verified file ownership independently
+of worker lifetime and original attempt-file cleanup. All result copies and upload
+transactions share that ownership; the last holder removes the private upload links.
+Filesystems without hard links use a bounded-buffer copy. Files are opened only
+while serving an item, so descriptor use does not grow with tensor count.
+The copy fallback logs a warning because it requires extra temporary disk space.
+Upload pins are transient and do not require a per-link directory durability barrier;
+worker artifacts and checkpoints retain their durability barriers.
+Upload directories identify their owning CJ process with one process-local UUID,
+independent of wall-clock corrections and regenerated after fork. After CP confirms prior
+CJ/worker shutdown, a replacement CJ reclaims the previous generation's upload
+links before recovering or starting an assignment. Current-generation result
+copies and transfers keep their links; the worker's durable result stays available.
+Storage errors during orphan reconciliation are logged and leave the orphan for
+a later retry without failing the task. Symlinks and non-directory entries with
+reserved upload names remain invalid. Process ownership keeps reconciliation
+safe for concurrent executors and active readers sharing a root in one CJ.
 
 Single-tensor receive files are hard-linked when possible; otherwise serialization
 writes one tensor at a time. Receive scratch files are released in `finally`.
-Temporary serialization scales with the largest tensor and sender cache, not the
-entire model; mapped pages and filesystem cache still grow with model size, writes
-can allocate private pages, and per-tensor files consume inodes. There is no fixed
-4 GiB ceiling. `max_payload_bytes`, when configured, counts the serialization record
+The existing tensor-streaming wire format sends complete tensor items. Upload
+memory therefore scales with the largest tensor and transport buffers, rather than
+a fixed-MB byte-range budget. Eager consumers can still retain mapped pages;
+filesystem cache can grow with model size, writes can allocate private pages, and
+per-tensor files consume inodes. There is no fixed 4 GiB ceiling. `max_payload_bytes`, when configured, counts the serialization record
 and all tensor files together; other metadata limits remain separate.
 
 The store uses exclusive publication, real hard links, file/directory fsync and
