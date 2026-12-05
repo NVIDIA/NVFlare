@@ -1,4 +1,4 @@
-# Copyright (c) 2024, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2024-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -165,6 +165,11 @@ DEFAULT_NAMESPACE = "default"
 DEFAULT_PENDING_TIMEOUT = 120
 DEFAULT_PYTHON_PATH = "/usr/local/bin/python"
 POLL_INTERVAL = 1
+CJ_SETTLEMENT_FINALIZER = "nvflare.nvidia.com/cj-settlement"
+_CJ_LAUNCH_ANNOTATION = "nvflare.nvidia.com/cj-launch"
+CLEANUP_TIMEOUT = 60.0
+REQUEST_TIMEOUT = 10.0
+CREATE_RECONCILIATION_TIMEOUT = 60.0
 SCHEDULED_EVENT_FAILURE_MAX_AGE = 60
 
 
@@ -340,6 +345,7 @@ class K8sJobHandle(JobHandleSpec):
         pod_name: str = None,
         pod_manifest_template: dict = None,
         credential_secret_name: str = None,
+        credential_secret_uid: str = None,
     ):
         super().__init__()
         self.job_id = job_id
@@ -352,14 +358,27 @@ class K8sJobHandle(JobHandleSpec):
         self.workspace_reservation = None
         self._termination_requested = False
         self._shutdown_confirmed = False
+        self._pod_cleanup_complete = False
+        self._credential_delete_sent = False
+        self._credential_pending_logged = False
+        self._create_absence_deadline = None
+        self._resources_released = False
+        self._delete_sent = False
+        self._lock = threading.RLock()
         self.workspace_transfer = workspace_transfer
         self.workspace_job_id = workspace_job_id
         self.credential_secret_name = credential_secret_name
+        self.credential_secret_uid = credential_secret_uid
         self.api_instance = api_instance
         self.namespace = namespace
         self.pending_timeout = _normalize_pending_timeout(pending_timeout)
         self.python_path = python_path
         self.pod_manifest = build_pod_manifest(job_config, python_path, pod_manifest_template)
+        self._launch_id = uuid.uuid4().hex
+        self.pod_manifest["metadata"].setdefault("annotations", {})[_CJ_LAUNCH_ANNOTATION] = self._launch_id
+        finalizers = self.pod_manifest["metadata"].setdefault("finalizers", [])
+        if CJ_SETTLEMENT_FINALIZER not in finalizers:
+            finalizers.append(CJ_SETTLEMENT_FINALIZER)
         self._job_container_name = job_config.get("container_name", "nvflare_job")
         self._stuck_count = 0
         self._pending_since = None
@@ -379,10 +398,10 @@ class K8sJobHandle(JobHandleSpec):
         if not all([isinstance(js, JobState) for js in job_states_to_enter]):
             raise ValueError(f"expect job_states_to_enter with valid values, but get {job_states_to_enter}")
         while True:
-            if self.terminal_state is not None:
+            if self.terminal_state is not None or self._termination_requested:
                 return False
             pod = self._query_pod()
-            if self.terminal_state is not None:
+            if self.terminal_state is not None or self._termination_requested:
                 return False
             pod_phase = self._get_pod_phase(pod)
             now = time.time()
@@ -399,71 +418,174 @@ class K8sJobHandle(JobHandleSpec):
                 return False
             time.sleep(POLL_INTERVAL)
 
-    def _release_job_resources(self) -> None:
+    @staticmethod
+    def _request_budget(deadline=None):
+        if deadline is None:
+            return REQUEST_TIMEOUT
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("CJ cleanup observation deadline expired")
+        return min(REQUEST_TIMEOUT, remaining)
+
+    def _release_job_resources(self, deadline=None) -> None:
+        # Keep the parent monitor responsible for retrying credential cleanup too.
+        if self._resources_released or not self._shutdown_confirmed:
+            return
+        if not self._delete_credential_secret(deadline):
+            return
+        self._request_budget(deadline)
         if self.task_owner is not None:
             self.task_owner.release()
         if self.workspace_transfer and self.workspace_job_id:
             self.workspace_transfer.remove_job(self.workspace_job_id)
             self.workspace_transfer = None
-        self._delete_credential_secret()
+        self._resources_released = True
 
-    def _delete_credential_secret(self) -> None:
-        """Delete the per-job credential Secret once the job is terminal.
-
-        Completed pods are not deleted, so ownerReference GC alone would leave the
-        Secret alive after a successful job; GC remains the backstop for paths where
-        the handle never observes a terminal state (e.g. parent crash).
-        """
+    def _delete_credential_secret(self, deadline=None) -> bool:
+        """Retain the Secret identity on errors so the parent monitor retries."""
         if not self.credential_secret_name:
-            return
-        from kubernetes.client.rest import ApiException
-
+            return True
         try:
-            self.api_instance.delete_namespaced_secret(name=self.credential_secret_name, namespace=self.namespace)
-        except ApiException as e:
-            if getattr(e, "status", None) != 404:
-                self.logger.warning("failed to delete credential Secret")
-        except Exception:
-            self.logger.warning("failed to delete credential Secret")
+            secret = self.api_instance.read_namespaced_secret(
+                name=self.credential_secret_name,
+                namespace=self.namespace,
+                _request_timeout=self._request_budget(deadline),
+            )
+            metadata = secret.metadata
+            if self.credential_secret_uid is None:
+                if not any(
+                    owner.kind == "Pod" and owner.uid == self.pod_uid for owner in (metadata.owner_references or [])
+                ):
+                    self.logger.warning("credential Secret ownership unconfirmed; cleanup remains pending")
+                    return False
+                self.credential_secret_uid = metadata.uid
+            if not self.credential_secret_uid:
+                self.logger.warning("credential Secret UID unconfirmed; cleanup remains pending")
+                return False
+            if metadata.uid == self.credential_secret_uid:
+                if not self._credential_delete_sent:
+                    try:
+                        self.api_instance.delete_namespaced_secret(
+                            name=self.credential_secret_name,
+                            namespace=self.namespace,
+                            body={"preconditions": {"uid": self.credential_secret_uid}},
+                            _request_timeout=self._request_budget(deadline),
+                        )
+                    except Exception as error:
+                        if getattr(error, "status", None) != 404:
+                            raise
+                    self._credential_delete_sent = True
+                    # Acknowledgement is not disappearance. Confirm the owned UID
+                    # is gone, leaving any same-name replacement untouched.
+                    secret = self.api_instance.read_namespaced_secret(
+                        name=self.credential_secret_name,
+                        namespace=self.namespace,
+                        _request_timeout=self._request_budget(deadline),
+                    )
+                if secret.metadata.uid == self.credential_secret_uid:
+                    if not self._credential_pending_logged:
+                        self.logger.warning(
+                            "job %s: credential Secret still present after DELETE; "
+                            "cleanup remains pending; check Secret finalizers",
+                            self.job_id,
+                        )
+                        self._credential_pending_logged = True
+                    return False
+        except Exception as error:
+            if getattr(error, "status", None) != 404:
+                self.logger.warning("failed to delete credential Secret; cleanup remains pending")
+                return False
         self.credential_secret_name = None
+        return True
 
-    def terminate(self):
-        self._termination_requested = True
-        # Fence task admission before deleting CJ. CP retains worker cleanup.
-        if self.task_owner is not None:
-            self.task_owner.close()
-        from kubernetes.client.rest import ApiException
-
+    def _delete_pod(self, deadline=None):
+        if self._delete_sent or self._shutdown_confirmed or not self.pod_uid:
+            return
         try:
             self.api_instance.delete_namespaced_pod(
-                name=self.pod_name, namespace=self.namespace, grace_period_seconds=0
+                name=self.pod_name,
+                namespace=self.namespace,
+                body={"preconditions": {"uid": self.pod_uid}},
+                _request_timeout=self._request_budget(deadline),
             )
-            self.terminal_state = JobState.TERMINATED
-        except ApiException as e:
-            if getattr(e, "status", None) == 404:
-                # Expected when terminate() runs as an idempotent cleanup after the
-                # pod already exited gracefully (e.g. server abort path where the SJ
-                # left on its own before the safety-net terminate fires). Not an
-                # event of interest for operators monitoring logs.
-                self.logger.debug(
-                    f"job {self.job_id} pod {self.pod_name} not found during termination; assuming terminated"
-                )
-            else:
-                self.logger.error(f"failed to terminate job {self.job_id} pod {self.pod_name}: {e}")
-            self.terminal_state = JobState.TERMINATED
-        except Exception as e:
-            self.logger.error(f"unexpected error terminating job {self.job_id} pod {self.pod_name}: {e}")
-            self.terminal_state = JobState.TERMINATED
-        self._release_job_resources()
+            self._delete_sent = True
+        except Exception as error:
+            # Acknowledgement, 404, conflict and transport failure all need an
+            # independent observation of the owned UID's shutdown.
+            self.logger.warning(
+                "job %s pod %s UID %s: deletion unconfirmed (%s); retaining cleanup ownership",
+                self.job_id,
+                self.pod_name,
+                self.pod_uid,
+                type(error).__name__,
+            )
+
+    def terminate(self):
+        return self._terminate()
+
+    def _terminate(self, deadline=None):
+        with self._lock:
+            self._termination_requested = True
+            # Fence task admission immediately; release only after CJ shutdown.
+            if self.task_owner is not None:
+                self.task_owner.close()
+            self._delete_pod(deadline)
         return None
 
-    def _terminate_for_timeout(self, reason: str):
-        self._terminate_for_exception(reason)
+    def _finish_cleanup(self, pod, deadline=None):
+        if not self._shutdown_confirmed:
+            return
+        if self.terminal_state is None:
+            # An unbound deleting Pod never starts a container and may stay Pending.
+            self.terminal_state = JobState.TERMINATED
+            if not self._termination_requested and self.terminal_return_code is None:
+                self.terminal_return_code = ProcessExitCode.INFRASTRUCTURE_ERROR
+        if pod is not None:
+            finalizers = pod.metadata.finalizers or []
+            if CJ_SETTLEMENT_FINALIZER in finalizers:
+                try:
+                    self.api_instance.patch_namespaced_pod(
+                        name=self.pod_name,
+                        namespace=self.namespace,
+                        body=[
+                            {"op": "test", "path": "/metadata/uid", "value": self.pod_uid},
+                            {"op": "test", "path": "/metadata/resourceVersion", "value": pod.metadata.resource_version},
+                            {"op": "test", "path": "/metadata/finalizers", "value": finalizers},
+                            {
+                                "op": "replace",
+                                "path": "/metadata/finalizers",
+                                "value": [f for f in finalizers if f != CJ_SETTLEMENT_FINALIZER],
+                            },
+                        ],
+                        _request_timeout=self._request_budget(deadline),
+                    )
+                except Exception as error:
+                    status = getattr(error, "status", None)
+                    failure = f"HTTP {status}" if isinstance(status, int) else type(error).__name__
+                    rbac_hint = (
+                        "; check the parent service account's 'patch' permission on 'pods'" if status == 403 else ""
+                    )
+                    self.logger.warning(
+                        "job %s Pod %s/%s UID %s: settlement finalizer release failed (%s); "
+                        "cleanup remains pending%s",
+                        self.job_id,
+                        self.namespace,
+                        self.pod_name,
+                        self.pod_uid,
+                        failure,
+                        rbac_hint,
+                    )
+                    return
+        self._pod_cleanup_complete = True
+        self._release_job_resources(deadline)
 
-    def _terminate_for_exception(self, reason: str):
+    def _terminate_for_timeout(self, reason: str, deadline=None):
+        self._terminate_for_exception(reason, deadline)
+
+    def _terminate_for_exception(self, reason: str, deadline=None):
         self.logger.warning(f"job {self.job_id} pod {self.pod_name}: {reason}")
-        self.terminate()
         self.terminal_return_code = JobReturnCode.EXCEPTION
+        self._terminate(deadline)
 
     def _get_return_code(self, job_state):
         if self.terminal_return_code is not None:
@@ -471,7 +593,13 @@ class K8sJobHandle(JobHandleSpec):
         return JOB_RETURN_CODE_MAPPING.get(job_state)
 
     def _record_terminal_state(self, pod, pod_phase):
+        if self.terminal_state is not None:
+            return
         self.terminal_state = POD_STATE_MAPPING.get(pod_phase, JobState.UNKNOWN)
+        if self._termination_requested:
+            if self.terminal_return_code is None:
+                self.terminal_return_code = JOB_RETURN_CODE_MAPPING[self.terminal_state]
+            return
         if self.terminal_state == JobState.TERMINATED:
             job_container_name = self._job_container_name
             statuses = getattr(getattr(pod, "status", None), "container_statuses", None)
@@ -503,48 +631,118 @@ class K8sJobHandle(JobHandleSpec):
                 break
             if evicted and exit_code is None and self.terminal_return_code is None:
                 self.terminal_return_code = ProcessExitCode.INFRASTRUCTURE_ERROR
-        self._release_job_resources()
 
     def poll(self):
-        if self.terminal_state is not None:
-            return self._get_return_code(self.terminal_state)
-        pod = self._query_pod()
-        if self.terminal_state is not None:
-            return self._get_return_code(self.terminal_state)
-        pod_phase = self._get_pod_phase(pod)
-        if self._handle_starting_pod(pod, pod_phase):
-            return self._get_return_code(self.terminal_state)
-        job_state = POD_STATE_MAPPING.get(pod_phase, JobState.UNKNOWN)
-        if job_state in (JobState.SUCCEEDED, JobState.TERMINATED):
-            self._record_terminal_state(pod, pod_phase)
-        return self._get_return_code(job_state)
+        return self._poll()
 
-    def _query_pod(self):
+    def _poll(self, deadline=None):
+        with self._lock:
+            if not self._resources_released:
+                if self._pod_cleanup_complete or (self._shutdown_confirmed and self.pod_uid is None):
+                    # Runtime cleanup and credential cleanup are independent. Once
+                    # the owned Pod is settled, do not query or mutate a replacement.
+                    self._finish_cleanup(None, deadline)
+                else:
+                    pod = self._query_pod(deadline)
+                    if pod is not None:
+                        pod_phase = self._get_pod_phase(pod)
+                        if pod_phase in (PodPhase.SUCCEEDED.value, PodPhase.FAILED.value):
+                            self._record_terminal_state(pod, pod_phase)
+                        elif not self._termination_requested:
+                            self._handle_starting_pod(pod, pod_phase, deadline=deadline)
+                        if self._termination_requested:
+                            self._delete_pod(deadline)
+                        self._finish_cleanup(pod, deadline)
+            if self._resources_released:
+                return self._get_return_code(self.terminal_state)
+            return JobReturnCode.UNKNOWN
+
+    def _query_pod(self, deadline=None):
+        self._last_observed_running = False
         from kubernetes.client.rest import ApiException
 
+        # An early GET can overtake the failed create and return after the window.
+        # Only a read started after it can establish this launch's absence.
+        after_create_window = (
+            self._create_absence_deadline is not None and time.monotonic() >= self._create_absence_deadline
+        )
         try:
-            pod = self.api_instance.read_namespaced_pod(name=self.pod_name, namespace=self.namespace)
+            pod = self.api_instance.read_namespaced_pod(
+                name=self.pod_name, namespace=self.namespace, _request_timeout=self._request_budget(deadline)
+            )
         except ApiException as e:
             if getattr(e, "status", None) == 404:
-                self._record_missing_pod()
+                self._record_missing_pod(deadline, after_create_window)
             else:
                 self.logger.warning(f"failed to query pod for job {self.job_id} pod {self.pod_name}: {e}")
             return None
         except Exception as e:
             self.logger.warning(f"unexpected error querying pod for job {self.job_id} pod {self.pod_name}: {e}")
             return None
+        self._request_budget(deadline)
+        if not self.pod_uid:
+            # A lost create reply may hide an admitted Pod. Only this launch's
+            # unpredictable marker authorizes capturing its UID, never the name.
+            metadata = getattr(pod, "metadata", None)
+            annotations = getattr(metadata, "annotations", None)
+            uid = getattr(metadata, "uid", None)
+            if (
+                isinstance(annotations, dict)
+                and annotations.get(_CJ_LAUNCH_ANNOTATION) == self._launch_id
+                and isinstance(uid, str)
+                and uid
+            ):
+                if self.task_owner is not None:
+                    self.task_owner.attach_cj(self.pod_name, uid)
+                self.pod_uid = uid
+                self._create_absence_deadline = None
+            elif (
+                isinstance(uid, str)
+                and uid
+                and (annotations is None or isinstance(annotations, dict))
+                and (annotations or {}).get(_CJ_LAUNCH_ANNOTATION) != self._launch_id
+            ):
+                # A foreign Pod is evidence only about this launch's absence;
+                # it grants no authority to mutate that Pod.
+                self._record_missing_pod(deadline, after_create_window)
+                return None
+        if not self.pod_uid or getattr(getattr(pod, "metadata", None), "uid", None) != self.pod_uid:
+            if self._shutdown_confirmed:
+                # The original UID was observed stopped and its record is gone.
+                # A replacement supplies no authority to patch/delete that Pod.
+                self._finish_cleanup(None, deadline)
+                return None
+            self.logger.warning(
+                "job %s pod %s: owned UID %s unavailable; retaining cleanup ownership",
+                self.job_id,
+                self.pod_name,
+                self.pod_uid,
+            )
+            return None
+        self._last_observed_running = self._get_pod_phase(pod) in ("Pending", "Running")
         self._record_shutdown_evidence(pod)
         return pod
 
-    def _record_missing_pod(self):
-        self.terminal_state = JobState.TERMINATED
-        if self._termination_requested:
-            self.logger.info(f"job {self.job_id} pod {self.pod_name} not found after requested termination")
-        elif self.terminal_return_code is None:
-            # Only FLARE's own termination is an abort; any other removal is lost infrastructure.
-            self.terminal_return_code = ProcessExitCode.INFRASTRUCTURE_ERROR
-            self.logger.warning(f"job {self.job_id} pod {self.pod_name} was removed outside FLARE")
-        self._release_job_resources()
+    def _record_missing_pod(self, deadline=None, after_create_window=False):
+        if after_create_window and self._create_absence_deadline is not None and self.pod_uid is None:
+            self._request_budget(deadline)
+            self._create_absence_deadline = None
+            self._shutdown_confirmed = True
+            self.logger.warning(
+                "job %s Pod %s/%s launch %s: no matching Pod after the create reconciliation window; "
+                "finishing launch-failure cleanup. A Pod appearing later requires operator reconciliation",
+                self.job_id,
+                self.namespace,
+                self.pod_name,
+                self._launch_id,
+            )
+        if not self._shutdown_confirmed:
+            return
+        if self.terminal_state is None:
+            self.terminal_state = JobState.TERMINATED
+            if not self._termination_requested and self.terminal_return_code is None:
+                self.terminal_return_code = ProcessExitCode.INFRASTRUCTURE_ERROR
+        self._finish_cleanup(None, deadline)
 
     def _record_shutdown_evidence(self, pod):
         # A restartPolicy=Never Pod cannot leave confirmed container/sandbox shutdown,
@@ -597,15 +795,15 @@ class K8sJobHandle(JobHandleSpec):
             self._reset_pending_timer()
         return False
 
-    def _handle_starting_pod(self, pod, pod_phase, now=None) -> bool:
+    def _handle_starting_pod(self, pod, pod_phase, now=None, deadline=None) -> bool:
         self._last_event_query_failed = False
-        action, detail = self._classify_starting_pod(pod, pod_phase, now=now)
+        action, detail = self._classify_starting_pod(pod, pod_phase, now=now, deadline=deadline)
         if action == PendingPodAction.FAIL:
-            self._terminate_for_exception(f"pod startup failure: {detail}")
+            self._terminate_for_exception(f"pod startup failure: {detail}", deadline)
             return True
         if action == PendingPodAction.WAIT_FOR_RESOURCES:
             if self._stuck_in_pending(pod_phase, now=now):
-                self._terminate_for_timeout(f"timed out waiting for CPU/memory/GPU resources: {detail}")
+                self._terminate_for_timeout(f"timed out waiting for CPU/memory/GPU resources: {detail}", deadline)
                 return True
             return False
 
@@ -637,7 +835,7 @@ class K8sJobHandle(JobHandleSpec):
         self._pending_since = None
         self._pending_timer_paused_at = None
 
-    def _classify_starting_pod(self, pod, pod_phase, now=None):
+    def _classify_starting_pod(self, pod, pod_phase, now=None, deadline=None):
         if pod_phase == PodPhase.UNKNOWN.value:
             return PendingPodAction.FAIL, "pod phase is Unknown"
         if pod_phase != PodPhase.PENDING.value:
@@ -648,7 +846,7 @@ class K8sJobHandle(JobHandleSpec):
             failure = self._get_container_waiting_failure(status)
             if failure:
                 return PendingPodAction.FAIL, failure
-            failure = self._get_event_failure(ignore_failed_scheduling=True, now=now)
+            failure = self._get_event_failure(ignore_failed_scheduling=True, now=now, deadline=deadline)
             if failure:
                 return PendingPodAction.FAIL, failure
             return PendingPodAction.WAIT, "pod is scheduled and still starting"
@@ -657,7 +855,7 @@ class K8sJobHandle(JobHandleSpec):
         if action != PendingPodAction.WAIT:
             return action, detail
 
-        event_action, event_detail = self._classify_unscheduled_events()
+        event_action, event_detail = self._classify_unscheduled_events(deadline)
         if event_action != PendingPodAction.WAIT:
             return event_action, event_detail
 
@@ -688,8 +886,8 @@ class K8sJobHandle(JobHandleSpec):
                 return PendingPodAction.FAIL, detail
         return PendingPodAction.WAIT, ""
 
-    def _classify_unscheduled_events(self):
-        for event in sorted(self._query_pod_events(), key=_event_sort_key, reverse=True):
+    def _classify_unscheduled_events(self, deadline=None):
+        for event in sorted(self._query_pod_events(deadline), key=_event_sort_key, reverse=True):
             reason = getattr(event, "reason", None)
             message = getattr(event, "message", None)
             event_type = getattr(event, "type", None)
@@ -707,9 +905,9 @@ class K8sJobHandle(JobHandleSpec):
     def _get_container_waiting_failure(self, status):
         return get_container_waiting_failure(status)
 
-    def _get_event_failure(self, ignore_failed_scheduling=False, now=None):
+    def _get_event_failure(self, ignore_failed_scheduling=False, now=None, deadline=None):
         now = time.time() if now is None else now
-        for event in sorted(self._query_pod_events(), key=_event_sort_key, reverse=True):
+        for event in sorted(self._query_pod_events(deadline), key=_event_sort_key, reverse=True):
             reason = getattr(event, "reason", None)
             if ignore_failed_scheduling and reason == "FailedScheduling":
                 continue
@@ -722,7 +920,7 @@ class K8sJobHandle(JobHandleSpec):
             return _obj_text(reason, message) or "pod event reported startup issue"
         return ""
 
-    def _query_pod_events(self):
+    def _query_pod_events(self, deadline=None):
         from kubernetes.client.rest import ApiException
 
         self._last_event_query_failed = False
@@ -730,6 +928,7 @@ class K8sJobHandle(JobHandleSpec):
             resp = self.api_instance.list_namespaced_event(
                 namespace=self.namespace,
                 field_selector=f"involvedObject.name={self.pod_name}",
+                _request_timeout=self._request_budget(deadline),
             )
         except ApiException as e:
             self._last_event_query_failed = True
@@ -747,20 +946,24 @@ class K8sJobHandle(JobHandleSpec):
         return conditions if isinstance(conditions, (list, tuple)) else []
 
     def wait(self):
+        # Healthy execution can run indefinitely. Each observation/cleanup attempt
+        # is bounded; the parent retains this handle and retries after TimeoutError.
+        deadline = time.monotonic() + CLEANUP_TIMEOUT
         while True:
-            if self.terminal_state is not None:
+            if self._poll(deadline) != JobReturnCode.UNKNOWN:
                 return
-            pod = self._query_pod()
-            if self.terminal_state is not None:
-                return
-            pod_phase = self._get_pod_phase(pod)
-            if self._handle_starting_pod(pod, pod_phase):
-                return
-            job_state = POD_STATE_MAPPING.get(pod_phase, JobState.UNKNOWN)
-            if job_state in (JobState.SUCCEEDED, JobState.TERMINATED):
-                self._record_terminal_state(pod, pod_phase)
-                return
-            time.sleep(POLL_INTERVAL)
+            if not self._termination_requested and self.terminal_state is None:
+                # A known live Pod is normal execution, not pending cleanup.
+                # Bound unavailable observations as well as cancellation.
+                if getattr(self, "_last_observed_running", False):
+                    deadline = time.monotonic() + CLEANUP_TIMEOUT
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"job {self.job_id} pod {self.pod_name} UID {self.pod_uid}: "
+                    "completion unconfirmed; retaining resources and credentials for reconciliation"
+                )
+            time.sleep(min(POLL_INTERVAL, remaining))
 
     def can_restart(self):
         if self._termination_requested or not self.pod_uid or not self.workspace_reservation:
@@ -858,7 +1061,9 @@ class K8sJobLauncher(JobLauncherSpec):
         runtime_map = load_study_runtime_file(runtime_file, launcher_mode="k8s", logger=self.logger)
         return resolve_study_runtime(runtime_map, study, runtime_file, logger=self.logger)
 
-    def _create_or_replace_secret(self, secret_name: str, contents: dict, *, federation_identity: str = None) -> str:
+    def _create_or_replace_secret(
+        self, secret_name: str, contents: dict, *, federation_identity: str = None, return_uid=False
+    ):
         """Upsert a Secret, checking and version-fencing startup kit ownership."""
         from kubernetes.client.rest import ApiException
 
@@ -872,7 +1077,7 @@ class K8sJobLauncher(JobLauncherSpec):
         if federation_identity is not None:
             secret_body["metadata"]["labels"] = {_STARTUP_FEDERATION_LABEL: federation_identity}
         try:
-            self.core_v1.create_namespaced_secret(namespace=self.namespace, body=secret_body)
+            secret = self.core_v1.create_namespaced_secret(namespace=self.namespace, body=secret_body)
             self.logger.debug("created Secret")
         except ApiException as e:
             if getattr(e, "status", None) != 409:
@@ -881,16 +1086,18 @@ class K8sJobLauncher(JobLauncherSpec):
                 self._replace_startup_secret(secret_body, federation_identity)
                 return secret_name
             try:
-                self.core_v1.replace_namespaced_secret(name=secret_name, namespace=self.namespace, body=secret_body)
+                secret = self.core_v1.replace_namespaced_secret(
+                    name=secret_name, namespace=self.namespace, body=secret_body
+                )
                 self.logger.debug("replaced Secret")
             except ApiException as e2:
                 # 409 -> (GC deletes the old Secret) -> replace 404: recreate.
                 if getattr(e2, "status", None) != 404:
                     raise
                 secret_body["metadata"].pop("resourceVersion", None)
-                self.core_v1.create_namespaced_secret(namespace=self.namespace, body=secret_body)
+                secret = self.core_v1.create_namespaced_secret(namespace=self.namespace, body=secret_body)
                 self.logger.debug("recreated Secret after concurrent deletion")
-        return secret_name
+        return (secret_name, secret.metadata.uid) if return_uid else secret_name
 
     def _replace_startup_secret(self, body, federation_identity):
         """Retry concurrent same-kit launches while rechecking ownership each time."""
@@ -949,25 +1156,17 @@ class K8sJobLauncher(JobLauncherSpec):
             name, {"data": data}, federation_identity=_startup_federation_identity(data)
         )
 
-    def _ensure_job_credential_secret(self, pod_name: str, credential_env: dict) -> str:
+    def _ensure_job_credential_secret(self, pod_name: str, credential_env: dict) -> tuple[str, str]:
         """Create (or replace) the per-job Secret carrying bootstrap credentials.
 
-        Lifecycle: the job handle deletes it when the job reaches a terminal state; a
-        launch failure before pod creation deletes it immediately; the pod ownerReference
-        set after pod creation makes Kubernetes GC the backstop if the parent dies first.
+        The job handle retries UID-fenced deletion after confirmed shutdown or
+        definitive Pod creation rejection. The pod ownerReference set after creation
+        makes Kubernetes GC a backstop if the parent dies first; rejected creates
+        have no Pod owner, so their handle must retain credential cleanup ownership.
         """
-        return self._create_or_replace_secret(f"nvflare-cred-{pod_name}", {"stringData": credential_env})
-
-    def _delete_secret(self, secret_name: str) -> None:
-        from kubernetes.client.rest import ApiException
-
-        try:
-            self.core_v1.delete_namespaced_secret(name=secret_name, namespace=self.namespace)
-        except ApiException as e:
-            if getattr(e, "status", None) != 404:
-                self.logger.warning("failed to delete Secret")
-        except Exception:
-            self.logger.warning("failed to delete Secret")
+        return self._create_or_replace_secret(
+            f"nvflare-cred-{pod_name}", {"stringData": credential_env}, return_uid=True
+        )
 
     def _own_credential_secret(self, secret_name: str, pod_name: str, pod) -> None:
         """Patch the credential Secret with an ownerReference to its pod so K8s GC deletes it."""
@@ -1014,6 +1213,7 @@ class K8sJobLauncher(JobLauncherSpec):
             except AttributeError:
                 c = Configuration()
                 c.assert_hostname = False
+            c.retries = 0
             Configuration.set_default(c)
             self.core_v1 = core_v1_api.CoreV1Api()
         site_name = fl_ctx.get_identity_name()
@@ -1104,8 +1304,10 @@ class K8sJobLauncher(JobLauncherSpec):
         workspace_transfer = WorkspaceTransferManager.get_or_create(owner_cell)
         workspace_transfer_token = workspace_transfer.add_job(raw_job_id, workspace_root)
         credential_secret_name = None
+        credential_secret_uid = None
         created_pod = None
         pod_create_attempted = False
+        creating_credentials = False
         workspace_reservations = []
         try:
             startup_secret_name = self._ensure_startup_secret(site_name, startup_dir)
@@ -1118,7 +1320,7 @@ class K8sJobLauncher(JobLauncherSpec):
                 # the pod's bootstrap cell needs the credential before the run dir is downloaded
                 credential_env[JobProcessEnv.JOB_CERT] = job_cert[0].decode("ascii")
                 credential_env[JobProcessEnv.JOB_KEY] = job_cert[1].decode("ascii")
-            credential_secret_name = self._ensure_job_credential_secret(pod_name, credential_env)
+            planned_credential_secret_name = f"nvflare-cred-{pod_name}"
 
             env[ENV_WORKSPACE_OWNER_FQCN] = workspace_transfer.owner_fqcn
 
@@ -1144,7 +1346,9 @@ class K8sJobLauncher(JobLauncherSpec):
                 "module_args": self.get_module_args(job_id, fl_ctx),
                 "env": env,
             }
-            secret_env_refs = [{"name": name, "source": credential_secret_name, "key": name} for name in credential_env]
+            secret_env_refs = [
+                {"name": name, "source": planned_credential_secret_name, "key": name} for name in credential_env
+            ]
             secret_env_refs.extend(study_secret_env)
             if pod_manifest_template is not None:
                 # Credential secretKeyRefs attach to every job, so a multi-container
@@ -1198,8 +1402,15 @@ class K8sJobLauncher(JobLauncherSpec):
                 workspace_job_id=raw_job_id,
                 pod_name=pod_name,
                 pod_manifest_template=pod_manifest_template,
-                credential_secret_name=credential_secret_name,
+                credential_secret_name=planned_credential_secret_name,
             )
+            # Validate/construct the cleanup owner before creating credentials.
+            # Even a Secret create with an uncertain reply now has a retained handle.
+            creating_credentials = True
+            credential_secret_name, credential_secret_uid = self._ensure_job_credential_secret(pod_name, credential_env)
+            creating_credentials = False
+            job_handle.credential_secret_name = credential_secret_name
+            job_handle.credential_secret_uid = credential_secret_uid
             pod_manifest = job_handle.get_manifest()
             if pod_manifest_template is not None:
                 self._replace_pod_manifest_template_namespace(pod_manifest)
@@ -1227,31 +1438,51 @@ class K8sJobLauncher(JobLauncherSpec):
                 job_image,
             )
             pod_create_attempted = True
-            created_pod = self.core_v1.create_namespaced_pod(body=pod_manifest, namespace=self.namespace)
+            created_pod = self.core_v1.create_namespaced_pod(
+                body=pod_manifest, namespace=self.namespace, _request_timeout=REQUEST_TIMEOUT
+            )
             job_handle.pod_uid = created_pod.metadata.uid
             if job_handle.task_owner is not None:
                 job_handle.task_owner.attach_cj(pod_name, created_pod.metadata.uid)
             if credential_secret_name:
                 self._own_credential_secret(credential_secret_name, pod_name, created_pod)
         except Exception as e:
-            # A transport/5xx error can hide a successful create. Keep its
-            # workspace fenced; a later empty read is not proof it never ran.
-            rejected = getattr(e, "status", None) in {400, 401, 403, 404, 405, 413, 415, 422, 429}
+            # A transport/5xx error can hide a successful create. Retain its
+            # owner while observing within a bounded create reconciliation window.
+            rejected = getattr(e, "status", None) in {400, 401, 403, 404, 405, 409, 413, 415, 422, 429}
             if previous is None and created_pod is None and (not pod_create_attempted or rejected):
                 for directory, device, inode in workspace_reservations:
                     self._discard_empty_workspace(directory, device, inode)
-            workspace_transfer.remove_job(raw_job_id)
-            if credential_secret_name and created_pod is None:
-                # No pod means no ownerReference, so GC would never collect the Secret.
-                self._delete_secret(credential_secret_name)
+            if "job_handle" in locals() and pod_create_attempted and (created_pod is not None or not rejected):
+                # Keep the same handle and resources while reconciling acceptance.
+                # This also keeps a settlement-finalized Pod reachable after a lost reply.
+                job_handle.terminal_return_code = JobReturnCode.EXCEPTION
+                if created_pod is None:
+                    job_handle._create_absence_deadline = time.monotonic() + CREATE_RECONCILIATION_TIMEOUT
+                publish_job_handle(job_handle, fl_ctx)
+                job_handle.terminate()
+                self.logger.warning("job %s: Pod creation outcome uncertain; cleanup remains owned", job_id)
+                return job_handle
             if "job_handle" in locals():
-                if job_handle.task_owner is not None:
-                    job_handle.task_owner.release()
-                job_handle.workspace_transfer = None
-                self.logger.error(f"failed to launch job {job_id}: {e}")
+                if creating_credentials and rejected:
+                    job_handle.credential_secret_name = None
+                # No runtime was admitted, but credential cleanup is still owned.
+                # Publish before cleanup so the parent can retain/retry this handle.
+                job_handle._shutdown_confirmed = True
                 job_handle.terminal_state = JobState.TERMINATED
                 job_handle.terminal_return_code = JobReturnCode.EXCEPTION
+                job_handle.terminate()
+                publish_job_handle(job_handle, fl_ctx)
+                job_handle.poll()
+                if creating_credentials:
+                    # Secret API errors can embed request/response credential data.
+                    status = getattr(e, "status", None)
+                    failure = f"HTTP {status}" if isinstance(status, int) else type(e).__name__
+                    self.logger.error("failed to launch job %s (%s)", job_id, failure)
+                else:
+                    self.logger.error(f"failed to launch job {job_id}: {e}")
                 return job_handle
+            workspace_transfer.remove_job(raw_job_id)
             raise
         try:
             publish_job_handle(job_handle, fl_ctx)
