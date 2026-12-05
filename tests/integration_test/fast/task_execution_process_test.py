@@ -940,7 +940,7 @@ def test_task_tensor_result_upload_preserves_local_consumers_and_worker_independ
 
     root, custom, context, policy = native_task
     register_framework_decomposers("pytorch", "pytorch")
-    adapter, _ = _adapter(custom, context, policy)
+    adapter, _ = _adapter(custom, context, policy, enable_task_result_disk_offload=True)
     adapter.executor_spec["args"].update(params_exchange_format="pytorch", server_expected_format="pytorch")
     runner = SimpleNamespace(task_result_filters={"tr*/out": [object()]} if consumer == "filter" else {})
     context.set_prop(FLContextKey.RUNNER, runner, private=True, sticky=True)
@@ -1076,8 +1076,8 @@ def test_unremovable_orphan_does_not_fail_a_task(native_task, monkeypatch, caplo
         adapter.handle_event(EventType.END_RUN, context)
 
 
-@pytest.mark.parametrize("declared", [False, True])
-def test_result_event_tensor_edits_require_materialization_declaration(native_task, caplog, declared):
+@pytest.mark.parametrize("disk_offload,declared", [(False, False), (True, False), (True, True)])
+def test_result_event_tensor_edits_preserve_defaults_and_respect_opt_in(native_task, caplog, disk_offload, declared):
     torch = pytest.importorskip("torch")
     from safetensors.torch import load
 
@@ -1086,18 +1086,17 @@ def test_result_event_tensor_edits_require_materialization_declaration(native_ta
     from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
 
     class ResultEditor(FLComponent):
-        def requires_materialized_task_result(self, task_name):
-            return declared and task_name == "train"
-
         def handle_event(self, event_type, fl_ctx):
             if event_type == EventType.AFTER_TASK_EXECUTION:
                 from_shareable(fl_ctx.get_prop(FLContextKey.TASK_RESULT)).data["w"].add_(7)
 
     _, custom, context, policy = native_task
     editor = ResultEditor()
+    if declared:
+        editor.requires_materialized_task_result = lambda name: name == "train"
     context.get_engine().get_all_components = lambda: {"editor": editor}
     register_framework_decomposers("pytorch", "pytorch")
-    adapter, _ = _adapter(custom, context, policy)
+    adapter, _ = _adapter(custom, context, policy, enable_task_result_disk_offload=disk_offload)
     adapter.executor_spec["args"].update(params_exchange_format="pytorch", server_expected_format="pytorch")
     data = DXO(DataKind.WEIGHTS, {"w": torch.arange(5.0)}).to_shareable()
     sender = None
@@ -1106,15 +1105,58 @@ def test_result_event_tensor_edits_require_materialization_declaration(native_ta
         assert result.get_return_code() == ReturnCode.OK
         context.set_prop(FLContextKey.TASK_RESULT, result, private=True, sticky=False)
         fire_event_to_components(EventType.AFTER_TASK_EXECUTION, [editor], context)
-        if declared:
+        if not disk_offload or declared:
             assert not context.get_prop(FLContextKey.EXCEPTIONS)
         else:
             assert isinstance(context.get_prop(FLContextKey.EXCEPTIONS)[editor.name], AttributeError)
             assert "Exception when handling event" in caplog.text
         sender = TensorDownloadable({"wire": from_shareable(result).data["w"]}, 1024)
-        expected = torch.arange(5.0) + 1 + (7 if declared else 0)
+        expected = torch.arange(5.0) + 1 + (7 if not disk_offload or declared else 0)
         assert torch.equal(load(sender.produce_item(0))["wire"], expected)
     finally:
         if sender is not None:
             sender.release()
         adapter.handle_event(EventType.END_RUN, context)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires POSIX fork")
+def test_upload_owner_is_stable_in_each_process_and_fresh_after_fork():
+    script = textwrap.dedent(
+        """
+        import os, select, signal, time
+        from nvflare.private.fed.task_worker.artifacts import _upload_owner_prefix
+
+        parent = _upload_owner_prefix()
+        read_fd, write_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(read_fd)
+            try:
+                os.write(write_fd, (_upload_owner_prefix() + "\\n" + _upload_owner_prefix()).encode())
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        os.close(write_fd)
+        reaped = False
+        try:
+            assert select.select([read_fd], [], [], 5)[0], "child owner ID watchdog"
+            prefixes = os.read(read_fd, 256).decode().splitlines()
+            deadline = time.monotonic() + 5
+            while True:
+                finished, status = os.waitpid(pid, os.WNOHANG)
+                if finished:
+                    reaped = True
+                    break
+                assert time.monotonic() < deadline, "child exit watchdog"
+                time.sleep(0.01)
+            assert status == 0
+            assert len(prefixes) == 2 and prefixes[0] == prefixes[1] != parent
+            assert _upload_owner_prefix() == parent
+        finally:
+            os.close(read_fd)
+            if not reaped:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+        """
+    )
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=60)

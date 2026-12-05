@@ -347,8 +347,10 @@ on a shared job filesystem. PyTorch tensors use adjacent per-tensor safetensors
 files. Unfiltered CJ input hooks receive local lazy references with metadata and
 byte sizes, rather than tensors supporting arithmetic; workers receive mapped
 tensors. If input filters apply, CJ resolves inputs eagerly before task-data events.
-CJ normally keeps verified local references for result upload. Active result filters
-receive concrete tensors. A resident component that reads or edits tensor results
+CJ returns concrete result tensors by default, preserving existing event callbacks.
+The client application can explicitly set `enable_task_result_disk_offload: true`
+to keep verified local references for result upload. Active result filters still
+receive concrete tensors. With that option enabled, a resident component that reads or edits tensor results
 in event callbacks must declare `requires_materialized_task_result(task_name) -> True`
 for those tasks, matching the Client API job-lifetime contract. Those tasks use
 mapped tensors, including their private edits before transmission. Clearing
@@ -363,7 +365,8 @@ while serving an item, so descriptor use does not grow with tensor count.
 The copy fallback logs a warning because it requires extra temporary disk space.
 Upload pins are transient and do not require a per-link directory durability barrier;
 worker artifacts and checkpoints retain their durability barriers.
-Upload directories identify their owning CJ process. After CP confirms prior
+Upload directories identify their owning CJ process with one process-local UUID,
+independent of wall-clock corrections and regenerated after fork. After CP confirms prior
 CJ/worker shutdown, a replacement CJ reclaims the previous generation's upload
 links before recovering or starting an assignment. Current-generation result
 copies and transfers keep their links; the worker's durable result stays available.

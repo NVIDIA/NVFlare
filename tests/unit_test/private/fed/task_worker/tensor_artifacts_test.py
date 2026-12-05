@@ -269,6 +269,24 @@ def test_previous_cj_upload_cleanup_preserves_current_readers_and_unrelated_file
     assert torch.equal(load(result["w"].serialize("wire"))["wire"], torch.arange(4))
 
 
+def test_clock_correction_preserves_current_upload_owner_and_reader(payload_store, monkeypatch):
+    import psutil
+
+    store, identity, _ = payload_store
+    expected = torch.arange(4)
+    store.commit_result(identity, Shareable({"w": expected}))
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_result_tensors=True)
+    result, _ = lazy_store.read_result(identity)
+    pinned = Path(result["w"]._path)
+    prefix = artifacts._upload_owner_prefix()
+    creation_time = psutil.Process.create_time
+    monkeypatch.setattr(psutil.Process, "create_time", lambda process: creation_time(process) + 1.0)
+    assert artifacts._upload_owner_prefix() == prefix
+    lazy_store.cleanup_orphaned_uploads()
+    assert pinned.exists()
+    assert torch.equal(load(result["w"].serialize("wire"))["wire"], expected)
+
+
 @pytest.mark.parametrize("entry_type", ["symlink", "file"])
 @pytest.mark.parametrize("current_generation", [False, True])
 def test_upload_cleanup_refuses_invalid_entries(payload_store, tmp_path, entry_type, current_generation):

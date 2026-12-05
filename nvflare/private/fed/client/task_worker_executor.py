@@ -59,10 +59,22 @@ _TASK_ROUTE = (CellChannel.SERVER_COMMAND, ServerCommandNames.GET_TASK)
 class TaskWorkerExecutor(Executor):
     """Trusted runtime adapter constructed from authorized inert application specs."""
 
-    def __init__(self, executor, components, policy, *, worker_timeout=None, result_wait_timeout=None):
+    def __init__(
+        self,
+        executor,
+        components,
+        policy,
+        *,
+        worker_timeout=None,
+        result_wait_timeout=None,
+        enable_task_result_disk_offload=False,
+    ):
         super().__init__()
         if not isinstance(policy, TaskExecutionPolicy):
             raise TypeError("task adapter requires trusted site policy")
+        if not isinstance(enable_task_result_disk_offload, bool):
+            raise TypeError("enable_task_result_disk_offload must be bool")
+        self.enable_task_result_disk_offload = enable_task_result_disk_offload
         self.executor_spec = copy.deepcopy(executor)
         self.component_specs = copy.deepcopy(components)
         self.policy = policy
@@ -237,7 +249,8 @@ class TaskWorkerExecutor(Executor):
             store = FileTaskArtifactStore(
                 os.path.join(runtime_root, "attempts"),
                 max_payload_bytes=self.policy.max_payload_bytes,
-                lazy_result_tensors=not requires_materialized_task_result(task_name, fl_ctx),
+                lazy_result_tensors=self.enable_task_result_disk_offload
+                and not requires_materialized_task_result(task_name, fl_ctx),
             )
             # CP admits a replacement CJ only after the previous CJ/workers have
             # stopped. Reconcile crash-left pins before reading retained results.

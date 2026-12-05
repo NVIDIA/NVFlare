@@ -22,7 +22,6 @@ import math
 import os
 import re
 import shutil
-import socket
 import stat
 import tempfile
 import time
@@ -46,15 +45,21 @@ _RESULT_KIND = "result"
 _CHECKPOINT_KIND = "checkpoint"
 _CHECKPOINT_INPUT_KIND = "checkpoint_input"
 _LOGGER = logging.getLogger(__name__)
+_UPLOAD_OWNER_ID = uuid.uuid4().hex
+
+
+def _reset_upload_owner_after_fork():
+    global _UPLOAD_OWNER_ID
+    _UPLOAD_OWNER_ID = uuid.uuid4().hex
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_upload_owner_after_fork)
 
 
 def _upload_owner_prefix():
-    """Identify one CJ process across stores, executors, forks and PID reuse."""
-    import psutil
-
-    process = psutil.Process()
-    identity = json.dumps([socket.gethostname(), process.pid, process.create_time()]).encode("utf-8")
-    return f".tensor-upload-{hashlib.sha256(identity).hexdigest()[:32]}-"
+    """Use one process-local ID, stable across clock changes and fresh after fork."""
+    return f".tensor-upload-{_UPLOAD_OWNER_ID}-"
 
 
 class IncompleteTaskArtifactError(RuntimeError):

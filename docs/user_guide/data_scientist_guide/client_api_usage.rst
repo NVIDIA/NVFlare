@@ -100,9 +100,12 @@ That's it! Your training script (with Client API) and job definition work togeth
 
 See the **Learn More** section at the bottom for detailed guides and resources.
 
-For ``execution_lifetime="task"``, custom resident client components that read or
-edit result tensors must declare ``requires_materialized_task_result(task_name)``.
-See :ref:`task_result_callbacks` for the migration example and memory trade-off.
+PyTorch task results remain concrete tensors by default. The optional client setting
+``enable_task_result_disk_offload=True`` enables disk-backed PyTorch result
+upload. Before opting in, custom resident callbacks that read or edit tensors
+must declare ``requires_materialized_task_result(task_name)``. See
+:ref:`task_result_callbacks` for configuration, the consumer example and the
+memory trade-off.
 
 Client API Reference
 ====================

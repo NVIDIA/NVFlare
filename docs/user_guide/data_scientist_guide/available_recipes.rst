@@ -140,16 +140,28 @@ for that workflow. See :ref:`recipe_api` for evaluation helpers.
 Task Result Callbacks
 ---------------------
 
-In task lifetime, the resident Client Job (CJ) normally uploads PyTorch results
-directly from the worker's saved tensor files. Its result-event callbacks receive
-local file references in place of tensors. Training scripts still use ordinary
-tensors, and the receiver gets the same tensor values, shapes and dtypes.
+PyTorch task-lifetime results are concrete tensors by default. Existing result-event
+callbacks continue to read and edit tensors without additional declarations.
 
-**Migration for custom client components:** if a resident callback reads or edits
-tensor values, add ``requires_materialized_task_result(task_name)`` to that
-component and return ``True`` for every task whose result it consumes. NVFlare
-queries this method before execution. For example, an existing CJ component that
-scales a training result's ``weight`` tensor can declare its requirement as follows:
+For a task-lifetime recipe, explicitly enable disk-backed PyTorch result upload
+with this client configuration before exporting the job:
+
+.. code-block:: python
+
+    recipe.add_client_config({"enable_task_result_disk_offload": True})
+
+The equivalent top-level client JSON field is
+``"enable_task_result_disk_offload": true``. It defaults to ``false`` and is
+independent of server-side ``enable_tensor_disk_offload``. On the optimized path,
+the resident Client Job (CJ) uploads saved tensor bytes and its result callbacks
+receive local file references. Training scripts still use ordinary tensors, and
+the receiver gets the same tensor values, shapes and dtypes.
+
+**Before opting in with custom client components:** if a resident callback reads
+or edits tensor values, add ``requires_materialized_task_result(task_name)`` to
+that component and return ``True`` for every task whose result it consumes.
+NVFlare queries this method before execution. For example, an existing CJ
+component that scales a training result's ``weight`` tensor can declare:
 
 .. code-block:: python
 
@@ -177,8 +189,8 @@ filters receive concrete tensors automatically and need no additional hook.
 Components that only forward results or inspect ordinary result metadata can
 retain the default disk-backed upload behavior.
 
-Do not use a callback exception to reject a result: event-dispatch errors are
-logged and do not guarantee a task failure. Without the declaration, tensor
+On the optimized path, do not use a callback exception to reject a result:
+event-dispatch errors are logged and do not guarantee a task failure. Without the declaration, tensor
 operations on a file reference can fail and leave an unedited result to upload.
 Prefer a configured result filter for result transformations. Requesting
 concrete tensors can restore model-sized mapped memory in CJ, so declare only

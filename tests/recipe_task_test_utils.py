@@ -65,7 +65,8 @@ def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch
         app = job / apps[0]
         config = json.loads((app / "config" / "config_fed_client.json").read_text())
         assert config["execution_lifetime"] == "task"
-        [plan] = prepare_task_execution(config).executors
+        task_config = prepare_task_execution(config)
+        [plan] = task_config.executors
         args = task_constructor_args(plan.executor)
         files = sorted(p for p in baseline.rglob("recipe_task_records/*.input") if site in p.parts)
         assert files, (baseline, site)
@@ -84,7 +85,11 @@ def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch
                 environment_variables=("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"),
             )
             adapter = TaskWorkerExecutor(
-                plan.executor, plan.components, policy, result_wait_timeout=plan.result_wait_timeout
+                plan.executor,
+                plan.components,
+                policy,
+                result_wait_timeout=plan.result_wait_timeout,
+                enable_task_result_disk_offload=task_config.enable_task_result_disk_offload,
             )
             try:
                 adapter.handle_event(EventType.START_RUN, ctx)
