@@ -6,10 +6,27 @@ run — output completeness, executed as ephemeral commands with no
 generated files. Parity verification (below) is documented for offline
 harnesses, not performed by the skill.
 
+## Before Running Validation
+
+Tell the user that import checks, recipe construction, `job.py` under `SimEnv`,
+and inline Python checks execute code with the selected environment's permissions.
+The simulation reads site datasets and writes logs and statistics JSON to the
+runtime workspace. Review generated `client.py`, `job.py`, and inline commands
+before executing them.
+
+Run untrusted code only in a host-provided sandbox, container, or VM with
+restricted outbound network access and an environment free of secrets. Mount
+inputs read-only where supported and direct writes to the runtime workspace.
+Run validation on a development or test host. If runtime checks are unavailable
+or suitable isolation is missing for untrusted code, use the compile check
+below to check syntax without running the generated code, and report that the
+job still requires runtime validation.
+
 ## Ladder
 
 1. **Compile checks** — `python -m py_compile` on generated `client.py` and
-   `job.py`.
+   `job.py`. Set `PYTHONPYCACHEPREFIX` to a path under the runtime workspace
+   to write bytecode there.
 2. **Import preflight** — use the public paths
    `from nvflare.recipe import SimEnv` and
    `from nvflare.recipe.fedstats import FedStatsRecipe`; never import
@@ -69,12 +86,11 @@ manual verification.
   (4 digits by default): compare count exactly and round float references
   (sum, mean, stddev — pandas `std()` ddof=1) to that precision before an
   exact compare; histogram bin counts must match when an explicit range
-  was configured. CAUTION: when `var` is configured, the per-site `var`
-  leaf is NOT the site's own variance — clients report the partial term
-  `Σ(x − μ_global)² / (global_count − 1)`, where `global_count` is the
-  dataset's global non-null count, for the global aggregation — so skip
-  per-site `var` leaves entirely (the Global check covers them); per-site
-  `stddev` IS the site's own stddev and compares exactly. Two statistics are approximate by design and exempt
+  was configured. The per-site `var` leaf is the site's partial term for
+  global aggregation, `sum((x - global_mean)**2 for x in site_values) / (global_count - 1)`.
+  Here `site_values` contains the site's non-null values and `global_count`
+  is the dataset's global non-null count. Check `var` in the Global row and
+  compare each site's own `stddev` exactly. Two statistics are approximate by design and exempt
   from exact parity: quantiles (t-digest sketch; coarse tolerance) and
   min/max (noise-protected; check presence and plausibility only).
 - **Global parity** — completeness proves fields exist; this check proves
@@ -88,9 +104,9 @@ manual verification.
   persisted precision BEFORE summing — double rounding, not an
   aggregation bug). For Global `stddev`: when `var` is also configured,
   check the exact identity `stddev == round(sqrt(var), precision)`; when
-  it is not, use the σ-scaled bound
-  `(site_count · ulp) / (2σ) + ulp`, since a variance error of N ulps
-  propagates to stddev as `err/(2σ)`. Anything beyond those bounds is a
+  it is not, use `(site_count * ulp) / (2 * sigma) + ulp`, where `sigma`
+  is the reference global standard deviation. A variance error `err`
+  propagates to stddev as `err / (2 * sigma)`. Anything beyond those bounds is a
   real mismatch even when every per-site row is correct.
 
 ## Statistics-Specific Failures

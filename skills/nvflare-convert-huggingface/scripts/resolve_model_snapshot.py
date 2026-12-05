@@ -13,24 +13,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resolve a local or Hugging Face model/dataset snapshot without false failures."""
+"""Resolve a model or dataset snapshot for NVFLARE conversion validation.
+
+Local paths and Hub cache lookups stay offline. Pass --allow-download only
+with authorization for the specific public Hub repository. It enables
+anonymous metadata and snapshot requests. Successful Hub lookups emit JSON
+with the repository type, snapshot commit SHA, and Hub token usage.
+"""
 
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
+from urllib.parse import urlsplit
 
 _COMMIT_SHA_RE = re.compile(r"[0-9a-fA-F]{40}")
 
 
-def _load_huggingface_hub():
-    from huggingface_hub import snapshot_download
-    from huggingface_hub.utils import LocalEntryNotFoundError
+def _load_huggingface_hub(identifier: str):
+    from huggingface_hub import constants, snapshot_download
+    from huggingface_hub.utils import LocalEntryNotFoundError, validate_repo_id
 
-    return snapshot_download, LocalEntryNotFoundError
+    validate_repo_id(identifier)
+    return snapshot_download, LocalEntryNotFoundError, constants.ENDPOINT
 
 
 def _resolve_hub_revision(identifier: str, repo_type: str) -> str:
@@ -99,13 +108,25 @@ def resolve_model_snapshot(
 
     if source_root is not None:
         raise ValueError("source_root can only be used with source='local'")
+    if allow_download and revision is not None and not _COMMIT_SHA_RE.fullmatch(revision):
+        raise ValueError("authorized Hub downloads require a 40-character commit SHA revision")
+
+    snapshot_download, local_entry_not_found, endpoint = _load_huggingface_hub(identifier)
     if allow_download:
+        endpoint_url = urlsplit(endpoint)
+        # An endpoint may contain credentials or other sensitive URL components.
+        origin = f"{endpoint_url.scheme}://{endpoint_url.netloc.rsplit('@', 1)[-1]}"
+        revision_notice = revision if revision is not None else "look up the current commit"
+        print(
+            "--allow-download enables anonymous Hugging Face Hub requests. "
+            f"Destination={origin!r}, repo_type={repo_type}, repo_id={identifier!r}, "
+            f"revision={revision_notice!r}, token=False. The snapshot may be written to the Hub cache.",
+            file=sys.stderr,
+            flush=True,
+        )
         if revision is None:
             revision = _resolve_hub_revision(identifier, repo_type)
-        elif not _COMMIT_SHA_RE.fullmatch(revision):
-            raise ValueError("authorized Hub downloads require a 40-character commit SHA revision")
 
-    snapshot_download, local_entry_not_found = _load_huggingface_hub()
     try:
         download_args: Dict[str, Any] = {
             "repo_id": identifier,
@@ -124,6 +145,7 @@ def resolve_model_snapshot(
             raise
         return {
             "download_authorized": False,
+            "hub_token_used": False,
             "identifier": identifier,
             "reason": "not_cached",
             "repo_type": repo_type,
@@ -134,17 +156,19 @@ def resolve_model_snapshot(
         }
 
     snapshot_path = Path(resolved_path)
-    if not allow_download:
-        if snapshot_path.parent.name != "snapshots" or not _COMMIT_SHA_RE.fullmatch(snapshot_path.name):
-            raise ValueError("Hub cache did not return a snapshot path with a full commit SHA")
-        revision = snapshot_path.name
+    snapshot_revision = snapshot_path.name
+    if snapshot_path.parent.name != "snapshots" or not _COMMIT_SHA_RE.fullmatch(snapshot_revision):
+        raise ValueError("Hub did not return a cache snapshot path with a full commit SHA")
+    if revision and _COMMIT_SHA_RE.fullmatch(revision) and revision.lower() != snapshot_revision.lower():
+        raise ValueError("Hub snapshot commit SHA does not match the requested commit SHA")
 
     return {
         "download_authorized": allow_download,
+        "hub_token_used": False,
         "identifier": identifier,
         "resolved_path": str(snapshot_path.resolve()),
         "repo_type": repo_type,
-        "revision": revision,
+        "revision": snapshot_revision,
         "source": "hub_download_or_cache" if allow_download else "hub_cache",
         "status": "available",
     }
@@ -158,7 +182,11 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--source-root",
         help="Absolute original source-project root used to resolve a relative local identifier",
     )
-    parser.add_argument("--allow-download", action="store_true", help="Permit one anonymous, cache-aware Hub download")
+    parser.add_argument(
+        "--allow-download",
+        action="store_true",
+        help="Confirm authorization for anonymous Hub requests for this public repository (default: offline)",
+    )
     parser.add_argument("--revision", help="Hub revision for cache lookup or a full commit SHA for downloads")
     parser.add_argument("--cache-dir", help="Optional Hugging Face cache directory")
     parser.add_argument(

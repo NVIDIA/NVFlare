@@ -67,6 +67,11 @@ def _validate_round_num_steps(value):
 def main(model_factory, train_setup_factory, train_one_round, val_loader, device="cpu", metric_name="accuracy"):
     """Client API round loop with global-model evaluation before local training.
 
+    The client sends updated model parameters, the global-model evaluation
+    metric, and the completed optimizer-step count to the federated server over
+    its NVFLARE connection. Evaluation-only tasks send the metric. Review these
+    site-derived outputs against the job's privacy requirements before running.
+
     ``model_factory`` constructs the model with the same constructor args the
     recipe uses. ``train_setup_factory`` constructs stateful training objects
     such as the optimizer, loss, scheduler, and training data loader once for

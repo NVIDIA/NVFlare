@@ -7,6 +7,16 @@ the tabular template.
 
 ## Detection
 
+Before inspection, verify that `<path>` is the user-designated dataset directory.
+Tell the user that the command walks that directory and may sample supported
+image headers. It prints the metadata below as JSON to stdout, which the host
+may capture in tool logs. Redact sensitive paths and identifiers when sharing
+inspection results or logs.
+
+Before simulation, tell the user which NVFLARE workspace will hold the output.
+The simulator reads the site images and writes aggregate statistics JSON and
+logs under that workspace.
+
 `nvflare agent inspect data <path> --format json` classifies image data:
 `dataset.modality: image` with a `dataset` block carrying the extension
 census, per-site file counts, per-site `image_formats` (pick the loader

@@ -20,6 +20,15 @@ Use this path for plain PyTorch conversion:
    user requests an exported/deployable artifact, export and run that folder
    with the simulator CLI. Do not run both targets after one succeeds.
 
+Before running or exporting, tell the user which directories the command will
+write to. `python job.py` writes simulator configs, logs, and results under the
+resolved `SimEnv.workspace_root`. A non-empty `NVFLARE_SIMULATOR_WORKSPACE_ROOT`
+overrides the recipe setting. `--export --export-dir` writes the generated job
+under the chosen export directory and can replace an existing export of the
+same job. When running an exported job with `nvflare simulator`, `-w` sets the
+workspace that the command writes to. Use a dedicated runtime directory and
+report the exact paths using `../../nvflare-shared/references/runtime-output-guidance.md`.
+
 HE is not supported at steps 4–5: follow the HE-not-supported rule in
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md`.
 
@@ -62,9 +71,7 @@ Use the canonical FLARE source layout defined in
 `../../nvflare-shared/references/conversion-workflow.md` ("Generated Job Layout"):
 `client.py`, `model.py`, `job.py`, and the optional `aggregators.py`, data-setup,
 and requirements files. Avoid ad hoc entry-point names such as `fl_train.py`
-unless the user explicitly requests that naming, and use
-`../../nvflare-shared/references/runtime-output-guidance.md` for runtime
-workspaces, exported job directories, and validation output locations.
+unless the user explicitly requests that naming.
 During export inspection, verify generated or project-local modules referenced
 by server-side `class_path` config are packaged into the server app with
 `recipe.add_server_file(...)` or an equivalent server-targeted API. The

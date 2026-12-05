@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Guidance and runnable NVFLARE job templates for converting plain PyTorch training and running local simulations. Select when the conversion request names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Do not use for Lightning, other frameworks, deployment, POC/production lifecycle, or experiment workflows."
+description: "Use when a conversion request names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Build runnable NVFLARE jobs with Client API templates and recipe examples, then validate in local simulation. Do not use for Lightning, other frameworks, deployment, POC/production lifecycle, or experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -16,14 +16,14 @@ metadata:
 
 # NVFLARE Convert PyTorch
 
-## Use When
+## Purpose
 
 Use when converting an existing plain PyTorch training script, `torch.nn.Module`,
 manual training loop, `state_dict` workflow, data loader, checkpoint, or metric loop
 into an NVFLARE federated training job. Supports horizontal FL, Client API model
 exchange with `FLModel`, recipe `aggregator=` hooks, validation, and export.
 
-## Do Not Use When
+## Limitations
 
 Do not use for PyTorch Lightning (route to `nvflare-convert-lightning`), Hugging Face Trainer (route to `nvflare-convert-huggingface`), TensorFlow, XGBoost,
 scikit-learn, failed jobs (route to
@@ -41,18 +41,38 @@ workflow to run first before generating or running either job. Recommend
 `nvflare-fed-stats` first only when the user's purpose is to understand data
 distribution; handle conversion later as a separate request.
 
-## Workflow
+## Inputs
+
+- Provide an existing plain PyTorch entry point or project and a request for federated training.
+- Optional job settings include site and round counts, local training budget, per-site data paths, and output location.
+  Use explicit user settings for the job and inspect source and configuration to preserve model, training, and evaluation behavior.
+
+## Examples
+
+```text
+Convert the plain PyTorch training loop in ./train.py to an NVFLARE FedAvg job.
+Keep its evaluation metric and run a local validation with two sites and two rounds.
+```
+
+## Instructions
 
 1. Load `../nvflare-shared/references/conversion-common.md` and apply it for the
    whole conversion; this SKILL.md states only the framework-specific deltas.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case; it no longer holds the
-   data-location or partitioning contracts, whose invariants `conversion-common.md`
-   owns. Load `../nvflare-shared/references/site-data-and-paths.md` for generated
-   partitions, relative paths, or per-site data locations.
-2. Inspect before editing with `nvflare agent inspect source <path> --format json`
-   plus direct reading. Fact extraction is static; do not import or execute
-   user training modules to discover fields. Extract: training entrypoint,
+   data-location or partitioning contracts in the common reference above. Load
+   `../nvflare-shared/references/site-data-and-paths.md` for generated partitions,
+   relative paths, or per-site data locations.
+2. Before inspection, tell the user that the command reads Python source and
+   emits paths, ownership evidence, and findings as JSON to stdout, which the
+   agent host may capture in tool logs. Inspect before editing with
+   `nvflare agent inspect source <path> --format json --redact on` plus direct
+   reading. Use the smallest authorized file or directory scope that establishes
+   ownership. The inspector skips symlinks and recognized private key files and
+   bounds reads with `--max-files` and `--max-file-bytes`. Keep any saved JSON
+   local and summarize only redacted source facts in reports. Fact extraction
+   is static. Do not import or execute user training modules to discover fields.
+   Extract the training entrypoint,
    model class path and constructor args, checkpoint behavior, train/eval
    functions, data loading, metric names and denominators, local epochs/steps,
    requested client and round counts, source data split or partition evidence,
@@ -93,15 +113,20 @@ distribution; handle conversion later as a separate request.
    compile checks, recipe construction, one final full-run path chosen by the
    artifact being validated, with export and package inspection only for the
    selected exported-artifact path. For a local target, inspect the materialized
-   configs and packaging evidence after that run. Use
-   `references/job-validation.md` for PyTorch-specific failures. Stop at the
-   first failed rung and report the product error. Use the environment and
+   configs and packaging evidence after that run. Stop at the first failed
+   rung and follow Troubleshooting below. Use the environment and
    permission mechanisms supplied by the agent host; do not inspect or enforce
    its security boundary.
 8. Report the recipe, changed files, validation status, metrics, and exact
    artifact paths. Load
    `../nvflare-shared/references/metrics-and-artifact-reporting.md` only when
    normal metric artifacts are absent or inconsistent.
+
+## Troubleshooting
+
+- If model weights fail to load, check that the server and client construct the same model with matching arguments.
+- If best-model selection reports a missing metric, check that the configured `key_metric` appears in `FLModel.metrics`.
+- Report the product error and use `references/job-validation.md` for PyTorch-specific validation failures.
 
 ## Requirements
 

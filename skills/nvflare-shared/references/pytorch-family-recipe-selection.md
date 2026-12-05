@@ -10,6 +10,12 @@ site-role requirements.
 
 ## Discover Recipes
 
+Before discovery, tell the user that these steps run local `nvflare recipe list`
+and `nvflare recipe show` commands. If the conversion includes writing a job,
+name the `job.py` path that will be created or updated. Run the commands in the
+intended NVFLARE environment and point the user to the resulting file changes
+for review.
+
 Run the local recipe catalog before creating or updating `job.py`:
 
 ```bash

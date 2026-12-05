@@ -1,8 +1,18 @@
 # PyTorch-Family Model Exchange
 
-Use this reference only for PyTorch-family skills: plain PyTorch, PyTorch
-Lightning, and Hugging Face Trainer. Do not load it from TensorFlow, sklearn,
-XGBoost, or other non-PyTorch framework skills.
+## When To Load
+
+Load this reference only when one of the following conversion skills links here
+for tensor payloads or server/client state-dict compatibility.
+
+- `nvflare-convert-pytorch` for plain PyTorch and manual `nvflare.client` model exchange.
+- `nvflare-convert-lightning` for patched PyTorch Lightning `Trainer` and callback-driven exchange.
+- `nvflare-convert-huggingface` for Transformers `Trainer` or TRL `SFTTrainer` patched with
+  `nvflare.client.hf.patch(trainer)`.
+
+Use the calling skill for framework-specific training-loop code. TensorFlow/Keras,
+scikit-learn, and XGBoost conversions and `nvflare-fed-stats` jobs follow their
+own framework or statistics guidance.
 
 ## Tensor Payload Rule
 
@@ -85,13 +95,3 @@ is serialized. A state-dict key or tensor-shape mismatch means the server and
 site constructions diverged, usually through a missing or data-derived argument.
 Treat it as a conversion bug, and do not change the user model architecture to
 hide the mismatch without user approval.
-
-## Scope
-
-This reference covers PyTorch-family tensor/state-dict exchange only. Framework
-skills still own their training-loop pattern:
-
-- plain PyTorch owns manual `nvflare.client` receive/load/train/send code;
-- PyTorch Lightning owns patched `Trainer` and callback-driven model exchange;
-- Hugging Face owns patched `transformers.Trainer` / TRL `SFTTrainer` exchange
-  through `nvflare.client.hf.patch(trainer)` and its conversion reference.

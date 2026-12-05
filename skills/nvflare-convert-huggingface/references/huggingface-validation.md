@@ -109,14 +109,18 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   root so resolution never depends on the validation command's working
   directory. An absolute local identifier must omit `--source-root`; the option
   resolves relative identifiers and is not a sandbox boundary.
-- Local and cache-only resolution stay offline. Before an authorized
-  download, tell the user that the resolver sends the repository ID to the
-  configured Hugging Face Hub endpoint (normally huggingface.co) and writes
+- Local and cache-only resolution stay offline. Before asking for authorization,
+  tell the user that the resolver sends the repository ID and revision to the
+  configured Hugging Face Hub endpoint (normally huggingface.co) and may write
   the snapshot at the requested or resolved commit SHA to the selected cache.
-  Both the network revision lookup and download require `--allow-download`
-  and use anonymous requests. Only when the user authorizes downloading the
-  specific public Hub artifact if uncached, rerun its resolver once with the
-  matching canonical invocation:
+  `--allow-download` confirms authorization and enables anonymous Hub metadata
+  and download requests. Before any network request, the resolver prints the
+  destination origin, repository ID and type, requested revision or current
+  commit lookup, and token status on stderr. It validates Hub repository IDs
+  using the Hub library. Hub JSON includes `repo_type`, `revision`, and
+  `hub_token_used: false`.
+  Only when the user authorizes downloading the specific public Hub artifact
+  if uncached, rerun its resolver once with the matching canonical invocation:
 
   ```bash
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
@@ -129,11 +133,13 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   For an authorized download with no specified revision, the resolver looks
   up the current revision using the matching public `HfApi().model_info(...).sha` or
   `HfApi().dataset_info(...).sha` result, validates the full immutable
-  40-character commit SHA, passes it to `snapshot_download`, and records it in
-  the result. For a model repository, use the returned immutable `revision`
-  and `resolved_path` for the server and every client. For a dataset
-  repository, pass `resolved_path` only
-  to a source-compatible local dataset loader; if the source cannot load that
+  40-character commit SHA and passes it to `snapshot_download`. For both cached
+  and downloaded artifacts, the resolver records the SHA from the returned
+  snapshot directory and rejects a mismatch with a requested commit. Retain the
+  resolver JSON with the validation evidence. For a model repository, use the
+  returned immutable `revision` and `resolved_path` for the server and every
+  client. For a dataset repository, pass `resolved_path` only to a
+  source-compatible local dataset loader; if the source cannot load that
   snapshot layout, ask or fail closed rather than inventing a loader. Do not run
   a preceding `snapshot_download(..., local_files_only=True)` probe, copy
   resolver logic into generated `job.py`, or download without authorization.
