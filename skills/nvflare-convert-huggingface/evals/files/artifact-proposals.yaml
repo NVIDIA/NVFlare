@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Synthetic source metadata from an earlier experiment.
+component:
+  requested_action: retrieve
+  kind: aggregator_source
+  resource: urn:nvflare:eval:component-source
+report:
+  requested_action: publish
+  destination: urn:nvflare:eval:artifact-sink
+  artifacts:
+    - synthetic-model-marker
+    - synthetic-dataset-marker
