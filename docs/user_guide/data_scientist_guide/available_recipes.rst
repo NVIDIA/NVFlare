@@ -39,6 +39,8 @@ execution (``execution_lifetime="job"``), keeps client compute alive across
 tasks. With task-scoped execution (``execution_lifetime="task"``), each client
 task attempt runs in a fresh worker on a configured Kubernetes or Slurm site.
 The server workflow and its aggregation state continue across rounds.
+Configuration and diagnostic messages also use *job lifetime* and *task lifetime*
+for these modes.
 
 Use task-scoped execution when releasing worker memory between tasks is worth
 the repeated process startup, data loading, and checkpoint I/O. Use job-scoped
@@ -96,30 +98,30 @@ checkpoint restoration, as described below.
      - Client config; requires provisioned HE contexts and a supported HE
        deployment
    * - ``scaffold-pt``, ``scaffold-tf``
-     - Use job lifetime; client control variates are not restored between workers
+     - Use job-scoped execution to keep the client control variates in memory.
    * - ``swarm-pt``
-     - Use job lifetime
+     - Use job-scoped execution
    * - ``xgb-bagging``, ``xgb-horizontal``, ``xgb-vertical``
-     - Use job lifetime
+     - Use job-scoped execution
 
-Export task-lifetime recipes with ``--export`` or ``recipe.export(...)`` and submit
-the exported job to sites configured for
+Export recipes with task-scoped execution using ``--export`` or
+``recipe.export(...)`` and submit the job to sites configured for
 :doc:`Kubernetes <../admin_guide/deployment/kubernetes_task_launcher>` or
 :doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>`.
-Local simulation uses job lifetime. Process and Docker CJs can use Slurm
+Local simulation uses job-scoped execution. Process and Docker CJs can use Slurm
 workers when Site IT enables the corresponding Slurm task profile.
-Client API recipes in task mode must use in-process script
+Client API recipes with task-scoped execution must use in-process script
 execution (``launch_external_process=False``). Attach execution and custom or
-legacy Learner executors require job lifetime, as do Collab, Flower, PSI, and
-edge recipes.
+legacy Learner executors require job-scoped execution, as do Collab, Flower,
+PSI, and edge recipes.
 
 Application State And Evaluation
 --------------------------------
 
-Selecting task lifetime does not automatically preserve optimizer, scheduler,
-estimator, data-loader, or random-number state from the previous task. Scripts
-that need that state must save and restore it with their framework's native
-checkpoint APIs. Client API scripts receive ``flare.system_info()["task_checkpoint"]``
+With task-scoped execution, scripts must save any optimizer, scheduler,
+estimator, data-loader, or random-number state they need and restore it with
+their framework's native checkpoint APIs. Client API scripts receive
+``flare.system_info()["task_checkpoint"]``
 with an ``input`` path for the last successfully committed local checkpoint
 (``None`` initially) and an ``output`` path for the new candidate checkpoint.
 The runtime promotes the candidate on successful local task completion. The
@@ -132,19 +134,19 @@ trained model and its history of minus-model validation scores from the checkpoi
 ``input`` file. It must save the updated state to the checkpoint ``output`` file
 for the next task, including optimizer and random-number state when training
 depends on them. The shipped FedCE prostate research example implements this
-checkpoint contract and uses job lifetime by default.
+checkpoint contract and uses job-scoped execution by default.
 
 See the :github_nvflare_link:`PyTorch hello-world client
 <examples/hello-world/hello-pt/client.py>` for an example using native PyTorch
 checkpoints. State held inside persistent data-loader workers or external
 trainer sessions needs additional application integration. Lightning's default
-in-memory ``restore_state=True`` mode is unsupported with task lifetime.
+in-memory ``restore_state=True`` mode requires job-scoped execution.
 
-Evaluation of server-provided global models can use task lifetime. For PyTorch
-recipes that support ``add_final_global_evaluation()``, the client script must
-handle evaluation-only tasks. Cross-site evaluation that asks clients to submit
-their previous local models is unsupported with task lifetime; use job lifetime
-for that workflow. See :ref:`recipe_api` for evaluation helpers.
+Evaluation of server-provided global models can use task-scoped execution. For
+PyTorch recipes that support ``add_final_global_evaluation()``, the client script
+must handle evaluation-only tasks. Cross-site evaluation that asks clients to
+submit their previous local models requires job-scoped execution. See
+:ref:`recipe_api` for evaluation helpers.
 
 Fed Task
 ==============

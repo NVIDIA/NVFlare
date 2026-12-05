@@ -1,5 +1,4 @@
 .. _task_scoped_execution:
-.. _run-tasks-in-slurm-or-kubernetes-workers:
 
 Task-Scoped Execution on Slurm and Kubernetes
 =============================================
@@ -11,8 +10,6 @@ execution, CJ stays resident to coordinate federation communication while CP
 launches and cleans up a fresh Slurm allocation or Kubernetes Pod for each
 client task attempt. In both modes, the server workflow continues across tasks
 and rounds.
-
-.. _when-to-use-task-lifetime:
 
 When to use task-scoped execution
 ---------------------------------
@@ -54,110 +51,18 @@ that overhead with the time and resources retained between tasks by your job.
      - The ordinary job launcher starts CJ.
      - Site IT also configures a compatible task launcher and worker access.
 
-Site IT enables the backend
----------------------------
-
-At **each participating client site**, Site IT configures the prepared CP
-workspace. Copy ``local/resources.json.default`` to ``local/resources.json``
-when an active override does not exist. Keep one supported client job launcher
-and add ``task_execution.launcher`` to that same file. Preserve the site's other
-components, then restart or roll out CP to load the settings. Reapply the
-override if deployment preparation regenerates the workspace. See
-:ref:`Configuration Files <configurations>` for the site file formats and defaults.
-
-Each site manages its own storage and scheduler access. Shared task artifacts
-need coherent storage within that site. Participating sites can use separate
-filesystems and keep their datasets local.
-
-``local/study_runtime.yaml`` supplies optional, site-owned study settings such
-as environment variables and dataset locations. It is separate from the
-backend configuration in ``resources.json``. Researchers select the study
-approved by Site IT and use its worker-visible paths.
-
-Slurm sites
-~~~~~~~~~~~
-
-Site IT follows the :doc:`Slurm task deployment guide
-<../admin_guide/deployment/slurm_task_launcher>` to configure the launcher pair,
-account, partitions, worker interpreter, and resource defaults.
-
-* **Placement.** CP can run on a login/service host or inside a CPU allocation
-  that permits further Slurm submissions. A Process CJ shares CP's host and,
-  when applicable, its allocation. A native Slurm CJ gets its own allocation.
-  A Docker site can use Docker CP and Docker CJ with native Slurm workers.
-* **Scheduler access.** Verify ``sbatch``, ``squeue``, ``sacct``, and ``scancel``
-  under CP's actual runtime UID. A Docker CP needs compatible Slurm clients,
-  site-managed authentication and configuration mounts, and access to the
-  scheduler. Its Docker host must be an authorized cluster submit host.
-* **Storage and identity.** Use the same canonical workspace path and UID on
-  the submit host and compute nodes. Workers need their Python interpreter,
-  dependencies, application files, and datasets at the configured paths.
-  ``shared_filesystem`` and ``cgroup_enforced`` must both be ``true`` after
-  verifying the filesystem and scheduler enforcement.
-* **Worker connectivity.** GPU/CPU worker nodes must reach CJ's dynamic Cell
-  listener. For a Process or Docker CJ, set ``worker_listener_host`` to the
-  compute-reachable CP host. Docker task CJs use Linux host networking.
-  Verify the route and firewall from a real allocation.
-
-For a native Slurm CJ, the job and task launchers must have the same
-``workspace_path``. Configure the CJ with ``sandbox: none`` and no image.
-Workers use one node and require CPU and memory requests, including GPU
-workers. This profile rejects ``additional_node_command``, worker images in
-``launcher_spec``, and ``mem_per_gpu_in_GiB`` requests.
-
-For a Docker host outside the compute cluster, verify scheduler access,
-worker-to-CJ routing, and shared storage separately. A reachable login node or
-a successful Docker launch establishes only part of that deployment.
-
-Kubernetes sites
-~~~~~~~~~~~~~~~~
-
-Site IT follows the :doc:`Kubernetes task deployment guide
-<../admin_guide/deployment/kubernetes_task_launcher>` to configure
-``ClientK8sJobLauncher`` and ``K8sTaskLauncher`` at each site.
-
-* **Placement.** Configure the namespace, coordinator image selection, worker
-  image, service accounts, and resource defaults in the prepared site kit.
-  CP uses Kubernetes API permissions to create and clean up workers.
-* **Storage and identity.** Configure separate CP workspace and jobs PVCs in
-  ``helm_chart/values.yaml``. Match the launcher PVC names, mount paths, and
-  nonroot UID/GID in ``local/resources.json``. Verify concurrent access when
-  CJ and workers can be scheduled on different nodes.
-* **Dataset access.** Verify a real sample in a worker Pod using the intended
-  image and UID/GID. A dataset mounted only in CJ also needs a worker mount.
-  Site IT configures worker dataset PVCs and Secret references through the
-  selected study in ``local/study_runtime.yaml``. With task-scoped execution,
-  the worker receives the study datasets and Secrets.
-* **Worker connectivity.** Allow worker-to-CJ Pod traffic on the dynamic Cell
-  listener through cluster routing and NetworkPolicy. Workers also need
-  access to the configured images and shared job artifacts.
-
-Configure study-specific worker placement, labels, and image pull settings in
-``studies.<study>.worker_pod_template``. The study's ``pod_template`` configures
-CJ separately. Follow the backend guide's supported template fields and
-launcher-owned security and workspace settings.
-
-After changing the prepared kit, stage it with ``nvflare deploy k8s stage``
-and apply the Helm upgrade. Verify the settings mounted in the running CP.
-
-.. _researcher-selects-task-lifetime:
-
 Researcher opts in to task-scoped execution
 -------------------------------------------
 
-1. Confirm with Site IT which sites support task-scoped execution, the
-   approved study and images, and the worker-visible dataset paths.
-2. Check :ref:`recipe_execution_lifetime` for supported recipes. Task workers
+1. Check :ref:`recipe_execution_lifetime` for supported recipes. Task workers
    support ``ClientAPIExecutor``, ``StatisticsExecutor``, and ``NPTrainer``.
    Client API scripts must use in-process execution
    (``launch_external_process=False`` when constructing a recipe).
-3. Select task-scoped execution before exporting. For an existing recipe, use
-   the common client configuration helper:
+2. For an existing recipe, select task-scoped execution before exporting.
 
    .. code-block:: python
 
        recipe.add_client_config({"execution_lifetime": "task"})
-       recipe.export("/tmp/task-jobs")
 
    Recipes listed with constructor support also accept
    ``execution_lifetime="task"`` directly. With the Job API, pass
@@ -168,41 +73,79 @@ Researcher opts in to task-scoped execution
    ``config/config_fed_client.json``. Recipe and Job API exports supply the
    format version automatically.
 
-4. Size workers with portable ``resource_spec`` or native ``launcher_spec``
-   compute fields. Use ``cj_resource_spec`` for CJ's separate budget. For
-   example, merge these fields into the exported ``meta.json``:
-
-   .. code-block:: json
-
-       {
-         "resource_spec": {
-           "@default": {"num_of_cpus": 4, "memory": "8Gi", "num_of_gpus": 1},
-           "server": {"num_of_cpus": 1, "memory": "2Gi", "num_of_gpus": 0}
-         },
-         "cj_resource_spec": {
-           "@default": {"num_of_cpus": 1, "memory": "2Gi", "num_of_gpus": 0}
-         }
-       }
-
-   Each worker requests four CPUs, 8 GiB, and one GPU. CJ requests one CPU,
-   2 GiB, and zero GPUs. Set worker ``num_of_gpus`` to ``0`` for CPU compute.
-   Size CJ for model transfer, filters, and result processing as well as
-   coordination, especially when exchanging large models.
-   A Process CJ has no enforced coordinator budget. Omit a nonzero
-   ``cj_resource_spec`` for that site. Use site-specific entries when the
-   federation has different coordinator types. Kubernetes jobs also need a
-   CJ image from job metadata or the site's study settings.
-
-5. Preserve the application state needed by the next worker and submit the
-   exported job through the normal NVFlare CLI. Local simulation uses
-   job-scoped execution. Sites that configure task workers can also run
-   job-scoped applications through their job launcher.
-
 SCAFFOLD workflows and cross-site evaluation that asks clients to submit local
-models require job-scoped execution. FedCE also requires job-scoped execution
-to retain local state. Worker component configs reject ``execution_scope`` and
-``component_dependencies``. Evaluation of a server-provided global model is
-supported. See the recipe compatibility table for additional restrictions.
+models require job-scoped execution. Evaluation of a server-provided global
+model is supported. Worker component configs reject ``execution_scope`` and
+``component_dependencies``. Local simulation uses job-scoped execution.
+
+Confirm with Site IT
+--------------------
+
+Confirm the following with each participating client site before exporting.
+
+* Which launcher pair the site has enabled. Slurm workers can use a Process,
+  Docker, or native Slurm CJ under the corresponding site profile. Kubernetes
+  workers use a Kubernetes CJ.
+* The approved study name, the worker-visible dataset paths, and any worker
+  runtime or image requirements. For Kubernetes, confirm the worker dataset
+  mounts, Secret references, and approved CJ image.
+* The available CPU, memory, and GPUs, any queue or deadline constraints, and
+  whether the site's CJ can enforce a separate resource budget.
+
+Site IT configures the launchers in the client workspace's
+``local/resources.json`` and any per-study settings in
+``local/study_runtime.yaml``. See the
+:ref:`site configuration file locations <config_file_locations>` and the
+:doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>` and
+:doc:`Kubernetes <../admin_guide/deployment/kubernetes_task_launcher>`
+deployment guides for setup and worker preflight.
+
+Set worker and coordinator resources
+------------------------------------
+
+Use portable ``resource_spec`` or native ``launcher_spec`` compute fields to
+size workers. Set portable worker and coordinator budgets in the recipe
+before export so they are included in the generated ``meta.json``. This example
+assumes ``site-1`` uses a Process CJ and ``site-2`` uses a CJ that can enforce
+its own budget.
+
+.. code-block:: python
+
+    from nvflare.apis.job_def import JobMetaKey
+    from nvflare.recipe import set_recipe_meta
+
+    set_recipe_meta(
+        recipe,
+        JobMetaKey.RESOURCE_SPEC,
+        {
+            "@default": {"num_of_cpus": 4, "memory": "8Gi", "num_of_gpus": 1},
+            "server": {"num_of_cpus": 1, "memory": "2Gi", "num_of_gpus": 0},
+        },
+    )
+    set_recipe_meta(
+        recipe,
+        JobMetaKey.CJ_RESOURCE_SPEC,
+        {"site-2": {"num_of_cpus": 1, "memory": "2Gi", "num_of_gpus": 0}},
+    )
+
+Each worker requests four CPUs, 8 GiB, and one GPU. Set the worker
+``num_of_gpus`` to ``0`` for CPU compute. The CJ at ``site-2`` requests one
+CPU, 2 GiB, and zero GPUs. Size CJs for model transfer, filters, and result
+processing as well as coordination.
+
+A Process CJ rejects a nonzero ``cj_resource_spec`` budget at launch. A site
+entry inherits fields from ``@default``, so an empty entry cannot cancel that
+budget. In a mixed federation with any Process CJs, omit ``@default`` from
+``cj_resource_spec`` and list budgets only for task-scoped sites whose CJs can
+enforce them.
+
+For Kubernetes, set the approved CJ image in
+``launcher_spec.default.k8s.image`` or ``launcher_spec.<site>.k8s.image``.
+Set ``launcher_spec`` in a recipe with ``set_recipe_meta`` and
+``JobMetaKey.JOB_LAUNCHER_SPEC``. If the job omits the image, the launcher uses
+the selected study's ``container.image`` from ``local/study_runtime.yaml``.
+See :ref:`Kubernetes per-study worker settings <kubernetes_task_study_runtime>`
+for worker image selection.
 
 Preserve training state between workers
 ---------------------------------------
@@ -223,6 +166,11 @@ The :github_nvflare_link:`Hello PyTorch client
 checkpoint save and restore. A file readable by CJ still needs to be readable
 by the worker's runtime identity and mount layout.
 
+FedCE supports task-scoped execution when the training script restores and
+updates the client's previous locally trained model and minus-model validation
+scores through the checkpoint. See :ref:`recipe_execution_lifetime` for the
+FedCE checkpoint requirements and the reference example.
+
 Export, submit, and verify a small job
 --------------------------------------
 
@@ -230,8 +178,9 @@ After Site IT enables both sites, use the
 :github_nvflare_link:`Hello PyTorch example <examples/hello-world/hello-pt>`
 from a checkout matching the deployed version. Install its declared
 dependencies in the export environment and ensure the site runtimes contain
-the application dependencies. From the example directory, export a
-two-client, three-round job with synthetic data:
+the application dependencies. If your sites require explicit resource budgets
+or a CJ image, set them in the recipe before exporting. From the example
+directory, export a two-client, three-round job with synthetic data.
 
 .. code-block:: bash
 
@@ -239,9 +188,8 @@ two-client, three-round job with synthetic data:
     python job.py --export --export-dir "$JOB_ROOT" \
       --execution_lifetime task --dataset synthetic --n_clients 2 --num_rounds 3
 
-Use the site's agreed resource budgets, study, and images before submission.
-The example defaults to CPU computation. For CUDA qualification, use the
-backend guide's GPU probe and verify actual CUDA work in each worker.
+This example uses CPU computation. For CUDA qualification, use the backend
+guide's GPU probe and verify actual CUDA work in each worker.
 
 .. code-block:: bash
 
@@ -271,12 +219,21 @@ cleanup. Follow the backend guide's reconciliation procedure after CP loss.
 Monitor, abort, and recover
 ---------------------------
 
-Use the same job ID, study, and admin kit to inspect logs or abort a run:
+Use the same job ID, study, and admin kit to inspect the server log or abort a
+run.
 
 .. code-block:: bash
 
-    nvflare job logs "$JOB_ID" --study "$STUDY" --site all --tail 200 --startup-kit "$ADMIN_KIT"
+    nvflare job logs "$JOB_ID" --study "$STUDY" --site server --tail 200 --startup-kit "$ADMIN_KIT"
     nvflare job abort "$JOB_ID" --study "$STUDY" --startup-kit "$ADMIN_KIT"
+
+To include routine client logs, call ``recipe.enable_log_streaming()`` before
+export, and confirm that Site IT permits job log streaming. Then use
+``--site all`` to retrieve the server log and the client logs that have reached
+the server. Default client kits configure site-level streaming for
+``error_log.txt``.
+The Hello PyTorch example leaves routine job log streaming off, so ask Site IT
+for site logs when client logs are unavailable. See :ref:`job_cli` for details.
 
 An abort acknowledgement means the request was accepted. Site IT confirms
 physical worker shutdown and capacity release through the backend's native
