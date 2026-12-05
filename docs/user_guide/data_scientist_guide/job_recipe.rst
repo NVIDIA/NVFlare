@@ -136,6 +136,26 @@ Use ``initial_ckpt`` to specify a path to pre-trained model weights:
        ...
    )
 
+Sending Parameter Differences
+-----------------------------
+
+When ``params_transfer_type=TransferType.DIFF`` is set and the client sends full
+parameters, the Client API subtracts the received value from the returned value
+for each key present in both dictionaries. PyTorch's ``state_dict()`` includes
+persistent buffers as well as model weights. The Client API skips unchanged
+``torch.bool`` tensors, such as fixed attention masks, and raises an error naming
+the key if a boolean tensor's value or dtype changed. Other shared values must support subtraction.
+An automatic DIFF update needs at least one subtractable shared key.
+
+Keep the received parameters and their tensors unmodified until ``flare.send()``
+computes the update. For example, PyTorch's ``load_state_dict(..., assign=True)``
+can make the local model share tensor storage with the received parameters.
+
+To exclude a key from the client-side calculation, omit it from the parameters
+passed to ``flare.send()``. FedAvg keeps the global value when all clients omit
+the key from their DIFF updates. The recipe's ``exclude_vars`` option applies on
+the server after the client calculates its differences.
+
 Basic Example
 -------------
 

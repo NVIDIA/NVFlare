@@ -2355,7 +2355,12 @@ class TestReceiveSend:
         finally:
             api.shutdown()
 
-    def test_diff_transfer_uses_received_model_state(self, bootstrap_path, env):
+    @pytest.mark.parametrize(
+        "mask_value,expect_error",
+        [(True, False), (False, True), (1, True)],
+        ids=["unchanged", "changed", "dtype-changed"],
+    )
+    def test_diff_transfer_uses_received_model_state(self, bootstrap_path, env, mask_value, expect_error):
         torch = pytest.importorskip("torch")
         import numpy as np
 
@@ -2365,17 +2370,22 @@ class TestReceiveSend:
             api._task_exchange[ConfigKey.TRANSFER_TYPE] = cell_api.TransferType.DIFF
             _deliver_task(
                 env,
-                model=FLModel(params={"w": np.asarray([1.0])}, params_type=ParamsType.FULL),
+                model=FLModel(params={"w": np.asarray([1.0]), "mask": np.asarray([True])}),
             )
             received = api.receive()
             assert isinstance(received.params["w"], torch.Tensor)
-            api.send(
-                FLModel(params={"w": received.params["w"] + 3}, params_type=ParamsType.FULL),
-                clear_cache=False,
-            )
-            result_payload = [p for t, _, p in env.requests if t == Topic.RESULT_READY][0]
+            output = FLModel(params={"w": received.params["w"] + 3, "mask": torch.tensor([mask_value])})
+            if expect_error:
+                with pytest.raises(RuntimeError, match="changed PyTorch boolean tensor 'mask'"):
+                    api.send(output, clear_cache=False)
+                assert all(topic != Topic.RESULT_READY for topic, _, _ in env.requests)
+                return
+
+            api.send(output, clear_cache=False)
+            (result_payload,) = [p for t, _, p in env.requests if t == Topic.RESULT_READY]
             result_model = FLModelUtils.from_shareable(result_payload[MsgKey.RESULT])
             assert result_model.params_type == ParamsType.DIFF
+            assert set(result_model.params) == {"w"}
             assert isinstance(result_model.params["w"], np.ndarray)
             np.testing.assert_array_equal(result_model.params["w"], np.asarray([3.0]))
         finally:

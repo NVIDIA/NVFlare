@@ -12,34 +12,55 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import sys
 from typing import Dict
 
 from .config import ExchangeFormat
 
 
 def numerical_params_diff(original: Dict, new: Dict) -> Dict:
-    """Calculates the numerical parameter difference.
+    """Calculate additive differences for keys shared by the two parameter dictionaries.
 
     Args:
         original: A dict of numerical values.
         new: A dict of numerical values.
 
     Returns:
-        A dict with common keys that exist in both original dict and new dict,
-        values are the difference between original and new.
-    """
-    diff_dict = {}
-    for k in original:
-        if k not in new:
-            continue
-        if isinstance(new[k], list) and isinstance(original[k], list):
-            diff = [new[k][i] - original[k][i] for i in range(len(new[k]))]
-        else:
-            diff = new[k] - original[k]
+        A dict mapping shared keys to new values minus their original values.
+        Unchanged PyTorch boolean tensors are omitted.
 
-        diff_dict[k] = diff
-    if diff_dict == {}:
-        raise RuntimeError("no common keys between original and new dict, parameters difference are empty.")
+    Raises:
+        ValueError: A shared PyTorch boolean tensor changed.
+        RuntimeError: There are no parameter differences to send.
+    """
+    # PyTorch tensor values already require PyTorch to be loaded.
+    torch = sys.modules.get("torch")
+    torch_tensor = getattr(torch, "Tensor", None)
+    diff_dict = {}
+    for key, original_value in original.items():
+        if key not in new:
+            continue
+        new_value = new[key]
+        if (
+            torch_tensor is not None
+            and isinstance(original_value, torch_tensor)
+            and isinstance(new_value, torch_tensor)
+            and torch.bool in (original_value.dtype, new_value.dtype)
+        ):
+            if original_value.dtype == new_value.dtype and torch.equal(original_value, new_value):
+                continue
+            raise ValueError(
+                f"cannot compute an additive diff for changed PyTorch boolean tensor {key!r}. "
+                "Omit this key from the returned parameters if it should be excluded from aggregation."
+            )
+        if isinstance(new_value, list) and isinstance(original_value, list):
+            diff = [new_value[i] - original_value[i] for i in range(len(new_value))]
+        else:
+            diff = new_value - original_value
+
+        diff_dict[key] = diff
+    if not diff_dict:
+        raise RuntimeError("no parameter differences to send: at least one shared key must support subtraction.")
     return diff_dict
 
 
