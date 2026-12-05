@@ -1120,26 +1120,33 @@ class JobRunner(FLComponent):
                         except Exception:
                             pass
                     self._cancel_pending_client_resources(engine, client_sites, ready_job.job_id, fl_ctx)
-                    with self._get_job_start_lock(ready_job.job_id):
-                        if self._check_job_status(
-                            job_manager, ready_job.job_id, RunStatus.FINISHED_ABORTED, fl_ctx
-                        ):
-                            job_manager.set_status(
-                                ready_job.job_id,
-                                RunStatus.FINISHED_ABORTED if startup_aborted else RunStatus.FAILED_TO_RUN,
-                                fl_ctx,
+                    try:
+                        with self._get_job_start_lock(ready_job.job_id):
+                            if self._check_job_status(
+                                job_manager, ready_job.job_id, RunStatus.FINISHED_ABORTED, fl_ctx
+                            ):
+                                job_manager.set_status(
+                                    ready_job.job_id,
+                                    RunStatus.FINISHED_ABORTED if startup_aborted else RunStatus.FAILED_TO_RUN,
+                                    fl_ctx,
+                                )
+
+                        deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
+                        if deploy_detail:
+                            job_manager.update_meta(
+                                ready_job.job_id, {JobMetaKey.JOB_DEPLOY_DETAIL.value: deploy_detail}, fl_ctx
                             )
-
-                    deploy_detail = fl_ctx.get_prop(FLContextKey.JOB_DEPLOY_DETAIL)
-                    if deploy_detail:
-                        job_manager.update_meta(
-                            ready_job.job_id, {JobMetaKey.JOB_DEPLOY_DETAIL.value: deploy_detail}, fl_ctx
+                    except Exception as status_error:
+                        self.log_error(
+                            fl_ctx,
+                            f"Failed to record failure status for Job ({ready_job.job_id}): "
+                            f"{secure_format_exception(status_error)}",
                         )
-
-                    self._fire_job_lifecycle_event(EventType.JOB_ABORTED, ready_job.job_id, fl_ctx)
-                    self.log_error(
-                        fl_ctx, f"Failed to run the Job ({ready_job.job_id}): {secure_format_exception(e)}"
-                    )
+                    finally:
+                        self._fire_job_lifecycle_event(EventType.JOB_ABORTED, ready_job.job_id, fl_ctx)
+                        self.log_error(
+                            fl_ctx, f"Failed to run the Job ({ready_job.job_id}): {secure_format_exception(e)}"
+                        )
                 finally:
                     with self._start_lock:
                         self._starting_jobs.pop(ready_job.job_id, None)

@@ -2597,6 +2597,7 @@ def test_job_runner_run_survives_deploy_failure_status_write_error(tmp_path):
     runner.log_debug = MagicMock()
     runner._deploy_job = MagicMock(side_effect=RuntimeError("deploy boom"))
     runner._cancel_pending_client_resources = MagicMock()
+    runner._fire_job_lifecycle_event = MagicMock()
 
     ready_job = MagicMock()
     ready_job.job_id = "job-1"
@@ -2637,7 +2638,8 @@ def test_job_runner_run_survives_deploy_failure_status_write_error(tmp_path):
 
     assert tick == 2
     assert "job-1" not in runner._starting_jobs
-    runner.log_error.assert_called_once()
+    runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_ABORTED, "job-1", fl_ctx)
+    assert runner.log_error.call_count == 2
 
 
 def test_job_runner_run_survives_corrupt_meta_in_check_job_status(tmp_path):

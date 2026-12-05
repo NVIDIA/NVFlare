@@ -546,16 +546,14 @@ class SimpleJobDefManager(JobDefManagerSpec):
             job_uri = self.job_uri(jid)
             try:
                 meta = store.get_meta(job_uri)
+                if meta and not job_filter.filter_job(JobInfo(meta, jid, job_uri)):
+                    break
             except (StorageException, json.JSONDecodeError, ValueError, OSError) as e:
                 if not skip_unreadable:
                     raise
                 unreadable_jids.add(jid)
                 self._log_unreadable_job_warning(fl_ctx, jid, e)
                 continue
-            if meta:
-                ok = job_filter.filter_job(JobInfo(meta, jid, job_uri))
-                if not ok:
-                    break
 
         if skip_unreadable and self._unreadable_job_warn_times:
             for stale_jid in list(self._unreadable_job_warn_times):

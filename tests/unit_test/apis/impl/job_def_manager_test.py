@@ -239,6 +239,40 @@ class TestJobManager(unittest.TestCase):
         assert self.job_manager.log_warning.call_count == 2
         store.tag_object.assert_not_called()
 
+    def test_scan_skips_job_when_tag_object_fails_in_scheduling_scan(self):
+        store = mock.MagicMock()
+        store.list_objects.return_value = ["jobs/readonly_done", "jobs/valid"]
+        done_meta = {
+            JobMetaKey.JOB_ID.value: "readonly_done",
+            JobMetaKey.JOB_NAME.value: "done_job",
+            JobMetaKey.STATUS.value: RunStatus.FINISHED_COMPLETED.value,
+            JobMetaKey.MIN_CLIENTS.value: 1,
+            JobMetaKey.MANDATORY_CLIENTS.value: [],
+            JobMetaKey.RESOURCE_SPEC.value: {},
+            JobMetaKey.DEPLOY_MAP.value: {"app": ["@ALL"]},
+            JobMetaKey.SUBMIT_TIME.value: 0.0,
+        }
+        valid_meta = {
+            JobMetaKey.JOB_ID.value: "valid",
+            JobMetaKey.JOB_NAME.value: "valid_job",
+            JobMetaKey.STATUS.value: RunStatus.SUBMITTED.value,
+            JobMetaKey.MIN_CLIENTS.value: 1,
+            JobMetaKey.MANDATORY_CLIENTS.value: [],
+            JobMetaKey.RESOURCE_SPEC.value: {},
+            JobMetaKey.DEPLOY_MAP.value: {"app": ["@ALL"]},
+            JobMetaKey.SUBMIT_TIME.value: 0.0,
+        }
+        store.get_meta.side_effect = [done_meta, valid_meta]
+        store.tag_object.side_effect = OSError("read-only filesystem")
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=store):
+            self.job_manager.log_debug = mock.MagicMock()
+            self.job_manager.log_warning = mock.MagicMock()
+            jobs = self.job_manager.get_jobs_to_schedule(self.fl_ctx)
+
+        assert [job.job_id for job in jobs] == ["valid"]
+        self.job_manager.log_warning.assert_called_once()
+
     def test_scan_rate_limits_unreadable_job_warnings(self):
         store = mock.MagicMock()
         store.list_objects.return_value = ["jobs/bad"]
