@@ -71,6 +71,9 @@ before sending a record: ``walltime`` must be ``None`` or a real numeric scalar
 Real numeric timestamps, including NumPy integer and floating-point scalars and
 ``decimal.Decimal`` values, are converted to Python ``float`` values for transport.
 Invalid option types raise ``TypeError`` in the calling process.
+Explicit ``False`` format flags and ``walltime=None`` are preserved in analytics
+records. Omitted options remain absent so custom receivers can apply their own
+defaults.
 
 With ``TBAnalyticsReceiver``, ``walltime`` overrides the event timestamp in
 seconds since the epoch. For ``add_scalar``, ``new_style=True`` writes a tensor

@@ -23,7 +23,8 @@ import numpy as np
 # Include concrete scalar types for static checkers alongside runtime Real subclasses.
 WallTime: TypeAlias = Union[float, Real, Decimal, np.integer[Any], np.floating[Any]]
 
-UNSET = object()
+# Typed defaults stay public input types while this sentinel tracks omitted arguments.
+UNSET: Any = object()
 
 
 def resolve_argument(value, name: str, alias: str, kwargs: dict):
@@ -38,17 +39,18 @@ def resolve_argument(value, name: str, alias: str, kwargs: dict):
 
 
 def normalize_scalar_options(
-    walltime: Optional[WallTime] = None, new_style: bool = False, double_precision: bool = False
+    walltime: Optional[WallTime] = UNSET, new_style: bool = UNSET, double_precision: bool = UNSET
 ) -> dict:
-    """Validate scalar options and normalize real numeric timestamps for transport."""
+    """Normalize supplied scalar options, preserving explicit None/False and omitting unset options."""
     options = {}
-    if walltime is not None:
-        if isinstance(walltime, bool) or not isinstance(walltime, (Real, Decimal)):
+    if walltime is not UNSET:
+        if walltime is not None and (isinstance(walltime, bool) or not isinstance(walltime, (Real, Decimal))):
             raise TypeError(f"Expect walltime to be a real numeric scalar, but got {type(walltime)}")
-        options["walltime"] = float(walltime)
+        options["walltime"] = None if walltime is None else float(walltime)
     for name, value in (("new_style", new_style), ("double_precision", double_precision)):
+        if value is UNSET:
+            continue
         if not isinstance(value, bool):
             raise TypeError(f"Expect {name} to be a bool, but got {type(value)}")
-        if value:
-            options[name] = value
+        options[name] = value
     return options

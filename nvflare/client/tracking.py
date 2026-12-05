@@ -96,12 +96,14 @@ class SummaryWriter(_BaseWriter):
         tag: str,
         scalar_value: float = UNSET,
         global_step: Optional[int] = None,
-        walltime: Optional[WallTime] = None,
-        new_style: bool = False,
-        double_precision: bool = False,
+        walltime: Optional[WallTime] = UNSET,
+        new_style: bool = UNSET,
+        double_precision: bool = UNSET,
         **kwargs,
     ):
         """Sends a scalar.
+
+        Only explicitly supplied timestamp and format options are included in the record.
 
         Args:
             tag (str): Data identifier.
@@ -133,10 +135,12 @@ class SummaryWriter(_BaseWriter):
         main_tag: str = UNSET,
         tag_scalar_dict: dict = UNSET,
         global_step: Optional[int] = None,
-        walltime: Optional[WallTime] = None,
+        walltime: Optional[WallTime] = UNSET,
         **kwargs,
     ):
         """Sends scalars.
+
+        Only an explicitly supplied timestamp option is included in the record.
 
         Args:
             main_tag (str): The parent name for the tags. The legacy keyword ``tag`` is also accepted.

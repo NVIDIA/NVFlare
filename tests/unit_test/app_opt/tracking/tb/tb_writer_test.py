@@ -68,6 +68,28 @@ def test_tensorboard_and_legacy_keywords(writer_and_sender, method, kwargs, data
 
 
 @pytest.mark.parametrize(
+    "method,value,options",
+    [
+        ("add_scalar", 0.5, {}),
+        ("add_scalar", 0.5, {"new_style": False}),
+        ("add_scalar", 0.5, {"double_precision": False}),
+        ("add_scalar", 0.5, {"walltime": None}),
+        ("add_scalar", 0.5, {"walltime": None, "new_style": False, "double_precision": False}),
+        ("add_scalars", {"train": 0.5}, {}),
+        ("add_scalars", {"train": 0.5}, {"walltime": None}),
+    ],
+)
+def test_scalar_metadata_preserves_explicit_defaults(writer_and_sender, method, value, options):
+    writer, send = writer_and_sender
+    getattr(writer, method)("loss", value, global_step=0, **options)
+
+    data = AnalyticsData.from_dxo(create_analytic_dxo(**send.call_args.kwargs))
+    option_names = {"walltime", "new_style", "double_precision"}
+    assert {key: value for key, value in data.kwargs.items() if key in option_names} == options
+    assert data.step == 0
+
+
+@pytest.mark.parametrize(
     "method,args,kwargs",
     [
         ("add_scalar", (), {"tag": "loss"}),
