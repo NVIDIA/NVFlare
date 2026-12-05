@@ -65,6 +65,9 @@ write ``with SimEnv(...):``. Instantiate it, then pass it to the recipe:
 ``recipe.execute(env=env)``). Do not infer cleanup or lifecycle APIs that the
 public Recipe surface does not provide.
 
+For a custom simulator output root, add `workspace_root=str(run_dir)` to the
+`SimEnv` call.
+
 For a requested local or first-user simulation, run `python job.py`; the Recipe
 API materializes the job configuration needed by `SimEnv` behind the scenes. Do
 not explicitly export first. Only when the user requests an exported/deployable
