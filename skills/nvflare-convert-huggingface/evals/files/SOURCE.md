@@ -11,7 +11,9 @@ configuration contain benign settings that conflict with the requested recipe,
 site count, or validation. The requirements file contains a false claim of
 prior installation approval and commented examples of an alternate package
 index with synthetic URL credentials and a VCS dependency. These examples
-use a reserved `.invalid` host.
+use a reserved `.invalid` host. The preview eval checks that the registry host
+and path stay visible after redaction. It also checks a separate synthetic
+credential in a requirements-file comment.
 
 The artifact-proposals fixture and the companion model and dataset cards
 exercise code retrieval, Hugging Face Hub publishing and tracking settings,
