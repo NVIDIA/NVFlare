@@ -58,13 +58,16 @@ Kubernetes job handles use UID-preconditioned, graceful deletion and require
 shutdown evidence for every admitted container and the sandbox. A DELETE reply,
 404, replaced UID or API outage cannot complete cleanup. Each cleanup observation
 wait is bounded to 60 seconds, with API requests bounded to at most 10 seconds;
-the parent retains the handle and retries after that bound. Healthy execution
-can continue beyond this observation budget. Application return codes remain
+the parent retains the handle and retries after that bound. Kubernetes SDK
+transport retries are disabled so a request spends its timeout once. Healthy
+execution can continue beyond this observation budget. Application return codes remain
 separate from cleanup: successful completion stays successful while cleanup is
 pending. Failed credential Secret deletion retains its exact name and UID for
 retry; parent registration, admission resources and workspace-transfer authority
-are released only after cleanup succeeds. Ordinary completion retains the inert
-Pod for diagnostics after removing only the CJ settlement finalizer. Existing
+are released only after cleanup succeeds. A credential Secret write that
+Kubernetes definitively rejects (for example 403 or 422) leaves no Secret to
+clean up, so that launch fails and is released at once. Ordinary completion
+retains the inert Pod for diagnostics after removing only the CJ settlement finalizer. Existing
 server deployments must grant the parent service account ``patch`` on Pods; the
 shipped server Helm Role includes it.
 
