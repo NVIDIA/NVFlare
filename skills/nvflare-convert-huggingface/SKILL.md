@@ -115,18 +115,18 @@ Use `run_script()` only during the validation phase after loading `references/hu
    not use `parse_known_args()`.
 7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md`
    and `references/huggingface-validation.md`. Follow the shared compile,
-   construction, simulation, and terminal-evidence ladder. Inspect export/package
-   evidence only for an exported final target;
-   inspect a local target's materialized evidence after its run. Apply only the
-   standard HF Trainer checks and stop at the first failed rung. Review and exercise
-   the maintained assets directly; do not inspect NVFLARE implementation source,
-   improvise Recipe API probes, or write one-off AST programs to re-prove them. Use
+   construction, simulation, and terminal-evidence ladder. Complete the required
+   Hugging Face preflight before simulation and stop at the first failed or blocked
+   rung. Inspect export/package evidence only for an exported final target.
+   Exercise the maintained assets directly without inspecting NVFLARE implementation
+   source, improvising Recipe API probes, or writing one-off AST programs. Use
    `references/huggingface-state-and-distributed.md`
    only when inspection found PEFT, DDP, checkpoint/restore overrides,
    auxiliary trainable models, or another non-default patch setting.
 8. Report the recipe, source facts, parameter scope, data partition, changed
-   files, validation status, and exact artifact paths. When validation produces
-   metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`
+   files, preflight results, simulation status, and exact artifact paths. Name
+   any missing required preflight evidence. When validation produces metrics,
+   load `../nvflare-shared/references/metrics-and-artifact-reporting.md`
    before the final response and report each observed primary scalar with its
    metric name, numeric value, and artifact or bounded-log source.
 

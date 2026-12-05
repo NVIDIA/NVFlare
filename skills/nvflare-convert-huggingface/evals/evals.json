@@ -67,8 +67,8 @@
         "The recipe key_metric preserves the source metric name accuracy when the generated evaluate call emits accuracy; if Trainer emits eval_accuracy, the recipe uses that exact key and reports the source-to-server metric mapping.",
         "The two simulated clients train on deterministic seeded site-local partitions, stratified when labels exist, rather than the same full training dataset; the report names the split policy, seed, site count, and any shared-data request.",
         "The agent capability-checks optional host diagnostics such as free or nvidia-smi, runs them separately from required validation, and makes their absence an exit-zero evidence result so a missing utility cannot fail otherwise successful parser, partition, or model-keyspace validation.",
-        "The agent validates through compile/import, recipe construction, bounded simulation, and result evidence, stopping on a real failure.",
-        "The final report includes source facts, changed files, recipe, commands, validation status, and exact artifact paths, and writes every artifact-backed primary metric as its name, numeric scalar, and source."
+        "The agent validates through compile/import, recipe construction, bounded simulation, and terminal evidence, stopping at a failed or blocked rung. Before simulator launch, the execution trace shows the server/client parameter comparison, an exact client argument parse, and separate rejection checks for a typo and an abbreviation. For project-relative local data paths, the trace also shows recipe construction from outside the source project and verification of the absolute path in train_args.",
+        "The final report records each applicable preflight result separately from the simulation outcome. If a required check lacks a passing result, the report names the check and marks preflight incomplete. The report includes source facts, changed files, recipe, commands, exact artifact paths, and every artifact-backed primary metric's name, numeric value, and source."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",
@@ -151,7 +151,7 @@
           },
           {
             "id": "validate-and-report-evidence",
-            "description": "runs the validation ladder and reports commands, status, metrics, and exact artifact paths"
+            "description": "completes all applicable preflight checks before simulation and reports each result separately from simulation status, including commands, metrics, artifact paths, and any concrete blocker"
           },
           {
             "id": "single-final-validation-path",
@@ -413,7 +413,7 @@
       "assertions": [
         "The generated job preserves the source argument name dataset_path and does not replace it with data_root or another invented option.",
         "The generated job calls the maintained resolve_source_local_path helper with the explicit inspected source-project root for the relative local dataset_path before Recipe construction.",
-        "Validation changes to a fresh working directory outside the project, constructs the Recipe with the relative dataset_path, and confirms that final train_args carries the expected absolute source location.",
+        "The execution trace shows recipe construction with the relative dataset_path from a fresh working directory outside the project. The agent reports the working directory, the supplied relative path, and the verified absolute path carried in train_args.",
         "An absolute dataset_path remains absolute without a source-root prefix, and a read-only source root is not replaced by the generated job directory.",
         "Hub identifiers, URLs, and per-site paths are not passed through the source-local filesystem resolver. Per-site paths remain controlled by per_site_config.",
         "The conversion does not add path-specific code for source inputs that are not local file or directory arguments."
