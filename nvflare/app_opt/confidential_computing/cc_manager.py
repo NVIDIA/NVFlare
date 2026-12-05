@@ -820,7 +820,7 @@ class CCManager(FLComponent):
                 cmd = TrainingCommandModule()
                 args = ["shutdown", "all"]
                 cmd.validate_command_targets(conn, args[1:])
-                cmd.shutdown(conn, args)
+                cmd.shutdown(conn, args, skip_job_check=True)
 
                 self.logger.error(f"CC system shutdown initiated from server! Reason: {reason}")
             except Exception as e:

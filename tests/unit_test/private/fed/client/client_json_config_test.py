@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+from argparse import Namespace
 from types import SimpleNamespace
 
 import pytest
@@ -83,7 +84,7 @@ class TestClientAPIExecutorRuntimeValidation:
                 }
             )
         )
-        args = SimpleNamespace(
+        args = Namespace(
             sp_scheme="grpc",
             sp_target="localhost:8002",
             client_name="site-1",

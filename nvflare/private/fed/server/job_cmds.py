@@ -77,10 +77,15 @@ from nvflare.fuel.sec.admin_audit import prepare, record, reject, update_context
 from nvflare.fuel.sec.authz import AuthorizationService, AuthzContext, Person
 from nvflare.fuel.utils.argument_utils import SafeArgumentParser
 from nvflare.fuel.utils.log_utils import get_obj_logger, read_log_tail
+from nvflare.fuel.utils.time_utils import job_start_bounds, utc_time_string
 from nvflare.private.admin_defs import MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.defs import RequestHeader, TrainingTopic
-from nvflare.private.fed.resource_stats.archive_reader import WorkspaceResourceStatsError, WorkspaceResourceStatsReader
+from nvflare.private.fed.resource_stats.archive_reader import (
+    ParticipantResourceStatsError,
+    WorkspaceResourceStatsError,
+    WorkspaceResourceStatsReader,
+)
 from nvflare.private.fed.resource_stats.measurements import (
     SCHEMA_VERSION,
     canonical_json_bytes,
@@ -150,6 +155,16 @@ JSON_LOG_FILE_NAME = "log.json"
 
 def _active_study_from_conn(conn: Connection) -> str:
     return conn.get_prop(ConnProps.ACTIVE_STUDY, DEFAULT_STUDY) or DEFAULT_STUDY
+
+
+def _started_in_period(job: Job, bounds: dict[str, str]) -> bool:
+    if not bounds:
+        return True
+    try:
+        start = utc_time_string(job.meta.get(JobMetaKey.START_TIME.value))
+    except ValueError:
+        return False
+    return ("since" not in bounds or start >= bounds["since"]) and ("until" not in bounds or start < bounds["until"])
 
 
 def _resource_job_name(job: Job, job_id: str | None = None) -> str:
@@ -282,7 +297,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                 CommandSpec(
                     name=AdminCommandNames.GET_STUDY_RESOURCES,
                     description="get resource statistics for accessible jobs in the active study",
-                    usage=AdminCommandNames.GET_STUDY_RESOURCES,
+                    usage=f"{AdminCommandNames.GET_STUDY_RESOURCES} [--since DATE_OR_TIME] [--until DATE_OR_TIME]",
                     handler_func=self.get_study_resources,
                     authz_func=self.command_authz_required,
                 ),
@@ -641,16 +656,9 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             return
 
         job_id = conn.get_prop(self.JOB_ID)
-        if job.meta.get(JobMetaKey.STATUS, "") in [RunStatus.DISPATCHED.value, RunStatus.RUNNING.value]:
-            record("job.delete.rejected", reason="job_running", job_id=job_id)
-            conn.append_error(
-                f"job: {job_id} is running, could not be deleted at this time.",
-                meta=make_meta(MetaStatusValue.JOB_RUNNING, job_id),
-            )
-            return
-
         deleted = False
         delete_error = False
+        rejection = None
         try:
             engine = conn.app_ctx
             job_def_manager = engine.job_def_manager
@@ -659,15 +667,33 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                 workspace = getattr(engine, "get_workspace", lambda: None)()
                 staging = ClientLogStaging(workspace) if workspace is not None else None
                 with staging.locked() if staging else nullcontext():
-                    try:
-                        if staging:
-                            staging.prepare_delete(job_id)
-                        job_def_manager.delete(job_id, fl_ctx)
-                        deleted = True
-                    except Exception:
-                        if staging:
-                            staging.cancel_delete(job_id)
-                        raise
+                    with engine.job_runner.guard_job_deletion(job_id) as can_delete:
+                        if can_delete:
+                            current_job = job_def_manager.get_job(job_id, fl_ctx)
+                            if current_job is None:
+                                rejection = "missing_job"
+                                _append_no_such_job_error(conn, job_id)
+                                return
+                            can_delete = current_job.meta.get(JobMetaKey.STATUS) not in (
+                                RunStatus.DISPATCHED,
+                                RunStatus.RUNNING,
+                            )
+                        if not can_delete:
+                            rejection = "job_running"
+                            conn.append_error(
+                                f"job: {job_id} is starting or running, could not be deleted at this time.",
+                                meta=make_meta(MetaStatusValue.JOB_RUNNING, job_id),
+                            )
+                            return
+                        try:
+                            if staging:
+                                staging.prepare_delete(job_id)
+                            job_def_manager.delete(job_id, fl_ctx)
+                            deleted = True
+                        except Exception:
+                            if staging:
+                                staging.cancel_delete(job_id)
+                            raise
                     if staging:
                         staging.mark_deleted(job_id)
                     mark_deleted = getattr(job_def_manager, "mark_submit_records_job_deleted", None)
@@ -688,6 +714,8 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             return
         finally:
             # All staging locks and context cleanup have completed before audit I/O.
+            if rejection:
+                record("job.delete.rejected", reason=rejection, job_id=job_id)
             if deleted:
                 record("job.delete.applied", reason="manager_completed", job_id=job_id)
             if delete_error:
@@ -779,14 +807,20 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                         if parsed.site:
                             result["participant_summary"] = reader.read_participant_summary(parsed.site)
             except (OSError, StorageException, WorkspaceResourceStatsError) as e:
-                detail = secure_format_exception(e)
+                detail = str(e) if isinstance(e, ParticipantResourceStatsError) else secure_format_exception(e)
                 conn.append_error(detail, meta=make_meta(MetaStatusValue.ERROR, detail))
                 return
             conn.append_dict(result, meta=make_meta(MetaStatusValue.OK))
 
     def get_study_resources(self, conn: Connection, args: List[str]):
-        if len(args) != 1:
-            detail = f"usage: {AdminCommandNames.GET_STUDY_RESOURCES}"
+        parser = SafeArgumentParser(prog=AdminCommandNames.GET_STUDY_RESOURCES, allow_abbrev=False)
+        parser.add_argument("--since")
+        parser.add_argument("--until")
+        try:
+            options = parser.parse_args(args[1:])
+            bounds = job_start_bounds(options.since, options.until)
+        except ValueError as e:
+            detail = str(e)
             conn.append_error(detail, meta=make_meta(MetaStatusValue.SYNTAX_ERROR, detail))
             return
         engine = conn.app_ctx
@@ -805,7 +839,9 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                     jobs = [
                         job
                         for job in job_def_manager.get_all_jobs(fl_ctx)
-                        if get_job_meta_study(job.meta) == study and self._is_resource_job_authorized(conn, job)
+                        if get_job_meta_study(job.meta) == study
+                        and self._is_resource_job_authorized(conn, job)
+                        and _started_in_period(job, bounds)
                     ]
                 except Exception:
                     # Do not disclose job identities or policy details, or return partially checked results.
@@ -860,7 +896,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             result = {
                 "schema_version": SCHEMA_VERSION,
                 "kind": KIND_STUDY_SUMMARY,
-                "selection": {"study_name": study},
+                "selection": {"study_name": study, **bounds},
                 "generated_at": utc_timestamp(),
                 "coverage": {
                     "selected_jobs": len(rows),
@@ -870,6 +906,8 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                 },
                 "jobs": rows,
             }
+            if bounds:
+                result["selection"]["time_scope"] = "whole_jobs_by_start_time"
             try:
                 result["totals"] = sum_study_totals(rows)
                 if len(canonical_json_bytes(result)) > MAX_STUDY_SUMMARY_BYTES:
@@ -1459,6 +1497,10 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             job_id = conn.get_prop(self.JOB_ID)
             with engine.new_context() as fl_ctx:
                 job_status = job_runner.abort_before_start(job_id, fl_ctx)
+                if job_status is job_runner.JOB_NOT_FOUND:
+                    audit_action, audit_reason = "job.abort.rejected", "missing_job"
+                    _append_no_such_job_error(conn, job_id)
+                    return
                 if job_status is job_runner.STARTING:
                     audit_action, audit_reason = "job.abort.retry_required", "job_starting"
                     message = f"Job {job_id} {ReplyKeyword.JOB_STARTING_RETRY_ABORT}"

@@ -12,57 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Reproducible NumPy FedBuff simulation with simulator-owned plans."""
+"""Reproducible NumPy FedBuff simulation: a plain FedBuffRecipe replayed with FedBuffSimEnv."""
 
 import argparse
+import sys
 from pathlib import Path
 
-import numpy as np
-from numpy_async_reproducible.model import NumpyModelOps
-from numpy_async_reproducible.seed_policy import SeedPolicy
+# `python job.py` puts only this folder on sys.path. Import the example as a package so its
+# components keep package-qualified names in the job config, which a working folder with its
+# own job.py or model.py cannot shadow.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nvflare.collab import FedBuffRecipe, collab
-from nvflare.recipe import SimEnv
+from numpy_async_reproducible.components import FinalWeightsObserver, NumpyModelLoader, SeededNumpyClient  # noqa: E402
+from numpy_async_reproducible.model import NumpyModelOps  # noqa: E402
+from numpy_async_reproducible.seed_policy import SeedPolicy  # noqa: E402
 
-
-class NumpyModelLoader:
-    def load_model(self):
-        return {"weights": np.zeros(3, dtype=np.float32)}
-
-
-class FinalWeightsObserver:
-    def on_finish(self, model, version):
-        run_dir = Path(collab.workspace.get_run_dir(collab.fl_ctx.get_job_id()))
-        np.save(run_dir / "final_weights.npy", model["weights"])
-
-
-class SeededNumpyClient:
-    @collab.publish
-    def train(self, assignment_ids, model_version, global_model, logical_assignments, train_seeds=None):
-        site = collab.site_name
-        identity = assignment_ids[site]
-        logical_name = logical_assignments[site]
-        # A plan supplies its explicit seed. Live runs use the same independent
-        # seed stream without needing a simulator-specific client protocol.
-        seed = (
-            train_seeds[site]
-            if train_seeds is not None
-            else SeedPolicy(collab.get_app_prop("run_seed")).seed(
-                "train", assignment_id=identity, logical_name=logical_name
-            )
-        )
-        rng = SeedPolicy(seed).numpy_rng("local_update")
-        updated = {key: value + rng.normal(size=value.shape).astype(value.dtype) for key, value in global_model.items()}
-        return (
-            updated,
-            {},
-            {
-                "assignment_id": identity,
-                "model_version": model_version,
-                "logical_name": logical_name,
-                "train_seed": seed,
-            },
-        )
+from nvflare.collab import FedBuffRecipe, FedBuffSimEnv  # noqa: E402
 
 
 def make_recipe(run_seed=10):
@@ -79,10 +44,6 @@ def make_recipe(run_seed=10):
         call_timeout=30,
     )
     recipe.set_client_prop("run_seed", run_seed)
-    # Bundle the example package so relative imports also work in exported jobs.
-    package = str(Path(__file__).resolve().parent)
-    recipe.add_server_file(package)
-    recipe.add_client_file(package)
     return recipe
 
 
@@ -119,14 +80,12 @@ def main():
     parser.add_argument("--plan-mode", choices=("fixed", "timed"), default="fixed")
     parser.add_argument("--workspace-root", default="/tmp/nvflare/collab")
     args = parser.parse_args()
-    run = make_recipe(args.run_seed).execute(
-        SimEnv(
-            num_clients=args.num_clients,
-            workspace_root=args.workspace_root,
-            reprod=True,
-            plan=make_plan(args.run_seed, args.plan_mode),
-        )
+    env = FedBuffSimEnv(
+        num_clients=args.num_clients,
+        workspace_root=args.workspace_root,
+        simulation_plan=make_plan(args.run_seed, args.plan_mode),
     )
+    run = make_recipe(args.run_seed).execute(env)
     print("Job status:", run.get_status())
     print("Results:", run.get_result())
 

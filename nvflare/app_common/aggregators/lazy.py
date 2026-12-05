@@ -53,9 +53,14 @@ class LazyAggregator(Aggregator):
         Using the LazyAggregator, the updates from clients are simply added to a queue quickly.
         The actual "accept" processing is done in a separate thread that processes the queued updates sequentially.
 
+        After an aggregation wait raises TimeoutError or RuntimeError, this instance cannot be reused.
+        Terminate the workflow and discard the instance; do not reset it to resume training. An accept
+        already executing in the worker can still finish and mutate the underlying aggregator.
+
         Args:
             aggregator_id: component ID of the real aggregator
-            accept_timeout: max amount of time to wait for accept to finish
+            accept_timeout: max amount of time to wait for queued accepts to finish. Expiry raises
+                TimeoutError without aggregating or resetting state; the workflow must terminate.
         """
         Aggregator.__init__(self)
         check_str("aggregator_id", aggregator_id)
@@ -66,27 +71,32 @@ class LazyAggregator(Aggregator):
         self.aggregator = None
         self.contributions = queue.Queue()
         self._q_lock = threading.Lock()
+        self._num_unfinished_accepts = 0
         self.aggregating = False
         self.run_ended = False
         self.accept_done = threading.Event()
+        self.accept_done.set()
         self.register_event_handler(EventType.START_RUN, self._lazy_aggr_start_run)
         self.register_event_handler(EventType.END_RUN, self._lazy_aggr_end_run)
 
+    def _accepts_finished(self, count: int):
+        with self._q_lock:
+            self._num_unfinished_accepts -= count
+            if self._num_unfinished_accepts == 0:
+                self.accept_done.set()
+
     def _clear_contributions(self):
+        num_cleared = 0
         with self._q_lock:
             q = self.contributions
             while True:
                 try:
                     q.get(block=False)  # Attempt to get an item without blocking
                     q.task_done()  # Mark the task as done (important for JoinableQueue)
+                    num_cleared += 1
                 except queue.Empty:
                     break  # Break the loop when the queue is empty
-
-    def _add_contribution(self, contrib: Shareable, fl_ctx: FLContext):
-        self.log_debug(fl_ctx, "adding contribution to queue")
-        with self._q_lock:
-            self.contributions.put(_Contribution(contrib, fl_ctx))
-        self.log_debug(fl_ctx, "done adding contribution to queue")
+        self._accepts_finished(num_cleared)
 
     def _lazy_aggr_start_run(self, event_type: str, fl_ctx: FLContext):
         engine = fl_ctx.get_engine()
@@ -107,13 +117,16 @@ class LazyAggregator(Aggregator):
         self.run_ended = True
 
     def accept(self, shareable: Shareable, fl_ctx: FLContext) -> bool:
-        if not self.aggregating:
-            self._add_contribution(shareable, fl_ctx)
-            return True
-        else:
-            # when the aggregation is started, we no longer accept new contributions
-            self.log_warning(fl_ctx, "dropped contribution while aggregating")
-            return False
+        with self._q_lock:
+            if not self.aggregating:
+                self.contributions.put(_Contribution(shareable, fl_ctx))
+                self._num_unfinished_accepts += 1
+                self.accept_done.clear()
+                return True
+
+        # when the aggregation is started, we no longer accept new contributions
+        self.log_warning(fl_ctx, "dropped contribution while aggregating")
+        return False
 
     def _do_accept(self):
         # This thread monitors the contribution queue.
@@ -142,35 +155,36 @@ class LazyAggregator(Aggregator):
                         contrib.fl_ctx,
                         f"exception from {type(self.aggregator)} when accept: {secure_format_exception(ex)}",
                     )
-
-            if self.aggregating and self.contributions.empty() and not self.accept_done.is_set():
-                # When self.aggregating is set, the "aggregate" process is started and waiting for all contributions
-                # to be accepted.
-                # We set "accept_done" when all pending contributions are done.
-                self.logger.debug("Finished accept for one round")
-                self.accept_done.set()
+                finally:
+                    self._accepts_finished(1)
 
         self.logger.debug("Finished accept thread")
 
     def aggregate(self, fl_ctx: FLContext) -> Shareable:
         self.log_debug(fl_ctx, "starting to aggregate")
         # set self.aggregating to notify the "accept" thread that we are starting aggregation.
-        self.aggregating = True
+        with self._q_lock:
+            self.aggregating = True
 
         # we wait until the "accept" thread is done with pending contributions
+        abort_signal = fl_ctx.get_run_abort_signal()
         rc = conditional_wait(
             waiter=self.accept_done,
             timeout=self.accept_timeout,
-            abort_signal=fl_ctx.get_run_abort_signal(),
+            abort_signal=abort_signal,
             condition_cb=self._check_end_run,
         )
 
-        if rc in [_AcceptWaitRC.ABORTED, _AcceptWaitRC.END_RUN]:
+        aborted = bool(abort_signal and abort_signal.triggered)
+        if aborted or self.run_ended or rc in [_AcceptWaitRC.ABORTED, _AcceptWaitRC.END_RUN]:
             self.log_info(fl_ctx, "skipped aggregation since job is aborted")
             return Shareable()
 
+        if rc == _AcceptWaitRC.TIMEOUT:
+            raise TimeoutError(f"Timed out after {self.accept_timeout} seconds waiting for contribution acceptance")
+
         if rc != _AcceptWaitRC.IS_SET:
-            self.log_warning(fl_ctx, f"abnormal result {rc} waiting for accept thread")
+            raise RuntimeError(f"Failed waiting for contribution acceptance: result {rc}")
 
         # we then call the aggregator to perform actual aggregation
         result = self.aggregator.aggregate(fl_ctx)
@@ -183,7 +197,6 @@ class LazyAggregator(Aggregator):
 
     def _reset(self, fl_ctx: FLContext):
         self.aggregating = False
-        self.accept_done.clear()
         self._clear_contributions()
         self.aggregator.reset(fl_ctx)
 
