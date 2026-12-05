@@ -71,7 +71,7 @@ def test_fedopt_constructor_rejects_invalid_lifetime():
 
 
 @pytest.mark.parametrize("selection", ["constructor", "common", "export_override"])
-def test_fedopt_with_fedce_rejects_task_lifetime_at_export(tmp_path, selection):
+def test_fedopt_with_fedce_exports_client_task_lifetime_configuration(tmp_path, selection):
     recipe = _recipe(
         aggregator=FedCEModelAggregator(trainable_param_names=["weight", "bias"]),
         server_expected_format=ExchangeFormat.PYTORCH,
@@ -83,8 +83,12 @@ def test_fedopt_with_fedce_rejects_task_lifetime_at_export(tmp_path, selection):
     elif selection == "export_override":
         export_kwargs["client_exec_params"] = {"execution_lifetime": "task"}
 
-    with pytest.raises(ValueError, match="FedCE previous-model and score-history state.*use job lifetime"):
-        recipe.export(str(tmp_path), **export_kwargs)
+    recipe.export(str(tmp_path), **export_kwargs)
+    config_dir = tmp_path / recipe.name / "app" / "config"
+    client = json.loads((config_dir / "config_fed_client.json").read_text())
+    server = json.loads((config_dir / "config_fed_server.json").read_text())
+    assert client["execution_lifetime"] == "task"
+    assert any(component["path"].endswith("FedCEModelAggregator") for component in server["components"])
 
 
 def test_fedopt_external_task_launch_remains_rejected(tmp_path):
