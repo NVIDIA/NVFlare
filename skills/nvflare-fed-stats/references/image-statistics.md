@@ -66,7 +66,8 @@ statistic_configs = {
 - The intensity range comes from the pixel dtype/bit depth, which is
   legitimate static evidence: `[0, 256]` for 8-bit, `[0, 65536]` for
   16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
-  `pixel_depth` and state the choice; a user/README declaration overrides.
+  `pixel_depth` and state the choice. An explicit range from the user or a
+  user-designated settings file takes precedence.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count
