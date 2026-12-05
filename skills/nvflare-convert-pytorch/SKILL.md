@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Guidance and templates for converting plain PyTorch training to NVFLARE. Select when the conversion request names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Do not use for Lightning, other frameworks, deployment, POC/production lifecycle, or experiment workflows."
+description: "Guidance and runnable NVFLARE job templates for converting plain PyTorch training and running local simulations. Select when the conversion request names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Do not use for Lightning, other frameworks, deployment, POC/production lifecycle, or experiment workflows."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
