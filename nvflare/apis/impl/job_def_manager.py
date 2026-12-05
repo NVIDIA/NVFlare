@@ -527,12 +527,17 @@ class SimpleJobDefManager(JobDefManagerSpec):
         for uri in obj_uris:
             jid = pathlib.PurePath(uri).name
             job_uri = self.job_uri(jid)
-            # a job listed above may be deleted before we read its meta (e.g. an
-            # admin delete_job landing between the list and this read); skip it
-            # rather than letting the error abort the whole scan
+            # A job listed above may be deleted before we read its meta (e.g. an
+            # admin delete_job landing between the list and this read). Skip only
+            # that vanished-job case; a meta file that exists but can't be read is
+            # a different failure and must propagate so destructive callers (e.g.
+            # study removal, which counts jobs as a delete guard) fail closed
+            # instead of mistaking an unreadable job for an absent one.
             try:
                 meta = store.get_meta(job_uri)
-            except StorageException:
+            except StorageException as e:
+                if "does not exist" not in str(e):
+                    raise
                 self.log_warning(fl_ctx, f"job {jid} disappeared during scan; skipping")
                 continue
             if meta:
