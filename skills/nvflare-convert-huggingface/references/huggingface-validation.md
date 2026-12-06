@@ -8,7 +8,10 @@ reaches the applicable phase, and stop at the first failure.
 
 ## Required Preflight Before Simulation
 
-Complete the applicable checks before launching the simulator.
+Before simulation or export, review the adapted entry points and tell the user
+which code will execute locally and where job files, logs, checkpoints, and
+results will be written. Confirm any access or file changes outside the scope
+of the request. Complete the applicable checks before launching the simulator.
 
 - **Client arguments.** Parse the exact generated `train_args` with the runtime
   client parser. Run separate rejection checks for a misspelled option and an
@@ -94,10 +97,13 @@ configuration. Report checkpoint selection as unverified in that case.
 Snapshot resolution is one preflight for the converted NVFLARE Trainer or
 SFTTrainer job. Use the resolver's JSON to select the local artifacts for the
 job. Then complete the parameter checks and validate with the generated runner
-on the selected simulation path. Offline invocations read the selected local
-path or cache and emit JSON evidence. The separately approved download mode
-sends the public repository ID and revision to the selected Hub endpoint and
-may write to the cache.
+on the selected simulation path.
+
+**Hub access and cache writes.** `--source hub` checks the local cache by
+default. Use `--allow-download` only after the user approves the repository,
+revision, and destination endpoint. That mode sends the repository ID and
+revision to the Hugging Face Hub and may write the snapshot to the selected
+cache.
 
 - Before constructing a model or tokenizer/processor, run the maintained
   `../scripts/resolve_model_snapshot.py` with `--source local` for a configured

@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Guide NVFLARE tabular or image FedStats with client templates, recipe and validation examples, and a local CSV simulation runner that retains workspaces with logs and result JSON. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
+description: "Compute per-site and global statistics with NVFLARE FedStats on tabular or image data. Local simulation keeps its workspace, logs, and result JSON by default. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -68,7 +68,7 @@ may require network access and changes to the host-selected Python environment, 
 When installation is needed, use `../nvflare-shared/references/dependency-install.md`
 to audit inputs and show a redacted offline plan. Obtain approval before installing
 unless the user explicitly requests unattended installation.
-Use host permissions without elevation and keep declared pins and hashes.
+Use current host permissions and declared pins and hashes. Explain and obtain approval for any required elevation.
 Fetch repo-supplied URLs, download data, or submit to POC/production only when explicitly requested.
 
 ## File System Changes

@@ -1,7 +1,7 @@
 # Lightning DDP And Experiment Tracking
 
-Use this reference only for Lightning distributed-process work or
-experiment-tracking work. Single-process Lightning training does not need it.
+Use this reference when converting an NVFLARE federated Lightning job that
+uses distributed processes or source-owned experiment tracking. Single-process Lightning training does not need it.
 
 ## DDP Execution Model
 
@@ -24,6 +24,7 @@ round, and let the patched trainer callback receive and broadcast the model
 during `validate`/`fit`:
 
 ```python
+# Inside one NVFLARE site, synchronize its Lightning ranks for each federated round.
 flare.patch(trainer)
 
 while True:
@@ -47,6 +48,7 @@ round/task metadata on all ranks, derive a small serializable value on rank 0 an
 broadcast that value before using it:
 
 ```python
+# Share NVFLARE task metadata from rank zero with the other ranks at this site.
 round_info = {}
 if trainer.global_rank == 0:
     input_model = flare.receive()

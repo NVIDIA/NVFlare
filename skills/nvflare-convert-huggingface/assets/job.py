@@ -277,7 +277,14 @@ def main():
         key_metric=args.key_metric,
     )
     workspace_root = _simulation_workspace(args.workspace_root)
-    run = recipe.execute(build_sim_env(args.num_clients, workspace_root))
+    sim_env = build_sim_env(args.num_clients, workspace_root)
+    print(
+        f"Simulation workspace: {sim_env.workspace_root}. Local runs write and retain job configuration, logs, "
+        "and results there. Review these artifacts for site-derived information before sharing them.",
+        file=sys.stderr,
+        flush=True,
+    )
+    run = recipe.execute(sim_env)
     print("Job Status is:", run.get_status())
     print("Result can be found in:", run.get_result())
 

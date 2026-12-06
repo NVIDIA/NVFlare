@@ -1242,6 +1242,7 @@ def test_huggingface_job_template_advertises_simulation_workspace(monkeypatch, t
     assert f"Result can be found in: {executed_workspaces[-1] / 'result'}" in implicit_output
     assert f"Created temporary simulation workspace {executed_workspaces[-1]}." in execution_notices[-1]
     assert "directory and its files will be retained" in execution_notices[-1]
+    assert f"Simulation workspace: {executed_workspaces[-1]}." in execution_notices[-1]
     assert status_workspaces == [executed_workspaces[-1]]
     assert result_workspaces == [executed_workspaces[-1]]
     assert executed_workspaces[-1].exists()
@@ -1255,7 +1256,8 @@ def test_huggingface_job_template_advertises_simulation_workspace(monkeypatch, t
 
     assert "Job Status is: FINISHED" in explicit_output
     assert f"Result can be found in: {explicit_workspace / 'result'}" in explicit_output
-    assert execution_notices[-1] == ""
+    assert f"Simulation workspace: {explicit_workspace}." in execution_notices[-1]
+    assert "Local runs write and retain job configuration, logs, and results" in execution_notices[-1]
     assert status_workspaces == [executed_workspaces[0], explicit_workspace]
     assert result_workspaces == [executed_workspaces[0], explicit_workspace]
     assert explicit_workspace.is_dir()
