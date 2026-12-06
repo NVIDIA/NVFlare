@@ -5,13 +5,16 @@
 .. _quickstart:
 .. _get_started:
 .. _getting_started:
+.. _quick-start:
 
-###########
-Quick Start
-###########
+############################################
+Federated Learning with PyTorch: Quick Start
+############################################
 
-This guide runs a small but complete federation, explains what happened, and
-then points you to the right API and execution environment for your own work.
+Run your first federated learning job in Python with NVIDIA FLARE and PyTorch.
+This guide trains a model with two simulated clients on your computer, explains
+the model exchange and aggregation, and shows where to inspect the results.
+Then choose the right API and execution environment for your own training code.
 
 Run Your First Federation
 =========================
