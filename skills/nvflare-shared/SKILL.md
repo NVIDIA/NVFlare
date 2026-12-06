@@ -45,8 +45,9 @@ review free of job execution, installs, and project edits.
 1. Load the reference named by the consuming skill for the current phase and
    any cross-reference it requires for the current task.
 2. Follow `references/conversion-common.md` for the standard conversion path.
-   Use `references/dependency-install.md` for requested dependency checks or
-   installs, or when the next step needs a missing or incompatible package.
+   Use `references/dependency-install.md` for an identified job's requested
+   dependency check or install, or when the next step needs a named package
+   whose availability or compatibility is unresolved.
 3. Adapt only the task-specific fields in the selected asset. Keep its public
    interfaces intact. For custom step-weighted aggregation, add the adapted
    `WeightedAggregator` to the generated job through the recipe's `aggregator=` hook.
