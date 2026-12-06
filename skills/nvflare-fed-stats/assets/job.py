@@ -3,12 +3,19 @@
 
 """Run default FedStats on inspected, pre-split CSVs with one file per site.
 
+Disk writes and retention
+By default, simulation creates a workspace under the system temporary
+directory. It writes logs and statistics.json to disk and keeps them after
+the command exits. The JSON can contain sensitive site and global statistics
+derived from the datasets. Use --workspace-root to choose an access-controlled
+directory. A non-empty NVFLARE_SIMULATOR_WORKSPACE_ROOT takes precedence.
+Use --clean with an automatically created workspace to delete it and its
+contents after verification or an error.
+
 Copy this job beside the tabular client template, saved as client.py. Supply
 the inspected site names and numeric feature names using the CLI. The job reads
-the configured local CSVs and uses NVFLARE's standard privacy filters. Local
-simulation retains its workspace, logs, and statistics JSON by default. Use
---clean to remove the runner-created temporary workspace on exit, including
-after a failed run. Use --check-only to construct the recipe without simulation.
+the configured local CSVs and uses NVFLARE's standard privacy filters. Use
+--check-only to construct the recipe without simulation.
 """
 
 import argparse
@@ -136,7 +143,9 @@ def verify_output(path: Path, expected_features: list[str], sites: list[str], *,
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False
+    )
     parser.add_argument(
         "--data-root", required=True, type=Path, help="Inspected dataset root with per-site directories"
     )
@@ -147,9 +156,7 @@ def main():
     parser.add_argument(
         "--bins", type=int, default=DEFAULT_BINS, help="Histogram bins selected for the inspected site sizes"
     )
-    parser.add_argument(
-        "--workspace-root", type=Path, help="Workspace root. The default creates a retained temp directory"
-    )
+    parser.add_argument("--workspace-root", type=Path, help="Directory for retained logs and statistics JSON")
     parser.add_argument(
         "--clean", action="store_true", help="Remove the runner-created temporary workspace and outputs on exit"
     )
