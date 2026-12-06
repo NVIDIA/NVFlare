@@ -80,6 +80,59 @@ def test_fedstats_tabular_template_preserves_columns_and_first_data_row(tmp_path
     assert list(data.select_dtypes(include="number").columns) == ["age", "visits"]
 
 
+@pytest.mark.parametrize("has_header", [True, False], ids=["headered", "prompt-supplied-names"])
+def test_fedstats_csv_job_only_exposes_selected_features(tmp_path, monkeypatch, has_header):
+    pd = pytest.importorskip("pandas")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    assets = SKILLS_ROOT / "nvflare-fed-stats" / "assets"
+    monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
+    job = _load_module(assets / "job.py")
+    monkeypatch.setattr(job, "FedStatsRecipe", lambda *, stats_generator, **kwargs: stats_generator)
+    columns = ["age", "flag", "visits"]
+    header = ",".join(columns) + "\n" if has_header else ""
+    site_dir = tmp_path / "site-1"
+    site_dir.mkdir()
+    (site_dir / "data.csv").write_text(header + "39,True,2\n52,False,4\n", encoding="utf-8")
+    args = types.SimpleNamespace(
+        sites=["site-1"],
+        data_root=tmp_path,
+        filename="data.csv",
+        bins=1,
+        feature_names=None if has_header else columns,
+        expected_features=["age"],
+    )
+    ctx = FLContext()
+    ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+
+    stats = job.build_recipe(args)
+    stats.initialize(ctx)
+
+    pd.testing.assert_frame_equal(stats.data["data"], pd.DataFrame({"age": [39, 52]}))
+    assert [feature.feature_name for feature in stats.features()["data"]] == ["age"]
+
+
+@pytest.mark.parametrize(
+    "feature,message", [("visits", "missing selected features"), ("flag", "non-numeric selected features")]
+)
+def test_fedstats_tabular_template_rejects_invalid_selected_columns(tmp_path, feature, message):
+    pytest.importorskip("pandas")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site_dir = tmp_path / "site-1"
+    site_dir.mkdir()
+    (site_dir / "data.csv").write_text("age,flag\n39,True\n52,False\n", encoding="utf-8")
+    stats = module.TabularStatistics("data.csv", str(tmp_path), selected_features=["age", feature])
+    ctx = FLContext()
+    ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+
+    with pytest.raises(ValueError, match=f"Site 'site-1' .*{message}.*{feature}"):
+        stats.initialize(ctx)
+
+
 def test_fedstats_tabular_template_rejects_mismatched_headerless_width(tmp_path):
     pytest.importorskip("pandas")
     from nvflare.apis.fl_constant import ReservedKey
