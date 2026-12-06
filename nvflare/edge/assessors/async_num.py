@@ -58,6 +58,7 @@ class AsyncNumAssessor(Assessor):
         self.updates = {}  # model_version => _ModelState
         self.available_devices = {}
         self.used_devices = {}
+        self._abandoned_devices = {}
         self.num_updates_for_model = num_updates_for_model
         self.max_model_version = max_model_version
         self.max_model_history = max_model_history
@@ -80,6 +81,13 @@ class AsyncNumAssessor(Assessor):
     def _generate_new_model(self, fl_ctx: FLContext):
         total = 0.0
         self.current_model_version += 1
+        # Only released selections may become available again after advancement.
+        if self.device_reuse:
+            for device, version in list(self._abandoned_devices.items()):
+                if version < self.current_model_version:
+                    if device not in self.current_selection:
+                        self.used_devices.pop(device, None)
+                    self._abandoned_devices.pop(device)
         old_model_versions = []
         aggr_info = {}
         for v, ms in self.updates.items():
@@ -123,6 +131,7 @@ class AsyncNumAssessor(Assessor):
 
         accepted = True
         selection_changed = False
+        retry_devices = {}
         if report.model_updates:
             self.log_info(fl_ctx, f"got reported {len(report.model_updates)} model versions")
             for model_version, model_update in report.model_updates.items():
@@ -149,7 +158,18 @@ class AsyncNumAssessor(Assessor):
                 overlap = model_state.devices.keys() & model_update.devices.keys()
                 if overlap:
                     # Reject the indivisible aggregate without losing other versions in this report.
-                    if overlap != model_update.devices.keys():
+                    fresh = model_update.devices.keys() - overlap
+                    if fresh:
+                        retry_devices[model_version] = sorted(fresh)
+                        # A later selection must survive an older rejected report.
+                        for device in fresh:
+                            selected_model = self.current_selection.get(device)
+                            if selected_model is not None and selected_model <= model_version:
+                                self.current_selection.pop(device)
+                                if device in self.used_devices:
+                                    self.used_devices[device]["model_version"] = model_version
+                                self._abandoned_devices[device] = model_version
+                                selection_changed = True
                         self.log_warning(
                             fl_ctx,
                             f"partial overlap in model V{model_version}: "
@@ -178,6 +198,7 @@ class AsyncNumAssessor(Assessor):
                         selection_changed = True
                     if self.device_reuse:
                         self.used_devices.pop(k, None)
+                        self._abandoned_devices.pop(k, None)
 
             current_model_state = self.updates.get(self.current_model_version)
             if not isinstance(current_model_state, _ModelState):
@@ -227,11 +248,12 @@ class AsyncNumAssessor(Assessor):
             model=model,
             device_selection_version=self.current_selection_version,
             device_selection=self.current_selection,
+            retry_devices=retry_devices,
         )
         return accepted, reply.to_shareable()
 
     def _usable_devices(self):
-        usable_devices = set(self.available_devices) - set(self.used_devices)
+        usable_devices = set(self.available_devices) - set(self.used_devices) - set(self.current_selection)
         state = self.updates.get(self.current_model_version)
         if isinstance(state, _ModelState):
             # Reusing a device is safe only after the model version advances.

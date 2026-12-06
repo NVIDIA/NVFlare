@@ -18,13 +18,15 @@ import pytest
 
 from nvflare.apis.dxo import DXO, from_shareable
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.shareable import ReturnCode
 from nvflare.edge.aggregators.num_dxo_factory import NumDXOAggrFactory
-from nvflare.edge.assessors import num
-from nvflare.edge.constants import CookieKey, EdgeApiStatus
+from nvflare.edge.assessors import async_num, num
+from nvflare.edge.constants import CookieKey, EdgeApiStatus, EdgeTaskHeaderKey
 from nvflare.edge.executors.edge_model_executor import EdgeModelExecutor
 from nvflare.edge.executors.hug import TaskInfo
 from nvflare.edge.mud import BaseState, Device, StateUpdateReply, StateUpdateReport
 from nvflare.edge.updaters.emd import EdgeModelUpdater
+from nvflare.edge.utils import process_update_from_child
 from nvflare.edge.web.models.device_info import DeviceInfo
 from nvflare.edge.web.models.result_report import ResultReport
 from nvflare.edge.web.models.task_request import TaskRequest
@@ -327,3 +329,61 @@ def test_sync_consumed_selection_is_published_below_refill_threshold():
     state = StateUpdateReply.from_shareable(reply)
     assert state.device_selection == {"B": 1}
     assert state.device_selection_version > selection_version
+
+
+@pytest.mark.parametrize("assessor_class", [num.NumAssessor, async_num.AsyncNumAssessor])
+@pytest.mark.parametrize("retry", [True, False])
+def test_rejected_cross_child_batch_can_retry_or_release_selection(assessor_class, retry):
+    ctx = FLContext()
+    ctx.set_peer_context(FLContext())
+    assessor = quiet(assessor_class(2, 10, 3, 1, device_reuse=True))
+    devices = {"A": Device("A", "site", 1.0)}
+    assessor.process_child_update(StateUpdateReport(0, 0, None, devices).to_shareable(), ctx)
+    children = [quiet(EdgeModelUpdater(NumDXOAggrFactory(), None)) for _ in range(2)]
+    for child in children:
+        child.start_task(assessor.start_task(ctx), ctx)
+
+    def submit(child):
+        update = child.prepare_update_for_parent(ctx)
+        update.set_header(EdgeTaskHeaderKey.TASK_SEQ, 1)
+        update.set_header(EdgeTaskHeaderKey.HAS_UPDATE_DATA, True)
+        accepted, reply = process_update_from_child(assessor, update, 1, ctx, assessor.process_child_update)
+        assert reply.get_return_code() == ReturnCode.OK
+        child.process_parent_update_reply(reply, ctx)
+        return accepted, StateUpdateReport.from_shareable(update)
+
+    a, b = children
+    assert a.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)[0]
+    assert submit(a)[0]
+    availability = StateUpdateReport(1, 1, None, {"B": Device("B", "site", 1.0)})
+    assert b.process_child_update(availability.to_shareable(), ctx)[0]
+    assert submit(b)[0]
+    assert set(assessor.current_selection) == {"B"}
+
+    assert b.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)[0]
+    assert b.process_child_update(report(numeric_update(1, ["B"], 2)), ctx)[0]
+    accepted, sent = submit(b)
+    assert not accepted
+    assert set(sent.model_updates[1].devices) == {"A", "B"}
+    assert assessor.updates[1].aggregator.count == 1
+    assert assessor.updates[1].aggregator.value == 10
+
+    if retry:
+        assert not b.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)[0]
+        assert b.process_child_update(report(numeric_update(1, ["B"], 2)), ctx)[0]
+        accepted, sent = submit(b)
+        assert accepted
+        assert set(sent.model_updates[1].devices) == {"B"}
+        assert assessor.current_model.data["value"] == 6
+    else:
+        assert assessor.current_selection == {}
+        availability = StateUpdateReport(1, 1, None, {"C": Device("C", "site", 1.0)})
+        assert b.process_child_update(availability.to_shareable(), ctx)[0]
+        accepted, sent = submit(b)
+        assert accepted and sent.model_updates is None
+        assert set(assessor.current_selection) == {"C"}
+        assert b.process_child_update(report(numeric_update(1, ["C"], 4)), ctx)[0]
+        assert submit(b)[0]
+        assert assessor.current_model.data["value"] == 7
+    assert assessor.current_model_version == 2
+    assert assessor.updates[1].aggregator.count == 2

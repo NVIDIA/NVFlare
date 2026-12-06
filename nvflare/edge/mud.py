@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Model Update Definitions (MUD) - defines common structures used for model update exchanges
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from nvflare.apis.dxo import DXO
 from nvflare.apis.shareable import Shareable
@@ -32,6 +32,7 @@ class PropKey:
     MODEL_UPDATES = "model_updates"
     DEVICE_LAST_ALIVE_TIME = "device_last_alive_time"
     DEVICES = "devices"
+    RETRY_DEVICES = "retry_devices"
 
 
 class BaseState:
@@ -394,6 +395,7 @@ class StateUpdateReply:
         model: DXO,
         device_selection_version: int,
         device_selection: Optional[Dict[str, int]],
+        retry_devices: Optional[Dict[int, List[str]]] = None,
     ):
         """StateUpdateReply is the reply to the child's StateUpdateReport.
         The child processes StateUpdateReply to adjust its Base State.
@@ -403,6 +405,7 @@ class StateUpdateReply:
             model:
             device_selection_version:
             device_selection:
+            retry_devices: fresh device IDs in rejected aggregates, keyed by model version.
         """
         check_non_negative_int("model_version", model_version)
         check_non_negative_int("device_selection_version", device_selection_version)
@@ -417,6 +420,14 @@ class StateUpdateReply:
         self.model = model
         self.device_selection_version = device_selection_version
         self.device_selection = device_selection
+        if retry_devices is not None:
+            check_object_type("retry_devices", retry_devices, dict)
+            for version, devices in retry_devices.items():
+                check_positive_int("retry_devices model version", version)
+                check_object_type("retry_devices IDs", devices, list)
+                for device in devices:
+                    check_str("retry_devices ID", device)
+        self.retry_devices = retry_devices
 
     def to_shareable(self) -> Shareable:
         """Convert to Shareable object, mainly for communication.
@@ -435,6 +446,9 @@ class StateUpdateReply:
             # An empty selection clears the previous selection; None omits it.
             result[PropKey.DEVICE_SELECTION] = self.device_selection
 
+        if self.retry_devices:
+            result[PropKey.RETRY_DEVICES] = self.retry_devices
+
         return result
 
     @staticmethod
@@ -451,4 +465,6 @@ class StateUpdateReply:
         model = shareable.get(PropKey.MODEL)
         dev_selection_version = shareable.get_header(PropKey.DEVICE_SELECTION_VERSION)
         dev_selection = shareable.get(PropKey.DEVICE_SELECTION)
-        return StateUpdateReply(model_version, model, dev_selection_version, dev_selection)
+        return StateUpdateReply(
+            model_version, model, dev_selection_version, dev_selection, shareable.get(PropKey.RETRY_DEVICES)
+        )

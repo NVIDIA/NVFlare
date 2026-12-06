@@ -75,6 +75,8 @@ class EdgeModelUpdater(Updater):
         # Keep identity history for the task, independently of pending reports and
         # aggregator pruning: late results can recreate a pruned model bucket.
         self._seen_devices: Dict[int, set] = {}
+        # The parent reply applies only to the most recent flushed report.
+        self._reported_devices: Dict[int, set] = {}
         self.available_devices: Dict[str, Device] = {}  # device_id => Device
         self._update_lock = threading.Lock()
         self.register_event_handler(EventType.START_RUN, self._emu_handle_start_run)
@@ -129,6 +131,11 @@ class EdgeModelUpdater(Updater):
                 f"available_devices={len(report.available_devices)}",
             )
 
+            self._reported_devices = (
+                {v: set(mu.devices) for v, mu in model_updates.items()}
+                if self.aggr_factory.unique_devices_per_model
+                else {}
+            )
             for a in self.aggr_states.values():
                 a.reset(fl_ctx)
 
@@ -143,6 +150,18 @@ class EdgeModelUpdater(Updater):
             # make a new state based on current state.
             # then make changes to the new state, only when necessary
             new_state = copy.copy(self.current_state)
+            # Reopen only fresh rejected IDs from this report, never accepted or pending IDs.
+            if self.aggr_factory.unique_devices_per_model:
+                for version, devices in (update_reply.retry_devices or {}).items():
+                    sent = self._reported_devices.get(version, set())
+                    pending = self.aggr_states.get(version)
+                    retry = sent.intersection(devices)
+                    if pending:
+                        retry.difference_update(pending.devices)
+                    seen = self._seen_devices.get(version)
+                    if seen is not None:
+                        seen.difference_update(retry)
+            self._reported_devices.clear()
 
         if update_reply.model_version != new_state.model_version:
             # model has changed.
@@ -219,8 +238,15 @@ class EdgeModelUpdater(Updater):
                 self.available_devices.update(report.available_devices)
 
             accepted = True
+            retry_devices = {}
             if report.model_updates:
                 for mu in report.model_updates.values():
+                    if self.aggr_factory.unique_devices_per_model:
+                        seen = self._seen_devices.get(mu.model_version, set())
+                        overlap = seen.intersection(mu.devices)
+                        fresh = mu.devices.keys() - overlap
+                        if overlap and fresh:
+                            retry_devices[mu.model_version] = sorted(fresh)
                     update_accepted = self._update_one_model(mu, fl_ctx)
                     accepted = update_accepted and accepted
 
@@ -246,6 +272,7 @@ class EdgeModelUpdater(Updater):
                 model=model,
                 device_selection_version=state.device_selection_version,
                 device_selection=dev_selection,
+                retry_devices=retry_devices,
             )
 
             self.log_debug(
@@ -262,3 +289,4 @@ class EdgeModelUpdater(Updater):
             a.reset(fl_ctx)
         self.aggr_states = {}
         self._seen_devices = {}
+        self._reported_devices = {}

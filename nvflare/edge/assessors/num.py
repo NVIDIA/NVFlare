@@ -123,6 +123,7 @@ class NumAssessor(Assessor):
 
         accepted = True
         selection_changed = False
+        retry_devices = {}
         if report.model_updates:
             self.log_info(fl_ctx, f"got reported {len(report.model_updates)} model versions")
             for model_version, model_update in report.model_updates.items():
@@ -149,7 +150,21 @@ class NumAssessor(Assessor):
                 overlap = model_state.devices.keys() & model_update.devices.keys()
                 if overlap:
                     # Reject the indivisible aggregate without losing other versions in this report.
-                    if overlap != model_update.devices.keys():
+                    fresh = model_update.devices.keys() - overlap
+                    if fresh:
+                        retry_devices[model_version] = sorted(fresh)
+                        # Release completed selections only for the reported model or older.
+                        # Keep the attempt history so this version is not immediately reselected.
+                        for device in fresh:
+                            selected_model = self.used_devices.get(device)
+                            if (
+                                device in self.current_selection
+                                and selected_model is not None
+                                and selected_model <= model_version
+                            ):
+                                self.current_selection.pop(device)
+                                self.used_devices[device] = model_version
+                                selection_changed = True
                         self.log_warning(
                             fl_ctx,
                             f"partial overlap in model V{model_version}: "
@@ -224,6 +239,7 @@ class NumAssessor(Assessor):
             model=model,
             device_selection_version=self.current_selection_version,
             device_selection=self.current_selection,
+            retry_devices=retry_devices,
         )
         return accepted, reply.to_shareable()
 

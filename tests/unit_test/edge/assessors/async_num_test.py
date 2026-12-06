@@ -82,12 +82,15 @@ def test_partial_overlap_is_explicit_and_does_not_consume_fresh_device():
     assessor.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)
     accepted, reply = assessor.process_child_update(report(numeric_update(1, ["A", "B"], 11, 2)), ctx)
     assert not accepted
-    assert StateUpdateReply.from_shareable(reply).model_version == 1
+    state_reply = StateUpdateReply.from_shareable(reply)
+    assert state_reply.model_version == 1
+    assert state_reply.retry_devices == {1: ["B"]}
     assessor.log_warning.assert_any_call(
         ctx, "partial overlap in model V1: cannot separate already accepted devices from a preaggregated update"
     )
     assert assessor.updates[1].devices == {"A": 1.0}
-    assert assessor.current_selection == {"B": 1}
+    # The rejected batch leaves B eligible to retry and frees its slot for another device.
+    assert assessor.current_selection == {}
     assessor.process_child_update(report(numeric_update(1, ["B"], 1)), ctx)
     assert assessor.current_model.data["value"] == 5.5
 
