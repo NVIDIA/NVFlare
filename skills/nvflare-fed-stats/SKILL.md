@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Use for federated tabular and image statistics. Includes a runnable CSV simulator with result checks, image histogram clients, and FedStatsRecipe configs. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
+description: "Use for federated tabular and image statistics. Runs local CSV jobs in simulation and retains workspaces, logs, and result JSON by default. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
