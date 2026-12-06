@@ -27,6 +27,7 @@ import shutil
 import sys
 import types
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -214,6 +215,82 @@ def test_fedstats_job_template_reports_confirmed_privacy_withholding(tmp_path, m
     output_file.write_text(json.dumps(statistics), encoding="utf-8")
     with pytest.raises(ValueError, match="Missing or invalid 'sum'.*site 'site-1'"):
         job.verify_output(output_file, ["age", "bmi"], ["site-1", "site-2"], bins=2)
+
+
+@pytest.mark.parametrize(
+    "clean,valid_result",
+    [(False, True), (True, True), (True, False)],
+    ids=["keep-by-default", "clean-after-verification", "clean-after-verification-error"],
+)
+def test_fedstats_runner_workspace_retention(tmp_path, monkeypatch, capsys, clean, valid_result):
+    pytest.importorskip("pandas")
+    assets = SKILLS_ROOT / "nvflare-fed-stats" / "assets"
+    monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
+    job = _load_module(assets / "job.py")
+    monkeypatch.delenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setattr(job, "mkdtemp", partial(job.mkdtemp, dir=tmp_path))
+    monkeypatch.setattr(job, "TemporaryDirectory", partial(job.TemporaryDirectory, dir=tmp_path))
+    workspaces = []
+
+    def execute(env):
+        workspace = Path(env.workspace_root)
+        assert workspace.is_dir()
+        workspaces.append(workspace)
+        job_dir = workspace / "job"
+        output = job_dir / "server" / "simulate_job" / job.OUTPUT_FILENAME
+        output.parent.mkdir(parents=True)
+        (job_dir / "log.txt").write_text("simulator log", encoding="utf-8")
+        stats = {"age": {"count": {"site-1": {"data": 8}}}} if valid_result else {}
+        output.write_text(json.dumps(stats), encoding="utf-8")
+        return types.SimpleNamespace(get_result=lambda *, clean_up: str(job_dir))
+
+    monkeypatch.setattr(job, "build_recipe", lambda args: types.SimpleNamespace(execute=execute))
+    argv = ["job.py", "--data-root", str(tmp_path), "--sites", "site-1", "--expected-features", "age"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--clean"] if clean else argv)
+
+    if valid_result:
+        job.main()
+    else:
+        with pytest.raises(ValueError, match="Unexpected features"):
+            job.main()
+
+    (workspace,) = workspaces
+    output = capsys.readouterr().out
+    assert ("Verified statistics JSON" in output) is valid_result
+    if clean:
+        assert not workspace.exists()
+        assert f"Logs and results under {workspace} will be removed" in output
+    else:
+        result = workspace / "job" / "server" / "simulate_job" / job.OUTPUT_FILENAME
+        assert result.is_file()
+        assert (workspace / "job" / "log.txt").is_file()
+        assert f"Verified statistics JSON: {result}" in output
+
+
+@pytest.mark.parametrize("host_override", [False, True], ids=["explicit-root", "host-root"])
+def test_fedstats_runner_cleanup_rejects_configured_workspace(tmp_path, monkeypatch, capsys, host_override):
+    pytest.importorskip("pandas")
+    assets = SKILLS_ROOT / "nvflare-fed-stats" / "assets"
+    monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
+    job = _load_module(assets / "job.py")
+    sentinel = tmp_path / "existing.log"
+    sentinel.write_text("prior run", encoding="utf-8")
+    argv = ["job.py", "--data-root", str(tmp_path), "--sites", "site-1", "--expected-features", "age", "--clean"]
+    if host_override:
+        monkeypatch.setenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", str(tmp_path))
+    else:
+        monkeypatch.delenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", raising=False)
+        argv.extend(["--workspace-root", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(job, "build_recipe", lambda args: pytest.fail("Cleanup must be rejected before job setup"))
+
+    with pytest.raises(SystemExit) as error:
+        job.main()
+
+    assert error.value.code == 2
+    assert "--clean requires" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [sentinel]
+    assert sentinel.read_text(encoding="utf-8") == "prior run"
 
 
 @pytest.mark.parametrize(

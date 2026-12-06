@@ -6,15 +6,18 @@
 Copy this job beside the tabular client template, saved as client.py. Supply
 the inspected site names and numeric feature names using the CLI. The job reads
 the configured local CSVs and uses NVFLARE's standard privacy filters. Local
-simulation creates a run workspace and retains its logs and statistics JSON.
-Use --check-only to construct the recipe without running the simulator.
+simulation retains its workspace, logs, and statistics JSON by default. Use
+--clean to remove the runner-created temporary workspace on exit, including
+after a failed run. Use --check-only to construct the recipe without simulation.
 """
 
 import argparse
 import json
 import math
+import os
+from contextlib import nullcontext
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory, mkdtemp
 from uuid import uuid4
 
 from client import TabularStatistics, resolve_site_csv
@@ -147,8 +150,18 @@ def main():
     parser.add_argument(
         "--workspace-root", type=Path, help="Workspace root. The default creates a retained temp directory"
     )
+    parser.add_argument(
+        "--clean", action="store_true", help="Remove the runner-created temporary workspace and outputs on exit"
+    )
     parser.add_argument("--check-only", action="store_true", help="Construct the recipe without running the simulator")
     args = parser.parse_args()
+
+    workspace_override = os.environ.get("NVFLARE_SIMULATOR_WORKSPACE_ROOT")
+    if args.clean and (args.workspace_root is not None or workspace_override):
+        parser.error(
+            "--clean requires an automatic workspace. "
+            "--workspace-root and NVFLARE_SIMULATOR_WORKSPACE_ROOT select a persistent workspace."
+        )
 
     args.data_root = args.data_root.resolve()
     recipe = build_recipe(args)
@@ -156,18 +169,33 @@ def main():
         print("FedStats recipe constructed successfully.")
         return
 
-    workspace = args.workspace_root or Path(mkdtemp(prefix="nvflare-fedstats-"))
-    env = SimEnv(clients=args.sites, workspace_root=str(workspace.resolve()))
-    print(f"Running local FedStats. Logs and results will be retained under {env.workspace_root}.", flush=True)
-    run = recipe.execute(env)
-    job_dir = run.get_result(clean_up=False)
-    if job_dir is None:
-        raise RuntimeError(f"FedStats returned no completed run workspace. Status: {run.get_status()}.")
-    result = Path(job_dir) / "server" / "simulate_job" / OUTPUT_FILENAME
-    withheld = verify_output(result, args.expected_features, args.sites, bins=args.bins)
-    for entry in withheld:
-        print(f"Withheld by privacy policy: {entry}")
-    print(f"Verified statistics JSON: {result}")
+    if args.clean:
+        workspace_context = TemporaryDirectory(prefix="nvflare-fedstats-")
+    else:
+        workspace_context = nullcontext(
+            args.workspace_root or workspace_override or mkdtemp(prefix="nvflare-fedstats-")
+        )
+
+    with workspace_context as workspace:
+        env = SimEnv(clients=args.sites, workspace_root=str(Path(workspace).resolve()))
+        if args.clean:
+            notice = f"Logs and results under {env.workspace_root} will be removed on exit."
+        else:
+            notice = f"Logs and results will be retained under {env.workspace_root}."
+        print(f"Running local FedStats. {notice}", flush=True)
+        run = recipe.execute(env)
+        job_dir = run.get_result(clean_up=False)
+        if job_dir is None:
+            raise RuntimeError(f"FedStats returned no completed run workspace. Status: {run.get_status()}.")
+        result = Path(job_dir) / "server" / "simulate_job" / OUTPUT_FILENAME
+        withheld = verify_output(result, args.expected_features, args.sites, bins=args.bins)
+        for entry in withheld:
+            print(f"Withheld by privacy policy: {entry}")
+
+    if args.clean:
+        print("Verified statistics JSON and removed the temporary workspace.")
+    else:
+        print(f"Verified statistics JSON: {result}")
 
 
 if __name__ == "__main__":
