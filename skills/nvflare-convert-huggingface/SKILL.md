@@ -158,11 +158,11 @@ before running the CLI checks.
   preserve source metric names when practical: if the generated
   `trainer.evaluate()` emits `accuracy`, set `key_metric="accuracy"`; if Trainer
   emits a prefixed key such as `eval_accuracy`, set the server to that exact key
-  and report the source-to-server mapping. When best-model selection is
-  requested, every lower-is-better metric, including Trainer-generated
-  `eval_loss`, is delivered as an explicitly negated companion and selected by
-  that key — never as raw loss. When selection is not requested, use
-  `key_metric=""`; do not omit it and accidentally activate the recipe default.
+  and report the source-to-server mapping. For a lower-is-better key such as
+  `eval_loss`, use `key_metric_mode="min"` when exposed. On recipes without
+  direction control, select an explicitly negated compatibility metric.
+  When selection is not requested, use `key_metric=""` to disable
+  the recipe's default selector.
 - Apply the state and distributed reference from step 5 to PEFT, auxiliary
   models, checkpoint compatibility, and distributed initialization.
 - Preserve shared model constructor values per the State-Dict Compatibility rules in

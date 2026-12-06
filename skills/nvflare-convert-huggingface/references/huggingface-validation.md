@@ -29,6 +29,15 @@ artifact, capability, or authorization. Stop at that rung. Retry only after
 correcting the cause through documented recovery. If the check remains
 unverified, report the blocker and leave the job as an unvalidated draft.
 
+## Best-Model Selection Evidence
+
+FedAvg's built-in selector starts evaluating candidates in round 1, after
+round 0 produces the first aggregate. When verifying selection and the
+requested run budget permits, run at least two rounds. Check the exact
+delivered metric and direction, the server's selection evidence, and the
+selected checkpoint. A shorter run can verify metric delivery and selector
+configuration. Report checkpoint selection as unverified in that case.
+
 ## Generated Trainer Contract
 
 - Adapt `../assets/client_with_eval.py`, `../assets/server_model.py`, and

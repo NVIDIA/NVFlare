@@ -225,8 +225,9 @@ def test_pytorch_family_construction_owns_best_model_metric_policy():
 
     # Frameworks use the recipe's direction parameter when it is exposed; a
     # negated compatibility key remains valid for integrations that lack it.
-    assert "the shared rule in" in normalized_hf_conversion
+    assert "the shared rule in" in normalized_hf_conversion.lower()
     assert "applies unchanged" in normalized_hf_conversion
+    assert 'with `key_metric_mode="min"`' in normalized_hf_conversion
     assert 'metrics["eval_neg_loss"] = -metrics["eval_loss"]' in hf_conversion_text
     assert 'key_metric="eval_neg_loss"' in hf_conversion_text
     assert 'self.log("val_loss", loss, on_step=False, on_epoch=True)' in lightning_conversion_text
