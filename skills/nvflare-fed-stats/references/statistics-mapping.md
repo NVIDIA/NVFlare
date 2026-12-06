@@ -37,7 +37,13 @@ mean is not requested; requesting mean explicitly is still fine.
 
 ## `statistic_configs` Grammar
 
+Adapt the mapping to the selected statistics. In the generated `job.py`, pass
+it to `FedStatsRecipe` with the configured sites and output path and the
+statistics generator from the adapted tabular or image client.
+
 ```python
+from nvflare.recipe.fedstats import FedStatsRecipe
+
 statistic_configs = {
     "count": {},
     "sum": {},
@@ -49,6 +55,14 @@ statistic_configs = {
     "min": {},  # only when requested; values arrive noise-protected
     "max": {},  # only when requested; values arrive noise-protected
 }
+
+recipe = FedStatsRecipe(
+    name="federated_statistics",
+    stats_output_path=stats_output_path,
+    sites=sites,
+    statistic_configs=statistic_configs,
+    stats_generator=stats_generator,
+)
 ```
 
 Output is filtered to the configured statistics: a statistic absent from
@@ -111,9 +125,12 @@ encryption, or custom privacy filters are out of scope.
 
 ## Feature Selection
 
-- Feature names: header row or explicitly supplied names only, per the
-  SKILL.md rule; with supplied names, pass them to the read call
-  (`pd.read_csv(..., names=feature_names)`).
+- Use the inspected names for a headered CSV. For headerless CSVs, take the
+  ordered names from the request, then from an explicitly designated settings
+  file. Check the list against each site's `column_count` and map each name to
+  its observed dtype by position. Pass `feature_names` to the tabular client
+  template. It reads with `header=None`, checks the parsed width, and applies
+  the names in order.
 - Layout `root_and_site_directories` (root-level data files beside site
   directories, root group reported as site `.`): the site mapping is
   ambiguous — fail closed with a precise report (or ask once) rather than

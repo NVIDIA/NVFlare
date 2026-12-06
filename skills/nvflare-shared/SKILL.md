@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Use only when an NVFLARE skill requests shared conversion guidance or the runnable step-weighted aggregator template."
+description: "Use only when an NVFLARE skill requests site splits, data paths, recipe discovery and setup, model exchange, or a runnable step-weighted aggregator."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -22,13 +22,31 @@ Use this internal, non-triggered skill only to load guidance and assets
 requested by a consuming NVFLARE conversion skill. Resolve paths relative to
 that skill.
 
-The shared references cover local path resolution, site partitioning, recipe
-setup, and Client API model exchange. During job execution, the runnable
-`WeightedAggregator` in `assets/aggregator.py` checks step counts and metric
-values, averages client parameters and eligible metrics by step count, and logs
-aggregation activity.
+The site partitioning example selects rows by label and shuffles their
+positions with a seed before assigning rows to NVFLARE sites. The data path
+example adds a dataset argument to a generated job, resolves it against the
+inspected source project, and passes the result to the recipe builder. Use the
+local NVFLARE recipe CLI to list candidates and inspect their parameters before
+selecting a recipe for the generated job.
+
+The Client API model exchange example shows how a generated plain PyTorch
+client extracts model state as CPU tensors and sends model parameters, metrics,
+and the completed optimizer-step count to the NVFLARE server for each round.
+
+During job execution, the runnable `WeightedAggregator` in
+`assets/aggregator.py` checks step counts and metric values, averages client
+parameters and eligible metrics by step count, and logs aggregation activity.
 
 ## Instructions
+
+Route direct requests to convert a plain PyTorch training loop to
+`nvflare-convert-pytorch`. Use this shared skill when the consuming converter
+requests a specific reference or asset.
+
+For review-only requests, read the named resource and answer from the supplied
+paths, settings, and example values. Show the proposed code or configuration
+and the expected outcome. Present execution commands as examples and keep the
+review free of job execution, installs, and project edits.
 
 1. Use only the reference named by the consuming skill for the current phase.
 2. Follow `references/conversion-common.md` for the standard conversion path.
@@ -43,8 +61,8 @@ aggregation activity.
 ## Inputs
 
 - Required: the consuming NVFLARE skill's reference or asset path.
-- Required: the current conversion phase and user request supplied by that
-  skill.
+- Required: the user request and, during conversion, its current phase.
+  For a review, use the supplied example values as the inputs.
 - Optional: inspected source facts, recipe output, and validation evidence.
 
 Resolve task values in this order when more than one source supplies them:

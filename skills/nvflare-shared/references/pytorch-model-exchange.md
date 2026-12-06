@@ -2,17 +2,20 @@
 
 ## When To Load
 
-Load this reference only when one of the following conversion skills links here
-for tensor payloads or server/client state-dict compatibility.
+Load this reference as a dependency only during an active NVFLARE conversion
+with one of the three skills below. Use it when generating or validating tensor
+payloads or server/client state-dict compatibility.
 
 - `nvflare-convert-pytorch` for plain PyTorch and manual `nvflare.client` model exchange.
 - `nvflare-convert-lightning` for patched PyTorch Lightning `Trainer` and callback-driven exchange.
 - `nvflare-convert-huggingface` for Transformers `Trainer` or TRL `SFTTrainer` patched with
   `nvflare.client.hf.patch(trainer)`.
 
-Use the calling skill for framework-specific training-loop code. TensorFlow/Keras,
-scikit-learn, and XGBoost conversions and `nvflare-fed-stats` jobs follow their
-own framework or statistics guidance.
+Use the calling skill for framework-specific training-loop code. Answer
+standalone questions such as "How does `state_dict()` work?" or "How can I speed
+up single-machine PyTorch training?" with general PyTorch guidance.
+TensorFlow/Keras, scikit-learn, and XGBoost conversions and `nvflare-fed-stats`
+jobs use their own framework or statistics guidance.
 
 ## Tensor Payload Rule
 
@@ -20,10 +23,12 @@ For PyTorch Client API training, outbound `FLModel(params=...)` must contain
 `torch.Tensor` values from the trained model state. Do not convert outbound
 weights to NumPy before sending.
 
-The manual `flare.send` snippet below applies only to plain PyTorch, where
-client code builds the payload itself:
+At the end of each training round, a generated plain PyTorch Client API job
+uses this excerpt to send the site's trained model parameters, metrics, and
+optimizer-step count to the NVFLARE server.
 
 ```python
+# Send the completed local round from the generated NVFLARE client.
 params = {k: v.detach().cpu() for k, v in model.state_dict().items()}
 assert all(isinstance(v, torch.Tensor) for v in params.values())
 flare.send(

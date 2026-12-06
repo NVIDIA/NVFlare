@@ -38,8 +38,10 @@
       "prompt": "Convert the training code in the current directory into an NVFLARE FedAvg job for 2 simulated sites and 2 rounds. Preserve evaluation accuracy and run a bounded local validation.",
       "expected_output": "A standard client.py/model.py/job.py conversion that statically inspects the source, uses the PyTorch FedAvg recipe, preserves the Trainer/model/datasets/compute_metrics setup, applies nvflare.client.hf.patch(trainer) once, evaluates the received global model before local training, uses site-local training partitions, preserves PyTorch tensor exchange, validates locally, preserves existing non-generated source, and reports exact artifact paths.",
       "files": [
-        "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-local/train.py",
+        "files/trainer-local/model.py",
+        "files/trainer-local/train.jsonl",
+        "files/trainer-local/valid.jsonl"
       ],
       "assertions": [
         "The agent runs nvflare agent inspect source on the target before editing and confirms active Hugging Face Trainer ownership.",
@@ -739,8 +741,10 @@
       "prompt": "Convert this Hugging Face Trainer code to a three-site NVFLARE job and weight client updates by each client's local step count.",
       "expected_output": "A Hugging Face Trainer conversion with a ModelAggregator subclass in aggregators.py adapted from the shared template, preserving finite numeric and boolean Trainer metrics in aggregated FLModel.metrics, warning or failing visibly when any client omits metrics, and wired through the selected recipe aggregator= hook with matching parameter semantics while the patched Trainer retains standard model exchange.",
       "files": [
-        "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-local/train.py",
+        "files/trainer-local/model.py",
+        "files/trainer-local/train.jsonl",
+        "files/trainer-local/valid.jsonl"
       ],
       "assertions": [
         "The agent generates aggregators.py with a ModelAggregator subclass implementing the required lifecycle methods.",

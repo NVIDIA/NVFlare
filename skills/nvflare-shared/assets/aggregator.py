@@ -9,10 +9,15 @@ in ``job.py`` with the matching ``aggregator_data_kind`` and parameter transfer
 settings. This uses the product extension point rather than a skill-owned
 algorithm table, and it fits the standard ``FLModel`` exchange contract by
 carrying both params and finite numeric or boolean metrics into the aggregated
-``FLModel``. If any client omits ``FLModel.metrics`` entirely, the round returns
-no metrics; when every client provides a metrics dictionary, each metric key is
-averaged over only the clients that reported that key. It needs no client-side
-change beyond sending step-count metadata.
+``FLModel``. For a review, compute each parameter as the sum of its value times
+each contributing client's weight, divided by the sum of those weights. The
+client sends its step count in ``FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]``
+on the existing exchange path. A missing or invalid count uses unit weight.
+
+Each metric averages only the finite numeric or boolean values reported for
+that metric, with its own sum of contributing weights. An absent metric key
+contributes neither a value nor weight. If an accepted client omits its entire
+``FLModel.metrics`` payload, the template warns and returns no aggregate metrics.
 """
 
 import math
@@ -50,9 +55,7 @@ def _merge_log_weight(old_log_weight, weight):
     if old_log_weight == new_log_weight:
         return old_log_weight + math.log(2.0), 0.5
     max_log_weight = max(old_log_weight, new_log_weight)
-    total_log_weight = max_log_weight + math.log1p(
-        math.exp(min(old_log_weight, new_log_weight) - max_log_weight)
-    )
+    total_log_weight = max_log_weight + math.log1p(math.exp(min(old_log_weight, new_log_weight) - max_log_weight))
     return total_log_weight, math.exp(new_log_weight - total_log_weight)
 
 
@@ -117,9 +120,7 @@ class WeightedAggregator(ModelAggregator):
             value = _materialize(value)
             if key in self._param_mean:
                 total_log_weight, new_fraction = _merge_log_weight(self._key_log_weight[key], weight)
-                self._param_mean[key] = (
-                    self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
-                )
+                self._param_mean[key] = self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
                 self._key_log_weight[key] = total_log_weight
             else:
                 self._param_mean[key] = value * 1.0

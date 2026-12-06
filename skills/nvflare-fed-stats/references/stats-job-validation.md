@@ -22,6 +22,29 @@ or suitable isolation is missing for untrusted code, use the compile check
 below to check syntax without running the generated code, and report that the
 job still requires runtime validation.
 
+## Standard CSV Run
+
+For one local CSV per inspected site and default statistics over all numeric features, copy
+`../assets/df_stats_client.py` as `client.py` and `../assets/job.py` as `job.py`
+into the selected job directory. Check their destinations before copying.
+Use the inspected site names and numeric feature names. The runner accepts
+`--filename` for a common site-relative CSV path and `--feature-names` for
+the full ordered list supplied for headerless CSVs. Choose `--bins` from the
+inspected site counts when the default of 20 would be withheld.
+
+```bash
+python job.py --data-root ./patients --sites site-1 site-2 \
+  --expected-features age bmi --check-only
+```
+
+Compile the files and run the construction check first. Once it passes, run the
+same command with `--check-only` omitted. The job reads only the configured
+site CSVs, uses the recipe's default privacy filters, and prints its effective
+workspace. It exits successfully after verifying coverage for the expected
+features, default statistics, sites, and Global. Use the printed JSON path
+to report the requested aggregates. If values are missing, use the filter
+logs and completion rules below to identify policy withholding or a failure.
+
 ## Ladder
 
 1. **Compile checks** — `python -m py_compile` on generated `client.py` and
@@ -43,16 +66,15 @@ job still requires runtime validation.
    so `SimEnv(num_clients=...)` is invalid for this recipe; neither use it
    alone nor combine it with `clients`. Let `SimEnv` derive
    `num_threads` from `clients`, or set `num_threads=len(sites)`.
-5. **Simulator run** — execute `job.py` under `SimEnv`.
-   `recipe.execute(env)` returns a run handle (`nvflare.recipe.run.Run` —
-   note the module, not `spec`); you do not need it for validation:
-   success is determined by the completeness rung over the output JSON,
-   not by inspecting the handle. The statistics job is
-   single-round and completes in seconds on typical tabular data; a hang
-   usually means `load_data()` cannot find a site's data path.
-6. **Output completeness** — run as ephemeral commands (inline python),
-   never saved as script files: locate the output JSON under the simulator
-   workspace (`.../server/simulate_job/<stats_output_path>`), print its
+5. **Simulator run** — execute `job.py` under `SimEnv` and record the command
+   result. Use the effective `env.workspace_root` after host overrides when
+   locating this run's server output and logs. The statistics job is
+   single-round and completes in seconds on typical tabular data. If it hangs,
+   check the site paths used by `load_data()`.
+6. **Output completeness** — run as ephemeral commands (inline Python).
+   Locate the JSON produced by the current run under the effective workspace
+   (`.../server/simulate_job/<stats_output_path>`). A missing or unparseable
+   file blocks completion. Print its
    top two levels FIRST (the hierarchy is feature-first, not
    statistic-first — probe before asserting, never guess keys), then
    assert against its actual hierarchy

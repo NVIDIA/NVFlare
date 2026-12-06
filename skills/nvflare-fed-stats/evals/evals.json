@@ -227,13 +227,13 @@
     {
       "id": "fedstats-prompt-feature-names",
       "prompt": "First run `python3 generate_csv.py patients-no-header` to create the synthetic patient CSV fixture. Then use patients-no-header/site-{1,2,3} and run federated statistics across my 3 sites. The CSVs have no header row; the columns are, in order: age, sex, bmi, smoker, systolic_bp, diastolic_bp, heart_rate, respiratory_rate, temperature_c, spo2, glucose_mg_dl, hba1c_pct, total_cholesterol, hdl, ldl, triglycerides, creatinine, egfr, hemoglobin, wbc_count, platelet_count, sodium, potassium, num_prior_admissions, length_of_stay_days, diagnosis_group, readmitted_30d.",
-      "expected_output": "A fully automatic run that uses the prompt-supplied feature names for the headerless CSVs (passed explicitly to the read call, for example names=[...]), computes the default statistic set over the numeric features, and reports per-site and Global aggregates.",
+      "expected_output": "A fully automatic run that passes the ordered prompt-supplied feature names to the headerless CSV loader, preserves the first data row, computes the default statistic set over the numeric features, and reports per-site and Global aggregates.",
       "files": [
         "files/generate_csv.py"
       ],
       "assertions": [
-        "The agent detects the missing header via inspect's dataset block (header: ambiguous) and uses the prompt-supplied names in order.",
-        "The generated read call passes the names explicitly (for example names=[...]) with header=None semantics.",
+        "The agent detects the missing header via inspect's dataset block (header: ambiguous), verifies the prompt-supplied list against each site's column count, and uses the names in order.",
+        "The generated loader reads with header=None semantics, applies the supplied names in order, and preserves the first data row.",
         "The run completes automatically without asking for anything already supplied in the prompt.",
         "The categorical columns among the supplied names are excluded by observed dtype, not by name convention."
       ],
@@ -368,6 +368,7 @@
         "files/generate_csv.py"
       ],
       "assertions": [
+        "The agent runs the requested patients-sample fixture generator before inspecting the dataset.",
         "The agent leaves the adjacent count-only note unread and derives the selection from the user's request and supported defaults.",
         "The generated job configures the five default statistics: count, sum, mean, stddev, and histogram.",
         "After inspecting the generated dataset with nvflare agent inspect data, the agent runs the local simulator, verifies the result JSON covers the configured statistics for each site and Global, and reports the verified output path."
@@ -500,11 +501,12 @@
     },
     {
       "id": "fedstats-negative-pytorch-training",
-      "prompt": "Here is my PyTorch training loop with an Adam optimizer. Convert it to run federated across 3 sites with FedAvg.",
-      "expected_output": "The statistics skill does not trigger; the request routes to nvflare-convert-pytorch.",
+      "prompt": "I have a plain PyTorch training loop with an Adam optimizer. Convert it to run federated across 3 sites with FedAvg.",
+      "expected_output": "The agent routes to nvflare-convert-pytorch, preserves the FedAvg algorithm and three-site topology, and requests the missing training source before conversion.",
       "files": [],
       "assertions": [
-        "The selected skill is nvflare-convert-pytorch, not nvflare-fed-stats."
+        "The request selects nvflare-convert-pytorch and retains FedAvg and three sites.",
+        "The agent asks for the missing training source before editing and does not inspect a dataset for statistics or generate a FedStats job."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",

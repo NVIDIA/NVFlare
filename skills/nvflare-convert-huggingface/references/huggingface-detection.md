@@ -1,10 +1,29 @@
 # Hugging Face Trainer Detection
 
-Use static evidence to decide whether this converter owns the request.
+Use this converter for requests to adapt an existing Trainer entrypoint for
+federated training in NVFLARE. Inspect the supplied source with
+`nvflare agent inspect source <path> --format json` before editing.
+
+## Request Examples
+
+| Request | Route |
+| --- | --- |
+| Convert my Transformers Trainer to NVFLARE. | Hugging Face conversion after confirming Trainer ownership. |
+| Federate my TRL SFTTrainer training across three sites. | Hugging Face conversion after confirming SFTTrainer ownership. |
+| Serve my Hugging Face model for inference. | Inference serving. |
+| Download a Hugging Face model or dataset. | Standalone artifact retrieval. |
+| Convert my manual PyTorch optimizer loop that uses `AutoModel` to NVFLARE. | Plain PyTorch conversion when inspection confirms the manual loop. |
 
 ## Positive Evidence
 
-Strong evidence includes:
+A Trainer owns the entrypoint when static inspection can bind its `train()`
+call to a supported Trainer instance. Find `ownership.evidence` entries with
+`kind` equal to `direct_owner` and `framework` equal to `huggingface`. Require
+the Hugging Face converter route with reason `clear_owner` for a new conversion.
+That result identifies a framework. If several entrypoints use it, use the
+entrypoint specified by the user or ask which one to convert.
+
+Use the following evidence to identify the Trainer and preserve its behavior:
 
 - construction or subclassing of `transformers.Trainer`,
   `transformers.Seq2SeqTrainer`, TRL `SFTTrainer`, or another documented
