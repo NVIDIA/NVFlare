@@ -57,6 +57,13 @@ Convert the plain PyTorch training loop in ./train.py to an NVFLARE FedAvg job.
 Keep its evaluation metric and run a local validation with two sites and two rounds.
 ```
 
+## Execution Scope
+
+Before running local commands or editing, show the commands, input paths, exact files to create or update, and output locations.
+Confirm these actions and paths are covered by the user's request and host permissions. Ask before any action or destination outside that scope.
+Use a separate runtime output directory by default and follow the shared authorization rules for dependency installs.
+For a dry run, use authorized static reads and return proposed diffs and paths in the response without writing files or running installs or validation.
+
 ## Instructions
 
 Use the NVFLARE CLI and Python environment supplied by the host. If the CLI

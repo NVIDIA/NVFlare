@@ -21,14 +21,33 @@ Use this path for plain PyTorch conversion:
    user requests an exported/deployable artifact, export and run that folder
    with the simulator CLI. Do not run both targets after one succeeds.
 
-Before running or exporting, tell the user which directories the command will
-write to. `python job.py` writes simulator configs, logs, and results under the
+## Execution Preview
+
+Before inspection, identify the source path and the read-only command.
+Use `--redact on`, bound reads, and share only the relevant redacted routing
+and diagnostic fields. Before editing, installing, or executing the job,
+preview the commands, data and source paths they read, exact files they may
+create or update, and directories that retain outputs. A user's request for
+those actions covers the stated scope. Ask for confirmation before adding
+actions, paths, or overwrites the request does not cover. If approval is
+unavailable, report the proposed changes or the validation blocker.
+
+Treat dependency installation separately. Follow the shared dependency plan
+and require explicit authorization for the previewed install. For a dry-run
+request, use authorized static evidence and show proposed diffs and paths in
+the response. Leave disk writes, dependency installs, and execution for a
+requested conversion run.
+
+`python job.py` executes the generated job and writes simulator configs, logs, and results under the
 resolved `SimEnv.workspace_root`. A non-empty `NVFLARE_SIMULATOR_WORKSPACE_ROOT`
-overrides the recipe setting. `--export --export-dir` writes the generated job
+overrides the recipe setting, so use the effective path in the preview.
+`--export --export-dir` writes the generated job
 under the chosen export directory and can replace an existing export of the
 same job. When running an exported job with `nvflare simulator`, `-w` sets the
-workspace that the command writes to. Use a dedicated runtime directory and
-report the exact paths using `../../nvflare-shared/references/runtime-output-guidance.md`.
+workspace that the command writes to. Default runtime outputs to a separate
+directory. Use an authorized separate source destination when project edits
+are outside scope, keeping the packaged modules together as described in
+`../../nvflare-shared/references/runtime-output-guidance.md`.
 
 HE is not supported at steps 4–5: follow the HE-not-supported rule in
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md`.
