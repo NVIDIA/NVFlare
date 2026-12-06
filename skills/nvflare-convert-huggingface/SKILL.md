@@ -2,7 +2,6 @@
 name: nvflare-convert-huggingface
 description: "Use for Hugging Face Trainer/SFTTrainer conversion to NVFLARE federated jobs, with templates, a local FedAvg runner, and approved Hub downloads."
 license: Apache-2.0
-allowed-tools: Read
 metadata:
   version: "0.1.0"
   author: "NVIDIA FLARE Team <federatedlearning@nvidia.com>"
@@ -56,7 +55,7 @@ user's purpose is to understand data distribution; handle conversion later as a 
 | --- | --- | --- |
 | `scripts/resolve_model_snapshot.py` | Standalone snapshot preflight for the converted job. Check local paths or cache, fetch approved public Hub artifacts by commit SHA, and emit JSON evidence. | Identifier; required `--source`; optional source-root, download, revision, cache, and repository-type flags. |
 
-**Tool scope.** Preapprove local reading where supported. Use host-authorized execution for the requested paths.
+**Tool scope.** Use host-authorized file reads and execution for the requested paths.
 Run the resolver offline during the preflight in `references/huggingface-validation.md`, using the host's `run_script()` when available or Python in the selected environment.
 For online Hub access, require explicit user approval for the endpoint,
 repository, and commit SHA or current-commit lookup. Use `--allow-download`
