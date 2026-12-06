@@ -20,6 +20,7 @@ from nvflare.fuel.f3.cellnet.core_cell import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.core_cell import make_reply as make_cellnet_reply
 from nvflare.fuel.f3.cellnet.defs import MessagePropKey
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.fuel.sec.authn import is_message_origin_trusted
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.private.defs import CellChannel, InternalFLContextKey, new_cell_message
 from nvflare.private.fed.app.callback_admission import CallbackAdmission
@@ -117,6 +118,12 @@ class CommandAgent(object):
                 private=True,
                 sticky=False,
             )
+            # Use receiver-owned Cell metadata. AuxRunner puts the peer's
+            # public properties in a separate, sender-controlled context.
+            origin = None
+            if is_message_origin_trusted(request, self.federated_client.cell.get_fqcn()):
+                origin = request.get_header(MessageHeaderKey.ORIGIN)
+            fl_ctx.put(InternalFLContextKey.TRUSTED_AUX_ORIGIN, origin, private=True, sticky=False)
             reply = self.engine.dispatch(topic=topic, request=shareable, fl_ctx=fl_ctx)
             assert isinstance(reply, Shareable)
             shared_fl_ctx = gen_new_peer_ctx(fl_ctx)

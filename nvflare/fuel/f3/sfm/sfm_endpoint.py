@@ -75,6 +75,10 @@ class SfmEndpoint:
         index = stream_id % len(self.connections)
         return self.connections[index]
 
+    def get_connection_on_connector(self, handle: str) -> Optional[SfmConnection]:
+        with self.lock:
+            return next((link for link in self.connections if link.conn.connector.handle == handle), None)
+
     def next_stream_id(self) -> int:
         """Get next stream_id for the endpoint
         stream_id is used to assemble fragmented data
