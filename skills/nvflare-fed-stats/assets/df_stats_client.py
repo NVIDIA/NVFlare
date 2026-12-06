@@ -4,7 +4,8 @@
 """Per-site CSV client template for the tabular path of an NVFLARE FedStatsRecipe.
 
 Each site loads its local CSV into a DataFrame. ``DFStatisticsCore`` computes
-statistics chosen in the job's ``statistic_configs``.
+statistics chosen in the job's ``statistic_configs``. The companion CSV job
+template runs simulation and checks the retained results.
 
 Adapt this template when generating the client:
 - read the user's data inside ``load_data()``: reuse their loading logic when

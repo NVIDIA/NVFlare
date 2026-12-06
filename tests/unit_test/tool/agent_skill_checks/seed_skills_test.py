@@ -1568,7 +1568,7 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "`python job.py --export --export-dir <runtime-dir>/job_config`" in normalized_shared_validation
     assert "Do not accept generated job-local `--export` or `--export-dir` arguments" in normalized_shared_validation
     assert "report it as a generated-code violation" in normalized_shared_validation
-    assert "not automatically as a POSIX shell command" in normalized_recipe
+    assert "only when the selected documented launcher explicitly uses POSIX command tokenization" in normalized_recipe
     assert "default in-process Client API executor" in normalized_recipe
     assert "Do not import or call internal command-splitting helpers" in normalized_recipe
     assert "Do not import internal class loader helpers" in normalized_recipe

@@ -3,9 +3,9 @@
 
 """Runnable Hugging Face Trainer FedAvg job template for local validation.
 
-Source inspection and snapshot preflight run in the conversion workflow before
-this job is launched. The job packages the prepared client and server modules
-and uses the resolved local artifacts supplied by that workflow.
+This is the local simulation component of the conversion workflow. It
+packages the adapted Trainer client and server model templates. Supply local
+artifacts resolved by the separate snapshot preflight before launching it.
 
 Running this file by default starts a local simulation and retains its job
 configuration, logs, and results on disk. If ``--workspace_root`` is omitted, the job creates a private
@@ -83,13 +83,6 @@ def _simulation_workspace(workspace_root):
     return workspace
 
 
-def _token(value, name: str) -> str:
-    text = str(value)
-    if not text or any(char.isspace() for char in text):
-        raise ValueError(f"{name} must be a non-empty whitespace-free value")
-    return text
-
-
 def _positive_int_arg(value: str) -> int:
     try:
         parsed = int(value)
@@ -117,8 +110,11 @@ def build_train_args(
     max_steps: int | None = None,
     num_train_epochs: float | None = None,
     preserve_source_budget: bool = False,
-) -> str:
+) -> str | list[str]:
     """Build arguments consumed by the generated client's strict parser."""
+    model_arg = str(model_name_or_path)
+    if not model_arg.strip():
+        raise ValueError("model_name_or_path must be non-empty")
     if preserve_source_budget and (max_steps is not None or num_train_epochs is not None):
         raise ValueError("preserve_source_budget cannot be combined with max_steps or num_train_epochs")
     if max_steps is not None and num_train_epochs is not None:
@@ -135,7 +131,7 @@ def build_train_args(
 
     args = [
         "--model_name_or_path",
-        _token(model_name_or_path, "model_name_or_path"),
+        model_arg,
         "--num_clients",
         str(num_clients),
     ]
@@ -146,6 +142,8 @@ def build_train_args(
             args.extend(("--max_steps", str(max_steps)))
         else:
             args.extend(("--num_train_epochs", str(num_train_epochs), "--max_steps", "-1"))
+    if any(char.isspace() for char in model_arg):
+        return args
     return " ".join(args)
 
 
@@ -220,8 +218,9 @@ def build_sim_env(
         )
 
     clients = list(per_site_config)
+    if not clients or len(clients) != num_clients:
+        raise ValueError(f"Inconsistent number of clients: expected {num_clients} named sites, got {len(clients)}")
     return SimEnv(
-        num_clients=num_clients,
         clients=clients,
         workspace_root=str(workspace_root),
     )

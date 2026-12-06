@@ -72,6 +72,8 @@ global parameters, and sends the result from rank 0.
   3. when the user explicitly asks to preserve the source budget, leave its
      positive `max_steps` or `num_train_epochs` unchanged;
   4. otherwise use the bounded generated default `max_steps=10` and report it.
+- For an epoch request on a length-less iterable dataset, obtain a steps
+  budget from the user or report the blocker.
 - Let `flare.patch(trainer)` infer that Trainer budget. Do not also pass the same
   value through patch `local_steps` or `local_epochs`; that duplicate expression
   is misleading even though the patch option owns the runtime budget. Use a
@@ -154,10 +156,11 @@ single-topology-owner rule from
 for ordinary generated partitions, and derive their indices from the initialized
 `site-N` name.
 Follow the shared construction reference's client-argument transport rule.
-`train_args` is not necessarily shell parsed: use unquoted whitespace-free
-tokens for the default in-process executor, and use shell quoting only for a
-documented POSIX-tokenizing launcher. Ask or fail closed when a required value
-cannot be represented by the selected public argument surface. Do not probe
+For in-process execution, use unquoted whitespace-free tokens in a legacy
+`train_args` string. Use a pre-tokenized argument list when the recipe supports
+it and a value contains whitespace. Reserve shell quoting for a documented
+POSIX-tokenizing launcher. Ask or fail closed when the selected public argument
+surface cannot represent a required value. Do not probe
 internal command-splitting helpers.
 
 User-facing explanations and reports follow the user's language and locale

@@ -135,8 +135,8 @@ rule before inspection or report the environment blocker.
    from the shared PyTorch-family construction profile.
 7. Validate in a ladder per `../nvflare-shared/references/validation-evidence.md`:
    compile checks, recipe construction, one final full-run path chosen by the
-   artifact being validated, with export and package inspection only for the
-   selected exported-artifact path. For a local target, inspect the materialized
+   artifact being validated, with export and package inspection only for the selected exported-artifact path.
+   Use that path when the user asks for a packaged job folder. For a local target, inspect the materialized
    configs and packaging evidence after that run. Stop at the first failed
    rung. Load `references/job-validation.md` at this phase. Follow
    Troubleshooting for recovery and blocker reporting. Use the environment and
@@ -166,8 +166,8 @@ rule before inspection or report the environment blocker.
   key plus complete `args` for every required or overridden constructor value;
   a direct `torch.nn.Module` is allowed only when
   unchanged zero-argument defaults reconstruct it. Values must be statically
-  clear from literal source, configuration, or supplied metadata. Otherwise ask
-  one semantic question when an answer channel exists or fail closed.
+  clear from literal source, configuration, or supplied metadata. Ask one targeted question if the user
+  can respond during the run. Report a blocker if unattended or a required value remains unclear.
 - Must follow `../nvflare-shared/references/pytorch-model-exchange.md` and
   `references/pytorch-client-api-conversion.md` for the canonical plain-PyTorch
   payload and round-loop pattern.

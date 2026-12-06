@@ -269,6 +269,7 @@ Whenever identical reconstruction needs any constructor value, use explicit
 model config:
 
 ```python
+# Conversion example for the model constructor in a generated FedAvg job.
 recipe = FedAvgRecipe(
     model={
         "class_path": "model.Net",

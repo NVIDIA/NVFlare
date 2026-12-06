@@ -90,6 +90,8 @@ For a setup review, show the requested topology and output root. For a
 unified recipe, the proposed run would use the following code.
 
 ```python
+# Local validation example for a generated NVFLARE conversion job.
+# Running the job uses local compute and writes artifacts to the simulator workspace.
 env = SimEnv(num_clients=client_count, workspace_root=str(output_dir))
 run = recipe.execute(env)
 ```

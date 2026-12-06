@@ -3,9 +3,15 @@
 Select this converter when the request asks for NVFLARE federated training
 or asks multiple sites to train collaboratively with their own local data.
 Confirm a supported Hugging Face Trainer owns the supplied entrypoint's
-`train()` call with `nvflare agent inspect source <path> --format json` and
+`train()` call with `nvflare agent inspect source <path> --format json --redact on` and
 static source reading before editing. A Trainer name or import alone does
 not establish federated intent or identify the training owner.
+
+Before running local commands or generating the job, disclose the source paths
+to inspect, the files to change, and where simulation will retain logs and
+results. Confirm the commands and paths fit the authorized request. The source
+inspection emits ownership evidence and paths as JSON, which the host may
+capture. Keep reads bounded and summarize redacted facts.
 
 ## Request Examples
 

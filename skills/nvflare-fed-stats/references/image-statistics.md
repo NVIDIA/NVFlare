@@ -26,8 +26,9 @@ DICOM/NIfTI, where depth must come from the format-specific loader). For
 discovery extensions and swap `_load_image` for the preflighted loader.
 Select the image/tabular path from `dataset.modality` rather than re-deriving
 it; `counts_approximate:
-true` means the walk hit its file limit — verify site counts directly
-before bin-cap decisions. Datalist-JSON layouts may return `dataset: null`;
+true` means the walk hit its file limit. Before deciding the bin cap, use a
+sufficiently bounded `--max-files` value to get a complete count or enumerate
+the supported image files in each site's configured directories. Datalist-JSON layouts may return `dataset: null`;
 read the datalist as declared layout evidence in that case. Companion tabular
 metadata (a `labels.csv` beside the scans) keeps
 the dataset `image` and appears per site as `tabular_companions`: mention
@@ -44,7 +45,7 @@ Pass this `statistic_configs` mapping to `FedStatsRecipe` when building the
 image job. The image client supplies the pixel `intensity` feature.
 
 ```python
-# Statistic selection for the generated FedStatsRecipe job with the image client.
+# Image-statistics configuration example for the image client in a generated FedStats job.
 statistic_configs = {
     "count": {},          # number of image files discovered at the site
     "failure_count": {},  # unreadable/corrupt files; MUST be configured to appear
@@ -80,8 +81,13 @@ statistic_configs = {
   `pixel_depth` and the loader policy as evidence. Use `[0, 2]` for binary
   grayscale intensities (0 and 1) and `[0, 256]` for 8-bit
   grayscale, including converted color images, `[0, 65536]` for preserved
-  unsigned 16-bit grayscale, and `[0, 1]` for normalized floats. An explicit
-  range from the user or a user-designated settings file takes precedence.
+  unsigned 16-bit grayscale, and `[0, 1]` for normalized floats. For preserved
+  signed integers, use the decoded type's full range when all sites have the
+  same type. For unnormalized floats or mixed depths, use a shared range
+  established by the data format, source configuration, or the user. If no
+  shared range can be established, report the missing range before running.
+  An explicit range from the user or a user-designated settings file takes
+  precedence.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count

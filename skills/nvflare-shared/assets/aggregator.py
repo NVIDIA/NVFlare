@@ -20,7 +20,10 @@ contributes neither a value nor weight. If an accepted client omits its entire
 ``FLModel.metrics`` payload, the template warns and returns no aggregate metrics.
 Clients in a round must use the same parameter type. Contributions with
 non-finite parameters or incompatible representations, shapes, or dtypes
-are rejected before changing the aggregate. Server-side tensor read errors
+are rejected before changing the aggregate. As in standard weighted FedAvg,
+integer and boolean parameters are promoted to floating point for the mean.
+If the job needs discrete buffer semantics, define a policy for those buffers
+in the job's aggregator. Server-side tensor read errors
 propagate so the workflow can fail the round.
 """
 

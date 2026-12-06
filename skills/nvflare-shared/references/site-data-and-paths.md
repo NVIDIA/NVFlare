@@ -25,7 +25,7 @@ starting site so remainder rows from rare labels are distributed across
 sites. Check that every site has training rows before building the job.
 
 ```python
-# Partition the training rows across the configured sites.
+# Site-data example for a conversion that partitions training rows across sites.
 if not sites or len(frame) < len(sites):
     raise ValueError("Need at least one training row per site.")
 
@@ -84,7 +84,7 @@ extend `build_recipe` to forward the resolved path in the recipe's `train_args`.
 The example uses a generated job colocated with the inspected source project.
 
 ```python
-# In the generated NVFLARE job.py, register the source project's dataset option.
+# Data-path example for a converted job.py. Keep the source project's dataset option.
 parser.add_argument("--dataset_path", type=Path, default=DEFAULT_DATASET_PATH)
 # Parse after registering all of the job's CLI options.
 args = parser.parse_args()

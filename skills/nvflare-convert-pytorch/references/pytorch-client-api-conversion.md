@@ -71,7 +71,10 @@ as an FL-only Client API entry point.
 - Train or evaluate using the user's existing data loader and optimizer.
 - Count only optimizer steps completed in the current round. The generated
   `train_one_round` helper must return this positive count; do not use an
-  estimated, cumulative, or default value.
+  estimated, cumulative, or default value. For gradient accumulation, count
+  optimizer updates after accumulation. For other optimizer schedules, preserve
+  the source's completed-step semantics. Report a blocker if the source cannot
+  establish an unambiguous count.
 - Send the trained weights with the canonical plain-PyTorch payload pattern in
   `../../nvflare-shared/references/pytorch-model-exchange.md`. Do not call
   `model.cpu()`, which moves the persistent model off the training device.
