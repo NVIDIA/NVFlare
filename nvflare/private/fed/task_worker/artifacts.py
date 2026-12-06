@@ -14,6 +14,7 @@
 
 """Immutable local artifacts for handoff between a supervisor and a task worker."""
 
+import errno
 import hashlib
 import json
 import logging
@@ -22,6 +23,7 @@ import os
 import re
 import shutil
 import stat
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -43,6 +45,21 @@ _RESULT_KIND = "result"
 _CHECKPOINT_KIND = "checkpoint"
 _CHECKPOINT_INPUT_KIND = "checkpoint_input"
 _LOGGER = logging.getLogger(__name__)
+_UPLOAD_OWNER_ID = uuid.uuid4().hex
+
+
+def _reset_upload_owner_after_fork():
+    global _UPLOAD_OWNER_ID
+    _UPLOAD_OWNER_ID = uuid.uuid4().hex
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_upload_owner_after_fork)
+
+
+def _upload_owner_prefix():
+    """Use one process-local ID, stable across clock changes and fresh after fork."""
+    return f".tensor-upload-{_UPLOAD_OWNER_ID}-"
 
 
 class IncompleteTaskArtifactError(RuntimeError):
@@ -127,10 +144,17 @@ class _TensorFileSink:
 
 
 class _TensorFileSource:
-    def __init__(self, directory, reference, max_payload_bytes):
+    def __init__(self, directory, reference, max_payload_bytes, *, lazy_tensors=False):
         self.directory, self.kind = directory, reference.kind
         self.max_payload_bytes = max_payload_bytes
         self.size = reference.size
+        self.lazy_tensors = lazy_tensors
+        self._upload_owner = None
+
+    def discard_uploads(self):
+        """Discard a partially decoded payload that cannot be returned to its caller."""
+        if self._upload_owner is not None:
+            self._upload_owner.cleanup()
 
     def get(self, entry):
         from safetensors import safe_open
@@ -150,6 +174,45 @@ class _TensorFileSource:
         with _open_regular(path) as stream:
             if _fingerprint(stream, remaining) != (entry["size"], entry["sha256"]):
                 raise ValueError("tensor artifact size or checksum mismatch")
+            if self.lazy_tensors:
+                from nvflare.app_opt.pt.lazy_tensor_dict import _TempDirRef
+                from nvflare.app_opt.pt.tensor_file_ref import _TensorFileRef
+
+                # Pin private upload names outside the attempt, without keeping
+                # one descriptor per tensor open. No dependency on a live worker.
+                if self._upload_owner is None:
+                    self._upload_owner = _TempDirRef(
+                        tempfile.mkdtemp(prefix=_upload_owner_prefix(), dir=os.path.dirname(self.directory))
+                    )
+                name = uuid.uuid4().hex + ".safetensors"
+                pinned = os.path.join(self._upload_owner.path, name)
+                try:
+                    _link_regular(path, pinned, stream, durable=False)
+                except OSError as error:
+                    # Some filesystems forbid links. Copy with bounded buffers,
+                    # retaining the checksum and independent local-file lifetime.
+                    _LOGGER.warning(
+                        "Cannot hard-link task upload tensor %s; copying it with extra temporary disk space: %s",
+                        entry["file"],
+                        error,
+                    )
+                    stream.seek(0)
+
+                    def copy(output):
+                        writer = _PayloadWriter(output, remaining)
+                        shutil.copyfileobj(stream, writer, _CHUNK_SIZE)
+                        if (writer.size, writer.digest.hexdigest()) != (entry["size"], entry["sha256"]):
+                            raise ValueError("tensor artifact changed while copying")
+
+                    _publish_exclusive(self._upload_owner.path, name, copy)
+                # Validate the pinned inode's format without creating tensor views.
+                with safe_open(pinned, framework="pt") as tensors:
+                    if set(tensors.keys()) != {entry["key"]}:
+                        raise ValueError("task tensor artifact has unexpected keys")
+                with _open_regular(pinned) as pinned_stream:
+                    result = _TensorFileRef(pinned_stream, entry["key"], pinned, self._upload_owner)
+                self.size += entry["size"]
+                return result
         self.size += entry["size"]
         with safe_open(path, framework="pt") as tensors:
             return tensors.get_tensor(entry["key"])
@@ -217,8 +280,8 @@ def _checkpoint_payload_path(path, reference):
     return f"{path}.{reference.sha256}.bin"
 
 
-def _link_regular(source, destination, stream):
-    """Install a hard link to the verified inode without following path replacements."""
+def _link_regular(source, destination, stream, *, durable=True):
+    """Pin the verified inode; only transient upload pins may skip directory sync."""
     source_fd = _open_directory(os.path.dirname(source))
     try:
         target_fd = _open_directory(os.path.dirname(destination), create=True)
@@ -238,7 +301,8 @@ def _link_regular(source, destination, stream):
                     expected.st_ino,
                 ):
                     raise ValueError("checkpoint payload changed during publication")
-                os.fsync(target_fd)
+                if durable:
+                    os.fsync(target_fd)
             except BaseException:
                 os.unlink(os.path.basename(destination), dir_fd=target_fd)
                 raise
@@ -413,12 +477,55 @@ class FileTaskArtifactStore:
     completion record, or :meth:`remove_attempt` after a full retention decision.
     """
 
-    def __init__(self, root_dir: str, *, max_payload_bytes: int | None = None):
+    def __init__(self, root_dir: str, *, max_payload_bytes: int | None = None, lazy_result_tensors: bool = False):
         if not isinstance(root_dir, str) or not os.path.isabs(root_dir):
             raise ValueError("artifact root must be an absolute path")
         _require_payload_limit(max_payload_bytes)
+        if not isinstance(lazy_result_tensors, bool):
+            raise TypeError("lazy_result_tensors must be bool")
         self.root_dir = os.path.realpath(root_dir)
         self.max_payload_bytes = max_payload_bytes
+        self.lazy_result_tensors = lazy_result_tensors
+
+    def cleanup_orphaned_uploads(self):
+        """Reconcile pins after CP has confirmed the previous CJ generation stopped.
+
+        The trusted CJ adapter calls this before recovering/starting an assignment.
+        All executors in this process share an owner identity, so active result
+        copies and transfers in the current generation keep their upload links.
+        This is not a liveness probe or permission to overlap CJ generations.
+        Storage errors leave pins for a later retry without blocking assignments.
+        """
+        try:
+            directory_fd = _open_directory(self.root_dir)
+            try:
+                current_prefix = _upload_owner_prefix()
+                for name in os.listdir(directory_fd):
+                    if not re.fullmatch(r"\.tensor-upload-[0-9a-f]{32}-[a-z0-9_]{8}", name):
+                        continue
+                    path = os.path.join(self.root_dir, name)
+                    try:
+                        info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                        if not stat.S_ISDIR(info.st_mode):
+                            raise ValueError("refusing to release invalid task upload directory")
+                        if name.startswith(current_prefix):
+                            continue
+                        if os.path.lexists(os.path.join(path, "identity.json")):
+                            continue  # A valid attempt ID may resemble the private pin prefix.
+                        shutil.rmtree(path)
+                    except FileNotFoundError:
+                        pass  # Another executor in this CJ may already have reconciled it.
+                    except OSError as error:
+                        _LOGGER.warning("Could not remove orphaned task upload directory %s: %s", path, error)
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise ValueError("refusing to release invalid task upload directory") from error
+            _LOGGER.warning("Could not reconcile task upload directories in %s: %s", self.root_dir, error)
 
     def attempt_dir(self, identity: TaskAttemptIdentity) -> str:
         if not isinstance(identity, TaskAttemptIdentity):
@@ -516,15 +623,23 @@ class FileTaskArtifactStore:
             yield stream
 
     def _read_payload(self, identity: TaskAttemptIdentity, reference: ArtifactReference) -> Shareable:
+        source = _TensorFileSource(
+            self.attempt_dir(identity),
+            reference,
+            self.max_payload_bytes,
+            lazy_tensors=self.lazy_result_tensors and reference.kind == _RESULT_KIND,
+        )
         fobs_ctx = {
             "native": True,
-            fobs.FOBSContextKey.TENSOR_FILE_SOURCE: _TensorFileSource(
-                self.attempt_dir(identity), reference, self.max_payload_bytes
-            ),
+            fobs.FOBSContextKey.TENSOR_FILE_SOURCE: source,
         }
-        with self._verified_payload(identity, reference) as stream:
-            data = fobs.load_from_stream(stream, fobs_ctx=fobs_ctx)
-        require_eager_shareable(data)
+        try:
+            with self._verified_payload(identity, reference) as stream:
+                data = fobs.load_from_stream(stream, fobs_ctx=fobs_ctx)
+            require_eager_shareable(data)
+        except BaseException:
+            source.discard_uploads()
+            raise
         return data
 
     @staticmethod

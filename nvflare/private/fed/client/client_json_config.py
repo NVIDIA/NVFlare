@@ -158,6 +158,14 @@ class ClientJsonConfigurator(FedJsonConfigurator):
         self._worker_config = None
 
     def start_config(self, config_ctx: ConfigContext):
+        # References have been resolved; constructors must see the effective job settings.
+        ConfigService.initialize(
+            section_files={},
+            config_path=[self.app_root],
+            parsed_args=self.args,
+            var_dict=self.cmd_vars,
+        )
+        ConfigService.add_section(SystemConfigs.APPLICATION_CONF, self.config_data)
         self.task_execution = prepare_task_execution(self.config_data)
         if self.task_execution is None:
             return
@@ -209,6 +217,7 @@ class ClientJsonConfigurator(FedJsonConfigurator):
                     self.task_policy,
                     worker_timeout=plan.worker_timeout,
                     result_wait_timeout=plan.result_wait_timeout,
+                    enable_task_result_disk_offload=self.task_execution.enable_task_result_disk_offload,
                 )
                 self.current_exe.executor = adapter
                 self.handlers.append(adapter)
@@ -282,18 +291,6 @@ class ClientJsonConfigurator(FedJsonConfigurator):
             components=self.components,
             handlers=self.handlers,
             default_task_fetch_interval=self._default_task_fetch_interval,
-        )
-
-        ConfigService.initialize(
-            section_files={},
-            config_path=[self.app_root],
-            parsed_args=self.args,
-            var_dict=self.cmd_vars,
-        )
-
-        ConfigService.add_section(
-            section_name=SystemConfigs.APPLICATION_CONF,
-            data=self.config_data,
         )
 
     def _validate_client_api_executors(self):
