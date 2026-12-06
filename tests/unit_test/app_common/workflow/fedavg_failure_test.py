@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib.util
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from threading import Event, Lock, current_thread
 from unittest.mock import Mock
 
@@ -228,6 +230,48 @@ def test_fedavg_propagates_custom_aggregator_rejection(monkeypatch):
 
     assert controller._received_count == 1
     assert saved[0].params == {"a": 2.0}
+
+
+@pytest.mark.parametrize("lazy_mapping", [False, True], ids=["lazy-value", "lazy-mapping"])
+def test_fedavg_offload_read_failure_prevents_custom_aggregate_publication(monkeypatch, tmp_path, lazy_mapping):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("safetensors")
+    from nvflare.app_opt.pt.lazy_tensor_dict import LazyTensorDict
+
+    path = Path(__file__).resolve().parents[4] / "skills/nvflare-shared/assets/aggregator.py"
+    spec = importlib.util.spec_from_file_location("weighted_aggregator_template", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    controller = prepare_controller(monkeypatch, FLModel(params={"a": torch.tensor([0.0])}))
+    controller.aggregator = module.WeightedAggregator()
+    update, save = Mock(), Mock()
+    monkeypatch.setattr(controller, "update_model", update)
+    monkeypatch.setattr(controller, "save_model", save)
+
+    storage = tmp_path / "offload"
+    storage.mkdir()
+    missing = storage / "missing.safetensors"
+    unloaded = LazyTensorDict({"a": (str(missing), "a")}, str(storage))
+    params = unloaded if lazy_mapping else {"a": unloaded.make_lazy_ref("a")}
+    read_errors = []
+
+    def send_model(*, callback, **kwargs):
+        assert callback(FLModel(params={"a": torch.tensor([2.0])})) is True
+        try:
+            callback(FLModel(params=params))
+        except FileNotFoundError as error:
+            read_errors.append(error)
+
+    monkeypatch.setattr(controller, "send_model", send_model)
+    try:
+        with pytest.raises(RuntimeError, match="refusing to update or save"):
+            controller.run()
+    finally:
+        unloaded.cleanup()
+
+    assert len(read_errors) == 1
+    update.assert_not_called()
+    save.assert_not_called()
 
 
 @pytest.mark.parametrize("error_type", [RuntimeError, AggregationShapeError])

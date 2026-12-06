@@ -216,7 +216,14 @@ def test_fedstats_job_template_reports_confirmed_privacy_withholding(tmp_path, m
         job.verify_output(output_file, ["age", "bmi"], ["site-1", "site-2"], bins=2)
 
 
-def test_fedstats_image_histogram_preserves_16_bit_intensities(tmp_path):
+@pytest.mark.parametrize(
+    "filename,dtype,pixels,upper_bound",
+    [
+        pytest.param("scan.png", "bool", [[0, 1], [1, 0]], 2, id="1-bit"),
+        pytest.param("scan.tiff", "uint16", [[0, 256], [32768, 65535]], 65536, id="16-bit"),
+    ],
+)
+def test_fedstats_image_histogram_preserves_grayscale_intensities(tmp_path, filename, dtype, pixels, upper_bound):
     import numpy as np
 
     from nvflare.apis.fl_constant import ReservedKey
@@ -226,13 +233,13 @@ def test_fedstats_image_histogram_preserves_16_bit_intensities(tmp_path):
     module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
     site_dir = tmp_path / "site-1"
     site_dir.mkdir()
-    image.fromarray(np.array([[0, 256], [32768, 65535]], dtype=np.uint16)).save(site_dir / "scan.tiff")
+    image.fromarray(np.array(pixels, dtype=dtype)).save(site_dir / filename)
     stats = module.ImageIntensityStatistics(str(tmp_path))
     ctx = FLContext()
     ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
 
     stats.initialize(ctx)
-    result = stats.histogram("data", "intensity", 2, 0, 65536)
+    result = stats.histogram("data", "intensity", 2, 0, upper_bound)
 
     assert stats.failure_count("data", "intensity") == 0
     assert [bucket.sample_count for bucket in result.bins] == [2, 2]

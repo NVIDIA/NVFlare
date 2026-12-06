@@ -4,6 +4,17 @@ PyTorch identifies the training framework; it does not determine the federated
 workflow. Choose the recipe from the user's FL intent and aggregation,
 state-exchange, privacy, and site-role requirements.
 
+## Execution Notice
+
+> **Before running recipe commands.** Recipe discovery reads local metadata. Recipe construction and simulation can execute project code. Job generation, simulation, and export can write files. Confirm the exact commands, input paths, and output destinations are authorized before proceeding.
+
+Show this notice before the applicable phase. Identify the files that may be
+created or updated, the effective simulation workspace for logs, checkpoints,
+and results, and the directory for exported job files. If the user's request
+does not cover a planned action or path, obtain confirmation before running it.
+Use the intended NVFLARE environment and host-provided isolation for untrusted
+project code.
+
 ## Recipe Discovery, Algorithms, And Selection
 
 Recipe discovery, the algorithm guide (FedAvg, FedProx, FedOpt, SCAFFOLD,
@@ -23,13 +34,8 @@ Use the example in the generated `job.py` with the model and job settings from
 source inspection and the user's request. Add optional recipe keywords and
 decomposers only as directed by that capability profile.
 
-Before running the recipe commands or writing `job.py`, tell the user which
-local commands will run and which files will be created or updated. Simulation
-executes the configured `train_script` (normally `client.py`) and can write
-logs, checkpoints, and results in the workspace. Export writes the packaged job
-to the selected export directory. Review the selected script and confirm the
-workspace or export path before execution. Use the intended NVFLARE environment
-and host-provided isolation when running untrusted project code.
+Before executing the example, apply the execution notice and review the
+configured `train_script` (normally `client.py`).
 
 ```python
 # Validate the converted PyTorch client in a local FedAvg simulation.
@@ -106,6 +112,7 @@ do not copy the FedAvg constructor above to a non-FedAvg recipe.
 
 ## Export Behavior
 
+Apply the execution notice to the selected export path before running export.
 Export handling is shared across algorithms and frameworks. Follow
 `../../nvflare-shared/references/conversion-workflow.md` for `--export`, `--export-dir`, and
 local command-line parser behavior.

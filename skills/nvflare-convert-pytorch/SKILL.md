@@ -59,8 +59,9 @@ distribution; handle conversion later as a separate request.
 
 ## Execution Scope
 
-Before running local commands or editing, show the commands, input paths, exact files to create or update, and output locations.
-Confirm these actions and paths are covered by the user's request and host permissions. Ask before any action or destination outside that scope.
+> **Before running recipe commands.** Recipe discovery reads local metadata. Recipe construction and simulation can execute project code. Job generation, simulation, and export can write files. Confirm the exact commands, input paths, and output destinations are authorized before proceeding.
+
+Show the planned commands, input paths, exact files to create or update, and output locations. Ask before going beyond the user's request and use the host's permission controls.
 Use a separate runtime output directory by default and follow the shared authorization rules for dependency installs.
 For a dry run, use authorized static reads and return proposed diffs and paths in the response without writing files or running installs or validation.
 

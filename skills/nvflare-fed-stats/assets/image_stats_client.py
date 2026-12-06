@@ -90,6 +90,8 @@ class ImageIntensityStatistics(Statistics):
         from PIL import Image
 
         with Image.open(path) as image:
+            if image.mode == "1":
+                return np.asarray(image, dtype=np.uint8)
             if image.mode in {"L", "I", "F"} or image.mode.startswith("I;16"):
                 return np.asarray(image)
             return np.asarray(image.convert("L"))
