@@ -837,7 +837,8 @@ def test_pytorch_eval_template_initializes_flare_before_training_setup():
     assert init_line < setup_line < loop_line
 
 
-def test_pytorch_eval_template_sends_completed_round_steps_for_fedavg(monkeypatch):
+@pytest.mark.parametrize("evaluate_only", [False, True], ids=["training", "evaluation-only"])
+def test_pytorch_eval_template_discloses_data_exchange(monkeypatch, capsys, evaluate_only):
     module = _load_module(PT_TEMPLATES / "client_with_eval.py")
     sent_models = []
 
@@ -858,23 +859,52 @@ def test_pytorch_eval_template_sends_completed_round_steps_for_fedavg(monkeypatc
         def state_dict(self):
             return {"weight": _Tensor()}
 
+    def receive():
+        notice = capsys.readouterr().out
+        assert "Receiving global model parameters" in notice
+        assert "NVFLARE connection" in notice
+        assert "Deployed jobs use the network" in notice
+        return types.SimpleNamespace(params={"weight": "global"})
+
+    def send(model):
+        notice = capsys.readouterr().out
+        assert "evaluation metric" in notice
+        assert "NVFLARE connection" in notice
+        assert ("updated model parameters" in notice) is not evaluate_only
+        assert ("optimizer-step count" in notice) is not evaluate_only
+        assert "private_metric" not in notice
+        assert "0.75" not in notice
+        sent_models.append(model)
+
+    def train_one_round(model, train_state):
+        assert not evaluate_only
+        return 7
+
     running = iter((True, False))
     monkeypatch.setattr(module.flare, "init", lambda: None)
     monkeypatch.setattr(module.flare, "is_running", lambda: next(running))
-    monkeypatch.setattr(module.flare, "receive", lambda: types.SimpleNamespace(params={"weight": "global"}))
-    monkeypatch.setattr(module.flare, "is_evaluate", lambda: False)
-    monkeypatch.setattr(module.flare, "send", sent_models.append)
+    monkeypatch.setattr(module.flare, "receive", receive)
+    monkeypatch.setattr(module.flare, "is_evaluate", lambda: evaluate_only)
+    monkeypatch.setattr(module.flare, "send", send)
     monkeypatch.setattr(module, "evaluate", lambda *args, **kwargs: 0.75)
 
     module.main(
         model_factory=_Model,
         train_setup_factory=lambda model, device: object(),
-        train_one_round=lambda model, train_state: 7,
+        train_one_round=train_one_round,
         val_loader=(),
+        metric_name="private_metric",
     )
 
     assert len(sent_models) == 1
-    assert sent_models[0].meta[module.MetaKey.NUM_STEPS_CURRENT_ROUND] == 7
+    result = sent_models[0]
+    assert result.metrics == {"private_metric": 0.75}
+    if evaluate_only:
+        assert result.params is None
+        assert result.meta == {}
+    else:
+        assert set(result.params) == {"weight"}
+        assert result.meta[module.MetaKey.NUM_STEPS_CURRENT_ROUND] == 7
 
 
 @pytest.mark.parametrize("invalid_steps", [None, 0, -1, 1.5, float("inf"), True, "not-a-number"])
