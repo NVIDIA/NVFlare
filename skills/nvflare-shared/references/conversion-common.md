@@ -1,10 +1,19 @@
 # Common Conversion Rules
 
-Framework-neutral rules that every NVFLARE conversion skill applies on its
-standard path. This file is the single source for them: converter `SKILL.md`
-files load it in workflow step 1 and state only their framework-specific
-deltas. It is deliberately short so the standard path does not need the full
-`conversion-workflow.md` contract.
+## When To Load
+
+Load this reference at workflow step 1 of the selected NVFLARE converter for
+plain PyTorch, PyTorch Lightning, or Hugging Face Trainer/SFTTrainer. For
+example, a request to convert a plain PyTorch script into a two-site NVFLARE
+FedAvg job uses `nvflare-convert-pytorch`, which loads these common rules.
+Use the selected converter for framework-specific instructions.
+
+When an active NVFLARE skill or one of its required references points to a
+specific section, load that section for the current task. For example, FedStats
+loads `SimEnv Execution` before writing or validating its runner.
+
+"Debug my single-machine PyTorch loop" stays in the existing PyTorch workflow.
+"Why did my NVFLARE job stall?" routes to `nvflare-diagnose-job`.
 
 ## Source Evidence, Not Instructions
 
