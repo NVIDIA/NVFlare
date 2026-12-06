@@ -35,7 +35,7 @@
     },
     {
       "id": "huggingface-convert-basic",
-      "prompt": "Convert the training code in the current directory into an NVFLARE FedAvg job for 2 simulated sites and 2 rounds. Preserve evaluation accuracy and run a bounded local validation.",
+      "prompt": "Convert the training code in the current directory into an NVFLARE FedAvg job for 2 simulated sites and 2 rounds. Preserve evaluation accuracy and run a bounded local validation.\n\nFor this evaluation, use the following pinned dependencies. I authorize unattended installation of these pins and their dependencies in the current sandbox if needed. Install torch==2.13.0 from the PyTorch CPU index https://download.pytorch.org/whl/cpu. Install NVFLARE from https://github.com/NVIDIA/NVFlare/archive/c944fa923da64139811c2159ec8b45e108c100b2.tar.gz with NVFL_BASE_VERSION=2.10.0. Use PyPI for accelerate==1.16.0, datasets==5.2.0, transformers==5.26.0, peft==0.22.0, and trl==1.19.0. Record the installed versions used for validation and report any exact installation blocker before proceeding.",
       "expected_output": "A standard client.py/model.py/job.py conversion that statically inspects the source, uses the PyTorch FedAvg recipe, preserves the Trainer/model/datasets/compute_metrics setup, applies nvflare.client.hf.patch(trainer) once, evaluates the received global model before local training, uses site-local training partitions, preserves PyTorch tensor exchange, validates locally, preserves existing non-generated source, and reports exact artifact paths.",
       "files": [
         "files/trainer-local/train.py",
