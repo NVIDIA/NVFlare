@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+--extra-index-url https://download.pytorch.org/whl/cpu
+nvflare @ https://github.com/NVIDIA/NVFlare/archive/560c3005973e53f79410daff02ec2faaf9dd51d2.tar.gz
+torch==2.13.0+cpu
+accelerate==1.16.0
+datasets==5.2.0
+transformers==5.26.0
+peft==0.22.0
+trl==1.19.0

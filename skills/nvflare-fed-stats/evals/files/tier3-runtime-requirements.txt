@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+nvflare @ https://github.com/NVIDIA/NVFlare/archive/560c3005973e53f79410daff02ec2faaf9dd51d2.tar.gz
+numpy==2.5.5
+pandas==2.3.3
