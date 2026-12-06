@@ -370,6 +370,82 @@ def test_fedstats_image_histogram_preserves_grayscale_intensities(tmp_path, file
     assert [bucket.sample_count for bucket in result.bins] == [2, 2]
 
 
+@pytest.mark.parametrize(
+    "site_name,message",
+    [
+        pytest.param("../outside", "Invalid site name", id="nonlocal-site-name"),
+        pytest.param("site-alias", "Site directory.*data root", id="site-alias"),
+        pytest.param("site-1", "Image 'scan.png' must resolve within site 'site-1'", id="cross-site-image"),
+    ],
+)
+def test_fedstats_image_template_rejects_paths_outside_the_site(tmp_path, monkeypatch, site_name, message):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    data_root = tmp_path / "data"
+    site_dir = data_root / "site-1"
+    other_site = data_root / "site-2"
+    outside = tmp_path / "outside"
+    site_dir.mkdir(parents=True)
+    other_site.mkdir()
+    outside.mkdir()
+    other_image = other_site / "scan.png"
+    other_image.touch()
+    (outside / "scan.png").touch()
+    (data_root / "site-alias").symlink_to(other_site, target_is_directory=True)
+    (site_dir / "scan.png").symlink_to(other_image)
+    stats = module.ImageIntensityStatistics(str(data_root))
+    decoded_paths = []
+    monkeypatch.setattr(stats, "_load_image", decoded_paths.append)
+    ctx = FLContext()
+    ctx.put(key=ReservedKey.IDENTITY_NAME, value=site_name, private=False, sticky=False)
+
+    with pytest.raises(ValueError, match=message):
+        stats.initialize(ctx)
+
+    assert decoded_paths == []
+
+
+def test_fedstats_image_histogram_excludes_a_path_that_leaves_the_site(tmp_path, monkeypatch):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    site_dir = tmp_path / "site-1"
+    other_site = tmp_path / "site-2"
+    site_dir.mkdir()
+    other_site.mkdir()
+    kept = site_dir / "kept.png"
+    changed = site_dir / "changed.png"
+    outside = other_site / "scan.png"
+    for path in (kept, changed, outside):
+        path.touch()
+    decoded_paths = []
+
+    def decode(path):
+        decoded_paths.append(path)
+        return np.array([0, 1], dtype=np.uint8)
+
+    stats = module.ImageIntensityStatistics(str(tmp_path))
+    monkeypatch.setattr(stats, "_load_image", decode)
+    ctx = FLContext()
+    ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    stats.initialize(ctx)
+    assert decoded_paths == [changed.resolve(), kept.resolve()]
+
+    changed.unlink()
+    changed.symlink_to(outside)
+    decoded_paths.clear()
+    result = stats.histogram("data", "intensity", 2, 0, 2)
+
+    assert decoded_paths == [kept.resolve()]
+    assert [bucket.sample_count for bucket in result.bins] == [1, 1]
+    assert stats.failure_count("data", "intensity") == 1
+
+
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"

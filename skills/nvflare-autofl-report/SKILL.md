@@ -55,15 +55,12 @@ directory containing this `SKILL.md`, as shown in the workflow.
    then use `--confirm-interrupted`. Before finalizing, confirm that campaign
    state, `results.tsv`, and available candidate manifests contain no pending
    candidate. Finalize or abandon pending work through `nvflare-autofl` first.
-3. Generate the deterministic report artifacts:
+3. Generate the report from the directory containing this `SKILL.md`. Pass
+   the absolute path to the campaign job directory.
 
    ```bash
-   python "$REPORTER" <job-dir>
+   python scripts/generate_report.py "/absolute/path/to/job-dir"
    ```
-
-   Resolve `REPORTER` once to the absolute path of
-   `scripts/generate_report.py` relative to this `SKILL.md`. Do not assume a
-   provider-specific skill installation directory or `$CODEX_HOME`.
 
 4. Read both **autofl_final_report.md** and `autofl_report_summary.json`. Check
    warnings about metric use, executed budget changes, campaign-state/ledger
@@ -94,10 +91,11 @@ persisted lock target alone does not imply live contention.
 
 The report helper must refuse state with `final_response_allowed=false` unless
 the human has said the campaign was stopped/interrupted and the agent confirms
-that execution is no longer active. Only then run:
+that execution is no longer active. Then run this command from the directory
+containing this `SKILL.md`.
 
 ```bash
-python "$REPORTER" <job-dir> --confirm-interrupted
+python scripts/generate_report.py "/absolute/path/to/job-dir" --confirm-interrupted
 ```
 
 This records a reporting-time interruption assertion; it does not rewrite the
