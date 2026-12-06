@@ -174,6 +174,13 @@ When the task is evaluation-only or cross-site evaluation, use
 `flare.is_evaluate()` to send `flare.FLModel(metrics=...)` without local
 training and without params.
 
+Keep the client template's notices before each receive and send. They describe
+the global parameters received and the payload fields sent to the configured
+server over the NVFLARE connection. State that deployed jobs use the network.
+Review the outbound metrics and metadata before running, omit sensitive
+optional fields, and retain the approved metric and step metadata needed by the
+recipe. Keep payload values out of the notices.
+
 ## Checkpoint Loading Safety
 
 Generated code that loads PyTorch checkpoint files must use safe weight-only

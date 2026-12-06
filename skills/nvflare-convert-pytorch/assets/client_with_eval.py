@@ -69,8 +69,10 @@ def main(model_factory, train_setup_factory, train_one_round, val_loader, device
 
     The client sends updated model parameters, the global-model evaluation
     metric, and the completed optimizer-step count to the federated server over
-    its NVFLARE connection. Evaluation-only tasks send the metric. Review these
-    site-derived outputs against the job's privacy requirements before running.
+    its NVFLARE connection, which uses the configured network in a deployed
+    job. Evaluation-only tasks send the metric. Before running, review these
+    site-derived outputs against the job's privacy requirements and omit
+    sensitive metrics or metadata that the selected recipe does not need.
 
     ``model_factory`` constructs the model with the same constructor args the
     recipe uses. ``train_setup_factory`` constructs stateful training objects
@@ -90,6 +92,11 @@ def main(model_factory, train_setup_factory, train_one_round, val_loader, device
     train_state = train_setup_factory(model, device)
 
     while flare.is_running():
+        print(
+            "Receiving global model parameters from the configured server over the NVFLARE connection. "
+            "Deployed jobs use the network.",
+            flush=True,
+        )
         input_model = flare.receive()
         model.load_state_dict(input_model.params)
 
@@ -97,12 +104,18 @@ def main(model_factory, train_setup_factory, train_one_round, val_loader, device
         global_metric = evaluate(model, val_loader, device)
 
         if flare.is_evaluate():
+            print("Sending the evaluation metric to the configured server over the NVFLARE connection.", flush=True)
             flare.send(flare.FLModel(metrics={metric_name: global_metric}))
             continue
 
         round_num_steps = _validate_round_num_steps(train_one_round(model, train_state))
 
         params = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+        print(
+            "Sending updated model parameters, the evaluation metric, and the completed optimizer-step count "
+            "to the configured server over the NVFLARE connection.",
+            flush=True,
+        )
         flare.send(
             flare.FLModel(
                 params=params,
