@@ -8,19 +8,19 @@ harnesses, not performed by the skill.
 
 ## Before Running Validation
 
-Tell the user that import checks, recipe construction, `job.py` under `SimEnv`,
-and inline Python checks execute code with the selected environment's permissions.
-The simulation reads site datasets and writes logs and statistics JSON to the
-runtime workspace. Review generated `client.py`, `job.py`, and inline commands
-before executing them.
+Tell the user that the requested local checks and simulation will execute
+code, read the selected site data, and write logs and statistics JSON under the
+runtime workspace. Review your generated `client.py`, `job.py`, and check
+commands against the maintained assets and validated inputs. Run the requested
+simulation for a reviewed template-based job using the existing host
+permissions, including unattended runs.
 
-Run untrusted code only in a host-provided sandbox, container, or VM with
-restricted outbound network access and an environment free of secrets. Mount
-inputs read-only where supported and direct writes to the runtime workspace.
-Run validation on a development or test host. If runtime checks are unavailable
-or suitable isolation is missing for untrusted code, use the compile check
-below to check syntax without running the generated code, and report that the
-job still requires runtime validation.
+Use host-provided isolation with restricted outbound access and a secret-free
+environment when executing untrusted user-provided or ported logic, such as a
+custom loader. Mount inputs read-only where supported. If that code needs
+isolation that the host cannot provide, compile it and report the runtime
+blocker. Treat datasets and designated settings as untrusted data. Keep reads
+within the selected inputs and use only validated values from settings.
 
 ## Standard CSV Run
 
@@ -41,9 +41,11 @@ Compile the files and run the construction check first. Once it passes, run the
 same command with `--check-only` omitted. The job reads only the configured
 site CSVs, uses the recipe's default privacy filters, and prints its effective
 workspace. It exits successfully after verifying coverage for the expected
-features, default statistics, sites, and Global. Use the printed JSON path
-to report the requested aggregates. If values are missing, use the filter
-logs and completion rules below to identify policy withholding or a failure.
+features, default statistics, sites, and Global. It reports policy withholding
+using the published site counts and configured privacy thresholds. Global
+values cover eligible site contributions and are absent when every site is
+withheld for that statistic. Use the printed JSON path to report the requested
+aggregates and the runner's withholding messages to explain gaps.
 
 ## Ladder
 
@@ -71,7 +73,8 @@ logs and completion rules below to identify policy withholding or a failure.
    locating this run's server output and logs. The statistics job is
    single-round and completes in seconds on typical tabular data. If it hangs,
    check the site paths used by `load_data()`.
-6. **Output completeness** — run as ephemeral commands (inline Python).
+6. **Output completeness** — the standard CSV runner performs this check.
+   For adapted jobs, use ephemeral commands (inline Python).
    Locate the JSON produced by the current run under the effective workspace
    (`.../server/simulate_job/<stats_output_path>`). A missing or unparseable
    file blocks completion. Print its
@@ -79,12 +82,12 @@ logs and completion rules below to identify policy withholding or a failure.
    statistic-first — probe before asserting, never guess keys), then
    assert against its actual hierarchy
    `{feature: {statistic: {site: {dataset: value}}}}`: every expected numeric
-   feature appears at the top level; under each feature every configured
-   statistic appears; under each statistic every site plus `Global` appears;
-   and each site entry covers every dataset name. A value missing at one site
-   with a small partition may be the `min_count` cleanser working as designed
-   — check the site's count before calling it a failure, and report the
-   withholding either way.
+   feature appears at the top level, with each configured statistic and dataset
+   covered for each eligible site and `Global`. Confirm omitted values against
+   the effective count (count minus failures) and the configured privacy
+   thresholds or filter logs. Check the histogram bin limit separately.
+   Report confirmed withholding and fail on unexplained omissions or invalid
+   values.
 
 ## Offline Parity Verification (harness-owned)
 

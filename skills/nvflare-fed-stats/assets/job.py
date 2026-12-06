@@ -24,6 +24,9 @@ from nvflare.recipe.fedstats import FedStatsRecipe
 
 OUTPUT_FILENAME = "statistics.json"
 DEFAULT_STATISTICS = ("count", "sum", "mean", "stddev", "histogram")
+DEFAULT_BINS = 20
+MIN_COUNT = 10
+MAX_BINS_PERCENT = 10
 
 
 def build_recipe(args: argparse.Namespace) -> FedStatsRecipe:
@@ -47,11 +50,46 @@ def build_recipe(args: argparse.Namespace) -> FedStatsRecipe:
         stats_generator=TabularStatistics(
             filename=args.filename, data_root_dir=str(args.data_root), feature_names=args.feature_names
         ),
+        min_count=MIN_COUNT,
+        max_bins_percent=MAX_BINS_PERCENT,
     )
 
 
-def verify_output(path: Path, expected_features: list[str], sites: list[str]) -> None:
-    """Require a result for every expected feature, statistic, and site."""
+def _verify_value(statistics, statistic, site, feature, path, withholding=None):
+    rows = statistics.get(statistic, {})
+    if isinstance(rows, dict) and site not in rows and withholding:
+        return None
+    row = rows.get(site) if isinstance(rows, dict) else None
+    value = row.get("data") if isinstance(row, dict) else None
+    if statistic == "count":
+        valid = type(value) is int and value >= 0
+    elif statistic == "histogram":
+        valid = (
+            isinstance(value, list)
+            and bool(value)
+            and all(
+                isinstance(bucket, list)
+                and len(bucket) == 3
+                and type(bucket[0]) in (int, float)
+                and type(bucket[1]) in (int, float)
+                and bucket[0] <= bucket[1]
+                and type(bucket[2]) is int
+                and bucket[2] >= 0
+                for bucket in value
+            )
+        )
+    else:
+        valid = type(value) is int or (type(value) is float and math.isfinite(value))
+    detail = f"{statistic!r} for feature {feature!r}, site {site!r}, dataset 'data' in {path}"
+    if not valid:
+        raise ValueError(f"Missing or invalid {detail}. Check the site data and privacy filter logs.")
+    if withholding:
+        raise ValueError(f"Unexpected published {detail}. The configured privacy filters should withhold it.")
+    return value
+
+
+def verify_output(path: Path, expected_features: list[str], sites: list[str], *, bins: int) -> list[str]:
+    """Verify result coverage and report omissions explained by the CSV job's privacy filters."""
     with path.open(encoding="utf-8") as stream:
         output = json.load(stream)
     if not isinstance(output, dict):
@@ -60,22 +98,33 @@ def verify_output(path: Path, expected_features: list[str], sites: list[str]) ->
         missing = sorted(set(expected_features) - output.keys())
         extra = sorted(output.keys() - set(expected_features))
         raise ValueError(f"Unexpected features in {path}. Missing {missing!r}. Extra {extra!r}.")
+    withheld = []
     for feature in expected_features:
+        statistics = output[feature]
+        if not isinstance(statistics, dict):
+            raise ValueError(f"Expected a statistics object for feature {feature!r} in {path}.")
+        # The CSV client counts non-null values and inherits a zero failure count.
+        counts = {site: _verify_value(statistics, "count", site, feature, path) for site in sites}
         for statistic in DEFAULT_STATISTICS:
-            for site in [*sites, "Global"]:
-                try:
-                    value = output[feature][statistic][site]["data"]
-                except (KeyError, TypeError):
-                    value = None
-                if statistic == "histogram":
-                    valid = isinstance(value, list) and bool(value)
-                else:
-                    valid = type(value) in (int, float) and math.isfinite(value)
-                if not valid:
-                    raise ValueError(
-                        f"Missing or invalid {statistic!r} for feature {feature!r}, site {site!r}, dataset 'data' in {path}. "
-                        "Check the site data and privacy filter logs."
-                    )
+            omitted_sites = 0
+            for site, count in counts.items():
+                reason = None
+                if count < MIN_COUNT:
+                    reason = f"non-null count {count} is below min_count={MIN_COUNT}"
+                elif statistic == "histogram" and bins >= round(count * MAX_BINS_PERCENT / 100):
+                    reason = f"{bins} bins reach the privacy limit for max_bins_percent={MAX_BINS_PERCENT}"
+                if statistic != "count":
+                    _verify_value(statistics, statistic, site, feature, path, reason)
+                if reason:
+                    omitted_sites += 1
+                    if statistic != "count":
+                        withheld.append(f"{feature!r}, {statistic!r}, site {site!r}: {reason}")
+
+            reason = "no site passed the privacy filters for this statistic" if omitted_sites == len(sites) else None
+            _verify_value(statistics, statistic, "Global", feature, path, reason)
+            if reason:
+                withheld.append(f"{feature!r}, {statistic!r}, Global: {reason}")
+    return withheld
 
 
 def main():
@@ -87,7 +136,9 @@ def main():
     parser.add_argument("--expected-features", required=True, nargs="+", help="Expected numeric features in the output")
     parser.add_argument("--filename", default="data.csv", help="CSV path relative to each site directory")
     parser.add_argument("--feature-names", nargs="+", help="Ordered user-supplied names for headerless CSVs")
-    parser.add_argument("--bins", type=int, default=20, help="Histogram bins selected for the inspected site sizes")
+    parser.add_argument(
+        "--bins", type=int, default=DEFAULT_BINS, help="Histogram bins selected for the inspected site sizes"
+    )
     parser.add_argument(
         "--workspace-root", type=Path, help="Workspace root. The default creates a retained temp directory"
     )
@@ -108,7 +159,9 @@ def main():
     if job_dir is None:
         raise RuntimeError(f"FedStats returned no completed run workspace. Status: {run.get_status()}.")
     result = Path(job_dir) / "server" / "simulate_job" / OUTPUT_FILENAME
-    verify_output(result, args.expected_features, args.sites)
+    withheld = verify_output(result, args.expected_features, args.sites, bins=args.bins)
+    for entry in withheld:
+        print(f"Withheld by privacy policy: {entry}")
     print(f"Verified statistics JSON: {result}")
 
 

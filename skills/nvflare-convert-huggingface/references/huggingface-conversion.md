@@ -194,7 +194,13 @@ import/preflight checks.
 For an explicit custom step-weighted FedAvg request, copy
 `../../nvflare-shared/assets/aggregator.py` as `aggregators.py` beside the
 generated job. Keep the Hugging Face patch as the round exchange owner. The
-patch sends model parameters, metrics, and completed-step metadata.
+patch normally weights by estimated samples or by observed input tokens.
+Set `weight_by_optimizer_steps=True` when calling the client template's
+`main()` for this aggregator. Preserve its callback registration before
+`flare.patch(trainer)` so the callback records the Trainer's `global_step`
+delta for the current round under `MetaKey.NUM_STEPS_CURRENT_ROUND` on the
+unwrapped model's `__fl_meta__` before the patch sends the update. This also
+works when Trainer resumes a cumulative step count from a checkpoint.
 
 Confirm `aggregator`, `aggregator_data_kind`, and `params_transfer_type` with
 `nvflare recipe show fedavg-pt --format json`. For full-model exchange, pass
@@ -208,7 +214,8 @@ and verify the recipe uses the adapted aggregator with matching transfer
 settings. Exercise the adapted class with two synthetic `FLModel` values with
 different step counts. Check the weighted parameters and finite numeric and
 boolean metrics. In a second round, omit metrics from one client and verify
-that the aggregator emits a warning and returns no partial metrics.
+that the aggregator emits a warning and returns no partial metrics. Verify the
+client sends the same weight for equal step counts with different batch sizes.
 
 ## Data And Model Selection
 
