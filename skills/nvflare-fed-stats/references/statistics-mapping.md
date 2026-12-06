@@ -37,6 +37,18 @@ mean is not requested; requesting mean explicitly is still fine.
 
 ## `statistic_configs` Grammar
 
+**Data handling.** Before generating or running the job, tell the user where
+the generated files will be written and which local datasets each site will read.
+Site datasets may contain sensitive data. The simulator retains logs in its
+workspace and writes statistics JSON to `stats_output_path`, relative to the
+server's job directory. Logs can expose dataset paths, and the JSON can include
+both site-level and global statistics.
+
+Use access-controlled directories for generated files and run outputs. Keep
+personal identifiers out of generated filenames and labels, and follow the data
+owner's retention policy. Review logs and results before sharing, and redact
+sensitive paths, identifiers, and values from shared copies as needed.
+
 Adapt the mapping to the selected statistics. In the generated `job.py`, pass
 it to `FedStatsRecipe` with the configured sites and output path and the
 statistics generator from the adapted tabular or image client.
