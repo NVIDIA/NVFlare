@@ -23,3 +23,20 @@ RUN python -c "import lightning.pytorch; import pytorch_lightning; from nvflare.
     && nvflare agent inspect source --schema >/dev/null \
     && nvflare recipe show fedavg-pt --format json >/dev/null \
     && nvflare recipe show fedeval-pt --format json >/dev/null
+
+# Install Codex at build time so trial pods can start without NVM or npm downloads.
+ARG CODEX_CLI_VERSION=0.174.0
+COPY --from=node:22.16.0-bookworm-slim /usr/local/bin/node /usr/local/bin/
+COPY --from=node:22.16.0-bookworm-slim /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && npm install --global --no-audit --no-fund --fetch-retries=0 --fetch-timeout=60000 "@openai/codex@${CODEX_CLI_VERSION}" \
+    && npm cache clean --force
+
+# Preserve regular files when uv installs skills or dependencies from its cache.
+ENV UV_LINK_MODE=copy
+RUN /bin/bash -elc 'node --version \
+    && CODEX_HOME=/root/.codex-image-check codex --version \
+    && rm -rf /root/.codex-image-check \
+    && python -m pip check \
+    && uv --version \
+    && command -v nvflare'

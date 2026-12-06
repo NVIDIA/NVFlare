@@ -3,6 +3,10 @@
 
 schema_version: 1
 
+harbor:
+  # Abort before the scored matrix if an agent cannot run in the trial environment.
+  agent_runtime_preflight: true
+
 skill_workspace:
   mode: group
   include:
