@@ -298,15 +298,17 @@ such as a pinned `vocab_size` from source-provided vocabulary metadata.
 The server-side initial model and the client-side model must be constructed with
 the same class and the same constructor arguments. Derive any required
 constructor values (input dimension, vocabulary size, number of classes, hidden
-size, dropout, and similar) from the source code, dataset metadata, checkpoint
-metadata, or CLI args, and use the same values in the recipe and client
+size, dropout, and similar) from the source code, CLI args, or explicit
+constructor fields in source-backed dataset or checkpoint metadata. Read
+checkpoint fields from a data-only config or a weights-only checkpoint, and
+use the same declared values in the recipe and client
 construction paths. If they are not statically clear, ask in interactive mode
 or fail closed in unattended mode. Framework references state only their
 compatibility delta (PyTorch state-dict shapes, Lightning whole
 `LightningModule`).
 Factories, lambdas, partials, dynamic `**kwargs`, environment lookups, runtime
 config files unavailable during conversion, private site-local data,
-checkpoint-inferred architecture, and side-effectful code execution are not
+architecture guesses based on checkpoint tensor keys or shapes, and side-effectful code execution are not
 statically clear: ask in interactive mode or fail closed in unattended mode.
 
 A pretrained or initial model supplied as a checkpoint path must not be loaded

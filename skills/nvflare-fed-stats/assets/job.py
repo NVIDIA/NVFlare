@@ -107,6 +107,8 @@ def verify_output(path: Path, expected_features: list[str], sites: list[str], *,
         if not isinstance(statistics, dict):
             raise ValueError(f"Expected a statistics object for feature {feature!r} in {path}.")
         # The CSV client counts non-null values and inherits a zero failure count.
+        # Site counts stay visible below MIN_COUNT. Global count covers only
+        # sites that contribute to the corresponding sum and mean.
         counts = {site: _verify_value(statistics, "count", site, feature, path) for site in sites}
         for statistic in DEFAULT_STATISTICS:
             omitted_sites = 0

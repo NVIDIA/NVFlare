@@ -7,8 +7,8 @@ Source inspection and snapshot preflight run in the conversion workflow before
 this job is launched. The job packages the prepared client and server modules
 and uses the resolved local artifacts supplied by that workflow.
 
-By default, running this file starts a local simulation after checking the
-required job files. If ``--workspace_root`` is omitted, the job creates a private
+Running this file by default starts a local simulation and retains its job
+configuration, logs, and results on disk. If ``--workspace_root`` is omitted, the job creates a private
 ``nvflare-hf-trainer-*`` directory under the system temporary directory. A
 non-empty ``NVFLARE_SIMULATOR_WORKSPACE_ROOT``
 takes precedence for the effective workspace root. The job prints the path to
@@ -145,7 +145,7 @@ def build_train_args(
         if max_steps is not None:
             args.extend(("--max_steps", str(max_steps)))
         else:
-            args.extend(("--num_train_epochs", str(num_train_epochs)))
+            args.extend(("--num_train_epochs", str(num_train_epochs), "--max_steps", "-1"))
     return " ".join(args)
 
 
@@ -231,11 +231,17 @@ def main():
     """Execute the generated job and report where it wrote its artifacts."""
     # Importing the Recipe API before parsing lets it consume --export and
     # --export-dir; this parser owns only the generated job's local options.
-    parser = argparse.ArgumentParser(description="Hugging Face Trainer FedAvg job", allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run a local Hugging Face Trainer FedAvg simulation and retain its configuration, logs, and results "
+            "under --workspace_root or a private system temporary directory."
+        ),
+        allow_abbrev=False,
+    )
     parser.add_argument("--name", default="hf-trainer-fedavg")
     parser.add_argument("--model_name_or_path", required=True)
-    parser.add_argument("--num_clients", type=int, default=2)
-    parser.add_argument("--num_rounds", type=int, default=2)
+    parser.add_argument("--num_clients", type=_positive_int_arg, default=2)
+    parser.add_argument("--num_rounds", type=_positive_int_arg, default=2)
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--max_steps", type=_positive_int_arg)
     budget.add_argument("--num_train_epochs", type=_positive_float_arg)

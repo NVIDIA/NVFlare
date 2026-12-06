@@ -10,7 +10,8 @@ tensor payload rules before changing model exchange code.
 Use this path for plain PyTorch conversion:
 
 1. Confirm PyTorch routing with `nvflare agent inspect source`.
-2. Select a PyTorch-family recipe with `nvflare recipe list/show`.
+2. For explicit FedAvg, run `nvflare recipe show fedavg-pt --format json`.
+   Use `recipe list` for ambiguous or non-FedAvg selection.
 3. Generate `client.py` with `nvflare.client` `receive` / `send` and
    `FLModel(params=...)` as the model exchange path.
 4. Generate `job.py` that builds the selected recipe and calls
@@ -32,16 +33,14 @@ report the exact paths using `../../nvflare-shared/references/runtime-output-gui
 HE is not supported at steps 4–5: follow the HE-not-supported rule in
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md`.
 
-Follow the Source Of Truth Boundary and the generated-entry rule in
-`../../nvflare-shared/references/conversion-workflow.md`: `client.py` is an
-FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
+Follow the Source Of Truth Boundary in
+`../../nvflare-shared/references/conversion-common.md`. Generate `client.py`
+as an FL-only Client API entry point.
 
 ## Conversion Pattern
 
 - Import `nvflare.client as flare`.
-- Build the model, optimizer, loss, and data loaders once before the loop, not
-  inside it, per the shared "Setup Outside The Round Loop" rule in
-  `../../nvflare-shared/references/conversion-workflow.md`.
+- Build the model, optimizer, loss, and data loaders once before the loop.
 - Call `flare.init()` before setup hooks that need Client API context, such as
   `flare.get_config()` or `flare.get_site_name()`, while still keeping setup
   outside the federated round loop.
@@ -67,11 +66,10 @@ execution mode.
 
 ## Source Layout
 
-Use the canonical FLARE source layout defined in
-`../../nvflare-shared/references/conversion-workflow.md` ("Generated Job Layout"):
-`client.py`, `model.py`, `job.py`, and the optional `aggregators.py`, data-setup,
-and requirements files. Avoid ad hoc entry-point names such as `fl_train.py`
-unless the user explicitly requests that naming.
+Use `client.py`, `model.py`, and `job.py`, with `aggregators.py`, data setup,
+and requirements files when needed. If the user requests a different layout,
+follow "Generated Job Layout" in
+`../../nvflare-shared/references/conversion-workflow.md`.
 During export inspection, verify generated or project-local modules referenced
 by server-side `class_path` config are packaged into the server app with
 `recipe.add_server_file(...)` or an equivalent server-targeted API. The
@@ -96,10 +94,9 @@ For generated Pandas partition code, follow
 
 ## Model Construction Consistency
 
-Follow the shared model-config and construction-consistency rule in
-`../../nvflare-shared/references/conversion-workflow.md` ("Recipe Model Config"):
-same class and constructor args on server and client, explicit config whenever
-reconstruction needs a constructor value, and derive-or-ask/fail-closed for it.
+Use the same model class and constructor args on server and client. Follow
+the generated and serialized model guidance in
+`../../nvflare-shared/references/pytorch-model-exchange.md`.
 
 PyTorch-specific delta: the client loads `input_model.params` into the model
 with `load_state_dict`, so the server-initial model and the client model must
@@ -129,8 +126,11 @@ source evaluation evidence must also convert that evaluation, and its metrics
 must reach the server through `FLModel.metrics`. Adapt the user's existing
 evaluation code into this template. Do not synthesize metric semantics,
 validation loaders, label mappings, or averaging denominators from scratch
-without source evidence; when evaluation is required but the source has none,
-ask in interactive mode or fail closed in unattended mode.
+without source evidence. If the request or selected recipe requires an
+evaluation metric that the source cannot supply, ask in interactive mode or
+  fail closed in unattended mode. For a train-only job, omit the evaluation
+  branch, send model parameters with step metadata, and disable model selection
+  under the selected recipe's documented contract.
 
 Follow the "Best-Model Metric" contract in
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`. It owns

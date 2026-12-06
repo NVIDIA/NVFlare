@@ -38,7 +38,7 @@ class ModelAggregator(Aggregator):
 
     @abstractmethod
     def accept_model(self, model: FLModel):
-        """needs to implement logic to accept a model, e.g. add to sum, count, etc."""
+        """Accumulate a client model. Return False to reject it."""
         raise NotImplementedError("Subclass must implement accept_model method")
 
     @abstractmethod

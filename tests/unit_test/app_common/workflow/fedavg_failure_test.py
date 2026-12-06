@@ -210,6 +210,26 @@ def test_closed_round_callback_cannot_change_next_round(monkeypatch, custom):
     assert saved == [{"a": 2.0}, {"a": 2.0}]
 
 
+def test_fedavg_propagates_custom_aggregator_rejection(monkeypatch):
+    controller = prepare_controller(monkeypatch, FLModel(params={"a": 0.0}), custom=True)
+    accept = controller.aggregator.accept_model.side_effect
+    controller.aggregator.accept_model.side_effect = lambda result: (
+        False if result.meta["client_name"] == "bad" else accept(result)
+    )
+    saved = []
+    monkeypatch.setattr(controller, "save_model", lambda model: saved.append(model))
+
+    def broadcast(task, **kwargs):
+        assert deliver(controller, task, {"a": 99.0}, name="bad") is False
+        assert deliver(controller, task, {"a": 2.0}, name="good") is True
+
+    monkeypatch.setattr(controller, "broadcast", broadcast)
+    controller.run()
+
+    assert controller._received_count == 1
+    assert saved[0].params == {"a": 2.0}
+
+
 @pytest.mark.parametrize("error_type", [RuntimeError, AggregationShapeError])
 def test_custom_callback_failure_through_communicator_prevents_publication(monkeypatch, error_type):
     controller = prepare_controller(monkeypatch, FLModel(params={"a": 0.0}), custom=True)

@@ -46,8 +46,10 @@ site CSVs, uses the recipe's default privacy filters, and prints its effective
 workspace. It exits successfully after verifying coverage for the expected
 features, default statistics, sites, and Global. It reports policy withholding
 using the published site counts and configured privacy thresholds. Global
-values cover eligible site contributions and are absent when every site is
-withheld for that statistic. Use the printed JSON path to report the requested
+values cover eligible site contributions. Each site's count stays visible
+below `min_count`, while Global count covers the same sites as the sum and
+mean. If every site falls below the threshold, Global count is absent.
+Use the printed JSON path to report the requested
 aggregates and the runner's withholding messages to explain gaps.
 
 ## Ladder
@@ -140,8 +142,9 @@ manual verification.
 ## Statistics-Specific Failures
 
 - **`fastdigest` import error / Rust toolchain missing** — quantiles cannot
-  be computed. Report the product error; include quantiles only after a
-  successful preflight.
+  be computed. Before generating the job, report the dependency failure and
+  omit quantiles from the supported subset. During validation of a job that
+  already includes quantiles, report the failure and stop at the import rung.
 - **Empty or missing site data path** — `load_data()` raised or returned no
   DataFrame for a site. Verify the per-site path parameterization and the
   partition step; do not fall back to sharing one site's data.

@@ -216,6 +216,28 @@ def test_fedstats_job_template_reports_confirmed_privacy_withholding(tmp_path, m
         job.verify_output(output_file, ["age", "bmi"], ["site-1", "site-2"], bins=2)
 
 
+def test_fedstats_image_histogram_preserves_16_bit_intensities(tmp_path):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    image = pytest.importorskip("PIL.Image")
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    site_dir = tmp_path / "site-1"
+    site_dir.mkdir()
+    image.fromarray(np.array([[0, 256], [32768, 65535]], dtype=np.uint16)).save(site_dir / "scan.tiff")
+    stats = module.ImageIntensityStatistics(str(tmp_path))
+    ctx = FLContext()
+    ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+
+    stats.initialize(ctx)
+    result = stats.histogram("data", "intensity", 2, 0, 65536)
+
+    assert stats.failure_count("data", "intensity") == 0
+    assert [bucket.sample_count for bucket in result.bins] == [2, 2]
+
+
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"
@@ -1154,7 +1176,7 @@ def test_huggingface_job_template_supports_one_resolved_budget_mode():
     assert "--max_steps 7" in requested_steps
     assert "--num_train_epochs" not in requested_steps
     assert "--num_train_epochs 3.0" in requested_epochs
-    assert "--max_steps" not in requested_epochs
+    assert "--max_steps -1" in requested_epochs
     assert "--max_steps" not in preserved_source
     assert "--num_train_epochs" not in preserved_source
     assert all("--rank" not in args for args in (requested_steps, requested_epochs, preserved_source))
@@ -1189,9 +1211,13 @@ def test_huggingface_job_template_rejects_invalid_programmatic_epoch_budgets(num
         ("--num_train_epochs", "-1"),
         ("--num_train_epochs", "nan"),
         ("--num_train_epochs", "inf"),
+        ("--num_clients", "0"),
+        ("--num_clients", "-1"),
+        ("--num_rounds", "0"),
+        ("--num_rounds", "-1"),
     ],
 )
-def test_huggingface_job_template_cli_rejects_invalid_budgets(monkeypatch, option, value):
+def test_huggingface_job_template_cli_rejects_invalid_counts_and_budgets(monkeypatch, capsys, option, value):
     module = _load_module(HF_TEMPLATES / "job.py")
     monkeypatch.setattr(
         sys,
@@ -1209,6 +1235,7 @@ def test_huggingface_job_template_cli_rejects_invalid_budgets(monkeypatch, optio
 
     with pytest.raises(SystemExit, match="2"):
         module.main()
+    assert f"argument {option}: must be" in capsys.readouterr().err
 
 
 def test_huggingface_job_template_rejects_unrepresentable_in_process_arguments():
@@ -1494,6 +1521,38 @@ def test_custom_aggregator_template_step_weighted_average():
     assert result.params["w"][0] == pytest.approx(3.5)
 
 
+@pytest.mark.parametrize("problem", ["params-type", "non-finite", "shape", "dtype", "non-numeric"])
+def test_custom_aggregator_rejects_incompatible_updates_atomically(problem, caplog):
+    import numpy as np
+
+    from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    aggregator = module.WeightedAggregator()
+    initial = {"a": np.array([2.0]), "b": np.array([5.0, 7.0])}
+    assert aggregator.accept_model(FLModel(params=initial, metrics={"accuracy": 0.8})) is True
+    invalid = {
+        "params-type": np.array([5.0, 7.0]),
+        "non-finite": np.array([np.inf, 7.0]),
+        "shape": np.array([5.0]),
+        "dtype": np.array([5.0, 7.0], dtype=np.float32),
+        "non-numeric": np.array(["5", "7"]),
+    }
+    model = FLModel(
+        params={"a": np.array([100.0]), "b": invalid[problem]},
+        params_type=ParamsType.DIFF if problem == "params-type" else ParamsType.FULL,
+    )
+
+    assert aggregator.accept_model(model) is False
+    result = aggregator.aggregate_model()
+
+    assert "Rejecting client model" in caplog.text
+    assert result.params_type == ParamsType.FULL
+    assert result.metrics == {"accuracy": 0.8}
+    for key, value in initial.items():
+        np.testing.assert_array_equal(result.params[key], value)
+
+
 def test_custom_aggregator_template_carries_weighted_metrics():
     import numpy as np
 
@@ -1665,6 +1724,28 @@ def test_custom_aggregator_template_materializes_lazy_disk_offload_refs():
 
     # (2*1 + 4*3) / (1 + 3) = 3.5, computed on the materialized arrays.
     assert result.params["w"][0] == pytest.approx(3.5)
+
+
+def test_custom_aggregator_template_accepts_disk_backed_torch_mapping(tmp_path):
+    torch = pytest.importorskip("torch")
+    safetensors = pytest.importorskip("safetensors.torch")
+    from nvflare.app_common.abstract.fl_model import FLModel
+    from nvflare.app_opt.pt.lazy_tensor_dict import LazyTensorDict
+
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    storage = tmp_path / "offload"
+    storage.mkdir()
+    weights = storage / "weights.safetensors"
+    safetensors.save_file({"w": torch.tensor([3.0])}, str(weights))
+    params = LazyTensorDict({"w": (str(weights), "w")}, str(storage))
+    aggregator = module.WeightedAggregator()
+    try:
+        assert aggregator.accept_model(FLModel(params=params)) is True
+        result = aggregator.aggregate_model()
+    finally:
+        params.cleanup()
+
+    torch.testing.assert_close(result.params["w"], torch.tensor([3.0]))
 
 
 def test_custom_aggregator_template_averages_per_key_with_mismatched_keys():

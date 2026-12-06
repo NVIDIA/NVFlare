@@ -562,7 +562,8 @@ def test_data_location_invariants_stay_on_the_always_loaded_path():
             assert "nontrivial source-path resolution" not in text, markdown_path
         skill_text = " ".join(skill_dir.joinpath("SKILL.md").read_text(encoding="utf-8").split())
         assert "detailed rerun, data-location" not in skill_text, skill_name
-        assert "it no longer holds the data-location or partitioning contracts" in skill_text, skill_name
+        assert "conversion-common.md" in skill_text, skill_name
+        assert "site-data-and-paths.md" in skill_text, skill_name
 
     # Wording alone cannot show the rule is exercised. Every converter needs an
     # eval that hands it an external absolute data path and asserts the client
@@ -730,8 +731,9 @@ def test_pytorch_conversion_stops_after_dependency_install_failure():
         "only when the agent host explicitly supplies and identifies that system interpreter" in normalized_dependency
     )
     assert "parts of one planned install, not retries" in normalized_dependency
-    assert "After confirmation, run the selected combined canonical install command once." in dependency_text
-    assert "obtain explicit user confirmation for that install plan before execution" in normalized_dependency
+    assert "After the plan is authorized, run the selected combined canonical install command once." in dependency_text
+    assert "confirm that the user authorized the previewed plan" in normalized_dependency
+    assert "unattended-install request can supply that authorization in advance" in normalized_dependency
     assert "This static preview is the required offline dry-run mode" in normalized_dependency
     assert "complete declared package/source list" in normalized_dependency
     assert "Surface the preview in user-visible activity" in normalized_dependency
@@ -931,7 +933,10 @@ def test_all_conversion_skills_preserve_required_model_constructor_args():
         mandatory = {
             item["id"]: item["description"] for item in _eval_by_id(eval_data, eval_id)["nvflare"]["mandatory_behavior"]
         }
-        assert "exported server config retains" in mandatory[behavior_id]
+        if converter == "nvflare-convert-huggingface":
+            assert "server config materialized in the local simulation workspace" in mandatory[behavior_id]
+        else:
+            assert "exported server config retains" in mandatory[behavior_id]
 
 
 def test_conversion_hello_world_prompts_authorize_required_public_model_artifacts():
@@ -1212,7 +1217,7 @@ def test_pytorch_conversion_avoids_known_recipe_and_partition_retries():
     assert "pass `best_model_filename` only" in normalized_construction
     assert "Do not also pass `save_filename`" in normalized_construction
     assert "Make every array passed to an in-place shuffle writable" in site_data_text
-    assert "positions = np.flatnonzero(frame[label_column].to_numpy() == label).copy()" in site_data_text
+    assert "positions = group.copy()" in site_data_text
     assert "do not pass positional indices to `DataFrame.loc`" in normalized_site_data
     assert "shuffle writable **positional** index arrays" not in client_text
     assert "site-data-and-paths.md" in lightning_skill

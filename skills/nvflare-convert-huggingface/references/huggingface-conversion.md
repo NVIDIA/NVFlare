@@ -68,7 +68,7 @@ global parameters, and sends the result from rank 0.
   1. user-requested local steps become generated `TrainingArguments.max_steps`;
   2. user-requested local epochs become generated
      `TrainingArguments.num_train_epochs`, with a conflicting positive
-     `max_steps` cleared because Hugging Face gives steps precedence;
+     `max_steps` set to `-1` because Hugging Face gives positive steps precedence;
   3. when the user explicitly asks to preserve the source budget, leave its
      positive `max_steps` or `num_train_epochs` unchanged;
   4. otherwise use the bounded generated default `max_steps=10` and report it.
@@ -160,9 +160,8 @@ documented POSIX-tokenizing launcher. Ask or fail closed when a required value
 cannot be represented by the selected public argument surface. Do not probe
 internal command-splitting helpers.
 
-These rules govern how the launcher parses command arguments. Use the user's
-preferred language and locale for explanations and reports. Preserve command
-syntax and argument values in the generated job.
+User-facing explanations and reports follow the user's language and locale
+preferences. Keep command syntax and argument values unchanged.
 
 `train_script` names the primary client entry point in the runtime config; it
 does not provide a separate source root for caller-cwd-independent packaging.
