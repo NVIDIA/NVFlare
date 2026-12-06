@@ -500,6 +500,71 @@ def test_interrupted_custom_export_cannot_claim_identical_plot_from_another_writ
     assert plot.read_bytes() == png
 
 
+@pytest.mark.parametrize("legacy_summary", [False, True])
+def test_plot_path_reused_by_another_campaign_is_not_owned_by_the_previous_export(
+    tmp_path, monkeypatch, legacy_summary
+):
+    reporter = _load_reporter()
+    plot = tmp_path / "shared.png"
+    commands = []
+    for name in ["first", "second"]:
+        campaign = tmp_path / name
+        campaign.mkdir()
+        _write_campaign(campaign)
+        commands.append(reporter.parse_args([str(campaign), "--progress", str(plot)]))
+
+    def render(ledger, output, metric, mode):
+        output.write_bytes(reporter.PNG_SIGNATURE + b"identical plot")
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    first = reporter.generate(commands[0])
+    if legacy_summary:
+        path = Path(first["artifacts"]["summary_json"])
+        previous = json.loads(path.read_text())
+        del previous["artifacts"]["progress_plot_receipt"]
+        path.write_text(json.dumps(previous))
+    plot.rename(tmp_path / "archived.png")
+    second = reporter.generate(commands[1])
+    assert first["artifacts"]["progress_plot_receipt"] != second["artifacts"]["progress_plot_receipt"]
+    with pytest.raises(ValueError, match="would replace an unrecognized file"):
+        reporter.generate(commands[0])
+    assert reporter.plot_receipt(plot) == second["artifacts"]["progress_plot_receipt"]
+
+
+@pytest.mark.parametrize("interrupt_after_replace", [False, True])
+def test_interrupted_custom_plot_refresh_preserves_ownership_on_both_sides_of_replace(
+    tmp_path, monkeypatch, interrupt_after_replace
+):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    plot = tmp_path / "loss.png"
+    args = reporter.parse_args([str(tmp_path), "--progress", str(plot)])
+    plots = iter([b"first", b"interrupted", b"retried"])
+
+    def render(ledger, output, metric, mode):
+        output.write_bytes(reporter.PNG_SIGNATURE + next(plots))
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    reporter.generate(args)
+    replace = os.replace
+
+    def interrupt_refresh(staged, destination):
+        if destination != plot or interrupt_after_replace:
+            replace(staged, destination)
+        if destination == plot:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reporter.os, "replace", interrupt_refresh)
+        with pytest.raises(KeyboardInterrupt):
+            reporter.generate(args)
+    assert plot.read_bytes() == reporter.PNG_SIGNATURE + (b"interrupted" if interrupt_after_replace else b"first")
+    result = reporter.generate(args)
+    assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"retried"
+    assert reporter.plot_receipt(plot) == result["artifacts"]["progress_plot_receipt"]
+    assert "pending_progress_plot" not in result["artifacts"]
+
+
 def test_custom_plot_stays_unpublished_when_another_writer_creates_the_summary(tmp_path, monkeypatch):
     reporter = _load_reporter()
     _write_campaign(tmp_path)

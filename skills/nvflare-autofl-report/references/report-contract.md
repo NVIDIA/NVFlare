@@ -190,10 +190,12 @@ existing Markdown report or JSON summary, its recorded ledger, campaign state,
 and destination must match the current export. Use fresh filenames for a
 different campaign or if a previous summary exceeds the 16 MiB verification limit.
 New exports require a writable directory on a filesystem that supports hard
-links. The first plot export records its pending file identity and checksum in
-the summary before publishing the PNG. If interrupted, rerun the same command
-with the same paths to finish the report. When the runner has recorded a custom
-progress path, use that path to refresh its plot.
+links. The summary records the file identity and checksum of the exported PNG.
+Each refresh records both the existing and staged plots until it finishes, so
+an interrupted export can be retried with the same paths. If someone replaces
+the PNG, or a custom export has an older summary without a file receipt, choose
+a fresh plot filename. The campaign runner's own progress path can still be
+refreshed using its recorded settings.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in

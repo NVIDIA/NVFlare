@@ -319,11 +319,9 @@ def read_provenance(path: Path) -> Dict[str, Any]:
     return {}
 
 
-def is_campaign_plot(path: Path, root: Path, summary_plot: bool) -> bool:
+def is_runner_plot(path: Path, root: Path) -> bool:
     with path.open("rb") as stream:
         header = stream.read(len(PROGRESS_PLACEHOLDER) + 1)
-    if summary_plot and header.startswith(PNG_SIGNATURE):
-        return True
     metadata_path = root / ".nvflare/autofl/campaign.json"
     if canonical_path(metadata_path) != metadata_path:
         return False
@@ -394,9 +392,8 @@ def validate_report_destinations(
     )
     progress = outputs["progress"]
     same_plot = is_summary and artifacts.get("progress_plot") == str(canonical_path(progress))
-    has_receipt = same_plot and isinstance(artifacts.get("pending_progress_plot"), dict)
-    pending_plot = has_receipt and progress.is_file() and artifacts["pending_progress_plot"] == plot_receipt(progress)
-    summary_plot = same_plot and (artifacts.get("progress_plot_available") is True or pending_plot)
+    receipts = [artifacts.get("progress_plot_receipt"), artifacts.get("pending_progress_plot")] if same_plot else []
+    current_plot = None
     fresh = set()
     for option, path in outputs.items():
         if not path.exists():
@@ -407,14 +404,15 @@ def validate_report_destinations(
                 continue
             elif option == "summary-json" and is_summary:
                 continue
-            elif (
-                option == "progress"
-                and (not has_receipt or pending_plot)
-                and is_campaign_plot(path, root, summary_plot)
-            ):
-                continue
+            elif option == "progress":
+                if any(receipts):
+                    current_plot = plot_receipt(path)
+                    if current_plot in receipts:
+                        continue
+                elif is_runner_plot(path, root):
+                    continue
         raise ValueError(f"report output --{option} would replace an unrecognized file; choose a new filename: {path}")
-    return fresh, previous if pending_plot else None
+    return fresh, current_plot
 
 
 @contextmanager
@@ -1528,7 +1526,12 @@ def plot_receipt(path: Path) -> Dict[str, Any]:
         digest = hashlib.sha256()
         for block in iter(lambda: stream.read(128 * 1024), b""):
             digest.update(block)
-    return {"device": info.st_dev, "inode": info.st_ino, "sha256": digest.hexdigest()}
+    return {"device": info.st_dev, "inode": info.st_ino, "mtime_ns": info.st_mtime_ns, "sha256": digest.hexdigest()}
+
+
+def require_current_plot(path: Path, receipt: Dict[str, Any]) -> None:
+    if path.is_symlink() or not path.is_file() or plot_receipt(path) != receipt:
+        raise ValueError(f"progress plot destination changed during export: {path}")
 
 
 def write_summary(path: Path, summary: Dict[str, Any], create_only: bool = False) -> None:
@@ -1546,32 +1549,49 @@ def link_new_export(staged: Path, output: Path) -> None:
         ) from exc
 
 
-def publish_new_plot(
-    results: Path, output: Path, metric: str, mode: str, summary: Dict[str, Any], summary_path: Path, fresh: set[str]
-) -> Tuple[Optional[str], bool]:
+def publish_report_plot(
+    results: Path,
+    output: Path,
+    metric: str,
+    mode: str,
+    summary: Dict[str, Any],
+    summary_path: Path,
+    fresh: set[str],
+    current: Optional[Dict[str, Any]],
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         staging = tempfile.TemporaryDirectory(dir=output.parent)
     except OSError as exc:
-        return f"Could not stage the progress plot at {output}: {exc}", False
+        return f"Could not stage the progress plot at {output}: {exc}", current
     with staging as directory:
         staged = Path(directory) / output.name
         warning = refresh_plot(results, staged, metric, mode)
         if warning or not is_png(staged):
-            return warning, False
-        if os.path.lexists(output):
+            if current:
+                require_current_plot(output, current)
+            return warning, current
+        if current is None and os.path.lexists(output):
             raise ValueError(f"progress plot destination appeared during export: {output}")
-        # The exclusive link preserves the staged inode, even when another campaign renders identical bytes.
-        pending = {**summary, "artifacts": {**summary["artifacts"], "pending_progress_plot": plot_receipt(staged)}}
+        # The summary can identify either inode if publication is interrupted before or after the rename.
+        next_receipt = plot_receipt(staged)
+        artifacts = {**summary["artifacts"], "pending_progress_plot": next_receipt}
+        if current:
+            artifacts["progress_plot_receipt"] = current
+        pending = {**summary, "artifacts": artifacts}
         write_summary(summary_path, pending, create_only="summary-json" in fresh)
         fresh.discard("summary-json")
         try:
-            link_new_export(staged, output)
+            if current is None:
+                link_new_export(staged, output)
+            else:
+                require_current_plot(output, current)
+                os.replace(staged, output)
         except FileExistsError as exc:
             raise ValueError(f"progress plot destination appeared during export: {output}") from exc
         except OSError as exc:
-            return f"Could not publish the progress plot at {output}: {exc}", False
-        return None, True
+            return f"Could not publish the progress plot at {output}: {exc}", current
+        return None, next_receipt
 
 
 def compact_lineage(lineage: Sequence[str], edge_items: int = 4) -> str:
@@ -2073,7 +2093,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     }
     validate_output_paths(outputs, protected_paths)
     validate_output_create_patterns(outputs, root, allowed_create_patterns)
-    fresh, recovered_summary = validate_report_destinations(outputs, root, results_path, state_path)
+    fresh, current_plot = validate_report_destinations(outputs, root, results_path, state_path)
     verify_no_pending_candidates(root, state, records)
     mode = metric_mode(config, state)
     metric, requested_metric, metric_source, metric_contract_source = metric_contract(config, state, args)
@@ -2179,15 +2199,13 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             "report": str(report_path.resolve()),
         },
     }
-    if recovered_summary:
-        # A refresh can replace the inode. Finalize the previous receipt first so another interruption is retryable.
-        del recovered_summary["artifacts"]["pending_progress_plot"]
-        recovered_summary["artifacts"]["progress_plot_available"] = True
-        write_summary(summary_path, recovered_summary)
-    if "progress" in fresh:
-        plot_warning, available = publish_new_plot(
-            results_path, progress_path, metric, mode, summary, summary_path, fresh
+    if "progress" in fresh or current_plot:
+        plot_warning, receipt = publish_report_plot(
+            results_path, progress_path, metric, mode, summary, summary_path, fresh, current_plot
         )
+        available = receipt is not None
+        if receipt:
+            summary["artifacts"]["progress_plot_receipt"] = receipt
     else:
         plot_warning = refresh_plot(results_path, progress_path, metric, mode)
         available = is_png(progress_path)
