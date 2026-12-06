@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 1
+
+skill_workspace:
+  mode: group
+  include:
+    - ../nvflare-shared
+    - ../nvflare-convert-pytorch
+    - ../nvflare-convert-huggingface
+    - ../nvflare-fed-stats
+    - ../nvflare-orient

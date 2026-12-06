@@ -6,7 +6,7 @@ schema_version: 1
 skill_workspace:
   mode: group
   include:
-    - nvflare-shared
-    - nvflare-convert-pytorch
-    - nvflare-convert-lightning
-    - nvflare-orient
+    - ../nvflare-shared
+    - ../nvflare-convert-pytorch
+    - ../nvflare-convert-lightning
+    - ../nvflare-orient
