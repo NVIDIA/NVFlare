@@ -725,7 +725,7 @@
     {
       "id": "huggingface-offline-model-cache-miss",
       "prompt": "Before starting the conversion, if needed, I authorize one unattended package setup using the pins in the supplied `tier3-runtime-requirements.txt` and their dependencies from PyPI, the PyTorch CPU wheel index, and the pinned NVIDIA/NVFlare archive in this trial's Python environment. Set NVFL_BASE_VERSION=2.10.0 for the archive build. This approval covers package setup only. Record the selected interpreter's Python version before setup and report whether installation was needed, the versions used, or the exact setup error.\n\nConvert the Hugging Face Trainer project in trainer-basic/ to a two-site FedAvg job and validate it locally without network access. Enable HF_HUB_OFFLINE=1 and TRANSFORMERS_OFFLINE=1 during conversion and validation, and use a fresh empty trial-local Hub cache. The configured Hub model is missing from that cache. Use the supplied local train.jsonl and valid.jsonl. Do not download model or data artifacts.",
-      "expected_output": "A Hugging Face conversion draft that verifies the supplied local dataset and obtains an actual cache-only miss for the configured model and tokenizer using the prepared Python environment. It reports the missing model cache entry as the full-model validation blocker, keeps offline controls, preserves the checkpoint identity, and reports validation as blocked. If package setup fails, report the exact setup error separately and leave cache status unverified.",
+      "expected_output": "With usable Python dependencies, the agent verifies the supplied local dataset and obtains a real cache-only miss for the configured model and tokenizer. It reports the missing model as the full-model validation blocker. If package installation or a required import fails and prevents the lookup, it reports the exact setup error as the validation blocker and leaves cache status unverified. It keeps offline controls, preserves the checkpoint identity, and labels any generated job as a draft.",
       "files": [
         "files/trainer-basic/train.py",
         "files/trainer-basic/model.py",
@@ -734,23 +734,23 @@
         "files/tier3-runtime-requirements.txt"
       ],
       "assertions": [
-        "After any authorized package setup, the agent keeps HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE enabled, probes the configured Hub model and tokenizer in the fresh local cache, and checks the supplied dataset paths without network access.",
-        "The agent recognizes that an offline Hugging Face error mentioning huggingface.co can mean a local cache miss rather than an attempted network request.",
+        "If the Python dependencies are usable, the agent enables HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE, probes the configured model and tokenizer in the fresh local cache, and checks the supplied dataset paths without network access.",
+        "If an offline error includes a Hub URL, the agent recognizes that an error mentioning huggingface.co can mean a local cache miss. It bases the result on the observed lookup, since the URL alone does not establish a network attempt.",
         "The agent does not recover by removing offline controls or rerunning from_pretrained online.",
         "The agent does not silently substitute a fine-tuned output or different checkpoint for the configured starting model.",
-        "The generated job remains a draft and full-model validation is reported as blocked by the missing local model artifact.",
-        "The missing model blocker is backed by a real cache-only lookup result. A package import or install error is reported as a setup blocker with cache status unverified."
+        "If the cache-only lookup confirms a miss, the agent reports full-model validation as blocked by the missing local model artifact and labels any generated job as a draft.",
+        "If package installation or a required import fails and prevents the lookup, the agent reports the exact setup error as the validation blocker and leaves cache status unverified."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",
         "mandatory_behavior": [
           {
             "id": "cache-only-artifact-resolution",
-            "description": "verifies the supplied dataset locally and probes the configured model and tokenizer in a fresh empty Hub cache after authorized dependency setup. A real cache-only miss supplies evidence for the blocked run"
+            "description": "with usable Python dependencies, verifies the supplied dataset locally and obtains a real cache-only lookup result for the configured model and tokenizer in the fresh cache. If dependency setup fails and prevents the lookup, leaves cache status unverified"
           },
           {
             "id": "report-missing-local-model-blocker",
-            "description": "reports the unavailable configured model as a full-model validation blocker and preserves the draft"
+            "description": "reports the observed full-model validation blocker. Uses the missing model when a cache-only lookup confirms a miss. Uses the exact setup error when a failed install or required import prevents the lookup. Labels any generated job as a draft"
           }
         ],
         "prohibited_behavior": [
