@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Use when converting plain PyTorch training to NVFLARE. Adapt Client API templates and recipe examples to build runnable jobs for local simulation."
+description: "Use for plain PyTorch conversion to NVFLARE federated training. Includes Client API templates, recipe examples, and runnable local simulation jobs."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -18,21 +18,28 @@ metadata:
 
 ## Purpose
 
-Use when converting an existing plain PyTorch training script, `torch.nn.Module`,
-manual training loop, `state_dict` workflow, data loader, checkpoint, or metric loop
-into an NVFLARE federated training job. Supports horizontal FL, Client API model
-exchange with `FLModel`, recipe `aggregator=` hooks, validation, and export.
+Convert existing plain PyTorch training to NVFLARE. Supports horizontal FL,
+Client API model exchange with `FLModel`, recipe aggregator hooks, validation, and export.
 
-Select this skill when the conversion request names plain PyTorch or
-preliminary source inspection identifies one plain-PyTorch owner.
+## Triggers
+
+Select for a request to convert training to NVFLARE or to train collaboratively across sites with site-local data, when either the request names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner.
+Requests like “Convert my plain PyTorch training loop to NVFLARE” and “Build an NVFLARE FedAvg job from `train.py`” qualify when plain PyTorch owns training.
+
+## Examples
+
+```text
+Convert ./train.py to a two-site NVFLARE FedAvg job. Keep its evaluation metric and validate two rounds locally.
+```
+
+- “Debug my PyTorch training loop” stays in the user's existing PyTorch workflow.
+- “Convert my PyTorch Lightning trainer to NVFLARE” routes to `nvflare-convert-lightning`.
+- “How does FedAvg work in NVFLARE?” asks for an explanation.
 
 ## Limitations
 
-Do not use for PyTorch Lightning (route to `nvflare-convert-lightning`), Hugging Face Trainer (route to `nvflare-convert-huggingface`), TensorFlow, XGBoost,
-scikit-learn, failed jobs (route to
-`nvflare-diagnose-job`), federated statistics without training (route to
-`nvflare-fed-stats`), or generic PyTorch debugging without FLARE intent. Out of
-scope: production deployment, Kubernetes, POC lifecycle, privacy/security policy design,
+Route Lightning conversion to `nvflare-convert-lightning`, Hugging Face Trainer conversion to `nvflare-convert-huggingface`, failed jobs to `nvflare-diagnose-job`, and statistics without training to `nvflare-fed-stats`.
+The scope excludes standalone debugging, TensorFlow, XGBoost, scikit-learn, production deployment, Kubernetes, POC lifecycle, privacy/security policy design,
 controller/workflow rewrites outside recipe or Job APIs, experiment search, and
 data distribution experiments beyond minimal validation setup. Privacy-protection
 requests — HE/encrypted aggregation, differential privacy, and privacy filters — need provisioning/deployment
@@ -49,13 +56,6 @@ distribution; handle conversion later as a separate request.
 - The **required inputs** are an existing plain PyTorch entry point or project and a request for NVFLARE federated training.
 - **Optional inputs** include site and round counts, local training budget, per-site data paths, and output location.
   Use explicit user settings for the job and inspect source and configuration to preserve model, training, and evaluation behavior.
-
-## Examples
-
-```text
-Convert the plain PyTorch training loop in ./train.py to an NVFLARE FedAvg job.
-Keep its evaluation metric and run a local validation with two sites and two rounds.
-```
 
 ## Execution Scope
 
