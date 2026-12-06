@@ -18,9 +18,8 @@ unprotected job.
 
 Load the smaller shared references when the task reaches that phase:
 
-- `dependency-install.md` before Python commands that import user, product, or
-  framework modules; static `nvflare agent inspect source` discovery does not
-  require the dependency phase;
+- `dependency-install.md` for a requested check or install of the job's
+  dependencies, or to verify a named package needed for the next step;
 - `runtime-output-guidance.md` before choosing generated source, export, or
   runtime workspace locations;
 - `validation-evidence.md` before validation and final conversion acceptance;
@@ -270,6 +269,7 @@ Whenever identical reconstruction needs any constructor value, use explicit
 model config:
 
 ```python
+# Conversion example for the model constructor in a generated FedAvg job.
 recipe = FedAvgRecipe(
     model={
         "class_path": "model.Net",
@@ -299,15 +299,17 @@ such as a pinned `vocab_size` from source-provided vocabulary metadata.
 The server-side initial model and the client-side model must be constructed with
 the same class and the same constructor arguments. Derive any required
 constructor values (input dimension, vocabulary size, number of classes, hidden
-size, dropout, and similar) from the source code, dataset metadata, checkpoint
-metadata, or CLI args, and use the same values in the recipe and client
+size, dropout, and similar) from the source code, CLI args, or explicit
+constructor fields in source-backed dataset or checkpoint metadata. Read
+checkpoint fields from a data-only config or a weights-only checkpoint, and
+use the same declared values in the recipe and client
 construction paths. If they are not statically clear, ask in interactive mode
 or fail closed in unattended mode. Framework references state only their
 compatibility delta (PyTorch state-dict shapes, Lightning whole
 `LightningModule`).
 Factories, lambdas, partials, dynamic `**kwargs`, environment lookups, runtime
 config files unavailable during conversion, private site-local data,
-checkpoint-inferred architecture, and side-effectful code execution are not
+architecture guesses based on checkpoint tensor keys or shapes, and side-effectful code execution are not
 statically clear: ask in interactive mode or fail closed in unattended mode.
 
 A pretrained or initial model supplied as a checkpoint path must not be loaded
@@ -359,18 +361,15 @@ the custom aggregator drops `FLModel.metrics`, server-side metrics artifacts
 such as `metrics_summary.json` can silently disappear even though training
 finished successfully.
 
-When the aggregator weights by client contribution, the client must send that
-metadata; the plain Client API does not populate it automatically. Include it
-in the sent model's meta, for example:
+When weighting by completed optimizer steps, send the trained parameters,
+metrics, and current round's step count in the generated plain PyTorch client's
+update. Follow the [Client API model exchange example](pytorch-model-exchange.md#tensor-payload-rule).
 
-```python
-from nvflare.apis.dxo import MetaKey
-
-flare.send(flare.FLModel(params=params, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: num_steps}))
-```
-
-Without this send, a step-weighted aggregator silently degrades to an unweighted
-mean (missing metadata defaults to weight 1).
+A missing or invalid step count uses unit weight. For a review, calculate the
+weighted parameter and each metric directly from the supplied messages. Use a
+separate weight sum for each metric's reporting clients. Explain the recipe's
+`aggregator=` hook and the client's `NUM_STEPS_CURRENT_ROUND` metadata in the
+proposed wiring. Leave job execution to a separate validation request.
 
 ```python
 from nvflare.app_common.abstract.fl_model import FLModel

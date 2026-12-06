@@ -7,6 +7,16 @@ the tabular template.
 
 ## Detection
 
+Before inspection, verify that `<path>` is the user-designated dataset directory.
+Tell the user that the command walks that directory and may sample supported
+image headers. It prints the metadata below as JSON to stdout, which the host
+may capture in tool logs. Redact sensitive paths and identifiers when sharing
+inspection results or logs.
+
+Before simulation, tell the user which NVFLARE workspace will hold the output.
+The simulator reads the site images and writes aggregate statistics JSON and
+logs under that workspace.
+
 `nvflare agent inspect data <path> --format json` classifies image data:
 `dataset.modality: image` with a `dataset` block carrying the extension
 census, per-site file counts, per-site `image_formats` (pick the loader
@@ -16,8 +26,9 @@ DICOM/NIfTI, where depth must come from the format-specific loader). For
 discovery extensions and swap `_load_image` for the preflighted loader.
 Select the image/tabular path from `dataset.modality` rather than re-deriving
 it; `counts_approximate:
-true` means the walk hit its file limit — verify site counts directly
-before bin-cap decisions. Datalist-JSON layouts may return `dataset: null`;
+true` means the walk hit its file limit. Before deciding the bin cap, use a
+sufficiently bounded `--max-files` value to get a complete count or enumerate
+the supported image files in each site's configured directories. Datalist-JSON layouts may return `dataset: null`;
 read the datalist as declared layout evidence in that case. Companion tabular
 metadata (a `labels.csv` beside the scans) keeps
 the dataset `image` and appears per site as `tabular_companions`: mention
@@ -30,9 +41,11 @@ split, and run the two modalities as two separate jobs.
 
 ## Supported Statistics (Image)
 
-The image feature is pixel `intensity`; the meaningful statistic set is:
+Pass this `statistic_configs` mapping to `FedStatsRecipe` when building the
+image job. The image client supplies the pixel `intensity` feature.
 
 ```python
+# Image-statistics configuration example for the image client in a generated FedStats job.
 statistic_configs = {
     "count": {},          # number of image files discovered at the site
     "failure_count": {},  # unreadable/corrupt files; MUST be configured to appear
@@ -45,8 +58,9 @@ statistic_configs = {
 - `failure_count` is correct from round 1: `initialize()` verifies every
   file with the same full-decode operation the histogram uses, so
   unreadable files (broken headers AND broken pixel data) are counted
-  before the server's first collection and the `Global` row accumulates
-  them. A file failing AFTER verification (mutated or transiently
+  before the server's first collection. `Global` count and failure count
+  include sites that pass the minimum effective-count policy. A file failing
+  after verification (mutated or transiently
   unreadable between rounds) is added to `failure_count` during the
   histogram pass, the histogram excludes that file, and the returned
   second-round payload lets the standard min-count/bin-cap filters screen
@@ -63,10 +77,17 @@ statistic_configs = {
 
 ## Histogram Range And Bins
 
-- The intensity range comes from the pixel dtype/bit depth, which is
-  legitimate static evidence: `[0, 256]` for 8-bit, `[0, 65536]` for
-  16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
-  `pixel_depth` and state the choice; a user/README declaration overrides.
+- Choose the range for the intensities the loader returns. Use the sampled
+  `pixel_depth` and the loader policy as evidence. Use `[0, 2]` for binary
+  grayscale intensities (0 and 1) and `[0, 256]` for 8-bit
+  grayscale, including converted color images, `[0, 65536]` for preserved
+  unsigned 16-bit grayscale, and `[0, 1]` for normalized floats. For preserved
+  signed integers, use the decoded type's full range when all sites have the
+  same type. For unnormalized floats or mixed depths, use a shared range
+  established by the data format, source configuration, or the user. If no
+  shared range can be established, report the missing range before running.
+  An explicit range from the user or a user-designated settings file takes
+  precedence.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count
@@ -78,9 +99,9 @@ statistic_configs = {
 
 - pandas is NOT an image-path dependency: probing it on an image run only
   creates dependency noise. The image path needs numpy plus a loader.
-- PIL (Pillow) covers PNG/JPEG/BMP/TIFF and is the template default, with
-  grayscale conversion before histogramming — state that policy in the
-  report; per-channel statistics are not supported in this version.
+- Pillow covers PNG/JPEG/BMP/TIFF. The template preserves grayscale modes
+  including binary 0/1, 16-bit, integer, and float intensities and converts color images
+  to 8-bit grayscale. State the applicable policy in the report.
 - DICOM requires `pydicom` (or MONAI's ITK reader); NIfTI requires
   `nibabel`. Preflight the import for the format actually present before
   generating the job, exactly like the fastdigest rule: on failure, fail
@@ -115,8 +136,8 @@ The statistics rungs:
 - **Parity (harness-owned, not performed by the skill)** — for offline
   verification: recompute one site's histogram independently (same
   loader, same grayscale conversion, same bins/range) and compare bin
-  counts exactly; `Global` histogram bins equal the element-wise sum of
-  the site bins, and `Global` count the sum of site counts.
+  counts exactly. `Global` histogram bins sum the included site histograms,
+  and `Global` count sums the counts of sites passing the minimum count filter.
 - **Failure reporting** — nonzero `failure_count` at a site is a data-quality
   finding to report (corrupt or unreadable files), not a run failure; the
   affected images are simply absent from that site's histogram.

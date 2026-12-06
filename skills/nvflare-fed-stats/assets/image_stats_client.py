@@ -1,9 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Template for an image-intensity federated statistics client.
+"""Client template for per-site image statistics in a FedStatsRecipe job.
 
-Adapt this template when generating the client:
+The generated job uses ``ImageIntensityStatistics`` in its image client to
+read the site's image directory and compute pixel-intensity histograms,
+image-file counts, and unreadable-file counts. The latter tracks local
+image data quality for the FedStats filters and result JSON.
+
+Adapt this template into the generated image client.
 - swap ``_load_image`` for the format the site actually holds: PIL covers
   PNG/JPEG/BMP/TIFF; DICOM needs ``pydicom`` (or MONAI's ITK reader), NIfTI
   needs ``nibabel`` — preflight the import for the chosen loader and fail
@@ -17,10 +22,10 @@ Adapt this template when generating the client:
   file fails later, the histogram output is computed only from still-readable
   files and the updated ``failure_count`` lets the standard privacy filters
   withhold output based on the honest effective count;
-- grayscale conversion is applied before histogramming; state that policy in
-  the report (multi-channel per-channel statistics are not supported here);
-- parameterize the data location by site identity; do not hardcode one
-  site's absolute path.
+- preserve single-channel intensities and convert color images to 8-bit
+  grayscale before histogramming; report the effective intensity range;
+- parameterize the data location by site identity and check that each image
+  resolves inside that site's directory before decoding.
 """
 
 from pathlib import Path
@@ -48,6 +53,7 @@ class ImageIntensityStatistics(Statistics):
         super().__init__()
         self.data_root_dir = data_root_dir
         self.dataset_name = dataset_name
+        self.site_dir: Optional[Path] = None
         self.image_paths: Optional[List[Path]] = None
         # failed paths are deduplicated so a retried histogram() call cannot
         # count the same unreadable file twice
@@ -55,11 +61,15 @@ class ImageIntensityStatistics(Statistics):
 
     def initialize(self, fl_ctx: FLContext):
         site_name = fl_ctx.get_identity_name()
-        site_dir = Path(self.data_root_dir) / site_name
+        if site_name in ("", ".", "..") or Path(site_name).name != site_name:
+            raise ValueError(f"Invalid site name {site_name!r}.")
+        site_dir = Path(self.data_root_dir).resolve() / site_name
+        if site_dir.resolve() != site_dir:
+            raise ValueError(f"Site directory for {site_name!r} must resolve to its own path under the data root.")
         # ADAPTATION POINT: adjust discovery to the site's layout (recursive
         # globs, a datalist JSON, or format-specific extensions).
-        self.image_paths = sorted(p for p in site_dir.iterdir() if p.name.lower().endswith(IMAGE_EXTENSIONS))
-        if not self.image_paths:
+        image_paths = sorted(p for p in site_dir.iterdir() if p.name.lower().endswith(IMAGE_EXTENSIONS))
+        if not image_paths:
             raise ValueError(f"no image files found under {site_dir}")
         # Verify readability up front with the SAME operation the histogram
         # pass uses, so failure_count is correct in the FIRST statistics
@@ -68,15 +78,27 @@ class ImageIntensityStatistics(Statistics):
         # later read: header-only checks miss broken pixel data. Trade-off:
         # every image is decoded twice; for very large datasets an adapted
         # client may relax this and accept round-2-only failure discovery.
-        for path in self.image_paths:
+        failed_paths = set()
+        for path in image_paths:
+            resolved = self._resolve_image_path(site_dir, path)
             try:
-                self._load_image(path)
+                self._load_image(resolved)
             except Exception:
-                self.failed_paths.add(path)
+                failed_paths.add(path)
+        self.site_dir = site_dir
+        self.image_paths = image_paths
+        self.failed_paths = failed_paths
         self.log_info(
             fl_ctx,
             f"site {site_name}: {len(self.image_paths)} image files, {len(self.failed_paths)} unreadable",
         )
+
+    @staticmethod
+    def _resolve_image_path(site_dir: Path, path: Path) -> Path:
+        resolved = path.resolve()
+        if not resolved.is_relative_to(site_dir):
+            raise ValueError(f"Image {path.name!r} must resolve within site {site_dir.name!r}.")
+        return resolved
 
     @staticmethod
     def _load_image(path: Path) -> np.ndarray:
@@ -85,7 +107,12 @@ class ImageIntensityStatistics(Statistics):
         # raw intensities.
         from PIL import Image
 
-        return np.asarray(Image.open(path).convert("L"))
+        with Image.open(path) as image:
+            if image.mode == "1":
+                return np.asarray(image, dtype=np.uint8)
+            if image.mode in {"L", "I", "F"} or image.mode.startswith("I;16"):
+                return np.asarray(image)
+            return np.asarray(image.convert("L"))
 
     def features(self) -> Dict[str, List[Feature]]:
         return {self.dataset_name: [Feature("intensity", DataType.FLOAT)]}
@@ -105,7 +132,7 @@ class ImageIntensityStatistics(Statistics):
             if path in self.failed_paths:
                 continue  # known-bad since initialize(); do not decode again
             try:
-                arr = self._load_image(path)
+                arr = self._load_image(self._resolve_image_path(self.site_dir, path))
                 counts, edges = np.histogram(arr, bins=num_of_bins, range=(global_min_value, global_max_value))
                 totals += counts
             except Exception:

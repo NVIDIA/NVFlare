@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib.util
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +26,8 @@ from transformers import Trainer, TrainerCallback, TrainingArguments  # noqa: E4
 
 from nvflare.app_common.abstract.fl_model import FLModel, MetaKey  # noqa: E402
 from nvflare.client.config import ConfigKey, ExchangeFormat  # noqa: E402
+
+from ._helpers import ClientAPIMock, patch_client_api_aliases  # noqa: E402
 
 
 def _import_real_hf_api_modules():
@@ -267,6 +271,60 @@ def test_public_hf_patch_restore_state_false_reports_positive_steps_after_state_
     assert min(second_round_steps) > max(first_round_steps)
 
     hf_api._reset_global_state_for_test()
+
+
+@pytest.mark.parametrize(
+    "batch_size, count_tokens, step_weighted, expected_weight",
+    [(2, False, True, 2), (8, True, True, 2), (2, False, False, 4)],
+)
+def test_hf_client_template_uses_round_local_optimizer_steps(
+    monkeypatch, tmp_path, batch_size, count_tokens, step_weighted, expected_weight
+):
+    hf_api, flare = _import_real_hf_api_modules()
+    hf_api._reset_global_state_for_test()
+    model = TinyRegressionModel()
+    model.__fl_meta__ = {"source_metadata": "preserved"}
+    client_api = ClientAPIMock()
+    client_api.incoming_models = [
+        FLModel(
+            params={name: param.detach().clone() for name, param in model.state_dict().items()},
+            current_round=round_number,
+            total_rounds=2,
+        )
+        for round_number in range(2)
+    ]
+    patch_client_api_aliases(monkeypatch, client_api)
+    monkeypatch.setattr(flare, "init", client_api.init)
+    monkeypatch.setattr(hf_api.flare_api, "default_context", None, raising=False)
+    running = iter((True, True, False))
+    monkeypatch.setattr(hf_api.flare_api, "is_running", lambda ctx=None: next(running))
+    trainer = Trainer(
+        model=model,
+        args=_training_args(
+            tmp_path,
+            max_steps=2,
+            per_device_train_batch_size=batch_size,
+            include_num_input_tokens_seen=count_tokens,
+            use_cpu=True,
+        ),
+        train_dataset=TinyRegressionDataset(),
+    )
+    repo_root = Path(__file__).resolve().parents[4]
+    path = repo_root / "skills/nvflare-convert-huggingface/assets/client_with_eval.py"
+    spec = importlib.util.spec_from_file_location("hf_client_template_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    try:
+        module.main(lambda: trainer, evaluate_before_train=False, weight_by_optimizer_steps=step_weighted)
+    finally:
+        hf_api._reset_global_state_for_test()
+
+    assert trainer.state.global_step == 4
+    assert [result.current_round for result in client_api.sent_models] == [0, 1]
+    assert [result.meta for result in client_api.sent_models] == [
+        {"source_metadata": "preserved", MetaKey.NUM_STEPS_CURRENT_ROUND: expected_weight}
+    ] * 2
 
 
 def test_public_hf_patch_stateless_mode_rejects_prebuilt_optimizer_and_scheduler(monkeypatch, tmp_path):

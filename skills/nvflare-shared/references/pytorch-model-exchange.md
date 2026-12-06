@@ -1,8 +1,21 @@
 # PyTorch-Family Model Exchange
 
-Use this reference only for PyTorch-family skills: plain PyTorch, PyTorch
-Lightning, and Hugging Face Trainer. Do not load it from TensorFlow, sklearn,
-XGBoost, or other non-PyTorch framework skills.
+## When To Load
+
+Load this reference as a dependency only during an active NVFLARE conversion
+with one of the three skills below. Use it when generating or validating tensor
+payloads or server/client state-dict compatibility.
+
+- `nvflare-convert-pytorch` for plain PyTorch and manual `nvflare.client` model exchange.
+- `nvflare-convert-lightning` for patched PyTorch Lightning `Trainer` and callback-driven exchange.
+- `nvflare-convert-huggingface` for Transformers `Trainer` or TRL `SFTTrainer` patched with
+  `nvflare.client.hf.patch(trainer)`.
+
+Use the calling skill for framework-specific training-loop code. Answer
+standalone questions such as "How does `state_dict()` work?" or "How can I speed
+up single-machine PyTorch training?" with general PyTorch guidance.
+TensorFlow/Keras, scikit-learn, and XGBoost conversions and `nvflare-fed-stats`
+jobs use their own framework or statistics guidance.
 
 ## Tensor Payload Rule
 
@@ -10,10 +23,20 @@ For PyTorch Client API training, outbound `FLModel(params=...)` must contain
 `torch.Tensor` values from the trained model state. Do not convert outbound
 weights to NumPy before sending.
 
-The manual `flare.send` snippet below applies only to plain PyTorch, where
-client code builds the payload itself:
+At the end of each training round, a generated plain PyTorch Client API job
+uses this excerpt to send the site's trained model parameters, metrics, and
+optimizer-step count to the NVFLARE server.
+
+**Data transfer.** Before distributed execution, tell the user that these
+training signals leave the site host and go to the configured NVFLARE server.
+The parameters, metrics, and step counts can reveal information about local
+training data. Use an authorized federated deployment, review what the client
+sends, and follow the deployment's requirements for transport encryption and
+secure aggregation.
 
 ```python
+# Client API example for generated plain PyTorch training code.
+# Send trained parameters, metrics, and this round's optimizer-step count to the server.
 params = {k: v.detach().cpu() for k, v in model.state_dict().items()}
 assert all(isinstance(v, torch.Tensor) for v in params.values())
 flare.send(
@@ -85,13 +108,3 @@ is serialized. A state-dict key or tensor-shape mismatch means the server and
 site constructions diverged, usually through a missing or data-derived argument.
 Treat it as a conversion bug, and do not change the user model architecture to
 hide the mismatch without user approval.
-
-## Scope
-
-This reference covers PyTorch-family tensor/state-dict exchange only. Framework
-skills still own their training-loop pattern:
-
-- plain PyTorch owns manual `nvflare.client` receive/load/train/send code;
-- PyTorch Lightning owns patched `Trainer` and callback-driven model exchange;
-- Hugging Face owns patched `transformers.Trainer` / TRL `SFTTrainer` exchange
-  through `nvflare.client.hf.patch(trainer)` and its conversion reference.

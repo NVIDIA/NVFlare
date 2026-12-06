@@ -111,16 +111,16 @@ layout and generate a separate federated statistics job:
 For numeric tabular features, the generated job supports count, sum, mean,
 standard deviation, variance, histogram, quantile, and noise-protected minimum
 and maximum. For image data, it supports image count, failure count, and
-pixel-intensity histograms. Existing statistics selections declared in a
-script or README can also be preserved.
+pixel-intensity histograms. You can specify the statistics in your request
+or name a settings file or script that provides them.
 
 How to Request a Federated Statistics Job
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Open the sample data directory in the coding agent. Identify the per-site data
 or flat source data, the site count when it cannot be inferred, and any
-required statistics. When no statistics are named, the skill reports and
-applies its supported defaults. For example:
+required statistics. When neither your request nor a designated file specifies
+statistics, the skill reports and applies its supported defaults. For example:
 
 .. code-block:: text
 

@@ -3,16 +3,32 @@
 Use this reference when choosing generated source layout, export locations,
 simulation workspaces, and validation output locations.
 
+## Before Writing
+
+Tell the user which source files and output directories the conversion will
+create or update before editing files or running commands that write to disk.
+Include the destination for simulator workspaces, exports, logs, and results
+that the workflow will produce. Use the source and runtime roots selected below
+for writes covered by the request. If a write falls outside the requested scope,
+choose an authorized destination or obtain the user's approval before proceeding.
+
+Resolve each destination under its selected root before writing. Avoid symlinks
+below that root and reject paths that escape it. Check the effective simulator
+workspace, including any `NVFLARE_SIMULATOR_WORKSPACE_ROOT` override, and the
+export destination before running the job. The host enforces filesystem
+permissions and sandbox boundaries.
+
+Preserve existing non-generated files unless the user explicitly requested the
+specific overwrite. Preserve user edits to generated files on reruns. Use a
+fresh destination for conflicting artifacts, or use atomic replacement for
+authorized updates when the editing tool supports it.
+
 ## Runtime Root
 
 Generated source (`client.py`, `job.py`, `model.py`, `aggregators.py`) may sit
 beside the training source. Simulator workspaces, exports, models, and logs go
 to a host-provided runtime directory or one simple temporary directory (for
 example `tempfile.mkdtemp()`). Report the exact paths in the final answer.
-
-Filesystem hardening — per-user permission modes, ownership or symlink audits,
-run manifests, and randomized directory hierarchies — is owned by the agent
-host, not enforced by the skill. Do not construct these rituals.
 
 ## Generated Source Layout
 

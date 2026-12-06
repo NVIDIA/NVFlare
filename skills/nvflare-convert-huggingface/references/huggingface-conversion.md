@@ -35,8 +35,9 @@ path behind an entry point that passes `federated=False` explicitly.
 When the source has no valid evaluation dataset or metric and neither per-round
 evaluation nor best-model selection is requested, adapt the asset with
 `evaluate_before_train=False` and `key_metric=""` so model selection is disabled.
-Do not omit `key_metric`: `FedAvgRecipe` otherwise activates its documented
-default selector. See the Best-Model Metric section of
+For a Trainer factory, pass the adapted `build_trainer` to `main()` and preserve
+the factory's constructor, dataset setup, and training arguments.
+`FedAvgRecipe` activates its default selector when `key_metric` is omitted. See the Best-Model Metric section of
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
 
 Import the Client API as `import nvflare.client.hf as flare`, as the asset does,
@@ -67,10 +68,12 @@ global parameters, and sends the result from rank 0.
   1. user-requested local steps become generated `TrainingArguments.max_steps`;
   2. user-requested local epochs become generated
      `TrainingArguments.num_train_epochs`, with a conflicting positive
-     `max_steps` cleared because Hugging Face gives steps precedence;
+     `max_steps` set to `-1` because Hugging Face gives positive steps precedence;
   3. when the user explicitly asks to preserve the source budget, leave its
      positive `max_steps` or `num_train_epochs` unchanged;
   4. otherwise use the bounded generated default `max_steps=10` and report it.
+- For an epoch request on a length-less iterable dataset, obtain a steps
+  budget from the user or report the blocker.
 - Let `flare.patch(trainer)` infer that Trainer budget. Do not also pass the same
   value through patch `local_steps` or `local_epochs`; that duplicate expression
   is misleading even though the patch option owns the runtime budget. Use a
@@ -107,6 +110,12 @@ PyTorch fast path: `FedAvgRecipe(...)`, explicit importable model config,
 `class_path` is the public recipe key; `path` is the normalized key in exported
 job configuration. Do not inspect `PTModel`, persistors, class loaders, or
 Recipe source to reconcile those representations.
+
+Before copying, tell the user which local files will be created or updated and
+show their exact destination paths. Copying to an existing filename can overwrite
+it. Review each destination and preserve user edits when adapting project files.
+If filenames still conflict, use a clean writable directory. Follow the shared
+output guidance named in `SKILL.md` for any explicitly requested overwrite.
 
 Copy the adapted `job.py`, `client.py`, and `server_model.py` into the same
 writable source directory as packaged project-local modules such as `model.py`.
@@ -147,11 +156,15 @@ single-topology-owner rule from
 for ordinary generated partitions, and derive their indices from the initialized
 `site-N` name.
 Follow the shared construction reference's client-argument transport rule.
-`train_args` is not necessarily shell parsed: use unquoted whitespace-free
-tokens for the default in-process executor, and use shell quoting only for a
-documented POSIX-tokenizing launcher. Ask or fail closed when a required value
-cannot be represented by the selected public argument surface. Do not probe
+For in-process execution, use unquoted whitespace-free tokens in a legacy
+`train_args` string. Use a pre-tokenized argument list when the recipe supports
+it and a value contains whitespace. Reserve shell quoting for a documented
+POSIX-tokenizing launcher. Ask or fail closed when the selected public argument
+surface cannot represent a required value. Do not probe
 internal command-splitting helpers.
+
+User-facing explanations and reports follow the user's language and locale
+preferences. Keep command syntax and argument values unchanged.
 
 `train_script` names the primary client entry point in the runtime config; it
 does not provide a separate source root for caller-cwd-independent packaging.
@@ -178,7 +191,44 @@ another export. Installed NVFLARE, framework, and third-party class paths stay
 runtime dependencies validated through requirements installation plus
 import/preflight checks.
 
+## Step-Weighted Custom Aggregation
+
+For an explicit custom step-weighted FedAvg request, copy
+`../../nvflare-shared/assets/aggregator.py` as `aggregators.py` beside the
+generated job. Keep the Hugging Face patch as the round exchange owner. The
+patch normally weights by estimated samples or by observed input tokens.
+Set `weight_by_optimizer_steps=True` in the generated client's entry-point
+call to the template's `main()` for this aggregator. Register its callback before
+`flare.patch(trainer)` so the callback records the Trainer's `global_step`
+delta for the current round under `MetaKey.NUM_STEPS_CURRENT_ROUND` on the
+unwrapped model's `__fl_meta__` before the patch sends the update. This also
+works when Trainer resumes a cumulative step count from a checkpoint.
+
+Confirm `aggregator`, `aggregator_data_kind`, and `params_transfer_type` with
+`nvflare recipe show fedavg-pt --format json`. For full-model exchange, pass
+`WeightedAggregator()`, `DataKind.WEIGHTS` from `nvflare.apis.dxo`, and
+`TransferType.FULL` from `nvflare.client.config` through `recipe_options` in
+the generated job's actual `main()` call to `build_recipe()`. Explicitly
+package `aggregators.py` with `recipe.add_server_file(str(SOURCE_DIR / "aggregators.py"))`
+before returning the constructed recipe.
+
+Construct the generated job with those options before simulation. Exercise
+the adapted class with two synthetic `FLModel` updates. Parameters of `2` and
+`8` with `1` and `3` completed optimizer steps produce `6.5`. For the same
+updates, metrics `loss=2.0` and `loss=1.0` produce `1.25`, and a boolean metric
+of `True` and `False` produces `0.25`. In a second round, omit metrics from one
+client and verify the warning and an absent aggregate metrics payload. Verify
+the client sends the same weight for equal step counts with different batch
+sizes, including across resumed rounds. Record which checks ran and cite the
+recipe and round evidence from the selected validation path.
+
 ## Data And Model Selection
+
+For a model built from an in-code configuration, adapt the server model and
+client to use that factory and its actual constructor arguments. Omit the
+template's model-path option from the job and client when the source requires
+no checkpoint or tokenizer path. Run snapshot preflight only for artifacts
+the source actually uses.
 
 Follow `../../nvflare-shared/references/site-data-and-paths.md` when generated
 site partitions, relative-path resolution, or per-site data locations are
@@ -193,12 +243,14 @@ become `eval_accuracy`; when that is the returned client key, configure the
 server with `key_metric="eval_accuracy"` and report the mapping from source
 metric name to server metric key.
 
-`FedAvgRecipe` does not expose a lower-is-better direction flag, so the shared
-rule in `../../nvflare-shared/references/pytorch-family-recipe-construction.md`
-applies unchanged: when best-model selection is requested, every
-lower-is-better metric is delivered as an explicitly negated companion and
-selected by that key. This holds for loss exactly as it does for any other
-metric.
+The shared rule in
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`
+applies unchanged. When `recipe show` exposes `key_metric_mode`, select the
+delivered lower-is-better key with `key_metric_mode="min"`. For example, keep
+`key_metric="eval_wer"` or `key_metric="eval_loss"` with that mode.
+
+When the selected recipe lacks direction control, preserve the source metric
+and use a negated companion for selection.
 
 - For a metric returned by `compute_metrics`, preserve the original and add the
   negated companion in the same dict — `{"wer": wer, "neg_wer": -wer}` — then

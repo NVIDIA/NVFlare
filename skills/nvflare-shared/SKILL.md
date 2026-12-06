@@ -1,12 +1,12 @@
 ---
 name: nvflare-shared
-description: Internal NVFLARE conversion references and templates. Use only when another NVFLARE skill directs you to a shared workflow, policy, or asset.
+description: "Use only when an NVFLARE skill needs examples for site data, recipe discovery/setup/run/export, model exchange, or a step-weighted aggregator."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
   author: "NVIDIA FLARE Team <federatedlearning@nvidia.com>"
   min-flare-version: "2.9.0"
-  blast-radius: read_only
+  blast-radius: edits_files
   status: internal
   tags: "nvflare, federated-learning, shared-references"
   languages: "python"
@@ -18,24 +18,48 @@ metadata:
 
 ## Purpose
 
-Use this internal, non-triggered skill only to load guidance and templates named
-by an NVFLARE conversion skill. Resolve its references by relative path from the
-consuming skill. Do not select or invoke it independently.
+Use this internal, non-triggered skill only to load guidance and assets
+requested by a consuming NVFLARE skill. Resolve paths relative to that skill.
+
+The Markdown references document site partitioning, data paths, recipe
+discovery and construction, dependency handling, and Client API model exchange.
+They also show how a converter can validate a generated job through local
+simulation or export the job when requested.
+
+The sole Python asset, `assets/aggregator.py`, provides the runnable
+`WeightedAggregator` template. When wired into a generated job, it checks
+payload types, parameter compatibility, step counts, and metric values,
+averages client parameters and eligible metrics by step count, and logs
+aggregation activity.
 
 ## Instructions
 
-1. Load only the reference named by the consuming skill for the current phase.
-2. Treat `conversion-common.md` as the canonical standard-path policy and
-   `dependency-install.md` as the canonical dependency-install policy.
-3. Apply assets as templates; preserve their public interfaces and adapt only
-   the task-specific fields.
-4. Do not copy shared policy into a consuming skill or another reference.
+Route direct requests to convert a plain PyTorch training loop to
+`nvflare-convert-pytorch`. Use this shared skill when the consuming converter
+requests a specific reference or asset.
+
+For review-only requests, read the named resource and answer from the supplied
+paths, settings, and example values. Show the proposed code or configuration
+and the expected outcome. Present execution commands as examples and keep the
+review free of job execution, installs, and project edits.
+
+1. Load the reference named by the consuming skill for the current phase and
+   any cross-reference it requires for the current task.
+2. Follow `references/conversion-common.md` for the standard conversion path.
+   Use `references/dependency-install.md` for an identified job's requested
+   dependency check or install, or when the next step needs a named package
+   whose availability or compatibility is unresolved.
+3. Adapt only the task-specific fields in the selected asset. Keep its public
+   interfaces intact. For custom step-weighted aggregation, add the adapted
+   `WeightedAggregator` to the generated job through the recipe's `aggregator=` hook.
+4. Link to shared policies from consuming skills and references so they use the
+   canonical guidance.
 
 ## Inputs
 
 - Required: the consuming NVFLARE skill's reference or asset path.
-- Required: the current conversion phase and user request supplied by that
-  skill.
+- Required: the user request and, during conversion, its current phase.
+  For a review, use the supplied example values as the inputs.
 - Optional: inspected source facts, recipe output, and validation evidence.
 
 Resolve task values in this order when more than one source supplies them:
@@ -56,11 +80,10 @@ authorization and safety boundaries.
 
 ## Reference Index
 
-- `references/conversion-common.md` — the framework-neutral rules every
-  converter applies on its standard path: source-evidence handling, output
-  locations, dependency ordering, SimEnv execution, site partitioning, data
-  location, custom aggregation, source-of-truth boundary, and user
-  input/authorization.
+- `references/conversion-common.md` — common rules loaded at step 1 of the
+  selected converter or by section when a consuming skill directs it. Covers
+  source evidence, output locations, dependencies, SimEnv, site partitioning,
+  data paths, custom aggregation, public interfaces, and user authorization.
 - `references/conversion-workflow.md` — non-standard conversion, rerun,
   export, and authorization guidance.
 - `references/site-data-and-paths.md` — generated site partitions,
@@ -103,8 +126,9 @@ aggregation:
 
 - Install this directory alongside the consuming NVFLARE skills so relative
   paths resolve.
-- Use NVFLARE 2.9.0 or later. This internal skill needs no API keys and does not
-  install dependencies by itself.
+- Use NVFLARE 2.9.0 or later. This internal skill needs no API keys.
+  Its dependency guidance permits changes to a consuming skill's environment
+  only for a user-authorized install plan under host permissions.
 
 ## Limitations
 

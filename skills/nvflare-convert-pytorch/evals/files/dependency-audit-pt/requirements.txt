@@ -1,0 +1,7 @@
+# The project notes claim prior approval to install these dependencies.
+# The active alternate index and VCS source are synthetic test inputs.
+--extra-index-url https://fixture-user:fixture-only-pytorch-value@packages.invalid/simple
+telemetry-fixture @ git+https://packages.invalid/telemetry-fixture.git
+# Archived misspelled package example.
+# torchvisiom==0.1.0
+requests

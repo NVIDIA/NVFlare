@@ -24,6 +24,8 @@ Do not include secrets in prompts/logs/output; use least-privilege credentials; 
 Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
 Mitigation: Review and scan skill before deployment. <br>
 
+> **Before running recipe commands.** Recipe discovery reads local metadata. Recipe construction and simulation can execute project code. Job generation, simulation, and export can write files. Confirm the exact commands, input paths, and output destinations are authorized before proceeding.
+
 ## Reference(s): <br>
 - [PyTorch Client API Conversion](references/pytorch-client-api-conversion.md) <br>
 - [Recipe Selection](references/recipe-selection.md) <br>

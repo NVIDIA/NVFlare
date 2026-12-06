@@ -35,7 +35,9 @@ Mitigation: Review and scan skill before deployment. <br>
 **Output Type(s):** [Code, Files, Shell commands] <br>
 **Output Format:** [Python source files and NVFLARE job configuration] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [None] <br>
+**Other Properties Related to Output:** Running the generated scripts executes local project
+code and can write job configuration, logs, checkpoints, and results to disk.
+Review commands and output paths before executing or overwriting files. <br>
 
 ## Evaluation Agents Used: <br>
 - Claude Code (`aws/anthropic/bedrock-claude-opus-4-8`) <br>

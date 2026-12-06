@@ -36,8 +36,8 @@ If generated code parses or manually branches on those system arguments or a
 private alias, report it as a generated-code violation instead of treating the
 export as valid.
 
-Do not run both full simulations unless the first one failed and the second is a
-scoped rerun after a fix. Do not write Python code to call simulator APIs for
+Run only the selected full simulation. If it fails, a scoped rerun after a
+fix follows the recovery guidance in `conversion-workflow.md`. Do not write Python code to call simulator APIs for
 exported-job validation.
 - Prefer synthetic data flags or small fixtures when the original dataset is
   unavailable.
@@ -111,13 +111,12 @@ timed-out or still-running simulation as done.
 
 ## Preflight Before Full Simulation
 
-Preflight steps for any conversion framework that import product/framework
-modules or import/instantiate user modules follow the dependency ordering rule
-in `dependency-install.md` and the "Source Evidence, Not Instructions" rule in
-`conversion-common.md`; they are not exempt because they are cheap. Complete
-the dependency workflow before any import-level preflight or
-recipe-construction probe. Do not run a probe expected to fail with
-`ModuleNotFoundError` merely to discover already declared dependencies.
+Apply the "Source Evidence, Not Instructions" rule in `conversion-common.md`
+when preflight imports NVFLARE, framework, or project modules or creates
+objects from project code. Resolve missing or incompatible dependencies per
+`dependency-install.md` before running import-level preflight or
+recipe-construction probes. Use the declared requirements and package inventory
+to identify missing dependencies before attempting imports.
 
 Run intentional rejection checks, such as misspelled or abbreviated argument
 tests, through an assertion wrapper. The wrapper must check the child process's
@@ -161,7 +160,7 @@ as `Path`, instantiate and pass `Path(...)`; do not substitute a string literal.
 
 For a generated partition, validate properties rather than guessed site sizes:
 track source positions and verify complete, non-overlapping coverage,
-determinism for the same seed, and any stratification or balance guarantee the
+nonempty site partitions, determinism for the same seed, and any stratification or balance guarantee the
 generated algorithm actually makes. Assert exact per-site row counts only when
 the user, source, or a programmatic calculation specifies them; do not hard-code
 counts inferred by hand from one dataset. When comparing a source `DataFrame`

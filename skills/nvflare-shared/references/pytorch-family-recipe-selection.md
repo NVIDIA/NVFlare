@@ -10,9 +10,20 @@ site-role requirements.
 
 ## Discover Recipes
 
-Run the local recipe catalog before creating or updating `job.py`:
+> **Local execution and file changes.** `nvflare recipe list` and `nvflare recipe show` execute in the user's selected NVFLARE environment and read its installed recipe catalog. Generating the selected job creates or updates `job.py` on disk.
+
+Before discovery, show the user the planned commands and target environment.
+Before generating the job, name the exact `job.py` path and describe the
+proposed changes. Confirm that the commands and writes are within the user's
+authorized scope. Obtain confirmation before any additional command or file
+write outside that scope. Review and show the `job.py` diff before executing
+the generated code.
+
+List PyTorch recipes from the installed NVFLARE catalog to choose a candidate
+for the converted `job.py`.
 
 ```bash
+# Recipe discovery example for the converter using the installed NVFLARE CLI.
 nvflare recipe list --framework pytorch --format json
 ```
 
@@ -23,6 +34,7 @@ privacy-compatibility metadata, and optional dependencies.
 After selecting a candidate recipe, inspect its parameters:
 
 ```bash
+# Recipe inspection example for the converter. JSON is the CLI output format.
 nvflare recipe show <recipe-name> --format json
 ```
 
@@ -38,8 +50,9 @@ top-level import. For `fedavg-pt`, import
 
 ## Quick Algorithm Guide
 
-If the user does not know which FL algorithm they need, explain the choices in
-plain language before editing `job.py`:
+If the user is unsure which FL algorithm to use, explain the choices before
+editing `job.py`. Match the user's preferred language and level of technical
+detail.
 
 - FedAvg: the default starting point for most horizontal FL jobs. Each site
   trains locally, sends model weights or updates, and the server averages them.

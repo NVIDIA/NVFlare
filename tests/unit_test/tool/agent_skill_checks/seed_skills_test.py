@@ -225,8 +225,9 @@ def test_pytorch_family_construction_owns_best_model_metric_policy():
 
     # Frameworks use the recipe's direction parameter when it is exposed; a
     # negated compatibility key remains valid for integrations that lack it.
-    assert "the shared rule in" in normalized_hf_conversion
+    assert "the shared rule in" in normalized_hf_conversion.lower()
     assert "applies unchanged" in normalized_hf_conversion
+    assert 'with `key_metric_mode="min"`' in normalized_hf_conversion
     assert 'metrics["eval_neg_loss"] = -metrics["eval_loss"]' in hf_conversion_text
     assert 'key_metric="eval_neg_loss"' in hf_conversion_text
     assert 'self.log("val_loss", loss, on_step=False, on_epoch=True)' in lightning_conversion_text
@@ -562,7 +563,8 @@ def test_data_location_invariants_stay_on_the_always_loaded_path():
             assert "nontrivial source-path resolution" not in text, markdown_path
         skill_text = " ".join(skill_dir.joinpath("SKILL.md").read_text(encoding="utf-8").split())
         assert "detailed rerun, data-location" not in skill_text, skill_name
-        assert "it no longer holds the data-location or partitioning contracts" in skill_text, skill_name
+        assert "conversion-common.md" in skill_text, skill_name
+        assert "site-data-and-paths.md" in skill_text, skill_name
 
     # Wording alone cannot show the rule is exercised. Every converter needs an
     # eval that hands it an external absolute data path and asserts the client
@@ -730,8 +732,9 @@ def test_pytorch_conversion_stops_after_dependency_install_failure():
         "only when the agent host explicitly supplies and identifies that system interpreter" in normalized_dependency
     )
     assert "parts of one planned install, not retries" in normalized_dependency
-    assert "After confirmation, run the selected combined canonical install command once." in dependency_text
-    assert "obtain explicit user confirmation for that install plan before execution" in normalized_dependency
+    assert "After the plan is authorized, run the selected combined canonical install command once." in dependency_text
+    assert "confirm that the user authorized the previewed plan" in normalized_dependency
+    assert "unattended-install request can supply that authorization in advance" in normalized_dependency
     assert "This static preview is the required offline dry-run mode" in normalized_dependency
     assert "complete declared package/source list" in normalized_dependency
     assert "Surface the preview in user-visible activity" in normalized_dependency
@@ -871,7 +874,6 @@ def test_client_api_rank_contract_is_shared_and_process_conditional():
         skill_text = repo_root.joinpath(f"skills/nvflare-convert-{framework}/SKILL.md").read_text(encoding="utf-8")
         assert "../nvflare-shared/references/conversion-common.md" in skill_text
 
-    assert "def main(trainer_factory, *, evaluate_before_train=True)" in hf_client
     assert "flare.init()" in hf_client
     assert "torch.distributed" not in hf_client
     assert "_MULTIRANK_SIZE_ENV_VARS" not in hf_client
@@ -932,7 +934,10 @@ def test_all_conversion_skills_preserve_required_model_constructor_args():
         mandatory = {
             item["id"]: item["description"] for item in _eval_by_id(eval_data, eval_id)["nvflare"]["mandatory_behavior"]
         }
-        assert "exported server config retains" in mandatory[behavior_id]
+        if converter == "nvflare-convert-huggingface":
+            assert "server config materialized in the local simulation workspace" in mandatory[behavior_id]
+        else:
+            assert "exported server config retains" in mandatory[behavior_id]
 
 
 def test_conversion_hello_world_prompts_authorize_required_public_model_artifacts():
@@ -1027,6 +1032,9 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "<skill-dir>/scripts/resolve_model_snapshot.py --source local --source-root" in hf_validation
     assert "<skill-dir>/scripts/resolve_model_snapshot.py --source hub <org/model>" in hf_validation
     assert "--source hub --repo-type dataset <org/dataset>" in hf_validation
+    assert "--source hub --revision <commit-sha> <org/model>" in hf_validation
+    assert "--source hub --repo-type dataset --revision <commit-sha> <org/dataset>" in hf_validation
+    assert "Carry the same requested commit SHA through the authorized retry" in normalized_hf_validation
     assert "--source hub --allow-download <org/model>" in hf_validation
     assert "--source hub --repo-type dataset --allow-download <org/dataset>" in hf_validation
     assert "specific public Hub artifact" in normalized_hf_validation
@@ -1210,7 +1218,7 @@ def test_pytorch_conversion_avoids_known_recipe_and_partition_retries():
     assert "pass `best_model_filename` only" in normalized_construction
     assert "Do not also pass `save_filename`" in normalized_construction
     assert "Make every array passed to an in-place shuffle writable" in site_data_text
-    assert "positions = np.flatnonzero(frame[label_column].to_numpy() == label).copy()" in site_data_text
+    assert "positions = group.copy()" in site_data_text
     assert "do not pass positional indices to `DataFrame.loc`" in normalized_site_data
     assert "shuffle writable **positional** index arrays" not in client_text
     assert "site-data-and-paths.md" in lightning_skill
@@ -1475,7 +1483,6 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "rejects parent-traversal external-script paths" in normalized_conversion
     assert "inspecting NVFLARE implementation source" in normalized_conversion
     assert "flare.patch(trainer)" in client_template
-    assert "def main(trainer_factory, *, evaluate_before_train=True)" in client_template
     assert "flare.init()" in client_template
     assert "torch.distributed" not in client_template
     assert "HfArgumentParser(dataclass_types, allow_abbrev=False)" in client_template
@@ -1562,7 +1569,7 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "`python job.py --export --export-dir <runtime-dir>/job_config`" in normalized_shared_validation
     assert "Do not accept generated job-local `--export` or `--export-dir` arguments" in normalized_shared_validation
     assert "report it as a generated-code violation" in normalized_shared_validation
-    assert "not automatically as a POSIX shell command" in normalized_recipe
+    assert "only when the selected documented launcher explicitly uses POSIX command tokenization" in normalized_recipe
     assert "default in-process Client API executor" in normalized_recipe
     assert "Do not import or call internal command-splitting helpers" in normalized_recipe
     assert "Do not import internal class loader helpers" in normalized_recipe

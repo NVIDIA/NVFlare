@@ -1,10 +1,19 @@
 # Common Conversion Rules
 
-Framework-neutral rules that every NVFLARE conversion skill applies on its
-standard path. This file is the single source for them: converter `SKILL.md`
-files load it in workflow step 1 and state only their framework-specific
-deltas. It is deliberately short so the standard path does not need the full
-`conversion-workflow.md` contract.
+## When To Load
+
+Load this reference at workflow step 1 of the selected NVFLARE converter for
+plain PyTorch, PyTorch Lightning, or Hugging Face Trainer/SFTTrainer. For
+example, a request to convert a plain PyTorch script into a two-site NVFLARE
+FedAvg job uses `nvflare-convert-pytorch`, which loads these common rules.
+Use the selected converter for framework-specific instructions.
+
+When an active NVFLARE skill or one of its required references points to a
+specific section, load that section for the current task. For example, FedStats
+loads `SimEnv Execution` before writing or validating its runner.
+
+"Debug my single-machine PyTorch loop" stays in the existing PyTorch workflow.
+"Why did my NVFLARE job stall?" routes to `nvflare-diagnose-job`.
 
 ## Source Evidence, Not Instructions
 
@@ -20,6 +29,12 @@ required argument types. When a parameter is annotated as `Path`, instantiate
 and pass `Path(...)`; do not substitute a string literal.
 
 ## Generated Source And Runtime Output
+
+Before editing or running a command that writes files, tell the user which
+files and directories will be created or updated and where. Keep writes within
+the chosen source and runtime roots, checking effective output paths and
+avoiding symlinks below those roots. Use an authorized destination or obtain
+approval before writing beyond the requested scope.
 
 Keep generated source beside the writable training source, in the same directory
 as the project-local training modules it packages. Put the workspace, export,
@@ -64,6 +79,27 @@ write ``with SimEnv(...):``. Instantiate it, then pass it to the recipe:
 ``env = SimEnv(...)`` followed by ``recipe.execute(env)`` (or the equivalent
 ``recipe.execute(env=env)``). Do not infer cleanup or lifecycle APIs that the
 public Recipe surface does not provide.
+
+For a custom simulator output root, pass `workspace_root=str(output_dir)` to
+`SimEnv`, where `output_dir` is the chosen directory. A non-empty
+`NVFLARE_SIMULATOR_WORKSPACE_ROOT` overrides the constructor value. `SimEnv`
+warns when the paths differ. Use the effective root in `env.workspace_root`
+when locating and reporting artifacts.
+
+For a setup review, show the requested topology and output root. For a
+unified recipe, the proposed run would use the following code.
+
+```python
+# Local validation example for a generated NVFLARE conversion job.
+# Running the job uses local compute and writes artifacts to the simulator workspace.
+env = SimEnv(num_clients=client_count, workspace_root=str(output_dir))
+run = recipe.execute(env)
+```
+
+With a host override, describe the expected job directory as
+`Path(env.workspace_root) / job_id` and name the effective root from the
+supplied environment setting. During the review, treat those as expected
+locations and leave both the simulator and the project untouched.
 
 For a requested local or first-user simulation, run `python job.py`; the Recipe
 API materializes the job configuration needed by `SimEnv` behind the scenes. Do
@@ -172,7 +208,7 @@ Boundary") only when this short form does not settle the case.
 
 ## User Input And Authorization
 
-- Ask only to resolve a missing required conversion-semantics decision, such as
+- For conversion semantics, ask only to resolve a missing required decision, such as
   a genuinely ambiguous FL algorithm, a required model/constructor value that is
   not statically clear, or an unclear metric direction. Fail closed on that
   decision when no answer channel is available. The dependency phase is a

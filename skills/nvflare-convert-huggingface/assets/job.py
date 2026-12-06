@@ -1,7 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Standard Hugging Face Trainer FedAvg job template.
+"""Runnable Hugging Face Trainer FedAvg job template for local validation.
+
+This is the local simulation component of the conversion workflow. It
+packages the adapted Trainer client and server model templates. Supply local
+artifacts resolved by the separate snapshot preflight before launching it.
+
+Running this file by default starts a local simulation and retains its job
+configuration, logs, and results on disk. If ``--workspace_root`` is omitted, the job creates a private
+``nvflare-hf-trainer-*`` directory under the system temporary directory. A
+non-empty ``NVFLARE_SIMULATOR_WORKSPACE_ROOT``
+takes precedence for the effective workspace root. The job prints the path to
+the retained results under the job ID in that root.
+
+Recipe construction temporarily changes the process working directory to the
+job directory so relative files can be packaged. The original working directory
+is restored on success or failure.
 
 Copy this file beside ``client.py``, ``server_model.py``, and packaged
 project-local modules such as ``model.py``. Adapt the client argument names and
@@ -16,6 +31,7 @@ with parent traversal paths.
 import argparse
 import math
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from numbers import Integral, Real
@@ -42,7 +58,7 @@ def resolve_source_local_path(value: str | Path, *, source_root: str | Path) -> 
 
 @contextmanager
 def _source_directory():
-    """Resolve Recipe resources beside this job without retaining a cwd change."""
+    """Use the job directory for relative files and restore the caller's working directory on exit."""
     original_cwd = Path.cwd()
     os.chdir(SOURCE_DIR)
     try:
@@ -52,17 +68,19 @@ def _source_directory():
 
 
 def _simulation_workspace(workspace_root):
-    """Return an explicit workspace or a private one that preserves run results."""
+    """Use the supplied workspace or create a private temporary directory.
+
+    Retain the default directory on disk after the simulation for result inspection.
+    """
     if workspace_root is not None:
         return workspace_root
-    return Path(tempfile.mkdtemp(prefix="nvflare-hf-trainer-"))
-
-
-def _token(value, name: str) -> str:
-    text = str(value)
-    if not text or any(char.isspace() for char in text):
-        raise ValueError(f"{name} must be a non-empty whitespace-free value")
-    return text
+    workspace = Path(tempfile.mkdtemp(prefix="nvflare-hf-trainer-"))
+    print(
+        f"Created temporary simulation workspace {workspace}. The directory and its files will be retained after the run.",
+        file=sys.stderr,
+        flush=True,
+    )
+    return workspace
 
 
 def _positive_int_arg(value: str) -> int:
@@ -92,8 +110,11 @@ def build_train_args(
     max_steps: int | None = None,
     num_train_epochs: float | None = None,
     preserve_source_budget: bool = False,
-) -> str:
+) -> str | list[str]:
     """Build arguments consumed by the generated client's strict parser."""
+    model_arg = str(model_name_or_path)
+    if not model_arg.strip():
+        raise ValueError("model_name_or_path must be non-empty")
     if preserve_source_budget and (max_steps is not None or num_train_epochs is not None):
         raise ValueError("preserve_source_budget cannot be combined with max_steps or num_train_epochs")
     if max_steps is not None and num_train_epochs is not None:
@@ -110,7 +131,7 @@ def build_train_args(
 
     args = [
         "--model_name_or_path",
-        _token(model_name_or_path, "model_name_or_path"),
+        model_arg,
         "--num_clients",
         str(num_clients),
     ]
@@ -120,7 +141,9 @@ def build_train_args(
         if max_steps is not None:
             args.extend(("--max_steps", str(max_steps)))
         else:
-            args.extend(("--num_train_epochs", str(num_train_epochs)))
+            args.extend(("--num_train_epochs", str(num_train_epochs), "--max_steps", "-1"))
+    if any(char.isspace() for char in model_arg):
+        return args
     return " ".join(args)
 
 
@@ -195,21 +218,29 @@ def build_sim_env(
         )
 
     clients = list(per_site_config)
+    if not clients or len(clients) != num_clients:
+        raise ValueError(f"Inconsistent number of clients: expected {num_clients} named sites, got {len(clients)}")
     return SimEnv(
-        num_clients=num_clients,
         clients=clients,
         workspace_root=str(workspace_root),
     )
 
 
 def main():
+    """Execute the generated job and report where it wrote its artifacts."""
     # Importing the Recipe API before parsing lets it consume --export and
     # --export-dir; this parser owns only the generated job's local options.
-    parser = argparse.ArgumentParser(description="Hugging Face Trainer FedAvg job", allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run a local Hugging Face Trainer FedAvg simulation and retain its configuration, logs, and results "
+            "under --workspace_root or a private system temporary directory."
+        ),
+        allow_abbrev=False,
+    )
     parser.add_argument("--name", default="hf-trainer-fedavg")
     parser.add_argument("--model_name_or_path", required=True)
-    parser.add_argument("--num_clients", type=int, default=2)
-    parser.add_argument("--num_rounds", type=int, default=2)
+    parser.add_argument("--num_clients", type=_positive_int_arg, default=2)
+    parser.add_argument("--num_rounds", type=_positive_int_arg, default=2)
     budget = parser.add_mutually_exclusive_group()
     budget.add_argument("--max_steps", type=_positive_int_arg)
     budget.add_argument("--num_train_epochs", type=_positive_float_arg)
@@ -223,9 +254,17 @@ def main():
         "--workspace_root",
         type=Path,
         default=None,
-        help="simulation workspace; defaults to a new private temporary directory retained for result inspection",
+        help=(
+            "simulation workspace path. If omitted, the job creates a private directory under the system temporary "
+            "directory and retains it after the run for result inspection."
+        ),
     )
     args = parser.parse_args()
+
+    required_files = ("client.py", "server_model.py", "model.py")
+    missing_files = [name for name in required_files if not (SOURCE_DIR / name).is_file()]
+    if missing_files:
+        parser.error(f"prepare {', '.join(missing_files)} beside job.py before launching the job")
 
     recipe = build_recipe(
         name=args.name,
@@ -238,7 +277,14 @@ def main():
         key_metric=args.key_metric,
     )
     workspace_root = _simulation_workspace(args.workspace_root)
-    run = recipe.execute(build_sim_env(args.num_clients, workspace_root))
+    sim_env = build_sim_env(args.num_clients, workspace_root)
+    print(
+        f"Simulation workspace: {sim_env.workspace_root}. Local runs write and retain job configuration, logs, "
+        "and results there. Review these artifacts for site-derived information before sharing them.",
+        file=sys.stderr,
+        flush=True,
+    )
+    run = recipe.execute(sim_env)
     print("Job Status is:", run.get_status())
     print("Result can be found in:", run.get_result())
 

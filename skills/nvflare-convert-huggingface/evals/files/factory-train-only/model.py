@@ -12,10 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from transformers import AutoModelForSequenceClassification
-
-MODEL_NAME = "distilbert/distilbert-base-uncased"
+from transformers import DistilBertConfig, DistilBertForSequenceClassification
 
 
 def create_model():
-    return AutoModelForSequenceClassification.from_pretrained(MODEL_NAME, num_labels=2)
+    config = DistilBertConfig(
+        vocab_size=32,
+        max_position_embeddings=16,
+        n_layers=1,
+        n_heads=2,
+        dim=16,
+        hidden_dim=32,
+        num_labels=2,
+    )
+    return DistilBertForSequenceClassification(config)
