@@ -11,7 +11,8 @@ Before inspection, verify that `<path>` is the user-designated dataset directory
 Tell the user that the command walks that directory and may sample supported
 image headers. It prints the metadata below as JSON to stdout, which the host
 may capture in tool logs. Redact sensitive paths and identifiers when sharing
-inspection results or logs.
+inspection results or logs. If sizing a default histogram requires a separate
+readability check, disclose that it decodes site images locally.
 
 Before simulation, tell the user which NVFLARE workspace will hold the output.
 The simulator reads the site images and writes aggregate statistics JSON and
@@ -26,9 +27,10 @@ DICOM/NIfTI, where depth must come from the format-specific loader). For
 discovery extensions and swap `_load_image` for the preflighted loader.
 Select the image/tabular path from `dataset.modality` rather than re-deriving
 it; `counts_approximate:
-true` means the walk hit its file limit. Before deciding the bin cap, use a
-sufficiently bounded `--max-files` value to get a complete count or enumerate
-the supported image files in each site's configured directories. Datalist-JSON layouts may return `dataset: null`;
+true` means the walk hit its file limit. For histogram sizing, use a
+sufficiently bounded `--max-files` value or enumerate the supported image
+files in each site's configured directories to get a complete inventory.
+Datalist-JSON layouts may return `dataset: null`;
 read the datalist as declared layout evidence in that case. Companion tabular
 metadata (a `labels.csv` beside the scans) keeps
 the dataset `image` and appears per site as `tabular_companions`: mention
@@ -88,12 +90,14 @@ statistic_configs = {
   shared range can be established, report the missing range before running.
   An explicit range from the user or a user-designated settings file takes
   precedence.
-- The bin-cap cleanser compares bins to the site's *image count* (not pixel
-  count): bins must be under round(10% of effective count), so 20 bins
-  first passes at 206 readable images per site. Size the default bin count
-  using the dataset block's `site["image_files"]` — NOT `data_files`,
-  which also counts companion label files — against the smallest site,
-  and state the choice, exactly as in the tabular path.
+- Size the default bin count using the smallest verified readable image count
+  across sites. Use `site["image_files"]` for the inventory because it excludes
+  companion labels. Compute the effective count as `count - failure_count` from
+  a full decode with the histogram loader, as the image client does in
+  `initialize()`. With the default cleanser, bins must be strictly below
+  `round(effective_count * 10 / 100)`. For example, 206 discovered images with
+  one unreadable file allow at most 19 bins. Report the chosen bin count and
+  any site where the cap withholds a histogram.
 
 ## Loaders And Dependencies
 

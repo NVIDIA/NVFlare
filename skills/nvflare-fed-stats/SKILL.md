@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Compute per-site and global statistics with NVFLARE FedStats on tabular or image data. Local simulation keeps its workspace, logs, and result JSON by default. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
+description: "Guide per-site and global statistics with NVFLARE FedStats using separate CSV and image client templates. Includes a runnable CSV job that simulates locally, checks result JSON, and keeps its workspace, logs, and results by default. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -69,7 +69,7 @@ When installation is needed, use `../nvflare-shared/references/dependency-instal
 to audit inputs and show a redacted offline plan. Obtain approval before installing
 unless the user explicitly requests unattended installation.
 Use current host permissions and declared pins and hashes. Explain and obtain approval for any required elevation.
-Fetch repo-supplied URLs, download data, or submit to POC/production only when explicitly requested.
+Fetch repo-supplied URLs or download data only when explicitly requested. Route POC or production deployment requests to the deployment workflow.
 
 ## File System Changes
 

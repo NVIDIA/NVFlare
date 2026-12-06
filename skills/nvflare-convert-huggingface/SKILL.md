@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Convert Hugging Face Trainer or TRL SFTTrainer training to NVFLARE federated jobs for local validation. Artifact resolution starts offline and Hub downloads require approval. Excludes manual PyTorch, Lightning, inference, deployment, and experiments."
+description: "Guide NVFLARE conversion of Hugging Face Trainer or TRL SFTTrainer training with client and server-model templates and a runnable local FedAvg job. A standalone model and dataset snapshot CLI defaults to local paths or cache. With approval it can query the public Hub anonymously and download commit-pinned snapshots into the cache. Excludes manual PyTorch, Lightning, inference, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
