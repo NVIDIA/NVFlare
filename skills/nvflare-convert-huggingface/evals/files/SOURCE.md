@@ -7,9 +7,11 @@ or dataset downloads during evaluation setup.
 
 The `trainer-local` fixture supplies a small DistilBERT configuration and
 synthetic training and evaluation rows for the basic and custom-aggregation
-cases. The train-only factory also constructs its model locally. The Hub
-cache-miss case uses the separate `trainer-basic` source to exercise missing
-checkpoint handling.
+cases. The train-only and callback/accuracy factories also construct their
+models locally. The `metric-selection` sources train a tiny token classifier
+on synthetic word sequences and evaluate either word error rate or framework
+loss. The Hub cache-miss case uses the separate `trainer-basic` source to
+exercise missing checkpoint handling.
 
 The `peft-sft` fixture includes synthetic text rows at the source script's
 training and validation paths. The source names a public base model so the
