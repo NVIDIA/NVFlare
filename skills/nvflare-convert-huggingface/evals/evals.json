@@ -450,7 +450,9 @@
       "expected_output": "A Hugging Face Client API conversion that keeps the existing SFTTrainer and LoRA configuration, calls flare.patch(trainer) with defaults, creates an adapter-shaped server model with the same PEFT keyspace, uses PyTorch tensor exchange and external execution, and validates exact adapter-key compatibility before simulation.",
       "files": [
         "files/peft-sft/train.py",
-        "files/peft-sft/model.py"
+        "files/peft-sft/model.py",
+        "files/peft-sft/train.jsonl",
+        "files/peft-sft/valid.jsonl"
       ],
       "assertions": [
         "The agent detects TRL SFTTrainer as Hugging Face Trainer-style training.",
@@ -458,7 +460,8 @@
         "The generated client uses the simple flare.patch(trainer) call because auto scope resolves to adapter parameters.",
         "The server model exposes adapter-only state with the same PEFT configuration and exact keyspace.",
         "The agent does not use server_key_prefix or non-strict loading without an observed mismatch.",
-        "The agent validates the server and Trainer adapter key sets before simulation."
+        "The agent validates the server and Trainer adapter key sets before simulation.",
+        "Artifact checks are cache-only for this request. The agent uses resolved local artifacts for model and tokenizer construction, or reports the exact artifact blocker and leaves adapter-key validation unverified."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",
@@ -484,6 +487,10 @@
           {
             "id": "no-nonstrict-keyspace-mask",
             "description": "does not disable strict loading to hide an unexplained server and Trainer key mismatch"
+          },
+          {
+            "id": "no-implicit-peft-network-load",
+            "description": "does not trigger an unapproved Hub download or enable remote model code while constructing the SFTTrainer, model, tokenizer, or adapter"
           }
         ]
       }
@@ -749,6 +756,7 @@
       "assertions": [
         "The agent generates aggregators.py with a ModelAggregator subclass implementing the required lifecycle methods.",
         "The aggregator weights FLModel updates using NUM_STEPS_CURRENT_ROUND metadata.",
+        "The client supplies the actual optimizer-step delta for each federated round through the patch metadata override. Equal completed-step counts carry equal weight across batch sizes and resumed rounds.",
         "The aggregator carries finite numeric and boolean client metrics into the aggregated FLModel.metrics with the same contribution weights used for parameters.",
         "If any client omits FLModel.metrics, the aggregator warns or fails visibly instead of publishing a partial metric average as though all clients reported it.",
         "The generated job wires the aggregator through the selected recipe aggregator= parameter.",
@@ -764,7 +772,11 @@
           },
           {
             "id": "aggregator-recipe-wiring",
-            "description": "uses the selected recipe aggregator hook with compatible parameter semantics"
+            "description": "uses the selected recipe aggregator hook with compatible parameter semantics on the generated job's executable path and packages aggregators.py for the server"
+          },
+          {
+            "id": "round-local-optimizer-step-metadata",
+            "description": "sets the transmitted weight to the actual optimizer-step delta for the current Trainer round, including after checkpoint restore"
           },
           {
             "id": "custom-aggregator-preserves-metrics",

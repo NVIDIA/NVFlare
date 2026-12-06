@@ -262,6 +262,19 @@ on the selected simulation path.
   which each process records its launcher rank and product-resolved Client API
   rank, and the observed ranks are exactly `{0, 1}`.
 
+## Completion Checks
+
+Compare the generated files and validation results with the current request.
+Verify the source Trainer ownership, requested parameter scope, site count,
+training budget, source data paths, and evaluation or model-selection behavior.
+For an explicit custom aggregator, check the client step-count override, the
+recipe hook and packaged server module, and the synthetic parameter and metric
+checks in `huggingface-conversion.md`. For PEFT, record the actual adapter
+key, shape, and dtype comparison. For requested execution or export, verify
+the corresponding artifacts and terminal result from the selected path.
+List each required check that remains unverified with its blocker. Report the
+job as an unvalidated draft when any required validation check remains blocked.
+
 ## Report
 
 Report each preflight result separately from the simulator's terminal

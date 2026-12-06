@@ -85,7 +85,7 @@ before running the CLI checks.
    plus direct source reading using `references/huggingface-detection.md`.
    Before editing a new conversion, require `routing.recommended_skill` to be `nvflare-convert-huggingface`,
    `routing.reason` to be `clear_owner`, and a Trainer-bound `train()` call in the selected entrypoint.
-   Extract the facts listed in the detection reference through static source reading.
+   Hand off a manual PyTorch training owner to `nvflare-convert-pytorch` before recipe selection. Extract detection facts statically.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` for missing or incompatible dependencies. Report a blocker if the environment is unavailable.
    Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
    Defer model and dataset availability checks to the maintained resolver. If it cannot check a required artifact, follow the recovery and blocker guidance in `references/huggingface-validation.md`.
@@ -105,7 +105,8 @@ before running the CLI checks.
    sites genuinely differ. Load
    `../nvflare-shared/references/pytorch-family-recipe-selection.md` only for
    ambiguous, evaluation-only, or non-FedAvg requests.
-5. Convert with `references/huggingface-conversion.md`. If inspection found
+5. Convert with `references/huggingface-conversion.md`, including its Step-Weighted Custom Aggregation
+   section when the request weights client updates by local optimizer steps. If inspection found
    PEFT, DDP, checkpoint/restore overrides, auxiliary trainable models, or
    another non-default patch setting, load `references/huggingface-state-and-distributed.md`
    in this phase before adapting the client or server. Then adapt
@@ -113,9 +114,8 @@ before running the CLI checks.
    model, tokenizer/processor, datasets, collator, Trainer arguments,
    callbacks, and metrics. Apply the step-1 data-location rules to the client's
    data argument. Import the Client API as `import nvflare.client.hf as flare`,
-   so `flare.init()`,
-   `flare.patch()`, and `flare.is_running()` resolve to `nvflare.client.hf`. Keep
-   `flare.patch(trainer)` simple with inferred `params_scope="auto"` and encode
+   so `flare.init()`, `flare.patch()`, and `flare.is_running()` resolve to `nvflare.client.hf`.
+   Keep `flare.patch(trainer)` simple with inferred `params_scope="auto"` and encode
    one per-round budget in
    Trainer arguments: requested steps use `max_steps`, requested epochs use
    `num_train_epochs` and clear any positive source `max_steps` so the epoch
@@ -142,7 +142,7 @@ before running the CLI checks.
    rung. Inspect export/package evidence only for an exported final target.
    Exercise the maintained assets directly without inspecting NVFLARE implementation
    source, improvising Recipe API probes, or writing one-off AST programs.
-8. Report the recipe and validation results using the output format below.
+8. Report the recipe, the applicable completion checks in `references/huggingface-validation.md`, and any unverified requirements.
 
 ## Requirements
 
