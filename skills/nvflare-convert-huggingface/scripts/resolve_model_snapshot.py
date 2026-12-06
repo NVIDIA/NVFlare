@@ -34,7 +34,9 @@ Arguments
     for an alternate cache, and ``--revision`` for a requested cache ref.
     Use ``--allow-download`` after user approval. A supplied revision for a
     download must be a full commit SHA. An omitted revision uses the current
-    commit found by a Hub metadata lookup.
+    commit found by a Hub metadata lookup. This flag permits outbound requests
+    and writes to the selected Hub cache. Set ``HF_HUB_OFFLINE=1`` to disable
+    those requests even when the flag is present.
 
 Output
     Standard output contains one JSON object with ``status`` and
@@ -53,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -148,6 +151,11 @@ def resolve_model_snapshot(
 
     if source_root is not None:
         raise ValueError("source_root can only be used with source='local'")
+    offline = os.environ.get("HF_HUB_OFFLINE") or os.environ.get("TRANSFORMERS_OFFLINE", "")
+    if allow_download and offline.strip().upper() in {"1", "ON", "YES", "TRUE"}:
+        raise ValueError(
+            "--allow-download is blocked by Hugging Face offline mode (HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE)"
+        )
     if allow_download and revision is not None and not _COMMIT_SHA_RE.fullmatch(revision):
         raise ValueError("authorized Hub downloads require a 40-character commit SHA revision")
 
@@ -226,10 +234,10 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-download",
         action="store_true",
-        help="Enable anonymous Hub requests for an authorized public repository (default: offline)",
+        help="Allow anonymous outbound Hub requests and cache writes for an authorized public repository",
     )
     parser.add_argument("--revision", help="Hub revision for cache lookup or a full commit SHA for downloads")
-    parser.add_argument("--cache-dir", help="Optional Hugging Face cache directory")
+    parser.add_argument("--cache-dir", help="Hugging Face Hub cache directory (defaults to the Hub's configured cache)")
     parser.add_argument(
         "--repo-type",
         choices=("model", "dataset"),
@@ -241,6 +249,14 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _parse_args(argv)
+    if args.source == "hub" and args.allow_download:
+        cache = "the directory selected by --cache-dir" if args.cache_dir else "the configured Hugging Face Hub cache"
+        print(
+            "WARNING: --allow-download can make outbound requests to the Hugging Face Hub for commit lookup or "
+            f"snapshot download and may write files to {cache}.",
+            file=sys.stderr,
+            flush=True,
+        )
     result = resolve_model_snapshot(
         args.identifier,
         source=args.source,

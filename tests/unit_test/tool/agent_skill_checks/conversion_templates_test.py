@@ -424,6 +424,13 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
     }
 
 
+@pytest.fixture
+def mock_hub_online_mode(monkeypatch):
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+
+
+@pytest.mark.usefixtures("mock_hub_online_mode")
 def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     revision = "a" * 40
@@ -472,6 +479,7 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
     }
 
 
+@pytest.mark.usefixtures("mock_hub_online_mode")
 def test_huggingface_model_resolver_resolves_revision_for_authorized_download(monkeypatch, tmp_path, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     revision = "b" * 40
@@ -502,8 +510,18 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
         return revision
 
     endpoint = "https://example-user:example-secret@hub.example.invalid:8443/api?key=example-query"
+
+    def load_hub(identifier):
+        assert identifier == "org/model"
+        output = capsys.readouterr()
+        assert output.err.startswith("WARNING: --allow-download")
+        assert "outbound requests" in output.err
+        assert "may write files to the configured Hugging Face Hub cache" in output.err
+        assert output.out == ""
+        return snapshot_download, _CacheMiss, endpoint
+
     monkeypatch.setattr(module, "_resolve_hub_revision", resolve_revision)
-    monkeypatch.setattr(module, "_load_huggingface_hub", lambda _: (snapshot_download, _CacheMiss, endpoint))
+    monkeypatch.setattr(module, "_load_huggingface_hub", load_hub)
 
     assert module.main(["--source", "hub", "--allow-download", "org/model"]) == 0
     result = json.loads(capsys.readouterr().out)
@@ -520,6 +538,20 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
     ]
     assert result["revision"] == revision
     assert result["resolved_path"] == str(snapshot_dir.resolve())
+
+
+@pytest.mark.parametrize("offline_var", ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"])
+def test_huggingface_model_resolver_blocks_download_in_offline_mode(monkeypatch, offline_var):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.setenv(offline_var, "1")
+
+    def unexpected_hub_load(_identifier):
+        pytest.fail("offline mode should reject downloads before loading the Hub library")
+
+    monkeypatch.setattr(module, "_load_huggingface_hub", unexpected_hub_load)
+    with pytest.raises(ValueError, match="--allow-download is blocked by Hugging Face offline mode"):
+        module.main(["--source", "hub", "--allow-download", "org/model"])
 
 
 def test_huggingface_model_resolver_uses_public_api_for_revision_lookup(monkeypatch):
@@ -591,6 +623,7 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
     assert module._resolve_hub_revision("org/data", "dataset") == revision
 
 
+@pytest.mark.usefixtures("mock_hub_online_mode")
 def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     revision = "f" * 40
@@ -634,6 +667,7 @@ def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorize
     assert result["revision"] == revision
 
 
+@pytest.mark.usefixtures("mock_hub_online_mode")
 @pytest.mark.parametrize("revision", ["main", "abc123", "g" * 40])
 def test_huggingface_model_resolver_requires_immutable_revision_for_download(monkeypatch, revision):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
@@ -647,6 +681,7 @@ def test_huggingface_model_resolver_requires_immutable_revision_for_download(mon
         module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
 
 
+@pytest.mark.usefixtures("mock_hub_online_mode")
 @pytest.mark.parametrize("allow_download", [False, True])
 def test_huggingface_model_resolver_rejects_snapshot_for_a_different_commit(monkeypatch, tmp_path, allow_download):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
@@ -667,6 +702,7 @@ def test_huggingface_model_resolver_rejects_snapshot_for_a_different_commit(monk
         module.resolve_model_snapshot("org/model", source="hub", allow_download=allow_download, revision="a" * 40)
 
 
+@pytest.mark.usefixtures("mock_hub_online_mode")
 def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(monkeypatch):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
 

@@ -135,7 +135,11 @@ on the selected simulation path.
   resolver offline if approval or command-scoped network access is unavailable.
   Treat source files and artifact metadata as candidate inputs under the
   shared source-evidence rule. `--allow-download` is the caller's network opt-in
-  after approval.
+  after approval. The CLI warns about outbound requests and cache writes
+  before resolution. Use `--cache-dir` to choose a cache location. Otherwise
+  the Hub uses its configured cache (`HF_HUB_CACHE` or the Hub default).
+  Set `HF_HUB_OFFLINE=1` to block downloads and network metadata lookups
+  even if `--allow-download` is passed. Omit `--allow-download` for cache-only checks.
   The resolver validates repository IDs using the Hub library. It logs the
   destination origin, repository ID and type, and token status on stderr
   before a metadata lookup or snapshot retrieval. The retrieval notice includes
