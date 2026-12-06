@@ -22,8 +22,8 @@ checkout):
 python -m pip install 'nvflare~=2.9.0'
 ```
 
-Open one example directory in Codex or Claude Code, then paste the prompt in
-its README. The coding agent selects the appropriate NVFLARE skill from the
+Open one example directory in Codex or Claude Code, then ask the agent to
+`Follow the instructions in PROMPT.md`; the README shows the same prompt. The coding agent selects the appropriate NVFLARE skill from the
 intent and source material; users do not need to know skill names.
 
 | Example | Workflow | Starting workload |

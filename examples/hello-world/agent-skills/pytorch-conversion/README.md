@@ -32,6 +32,7 @@ npx skills add "<nvflare-repo>/skills" --skill '*' -a codex -a claude-code -y
 
 ```text
 pytorch-conversion/
+├── PROMPT.md               # prompt for the coding agent
 ├── README.md
 └── source/
     ├── data/
@@ -75,13 +76,20 @@ checkpoint before model exchange.
 
 ## Run Agent Conversion
 
-Open this directory in Codex or Claude Code and use this prompt:
+Open this directory in Codex or Claude Code and ask it to follow `PROMPT.md`:
+
+```text
+Follow the instructions in PROMPT.md
+```
+
+`PROMPT.md` contains this prompt, which you can also paste directly:
 
 ```text
 I have an existing PyTorch training project in ./source. Convert it to
-federated learning using FedAvg and validate it locally with 2 clients and 2 rounds of training. You may download any required
-public model artifacts, including tokenizer and configuration files, if they
-are not already cached. Proceed without asking for additional confirmation.
+federated learning using FedAvg and validate it locally with 2 clients and
+2 rounds of training. You may download any required public model artifacts,
+including tokenizer and configuration files, if they are not already cached.
+Proceed without asking for additional confirmation.
 ```
 
 ## Run the Starting Project
