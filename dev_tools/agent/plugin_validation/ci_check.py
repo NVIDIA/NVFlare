@@ -19,11 +19,13 @@ import hashlib
 import json
 import stat
 import zipfile
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
 from PIL import Image
+from pydantic_core import SchemaValidator, core_schema
 
 from ci.check_relative_doc_links import check_relative_doc_links
 from dev_tools.agent import package_plugin
@@ -32,6 +34,7 @@ from dev_tools.agent.skills.checks.lints import run_v1_lints
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_URL = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 SCHEMA_SHA256 = "0a4aad95ce337878ad38802ebf0daa3fde76abe3f65400c86bcbb1ec0b3ab883"
+LISTING_URL = SchemaValidator(core_schema.url_schema(strict=True, allowed_schemes=["https"], host_required=True))
 
 
 def require(condition, message):
@@ -42,6 +45,41 @@ def require(condition, message):
 def require_supported_fields(label, data, supported_fields):
     unsupported = sorted(data.keys() - supported_fields)
     require(not unsupported, f"Unsupported {label} fields: {', '.join(unsupported)}")
+
+
+def require_listing_text(data, field, limit=None):
+    value = data.get(field)
+    require(isinstance(value, str) and value.strip(), f"Missing listing text: {field}")
+    if limit is not None:
+        require(len(value) <= limit, f"Listing {field} exceeds {limit} characters")
+
+
+def require_listing_url(data, field, limit=None):
+    require_listing_text(data, field, limit)
+    try:
+        url = LISTING_URL.validate_python(data[field])
+    except ValueError:
+        raise ValueError(f"Listing {field} requires a valid HTTPS URL") from None
+    require(url.username is None and url.password is None, f"Listing {field} URL contains embedded credentials")
+
+
+def validate_listing_identity(manifest):
+    require_listing_text(manifest, "description", 4000)
+    author = manifest.get("author")
+    require(isinstance(author, dict), "Missing listing author")
+    # Cursor's author object supports only name and email.
+    require_supported_fields("author", author, {"name", "email"})
+    require_listing_text(author, "name", 120)
+    if "email" in author:
+        require_listing_text(author, "email", 320)
+        try:
+            Address(addr_spec=author["email"])
+        except (HeaderParseError, ValueError) as exc:
+            raise ValueError("Listing author.email requires an email address") from exc
+    require_listing_url(manifest, "homepage", 2048)
+    # Claude's directory drops non-HTTPS source links from the listing.
+    require_listing_url(manifest, "repository")
+    require(len(manifest["keywords"]) <= 25, "Listing keywords must contain at most 25 entries")
 
 
 def load_schema(schema_path):
@@ -55,37 +93,40 @@ def load_schema(schema_path):
 
 def validate_png_icon(icon, min_side, max_side, max_bytes):
     require(0 < icon.stat().st_size <= max_bytes, f"{icon.name} must be at most {max_bytes} bytes")
-    with Image.open(icon, formats=["PNG"]) as image:
+    with icon.open("rb") as stream, Image.open(stream, formats=["PNG"]) as image:
         require(
             image.width == image.height and min_side <= image.width <= max_side,
             f"{icon.name} must be square and {min_side}–{max_side} px",
         )
         image.verify()
+        # Pillow stops after the IEND length and type. Check the terminal chunk, including its CRC.
+        stream.seek(stream.tell() - 8)
+        require(stream.read() == b"\0\0\0\0IEND\xae\x42\x60\x82", f"{icon.name} has an invalid PNG IEND chunk")
+    # Pillow verifies chunk checksums without decoding the pixels; decoding requires a fresh image.
+    with Image.open(icon, formats=["PNG"]) as image:
+        image.load()
 
 
 def validate_codex_interface(package, interface):
     """Check portal metadata and the referenced icon in the package."""
     require(isinstance(interface, dict), "Missing Codex interface")
-    text_fields = ("longDescription", "developerName", "category")
+    text_limits = {"longDescription": 4000, "developerName": 80, "category": None}
     url_fields = ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL")
     icon_fields = ("logo", "composerIcon")
     require_supported_fields(
         "Codex interface",
         interface,
-        {"displayName", "shortDescription", "capabilities", *text_fields, *url_fields, *icon_fields},
+        {"displayName", "shortDescription", "capabilities", *text_limits, *url_fields, *icon_fields},
     )
     require(interface.get("displayName") == "NVIDIA FLARE", "Incorrect Codex displayName")
     subtitle = interface.get("shortDescription")
     require(
         isinstance(subtitle, str) and subtitle.strip() and len(subtitle) <= 30, "Invalid Codex subtitle (1–30 chars)"
     )
-    for field in text_fields:
-        value = interface.get(field)
-        require(value is None or isinstance(value, str), f"Codex {field} must be a string when set")
+    for field, limit in text_limits.items():
+        require_listing_text(interface, field, limit)
     for field in url_fields:
-        url = interface.get(field)
-        parsed = urlsplit(url) if isinstance(url, str) else None
-        require(parsed and parsed.scheme == "https" and parsed.hostname, f"Codex {field} requires an HTTPS URL")
+        require_listing_url(interface, field, 1024)
     capabilities = interface.get("capabilities")
     require(
         isinstance(capabilities, list)
@@ -99,9 +140,12 @@ def validate_codex_interface(package, interface):
 
 
 def validate_manifests(package, schema):
-    manifests = {name: json.loads((package / name).read_bytes()) for name in package_plugin.MANIFESTS}
+    manifests = {
+        name: package_plugin.parse_manifest(name, (package / name).read_bytes()) for name in package_plugin.MANIFESTS
+    }
     canonical = manifests["plugin.json"]
     Draft202012Validator(schema).validate(canonical)
+    validate_listing_identity(canonical)
     for path, manifest in manifests.items():
         require(
             all(manifest.get(key) == canonical.get(key) for key in package_plugin.IDENTITY_FIELDS),

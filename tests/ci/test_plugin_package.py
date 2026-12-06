@@ -20,7 +20,7 @@ import stat
 import zipfile
 
 import pytest
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, PngImagePlugin, UnidentifiedImageError
 
 from dev_tools.agent import package_plugin
 from dev_tools.agent.plugin_validation import ci_check
@@ -66,13 +66,76 @@ def test_invalid_client_manifest(package, client, field, value, error):
 
 @pytest.mark.parametrize(
     "field",
-    ["displayName", "websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL", "logo", "composerIcon"],
+    [
+        "displayName",
+        "longDescription",
+        "developerName",
+        "category",
+        "websiteURL",
+        "supportURL",
+        "privacyPolicyURL",
+        "termsOfServiceURL",
+        "logo",
+        "composerIcon",
+    ],
 )
 def test_required_codex_fields(package, field):
     interface = json.loads((package / ".codex-plugin/plugin.json").read_bytes())["interface"]
     del interface[field]
     with pytest.raises(ValueError, match=field):
         ci_check.validate_codex_interface(package, interface)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("author", {"email": "team@example.org"}, "name"),
+        ("author", {"name": "NVIDIA", "url": "https://example.org"}, "author fields: url"),
+        ("author", {"name": "NVIDIA", "email": "invalid"}, "author.email"),
+        ("author", {"name": "a" * 121}, "name"),
+        ("description", "d" * 4001, "description"),
+        ("homepage", "relative/path", "homepage"),
+        ("repository", "https://no such host/repo", "repository"),
+        ("repository", "ssh://git@example.org/team/repo.git", "repository"),
+        ("keywords", ["skill"] * 26, "keywords"),
+    ],
+)
+def test_shared_metadata_must_fit_all_client_listings(package, field, value, error):
+    for manifest_path in package_plugin.MANIFESTS:
+        path = package / manifest_path
+        data = json.loads(path.read_bytes())
+        data[field] = value
+        path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=error):
+        ci_check.validate_manifests(package, {})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("longDescription", None),
+        ("longDescription", "d" * 4001),
+        ("developerName", "n" * 81),
+        ("category", " "),
+        ("websiteURL", "https://example.org/" + "x" * 1024),
+        ("supportURL", "https://example.org:invalid/"),
+        ("supportURL", "https://user:password@example.org/support"),
+        ("websiteURL", "https://example.org/%zz"),
+        ("websiteURL", "https://example%2Forg"),
+        ("supportURL", "https://127.0.0.999"),
+        ("privacyPolicyURL", "https://exa\nmple.org/privacy"),
+    ],
+)
+def test_codex_submission_rejects_invalid_listing_metadata(package, field, value):
+    interface = json.loads((package / ".codex-plugin/plugin.json").read_bytes())["interface"]
+    with pytest.raises(ValueError, match=field):
+        ci_check.validate_codex_interface(package, {**interface, field: value})
+
+
+def test_listing_allows_https_urls_with_ports_and_escaped_paths(package):
+    iface = json.loads((package / ".codex-plugin/plugin.json").read_bytes())["interface"]
+    url = "https://[2001:db8::1]:8443/tools%20and%20skills?q=a%2Fb#guide"
+    ci_check.validate_codex_interface(package, {**iface, "websiteURL": url})
 
 
 @pytest.mark.parametrize("value", [42, "#76B900"])
@@ -105,16 +168,11 @@ def test_inline_codex_extension_cannot_override_companion(package, override):
         ci_check.validate_manifests(package, {})
 
 
-def test_codex_accepts_unset_optional_text_and_other_plugin_extensions(package):
+def test_codex_accepts_other_plugin_extensions(package):
     path = package / "plugin.json"
     manifest = json.loads(path.read_bytes())
     manifest["extensions"] = {"org.example": {}}
     path.write_text(json.dumps(manifest))
-    companion = package / ".codex-plugin/plugin.json"
-    codex = json.loads(companion.read_bytes())
-    del codex["interface"]["longDescription"]
-    codex["interface"]["developerName"] = None
-    companion.write_text(json.dumps(codex))
     ci_check.validate_manifests(package, {})
 
 
@@ -172,3 +230,22 @@ def test_archive_must_match_source_before_extraction(tmp_path, archived, mode, n
     with pytest.raises(ValueError, match=error):
         ci_check.verify_archive(archive, {"a": (b"ok", 0o644)}, extracted)
     assert not extracted.exists()
+
+
+def test_icon_with_valid_chunk_checksums_must_decode(package):
+    icon = package / package_plugin.PLUGIN_ICON
+    with icon.open("wb") as stream:
+        stream.write(b"\x89PNG\r\n\x1a\n")
+        for kind, data, _ in PngImagePlugin.getchunks(Image.new("RGB", (512, 512))):
+            PngImagePlugin.putchunk(stream, kind, b"invalid compressed pixels" if kind == b"IDAT" else data)
+    (package / package_plugin.CLAUDE_ICON).write_bytes(icon.read_bytes())
+    with pytest.raises(OSError):
+        ci_check.validate_manifests(package, {})
+
+
+def test_icon_must_have_complete_iend_checksum(package):
+    icon = package / package_plugin.PLUGIN_ICON
+    icon.write_bytes(icon.read_bytes()[:-4])
+    (package / package_plugin.CLAUDE_ICON).write_bytes(icon.read_bytes())
+    with pytest.raises(ValueError, match="IEND"):
+        ci_check.validate_manifests(package, {})

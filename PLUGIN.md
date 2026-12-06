@@ -29,11 +29,15 @@ development builds.
 
 The **Plugin Package** CI job builds the archive twice, checks its contents,
 validates the Agent Plugins, Claude, Codex and Cursor manifests, and runs the
-NVFlare skill linter on the packaged files. To reproduce it locally, run the
+NVFlare skill linter on the packaged files. Codex reads its metadata from
+`.codex-plugin/plugin.json`. When adding a listing field to a client manifest,
+update the supported fields and their checks in the same change.
+
+To reproduce the packaging check locally, run the
 following in a Python 3.12 virtual environment from the repository root.
 
 ```bash
-python -m pip install 'PyYAML==6.0.3' 'jsonschema==4.25.1' 'pytest==9.2.0' 'Pillow==12.2.0'
+python -m pip install -r dev_tools/agent/plugin_validation/requirements.txt
 python -m pytest --confcutdir=tests/ci -q tests/ci/test_plugin_builder.py tests/ci/test_plugin_package.py
 curl --fail --location --silent --show-error \
   https://agent-plugins.org/schemas/1.0.0/plugin.schema.json -o /tmp/nvflare-plugin.schema.json

@@ -53,6 +53,8 @@ def snapshot(monkeypatch):
 
 
 def test_package_uses_committed_inputs_and_omits_historical_evidence(snapshot, tmp_path):
+    for name in ("SKILL.OMS.SIG", "benchmark.md", ".EVAL-RESULTS/report.json"):
+        snapshot[f"skills/nvflare-autofl/{name}"] = (b"historical evidence", "100644")
     (tmp_path / "private-local-notes.txt").write_text("local content")
     (tmp_path / "PLUGIN.md").write_text("uncommitted edits")
     files, metadata = builder.collect_files(tmp_path)
@@ -87,6 +89,24 @@ def test_missing_manifest_and_mismatched_icon_are_rejected(snapshot, tmp_path):
     del snapshot[builder.MANIFESTS[1]]
     with pytest.raises(ValueError, match="Missing committed plugin inputs"):
         builder.collect_files(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("path", "data", "error"),
+    [
+        ("plugin.json", b'{"extensions":{"org.example":{"score":NaN}}}', "JSON compliant"),
+        ("plugin.json", b'{"extensions":{"org.example":{"score":1e400}}}', "JSON compliant"),
+        (".codex-plugin/plugin.json", b'{"interface":{"category":42,"category":"Tools"}}', "duplicate key 'category'"),
+        (".codex-plugin/plugin.json", rb'{"interface":{"longDescription":"\ud800"}}', "utf-8"),
+        (".cursor-plugin/plugin.json", "{}".encode("utf-16"), "utf-8"),
+        (".claude-plugin/plugin.json", b"[]", "JSON object"),
+    ],
+)
+def test_manifest_reader_rejects_unportable_json(snapshot, tmp_path, path, data, error):
+    snapshot[path] = (data, "100644")
+    with pytest.raises(ValueError, match=error) as exc:
+        builder.collect_files(tmp_path)
+    assert path in str(exc.value)
 
 
 @pytest.mark.parametrize("version", ["1.0.2", "1.2.3-..", "01.2.3-alpha", "1.2.3-beta.01"])

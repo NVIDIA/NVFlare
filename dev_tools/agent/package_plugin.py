@@ -53,10 +53,10 @@ DEVELOPMENT_VERSION = re.compile(
     rf"{NUMBER}\.{NUMBER}\.{NUMBER}-{PRERELEASE_ID}(?:\.{PRERELEASE_ID})*(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
 ROOT_INPUTS = (*MANIFESTS, PLUGIN_ICON, CLAUDE_ICON, "PLUGIN.md", "LICENSE", "LICENSE-CC-BY-4.0", "CONTRIBUTING.md")
-# These artifacts describe a separately evaluated or signed revision of a member.
+# Exclude previous attestations under every spelling that case-folds to these names.
 MEMBER_EVIDENCE = {
     ".eval-results",
-    "BENCHMARK.md",
+    "benchmark.md",
     "skill.oms.sig",
     "skill-card.md",
     "skill-card.json",
@@ -69,6 +69,28 @@ MEMBER_EVIDENCE = {
 
 def git(root: Path, *args: str) -> bytes:
     return subprocess.check_output(["git", "-C", str(root), *args])
+
+
+def parse_manifest(name: str, content: bytes) -> dict:
+    """Read the same unambiguous UTF-8 JSON object in the builder and package checker."""
+
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate key {key!r}")
+            result[key] = value
+        return result
+
+    try:
+        manifest = json.loads(content.decode("utf-8"), object_pairs_hook=unique_keys)
+        # Python accepts non-finite numbers and unpaired surrogate escapes that client JSON readers reject.
+        json.dumps(manifest, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except ValueError as exc:
+        raise ValueError(f"Invalid manifest {name}: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError(f"Expected a JSON object in {name}")
+    return manifest
 
 
 def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
@@ -87,7 +109,12 @@ def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
         if name not in ROOT_INPUTS:
             if len(parts) == 3 and parts[0] == "skills" and parts[2] == "SKILL.md":
                 members.add(parts[1])
-            if len(parts) < 3 or parts[0] != "skills" or parts[1] not in SKILLS or parts[2] in MEMBER_EVIDENCE:
+            if (
+                len(parts) < 3
+                or parts[0] != "skills"
+                or parts[1] not in SKILLS
+                or parts[2].casefold() in MEMBER_EVIDENCE
+            ):
                 continue
         if "\\" in name or ".." in parts or mode not in {"100644", "100755"}:
             raise ValueError(f"Expected a regular Git file with a portable package path: {name} (mode {mode})")
@@ -101,12 +128,12 @@ def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
     if files[CLAUDE_ICON] != files[PLUGIN_ICON]:
         raise ValueError(f"{CLAUDE_ICON} must match {PLUGIN_ICON}")
 
-    canonical = json.loads(files["plugin.json"][0])
+    canonical = parse_manifest("plugin.json", files["plugin.json"][0])
     version = canonical["version"]
     if canonical["name"] != PLUGIN_NAME or not isinstance(version, str) or not DEVELOPMENT_VERSION.fullmatch(version):
         raise ValueError(f"Expected {PLUGIN_NAME} with a SemVer prerelease version")
     for path in MANIFESTS[1:]:
-        manifest = json.loads(files[path][0])
+        manifest = parse_manifest(path, files[path][0])
         if any(manifest[field] != canonical[field] for field in IDENTITY_FIELDS):
             raise ValueError(f"Shared plugin metadata differs: {path}")
     metadata = {
