@@ -956,6 +956,29 @@ class FileAccess:
     security_labels: Tuple[Tuple[str, bytes], ...]
 
 
+def darwin_xattr_bytes(libc, path: Path, name: Optional[bytes] = None) -> bytes:
+    # Darwin's listxattr/getxattr are not exposed in os. Read names or the value
+    # without following a symlink, using the length reported by the filesystem.
+    function = libc.listxattr if name is None else libc.getxattr
+    function.restype = ctypes.c_ssize_t
+    args = (os.fsencode(path),) if name is None else (os.fsencode(path), name)
+    options = (1,) if name is None else (0, 1)  # position (getxattr only), XATTR_NOFOLLOW
+
+    def read(buffer, size):
+        result = function(*args, buffer, size, *options)
+        if result < 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(path))
+        return result
+
+    size = read(None, 0)
+    buffer = ctypes.create_string_buffer(size)
+    length = read(buffer, size)
+    if length > size:
+        raise ValueError(f"campaign file extended attributes changed while inspecting {path}")
+    return buffer.raw[:length]
+
+
 def file_access(path: Path, info: os.stat_result) -> FileAccess:
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(f"campaign file is not a regular file: {path}")
@@ -973,15 +996,20 @@ def file_access(path: Path, info: os.stat_result) -> FileAccess:
             raise OSError(error, os.strerror(error), str(path))
         if result:
             raise ValueError(f"cannot safely replace a campaign file with an ACL: {path}")
+        names = darwin_xattr_bytes(libc, path)
+        if names:
+            # macOS can automatically attach provenance to every new file. Accept
+            # that label only when staging reproduces it exactly.
+            if names != b"com.apple.provenance\0":
+                raise ValueError(f"cannot safely replace a campaign file with extended attributes: {path}")
+            labels = (("com.apple.provenance", darwin_xattr_bytes(libc, path, b"com.apple.provenance")),)
     elif sys.platform.startswith("linux"):
         attrs = sorted(os.listxattr(path, follow_symlinks=False))
         if any(name.startswith("system.") or name == "security.capability" for name in attrs):
             raise ValueError(f"cannot safely replace a campaign file with an ACL or capabilities: {path}")
-        labels = tuple(
-            (name, os.getxattr(path, name, follow_symlinks=False))
-            for name in attrs
-            if name.startswith(("security.", "trusted."))
-        )
+        if any(not name.startswith(("security.", "trusted.")) for name in attrs):
+            raise ValueError(f"cannot safely replace a campaign file with extended attributes: {path}")
+        labels = tuple((name, os.getxattr(path, name, follow_symlinks=False)) for name in attrs)
     return FileAccess(stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid, labels)
 
 
@@ -1011,6 +1039,8 @@ def atomic_write_bytes(path: Path, data: bytes, access: Optional[FileAccess] = N
             stream.write(data)
         if access:
             temporary.chmod(access.mode)
+            if file_access(temporary, temporary.lstat()) != access:
+                raise ValueError(f"cannot preserve filesystem access metadata for campaign file: {path}")
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)

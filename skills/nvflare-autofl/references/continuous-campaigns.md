@@ -56,8 +56,10 @@ Managed source must remain unchanged while a candidate executes. Runtime source
 drift invalidates the score, restores the pre-candidate workspace, and records a
 counted `crash`; arbitrary filesystem side effects remain outside this check.
 The runner preserves owner, group, and ordinary permission bits when restoring
-source. It stops if a file has an access-control list or multiple hard links,
-or if replacing a directory or restoring permissions would be unsafe.
+source. It stops if a file has an access-control list, multiple hard links, or
+extended attributes such as Finder tags or Linux user attributes. It also stops
+if the replacement cannot retain the original security labels or permissions,
+or if a directory occupies the file's path.
 
 During a long `evaluate` action, monitor the process plus
 `autofl_runs/<candidate>/run.log`. If that directory already exists, the new

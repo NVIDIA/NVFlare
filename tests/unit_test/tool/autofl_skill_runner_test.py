@@ -137,6 +137,44 @@ def test_copy_and_snapshot_preserve_source_with_extended_acl(tmp_path):
     assert live.read_bytes() == b"original"
 
 
+@pytest.mark.skipif(sys.platform != "darwin" and not sys.platform.startswith("linux"), reason="requires file xattrs")
+def test_copy_and_rollback_preserve_live_file_with_extended_attribute(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])
+    live.write_bytes(b"operator edit")
+    inode = live.stat().st_ino
+
+    tag = b"label\0with binary data"
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        name = b"org.nvflare.test-tag"
+        assert libc.setxattr(os.fsencode(live), name, tag, len(tag), 0, 0) == 0
+    else:
+        name = b"user.nvflare_test_tag"
+        os.setxattr(live, name, tag)
+
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.restore_file_versions(captured)
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.copy_relative_file(tmp_path, draft, "client.py")
+    assert live.stat().st_ino == inode
+    assert live.read_bytes() == b"operator edit"
+    assert (draft / "client.py").read_bytes() == b"candidate"
+    if sys.platform == "darwin":
+        buffer = ctypes.create_string_buffer(len(tag))
+        assert libc.getxattr(os.fsencode(live), name, buffer, len(buffer), 0, 0) == len(tag)
+        assert buffer.raw == tag
+    else:
+        assert os.getxattr(live, name) == tag
+
+
 def test_source_hard_links_are_preserved_when_copy_is_rejected(tmp_path):
     runner = _load_runner()
     draft = tmp_path / "draft"
