@@ -566,7 +566,7 @@ def _run_v1_lints_with_records(
         for check in selected:
             _LINT_FUNCTIONS[check](context)
 
-    summary = _summary_from_severities((finding.severity for finding in context.findings), len(records))
+    summary = _summary_from_severities((finding.severity for finding in context.findings), records)
     status = "failed" if summary["error_count"] else "ok"
     return {
         "schema_version": "1",
@@ -601,7 +601,7 @@ def validate_skills(
         ]
         result["summary"] = _summary_from_severities(
             (finding.get("severity", FINDING_ERROR) for finding in result["findings"]),
-            _matching_skill_count(records, skill_name),
+            [record for record in records if record.name == skill_name],
         )
         result["status"] = "failed" if result["summary"]["error_count"] else "ok"
         result["passed"] = result["status"] == "ok"
@@ -610,10 +610,11 @@ def validate_skills(
     return result
 
 
-def _summary_from_severities(severities: Iterable[str], skill_count: int) -> dict[str, int]:
+def _summary_from_severities(severities: Iterable[str], records: list[SkillRecord]) -> dict[str, int]:
     severity_counts = Counter(severities)
     return {
-        "skill_count": skill_count,
+        "skill_count": len(records),
+        "evaluation_case_count": sum(len(record.evals) for record in records),
         "finding_count": sum(severity_counts.values()),
         "error_count": severity_counts.get(FINDING_ERROR, 0),
         "warning_count": severity_counts.get(FINDING_WARNING, 0),
@@ -690,10 +691,6 @@ def _load_skill_records(skills_root: Path, evals_root: Path | None, findings: li
             )
         )
     return records
-
-
-def _matching_skill_count(records: list[SkillRecord], skill_name: str) -> int:
-    return sum(1 for record in records if record.name == skill_name)
 
 
 def _lint_frontmatter(context: LintContext) -> None:
