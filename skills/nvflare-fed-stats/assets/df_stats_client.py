@@ -20,9 +20,8 @@ Adapt this template when generating the client:
   site's absolute path;
 - do not port statistic computations from any script: ``DFStatisticsCore``
   computes every supported statistic from the returned DataFrames;
-- return the DataFrame as loaded, including non-numeric columns: the
-  product's executor filters to numeric features itself — never drop
-  columns here.
+- pass the inspected or requested numeric subset as ``selected_features``
+  to limit which columns reach the statistics executor.
 """
 
 from pathlib import Path
@@ -51,7 +50,14 @@ def resolve_site_csv(data_root_dir: str, site_name: str, filename: str) -> Path:
 
 
 class TabularStatistics(DFStatisticsCore):
-    def __init__(self, filename: str, data_root_dir: str, *, feature_names: Optional[list[str]] = None):
+    def __init__(
+        self,
+        filename: str,
+        data_root_dir: str,
+        *,
+        feature_names: Optional[list[str]] = None,
+        selected_features: Optional[list[str]] = None,
+    ):
         """Local statistics generator for tabular data.
 
         Args:
@@ -59,17 +65,21 @@ class TabularStatistics(DFStatisticsCore):
             data_root_dir: root directory holding one subdirectory per site.
             feature_names: Ordered names for headerless CSVs. Check their count
                 against the inspected column count at each site before building the job.
+            selected_features: Numeric columns selected for aggregation. If omitted,
+                pass through the loaded DataFrame for the executor to select its inputs.
         """
         super().__init__()
         self.filename = filename
         self.data_root_dir = data_root_dir
         self.feature_names = list(feature_names) if feature_names is not None else None
-        if self.feature_names is not None and (
-            not self.feature_names
-            or any(not isinstance(name, str) or not name.strip() for name in self.feature_names)
-            or len(set(self.feature_names)) != len(self.feature_names)
-        ):
-            raise ValueError("Feature names must be non-empty and unique.")
+        self.selected_features = list(selected_features) if selected_features is not None else None
+        for label, names in (("Feature names", self.feature_names), ("Selected features", self.selected_features)):
+            if names is not None and (
+                not names
+                or any(not isinstance(name, str) or not name.strip() for name in names)
+                or len(set(names)) != len(names)
+            ):
+                raise ValueError(f"{label} must be non-empty and unique.")
         self.data: Optional[Dict[str, pd.DataFrame]] = None
 
     def load_data(self, fl_ctx: FLContext) -> Dict[str, pd.DataFrame]:
@@ -99,6 +109,15 @@ class TabularStatistics(DFStatisticsCore):
                     f"Site {site_name!r} has {len(df.columns)} CSV columns and {len(self.feature_names)} supplied names."
                 )
             df.columns = self.feature_names
+
+        if self.selected_features is not None:
+            missing = [name for name in self.selected_features if name not in df.columns]
+            if missing:
+                raise ValueError(f"Site {site_name!r} is missing selected features: {missing!r}.")
+            df = df.loc[:, self.selected_features]
+            non_numeric = df.columns.difference(df.select_dtypes(include="number").columns).tolist()
+            if non_numeric:
+                raise ValueError(f"Site {site_name!r} has non-numeric selected features: {non_numeric!r}.")
 
         # ADAPTATION POINT: preserve a script's dataset split when it has
         # one; the data-first default returns {"data": df}.

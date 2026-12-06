@@ -48,7 +48,10 @@ def build_recipe(args: argparse.Namespace) -> FedStatsRecipe:
         sites=args.sites,
         statistic_configs=statistic_configs,
         stats_generator=TabularStatistics(
-            filename=args.filename, data_root_dir=str(args.data_root), feature_names=args.feature_names
+            filename=args.filename,
+            data_root_dir=str(args.data_root),
+            feature_names=args.feature_names,
+            selected_features=args.expected_features,
         ),
         min_count=MIN_COUNT,
         max_bins_percent=MAX_BINS_PERCENT,
@@ -133,7 +136,7 @@ def main():
         "--data-root", required=True, type=Path, help="Inspected dataset root with per-site directories"
     )
     parser.add_argument("--sites", required=True, nargs="+", help="Site names reported by inspection")
-    parser.add_argument("--expected-features", required=True, nargs="+", help="Expected numeric features in the output")
+    parser.add_argument("--expected-features", required=True, nargs="+", help="Inspected numeric features to aggregate")
     parser.add_argument("--filename", default="data.csv", help="CSV path relative to each site directory")
     parser.add_argument("--feature-names", nargs="+", help="Ordered user-supplied names for headerless CSVs")
     parser.add_argument(

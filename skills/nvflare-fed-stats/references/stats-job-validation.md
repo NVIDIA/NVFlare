@@ -27,10 +27,13 @@ within the selected inputs and use only validated values from settings.
 For one local CSV per inspected site and default statistics over all numeric features, copy
 `../assets/df_stats_client.py` as `client.py` and `../assets/job.py` as `job.py`
 into the selected job directory. Check their destinations before copying.
-Use the inspected site names and numeric feature names. The runner accepts
-`--filename` for a common site-relative CSV path and `--feature-names` for
-the full ordered list supplied for headerless CSVs. Choose `--bins` from the
-inspected site counts when the default of 20 would be withheld.
+Use the inspected site names and pass the selected numeric features to
+`--expected-features`. Each client selects those columns before computing
+statistics, and the runner verifies the same list in the result JSON.
+The runner accepts `--filename` for a common site-relative CSV path and
+`--feature-names` for the full ordered list supplied for headerless CSVs.
+Choose `--bins` from the inspected site counts when the default of 20 would
+be withheld.
 
 ```bash
 python job.py --data-root ./patients --sites site-1 site-2 \
