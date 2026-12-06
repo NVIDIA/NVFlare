@@ -1,6 +1,6 @@
 ---
 name: nvflare-autofl
-description: "Guide agent-assisted Auto-FL optimization of an existing NVFLARE job in simulation, POC, or production. Includes separate helpers for running campaigns, importing job settings, checking the results ledger, and plotting progress. Excludes code conversion, diagnosis-only work, and deployment setup."
+description: "Use for agent-assisted Auto-FL optimization of an existing NVFLARE job in simulation, POC, or production. Do not use for code conversion, diagnosis-only work, or deployment setup."
 license: Apache-2.0
 compatibility: "Requires NVFLARE 2.9.0+, Python, and permission to run NVFLARE jobs in the selected environment."
 metadata:

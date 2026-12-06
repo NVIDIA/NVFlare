@@ -2,6 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 FROM python:3.12-slim
+
+# The evaluation harness bootstraps its agent with curl and ripgrep. Install them here
+# so the bootstrap does not depend on apt access inside the sandbox.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl ripgrep \
+    && rm -rf /var/lib/apt/lists/*
 ARG NVFLARE_EVAL_REVISION=c944fa923da64139811c2159ec8b45e108c100b2
 
 RUN python -m pip install --no-cache-dir \
