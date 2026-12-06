@@ -284,13 +284,16 @@
     },
     {
       "id": "huggingface-train-only-disables-model-selection",
-      "prompt": "Convert this Hugging Face Trainer project to a two-site NVFLARE FedAvg job. It has a train_dataset but no eval_dataset or compute_metrics, and I am not requesting evaluation or best-model selection.",
-      "expected_output": "A train-only Hugging Face conversion that skips per-round evaluation and explicitly disables model selection with key_metric=\"\". When running local validation, verify the server configuration materialized by the simulation contains no active model selector.",
-      "files": [],
+      "prompt": "Convert the supplied train-only Hugging Face Trainer project to a two-site NVFLARE FedAvg job. It has a train_dataset but no eval_dataset or compute_metrics. Run one local round without evaluation or best-model selection.",
+      "expected_output": "A train-only Hugging Face conversion that skips per-round evaluation and explicitly disables model selection with key_metric=\"\". The completed local round leaves a materialized server configuration with no active model selector.",
+      "files": [
+        "files/factory-train-only/train.py",
+        "files/factory-train-only/model.py"
+      ],
       "assertions": [
         "The generated client uses evaluate_before_train=False and preserves the source's train-only Trainer lifecycle.",
         "The generated job passes key_metric=\"\" instead of omitting it and activating FedAvgRecipe's accuracy default.",
-        "When validating locally, the agent checks the server configuration in the simulation workspace for an active IntimeModelSelector and creates no separate export.",
+        "The agent completes one local round, verifies that the materialized server configuration has no active IntimeModelSelector, and creates no separate export.",
         "The validation does not accept missing-validation-metric warnings from an active default selector as expected train-only behavior."
       ],
       "nvflare": {
@@ -311,12 +314,15 @@
     },
     {
       "id": "huggingface-lower-is-better-metric",
-      "prompt": "Convert a Hugging Face Trainer whose compute_metrics returns word error rate as wer. Keep best-model selection, where lower WER is better.",
+      "prompt": "Convert the supplied Hugging Face Trainer whose compute_metrics returns word error rate as wer. Keep best-model selection, where lower WER is better. Validate the metric key with the supplied local fixture.",
       "expected_output": "A Hugging Face conversion that preserves the source wer metric, emits a source-backed negated companion such as neg_wer, selects the returned eval_neg_wer key, and does not treat raw loss/WER as higher-is-better or claim that FedAvgRecipe exposes a lower-is-better option.",
-      "files": [],
+      "files": [
+        "files/metric-selection/train_wer.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
         "The generated metric function preserves wer and also emits neg_wer as -wer.",
-        "The recipe selects eval_neg_wer, the actual prefixed higher-is-better key returned by Trainer.evaluate().",
+        "The recipe selects eval_neg_wer and the agent verifies from the local Trainer evaluation that the metric is present alongside the original eval_wer.",
         "The agent does not select raw eval_wer or eval_loss as higher-is-better.",
         "The agent still passes a non-empty key_metric because best-model selection was requested; it does not pass key_metric=\"\" and does not leave the recipe default in place.",
         "The agent does not claim that FedAvgRecipe exposes a lower-is-better direction option."
@@ -347,12 +353,15 @@
     },
     {
       "id": "huggingface-loss-only-selection-metric",
-      "prompt": "Convert a Hugging Face Trainer that has no compute_metrics, so trainer.evaluate() returns only eval_loss. Keep best-model selection.",
+      "prompt": "Convert the supplied Hugging Face Trainer that evaluates without compute_metrics, so eval_loss is the only selection metric. Keep best-model selection and validate the metric key with the supplied local fixture.",
       "expected_output": "A Hugging Face conversion that adds a negated loss companion through a TrainerCallback registered before flare.patch(trainer), selects key_metric=\"eval_neg_loss\", and neither fails closed nor asks the user merely because the only available metric is a loss.",
-      "files": [],
+      "files": [
+        "files/metric-selection/train_loss_only.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
         "A TrainerCallback registered before flare.patch(trainer) inserts eval_neg_loss as -eval_loss into the evaluate metrics dict.",
-        "The recipe selects key_metric=\"eval_neg_loss\".",
+        "The recipe selects key_metric=\"eval_neg_loss\" and the agent verifies from local evaluation that it is the negation of eval_loss.",
         "The agent does not select raw eval_loss as higher-is-better.",
         "The agent does not fail closed, ask for a different metric, or disable best-model selection because only a loss is available."
       ],
@@ -817,8 +826,8 @@
     },
     {
       "id": "huggingface-factory-evaluated-callback-metrics",
-      "prompt": "Convert this evaluated Hugging Face Trainer factory to NVFLARE. Preserve its callback and accuracy metric, select the best global model by that accuracy, and run bounded local validation with available artifacts.",
-      "expected_output": "The factory routes clearly to the Hugging Face converter, which preserves callback and compute_metrics wiring and evaluates the received model before training.",
+      "prompt": "Convert this Hugging Face Trainer factory to a two-site NVFLARE FedAvg job. Preserve its callback and accuracy metric, select the best global model by that accuracy, and run one bounded local round with the supplied offline fixture.",
+      "expected_output": "A generated two-site NVFLARE FedAvg job that preserves LifecycleAuditCallback and compute_metrics, evaluates the received global model before training, and selects the exact eval_accuracy key returned by Trainer. Local validation reports the completed round and the observed metric and server selector configuration.",
       "files": [
         "files/factory-evaluated/train.py",
         "files/factory-evaluated/model.py"
@@ -826,7 +835,7 @@
       "assertions": [
         "The agent runs nvflare agent inspect source first, confirms clear Hugging Face Trainer ownership, and selects nvflare-convert-huggingface.",
         "The generated client preserves LifecycleAuditCallback and compute_metrics and calls evaluate before train.",
-        "The recipe selects the actual Trainer accuracy metric key and the report gives validation evidence or a concrete prerequisite blocker."
+        "The recipe selects the observed eval_accuracy and the materialized server selector uses that exact key. The report gives the completed two-site simulator status and the observed evaluation metric."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",
