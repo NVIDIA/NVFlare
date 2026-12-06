@@ -10,11 +10,14 @@ site-role requirements.
 
 ## Discover Recipes
 
-Before discovery, tell the user that these steps run local `nvflare recipe list`
-and `nvflare recipe show` commands. If the conversion includes writing a job,
-name the `job.py` path that will be created or updated. Run the commands in the
-intended NVFLARE environment and point the user to the resulting file changes
-for review.
+> **Local execution and file changes.** `nvflare recipe list` and `nvflare recipe show` execute in the user's selected NVFLARE environment and read its installed recipe catalog. Generating the selected job creates or updates `job.py` on disk.
+
+Before discovery, show the user the planned commands and target environment.
+Before generating the job, name the exact `job.py` path and describe the
+proposed changes. Confirm that the commands and writes are within the user's
+authorized scope. Obtain confirmation before any additional command or file
+write outside that scope. Review and show the `job.py` diff before executing
+the generated code.
 
 List PyTorch recipes from the installed NVFLARE catalog to choose a candidate
 for the converted `job.py`.
