@@ -10,6 +10,11 @@ for normal Lightning training.
 
 ## Canonical Path
 
+Before following this path, disclose the source paths the CLI will read and
+the destinations for generated code, simulation logs, and exported job files.
+Review generated entry points before simulation or export, which can execute
+local project code. Use the paths and validation target authorized by the user.
+
 Use this path for Lightning conversion:
 
 1. Confirm Lightning routing with `nvflare agent inspect source`.
@@ -39,6 +44,7 @@ FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
   `trainer.test` as the workflow requires.
 
 ```python
+# Client loop for a converted NVFLARE Lightning training job.
 import nvflare.client.lightning as flare
 
 flare.init()  # required before get_site_name(), get_config(), receive(), or other pre-patch context
@@ -165,6 +171,8 @@ establishes that lower `val_loss` is better, preserve its existing epoch-level
 log:
 
 ```python
+# Inside validation_step of the LightningModule used by the NVFLARE-patched Trainer.
+# The patched callback forwards this exact epoch metric for server model selection.
 self.log("val_loss", loss, on_step=False, on_epoch=True)
 ```
 

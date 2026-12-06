@@ -53,11 +53,12 @@ mean. If every site falls below the threshold, Global count is absent.
 Use the printed JSON path to report the requested
 aggregates and the runner's withholding messages to explain gaps.
 
-The runner retains its workspace, logs, and verified JSON by default. Use
-`--clean` for a verification-only run when the user wants those artifacts
-deleted. The runner verifies the JSON before removing its temporary workspace
-on exit and removes that workspace after errors as well. The flag requires an
-automatically created workspace. `--workspace-root` and a non-empty
+The runner retains its workspace, logs, and verified JSON by default.
+**Cleanup deletes run artifacts.** Enable `--clean` only when the user
+explicitly requests deletion of this run's logs and results. Before running it,
+tell the user that the automatically created workspace and its contents are
+removed on exit after success or failure. The runner verifies successful JSON
+before removing it. `--workspace-root` and a non-empty
 `NVFLARE_SIMULATOR_WORKSPACE_ROOT` select a persistent workspace.
 
 ## Ladder

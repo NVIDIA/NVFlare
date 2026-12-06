@@ -12,7 +12,11 @@ covers Lightning-specific validation checks.
    `../../nvflare-shared/references/dependency-install.md` and install it before
    importing the user's Lightning code. Do not load that reference for an
    already-satisfied environment.
-2. Before a full run, select exactly one final validation target:
+2. Before a full run, tell the user that simulation executes the generated and
+   adapted project code and writes logs and checkpoints to the workspace.
+   Export creates or updates the job package on disk. Review the selected
+   code and output paths, and confirm any execution or overwrite outside the
+   requested scope. Select exactly one final validation target:
    - For local or first-run simulation without an export claim, run only
      `python job.py` and follow
      `../../nvflare-shared/references/runtime-output-guidance.md` for workspace

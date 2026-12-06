@@ -59,8 +59,9 @@ def main(trainer_factory, *, evaluate_before_train=True, weight_by_optimizer_ste
     for a server aggregator that explicitly expects round-local optimizer steps.
     """
     print(
-        "This client sends model updates and available evaluation metrics to the configured NVFLARE server. "
-        "Deployed jobs use the deployment's network endpoints and the job's privacy filter configuration.",
+        "This client receives the global model and sends model updates, available evaluation metrics, and "
+        "any configured optimizer step counts to the NVFLARE server. Deployed jobs exchange these over the "
+        "network. Review site-derived metrics and metadata against the job's privacy settings before deployment.",
         flush=True,
     )
     flare.init()
