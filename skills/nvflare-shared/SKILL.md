@@ -78,11 +78,10 @@ authorization and safety boundaries.
 
 ## Reference Index
 
-- `references/conversion-common.md` — the framework-neutral rules every
-  converter applies on its standard path: source-evidence handling, output
-  locations, dependency ordering, SimEnv execution, site partitioning, data
-  location, custom aggregation, source-of-truth boundary, and user
-  input/authorization.
+- `references/conversion-common.md` — common rules loaded at step 1 of the
+  selected converter or by section when a consuming skill directs it. Covers
+  source evidence, output locations, dependencies, SimEnv, site partitioning,
+  data paths, custom aggregation, public interfaces, and user authorization.
 - `references/conversion-workflow.md` — non-standard conversion, rerun,
   export, and authorization guidance.
 - `references/site-data-and-paths.md` — generated site partitions,
