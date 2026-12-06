@@ -189,6 +189,12 @@ class AsyncNumAssessor(Assessor):
                 # remove reported devices from selection, and from used devices if device_reuse is enabled
                 # indicating that the reported devices becomes available again for reuse
                 for k in model_update.devices.keys():
+                    # Do not release a newer assignment or its attempt history.
+                    if (
+                        self.current_selection.get(k, model_version) > model_version
+                        or self.used_devices.get(k, {}).get("model_version", model_version) > model_version
+                    ):
+                        continue
                     if k not in self.current_selection:
                         self.log_error(
                             fl_ctx,

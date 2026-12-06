@@ -75,8 +75,11 @@ class EdgeModelUpdater(Updater):
         # Keep identity history for the task, independently of pending reports and
         # aggregator pruning: late results can recreate a pruned model bucket.
         self._seen_devices: Dict[int, set] = {}
-        # The parent reply applies only to the most recent flushed report.
-        self._reported_devices: Dict[int, set] = {}
+        # Keep numeric leaf contributions and their upstream routes for this task.
+        # A relay may acknowledge a report before its own parent rejects it.
+        self._local_updates: Dict[int, Dict[str, ModelUpdate]] = {}
+        self._child_origins: Dict[int, Dict[str, str]] = {}
+        self._child_retries: Dict[str, Dict[int, set]] = {}
         self.available_devices: Dict[str, Device] = {}  # device_id => Device
         self._update_lock = threading.Lock()
         self.register_event_handler(EventType.START_RUN, self._emu_handle_start_run)
@@ -131,11 +134,6 @@ class EdgeModelUpdater(Updater):
                 f"available_devices={len(report.available_devices)}",
             )
 
-            self._reported_devices = (
-                {v: set(mu.devices) for v, mu in model_updates.items()}
-                if self.aggr_factory.unique_devices_per_model
-                else {}
-            )
             for a in self.aggr_states.values():
                 a.reset(fl_ctx)
 
@@ -150,18 +148,26 @@ class EdgeModelUpdater(Updater):
             # make a new state based on current state.
             # then make changes to the new state, only when necessary
             new_state = copy.copy(self.current_state)
-            # Reopen only fresh rejected IDs from this report, never accepted or pending IDs.
             if self.aggr_factory.unique_devices_per_model:
                 for version, devices in (update_reply.retry_devices or {}).items():
-                    sent = self._reported_devices.get(version, set())
+                    # Seen IDs not currently pending were previously forwarded. A retry
+                    # can arrive via a relay after intervening availability-only replies.
+                    seen = self._seen_devices.get(version, set())
+                    retry = seen.intersection(devices)
                     pending = self.aggr_states.get(version)
-                    retry = sent.intersection(devices)
                     if pending:
                         retry.difference_update(pending.devices)
-                    seen = self._seen_devices.get(version)
-                    if seen is not None:
-                        seen.difference_update(retry)
-            self._reported_devices.clear()
+                    seen.difference_update(retry)
+                    for device in sorted(retry):
+                        local = self._local_updates.get(version, {}).get(device)
+                        if local is not None:
+                            # The device already received its result acknowledgement.
+                            # Recover the original payload without asking it to train again.
+                            self._update_one_model(local, fl_ctx)
+                        else:
+                            child = self._child_origins.get(version, {}).get(device)
+                            if child:
+                                self._child_retries.setdefault(child, {}).setdefault(version, set()).add(device)
 
         if update_reply.model_version != new_state.model_version:
             # model has changed.
@@ -239,6 +245,10 @@ class EdgeModelUpdater(Updater):
 
             accepted = True
             retry_devices = {}
+            # Local device results use model version zero in the report envelope.
+            # Remote reports identify their immediate sender through the peer context.
+            peer_ctx = fl_ctx.get_peer_context()
+            child = peer_ctx.get_identity_name() if peer_ctx and report.current_model_version else None
             if report.model_updates:
                 for mu in report.model_updates.values():
                     if self.aggr_factory.unique_devices_per_model:
@@ -246,9 +256,20 @@ class EdgeModelUpdater(Updater):
                         overlap = seen.intersection(mu.devices)
                         fresh = mu.devices.keys() - overlap
                         if overlap and fresh:
-                            retry_devices[mu.model_version] = sorted(fresh)
+                            retry_devices.setdefault(mu.model_version, set()).update(fresh)
                     update_accepted = self._update_one_model(mu, fl_ctx)
                     accepted = update_accepted and accepted
+                    if update_accepted and self.aggr_factory.unique_devices_per_model:
+                        version = mu.model_version
+                        if report.current_model_version == 0 and len(mu.devices) == 1:
+                            device = next(iter(mu.devices))
+                            self._local_updates.setdefault(version, {})[device] = mu
+                            self._child_origins.get(version, {}).pop(device, None)
+                        elif child:
+                            self._child_origins.setdefault(version, {}).update({device: child for device in mu.devices})
+                            for device in mu.devices:
+                                self._local_updates.get(version, {}).pop(device, None)
+                            self._child_retries.get(child, {}).get(version, set()).difference_update(mu.devices)
 
             if report.current_model_version is None:
                 # local report
@@ -267,12 +288,17 @@ class EdgeModelUpdater(Updater):
             if state.device_selection_version == report.current_device_selection_version:
                 dev_selection = None
 
+            if child:
+                for version, devices in self._child_retries.pop(child, {}).items():
+                    if devices:
+                        retry_devices.setdefault(version, set()).update(devices)
+
             reply = StateUpdateReply(
                 model_version=state.model_version,
                 model=model,
                 device_selection_version=state.device_selection_version,
                 device_selection=dev_selection,
-                retry_devices=retry_devices,
+                retry_devices={version: sorted(devices) for version, devices in retry_devices.items()},
             )
 
             self.log_debug(
@@ -289,4 +315,6 @@ class EdgeModelUpdater(Updater):
             a.reset(fl_ctx)
         self.aggr_states = {}
         self._seen_devices = {}
-        self._reported_devices = {}
+        self._local_updates = {}
+        self._child_origins = {}
+        self._child_retries = {}

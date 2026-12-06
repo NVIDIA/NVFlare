@@ -17,6 +17,7 @@
 import pytest
 
 from nvflare.apis.dxo import DXO, from_shareable
+from nvflare.apis.fl_constant import ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import ReturnCode
 from nvflare.edge.aggregators.num_dxo_factory import NumDXOAggrFactory
@@ -387,3 +388,111 @@ def test_rejected_cross_child_batch_can_retry_or_release_selection(assessor_clas
         assert assessor.current_model.data["value"] == 7
     assert assessor.current_model_version == 2
     assert assessor.updates[1].aggregator.count == 2
+
+
+@pytest.mark.parametrize("assessor_class", [num.NumAssessor, async_num.AsyncNumAssessor])
+@pytest.mark.parametrize("relay_count", [0, 1, 2])
+def test_leaf_result_recovers_automatically_through_relays(assessor_class, relay_count):
+    ctx = FLContext()
+    assessor = quiet(assessor_class(2, 10, 3, 1, device_reuse=True))
+    availability = StateUpdateReport(0, 0, None, {"A": Device("A", "site-a", 1.0)})
+    assessor.process_child_update(availability.to_shareable(), ctx)
+    a, b, *relays = [quiet(EdgeModelUpdater(NumDXOAggrFactory(), None)) for _ in range(2 + relay_count)]
+    for node in [a, b, *relays]:
+        node.start_task(assessor.start_task(ctx), ctx)
+
+    def submit(child, parent, name):
+        update = child.prepare_update_for_parent(ctx)
+        update.set_header(EdgeTaskHeaderKey.TASK_SEQ, 1)
+        update.set_header(EdgeTaskHeaderKey.HAS_UPDATE_DATA, True)
+        peer = FLContext()
+        peer.put(ReservedKey.IDENTITY_NAME, name, private=False, sticky=False)
+        ctx.set_peer_context(peer)
+        accepted, reply = process_update_from_child(parent, update, 1, ctx, parent.process_child_update)
+        assert reply.get_return_code() == ReturnCode.OK
+        child.process_parent_update_reply(reply, ctx)
+        return accepted, StateUpdateReport.from_shareable(update)
+
+    def local_result(child, device, value):
+        task = TaskInfo(child.current_state.to_shareable())
+        task.id, task.name, task.round = "numeric-test", "train", 0
+        task.task = child.current_state
+        executor = quiet(EdgeModelExecutor("numeric"))
+        executor._updater = child
+        executor._pending_task = task
+        result = ResultReport(
+            DeviceInfo(device),
+            None,
+            "job",
+            task.id,
+            task.name,
+            result=DXO("number", {"value": value, "count": 1}).to_dict(),
+            cookie={CookieKey.MODEL_VERSION: 1, CookieKey.DEVICE_SELECTION_ID: 1},
+        )
+        assert executor.process_edge_result_report(result, task, ctx).status == EdgeApiStatus.OK
+
+    local_result(a, "A", 10)
+    assert submit(a, assessor, "a")[0]
+    chain = [b, *relays, assessor]
+    availability = StateUpdateReport(0, 0, None, {"B": Device("B", "site-b", 1.0)})
+    assert b.process_child_update(availability.to_shareable(), ctx)[0]
+    for i in range(len(chain) - 1):
+        assert submit(chain[i], chain[i + 1], f"branch-{i}")[0]
+    assert set(assessor.current_selection) == {"B"}
+
+    local_result(b, "A", 10)
+    local_result(b, "B", 2)
+    for i in range(len(chain) - 1):
+        accepted, sent = submit(chain[i], chain[i + 1], f"branch-{i}")
+        assert set(sent.model_updates[1].devices) == {"A", "B"}
+        assert accepted == (i < len(chain) - 2)
+    assert assessor.current_model_version == 1
+    assert assessor.updates[1].aggregator.count == 1
+
+    # The leaf can poll before its relay learns about the rejection.
+    if relay_count > 1:
+        accepted, sent = submit(b, relays[0], "branch-0")
+        assert accepted and sent.model_updates is None
+    # No device resubmits. Only the originating child receives a queued retry.
+    for i in reversed(range(len(chain) - 2)):
+        sibling = quiet(EdgeModelUpdater(NumDXOAggrFactory(), None))
+        sibling.start_task(chain[i + 1].current_state.to_shareable(), ctx)
+        accepted, sent = submit(sibling, chain[i + 1], f"unrelated-{i}")
+        assert accepted and sent.model_updates is None
+        accepted, sent = submit(chain[i], chain[i + 1], f"branch-{i}")
+        assert accepted and sent.model_updates is None
+    for i in range(len(chain) - 1):
+        accepted, sent = submit(chain[i], chain[i + 1], f"branch-{i}")
+        assert accepted and set(sent.model_updates[1].devices) == {"B"}
+        assert from_shareable(sent.model_updates[1].update).data == {"value": 2, "count": 1}
+    assert assessor.current_model_version == 2
+    assert assessor.current_model.data["value"] == 6
+    assert assessor.updates[1].aggregator.count == 2
+    assert not b.process_child_update(report(numeric_update(1, ["B"], 2)), ctx)[0]
+
+
+@pytest.mark.parametrize("assessor_class", [num.NumAssessor, async_num.AsyncNumAssessor])
+def test_accepted_old_retry_keeps_newer_selection(assessor_class, monkeypatch):
+    monkeypatch.setattr(num.random, "choice", lambda ids: "B" if "B" in ids else sorted(ids)[0])
+    ctx = FLContext()
+    assessor = quiet(assessor_class(2, 10, 3, 1, device_reuse=True))
+    availability = StateUpdateReport(0, 0, None, {"A": Device("A", "site", 1.0)})
+    assessor.process_child_update(availability.to_shareable(), ctx)
+    assert assessor.process_child_update(report(numeric_update(1, ["A"], 10)), ctx)[0]
+    availability = StateUpdateReport(1, 1, None, {"D": Device("D", "site", 1.0)})
+    assessor.process_child_update(availability.to_shareable(), ctx)
+    assert set(assessor.current_selection) == {"D"}
+    update = StateUpdateReport(1, 1, {1: numeric_update(1, ["D"], 4)}, {"B": Device("B", "site", 1.0)})
+    assert assessor.process_child_update(update.to_shareable(), ctx)[0]
+    assert assessor.current_model_version == 2
+    assert set(assessor.current_selection) == {"B"}
+    selection = assessor.current_selection.copy()
+    selection_version = assessor.current_selection_version
+    assert not assessor.process_child_update(report(numeric_update(1, ["A", "B"], 12, 2)), ctx)[0]
+    assert assessor.current_selection == selection
+    assert assessor.process_child_update(report(numeric_update(1, ["B"], 2)), ctx)[0]
+    assert assessor.updates[1].aggregator.count == 3
+    assert assessor.current_selection == selection
+    assert assessor.current_selection_version == selection_version
+    assert assessor.process_child_update(report(numeric_update(2, ["B"], 7)), ctx)[0]
+    assert assessor.updates[2].devices == {"B": 1.0}

@@ -183,6 +183,10 @@ class NumAssessor(Assessor):
 
                 # Remove completed devices from selection; retain selection history.
                 for k in model_update.devices.keys():
+                    # A late result may complete an older model while this device
+                    # already holds a newer selection.
+                    if self.used_devices.get(k, model_version) > model_version:
+                        continue
                     if k not in self.current_selection:
                         self.log_error(
                             fl_ctx,
