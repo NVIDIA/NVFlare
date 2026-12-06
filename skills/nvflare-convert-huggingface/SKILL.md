@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Use for Hugging Face Trainer/SFTTrainer conversion to NVFLARE federated jobs, with templates, a local FedAvg runner, and approved Hub downloads."
+description: "Guide NVFLARE conversion of Hugging Face Trainer or TRL SFTTrainer training. Includes separate client and server-model templates, a local FedAvg runner, and an offline-first snapshot helper with approved Hub downloads. Excludes manual PyTorch, Lightning, inference, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
