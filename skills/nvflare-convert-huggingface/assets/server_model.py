@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Server model factory template for a converted Hugging Face Trainer job.
+"""Server model factory template for an NVFLARE Hugging Face Trainer job.
 
-The recipe in ``job.py`` uses ``server_model.ServerModel`` to construct its
-server-side model. Adapt the import and ``load_model`` call to the source
-project's model factory. The class checks that the factory returns a
-``torch.nn.Module`` and returns it directly to preserve the ``state_dict``
-keys used by the patched Trainer client.
+The companion ``job.py`` template runs the local FedAvg simulation. The
+snapshot helper in ``scripts/resolve_model_snapshot.py`` resolves the artifacts
+used by the job. The recipe calls ``server_model.ServerModel`` to construct
+its model from the adapted source project's ``load_model`` factory.
+
+Return the checked ``torch.nn.Module`` directly to preserve the
+``state_dict`` keys used by the patched Trainer client.
 """
 
 import torch

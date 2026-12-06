@@ -1,6 +1,6 @@
 ---
 name: nvflare-autofl-report
-description: "Generate a reproducible final report, literature-outcome synthesis, JSON summary, and refreshed progress plot for a stopped or interrupted NVFLARE Auto-FL campaign."
+description: "Produce a reproducible final report for a stopped or interrupted NVFLARE Auto-FL campaign. The generator summarizes recorded results and literature outcomes in Markdown and JSON, with an optional refreshed progress plot. Excludes active campaigns."
 license: Apache-2.0
 compatibility: "Requires NVFLARE 2.9.0+, Python, and artifacts from an NVFLARE Auto-FL campaign."
 metadata:

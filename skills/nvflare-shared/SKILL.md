@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Use only when an NVFLARE skill requests model exchange examples, written guides, or the runnable step-weighted aggregator. Excludes direct conversion."
+description: "Use only when an NVFLARE skill requests guides, model exchange examples, or a runnable step-weighted aggregator template. Excludes direct conversion."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

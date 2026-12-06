@@ -49,6 +49,12 @@ published skill names. Other than the NVIDIA catalog fields accepted by the
 validator, do not place NVFLARE custom fields at the top level; nest them under
 `metadata:`.
 
+In `description`, state the task that should select the skill. When the skill
+bundles code, identify its role in that task, such as a client template,
+a local job runner, or a separate preflight helper. Put file-specific
+inputs, outputs, and side effects in the skill instructions and the file's
+docstring or CLI help.
+
 Every skill must include a team `author` identity under `metadata:` in the
 `Name <group@nvidia.com>` form. Public skills must also include `category` as
 product-facing runtime metadata. Draft, internal, and private skills
