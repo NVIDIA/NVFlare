@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Use only when an NVFLARE skill requests a written reference or the runnable step-weighted model and metric aggregator template."
+description: "Use only when an NVFLARE skill requests Client API model exchange examples, other written references, or the runnable step-weighted aggregator."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
