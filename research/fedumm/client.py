@@ -29,6 +29,7 @@ from src.common import (
     train_one_epoch,
 )
 from src.model_registry import get_backend
+from src.shared_a_lora_aggregator import setup_shared_lora_a
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 
@@ -67,6 +68,24 @@ def _parse_args():
         "0 = IID round-robin, 0.1/0.5/1.0 = non-IID levels from paper.",
     )
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument(
+        "--shared_lora_a",
+        action="store_true",
+        help="Freeze a deterministic shared lora_A basis across clients and communicate only lora_B (50%% payload).",
+    )
+    p.add_argument(
+        "--shared_lora_a_init",
+        type=str,
+        default="ortho_random",
+        choices=["ortho_random", "pretrained_svd", "kaiming"],
+        help="Deterministic initialization mode for shared frozen lora_A.",
+    )
+    p.add_argument(
+        "--shared_lora_a_scale",
+        type=float,
+        default=1.0,
+        help="Row-norm scale factor applied to orthonormal shared lora_A basis.",
+    )
     return p.parse_args()
 
 
@@ -107,6 +126,14 @@ def main() -> None:
         args.lora_dropout,
         device,
     )
+    if args.shared_lora_a:
+        setup_shared_lora_a(
+            model,
+            init_mode=args.shared_lora_a_init,
+            seed=args.seed,
+            basis_scale=args.shared_lora_a_scale,
+            device=device,
+        )
     print(f"[{site}] {count_trainable_params(model)}", flush=True)
 
     train_ds = backend.build_dataset(train_hf, processor, args.max_q_len, args.max_a_len)
