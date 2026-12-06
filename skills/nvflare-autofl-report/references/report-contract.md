@@ -189,6 +189,11 @@ The runner's missing-Pillow placeholder can also be refreshed. To refresh an
 existing Markdown report or JSON summary, its recorded ledger, campaign state,
 and destination must match the current export. Use fresh filenames for a
 different campaign or if a previous summary exceeds the 16 MiB verification limit.
+New exports require a writable directory on a filesystem that supports hard
+links. The first plot export records its pending file identity and checksum in
+the summary before publishing the PNG. If interrupted, rerun the same command
+with the same paths to finish the report. When the runner has recorded a custom
+progress path, use that path to refresh its plot.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in

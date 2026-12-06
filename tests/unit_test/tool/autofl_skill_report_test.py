@@ -438,6 +438,87 @@ def test_same_campaign_can_retry_after_only_markdown_was_published(tmp_path, mon
     assert json.loads((tmp_path / "exports/summary.json").read_bytes())["agent_context"]["model"] == "recovered"
 
 
+@pytest.mark.parametrize("interrupt_after_link", [False, True])
+def test_interrupted_custom_plot_publication_can_be_retried(tmp_path, monkeypatch, interrupt_after_link):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    plot = tmp_path / "loss.png"
+    summary = tmp_path / "summary.json"
+    args = reporter.parse_args([str(tmp_path), "--progress", str(plot), "--summary-json", str(summary)])
+    png = reporter.PNG_SIGNATURE + b"current campaign"
+
+    def render(ledger, output, metric, mode):
+        output.write_bytes(png)
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    link = reporter.link_new_export
+
+    def interrupt_plot_link(staged, output):
+        if output != plot or interrupt_after_link:
+            link(staged, output)
+        if output == plot:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reporter, "link_new_export", interrupt_plot_link)
+        with pytest.raises(KeyboardInterrupt):
+            reporter.generate(args)
+    assert plot.exists() is interrupt_after_link
+    assert json.loads(summary.read_text())["artifacts"]["progress_plot_available"] is False
+
+    result = reporter.generate(args)
+    assert result["artifacts"]["progress_plot_available"] is True
+    assert "pending_progress_plot" not in result["artifacts"]
+    assert plot.read_bytes() == png
+    assert json.loads(summary.read_text()) == result
+
+
+def test_interrupted_custom_export_cannot_claim_identical_plot_from_another_writer(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    plot = tmp_path / "shared.png"
+    args = reporter.parse_args([str(tmp_path), "--progress", str(plot)])
+    png = reporter.PNG_SIGNATURE + b"identical plot"
+
+    def render(ledger, output, metric, mode):
+        output.write_bytes(png)
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    link = reporter.link_new_export
+
+    def competing_plot(staged, output):
+        if output == plot:
+            output.write_bytes(staged.read_bytes())
+        link(staged, output)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reporter, "link_new_export", competing_plot)
+        with pytest.raises(ValueError, match="destination appeared"):
+            reporter.generate(args)
+    with pytest.raises(ValueError, match="would replace an unrecognized file"):
+        reporter.generate(args)
+    assert plot.read_bytes() == png
+
+
+def test_custom_plot_stays_unpublished_when_another_writer_creates_the_summary(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    plot = tmp_path / "metric.png"
+    summary = tmp_path / "shared.json"
+
+    def render(ledger, output, metric, mode):
+        output.write_bytes(reporter.PNG_SIGNATURE + b"campaign plot")
+        summary.write_text("other campaign")
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    args = reporter.parse_args([str(tmp_path), "--progress", str(plot), "--summary-json", str(summary)])
+    with pytest.raises(FileExistsError):
+        reporter.generate(args)
+    assert summary.read_text() == "other campaign"
+    assert not plot.exists()
+    assert not (tmp_path / "autofl_final_report.md").exists()
+
+
 @pytest.mark.parametrize("flag,name", [("--output", "shared.md"), ("--summary-json", "shared.json")])
 def test_report_preserves_export_created_after_validation(tmp_path, monkeypatch, flag, name):
     reporter = _load_reporter()
@@ -536,6 +617,23 @@ def test_first_report_accepts_runner_custom_progress(tmp_path, monkeypatch, plac
     assert any("plotter not found" in warning for warning in summary["warnings"])
     assert (tmp_path / "autofl_final_report.md").is_file()
     assert (tmp_path / "autofl_report_summary.json").is_file()
+
+
+def test_report_preserves_default_named_plot_when_campaign_uses_a_custom_path(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    metadata = {
+        "schema_version": "nvflare.autofl.campaign.v1",
+        "workspace_root": str(tmp_path),
+        "settings": {"progress": "loss.png"},
+    }
+    (tmp_path / ".nvflare/autofl/campaign.json").write_text(json.dumps(metadata))
+    plot = tmp_path / "progress.png"
+    original = plot.read_bytes()
+    monkeypatch.setattr(reporter, "refresh_plot", lambda *args: pytest.fail("plot must not run"))
+    with pytest.raises(ValueError, match="--progress would replace an unrecognized file"):
+        reporter.generate(reporter.parse_args([str(tmp_path)]))
+    assert plot.read_bytes() == original
 
 
 def test_report_checks_summary_link_before_reading_plot_provenance(tmp_path, monkeypatch):

@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import csv
 import functools
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -319,15 +320,9 @@ def read_provenance(path: Path) -> Dict[str, Any]:
 
 
 def is_campaign_plot(path: Path, root: Path, summary_plot: bool) -> bool:
-    if path == root / "progress.png":
-        return True
     with path.open("rb") as stream:
         header = stream.read(len(PROGRESS_PLACEHOLDER) + 1)
-    if header == PROGRESS_PLACEHOLDER:
-        return True
-    if not header.startswith(PNG_SIGNATURE):
-        return False
-    if summary_plot:
+    if summary_plot and header.startswith(PNG_SIGNATURE):
         return True
     metadata_path = root / ".nvflare/autofl/campaign.json"
     if canonical_path(metadata_path) != metadata_path:
@@ -340,8 +335,11 @@ def is_campaign_plot(path: Path, root: Path, summary_plot: bool) -> bool:
         and isinstance(settings, dict)
         and isinstance(settings.get("progress"), str)
     ):
-        return canonical_path(resolve_path(root, settings["progress"])) == canonical_path(path)
-    return False
+        return canonical_path(resolve_path(root, settings["progress"])) == canonical_path(path) and (
+            path == root / "progress.png" or header.startswith(PNG_SIGNATURE) or header == PROGRESS_PLACEHOLDER
+        )
+    # Older campaign directories have no record of the runner's configured path.
+    return not metadata_path.exists() and (path == root / "progress.png" or header == PROGRESS_PLACEHOLDER)
 
 
 def is_campaign_report(path: Path, results: str, state: str) -> bool:
@@ -364,7 +362,9 @@ def is_campaign_report(path: Path, results: str, state: str) -> bool:
     )
 
 
-def validate_report_destinations(outputs: Dict[str, Path], root: Path, results: Path, state: Path) -> set[str]:
+def validate_report_destinations(
+    outputs: Dict[str, Path], root: Path, results: Path, state: Path
+) -> Tuple[set[str], Optional[Dict[str, Any]]]:
     suffixes = {"output": ".md", "summary-json": ".json", "progress": ".png"}
     for option, path in outputs.items():
         for component in (path, *path.parents):
@@ -392,11 +392,11 @@ def validate_report_destinations(outputs: Dict[str, Path], root: Path, results: 
         and artifacts.get("results") == results_path
         and artifacts.get("summary_json") == str(canonical_path(outputs["summary-json"]))
     )
-    summary_plot = (
-        is_summary
-        and artifacts.get("progress_plot") == str(canonical_path(outputs["progress"]))
-        and artifacts.get("progress_plot_available") is True
-    )
+    progress = outputs["progress"]
+    same_plot = is_summary and artifacts.get("progress_plot") == str(canonical_path(progress))
+    has_receipt = same_plot and isinstance(artifacts.get("pending_progress_plot"), dict)
+    pending_plot = has_receipt and progress.is_file() and artifacts["pending_progress_plot"] == plot_receipt(progress)
+    summary_plot = same_plot and (artifacts.get("progress_plot_available") is True or pending_plot)
     fresh = set()
     for option, path in outputs.items():
         if not path.exists():
@@ -407,10 +407,14 @@ def validate_report_destinations(outputs: Dict[str, Path], root: Path, results: 
                 continue
             elif option == "summary-json" and is_summary:
                 continue
-            elif option == "progress" and is_campaign_plot(path, root, summary_plot):
+            elif (
+                option == "progress"
+                and (not has_receipt or pending_plot)
+                and is_campaign_plot(path, root, summary_plot)
+            ):
                 continue
         raise ValueError(f"report output --{option} would replace an unrecognized file; choose a new filename: {path}")
-    return fresh
+    return fresh, previous if pending_plot else None
 
 
 @contextmanager
@@ -1518,21 +1522,56 @@ def is_png(path: Path) -> bool:
         return False
 
 
-def publish_new_plot(results: Path, output: Path, metric: str, mode: str) -> Tuple[Optional[str], bool]:
+def plot_receipt(path: Path) -> Dict[str, Any]:
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(128 * 1024), b""):
+            digest.update(block)
+    return {"device": info.st_dev, "inode": info.st_ino, "sha256": digest.hexdigest()}
+
+
+def write_summary(path: Path, summary: Dict[str, Any], create_only: bool = False) -> None:
+    atomic_write_text(path, json.dumps(summary, indent=2, sort_keys=True) + "\n", create_only=create_only)
+
+
+def link_new_export(staged: Path, output: Path) -> None:
+    try:
+        os.link(staged, output)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        raise OSError(
+            f"cannot publish {output}: choose a writable export directory that supports hard links ({exc})"
+        ) from exc
+
+
+def publish_new_plot(
+    results: Path, output: Path, metric: str, mode: str, summary: Dict[str, Any], summary_path: Path, fresh: set[str]
+) -> Tuple[Optional[str], bool]:
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=output.parent) as staging:
-            staged = Path(staging) / output.name
-            warning = refresh_plot(results, staged, metric, mode)
-            if warning or not staged.is_file():
-                return warning, False
-            try:
-                os.link(staged, output)
-            except FileExistsError as exc:
-                raise ValueError(f"progress plot destination appeared during export: {output}") from exc
-            return None, is_png(staged)
+        staging = tempfile.TemporaryDirectory(dir=output.parent)
     except OSError as exc:
-        return f"Could not publish the progress plot at {output}: {exc}", False
+        return f"Could not stage the progress plot at {output}: {exc}", False
+    with staging as directory:
+        staged = Path(directory) / output.name
+        warning = refresh_plot(results, staged, metric, mode)
+        if warning or not is_png(staged):
+            return warning, False
+        if os.path.lexists(output):
+            raise ValueError(f"progress plot destination appeared during export: {output}")
+        # The exclusive link preserves the staged inode, even when another campaign renders identical bytes.
+        pending = {**summary, "artifacts": {**summary["artifacts"], "pending_progress_plot": plot_receipt(staged)}}
+        write_summary(summary_path, pending, create_only="summary-json" in fresh)
+        fresh.discard("summary-json")
+        try:
+            link_new_export(staged, output)
+        except FileExistsError as exc:
+            raise ValueError(f"progress plot destination appeared during export: {output}") from exc
+        except OSError as exc:
+            return f"Could not publish the progress plot at {output}: {exc}", False
+        return None, True
 
 
 def compact_lineage(lineage: Sequence[str], edge_items: int = 4) -> str:
@@ -1574,7 +1613,7 @@ def atomic_write_text(path: Path, text: str, *, create_only: bool = False) -> No
             f.write(text)
         if create_only:
             # Another campaign may have published into a shared export directory since validation.
-            os.link(temp_path, path)
+            link_new_export(temp_path, path)
         else:
             os.replace(temp_path, path)
     finally:
@@ -2034,7 +2073,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     }
     validate_output_paths(outputs, protected_paths)
     validate_output_create_patterns(outputs, root, allowed_create_patterns)
-    fresh = validate_report_destinations(outputs, root, results_path, state_path)
+    fresh, recovered_summary = validate_report_destinations(outputs, root, results_path, state_path)
     verify_no_pending_candidates(root, state, records)
     mode = metric_mode(config, state)
     metric, requested_metric, metric_source, metric_contract_source = metric_contract(config, state, args)
@@ -2048,19 +2087,6 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     elif best and observed_best and best.name != observed_best.name:
         warnings.append(
             f"Best observed row {observed_best.name} was not retained; the report identifies retained candidate {best.name}."
-        )
-
-    if "progress" in fresh:
-        plot_warning, progress_plot_available = publish_new_plot(results_path, progress_path, metric, mode)
-    else:
-        plot_warning = refresh_plot(results_path, progress_path, metric, mode)
-        progress_plot_available = is_png(progress_path)
-    if plot_warning:
-        warnings.append(plot_warning)
-    if not progress_plot_available:
-        warnings.append(
-            f"Progress plot at {progress_path} is missing or is not a valid PNG; the report was generated without "
-            "embedding it."
         )
 
     comparison_warnings, changes = comparability_warnings(config, records, baseline, best, metric, metric_source)
@@ -2148,15 +2174,33 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             "results": str(results_path.resolve()),
             "campaign_state": str(state_path.resolve()),
             "progress_plot": str(progress_path.resolve()),
-            "progress_plot_available": progress_plot_available,
+            "progress_plot_available": False,
             "summary_json": str(summary_path.resolve()),
             "report": str(report_path.resolve()),
         },
     }
+    if recovered_summary:
+        # A refresh can replace the inode. Finalize the previous receipt first so another interruption is retryable.
+        del recovered_summary["artifacts"]["pending_progress_plot"]
+        recovered_summary["artifacts"]["progress_plot_available"] = True
+        write_summary(summary_path, recovered_summary)
+    if "progress" in fresh:
+        plot_warning, available = publish_new_plot(
+            results_path, progress_path, metric, mode, summary, summary_path, fresh
+        )
+    else:
+        plot_warning = refresh_plot(results_path, progress_path, metric, mode)
+        available = is_png(progress_path)
+    summary["artifacts"]["progress_plot_available"] = available
+    if plot_warning:
+        warnings.append(plot_warning)
+    if not available:
+        warnings.append(
+            f"Progress plot at {progress_path} is missing or is not a valid PNG; the report was generated without "
+            "embedding it."
+        )
     atomic_write_text(report_path, report_markdown(summary, records), create_only="output" in fresh)
-    atomic_write_text(
-        summary_path, json.dumps(summary, indent=2, sort_keys=True) + "\n", create_only="summary-json" in fresh
-    )
+    write_summary(summary_path, summary, create_only="summary-json" in fresh)
     return summary
 
 
