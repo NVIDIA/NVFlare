@@ -122,15 +122,45 @@ def test_fedstats_job_template_rejects_incomplete_simulation_json(tmp_path, monk
     monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
     job = _load_module(assets / "job.py")
     output_file = tmp_path / "statistics.json"
-    statistics = {name: {"site-1": {"data": 12}, "Global": {"data": 12}} for name in ("count", "sum", "mean", "stddev")}
-    statistics["histogram"] = {"site-1": {"data": [[0, 100, 12]]}, "Global": {"data": [[0, 100, 12]]}}
+    statistics = {name: {"site-1": {"data": 32}, "Global": {"data": 32}} for name in ("count", "sum", "mean", "stddev")}
+    statistics["histogram"] = {"site-1": {"data": [[0, 100, 32]]}, "Global": {"data": [[0, 100, 32]]}}
     output_file.write_text(json.dumps({"age": statistics}), encoding="utf-8")
-    job.verify_output(output_file, ["age"], ["site-1"])
+    assert job.verify_output(output_file, ["age"], ["site-1"], bins=1) == []
 
     del statistics["histogram"]["Global"]
     output_file.write_text(json.dumps({"age": statistics}), encoding="utf-8")
     with pytest.raises(ValueError, match="Missing or invalid 'histogram'.*site 'Global'"):
-        job.verify_output(output_file, ["age"], ["site-1"])
+        job.verify_output(output_file, ["age"], ["site-1"], bins=1)
+
+
+def test_fedstats_job_template_reports_confirmed_privacy_withholding(tmp_path, monkeypatch):
+    pytest.importorskip("pandas")
+    assets = SKILLS_ROOT / "nvflare-fed-stats" / "assets"
+    monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
+    job = _load_module(assets / "job.py")
+    output_file = tmp_path / "statistics.json"
+    statistics = {
+        "age": {
+            "count": {"site-1": {"data": 8}, "site-2": {"data": 20}, "Global": {"data": 20}},
+            "sum": {"site-2": {"data": 600}, "Global": {"data": 600}},
+            "mean": {"site-2": {"data": 30}, "Global": {"data": 30}},
+            "stddev": {"site-2": {"data": 4}, "Global": {"data": 4}},
+        },
+        "bmi": {"count": {"site-1": {"data": 8}, "site-2": {"data": 9}}},
+    }
+    output_file.write_text(json.dumps(statistics), encoding="utf-8")
+    withheld = job.verify_output(output_file, ["age", "bmi"], ["site-1", "site-2"], bins=2)
+
+    assert any("'age', 'sum', site 'site-1'" in entry and "min_count=10" in entry for entry in withheld)
+    assert any("'age', 'histogram', site 'site-2'" in entry and "max_bins_percent=10" in entry for entry in withheld)
+    assert any("'age', 'histogram', Global" in entry for entry in withheld)
+    assert any("'bmi', 'count', Global" in entry for entry in withheld)
+    assert not any("'age', 'mean', Global" in entry for entry in withheld)
+
+    statistics["age"]["sum"]["site-1"] = {"data": None}
+    output_file.write_text(json.dumps(statistics), encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing or invalid 'sum'.*site 'site-1'"):
+        job.verify_output(output_file, ["age", "bmi"], ["site-1", "site-2"], bins=2)
 
 
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):

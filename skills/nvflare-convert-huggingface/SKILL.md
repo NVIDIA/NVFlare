@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Use when converting Hugging Face Trainer/SFTTrainer to NVFLARE. Client/server templates, simulation jobs, snapshot checks, and approved Hub downloads."
+description: "Select when converting Hugging Face Trainer or TRL SFTTrainer to NVFLARE. Includes templates, local simulation, snapshot checks, and approved Hub downloads. Excludes manual PyTorch, Lightning, inference, deployment, failed-job diagnosis, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

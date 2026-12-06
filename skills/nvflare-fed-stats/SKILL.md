@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Use for federated statistics. Runnable CSV simulations with result checks, image histogram clients, and FedStatsRecipe configs."
+description: "Use for federated tabular and image statistics. Includes a runnable CSV simulator with result checks, image histogram clients, and FedStatsRecipe configs. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -175,9 +175,9 @@ records out of the report and state that numeric parity is harness-owned.
   honored only as noise-protected estimates. Unsupported is reported.
 - When using `stddev` or `var`, include and report `sum` and `mean` as
   second-round prerequisites alongside `count`.
-- Use the references and CLI outputs as the source of truth for runtime paths,
-  execution, and recipe parameters. If library source is needed, locate it by searching the installed tree.
-  Preserve the documented workflow and report capability gaps.
+- Use the shipped assets and public NVFLARE CLI with an installed package or a source checkout.
+  Use references and CLI outputs for runtime paths, execution, and recipe parameters.
+  If library source is needed, search the installed tree. Report capability gaps.
 
 ## Troubleshooting
 

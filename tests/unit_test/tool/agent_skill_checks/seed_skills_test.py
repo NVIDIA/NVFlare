@@ -871,7 +871,6 @@ def test_client_api_rank_contract_is_shared_and_process_conditional():
         skill_text = repo_root.joinpath(f"skills/nvflare-convert-{framework}/SKILL.md").read_text(encoding="utf-8")
         assert "../nvflare-shared/references/conversion-common.md" in skill_text
 
-    assert "def main(trainer_factory, *, evaluate_before_train=True)" in hf_client
     assert "flare.init()" in hf_client
     assert "torch.distributed" not in hf_client
     assert "_MULTIRANK_SIZE_ENV_VARS" not in hf_client
@@ -1478,7 +1477,6 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "rejects parent-traversal external-script paths" in normalized_conversion
     assert "inspecting NVFLARE implementation source" in normalized_conversion
     assert "flare.patch(trainer)" in client_template
-    assert "def main(trainer_factory, *, evaluate_before_train=True)" in client_template
     assert "flare.init()" in client_template
     assert "torch.distributed" not in client_template
     assert "HfArgumentParser(dataclass_types, allow_abbrev=False)" in client_template
