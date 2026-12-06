@@ -66,6 +66,9 @@ def validate_codex_interface(package, interface):
     require(
         isinstance(subtitle, str) and subtitle.strip() and len(subtitle) <= 30, "Invalid Codex subtitle (1–30 chars)"
     )
+    for field in ("longDescription", "developerName", "category"):
+        value = interface.get(field)
+        require(value is None or isinstance(value, str), f"Codex {field} must be a string when set")
     for field in ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"):
         url = interface.get(field)
         parsed = urlsplit(url) if isinstance(url, str) else None
@@ -97,6 +100,11 @@ def validate_manifests(package, schema):
     for path in (".mcp.json", "hooks/hooks.json"):
         require(not (package / path).exists(), f"Unexpected plugin configuration: {path}")
 
+    # Codex prefers an inline extension over the companion manifest this package uses.
+    require(
+        "com.openai" not in canonical.get("extensions", {}),
+        "Remove the inline com.openai extension from plugin.json and define Codex metadata in .codex-plugin/plugin.json",
+    )
     codex = manifests[".codex-plugin/plugin.json"]
     require(codex.get("requires_local_executor") is True, "Codex local executor requirement is missing")
     require(codex.get("skills") == "./skills/", "Codex skill discovery path differs")

@@ -73,6 +73,39 @@ def test_required_codex_fields(package, field):
         ci_check.validate_codex_interface(package, interface)
 
 
+@pytest.mark.parametrize("field", ["longDescription", "developerName", "category"])
+def test_codex_companion_rejects_numeric_text_fields(package, field):
+    path = package / ".codex-plugin/plugin.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["interface"][field] = 42
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=field):
+        ci_check.validate_manifests(package, {})
+
+
+@pytest.mark.parametrize("override", [{}, {"interface": {"longDescription": 42}}])
+def test_inline_codex_extension_cannot_override_companion(package, override):
+    path = package / "plugin.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["extensions"] = {"com.openai": override}
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=r"com\.openai"):
+        ci_check.validate_manifests(package, {})
+
+
+def test_codex_accepts_unset_optional_text_and_other_plugin_extensions(package):
+    path = package / "plugin.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["extensions"] = {"org.example": {}}
+    path.write_text(json.dumps(manifest))
+    companion = package / ".codex-plugin/plugin.json"
+    codex = json.loads(companion.read_bytes())
+    del codex["interface"]["longDescription"]
+    codex["interface"]["developerName"] = None
+    companion.write_text(json.dumps(codex))
+    ci_check.validate_manifests(package, {})
+
+
 def test_codex_subtitle_accepts_30_characters_and_rejects_31(package):
     interface = json.loads((package / ".codex-plugin/plugin.json").read_bytes())["interface"]
     ci_check.validate_codex_interface(package, {**interface, "shortDescription": "x" * 30})
