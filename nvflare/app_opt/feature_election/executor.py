@@ -33,8 +33,10 @@ try:
     from PyImpetus import PPIMBC
 
     PYIMPETUS_AVAILABLE = True
-except ImportError:
+    PYIMPETUS_IMPORT_ERROR = None
+except ImportError as e:
     PYIMPETUS_AVAILABLE = False
+    PYIMPETUS_IMPORT_ERROR = e
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +62,11 @@ class FeatureElectionExecutor(Executor):
     Args:
         fs_method: Feature selection algorithm.  One of ``'lasso'``, ``'elastic_net'``,
             ``'mutual_info'``, ``'random_forest'``, ``'pyimpetus'``.
-        fs_params: Extra keyword arguments forwarded to the FS algorithm.
+        fs_params: Extra keyword arguments forwarded to the FS algorithm.  ``"k"`` is
+            handled by the executor: for ``'mutual_info'`` and ``'random_forest'`` it is
+            the number of top-scored features to keep (default: half); for
+            ``'pyimpetus'`` it caps the selection at the k most important features
+            (default: no cap).
         eval_metric: ``'f1'`` (weighted) or ``'accuracy'``, used for tuning eval and
             local scoring.
         task_name: Must match the ``task_name`` on ``FeatureElectionController``.
@@ -428,6 +434,8 @@ class FeatureElectionExecutor(Executor):
             return mask, scores
 
         elif self.fs_method == "pyimpetus":
+            # "k" optionally caps the selection at the k most important features.
+            k_raw = self.fs_params.get("k")
             if not PYIMPETUS_AVAILABLE:
                 # REPRODUCIBILITY NOTE: This fallback uses StandardScaler-transformed
                 # data (X_scaled), while the real PyImpetus path below operates on raw
@@ -436,29 +444,49 @@ class FeatureElectionExecutor(Executor):
                 # feature scores and the selected feature set will differ between
                 # environments where PyImpetus is and is not installed, making
                 # simulation results non-reproducible across them.
-                # Install PyImpetus (`pip install PyImpetus`) to remove this
+                # Install PyImpetus (`pip install PyImpetus seaborn tqdm`) to remove this
                 # inconsistency and use the full PPIMBC algorithm.
+                reason = f" ({PYIMPETUS_IMPORT_ERROR})" if PYIMPETUS_IMPORT_ERROR else ""
                 logger.warning(
-                    "PyImpetus is not installed — falling back to mutual_info with "
+                    f"PyImpetus could not be imported{reason} — falling back to mutual_info with "
                     "StandardScaler-transformed data.  Feature scores will differ from "
                     "a PyImpetus-enabled environment because PyImpetus operates on raw "
-                    "(unscaled) data.  Install PyImpetus for consistent, reproducible results."
+                    "(unscaled) data.  Install PyImpetus and its dependencies "
+                    "(pip install PyImpetus seaborn tqdm) for consistent, reproducible results."
                 )
                 scores = mutual_info_classif(X_scaled, self.y_train, random_state=42)
                 mask = np.zeros(n_features, dtype=bool)
-                k = max(1, n_features // 2)
+                # Defaults to the top 50%, as in the mutual_info method.
+                k = max(1, int(k_raw)) if k_raw is not None else max(1, n_features // 2)
                 mask[np.argsort(scores)[-k:]] = True
                 return mask, scores
 
-            # Extract base model separately, then forward remaining fs_params as kwargs
+            # Extract base model and "k" separately, then forward remaining fs_params as kwargs
             base_model = self.fs_params.get("model", LogisticRegression(max_iter=1000, random_state=42))
-            ppimbc_kwargs = {k: v for k, v in self.fs_params.items() if k != "model"}
+            ppimbc_kwargs = {name: v for name, v in self.fs_params.items() if name not in ("model", "k")}
             model = PPIMBC(base_model, **ppimbc_kwargs)
-            selected_features = model.fit(self.X_train, self.y_train)
+            # fit() returns None; the selected column labels are stored on ``model.MB``.
+            # Label the columns by position so ``MB`` maps straight back to indices.
+            columns = [str(i) for i in range(n_features)]
+            model.fit(pd.DataFrame(self.X_train, columns=columns), self.y_train)
+            selected_features = [int(c) for c in (model.MB or [])]
+            # ``feat_imp_scores`` is aligned with ``MB``: log(1 / p-value).
+            importances = np.asarray(model.feat_imp_scores[: len(selected_features)], dtype=float)
+            # A p-value of 0 gives an infinite importance; map it just above the largest
+            # finite one so the feature keeps its rank and the scores stay finite.
+            finite = np.isfinite(importances)
+            top = importances[finite].max() + 1.0 if finite.any() else 1.0
+            importances = np.nan_to_num(importances, nan=0.0, posinf=top, neginf=0.0)
+            scores = np.zeros(n_features)
+            scores[selected_features] = importances
+            # Without "k", every feature PyImpetus selects is kept.
+            if k_raw is not None:
+                # PyImpetus does not order NaN importances reliably, so rank by the
+                # sanitized scores before keeping the top k.
+                order = np.argsort(-importances, kind="stable")[: max(1, int(k_raw))]
+                selected_features = [selected_features[i] for i in order]
             mask = np.zeros(n_features, dtype=bool)
             mask[selected_features] = True
-            scores = np.zeros(n_features)
-            scores[selected_features] = 1.0
             return mask, scores
 
         else:
