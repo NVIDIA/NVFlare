@@ -23,6 +23,14 @@ Use the example in the generated `job.py` with the model and job settings from
 source inspection and the user's request. Add optional recipe keywords and
 decomposers only as directed by that capability profile.
 
+Before running the recipe commands or writing `job.py`, tell the user which
+local commands will run and which files will be created or updated. Simulation
+executes the configured `train_script` (normally `client.py`) and can write
+logs, checkpoints, and results in the workspace. Export writes the packaged job
+to the selected export directory. Review the selected script and confirm the
+workspace or export path before execution. Use the intended NVFLARE environment
+and host-provided isolation when running untrusted project code.
+
 ```python
 # Validate the converted PyTorch client in a local FedAvg simulation.
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe

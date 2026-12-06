@@ -3,9 +3,14 @@
 
 """Runnable Hugging Face Trainer FedAvg job template for local validation.
 
-By default, running this file starts a local simulation. If ``--workspace_root``
-is omitted, the job creates a private ``nvflare-hf-trainer-*`` directory under
-the system temporary directory. A non-empty ``NVFLARE_SIMULATOR_WORKSPACE_ROOT``
+Source inspection and snapshot preflight run in the conversion workflow before
+this job is launched. The job packages the prepared client and server modules
+and uses the resolved local artifacts supplied by that workflow.
+
+By default, running this file starts a local simulation after checking the
+required job files. If ``--workspace_root`` is omitted, the job creates a private
+``nvflare-hf-trainer-*`` directory under the system temporary directory. A
+non-empty ``NVFLARE_SIMULATOR_WORKSPACE_ROOT``
 takes precedence for the effective workspace root. The job prints the path to
 the retained results under the job ID in that root.
 
@@ -26,6 +31,7 @@ with parent traversal paths.
 import argparse
 import math
 import os
+import sys
 import tempfile
 from contextlib import contextmanager
 from numbers import Integral, Real
@@ -62,10 +68,19 @@ def _source_directory():
 
 
 def _simulation_workspace(workspace_root):
-    """Return an explicit workspace or a private one that preserves run results."""
+    """Use the supplied workspace or create a private temporary directory.
+
+    Retain the default directory on disk after the simulation for result inspection.
+    """
     if workspace_root is not None:
         return workspace_root
-    return Path(tempfile.mkdtemp(prefix="nvflare-hf-trainer-"))
+    workspace = Path(tempfile.mkdtemp(prefix="nvflare-hf-trainer-"))
+    print(
+        f"Created temporary simulation workspace {workspace}. The directory and its files will be retained after the run.",
+        file=sys.stderr,
+        flush=True,
+    )
+    return workspace
 
 
 def _token(value, name: str) -> str:
@@ -213,6 +228,7 @@ def build_sim_env(
 
 
 def main():
+    """Execute the generated job and report where it wrote its artifacts."""
     # Importing the Recipe API before parsing lets it consume --export and
     # --export-dir; this parser owns only the generated job's local options.
     parser = argparse.ArgumentParser(description="Hugging Face Trainer FedAvg job", allow_abbrev=False)
@@ -233,9 +249,17 @@ def main():
         "--workspace_root",
         type=Path,
         default=None,
-        help="simulation workspace; defaults to a new private temporary directory retained for result inspection",
+        help=(
+            "simulation workspace path. If omitted, the job creates a private directory under the system temporary "
+            "directory and retains it after the run for result inspection."
+        ),
     )
     args = parser.parse_args()
+
+    required_files = ("client.py", "server_model.py", "model.py")
+    missing_files = [name for name in required_files if not (SOURCE_DIR / name).is_file()]
+    if missing_files:
+        parser.error(f"prepare {', '.join(missing_files)} beside job.py before launching the job")
 
     recipe = build_recipe(
         name=args.name,

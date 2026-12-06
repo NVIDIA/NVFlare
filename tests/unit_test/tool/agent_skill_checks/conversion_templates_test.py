@@ -53,6 +53,86 @@ class _FloatOverflow:
         raise OverflowError("step count too large")
 
 
+@pytest.mark.parametrize("has_header", [True, False], ids=["headered", "prompt-supplied-names"])
+def test_fedstats_tabular_template_preserves_columns_and_first_data_row(tmp_path, has_header):
+    pd = pytest.importorskip("pandas")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site_dir = tmp_path / "site-1"
+    site_dir.mkdir()
+    feature_names = ["age", "diagnosis", "visits"]
+    header = ",".join(feature_names) + "\n" if has_header else ""
+    (site_dir / "data.csv").write_text(header + "39,asthma,2\n52,diabetes,4\n", encoding="utf-8")
+    stats = module.TabularStatistics(
+        filename="data.csv",
+        data_root_dir=str(tmp_path),
+        feature_names=None if has_header else feature_names,
+    )
+
+    ctx = FLContext()
+    ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    data = stats.load_data(ctx)["data"]
+
+    expected = pd.DataFrame({"age": [39, 52], "diagnosis": ["asthma", "diabetes"], "visits": [2, 4]})
+    pd.testing.assert_frame_equal(data, expected)
+    assert list(data.select_dtypes(include="number").columns) == ["age", "visits"]
+
+
+def test_fedstats_tabular_template_rejects_mismatched_headerless_width(tmp_path):
+    pytest.importorskip("pandas")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site_dir = tmp_path / "site-1"
+    site_dir.mkdir()
+    (site_dir / "data.csv").write_text("30,2,89\n", encoding="utf-8")
+    stats = module.TabularStatistics("data.csv", str(tmp_path), feature_names=["age", "visits"])
+    ctx = FLContext()
+    ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+
+    with pytest.raises(ValueError, match="3 CSV columns and 2 supplied names"):
+        stats.load_data(ctx)
+
+
+def test_fedstats_tabular_template_rejects_cross_site_csv_paths(tmp_path):
+    pytest.importorskip("pandas")
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site_dir = tmp_path / "site-1"
+    other_site = tmp_path / "site-2"
+    site_dir.mkdir()
+    other_site.mkdir()
+    csv_file = other_site / "data.csv"
+    csv_file.write_text("age\n30\n", encoding="utf-8")
+    (site_dir / "data.csv").symlink_to(csv_file)
+
+    with pytest.raises(ValueError, match="must be relative to site"):
+        module.resolve_site_csv(str(tmp_path), "site-1", "../site-2/data.csv")
+    with pytest.raises(ValueError, match="must resolve within site"):
+        module.resolve_site_csv(str(tmp_path), "site-1", "data.csv")
+    with pytest.raises(ValueError, match="Invalid site name"):
+        module.resolve_site_csv(str(tmp_path), "../site-2", "data.csv")
+
+
+def test_fedstats_job_template_rejects_incomplete_simulation_json(tmp_path, monkeypatch):
+    pytest.importorskip("pandas")
+    assets = SKILLS_ROOT / "nvflare-fed-stats" / "assets"
+    monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
+    job = _load_module(assets / "job.py")
+    output_file = tmp_path / "statistics.json"
+    statistics = {name: {"site-1": {"data": 12}, "Global": {"data": 12}} for name in ("count", "sum", "mean", "stddev")}
+    statistics["histogram"] = {"site-1": {"data": [[0, 100, 12]]}, "Global": {"data": [[0, 100, 12]]}}
+    output_file.write_text(json.dumps({"age": statistics}), encoding="utf-8")
+    job.verify_output(output_file, ["age"], ["site-1"])
+
+    del statistics["histogram"]["Global"]
+    output_file.write_text(json.dumps({"age": statistics}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing or invalid 'histogram'.*site 'Global'"):
+        job.verify_output(output_file, ["age"], ["site-1"])
+
+
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"
@@ -250,7 +330,9 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
         pass
 
     def snapshot_download(**kwargs):
-        assert f"revision={revision!r}, token=False" in capsys.readouterr().err
+        notice = capsys.readouterr().err
+        assert "snapshot retrieval" in notice
+        assert f"revision={revision!r}, token=False" in notice
         calls.append(kwargs)
         return str(snapshot_dir)
 
@@ -296,12 +378,17 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
         pass
 
     def snapshot_download(**kwargs):
+        notice = capsys.readouterr().err
+        assert "snapshot retrieval" in notice
+        assert f"revision={revision!r}, token=False" in notice
+        assert all(value not in notice for value in ("example-user", "example-secret", "example-query"))
         calls.append(kwargs)
         return str(snapshot_dir)
 
     def resolve_revision(identifier, repo_type):
         assert (identifier, repo_type) == ("org/model", "model")
         output = capsys.readouterr()
+        assert "commit lookup" in output.err
         assert "Destination='https://hub.example.invalid:8443'" in output.err
         assert "repo_type=model, repo_id='org/model'" in output.err
         assert "revision='look up the current commit', token=False" in output.err
@@ -744,7 +831,11 @@ def test_huggingface_job_template_uses_private_persistent_implicit_simulation_wo
 
 def test_huggingface_job_template_advertises_simulation_workspace(monkeypatch, tmp_path, capsys):
     module = _load_module(HF_TEMPLATES / "job.py")
+    monkeypatch.setattr(module, "SOURCE_DIR", tmp_path)
+    for name in ("client.py", "server_model.py", "model.py"):
+        (tmp_path / name).touch()
     executed_workspaces = []
+    execution_notices = []
     status_workspaces = []
     result_workspaces = []
 
@@ -765,6 +856,7 @@ def test_huggingface_job_template_advertises_simulation_workspace(monkeypatch, t
             workspace_root = Path(sim_env.workspace_root)
             assert workspace_root.is_dir()
             executed_workspaces.append(workspace_root)
+            execution_notices.append(capsys.readouterr().err)
             return _Run(workspace_root)
 
     monkeypatch.setattr(module, "build_recipe", lambda **kwargs: _Recipe())
@@ -777,6 +869,8 @@ def test_huggingface_job_template_advertises_simulation_workspace(monkeypatch, t
 
     assert "Job Status is: FINISHED" in implicit_output
     assert f"Result can be found in: {executed_workspaces[-1] / 'result'}" in implicit_output
+    assert f"Created temporary simulation workspace {executed_workspaces[-1]}." in execution_notices[-1]
+    assert "directory and its files will be retained" in execution_notices[-1]
     assert status_workspaces == [executed_workspaces[-1]]
     assert result_workspaces == [executed_workspaces[-1]]
     assert executed_workspaces[-1].exists()
@@ -790,9 +884,28 @@ def test_huggingface_job_template_advertises_simulation_workspace(monkeypatch, t
 
     assert "Job Status is: FINISHED" in explicit_output
     assert f"Result can be found in: {explicit_workspace / 'result'}" in explicit_output
+    assert execution_notices[-1] == ""
     assert status_workspaces == [executed_workspaces[0], explicit_workspace]
     assert result_workspaces == [executed_workspaces[0], explicit_workspace]
     assert explicit_workspace.is_dir()
+
+
+def test_huggingface_job_template_stops_before_building_if_job_files_are_missing(monkeypatch, tmp_path, capsys):
+    module = _load_module(HF_TEMPLATES / "job.py")
+    monkeypatch.setattr(module, "SOURCE_DIR", tmp_path)
+    (tmp_path / "client.py").touch()
+    monkeypatch.setattr(sys, "argv", ["job.py", "--model_name_or_path", "local-model"])
+
+    def unexpected_action(*args, **kwargs):
+        pytest.fail("The job should stop before recipe construction or workspace creation")
+
+    monkeypatch.setattr(module, "build_recipe", unexpected_action)
+    monkeypatch.setattr(module, "_simulation_workspace", unexpected_action)
+
+    with pytest.raises(SystemExit, match="2"):
+        module.main()
+
+    assert "prepare server_model.py, model.py beside job.py" in capsys.readouterr().err
 
 
 def test_huggingface_job_template_resolves_only_source_local_paths_from_another_cwd(tmp_path, monkeypatch):
@@ -1055,6 +1168,45 @@ def test_huggingface_job_template_exports_colocated_files_from_another_working_d
     assert executor_args["task_script_path"] == "client.py"
 
 
+def test_huggingface_job_template_packages_step_weighted_aggregator(tmp_path, monkeypatch):
+    from nvflare.apis.dxo import DataKind
+    from nvflare.client.config import TransferType
+
+    job_path = tmp_path / "job.py"
+    shutil.copyfile(HF_TEMPLATES / "job.py", job_path)
+    (tmp_path / "client.py").write_text("import model\n", encoding="utf-8")
+    (tmp_path / "model.py").write_text("class Model:\n    pass\n", encoding="utf-8")
+    (tmp_path / "server_model.py").write_text("from model import Model\n", encoding="utf-8")
+    aggregator_path = tmp_path / "aggregators.py"
+    shutil.copyfile(SHARED_TEMPLATES / "aggregator.py", aggregator_path)
+
+    spec = importlib.util.spec_from_file_location("aggregators", aggregator_path)
+    aggregators = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, aggregators)
+    spec.loader.exec_module(aggregators)
+    module = _load_module(job_path)
+    recipe = module.build_recipe(
+        name="hf-step-weighted",
+        model_name_or_path="local-model",
+        num_clients=3,
+        num_rounds=2,
+        recipe_options={
+            "aggregator": aggregators.WeightedAggregator(),
+            "aggregator_data_kind": DataKind.WEIGHTS,
+            "params_transfer_type": TransferType.FULL,
+        },
+    )
+    recipe.add_server_file(str(aggregator_path))
+    recipe.export(str(tmp_path / "export"))
+
+    assert recipe.aggregator_data_kind == DataKind.WEIGHTS
+    assert recipe.params_transfer_type == TransferType.FULL
+    server_app = tmp_path / "export" / recipe.name / "app"
+    assert (server_app / "custom" / "aggregators.py").is_file()
+    config = json.loads((server_app / "config" / "config_fed_server.json").read_text(encoding="utf-8"))
+    assert config["workflows"][0]["args"]["aggregator"]["path"] == "aggregators.WeightedAggregator"
+
+
 def test_huggingface_job_template_exports_per_site_files_from_another_working_directory(tmp_path, monkeypatch):
     generated_dir = tmp_path / "generated"
     generated_dir.mkdir()
@@ -1284,7 +1436,7 @@ def test_custom_aggregator_template_carries_weighted_metrics():
     aggregator.accept_model(
         FLModel(
             params={"w": np.array([4.0])},
-            metrics={"accuracy": 0.75, "loss": 1.0},
+            metrics={"accuracy": 0.75, "loss": 1.0, "flag": False},
             meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 3},
         )
     )
@@ -1292,12 +1444,12 @@ def test_custom_aggregator_template_carries_weighted_metrics():
 
     assert result.metrics["accuracy"] == pytest.approx((0.5 * 1 + 0.75 * 3) / 4)
     assert result.metrics["loss"] == pytest.approx((2.0 * 1 + 1.0 * 3) / 4)
-    assert result.metrics["flag"] == pytest.approx(1.0)
+    assert result.metrics["flag"] == pytest.approx(0.25)
     assert "nan_metric" not in result.metrics
     assert "numeric_string" not in result.metrics
 
 
-def test_custom_aggregator_template_disables_metrics_when_any_client_omits_them():
+def test_custom_aggregator_template_disables_metrics_when_any_client_omits_them(caplog):
     import numpy as np
 
     from nvflare.apis.dxo import MetaKey
@@ -1320,6 +1472,7 @@ def test_custom_aggregator_template_disables_metrics_when_any_client_omits_them(
 
     assert result.params["w"][0] == pytest.approx(3.5)
     assert result.metrics is None
+    assert "accepted client model omitted FLModel.metrics" in caplog.text
 
 
 def test_custom_aggregator_template_uses_per_key_metric_denominators():

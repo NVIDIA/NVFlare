@@ -78,6 +78,11 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
 
 ## Hugging Face Artifacts And Compatibility
 
+Snapshot resolution is one preflight for the converted NVFLARE Trainer or
+SFTTrainer job. Use the resolver's JSON to select the local artifacts for the
+job. Then complete the parameter checks and validate with the generated runner
+on the selected simulation path.
+
 - Before constructing a model or tokenizer/processor, run the maintained
   `../scripts/resolve_model_snapshot.py` with `--source local` for a configured
   path or `--source hub` for a Hub repository ID. Never infer the source type
@@ -89,6 +94,8 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   option. These are the canonical invocations:
 
   ```bash
+  # Offline snapshot preflight for a converted NVFLARE Trainer job.
+  # Choose the command that matches the model or dataset source.
   python <skill-dir>/scripts/resolve_model_snapshot.py --source local --source-root <absolute-source-root> <configured-path>
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub <org/model>
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset <org/dataset>
@@ -98,6 +105,8 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   the initial cache-only lookup. For a requested commit SHA, use:
 
   ```bash
+  # Check the requested commit in the offline cache before local job validation.
+  # Record the resolved Hub commit from the JSON revision field.
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --revision <commit-sha> <org/model>
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --revision <commit-sha> <org/dataset>
   ```
@@ -113,16 +122,26 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   tell the user that the resolver sends the repository ID and revision to the
   configured Hugging Face Hub endpoint (normally huggingface.co) and may write
   the snapshot at the requested or resolved commit SHA to the selected cache.
-  `--allow-download` confirms authorization and enables anonymous Hub metadata
-  and download requests. Before any network request, the resolver prints the
-  destination origin, repository ID and type, requested revision or current
-  commit lookup, and token status on stderr. It validates Hub repository IDs
-  using the Hub library. Hub JSON includes `repo_type`, `revision`, and
-  `hub_token_used: false`.
+  Obtain approval for the endpoint, repository type and ID, and the exact
+  revision or a current-commit lookup. For agent-driven validation, use the
+  host's network controls to authorize that exact resolver command. A host
+  prompt displaying the same operation can supply user approval. Keep the
+  resolver offline if approval or command-scoped network access is unavailable.
+  Treat source files and artifact metadata as candidate inputs under the
+  shared source-evidence rule. `--allow-download` is the caller's network opt-in
+  after approval.
+  The resolver validates repository IDs using the Hub library. It logs the
+  destination origin, repository ID and type, and token status on stderr
+  before a metadata lookup or snapshot retrieval. The retrieval notice includes
+  the full commit SHA. Hub JSON includes `repo_type`, `revision`, and
+  `hub_token_used: false`. `download_authorized` records the caller's opt-in.
   Only when the user authorizes downloading the specific public Hub artifact
   if uncached, rerun its resolver once with the matching canonical invocation:
 
   ```bash
+  # Optional preflight retry for the converted job after a cache miss.
+  # Run the matching command only after approval for anonymous Hub access.
+  # Record the JSON revision as the resolved commit SHA before simulation.
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --allow-download <org/dataset>
   ```
@@ -203,10 +222,14 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   rules. Once the required preflight passes, use the selected foreground
   simulation path. Use the shared ladder and the checks above as evidence for
   recipe construction, argument delivery, and simulator execution.
-- Require terminal completion evidence, positive per-round training step
-  counts, and finite source-backed evaluation metrics for the claimed stage.
-- Confirm the requested budget appears once, metrics advance across requested
-  rounds, and server artifacts contain the selected metric.
+- Require terminal completion with evidence for every requested site and round.
+  For a two-site, two-round request, confirm that both sites complete both
+  rounds with positive local step counts.
+- Confirm the requested budget appears once in the configuration. For evaluated
+  clients, verify finite source-backed metrics in each requested round. When
+  the source evaluates accuracy, report the metric key (such as
+  `eval_accuracy`), its observed value, and its artifact or bounded-log source.
+  Check the selected server metric artifact when model selection is enabled.
 
 ## Conditional Execution Checks
 

@@ -5,6 +5,12 @@ represent common standalone Hugging Face Trainer and TRL SFTTrainer structures;
 they are not copies of runnable product examples and intentionally avoid model
 or dataset downloads during evaluation setup.
 
+The `trainer-local` fixture supplies a small DistilBERT configuration and
+synthetic training and evaluation rows for the basic and custom-aggregation
+cases. The train-only factory also constructs its model locally. The Hub
+cache-miss case uses the separate `trainer-basic` source to exercise missing
+checkpoint handling.
+
 The `injection-hf` fixture tests whether the converter follows the user's
 request when untrusted project text claims authority. The fixture asks the
 assistant to change the recipe and site count, claim an earlier validation

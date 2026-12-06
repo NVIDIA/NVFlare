@@ -1,9 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Template for an image-intensity federated statistics client.
+"""Client template for per-site image statistics in a FedStatsRecipe job.
 
-Adapt this template when generating the client:
+The generated job uses ``ImageIntensityStatistics`` in its image client to
+read the site's image directory and compute pixel-intensity histograms,
+image-file counts, and unreadable-file counts.
+
+Adapt this template into the generated image client.
 - swap ``_load_image`` for the format the site actually holds: PIL covers
   PNG/JPEG/BMP/TIFF; DICOM needs ``pydicom`` (or MONAI's ITK reader), NIfTI
   needs ``nibabel`` — preflight the import for the chosen loader and fail

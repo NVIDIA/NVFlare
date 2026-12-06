@@ -16,9 +16,11 @@ name the `job.py` path that will be created or updated. Run the commands in the
 intended NVFLARE environment and point the user to the resulting file changes
 for review.
 
-Run the local recipe catalog before creating or updating `job.py`:
+List PyTorch recipes from the installed NVFLARE catalog to choose a candidate
+for the converted `job.py`.
 
 ```bash
+# Discover candidate recipes for a PyTorch-family conversion.
 nvflare recipe list --framework pytorch --format json
 ```
 
@@ -44,8 +46,9 @@ top-level import. For `fedavg-pt`, import
 
 ## Quick Algorithm Guide
 
-If the user does not know which FL algorithm they need, explain the choices in
-plain language before editing `job.py`:
+If the user is unsure which FL algorithm to use, explain the choices before
+editing `job.py`. Match the user's preferred language and level of technical
+detail.
 
 - FedAvg: the default starting point for most horizontal FL jobs. Each site
   trains locally, sends model weights or updates, and the server averages them.

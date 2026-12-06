@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Use when a conversion request names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Build runnable NVFLARE jobs with Client API templates and recipe examples, then validate in local simulation. Do not use for Lightning, other frameworks, deployment, POC/production lifecycle, or experiments."
+description: "Use when converting plain PyTorch training to NVFLARE. Adapt Client API templates and recipe examples to build runnable jobs for local simulation."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -23,6 +23,9 @@ manual training loop, `state_dict` workflow, data loader, checkpoint, or metric 
 into an NVFLARE federated training job. Supports horizontal FL, Client API model
 exchange with `FLModel`, recipe `aggregator=` hooks, validation, and export.
 
+Select this skill when the conversion request names plain PyTorch or
+preliminary source inspection identifies one plain-PyTorch owner.
+
 ## Limitations
 
 Do not use for PyTorch Lightning (route to `nvflare-convert-lightning`), Hugging Face Trainer (route to `nvflare-convert-huggingface`), TensorFlow, XGBoost,
@@ -43,8 +46,8 @@ distribution; handle conversion later as a separate request.
 
 ## Inputs
 
-- Provide an existing plain PyTorch entry point or project and a request for federated training.
-- Optional job settings include site and round counts, local training budget, per-site data paths, and output location.
+- The **required inputs** are an existing plain PyTorch entry point or project and a request for NVFLARE federated training.
+- **Optional inputs** include site and round counts, local training budget, per-site data paths, and output location.
   Use explicit user settings for the job and inspect source and configuration to preserve model, training, and evaluation behavior.
 
 ## Examples

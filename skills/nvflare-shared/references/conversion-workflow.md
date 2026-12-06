@@ -358,9 +358,10 @@ the custom aggregator drops `FLModel.metrics`, server-side metrics artifacts
 such as `metrics_summary.json` can silently disappear even though training
 finished successfully.
 
-When the aggregator weights by client contribution, the client must send that
-metadata; the plain Client API does not populate it automatically. Include it
-in the sent model's meta, for example:
+When the aggregator weights by client contribution, the generated plain
+Client API client must send its model parameters and completed-step count to the
+NVFLARE server. Set the step count explicitly in `FLModel.meta` at the end of
+each round.
 
 ```python
 from nvflare.apis.dxo import MetaKey
@@ -368,8 +369,11 @@ from nvflare.apis.dxo import MetaKey
 flare.send(flare.FLModel(params=params, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: num_steps}))
 ```
 
-Without this send, a step-weighted aggregator silently degrades to an unweighted
-mean (missing metadata defaults to weight 1).
+A missing or invalid step count uses unit weight. For a review, calculate the
+weighted parameter and each metric directly from the supplied messages. Use a
+separate weight sum for each metric's reporting clients. Explain the recipe's
+`aggregator=` hook and the client's `NUM_STEPS_CURRENT_ROUND` metadata in the
+proposed wiring. Leave job execution to a separate validation request.
 
 ```python
 from nvflare.app_common.abstract.fl_model import FLModel

@@ -35,8 +35,9 @@ path behind an entry point that passes `federated=False` explicitly.
 When the source has no valid evaluation dataset or metric and neither per-round
 evaluation nor best-model selection is requested, adapt the asset with
 `evaluate_before_train=False` and `key_metric=""` so model selection is disabled.
-Do not omit `key_metric`: `FedAvgRecipe` otherwise activates its documented
-default selector. See the Best-Model Metric section of
+For a Trainer factory, pass the adapted `build_trainer` to `main()` and preserve
+the factory's constructor, dataset setup, and training arguments.
+`FedAvgRecipe` activates its default selector when `key_metric` is omitted. See the Best-Model Metric section of
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
 
 Import the Client API as `import nvflare.client.hf as flare`, as the asset does,
@@ -108,6 +109,12 @@ PyTorch fast path: `FedAvgRecipe(...)`, explicit importable model config,
 job configuration. Do not inspect `PTModel`, persistors, class loaders, or
 Recipe source to reconcile those representations.
 
+Before copying, tell the user which local files will be created or updated and
+show their exact destination paths. Copying to an existing filename can overwrite
+it. Review each destination and preserve user edits when adapting project files.
+If filenames still conflict, use a clean writable directory. Follow the shared
+output guidance named in `SKILL.md` for any explicitly requested overwrite.
+
 Copy the adapted `job.py`, `client.py`, and `server_model.py` into the same
 writable source directory as packaged project-local modules such as `model.py`.
 Keep the asset's `SOURCE_DIR = Path(__file__).resolve().parent` resolution for
@@ -153,6 +160,10 @@ documented POSIX-tokenizing launcher. Ask or fail closed when a required value
 cannot be represented by the selected public argument surface. Do not probe
 internal command-splitting helpers.
 
+These rules govern how the launcher parses command arguments. Use the user's
+preferred language and locale for explanations and reports. Preserve command
+syntax and argument values in the generated job.
+
 `train_script` names the primary client entry point in the runtime config; it
 does not provide a separate source root for caller-cwd-independent packaging.
 Use its portable app-local name in the constructor and add the resolved source
@@ -178,7 +189,34 @@ another export. Installed NVFLARE, framework, and third-party class paths stay
 runtime dependencies validated through requirements installation plus
 import/preflight checks.
 
+## Step-Weighted Custom Aggregation
+
+For an explicit custom step-weighted FedAvg request, copy
+`../../nvflare-shared/assets/aggregator.py` as `aggregators.py` beside the
+generated job. Keep the Hugging Face patch as the round exchange owner. The
+patch sends model parameters, metrics, and completed-step metadata.
+
+Confirm `aggregator`, `aggregator_data_kind`, and `params_transfer_type` with
+`nvflare recipe show fedavg-pt --format json`. For full-model exchange, pass
+`WeightedAggregator()`, `DataKind.WEIGHTS` from `nvflare.apis.dxo`, and
+`TransferType.FULL` from `nvflare.client.config` through the job template's
+`recipe_options` dictionary. Package `aggregators.py` with
+`recipe.add_server_file(str(SOURCE_DIR / "aggregators.py"))`.
+
+Before claiming the custom aggregation is wired, construct the generated job
+and verify the recipe uses the adapted aggregator with matching transfer
+settings. Exercise the adapted class with two synthetic `FLModel` values with
+different step counts. Check the weighted parameters and finite numeric and
+boolean metrics. In a second round, omit metrics from one client and verify
+that the aggregator emits a warning and returns no partial metrics.
+
 ## Data And Model Selection
+
+For a model built from an in-code configuration, adapt the server model and
+client to use that factory and its actual constructor arguments. Omit the
+template's model-path option from the job and client when the source requires
+no checkpoint or tokenizer path. Run snapshot preflight only for artifacts
+the source actually uses.
 
 Follow `../../nvflare-shared/references/site-data-and-paths.md` when generated
 site partitions, relative-path resolution, or per-site data locations are

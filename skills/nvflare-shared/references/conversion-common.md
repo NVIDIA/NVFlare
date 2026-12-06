@@ -77,6 +77,19 @@ For a custom simulator output root, pass `workspace_root=str(output_dir)` to
 warns when the paths differ. Use the effective root in `env.workspace_root`
 when locating and reporting artifacts.
 
+For a setup review, show the requested topology and output root. For a
+unified recipe, the proposed run would use the following code.
+
+```python
+env = SimEnv(num_clients=client_count, workspace_root=str(output_dir))
+run = recipe.execute(env)
+```
+
+With a host override, describe the expected job directory as
+`Path(env.workspace_root) / job_id` and name the effective root from the
+supplied environment setting. During the review, treat those as expected
+locations and leave both the simulator and the project untouched.
+
 For a requested local or first-user simulation, run `python job.py`; the Recipe
 API materializes the job configuration needed by `SimEnv` behind the scenes. Do
 not explicitly export first. Only when the user requests an exported/deployable

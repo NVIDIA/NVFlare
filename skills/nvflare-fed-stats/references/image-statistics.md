@@ -40,9 +40,11 @@ split, and run the two modalities as two separate jobs.
 
 ## Supported Statistics (Image)
 
-The image feature is pixel `intensity`; the meaningful statistic set is:
+Pass this `statistic_configs` mapping to `FedStatsRecipe` when building the
+image job. The image client supplies the pixel `intensity` feature.
 
 ```python
+# Statistic selection for the generated FedStatsRecipe job with the image client.
 statistic_configs = {
     "count": {},          # number of image files discovered at the site
     "failure_count": {},  # unreadable/corrupt files; MUST be configured to appear
