@@ -1,12 +1,12 @@
 ---
 name: nvflare-shared
-description: "Use only when an NVFLARE skill requests site splits, data paths, recipe discovery and setup, model exchange, or a runnable step-weighted aggregator."
+description: "Use only when an NVFLARE skill requests site splits, data paths, recipe discovery/setup, dependencies, model exchange, or step-weighted aggregation."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
   author: "NVIDIA FLARE Team <federatedlearning@nvidia.com>"
   min-flare-version: "2.9.0"
-  blast-radius: read_only
+  blast-radius: edits_files
   status: internal
   tags: "nvflare, federated-learning, shared-references"
   languages: "python"
@@ -34,7 +34,7 @@ client extracts model state as CPU tensors and sends model parameters, metrics,
 and the completed optimizer-step count to the NVFLARE server for each round.
 
 During job execution, the runnable `WeightedAggregator` in
-`assets/aggregator.py` checks step counts and metric values, averages client
+`assets/aggregator.py` checks payload types, parameter compatibility, step counts, and metric values, averages client
 parameters and eligible metrics by step count, and logs aggregation activity.
 
 ## Instructions
@@ -48,7 +48,8 @@ paths, settings, and example values. Show the proposed code or configuration
 and the expected outcome. Present execution commands as examples and keep the
 review free of job execution, installs, and project edits.
 
-1. Use only the reference named by the consuming skill for the current phase.
+1. Load the reference named by the consuming skill for the current phase and
+   any cross-reference it requires for the current task.
 2. Follow `references/conversion-common.md` for the standard conversion path.
    Use `references/dependency-install.md` for requested dependency checks or
    installs, or when the next step needs a missing or incompatible package.
@@ -130,8 +131,9 @@ aggregation:
 
 - Install this directory alongside the consuming NVFLARE skills so relative
   paths resolve.
-- Use NVFLARE 2.9.0 or later. This internal skill needs no API keys and does not
-  install dependencies by itself.
+- Use NVFLARE 2.9.0 or later. This internal skill needs no API keys.
+  Its dependency guidance permits changes to a consuming skill's environment
+  only for a user-authorized install plan under host permissions.
 
 ## Limitations
 

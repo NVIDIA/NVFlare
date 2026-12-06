@@ -90,6 +90,12 @@ on the selected simulation path.
   distinguished by that required option. The cache-only Hub path catches
   `LocalEntryNotFoundError`, emits a structured `missing` result, and exits zero;
   report that result as a blocker.
+- If the host's script runner is unavailable, run the maintained script with
+  the selected Python environment. A missing script, nonzero exit, or invalid
+  JSON leaves the required artifact unverified. Report the command and error,
+  resolve any identified dependency through the shared dependency workflow,
+  and retry after that fix. If the resolver still cannot run, stop at artifact
+  preflight and report the generated job as an unvalidated draft.
 - Use the identifier as the positional argument; do not invent a `--model`
   option. These are the canonical invocations:
 

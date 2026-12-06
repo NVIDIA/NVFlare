@@ -18,13 +18,20 @@ Each metric averages only the finite numeric or boolean values reported for
 that metric, with its own sum of contributing weights. An absent metric key
 contributes neither a value nor weight. If an accepted client omits its entire
 ``FLModel.metrics`` payload, the template warns and returns no aggregate metrics.
+Clients in a round must use the same parameter type. Contributions with
+non-finite parameters or incompatible representations, shapes, or dtypes
+are rejected before changing the aggregate.
 """
 
 import math
+from numbers import Number
+
+import numpy as np
 
 from nvflare.apis.dxo import MetaKey
 from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
+from nvflare.fuel.utils.import_utils import optional_import
 
 
 def _finite_number(value, allow_bool=False, allow_string=True):
@@ -69,6 +76,21 @@ def _materialize(value):
     return materialize_fn() if callable(materialize_fn) else value
 
 
+def _parameter_spec(value):
+    if isinstance(value, (np.ndarray, np.generic, Number)):
+        array = np.asarray(value)
+        if array.dtype.kind not in "biufc" or not np.isfinite(array).all():
+            raise ValueError("expected finite numeric values")
+        return isinstance(value, np.ndarray), array.shape, array.dtype
+
+    torch, available = optional_import("torch")
+    if not available or not isinstance(value, torch.Tensor):
+        raise TypeError("expected a numeric scalar, NumPy array, or PyTorch tensor")
+    if not torch.isfinite(value).all().item():
+        raise ValueError("expected finite numeric values")
+    return value.shape, value.dtype, value.device, value.layout
+
+
 class WeightedAggregator(ModelAggregator):
     """Average client updates weighted by each client's local step count."""
 
@@ -82,6 +104,7 @@ class WeightedAggregator(ModelAggregator):
         # over just those clients (not diluted by the full round weight), and a
         # key missing from the first client does not raise KeyError.
         self._key_log_weight = {}
+        self._param_specs = {}
         self._metric_mean = {}
         self._metric_log_weight = {}
         self._all_metrics = True
@@ -114,17 +137,43 @@ class WeightedAggregator(ModelAggregator):
         self._metric_log_weight[name] = total_log_weight
 
     def accept_model(self, model: FLModel):
+        if self._accepted and model.params_type != self._params_type:
+            self.log_warning(self.fl_ctx, "Rejecting client model with a different parameter type in this round.")
+            return False
+        keys = getattr(model.params, "keys", None)
+        if not callable(keys) or not model.params:
+            self.log_warning(self.fl_ctx, "Rejecting client model without a parameter mapping.")
+            return False
+
         weight = _step_weight(model)
+        candidates = {}
+        with np.errstate(over="raise", invalid="raise"):
+            for key in keys():
+                try:
+                    value = _materialize(model.params[key])
+                    spec = _parameter_spec(value)
+                    if key in self._param_specs:
+                        if spec != self._param_specs[key]:
+                            raise ValueError("incompatible parameter representation, shape, or dtype")
+                        total_log_weight, new_fraction = _merge_log_weight(self._key_log_weight[key], weight)
+                        mean = self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
+                    else:
+                        total_log_weight = math.log(weight)
+                        mean = value * 1.0
+                    _parameter_spec(mean)
+                except (TypeError, ValueError, ArithmeticError, RuntimeError, OSError) as error:
+                    self.log_warning(
+                        self.fl_ctx,
+                        f"Rejecting client model because parameter {key!r} failed validation ({type(error).__name__}).",
+                    )
+                    return False
+                candidates[key] = (spec, mean, total_log_weight)
+
         self._params_type = model.params_type
-        for key, value in model.params.items():
-            value = _materialize(value)
-            if key in self._param_mean:
-                total_log_weight, new_fraction = _merge_log_weight(self._key_log_weight[key], weight)
-                self._param_mean[key] = self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
-                self._key_log_weight[key] = total_log_weight
-            else:
-                self._param_mean[key] = value * 1.0
-                self._key_log_weight[key] = math.log(weight)
+        for key, (spec, mean, total_log_weight) in candidates.items():
+            self._param_specs[key] = spec
+            self._param_mean[key] = mean
+            self._key_log_weight[key] = total_log_weight
         if model.metrics is None:
             self._all_metrics = False
         elif self._all_metrics:
@@ -136,6 +185,7 @@ class WeightedAggregator(ModelAggregator):
             f"{self.__class__.__name__} accepted model #{self._accepted} "
             f"(weight={weight}, tensors={len(model.params)}, metrics={len(model.metrics or {})})",
         )
+        return True
 
     def aggregate_model(self) -> FLModel:
         if not self._param_mean:

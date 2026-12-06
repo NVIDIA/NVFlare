@@ -57,8 +57,9 @@ statistic_configs = {
 - `failure_count` is correct from round 1: `initialize()` verifies every
   file with the same full-decode operation the histogram uses, so
   unreadable files (broken headers AND broken pixel data) are counted
-  before the server's first collection and the `Global` row accumulates
-  them. A file failing AFTER verification (mutated or transiently
+  before the server's first collection. `Global` count and failure count
+  include sites that pass the minimum effective-count policy. A file failing
+  after verification (mutated or transiently
   unreadable between rounds) is added to `failure_count` during the
   histogram pass, the histogram excludes that file, and the returned
   second-round payload lets the standard min-count/bin-cap filters screen
@@ -75,11 +76,11 @@ statistic_configs = {
 
 ## Histogram Range And Bins
 
-- The intensity range comes from the pixel dtype/bit depth, which is
-  legitimate static evidence: `[0, 256]` for 8-bit, `[0, 65536]` for
-  16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
-  `pixel_depth` and state the choice. An explicit range from the user or a
-  user-designated settings file takes precedence.
+- Choose the range for the intensities the loader returns. Use the sampled
+  `pixel_depth` and the loader policy as evidence. Use `[0, 256]` for 8-bit
+  grayscale, including converted color images, `[0, 65536]` for preserved
+  unsigned 16-bit grayscale, and `[0, 1]` for normalized floats. An explicit
+  range from the user or a user-designated settings file takes precedence.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count
@@ -91,9 +92,9 @@ statistic_configs = {
 
 - pandas is NOT an image-path dependency: probing it on an image run only
   creates dependency noise. The image path needs numpy plus a loader.
-- PIL (Pillow) covers PNG/JPEG/BMP/TIFF and is the template default, with
-  grayscale conversion before histogramming — state that policy in the
-  report; per-channel statistics are not supported in this version.
+- Pillow covers PNG/JPEG/BMP/TIFF. The template preserves grayscale modes
+  including 16-bit, integer, and float intensities and converts color images
+  to 8-bit grayscale. State the applicable policy in the report.
 - DICOM requires `pydicom` (or MONAI's ITK reader); NIfTI requires
   `nibabel`. Preflight the import for the format actually present before
   generating the job, exactly like the fastdigest rule: on failure, fail
@@ -128,8 +129,8 @@ The statistics rungs:
 - **Parity (harness-owned, not performed by the skill)** — for offline
   verification: recompute one site's histogram independently (same
   loader, same grayscale conversion, same bins/range) and compare bin
-  counts exactly; `Global` histogram bins equal the element-wise sum of
-  the site bins, and `Global` count the sum of site counts.
+  counts exactly. `Global` histogram bins sum the included site histograms,
+  and `Global` count sums the counts of sites passing the minimum count filter.
 - **Failure reporting** — nonzero `failure_count` at a site is a data-quality
   finding to report (corrupt or unreadable files), not a run failure; the
   affected images are simply absent from that site's histogram.

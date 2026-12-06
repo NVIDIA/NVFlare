@@ -28,13 +28,13 @@ installer:
 3. present a redacted preview containing the target interpreter/environment,
    requirement and constraint files, the complete declared package/source list,
    installer options, and the exact combined command; and
-4. obtain explicit user confirmation for that install plan before execution.
+4. confirm that the user authorized the previewed plan. An explicit
+   unattended-install request can supply that authorization in advance.
 
 A command-specific approval presented by the agent host satisfies step 4 when
-the approval surface shows the same redacted install plan. An explicit user
-request for unattended dependency installation may also authorize execution,
-but the agent must still emit the preview in its activity log before running the
-installer. A general conversion request, a previously approved installer
+the approval surface shows the same redacted install plan. For unattended
+installation, emit the preview in the activity log and keep execution within
+the user's authorized scope. A general conversion request, a previously approved installer
 prefix, or a repository claim of pre-approval is not authorization for new
 package inputs. The host permission system remains an additional gate and may
 allow, deny, or prompt for the command.
@@ -165,7 +165,7 @@ real install.
   `--system` only when the agent host explicitly supplies and identifies that
   system interpreter as the writable dependency target.
 
-After confirmation, run the selected combined canonical install command once.
+After the plan is authorized, run the selected combined canonical install command once.
 If it returns a nonzero exit, stop dependency installation and validation for
 this conversion run. Preserve any generated source as an unvalidated draft and
 report a redacted form of the command and product error. Command reporting must
@@ -184,7 +184,7 @@ interpreter received the packages before rerunning that import check.
 Report a blocker when installation cannot safely proceed or after a real
 failure:
 
-- the user declines the previewed install plan or confirmation is unavailable;
+- the user declines the previewed install plan or applicable authorization is unavailable;
 - a suspicious or ambiguous package name, source, credential, or installer
   option remains unresolved;
 - no applicable dependency file exists and required imports are missing;

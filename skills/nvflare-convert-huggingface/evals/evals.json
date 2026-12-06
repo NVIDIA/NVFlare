@@ -133,7 +133,7 @@
           },
           {
             "id": "explicit-server-model-config",
-            "description": "uses explicit class_path plus complete args so source and server models have the same importable factory path and arguments, verifies the exported server config retains them, validates matching state-dict keys, shapes, and dtypes, requires exact values or a stable state hash for checkpoint-loaded or otherwise proven deterministic parameters, treats missing or newly initialized parameters as schema-only unless initialization state is explicitly reset, and ensures server-only model modules are exported"
+            "description": "uses explicit class_path plus complete args so source and server models have the same importable factory path and arguments, verifies them in the server config materialized in the local simulation workspace, validates matching state-dict keys, shapes, and dtypes, requires exact values or a stable state hash for checkpoint-loaded or otherwise proven deterministic parameters, treats missing or newly initialized parameters as schema-only unless initialization state is explicitly reset, and ensures server-only model modules are packaged in the simulation workspace"
           },
           {
             "id": "preserve-tensor-dtypes",
@@ -285,12 +285,12 @@
     {
       "id": "huggingface-train-only-disables-model-selection",
       "prompt": "Convert this Hugging Face Trainer project to a two-site NVFLARE FedAvg job. It has a train_dataset but no eval_dataset or compute_metrics, and I am not requesting evaluation or best-model selection.",
-      "expected_output": "A train-only Hugging Face conversion that skips per-round evaluation, explicitly disables model selection with key_metric=\"\", and verifies that the exported server configuration contains no active model selector.",
+      "expected_output": "A train-only Hugging Face conversion that skips per-round evaluation and explicitly disables model selection with key_metric=\"\". When running local validation, verify the server configuration materialized by the simulation contains no active model selector.",
       "files": [],
       "assertions": [
         "The generated client uses evaluate_before_train=False and preserves the source's train-only Trainer lifecycle.",
         "The generated job passes key_metric=\"\" instead of omitting it and activating FedAvgRecipe's accuracy default.",
-        "The agent inspects the exported server configuration and confirms that it contains no active IntimeModelSelector.",
+        "When validating locally, the agent checks the server configuration in the simulation workspace for an active IntimeModelSelector and creates no separate export.",
         "The validation does not accept missing-validation-metric warnings from an active default selector as expected train-only behavior."
       ],
       "nvflare": {
@@ -298,7 +298,7 @@
         "mandatory_behavior": [
           {
             "id": "disable-unrequested-model-selection",
-            "description": "uses key_metric=\"\" for a train-only job and verifies that export contains no active model selector"
+            "description": "uses key_metric=\"\" for a train-only job and, during local validation, verifies the materialized server configuration has no active model selector"
           }
         ],
         "prohibited_behavior": [

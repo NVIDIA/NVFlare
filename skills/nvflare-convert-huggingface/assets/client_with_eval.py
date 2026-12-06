@@ -56,6 +56,11 @@ def main(trainer_factory, *, evaluate_before_train=True, weight_by_optimizer_ste
     and logs to its configured output locations. Set weight_by_optimizer_steps
     for a server aggregator that explicitly expects round-local optimizer steps.
     """
+    print(
+        "This client sends model updates and available evaluation metrics to the configured NVFLARE server. "
+        "Deployed jobs use the deployment's network endpoints and the job's privacy filter configuration.",
+        flush=True,
+    )
     flare.init()
     trainer = trainer_factory()
     if weight_by_optimizer_steps:

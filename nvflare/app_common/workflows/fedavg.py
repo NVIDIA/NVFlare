@@ -337,7 +337,8 @@ class FedAvg(BaseFedAvg):
 
         if self.aggregator:
             # Use custom aggregator
-            self.aggregator.accept_model(result)
+            if self.aggregator.accept_model(result) is False:
+                return False
         else:
             # Built-in InTime aggregation: add() materializes lazy refs on-demand.
             # Cleanup relies on lazy ref object lifetime / GC.

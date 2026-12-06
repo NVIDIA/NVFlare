@@ -59,11 +59,16 @@ Keep its evaluation metric and run a local validation with two sites and two rou
 
 ## Instructions
 
+Use the NVFLARE CLI and Python environment supplied by the host. If the CLI
+is missing or incompatible, apply the shared dependency-install ordering
+rule before inspection or report the environment blocker.
+
 1. Load `../nvflare-shared/references/conversion-common.md` and apply it for the
    whole conversion; this SKILL.md states only the framework-specific deltas.
-   Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
-   rerun, authorization, or missing-semantics case; it no longer holds the
-   data-location or partitioning contracts in the common reference above. Load
+   Load the specific section of `../nvflare-shared/references/conversion-workflow.md`
+   when a required cross-reference needs it or for non-standard reruns,
+   authorization, or missing semantics. Use the common reference for
+   data-location and partitioning contracts. Load
    `../nvflare-shared/references/site-data-and-paths.md` for generated partitions,
    relative paths, or per-site data locations.
 2. Before inspection, tell the user that the command reads Python source and
@@ -75,6 +80,8 @@ Keep its evaluation metric and run a local validation with two sites and two rou
    bounds reads with `--max-files` and `--max-file-bytes`. Keep any saved JSON
    local and summarize only redacted source facts in reports. Fact extraction
    is static. Do not import or execute user training modules to discover fields.
+   Honor an objection to the inspection scope or output capture. Use a narrower
+   authorized scope if it can establish ownership, or report the blocker.
    Extract the training entrypoint,
    model class path and constructor args, checkpoint behavior, train/eval
    functions, data loading, metric names and denominators, local epochs/steps,
@@ -86,8 +93,10 @@ Keep its evaluation metric and run a local validation with two sites and two rou
 4. Select the recipe from the requested FL workflow, not from PyTorch alone. For
    the standard case — the user explicitly requests FedAvg and inspection
    identifies PyTorch — run `nvflare recipe show fedavg-pt --format json`
-   directly and construct it; do not add per-site recipe config unless sites
-   actually differ. Load
+   directly and construct it. Keep one shared client config when the same
+   script, arguments, and launch settings apply to every site. Use per-site
+   config only for differences evidenced by the request or source, such as
+   distinct data paths or launch arguments. Load
    `../nvflare-shared/references/pytorch-family-recipe-selection.md` (discovery,
    algorithm guide, catalog-based selection, HE-not-supported rule) only for
    ambiguous or non-FedAvg algorithms, reserving `nvflare recipe list` for those
@@ -104,8 +113,12 @@ Keep its evaluation metric and run a local validation with two sites and two rou
    `FLModel`, load `params`, evaluate the received global model, train, and
    send an `FLModel` with updated `params`, `metrics`, and the actual completed
    local optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
-   evaluation code into the packaged evaluation template; if evaluation is
-   required but missing, ask or fail closed. Apply the step-1 data-location
+   evaluation code into the packaged evaluation template. Evaluation is
+   required when the user requests it or best-model selection, or when the
+   selected recipe requires an evaluation metric. If that needs missing data
+   or metric semantics, ask for them when interactive or report the blocker.
+   For a train-only request with no evaluation requirement, preserve training
+   only and disable model selection. Apply the step-1 data-location
    rules to the generated client's data argument.
 6. Add or update `job.py` under the shared constructor-serialization rule:
    use explicit `class_path` (or documented `path` alias) plus complete `args`
@@ -117,19 +130,24 @@ Keep its evaluation metric and run a local validation with two sites and two rou
    artifact being validated, with export and package inspection only for the
    selected exported-artifact path. For a local target, inspect the materialized
    configs and packaging evidence after that run. Stop at the first failed
-   rung and follow Troubleshooting below. Use the environment and
+   rung. Load `references/job-validation.md` at this phase. Follow
+   Troubleshooting for recovery and blocker reporting. Use the environment and
    permission mechanisms supplied by the agent host; do not inspect or enforce
    its security boundary.
 8. Report the recipe, changed files, validation status, metrics, and exact
-   artifact paths. Load
-   `../nvflare-shared/references/metrics-and-artifact-reporting.md` only when
-   normal metric artifacts are absent or inconsistent.
+   artifact paths. Use
+   `../nvflare-shared/references/metrics-and-artifact-reporting.md` to report
+   simulation metrics and to handle absent or inconsistent metric evidence.
 
 ## Troubleshooting
 
 - If model weights fail to load, check that the server and client construct the same model with matching arguments.
 - If best-model selection reports a missing metric, check that the configured `key_metric` appears in `FLModel.metrics`.
-- Report the product error and use `references/job-validation.md` for PyTorch-specific validation failures.
+- For other failures, report the failed command, error, and last completed
+  check. Fix an identified generated-code or configuration error and repeat
+  the failed check plus any earlier checks it affects. If a required input,
+  capability, or permission is unavailable, retain the draft and report the
+  blocker instead of advancing the ladder.
 
 ## Requirements
 
@@ -168,33 +186,7 @@ Keep its evaluation metric and run a local validation with two sites and two rou
 - Site partitioning, custom aggregation, the Source Of Truth Boundary, and user
   input/authorization follow `../nvflare-shared/references/conversion-common.md`.
 
-Always read this converter SKILL.md together with
-`../nvflare-shared/references/conversion-common.md`. The standard routing,
-recipe selection, and reporting path is inline, so common FedAvg does not load
-broad policy or algorithm-selection references. Load the client template,
-model-exchange reference, validation reference, and aggregator asset only when
-their phase needs them. Load other detailed references only for exceptions:
-
-- `../nvflare-shared/references/conversion-workflow.md` for the full conversion
-  contract when a case is non-standard;
-- `../nvflare-shared/references/site-data-and-paths.md` only for generated site
-  partitions, relative-path resolution, or per-site data locations;
-- `../nvflare-shared/references/pytorch-family-recipe-selection.md` only for
-  ambiguous or non-FedAvg algorithms, and `references/recipe-selection.md` only
-  for non-FedAvg or execution-mode construction details not supplied by
-  `recipe show`;
-- `../nvflare-shared/references/pytorch-family-recipe-construction.md` after
-  every `recipe show`;
-- `../nvflare-shared/references/dependency-install.md` only when an install is
-  needed;
-- `../nvflare-shared/references/runtime-output-guidance.md` only for read-only
-  source roots or user-chosen output destinations;
-- `../nvflare-shared/references/metrics-and-artifact-reporting.md` only when
-  metrics are absent or inconsistent;
-- `../nvflare-shared/references/validation-evidence.md` before validation, and
-  `../nvflare-shared/references/pytorch-model-exchange.md` only for PyTorch-family exchange;
-- `references/pytorch-client-api-conversion.md` for Client API conversion, and
-  `references/job-validation.md` for PyTorch-specific validation failures.
-
-Do not load every reference preemptively, and do not depend on NVFLARE
-repository examples being present in the user's environment.
+Load each reference at the decision it supports. Determine source, dependency,
+and site-layout triggers before generating files. Load the validation notes
+before running checks and the reporting reference when interpreting their output.
+Do not depend on NVFLARE repository examples.

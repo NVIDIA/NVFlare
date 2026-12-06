@@ -36,8 +36,8 @@ If generated code parses or manually branches on those system arguments or a
 private alias, report it as a generated-code violation instead of treating the
 export as valid.
 
-Do not run both full simulations unless the first one failed and the second is a
-scoped rerun after a fix. Do not write Python code to call simulator APIs for
+Run only the selected full simulation. If it fails, a scoped rerun after a
+fix follows the recovery guidance in `conversion-workflow.md`. Do not write Python code to call simulator APIs for
 exported-job validation.
 - Prefer synthetic data flags or small fixtures when the original dataset is
   unavailable.
@@ -160,7 +160,7 @@ as `Path`, instantiate and pass `Path(...)`; do not substitute a string literal.
 
 For a generated partition, validate properties rather than guessed site sizes:
 track source positions and verify complete, non-overlapping coverage,
-determinism for the same seed, and any stratification or balance guarantee the
+nonempty site partitions, determinism for the same seed, and any stratification or balance guarantee the
 generated algorithm actually makes. Assert exact per-site row counts only when
 the user, source, or a programmatic calculation specifies them; do not hard-code
 counts inferred by hand from one dataset. When comparing a source `DataFrame`

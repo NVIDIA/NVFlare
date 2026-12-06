@@ -20,15 +20,27 @@ that no longer behave like data frames.
 
 Make every array passed to an in-place shuffle writable. For a label-stratified
 NVFLARE training split, copy the positions for each label, shuffle them with a
-seeded `rng`, and divide them across the job's configured `sites`. Combine the
-selected rows for each site across labels to build its training data.
+seeded `rng`, and divide them across the job's configured `sites`. Rotate the
+starting site so remainder rows from rare labels are distributed across
+sites. Check that every site has training rows before building the job.
 
 ```python
-# Partition a label's training rows across sites in the generated NVFLARE job.
-positions = np.flatnonzero(frame[label_column].to_numpy() == label).copy()
-rng.shuffle(positions)
-site_positions = np.array_split(positions, len(sites))
-site_label_rows = {site: frame.iloc[rows] for site, rows in zip(sites, site_positions)}
+# Partition the training rows across the configured sites.
+if not sites or len(frame) < len(sites):
+    raise ValueError("Need at least one training row per site.")
+
+site_positions = [[] for site in sites]
+start = 0
+for group in frame.groupby(label_column, sort=False, observed=True, dropna=False).indices.values():
+    positions = group.copy()
+    rng.shuffle(positions)
+    for index, rows in enumerate(np.array_split(positions, len(sites))):
+        site_positions[(start + index) % len(sites)].extend(rows)
+    start = (start + len(positions)) % len(sites)
+
+if any(not rows for rows in site_positions) or sum(map(len, site_positions)) != len(frame):
+    raise ValueError("Site partitions must be nonempty and cover all training rows.")
+site_training_rows = {site: frame.iloc[rows] for site, rows in zip(sites, site_positions)}
 ```
 
 Do not shuffle a possibly read-only array returned by `Index.to_numpy()`, and do
