@@ -360,16 +360,9 @@ the custom aggregator drops `FLModel.metrics`, server-side metrics artifacts
 such as `metrics_summary.json` can silently disappear even though training
 finished successfully.
 
-When the aggregator weights by client contribution, the generated plain
-Client API client must send its model parameters and completed-step count to the
-NVFLARE server. Set the step count explicitly in `FLModel.meta` at the end of
-each round.
-
-```python
-from nvflare.apis.dxo import MetaKey
-
-flare.send(flare.FLModel(params=params, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: num_steps}))
-```
+When weighting by completed optimizer steps, send the trained parameters,
+metrics, and current round's step count in the generated plain PyTorch client's
+update. Follow the [Client API model exchange example](pytorch-model-exchange.md#tensor-payload-rule).
 
 A missing or invalid step count uses unit weight. For a review, calculate the
 weighted parameter and each metric directly from the supplied messages. Use a

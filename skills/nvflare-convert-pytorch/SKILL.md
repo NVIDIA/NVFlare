@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Use for plain PyTorch conversion to NVFLARE federated training. Includes Client API templates, recipe examples, and runnable local simulation jobs."
+description: "Use for plain PyTorch to NVFLARE conversion and simulation. Excludes Lightning, Hugging Face Trainer, other frameworks, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

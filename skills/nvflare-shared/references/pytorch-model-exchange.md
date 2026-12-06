@@ -27,8 +27,16 @@ At the end of each training round, a generated plain PyTorch Client API job
 uses this excerpt to send the site's trained model parameters, metrics, and
 optimizer-step count to the NVFLARE server.
 
+**Data transfer.** Before distributed execution, tell the user that these
+training signals leave the site host and go to the configured NVFLARE server.
+The parameters, metrics, and step counts can reveal information about local
+training data. Use an authorized federated deployment, review what the client
+sends, and follow the deployment's requirements for transport encryption and
+secure aggregation.
+
 ```python
-# Send the completed local round from the generated NVFLARE client.
+# Client API example for generated plain PyTorch training code.
+# Send trained parameters, metrics, and this round's optimizer-step count to the server.
 params = {k: v.detach().cpu() for k, v in model.state_dict().items()}
 assert all(isinstance(v, torch.Tensor) for v in params.values())
 flare.send(
