@@ -39,6 +39,11 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def require_supported_fields(label, data, supported_fields):
+    unsupported = sorted(data.keys() - supported_fields)
+    require(not unsupported, f"Unsupported {label} fields: {', '.join(unsupported)}")
+
+
 def load_schema(schema_path):
     data = schema_path.read_bytes()
     require(hashlib.sha256(data).hexdigest() == SCHEMA_SHA256, "Agent Plugins schema checksum differs")
@@ -61,15 +66,23 @@ def validate_png_icon(icon, min_side, max_side, max_bytes):
 def validate_codex_interface(package, interface):
     """Check portal metadata and the referenced icon in the package."""
     require(isinstance(interface, dict), "Missing Codex interface")
+    text_fields = ("longDescription", "developerName", "category")
+    url_fields = ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL")
+    icon_fields = ("logo", "composerIcon")
+    require_supported_fields(
+        "Codex interface",
+        interface,
+        {"displayName", "shortDescription", "capabilities", *text_fields, *url_fields, *icon_fields},
+    )
     require(interface.get("displayName") == "NVIDIA FLARE", "Incorrect Codex displayName")
     subtitle = interface.get("shortDescription")
     require(
         isinstance(subtitle, str) and subtitle.strip() and len(subtitle) <= 30, "Invalid Codex subtitle (1–30 chars)"
     )
-    for field in ("longDescription", "developerName", "category"):
+    for field in text_fields:
         value = interface.get(field)
         require(value is None or isinstance(value, str), f"Codex {field} must be a string when set")
-    for field in ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"):
+    for field in url_fields:
         url = interface.get(field)
         parsed = urlsplit(url) if isinstance(url, str) else None
         require(parsed and parsed.scheme == "https" and parsed.hostname, f"Codex {field} requires an HTTPS URL")
@@ -80,7 +93,7 @@ def validate_codex_interface(package, interface):
         and all(isinstance(label, str) and label.strip() and len(label) <= 120 for label in capabilities),
         "Invalid Codex capabilities",
     )
-    for field in ("logo", "composerIcon"):
+    for field in icon_fields:
         require(interface.get(field) == f"./{package_plugin.PLUGIN_ICON}", f"Incorrect Codex {field} path")
     validate_png_icon(package / package_plugin.PLUGIN_ICON, min_side=48, max_side=4096, max_bytes=5 * 1024 * 1024)
 
@@ -106,6 +119,9 @@ def validate_manifests(package, schema):
         "Remove the inline com.openai extension from plugin.json and define Codex metadata in .codex-plugin/plugin.json",
     )
     codex = manifests[".codex-plugin/plugin.json"]
+    require_supported_fields(
+        "Codex manifest", codex, {*package_plugin.IDENTITY_FIELDS, "skills", "requires_local_executor", "interface"}
+    )
     require(codex.get("requires_local_executor") is True, "Codex local executor requirement is missing")
     require(codex.get("skills") == "./skills/", "Codex skill discovery path differs")
     validate_codex_interface(package, codex.get("interface"))
@@ -114,9 +130,9 @@ def validate_manifests(package, schema):
     claude = manifests[".claude-plugin/plugin.json"]
     # This skills-only plugin declares shared metadata, branding and skill discovery.
     for client, manifest, icon_field in (("Cursor", cursor, "logo"), ("Claude", claude, "icon")):
-        supported_fields = {*package_plugin.IDENTITY_FIELDS, "displayName", "skills", icon_field}
-        unsupported = sorted(manifest.keys() - supported_fields)
-        require(not unsupported, f"Unsupported {client} manifest fields: {', '.join(unsupported)}")
+        require_supported_fields(
+            f"{client} manifest", manifest, {*package_plugin.IDENTITY_FIELDS, "displayName", "skills", icon_field}
+        )
 
     require(cursor.get("skills") == "./skills/", "Cursor skill discovery path differs")
     require(cursor.get("displayName") == "NVIDIA FLARE", "Incorrect Cursor displayName")

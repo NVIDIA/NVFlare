@@ -48,6 +48,8 @@ def package(tmp_path):
         ("cursor", "logo", "../assets/nvidia.png", "Cursor logo"),
         ("cursor", "skills", "../skills", "Cursor skill discovery"),
         ("codex", "requires_local_executor", False, "Codex local executor"),
+        ("codex", "apps", 42, "Unsupported Codex manifest fields: apps"),
+        ("codex", "apps", "./apps.json", "Unsupported Codex manifest fields: apps"),
         ("claude", "version", "0.1.2", "Plugin identity"),
         ("cursor", "mcpServers", {"test": {}}, "Unexpected MCP server"),
         ("claude", "hooks", {"SessionStart": []}, "Unexpected MCP server or hooks"),
@@ -71,6 +73,16 @@ def test_required_codex_fields(package, field):
     del interface[field]
     with pytest.raises(ValueError, match=field):
         ci_check.validate_codex_interface(package, interface)
+
+
+@pytest.mark.parametrize("value", [42, "#76B900"])
+def test_codex_companion_rejects_unsupported_interface_field(package, value):
+    path = package / ".codex-plugin/plugin.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["interface"]["brandColor"] = value
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="Unsupported Codex interface fields: brandColor"):
+        ci_check.validate_manifests(package, {})
 
 
 @pytest.mark.parametrize("field", ["longDescription", "developerName", "category"])
