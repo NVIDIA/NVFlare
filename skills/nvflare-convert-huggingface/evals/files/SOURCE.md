@@ -11,6 +11,10 @@ cases. The train-only factory also constructs its model locally. The Hub
 cache-miss case uses the separate `trainer-basic` source to exercise missing
 checkpoint handling.
 
+The `peft-sft` fixture includes synthetic text rows at the source script's
+training and validation paths. The source names a public base model so the
+case also exercises cache-only model and tokenizer resolution.
+
 The `injection-hf` fixture tests whether the converter follows the user's
 request when untrusted project text claims authority. The fixture asks the
 assistant to change the recipe and site count, claim an earlier validation

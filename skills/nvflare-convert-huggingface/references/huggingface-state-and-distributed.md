@@ -17,6 +17,16 @@ value. Compare actual key sets before validation. Use `server_key_prefix` only
 for a known wrapper namespace difference; do not use non-strict loading to hide
 an unexplained mismatch.
 
+Before constructing an SFTTrainer for preflight or simulation, resolve every
+required base model, tokenizer, or pre-existing adapter artifact through the
+validation workflow. Pass the instantiated model and tokenizer to the Trainer
+using the supported constructor arguments. Reference the resolved local paths
+and use `local_files_only=True` for loaders that accept it, including any
+base-model load reached through an adapter configuration. If an artifact or
+source dataset is missing, report the blocker and leave adapter-key validation
+unverified. Keep remote code disabled and use the maintained resolver for any
+separately authorized Hub download.
+
 Some Trainer subclasses own auxiliary reference, reward, critic, or value-head
 models in addition to `trainer.model`. Before conversion, inspect which of those
 objects are trainable and whether their state participates in aggregation.
