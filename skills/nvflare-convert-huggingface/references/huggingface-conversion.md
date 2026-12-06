@@ -243,12 +243,14 @@ become `eval_accuracy`; when that is the returned client key, configure the
 server with `key_metric="eval_accuracy"` and report the mapping from source
 metric name to server metric key.
 
-`FedAvgRecipe` does not expose a lower-is-better direction flag, so the shared
-rule in `../../nvflare-shared/references/pytorch-family-recipe-construction.md`
-applies unchanged: when best-model selection is requested, every
-lower-is-better metric is delivered as an explicitly negated companion and
-selected by that key. This holds for loss exactly as it does for any other
-metric.
+The shared rule in
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`
+applies unchanged. When `recipe show` exposes `key_metric_mode`, select the
+delivered lower-is-better key with `key_metric_mode="min"`. For example, keep
+`key_metric="eval_wer"` or `key_metric="eval_loss"` with that mode.
+
+When the selected recipe lacks direction control, preserve the source metric
+and use a negated companion for selection.
 
 - For a metric returned by `compute_metrics`, preserve the original and add the
   negated companion in the same dict — `{"wer": wer, "neg_wer": -wer}` — then
