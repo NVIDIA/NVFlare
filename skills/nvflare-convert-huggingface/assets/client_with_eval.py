@@ -38,13 +38,17 @@ def _add_step_weight_callback(trainer):
 
     class StepWeightCallback(TrainerCallback):
         def on_train_begin(self, args, state, control, **kwargs):
-            self.start_step = state.global_step
+            self.completed_steps = 0
+
+        def on_step_end(self, args, state, control, **kwargs):
+            if not trainer.accelerator.optimizer_step_was_skipped:
+                self.completed_steps += 1
 
         def on_train_end(self, args, state, control, **kwargs):
             model = trainer.accelerator.unwrap_model(trainer.model)
             if getattr(model, "__fl_meta__", None) is None:
                 model.__fl_meta__ = {}
-            model.__fl_meta__[MetaKey.NUM_STEPS_CURRENT_ROUND] = state.global_step - self.start_step
+            model.__fl_meta__[MetaKey.NUM_STEPS_CURRENT_ROUND] = self.completed_steps
 
     # Register before patch() so the metadata is ready when its callback sends.
     trainer.add_callback(StepWeightCallback())
@@ -56,7 +60,8 @@ def main(trainer_factory, *, evaluate_before_train=True, weight_by_optimizer_ste
     The client exchanges model parameters and metrics with the NVFLARE server
     and reads the configured site datasets. The Trainer may write checkpoints
     and logs to its configured output locations. Set weight_by_optimizer_steps
-    for a server aggregator that explicitly expects round-local optimizer steps.
+    for a FedAvg recipe that weights by completed optimizer steps. FedAvg
+    skips contributions with zero steps.
     """
     print(
         "This client receives the global model and sends model updates, available evaluation metrics, and "

@@ -748,11 +748,11 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
     assert result["resolved_path"] == str(snapshot_dir.resolve())
 
 
-@pytest.mark.parametrize("offline_var", ["HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"])
-def test_huggingface_model_resolver_blocks_download_in_offline_mode(monkeypatch, offline_var):
+@pytest.mark.parametrize("hub_offline, transformers_offline", [("1", "0"), ("", "1"), ("0", "1")])
+def test_huggingface_model_resolver_blocks_download_in_offline_mode(monkeypatch, hub_offline, transformers_offline):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    monkeypatch.setenv(offline_var, "1")
+    monkeypatch.setenv("HF_HUB_OFFLINE", hub_offline)
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", transformers_offline)
 
     def unexpected_hub_load(_identifier):
         pytest.fail("offline mode should reject downloads before loading the Hub library")

@@ -35,8 +35,8 @@ Arguments
     Use ``--allow-download`` after user approval. A supplied revision for a
     download must be a full commit SHA. An omitted revision uses the current
     commit found by a Hub metadata lookup. This flag permits outbound requests
-    and writes to the selected Hub cache. Set ``HF_HUB_OFFLINE=1`` to disable
-    those requests even when the flag is present.
+    and writes to the selected Hub cache. Set ``HF_HUB_OFFLINE=1`` or
+    ``TRANSFORMERS_OFFLINE=1`` to disable those requests.
 
 Output
     Standard output contains one JSON object with ``status`` and
@@ -151,8 +151,11 @@ def resolve_model_snapshot(
 
     if source_root is not None:
         raise ValueError("source_root can only be used with source='local'")
-    offline = os.environ.get("HF_HUB_OFFLINE") or os.environ.get("TRANSFORMERS_OFFLINE", "")
-    if allow_download and offline.strip().upper() in {"1", "ON", "YES", "TRUE"}:
+    offline = any(
+        os.environ.get(name, "").strip().upper() in {"1", "ON", "YES", "TRUE"}
+        for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+    )
+    if allow_download and offline:
         raise ValueError(
             "--allow-download is blocked by Hugging Face offline mode (HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE)"
         )

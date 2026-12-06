@@ -199,10 +199,10 @@ generated job. Keep the Hugging Face patch as the round exchange owner. The
 patch normally weights by estimated samples or by observed input tokens.
 Set `weight_by_optimizer_steps=True` in the generated client's entry-point
 call to the template's `main()` for this aggregator. Register its callback before
-`flare.patch(trainer)` so the callback records the Trainer's `global_step`
-delta for the current round under `MetaKey.NUM_STEPS_CURRENT_ROUND` on the
-unwrapped model's `__fl_meta__` before the patch sends the update. This also
-works when Trainer resumes a cumulative step count from a checkpoint.
+`flare.patch(trainer)` so the callback records completed optimizer steps under
+`MetaKey.NUM_STEPS_CURRENT_ROUND` on the unwrapped model's `__fl_meta__` before
+the patch sends the update. The callback resets the count each round and
+excludes steps that Accelerate reports as skipped, including FP16 overflows.
 
 Confirm `aggregator`, `aggregator_data_kind`, and `params_transfer_type` with
 `nvflare recipe show fedavg-pt --format json`. For full-model exchange, pass
@@ -210,7 +210,9 @@ Confirm `aggregator`, `aggregator_data_kind`, and `params_transfer_type` with
 `TransferType.FULL` from `nvflare.client.config` through `recipe_options` in
 the generated job's actual `main()` call to `build_recipe()`. Explicitly
 package `aggregators.py` with `recipe.add_server_file(str(SOURCE_DIR / "aggregators.py"))`
-before returning the constructed recipe.
+before returning the constructed recipe. FedAvg skips updates with zero
+completed steps before calling the custom aggregator. If every reply reports
+zero, FedAvg keeps the global model unchanged.
 
 Construct the generated job with those options before simulation. Exercise
 the adapted class with two synthetic `FLModel` updates. Parameters of `2` and
@@ -219,8 +221,9 @@ updates, metrics `loss=2.0` and `loss=1.0` produce `1.25`, and a boolean metric
 of `True` and `False` produces `0.25`. In a second round, omit metrics from one
 client and verify the warning and an absent aggregate metrics payload. Verify
 the client sends the same weight for equal step counts with different batch
-sizes, including across resumed rounds. Record which checks ran and cite the
-recipe and round evidence from the selected validation path.
+sizes, including across resumed rounds. Verify an all-skipped client reports
+zero and contributes neither parameters nor metrics. Record which checks ran
+and cite the recipe and round evidence from the selected validation path.
 
 ## Data And Model Selection
 

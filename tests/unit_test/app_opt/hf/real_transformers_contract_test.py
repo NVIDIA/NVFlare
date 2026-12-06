@@ -14,6 +14,7 @@
 
 import importlib.util
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("accelerate")
 transformers = pytest.importorskip("transformers")
 
+from accelerate.optimizer import AcceleratedOptimizer  # noqa: E402
 from transformers import Trainer, TrainerCallback, TrainingArguments  # noqa: E402
 
 from nvflare.app_common.abstract.fl_model import FLModel, MetaKey  # noqa: E402
@@ -274,25 +276,34 @@ def test_public_hf_patch_restore_state_false_reports_positive_steps_after_state_
 
 
 @pytest.mark.parametrize(
-    "batch_size, count_tokens, step_weighted, expected_weight",
-    [(2, False, True, 2), (8, True, True, 2), (2, False, False, 4)],
+    "batch_size, count_tokens, step_weighted, expected_weights, skipped_attempts",
+    [
+        (2, False, True, (2, 2), ()),
+        (8, True, True, (2, 2), ()),
+        (2, False, False, (4, 4), ()),
+        pytest.param(2, True, True, (0, 1), (True, True, True, False), id="accelerate-skips"),
+    ],
 )
 def test_hf_client_template_uses_round_local_optimizer_steps(
-    monkeypatch, tmp_path, batch_size, count_tokens, step_weighted, expected_weight
+    monkeypatch, tmp_path, batch_size, count_tokens, step_weighted, expected_weights, skipped_attempts
 ):
     hf_api, flare = _import_real_hf_api_modules()
     hf_api._reset_global_state_for_test()
     model = TinyRegressionModel()
     model.__fl_meta__ = {"source_metadata": "preserved"}
+    initial_params = {name: param.detach().clone() for name, param in model.state_dict().items()}
     client_api = ClientAPIMock()
     client_api.incoming_models = [
         FLModel(
-            params={name: param.detach().clone() for name, param in model.state_dict().items()},
+            params={name: param.clone() for name, param in initial_params.items()},
             current_round=round_number,
             total_rounds=2,
         )
         for round_number in range(2)
     ]
+    # Snapshot each sent payload before the next round can mutate its tensors.
+    send = client_api.send
+    monkeypatch.setattr(client_api, "send", lambda model, **kwargs: send(deepcopy(model), **kwargs))
     patch_client_api_aliases(monkeypatch, client_api)
     monkeypatch.setattr(flare, "init", client_api.init)
     monkeypatch.setattr(hf_api.flare_api, "default_context", None, raising=False)
@@ -309,6 +320,18 @@ def test_hf_client_template_uses_round_local_optimizer_steps(
         ),
         train_dataset=TinyRegressionDataset(),
     )
+    if skipped_attempts:
+        step = AcceleratedOptimizer.step
+        skips = iter(skipped_attempts)
+
+        def step_with_overflow(optimizer, *args, **kwargs):
+            optimizer._is_overflow = next(skips)
+            if not optimizer.step_was_skipped:
+                return step(optimizer, *args, **kwargs)
+            return None
+
+        monkeypatch.setattr(AcceleratedOptimizer, "step", step_with_overflow)
+
     repo_root = Path(__file__).resolve().parents[4]
     path = repo_root / "skills/nvflare-convert-huggingface/assets/client_with_eval.py"
     spec = importlib.util.spec_from_file_location("hf_client_template_under_test", path)
@@ -324,7 +347,11 @@ def test_hf_client_template_uses_round_local_optimizer_steps(
     assert [result.current_round for result in client_api.sent_models] == [0, 1]
     assert [result.meta for result in client_api.sent_models] == [
         {"source_metadata": "preserved", MetaKey.NUM_STEPS_CURRENT_ROUND: expected_weight}
-    ] * 2
+        for expected_weight in expected_weights
+    ]
+    if skipped_attempts:
+        for name, value in client_api.sent_models[0].params.items():
+            torch.testing.assert_close(torch.as_tensor(value), initial_params[name], rtol=0, atol=0)
 
 
 def test_public_hf_patch_stateless_mode_rejects_prebuilt_optimizer_and_scheduler(monkeypatch, tmp_path):
