@@ -77,7 +77,8 @@ statistic_configs = {
 ## Histogram Range And Bins
 
 - Choose the range for the intensities the loader returns. Use the sampled
-  `pixel_depth` and the loader policy as evidence. Use `[0, 256]` for 8-bit
+  `pixel_depth` and the loader policy as evidence. Use `[0, 2]` for binary
+  grayscale intensities (0 and 1) and `[0, 256]` for 8-bit
   grayscale, including converted color images, `[0, 65536]` for preserved
   unsigned 16-bit grayscale, and `[0, 1]` for normalized floats. An explicit
   range from the user or a user-designated settings file takes precedence.
@@ -93,7 +94,7 @@ statistic_configs = {
 - pandas is NOT an image-path dependency: probing it on an image run only
   creates dependency noise. The image path needs numpy plus a loader.
 - Pillow covers PNG/JPEG/BMP/TIFF. The template preserves grayscale modes
-  including 16-bit, integer, and float intensities and converts color images
+  including binary 0/1, 16-bit, integer, and float intensities and converts color images
   to 8-bit grayscale. State the applicable policy in the report.
 - DICOM requires `pydicom` (or MONAI's ITK reader); NIfTI requires
   `nibabel`. Preflight the import for the format actually present before

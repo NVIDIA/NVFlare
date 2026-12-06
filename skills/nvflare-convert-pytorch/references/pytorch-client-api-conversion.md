@@ -7,6 +7,8 @@ tensor payload rules before changing model exchange code.
 
 ## Canonical Path
 
+> **Before running recipe commands.** Recipe discovery reads local metadata. Recipe construction and simulation can execute project code. Job generation, simulation, and export can write files. Confirm the exact commands, input paths, and output destinations are authorized before proceeding.
+
 Use this path for plain PyTorch conversion:
 
 1. Confirm PyTorch routing with `nvflare agent inspect source`.
@@ -203,6 +205,6 @@ it.
 
 ## Job Pattern Reference
 
-Load `recipe-selection.md` before creating or updating `job.py` so the selected
-recipe matches the user's requested FL workflow. Do not assume NVFLARE
+Load `recipe-selection.md` for non-FedAvg or execution-mode details before
+creating or updating `job.py`. Do not assume NVFLARE
 repository examples are available in the user's environment.

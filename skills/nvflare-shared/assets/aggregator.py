@@ -20,7 +20,8 @@ contributes neither a value nor weight. If an accepted client omits its entire
 ``FLModel.metrics`` payload, the template warns and returns no aggregate metrics.
 Clients in a round must use the same parameter type. Contributions with
 non-finite parameters or incompatible representations, shapes, or dtypes
-are rejected before changing the aggregate.
+are rejected before changing the aggregate. Server-side tensor read errors
+propagate so the workflow can fail the round.
 """
 
 import math
@@ -149,8 +150,9 @@ class WeightedAggregator(ModelAggregator):
         candidates = {}
         with np.errstate(over="raise", invalid="raise"):
             for key in keys():
+                # Disk read failures must reach the workflow's round failure guard.
+                value = _materialize(model.params[key])
                 try:
-                    value = _materialize(model.params[key])
                     spec = _parameter_spec(value)
                     if key in self._param_specs:
                         if spec != self._param_specs[key]:
@@ -161,7 +163,7 @@ class WeightedAggregator(ModelAggregator):
                         total_log_weight = math.log(weight)
                         mean = value * 1.0
                     _parameter_spec(mean)
-                except (TypeError, ValueError, ArithmeticError, RuntimeError, OSError) as error:
+                except (TypeError, ValueError, ArithmeticError, RuntimeError) as error:
                     self.log_warning(
                         self.fl_ctx,
                         f"Rejecting client model because parameter {key!r} failed validation ({type(error).__name__}).",
