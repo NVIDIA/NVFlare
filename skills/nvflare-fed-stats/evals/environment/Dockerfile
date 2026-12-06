@@ -3,10 +3,10 @@
 
 FROM python:3.12-slim
 
-# The evaluation harness bootstraps its agent with curl and ripgrep. Install them here
-# so the bootstrap does not depend on apt access inside the sandbox.
+# Install the evaluation harness agent startup tools (curl, rg, pgrep, git, jq) here
+# so startup does not depend on apt access inside the sandbox.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl ripgrep \
+    && apt-get install -y --no-install-recommends ca-certificates curl git jq procps ripgrep \
     && rm -rf /var/lib/apt/lists/*
 ARG NVFLARE_EVAL_REVISION=c944fa923da64139811c2159ec8b45e108c100b2
 
