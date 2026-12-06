@@ -1,15 +1,21 @@
 # Hugging Face Trainer Detection
 
-Use this converter for requests to adapt an existing Trainer entrypoint for
-federated training in NVFLARE. Inspect the supplied source with
-`nvflare agent inspect source <path> --format json` before editing.
+Select this converter when the request asks for NVFLARE federated training
+or asks multiple sites to train collaboratively with their own local data.
+Confirm a supported Hugging Face Trainer owns the supplied entrypoint's
+`train()` call with `nvflare agent inspect source <path> --format json` and
+static source reading before editing. A Trainer name or import alone does
+not establish federated intent or identify the training owner.
 
 ## Request Examples
 
 | Request | Route |
 | --- | --- |
-| Convert my Transformers Trainer to NVFLARE. | Hugging Face conversion after confirming Trainer ownership. |
-| Federate my TRL SFTTrainer training across three sites. | Hugging Face conversion after confirming SFTTrainer ownership. |
+| Convert my Transformers Trainer entrypoint to a two-site NVFLARE FedAvg job. | Hugging Face conversion after confirming Trainer ownership. |
+| Adapt my TRL SFTTrainer so three sites collaborate while training on their own local datasets. | Hugging Face conversion after confirming SFTTrainer ownership. |
+| Move my Trainer to a new single-machine training setup. | Single-machine training workflow. |
+| Convert my Hugging Face model to ONNX. | Model format conversion. |
+| Convert my trainer. | Clarify the requested target and training framework if the supplied context does not identify them. |
 | Serve my Hugging Face model for inference. | Inference serving. |
 | Download a Hugging Face model or dataset. | Standalone artifact retrieval. |
 | Convert my manual PyTorch optimizer loop that uses `AutoModel` to NVFLARE. | Plain PyTorch conversion when inspection confirms the manual loop. |

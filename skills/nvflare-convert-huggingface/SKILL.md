@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Select when converting Hugging Face Trainer or TRL SFTTrainer to NVFLARE. Includes client and server templates, an executable local FedAvg simulator runner that retains logs and results, snapshot checks, and approved Hub downloads. Excludes manual PyTorch, Lightning, inference, deployment, failed-job diagnosis, and experiments."
+description: "Use to convert Hugging Face Trainer or TRL SFTTrainer training to NVFLARE federated training. Confirm Trainer ownership in the source before editing. Includes client and server templates, an executable local FedAvg simulator runner that retains logs and results, snapshot checks, and approved Hub downloads. Excludes single-site training changes, generic model conversion, manual PyTorch, Lightning, inference, deployment, failed-job diagnosis, and experiments."
 license: Apache-2.0
 allowed-tools: Read
 metadata:
@@ -19,8 +19,8 @@ metadata:
 
 ## Purpose
 
-Use for requests such as "Convert my Transformers Trainer to NVFLARE" or
-"Federate my TRL SFTTrainer training across three sites." Cover `Seq2SeqTrainer`
+Use for requests such as "Convert my Transformers Trainer to NVFLARE FedAvg"
+or "Federate my TRL SFTTrainer across three sites with local data." Cover `Seq2SeqTrainer`
 and other Trainer subclasses, full-model and PEFT/LoRA fine-tuning,
 datasets/tokenizers, callbacks and metrics, checkpoint continuity, and replicated `torch.distributed` training.
 
