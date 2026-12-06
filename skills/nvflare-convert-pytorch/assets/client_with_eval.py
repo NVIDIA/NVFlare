@@ -86,9 +86,9 @@ def main(model_factory, train_setup_factory, train_one_round, val_loader, device
     # Build all persistent objects before the FLARE round loop. Each round
     # should only load received weights into this state, evaluate, train, and
     # send the updated state dict.
+    flare.init()
     model = model_factory()
     model.to(device)
-    flare.init()
     train_state = train_setup_factory(model, device)
 
     while flare.is_running():

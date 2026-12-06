@@ -23,7 +23,7 @@ List PyTorch recipes from the installed NVFLARE catalog to choose a candidate
 for the converted `job.py`.
 
 ```bash
-# Discover candidate recipes for a PyTorch-family conversion.
+# Recipe discovery example for the converter using the installed NVFLARE CLI.
 nvflare recipe list --framework pytorch --format json
 ```
 
@@ -34,6 +34,7 @@ privacy-compatibility metadata, and optional dependencies.
 After selecting a candidate recipe, inspect its parameters:
 
 ```bash
+# Recipe inspection example for the converter. JSON is the CLI output format.
 nvflare recipe show <recipe-name> --format json
 ```
 

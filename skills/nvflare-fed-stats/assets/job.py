@@ -73,7 +73,7 @@ def _verify_value(statistics, statistic, site, feature, path, withholding=None):
     if isinstance(rows, dict) and site not in rows and withholding:
         return None
     row = rows.get(site) if isinstance(rows, dict) else None
-    value = row.get("data") if isinstance(row, dict) else None
+    value = row["data"] if isinstance(row, dict) and row.keys() == {"data"} else None
     if statistic == "count":
         valid = type(value) is int and value >= 0
     elif statistic == "histogram":
@@ -83,8 +83,7 @@ def _verify_value(statistics, statistic, site, feature, path, withholding=None):
             and all(
                 isinstance(bucket, list)
                 and len(bucket) == 3
-                and type(bucket[0]) in (int, float)
-                and type(bucket[1]) in (int, float)
+                and all(type(bound) is int or (type(bound) is float and math.isfinite(bound)) for bound in bucket[:2])
                 and bucket[0] <= bucket[1]
                 and type(bucket[2]) is int
                 and bucket[2] >= 0
@@ -111,11 +110,16 @@ def verify_output(path: Path, expected_features: list[str], sites: list[str], *,
         missing = sorted(set(expected_features) - output.keys())
         extra = sorted(output.keys() - set(expected_features))
         raise ValueError(f"Unexpected features in {path}. Missing {missing!r}. Extra {extra!r}.")
+    expected_sites = {*sites, "Global"}
     withheld = []
     for feature in expected_features:
         statistics = output[feature]
         if not isinstance(statistics, dict):
             raise ValueError(f"Expected a statistics object for feature {feature!r} in {path}.")
+        for statistic, rows in statistics.items():
+            if isinstance(rows, dict) and (extra_sites := rows.keys() - expected_sites):
+                raise ValueError(f"Unexpected sites {sorted(extra_sites)!r} for {statistic!r}, feature {feature!r}.")
+
         # The CSV client counts non-null values and inherits a zero failure count.
         # Site counts stay visible below MIN_COUNT. Global count covers only
         # sites that contribute to the corresponding sum and mean.
@@ -180,11 +184,11 @@ def main():
         workspace_context = TemporaryDirectory(prefix="nvflare-fedstats-")
     else:
         workspace_context = nullcontext(
-            args.workspace_root or workspace_override or mkdtemp(prefix="nvflare-fedstats-")
+            workspace_override or args.workspace_root or mkdtemp(prefix="nvflare-fedstats-")
         )
 
     with workspace_context as workspace:
-        env = SimEnv(clients=args.sites, workspace_root=str(Path(workspace).resolve()))
+        env = SimEnv(clients=args.sites, workspace_root=workspace_override or str(Path(workspace).resolve()))
         if args.clean:
             notice = f"Logs and results under {env.workspace_root} will be removed on exit."
         else:

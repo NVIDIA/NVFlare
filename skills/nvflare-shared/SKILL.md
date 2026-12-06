@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Use only when an NVFLARE skill requests guides, model exchange examples, or a runnable step-weighted aggregator template. Excludes direct conversion."
+description: "Use only when an NVFLARE skill needs examples for site data, recipe discovery/setup/run/export, model exchange, or a step-weighted aggregator."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -22,8 +22,9 @@ Use this internal, non-triggered skill only to load guidance and assets
 requested by a consuming NVFLARE skill. Resolve paths relative to that skill.
 
 The Markdown references document site partitioning, data paths, recipe
-discovery and setup, dependency handling, Client API model exchange, and
-validation of generated jobs.
+discovery and construction, dependency handling, and Client API model exchange.
+They also show how a converter can validate a generated job through local
+simulation or export the job when requested.
 
 The sole Python asset, `assets/aggregator.py`, provides the runnable
 `WeightedAggregator` template. When wired into a generated job, it checks

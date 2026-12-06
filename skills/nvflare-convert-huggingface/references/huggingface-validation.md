@@ -1,6 +1,7 @@
 # Hugging Face Conversion Validation
 
-Use `../../nvflare-shared/references/validation-evidence.md` for compilation,
+Before generation, use only the artifact recovery section when recovery is
+needed. Use `../../nvflare-shared/references/validation-evidence.md` for compilation,
 Recipe construction, export, package inspection, simulation, terminal evidence,
 and reporting. Run these Trainer-specific checks only after the shared ladder
 reaches the applicable phase, and stop at the first failure.
@@ -23,8 +24,10 @@ Complete the applicable checks before launching the simulator.
 
 Record the command and observed result for each check. For the relative path
 check, state when the source has no project-relative local data path. A failed
-or blocked required check stops validation at that rung. Report the concrete
-blocker and leave the job as an unvalidated draft if the check cannot be completed.
+check returns an error or an unmet assertion. A blocked check lacks a required
+artifact, capability, or authorization. Stop at that rung. Retry only after
+correcting the cause through documented recovery. If the check remains
+unverified, report the blocker and leave the job as an unvalidated draft.
 
 ## Generated Trainer Contract
 
@@ -58,10 +61,11 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
   `TrainingArguments` or `SFTConfig` base class. Preserve a project-defined
   subclass field when its source definition is verified and the actual parser
   accepts it.
-- For the default in-process executor, require unquoted whitespace-free
-  `train_args` values. Do not assume shell parsing or call internal command
-  splitters. If a required value contains whitespace and no documented
-  structured argument surface exists, fail closed.
+- For the default in-process executor, use unquoted whitespace-free values
+  in a legacy `train_args` string. When the public recipe accepts an argument
+  list, use a list to preserve a required value containing whitespace as one
+  parser token. If that surface is unavailable, report the blocker. Do not
+  assume shell parsing or call internal command splitters.
 - When source inspection found a source-project-relative local data file or
   directory, change to a fresh working directory outside the project,
   construct the Recipe with that relative source value, and inspect the final
@@ -81,7 +85,10 @@ blocker and leave the job as an unvalidated draft if the check cannot be complet
 Snapshot resolution is one preflight for the converted NVFLARE Trainer or
 SFTTrainer job. Use the resolver's JSON to select the local artifacts for the
 job. Then complete the parameter checks and validate with the generated runner
-on the selected simulation path.
+on the selected simulation path. Offline invocations read the selected local
+path or cache and emit JSON evidence. The separately approved download mode
+sends the public repository ID and revision to the selected Hub endpoint and
+may write to the cache.
 
 - Before constructing a model or tokenizer/processor, run the maintained
   `../scripts/resolve_model_snapshot.py` with `--source local` for a configured

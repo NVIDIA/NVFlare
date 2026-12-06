@@ -146,6 +146,12 @@ every applicable dependency input for the conversion:
 - include any other statically declared direct package inputs not already
   supplied by the selected files.
 
+If an applicable requirement or constraint would replace a host-provided
+NVFLARE build that satisfies the public capability check, report the dependency
+conflict before installing. Use a separate user-approved environment if the
+dependency plan needs a different NVFLARE build. Keep the original requirements
+and constraints intact.
+
 One command may contain multiple requirements, constraints, and direct package
 arguments. These are parts of one planned install, not retries. For example, a
 combined invocation can contain

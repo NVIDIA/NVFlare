@@ -170,7 +170,20 @@ def test_fedstats_tabular_template_rejects_cross_site_csv_paths(tmp_path):
         module.resolve_site_csv(str(tmp_path), "../site-2", "data.csv")
 
 
-def test_fedstats_job_template_rejects_incomplete_simulation_json(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "invalid_sites,message",
+    (
+        ({"Global": None}, "Missing or invalid 'histogram'.*site 'Global'"),
+        ({"site-extra": {"data": [[0, 100, 32]]}}, "Unexpected sites.*site-extra"),
+        (
+            {"site-1": {"data": [[0, 100, 32]], "other": [[0, 100, 32]]}},
+            "Missing or invalid 'histogram'.*site 'site-1'",
+        ),
+        ({"site-1": {"data": [[0, float("inf"), 32]]}}, "Missing or invalid 'histogram'.*site 'site-1'"),
+    ),
+    ids=["missing-global", "unexpected-site", "unexpected-dataset", "non-finite-endpoint"],
+)
+def test_fedstats_job_template_rejects_invalid_simulation_json(tmp_path, monkeypatch, invalid_sites, message):
     pytest.importorskip("pandas")
     assets = SKILLS_ROOT / "nvflare-fed-stats" / "assets"
     monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
@@ -181,9 +194,13 @@ def test_fedstats_job_template_rejects_incomplete_simulation_json(tmp_path, monk
     output_file.write_text(json.dumps({"age": statistics}), encoding="utf-8")
     assert job.verify_output(output_file, ["age"], ["site-1"], bins=1) == []
 
-    del statistics["histogram"]["Global"]
+    for site, row in invalid_sites.items():
+        if row is None:
+            del statistics["histogram"][site]
+        else:
+            statistics["histogram"][site] = row
     output_file.write_text(json.dumps({"age": statistics}), encoding="utf-8")
-    with pytest.raises(ValueError, match="Missing or invalid 'histogram'.*site 'Global'"):
+    with pytest.raises(ValueError, match=message):
         job.verify_output(output_file, ["age"], ["site-1"], bins=1)
 
 
@@ -265,6 +282,37 @@ def test_fedstats_runner_workspace_retention(tmp_path, monkeypatch, capsys, clea
         assert result.is_file()
         assert (workspace / "job" / "log.txt").is_file()
         assert f"Verified statistics JSON: {result}" in output
+
+
+def test_fedstats_runner_selects_host_workspace_before_simulation(tmp_path, monkeypatch):
+    pytest.importorskip("pandas")
+    assets = SKILLS_ROOT / "nvflare-fed-stats" / "assets"
+    monkeypatch.setitem(sys.modules, "client", _load_module(assets / "df_stats_client.py"))
+    job = _load_module(assets / "job.py")
+    host_workspace = tmp_path / "host"
+    monkeypatch.setenv("NVFLARE_SIMULATOR_WORKSPACE_ROOT", str(host_workspace))
+    argv = [
+        "job.py",
+        "--data-root",
+        str(tmp_path),
+        "--sites",
+        "site-1",
+        "--expected-features",
+        "age",
+        "--workspace-root",
+        str(tmp_path / "cli"),
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(job, "build_recipe", lambda args: None)
+
+    def stop_at_simulator_setup(*, clients, workspace_root):
+        assert clients == ["site-1"]
+        assert workspace_root == str(host_workspace)
+        raise RuntimeError("stop before simulation")
+
+    monkeypatch.setattr(job, "SimEnv", stop_at_simulator_setup)
+    with pytest.raises(RuntimeError, match="stop before simulation"):
+        job.main()
 
 
 @pytest.mark.parametrize("host_override", [False, True], ids=["explicit-root", "host-root"])
@@ -892,33 +940,25 @@ def test_pytorch_eval_template_fails_closed_on_empty_data():
         module.evaluate(_DummyModel(), [], device="cpu")
 
 
-def test_pytorch_eval_template_initializes_flare_before_training_setup():
-    source = (PT_TEMPLATES / "client_with_eval.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    main_func = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+def test_pytorch_eval_template_initializes_flare_before_model_and_training_setup(monkeypatch):
+    pytest.importorskip("torch")
+    module = _load_module(PT_TEMPLATES / "client_with_eval.py")
+    calls = []
+    model = types.SimpleNamespace(to=lambda device: None)
+    monkeypatch.setattr(module.flare, "init", lambda: calls.append("init"))
+    monkeypatch.setattr(module.flare, "is_running", lambda: False)
 
-    init_line = None
-    setup_line = None
-    loop_line = None
-    for node in ast.walk(main_func):
-        if isinstance(node, ast.While):
-            loop_line = node.lineno
-        if not isinstance(node, ast.Call):
-            continue
-        if (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "flare"
-            and node.func.attr == "init"
-        ):
-            init_line = node.lineno
-        if isinstance(node.func, ast.Name) and node.func.id == "train_setup_factory":
-            setup_line = node.lineno
+    def model_factory():
+        calls.append("model")
+        return model
 
-    assert init_line is not None
-    assert setup_line is not None
-    assert loop_line is not None
-    assert init_line < setup_line < loop_line
+    def train_setup_factory(persistent_model, device):
+        assert persistent_model is model
+        calls.append("setup")
+
+    module.main(model_factory, train_setup_factory, None, ())
+
+    assert calls == ["init", "model", "setup"]
 
 
 @pytest.mark.parametrize("evaluate_only", [False, True], ids=["training", "evaluation-only"])
@@ -1388,11 +1428,14 @@ def test_huggingface_job_template_cli_rejects_invalid_counts_and_budgets(monkeyp
     assert f"argument {option}: must be" in capsys.readouterr().err
 
 
-def test_huggingface_job_template_rejects_unrepresentable_in_process_arguments():
+def test_huggingface_job_template_preserves_spaces_in_the_model_argument():
     module = _load_module(HF_TEMPLATES / "job.py")
+    model_path = "artifact cache/model"
+    train_args = module.build_train_args(model_path, 2)
 
-    with pytest.raises(ValueError, match="whitespace-free"):
-        module.build_train_args("model with spaces", 2)
+    assert train_args == ["--model_name_or_path", model_path, "--num_clients", "2", "--max_steps", "10"]
+    with pytest.raises(ValueError, match="model_name_or_path must be non-empty"):
+        module.build_train_args("", 2)
 
 
 def test_huggingface_job_template_exports_colocated_files_from_another_working_directory(tmp_path, monkeypatch):
@@ -1528,6 +1571,8 @@ def test_huggingface_job_template_uses_one_simulator_topology_owner(tmp_path):
 
     with pytest.raises(ValueError, match="Inconsistent number of clients"):
         module.build_sim_env(3, tmp_path / "mismatch", per_site_config=per_site_config)
+    with pytest.raises(ValueError, match="expected 2 named sites, got 0"):
+        module.build_sim_env(2, tmp_path / "empty", per_site_config={})
 
 
 def test_huggingface_job_template_rejects_deprecated_per_site_constructor_option():

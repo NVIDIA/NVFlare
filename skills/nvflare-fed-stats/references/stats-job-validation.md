@@ -36,6 +36,7 @@ Choose `--bins` from the inspected site counts when the default of 20 would
 be withheld.
 
 ```bash
+# Construction check for the local tabular FedStats simulator job.
 python job.py --data-root ./patients --sites site-1 site-2 \
   --expected-features age bmi --check-only
 ```

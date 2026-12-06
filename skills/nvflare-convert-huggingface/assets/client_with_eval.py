@@ -7,7 +7,9 @@ Copy and adapt this into the ``client.py`` packaged by ``job.py``. After FLARE
 initialization, ``trainer_factory`` builds the source project's model,
 tokenizer/processor, datasets, collator, arguments, callbacks, and Trainer once.
 The client patches that Trainer and uses it to train in each federated round.
-The patched Trainer handles model exchange with the NVFLARE server.
+The patched Trainer handles model exchange with the NVFLARE server. The
+companion job template owns FedAvg simulation, and the snapshot preflight
+resolves artifacts before simulation.
 
 Keep ``evaluate_before_train=True`` when source-backed per-round evaluation or
 best-model selection is required. Set it to ``False`` only for a valid

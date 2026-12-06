@@ -77,24 +77,24 @@ before running the CLI checks.
 1. Load `../nvflare-shared/references/conversion-common.md` and apply it for the
    whole conversion; this SKILL.md states only the framework-specific deltas.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
-   rerun, authorization, or missing-semantics case; it no longer holds the
-   data-location or partitioning contracts in the common reference above. Load `../nvflare-shared/references/site-data-and-paths.md` for generated
-   partitions, relative paths, or per-site data locations.
-2. Inspect before editing with `nvflare agent inspect source <path> --format json`
-   plus direct source reading using `references/huggingface-detection.md`.
+   rerun, authorization, or missing-semantics case. Load `../nvflare-shared/references/site-data-and-paths.md`
+   for generated partitions, relative paths, or per-site data locations.
+2. Inspect before editing with `nvflare agent inspect source <path> --format json --redact on`
+   plus direct source reading, following the inspection disclosures in `references/huggingface-detection.md`.
    Before editing a new conversion, require `routing.recommended_skill` to be `nvflare-convert-huggingface`,
    `routing.reason` to be `clear_owner`, and a Trainer-bound `train()` call in the selected entrypoint.
    Hand off a manual PyTorch training owner to `nvflare-convert-pytorch` before recipe selection. Extract detection facts statically.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` for missing or incompatible dependencies. Report a blocker if the environment is unavailable.
    Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
-   Defer model and dataset availability checks to the maintained resolver. If it cannot check a required artifact, follow the recovery and blocker guidance in `references/huggingface-validation.md`.
+   Defer model and dataset availability checks to the maintained resolver. For required artifact recovery before
+   generation, load only the Hugging Face Artifacts And Compatibility section of `references/huggingface-validation.md`.
    If an optional path must be inspected, run it separately and report a missing directory with exit code zero.
 4. Select the recipe from FL intent. For explicit FedAvg, run `nvflare recipe
    show fedavg-pt --format json`, then immediately load
    `../nvflare-shared/references/pytorch-family-recipe-construction.md` and use
-   the returned module, class, and parameters. If the command fails, returns
-   malformed metadata, or lacks a required capability, report the command or
-   version mismatch and stop recipe construction. Use `assets/job.py` for the
+   the returned module, class, and parameters. Stop recipe construction if
+   the command fails, the JSON lacks those fields, or the selected recipe lacks
+   a required capability. Report the exact blocker. Use `assets/job.py` for the
    construction and execution shape, then verify it with the generated job's
    public construction preflight. Import `FedAvgRecipe` from
    `nvflare.app_opt.pt.recipes.fedavg`, never from `nvflare.recipe`. Treat
@@ -118,8 +118,8 @@ before running the CLI checks.
    one per-round budget in
    Trainer arguments: requested steps use `max_steps`, requested epochs use
    `num_train_epochs` and clear any positive source `max_steps` so the epoch
-   budget takes effect. A silent prompt uses the reported default
-   `max_steps=10` unless source-budget preservation was requested. Do not
+   budget takes effect. For length-less iterable datasets, follow the conversion reference's steps-budget rule.
+   A silent prompt uses the reported default `max_steps=10` unless source-budget preservation was requested. Do not
    duplicate the budget in patch `local_steps`/`local_epochs`. When the client
    uses `HfArgumentParser`, construct it with `allow_abbrev=False`.
 6. Adapt `assets/server_model.py` and `assets/job.py` for model setup, packaging, export, and `SimEnv` wiring.
@@ -135,7 +135,7 @@ before running the CLI checks.
    ordering, `ArgumentParser(allow_abbrev=False)`, and strict `parse_args()`; do
    not use `parse_known_args()`.
 7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md`
-   and `references/huggingface-validation.md`. Follow the shared compile,
+   and use the full workflow in `references/huggingface-validation.md`. Follow the shared compile,
    construction, simulation, and terminal-evidence ladder. Complete the required
    Hugging Face preflight before simulation and stop at the first failed or blocked
    rung. Inspect export/package evidence only for an exported final target.
@@ -196,4 +196,5 @@ before running the CLI checks.
 
 Complete each workflow phase before loading the next phase's reference.
 Do not preload validation, state/DDP, broad workflow, dependency, or reporting references.
+Step 3 may load the artifact recovery section when needed before generation.
 Do not depend on repository examples.

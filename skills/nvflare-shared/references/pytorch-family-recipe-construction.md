@@ -33,8 +33,10 @@ constructor parameters. It does not advertise other symbols from
 conversion validation, use `SimEnv` with `recipe.execute(...)`; it materializes
 the simulator job configuration without a separate export step. Export through
 `python job.py --export --export-dir <dir>` only when the user requests an
-exported/deployable job folder. System-argument ownership and parser rules are
-defined in `conversion-common.md`.
+exported/deployable job folder. Before executing either command, confirm the requested validation mode and output
+paths. Simulation runs local project code and consumes compute. Simulation and
+export write job artifacts to disk. System-argument ownership and parser rules
+are defined in `conversion-common.md`.
 
 Do not guess or directly import additional recipe-adjacent symbols. When the
 selected public workflow genuinely requires another symbol, first use a
@@ -56,12 +58,14 @@ guess helper names, or inspect implementation source to build a parallel path.
 
 ## Client Argument Transport
 
-Treat `train_args` as a recipe-owned argument string, not automatically as a
-POSIX shell command. Encode it according to the selected public execution
-surface:
+Encode recipe-owned `train_args` according to the selected public execution
+surface.
 
-- For the default in-process Client API executor, pass whitespace-free values
-  as unquoted tokens. Ordinary quote characters may be preserved literally.
+- For a legacy string in the default in-process Client API executor, pass
+  whitespace-free values as unquoted tokens. Ordinary quote characters may be
+  preserved literally.
+- When the recipe accepts a pre-tokenized argument list, keep each value in
+  its own list entry. Use that form for a value containing whitespace.
 - Use shell quoting such as `shlex.quote()` only when the selected documented
   launcher explicitly uses POSIX command tokenization.
 - If a required path or identifier contains whitespace and the selected recipe
@@ -92,6 +96,7 @@ add files, filters, and components -> add required decomposers -> export or
 execute.
 
 ```python
+# Per-site recipe configuration example for a generated conversion job.
 shared_train_args = f"--epochs {epochs} --batch-size {batch_size}"
 per_site_config = {
     site: {"train_args": f"{shared_train_args} --data-dir {data_dir}"}

@@ -54,6 +54,7 @@ it to `FedStatsRecipe` with the configured sites and output path and the
 statistics generator from the adapted tabular or image client.
 
 ```python
+# Tabular statistic selection and recipe configuration for a generated FedStats job.
 from nvflare.recipe.fedstats import FedStatsRecipe
 
 statistic_configs = {
