@@ -198,21 +198,24 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
-                # update global model using shareable generator
-                self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
-                self._global_weights = self.shareable_gen.shareable_to_learnable(dxo_aggr_result.to_shareable(), fl_ctx)
+                if not aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+                    # update global model using shareable generator
+                    self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                    self._global_weights = self.shareable_gen.shareable_to_learnable(
+                        dxo_aggr_result.to_shareable(), fl_ctx
+                    )
 
-                # update SCAFFOLD global controls
-                ctr_diff = dxo_ctrl_aggr_result.data
-                for v_name, v_value in ctr_diff.items():
-                    self._global_ctrl_weights[v_name] += v_value
-                fl_ctx.set_prop(
-                    AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL, self._global_ctrl_weights, private=True, sticky=True
-                )
+                    # update SCAFFOLD global controls
+                    ctr_diff = dxo_ctrl_aggr_result.data
+                    for v_name, v_value in ctr_diff.items():
+                        self._global_ctrl_weights[v_name] += v_value
+                    fl_ctx.set_prop(
+                        AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL, self._global_ctrl_weights, private=True, sticky=True
+                    )
 
-                fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
-                fl_ctx.sync_sticky()
-                self.fire_event(AppEventType.AFTER_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                    fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
+                    fl_ctx.sync_sticky()
+                    self.fire_event(AppEventType.AFTER_SHAREABLE_TO_LEARNABLE, fl_ctx)
 
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
