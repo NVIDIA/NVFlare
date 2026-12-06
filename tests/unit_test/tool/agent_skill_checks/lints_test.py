@@ -1342,7 +1342,11 @@ def test_validate_skills_filters_summary_to_requested_skill(tmp_path):
     assert result["status"] == "ok"
     assert result["requested_skill"] == "nvflare-valid-skill"
     assert result["summary"]["skill_count"] == 1
+    assert result["summary"]["evaluation_case_count"] == len(_default_evals("nvflare-valid-skill")["evals"])
     assert result["findings"] == []
+
+    other = validate_skills(tmp_path / "skills", skill_name="nvflare-other-skill")
+    assert other["summary"]["evaluation_case_count"] == 0
 
 
 def test_validate_skills_keeps_global_findings_for_requested_skill(tmp_path):
