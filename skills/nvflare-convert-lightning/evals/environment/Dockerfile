@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+FROM python:3.12-slim
+ARG NVFLARE_EVAL_REVISION=c944fa923da64139811c2159ec8b45e108c100b2
+
+RUN python -m pip install --no-cache-dir \
+    --index-url https://download.pytorch.org/whl/cpu "torch==2.13.0"
+
+# Eval fixtures use both Lightning import namespaces.
+RUN NVFL_BASE_VERSION=2.10.0 python -m pip install --no-cache-dir \
+    "nvflare @ https://github.com/NVIDIA/NVFlare/archive/${NVFLARE_EVAL_REVISION}.tar.gz" \
+    "lightning==2.6.6" \
+    "pytorch-lightning==2.6.6"
+
+RUN python -c "import lightning.pytorch; import pytorch_lightning; from nvflare.client.lightning import patch" \
+    && nvflare agent inspect source --schema >/dev/null \
+    && nvflare recipe show fedavg-pt --format json >/dev/null \
+    && nvflare recipe show fedeval-pt --format json >/dev/null
