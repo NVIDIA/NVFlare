@@ -18,8 +18,8 @@ unprotected job.
 
 Load the smaller shared references when the task reaches that phase:
 
-- `dependency-install.md` for requested dependency checks or installs, or to
-  resolve a missing or incompatible package before a dependent command;
+- `dependency-install.md` for a requested check or install of the job's
+  dependencies, or to verify a named package needed for the next step;
 - `runtime-output-guidance.md` before choosing generated source, export, or
   runtime workspace locations;
 - `validation-evidence.md` before validation and final conversion acceptance;

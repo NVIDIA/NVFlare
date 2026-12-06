@@ -2,15 +2,29 @@
 
 ## When To Use
 
-Load this reference when the user requests a Python dependency check or install
-for an NVFLARE task, or when the active NVFLARE skill finds a missing or
-incompatible package required for its next step. For an inventory-only request,
-report package availability and versions in the selected environment.
+Load this reference for an identified NVFLARE project or job in either case.
 
-For tasks limited to static source inspection (`nvflare agent inspect source`),
-a CLI version check (`nvflare --version`), or documentation edits, proceed
-directly with the requested action. When the selected environment already
-satisfies the requirements, proceed directly to the requested preflight or validation.
+- The user explicitly asks to check or install that project's dependencies. For example,
+  "Check the packages in `./job/requirements.txt` in my NVFLARE virtual
+  environment" or "Install the dependencies from `./job/requirements.txt`
+  for my simulator job."
+- The active NVFLARE workflow needs a named package for the next requested
+  step and its availability or compatibility is unresolved. Use the applicable
+  requirements or constraints files, or a package declared by the job, selected
+  recipe, or user request.
+
+Before running an inventory, confirm the project or job, target interpreter,
+and dependency inputs from the current request and task context. Obtain the
+user's confirmation if the inventory would go beyond that scope. Limit the
+inventory to local metadata for the applicable packages and report their
+availability and versions. Follow the install-plan confirmation rule below
+for environment changes.
+
+Answer general Python questions such as "How does pip resolve packages?" as
+explanations. For static source inspection (`nvflare agent inspect source`), a
+CLI version check (`nvflare --version`), or documentation edits, proceed
+directly with the requested action. If existing evidence shows compatible
+dependencies, proceed to the requested preflight or validation.
 
 ## Dependency Rule
 
