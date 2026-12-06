@@ -7,5 +7,6 @@ torch==2.13.0+cpu
 accelerate==1.16.0
 datasets==5.2.0
 transformers==5.26.0
+huggingface-hub==2.6.0
 peft==0.22.0
 trl==1.19.0
