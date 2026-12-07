@@ -25,6 +25,8 @@ from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    set_non_finite_metric_keys,
+    warn_non_finite_metrics,
 )
 
 
@@ -137,6 +139,7 @@ class FedCEModelAggregator(ModelAggregator):
         self._contribution_weights: Dict[str, float] = {}
         self._cosine_means: Dict[str, float] = {}
         self._cosine_counts: Dict[str, int] = {}
+        self._warned_non_finite = set()
 
     def reset_stats(self):
         self._results = {}
@@ -211,6 +214,7 @@ class FedCEModelAggregator(ModelAggregator):
         params_helper = WeightedAggregationHelper()
         metrics_helper = WeightedAggregationHelper()
         all_metrics = True
+        non_finite_keys = set()
         current_round = None
         for client in clients:
             result = self._results[client]
@@ -225,7 +229,10 @@ class FedCEModelAggregator(ModelAggregator):
             if result.metrics is None:
                 all_metrics = False
             elif all_metrics:
-                aggregatable_metrics = filter_aggregatable_metrics(result.metrics)
+                client_non_finite = set()
+                aggregatable_metrics = filter_aggregatable_metrics(result.metrics, non_finite_keys=client_non_finite)
+                non_finite_keys.update(client_non_finite)
+                warn_non_finite_metrics(self, client, client_non_finite, self._warned_non_finite)
                 if aggregatable_metrics:
                     metrics_helper.add(
                         data=aggregatable_metrics,
@@ -235,15 +242,18 @@ class FedCEModelAggregator(ModelAggregator):
                     )
 
         metrics = metrics_helper.get_result() if all_metrics and metrics_helper.total else None
+        meta = {
+            FedCEConstants.CONTRIBUTION_WEIGHTS: dict(self._contribution_weights),
+            "nr_aggregated": len(clients),
+        }
+        if all_metrics:
+            set_non_finite_metric_keys(meta, non_finite_keys, metrics)
         return FLModel(
             params=params_helper.get_result(),
             params_type=ParamsType.DIFF,
             metrics=metrics or None,
             current_round=current_round,
-            meta={
-                FedCEConstants.CONTRIBUTION_WEIGHTS: dict(self._contribution_weights),
-                "nr_aggregated": len(clients),
-            },
+            meta=meta,
         )
 
     def _get_cosine_param_names(self, clients: List[str]) -> List[str]:
