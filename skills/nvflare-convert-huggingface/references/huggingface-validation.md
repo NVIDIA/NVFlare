@@ -76,9 +76,11 @@ reaches the applicable phase, and stop at the first failure.
   resolves relative identifiers and is not a sandbox boundary.
 - Before requesting approval, tell the user which model or dataset ID, type,
   and revision will be sent to the configured Hub endpoint. Hub requests can
-  include client metadata such as library and Python versions. Once the user
-  authorizes downloading the specific public Hub artifact if uncached, rerun
-  its resolver once with the matching canonical invocation:
+  include client metadata such as library and Python versions. When
+  `HF_HUB_OFFLINE` or `TRANSFORMERS_OFFLINE` is enabled, use cache-only
+  resolution. In an online environment, once the user authorizes downloading
+  the specific public Hub artifact, rerun its resolver once with the matching
+  canonical invocation:
 
   ```bash
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
