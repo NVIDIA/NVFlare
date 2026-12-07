@@ -23,6 +23,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from pathlib import Path
 
 from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.event_type import EventType
@@ -34,7 +35,6 @@ from nvflare.apis.fl_constant import (
     ReservedKey,
     RunProcessKey,
     SystemConfigs,
-    WorkspaceConstants,
 )
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey
@@ -59,6 +59,7 @@ from nvflare.private.fed.resource_stats.handoff import (
 )
 from nvflare.private.fed.resource_stats.measurements import ordered_issues
 from nvflare.private.fed.resource_stats.message_traffic import retire_job_traffic
+from nvflare.private.fed.resource_stats.outbox import ReportOutbox
 from nvflare.private.fed.utils.fed_utils import get_job_launcher, get_return_code
 from nvflare.private.fed.utils.job_cert_utils import remove_job_cert
 from nvflare.security.logging import secure_format_exception, secure_log_traceback
@@ -79,6 +80,7 @@ _CPU_ATTEMPT_DIR = ".resource_stats_cpu_attempts"
 _RESTART_KEY = "_restart"
 _RUN_STATE_KEY = "_run_state"
 _CLEANUP_REMINDER_INTERVAL = 300.0
+_FINAL_REPORT_STATUSES = {"accepted", "duplicate", "conflict", "invalid", "not_expected", "too_large"}
 
 
 class _RunPhase(Enum):
@@ -209,14 +211,9 @@ def _build_participant_resource_report(
     outcome. The caller releases compute resources before reading the handoff.
     """
 
-    expected_generation = expected_generation or ""
-    run_dir = None
     handoff = None
     try:
-        # Use Workspace's path validation without requiring startup and site
-        # configuration directories to remain present after the child exits.
-        checked_job_id = Workspace._check_job_id(job_id)
-        run_dir = Workspace._join_under_root(workspace, WorkspaceConstants.WORKSPACE_PREFIX + checked_job_id)
+        run_dir = Workspace.run_dir_path(workspace, job_id)
         handoff = read_terminal_handoff(run_dir, expected_generation=expected_generation)
     except Exception as e:
         _log_resource_warning(
@@ -251,15 +248,6 @@ def _build_participant_resource_report(
             f"could not assemble resource statistics for job {job_id}: {secure_format_exception(e)}",
         )
         return None
-    finally:
-        if run_dir is not None:
-            try:
-                remove_terminal_handoff(run_dir, expected_generation=expected_generation)
-            except Exception as e:
-                _log_resource_warning(
-                    logger,
-                    f"could not remove resource-statistics handoff for job {job_id}: {secure_format_exception(e)}",
-                )
 
 
 class _PendingJobHandle(JobHandleSpec):
@@ -441,7 +429,7 @@ class JobExecutor(ClientExecutor):
         self.startup = startup
         self.run_processes = {}
         self._cpu_seen_job_launches: set[str] = set()
-        # Keep heartbeat presence until the server's pending outcome is resolved.
+        # Keep heartbeat presence while the parent sends the terminal outcome.
         self._finalizing_runs = set()
         self._deleting_runs = set()
         self.lock = threading.Lock()
@@ -449,6 +437,9 @@ class JobExecutor(ClientExecutor):
 
         self.job_query_timeout = ConfigService.get_float_var(
             name="job_query_timeout", conf=SystemConfigs.APPLICATION_CONF, default=5.0
+        )
+        self._resource_reports = ReportOutbox(
+            Path(startup).parent / ".resource_stats_client_reports", self._deliver_resource_report
         )
         self.max_cj_restart_failures = ConfigService.get_int_var(
             name="max_cj_restart_failures", conf=SystemConfigs.APPLICATION_CONF, default=3
@@ -460,6 +451,63 @@ class JobExecutor(ClientExecutor):
         )
         if not math.isfinite(self.job_launch_cleanup_timeout) or self.job_launch_cleanup_timeout <= 0:
             raise ValueError("job_launch_cleanup_timeout must be finite and positive")
+
+    def start_resource_delivery(self):
+        self._resource_reports.start()
+
+    def stop_resource_delivery(self):
+        self._resource_reports.stop()
+
+    def _deliver_resource_report(self, job_id, generation, report):
+        if self.client.communicator.heartbeat_done:
+            return False
+        payload = {
+            JobOutcomeMsgKey.JOB_ID: job_id,
+            JobOutcomeMsgKey.RESOURCE_GENERATION: generation,
+            JobOutcomeMsgKey.RESOURCE_REPORT: report,
+        }
+        # The cell still authenticates this request. Uploads may race logout,
+        # so keep them outside the lock that serializes actual job outcomes.
+        reply = self.client.cell.send_request(
+            target=FQCN.ROOT_SERVER,
+            channel=CellChannel.SERVER_MAIN,
+            topic=CellChannelTopic.REPORT_JOB_OUTCOME,
+            request=new_cell_message(headers={}, payload=payload),
+            timeout=self.job_query_timeout,
+            optional=True,
+        )
+        if reply is None or reply.get_header(MessageHeaderKey.RETURN_CODE) != ReturnCode.OK:
+            return False
+        status = reply.payload.get(JobOutcomeMsgKey.RESOURCE_REPORT_STATUS) if isinstance(reply.payload, dict) else None
+        if status in {"invalid", "conflict", "too_large"}:
+            _log_resource_warning(self.logger, f"resource statistics for job {job_id} were not accepted: {status}")
+        return status in _FINAL_REPORT_STATUSES
+
+    def _queue_resource_report(self, job_id, participant_name, workspace, restart, prior_attempt_incomplete):
+        if not restart:
+            return
+        try:
+            generation = restart.meta.get(JobMetaKey.RESOURCE_GENERATION)
+            if generation:
+                report = _build_participant_resource_report(
+                    job_id=job_id,
+                    participant_name=participant_name,
+                    workspace=workspace,
+                    logger=self.logger,
+                    expected_generation=restart.launch_id,
+                    prior_attempt_incomplete=prior_attempt_incomplete,
+                )
+                if report is None or not self._resource_reports.put(job_id, generation, report):
+                    _log_resource_warning(self.logger, f"could not retain resource statistics for job {job_id}")
+                    return
+            if _remove_cpu_attempt_marker(workspace, job_id):
+                with self.lock:
+                    self._cpu_seen_job_launches.discard(job_id)
+            remove_terminal_handoff(Workspace.run_dir_path(workspace, job_id), expected_generation=restart.launch_id)
+        except Exception as e:
+            _log_resource_warning(
+                self.logger, f"could not queue resource statistics for job {job_id}: {secure_format_exception(e)}"
+            )
 
     def start_app(
         self,
@@ -1296,33 +1344,13 @@ class JobExecutor(ClientExecutor):
 
             self.logger.info(f"run ({job_id}): child worker process finished with RC {return_code}")
 
-            # Every terminal result resolves the server's pending client outcome, including success.
+            # Send the terminal outcome before staging optional telemetry.
             failure_reason = REPORTABLE_JOB_FAILURES.get(return_code)
             payload = {
                 JobOutcomeMsgKey.JOB_ID: job_id,
                 JobOutcomeMsgKey.CODE: return_code,
                 JobOutcomeMsgKey.REASON: failure_reason,
             }
-            restart = process.get(_RESTART_KEY)
-            participant_summary = None
-            try:
-                participant_summary = _build_participant_resource_report(
-                    job_id=job_id,
-                    participant_name=client.client_name,
-                    workspace=workspace,
-                    logger=self.logger,
-                    expected_generation=restart.launch_id if restart else "",
-                    prior_attempt_incomplete=state.prior_attempt_incomplete,
-                )
-            except Exception as e:
-                _log_resource_warning(
-                    self.logger,
-                    f"could not prepare resource statistics for job {job_id}: {secure_format_exception(e)}",
-                )
-            if participant_summary is not None:
-                payload[JobOutcomeMsgKey.RESOURCE_REPORT] = {
-                    JobOutcomeMsgKey.PARTICIPANT_SUMMARY: participant_summary,
-                }
             try:
                 request = new_cell_message(headers={}, payload=payload)
                 reply = self.client.send_request_before_shutdown(
@@ -1334,24 +1362,12 @@ class JobExecutor(ClientExecutor):
                     optional=True,
                 )
                 if reply is None:
-                    # Shutdown invalidates the site token. The server's client-quit/dead-client
-                    # path resolves any outcome still pending after communication stops.
+                    # Shutdown invalidates the site token.
                     self.logger.info(
                         f"not reporting terminal outcome of job {job_id}: client communication has stopped"
                     )
                 elif reply.get_header(MessageHeaderKey.RETURN_CODE) != ReturnCode.OK:
                     self.logger.error(f"could not report terminal outcome of job {job_id}")
-                elif isinstance(reply.payload, dict):
-                    report_status = reply.payload.get(JobOutcomeMsgKey.RESOURCE_REPORT_STATUS)
-                    if report_status in ("accepted", "duplicate"):
-                        if _remove_cpu_attempt_marker(workspace, job_id):
-                            with self.lock:
-                                self._cpu_seen_job_launches.discard(job_id)
-                    elif report_status:
-                        _log_resource_warning(
-                            self.logger,
-                            f"resource statistics for job {job_id} were not accepted: {report_status}",
-                        )
             except Exception as e:
                 self.logger.error(f"could not report terminal outcome of job {job_id}: {secure_format_exception(e)}")
 
@@ -1359,7 +1375,12 @@ class JobExecutor(ClientExecutor):
             engine = fl_ctx.get_engine()
             fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job_id, private=True, sticky=False)
             fl_ctx.set_prop(FLContextKey.CLIENT_NAME, client.client_name, private=True, sticky=False)
-            engine.fire_event(EventType.JOB_COMPLETED, fl_ctx)
+            try:
+                engine.fire_event(EventType.JOB_COMPLETED, fl_ctx)
+            finally:
+                self._queue_resource_report(
+                    job_id, client.client_name, workspace, process.get(_RESTART_KEY), state.prior_attempt_incomplete
+                )
             self.logger.debug(f"Fired event JOB_COMPLETED {EventType.JOB_COMPLETED}")
         finally:
             with self.lock:

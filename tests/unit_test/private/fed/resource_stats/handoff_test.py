@@ -31,6 +31,8 @@ def _link(path, target, *, directory):
 
 
 def test_atomic_writer_round_trip_and_replacement_without_leftover_temp_files(make_handoff, tmp_path, monkeypatch):
+    sync = Mock()
+    monkeypatch.setattr(os, "fsync", sync)
     run = tmp_path / "run"
     run.mkdir()
     original = make_handoff()
@@ -49,6 +51,7 @@ def test_atomic_writer_round_trip_and_replacement_without_leftover_temp_files(ma
         "launch_generation": _GENERATION,
     }
     assert list(path.parent.iterdir()) == [path]
+    sync.assert_not_called()
 
 
 def test_reader_contains_plain_decoder_value_error(make_handoff, tmp_path, monkeypatch):

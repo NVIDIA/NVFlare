@@ -24,8 +24,7 @@
 4. An outcome that is not applied resolves that client's pending slot and nothing else. A missing outcome
    never changes the result.
 5. An operator abort decides the result if it arrives before the server parent selects the result. The
-   result is selected once the SJ has ended and, after a successful SJ, the client outcomes have arrived or
-   timed out. Nothing changes it afterwards.
+   result is selected after the SJ ends. Nothing changes it afterwards.
 6. Without an applied failure or abort, the result is the SJ's own. The job failed if the SJ reported an
    error, if it exited with a failure code the server parent recognizes (SERVER_JOB_EXIT_STATUS below), or
    if it exited with any non-zero code without a final report. Otherwise the job completed, which includes
@@ -34,8 +33,8 @@
    such as an unsafe-component refusal. No other client outcome changes that.
 
 Each test starts real handlers on worker threads and lets exactly one of them advance at a time, from one
-pause point to the next. Pause points are the calls a handler makes outside the lifecycle locks: optional
-statistics validation, client cancellation, the wait for start replies and reading the SJ exit code.
+pause point to the next. Pause points are the calls a handler makes outside the lifecycle locks: client
+cancellation, the wait for start replies and reading the SJ exit code.
 """
 
 import threading
@@ -54,6 +53,7 @@ from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
 from nvflare.private.defs import ERROR_MSG_PREFIX, CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
+from nvflare.private.fed.server import fed_server as fed_server_module
 from nvflare.private.fed.server import job_runner as job_runner_module
 from nvflare.private.fed.server import server_engine as server_engine_module
 from nvflare.private.fed.server.fed_server import FederatedServer
@@ -233,7 +233,6 @@ class Federation:
         runner = self.runner
         for name in ("log_info", "log_warning", "log_debug", "log_error", "log_exception", "fire_event"):
             setattr(runner, name, MagicMock())
-        runner.resource_stats.start_job = MagicMock()
         runner._fire_job_lifecycle_event = MagicMock()
         runner._save_workspace = MagicMock()
         runner._deploy_job = MagicMock(return_value=(JOB_ID, []))
@@ -245,6 +244,8 @@ class Federation:
         engine.lock = threading.Lock()
         engine.run_processes = {}
         engine.exception_run_processes = {}
+        engine.job_completion_times = {}
+        engine._finish_job_process.side_effect = lambda *args: ServerEngine._finish_job_process(engine, *args)
         engine.job_runner = runner
         engine.server.server_state = HotState.__new__(HotState)
         engine.get_cell.return_value = None
@@ -278,7 +279,6 @@ class Federation:
 
         self.interleaver = Interleaver({"JobRunner.lock": runner.lock, "engine.lock": engine.lock})
         pause = self.interleaver.pause
-        runner.accept_client_resource_report = MagicMock(side_effect=lambda *_: pause("statistics") or "accepted")
         runner.abort_client_run = MagicMock(side_effect=lambda *_: pause("cancellation"))
 
     def _launch_server_job(self, *_args, **_kwargs):
@@ -311,7 +311,6 @@ class Federation:
             {
                 JobOutcomeMsgKey.JOB_ID: JOB_ID,
                 JobOutcomeMsgKey.CODE: code,
-                JobOutcomeMsgKey.RESOURCE_REPORT: {"participant_summary": b"report"},
             },
         )
         self.replies.append(self.server.process_job_outcome(request).get_header(MessageHeaderKey.RETURN_CODE))
@@ -337,16 +336,14 @@ class Federation:
 
     def missing_outcome(self, site):
         self.events.append(("missing_outcome", site))
-        self.server._resolve_missing_client_outcome(self.clients[f"token-{site}"], JOB_ID, "missing job on client")
+        self.server.notify_dead_client(self.clients[f"token-{site}"])
 
     def finish(self):
-        """Let the SJ end cleanly if it has not ended, collect the remaining outcomes and publish."""
+        """Let the SJ end cleanly if it has not ended, then publish."""
         self.finishing = True
         record = self.engine.run_processes.get(JOB_ID)
         if record is not None:
             self.server_job_ends(None if record.get(RunProcessKey.PROCESS_FINISHED) else "ok", 0)
-        for site in sorted(self.runner._pending_client_outcomes.get(JOB_ID, ())):
-            self.client_outcome(site, 0)
         for _ in range(5):
             if self.statuses and self.statuses[-1].value.startswith("FINISHED"):
                 break
@@ -366,7 +363,6 @@ class Federation:
         leftovers = {
             "running_jobs": runner.running_jobs,
             "_pending_client_outcomes": runner._pending_client_outcomes,
-            "_client_outcome_deadlines": runner._client_outcome_deadlines,
             "_finished_job_states": runner._finished_job_states,
             "run_processes": engine.run_processes,
             "exception_run_processes": engine.exception_run_processes,
@@ -391,9 +387,17 @@ def explore(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(job_runner_module.ConfigService, "get_bool_var", lambda **_: False)
     ticks = iter(range(0, 10**9, 5))
+
+    def monotonic():
+        return current.federation.now
+
     monkeypatch.setattr(
-        server_engine_module, "time", SimpleNamespace(time=lambda: float(next(ticks)), sleep=lambda _: None)
+        server_engine_module,
+        "time",
+        SimpleNamespace(time=lambda: float(next(ticks)), sleep=lambda _: None, monotonic=monotonic),
     )
+    monkeypatch.setattr(fed_server_module, "time", SimpleNamespace(monotonic=monotonic))
+    monkeypatch.setattr(server_engine_module, "tempfile", SimpleNamespace(gettempdir=lambda: str(tmp_path)))
 
     def run_all_orderings(add_operations, *, already_running=True):
         broken, orderings, pending = [], 0, [[]]

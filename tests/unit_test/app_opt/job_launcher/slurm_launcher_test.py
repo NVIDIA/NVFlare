@@ -39,6 +39,7 @@ from nvflare.app_opt.job_launcher.slurm.launcher import (
 )
 from nvflare.app_opt.job_launcher.slurm.manager import _job_key
 from nvflare.app_opt.job_launcher.study_runtime import SecretEnvRef, StudyRuntime
+from nvflare.private.fed.resource_stats.handoff import SERVER_HANDOFF_GENERATION, server_handoff_dir
 
 
 def _workspace(tmp_path):
@@ -367,6 +368,21 @@ def test_containerized_server_does_not_mount_client_attach_root(tmp_path):
     plan = launcher._build_launch_plan({JobConstants.JOB_ID: "job-1"}, _fl_ctx(workspace))
 
     assert plan.mounts == ()
+
+
+@pytest.mark.parametrize("sandbox", ["pyxis", "apptainer"])
+def test_containerized_server_mounts_its_handoff_directory(tmp_path, sandbox):
+    workspace = _workspace(tmp_path)
+    image = tmp_path / ("image.sqsh" if sandbox == "pyxis" else "image.sif")
+    image.write_text("image", encoding="utf-8")
+    launcher = _launcher(tmp_path, workspace, sandbox=sandbox, image=str(image), launcher_class=ServerSlurmJobLauncher)
+    context = _fl_ctx(workspace)
+    context.set_prop(SERVER_HANDOFF_GENERATION, "server-launch", private=True, sticky=False)
+
+    plan = launcher._build_launch_plan({JobConstants.JOB_ID: "job-1"}, context)
+
+    handoff_path = str(server_handoff_dir(workspace.resolve(), "server-launch"))
+    assert plan.mounts == (BindMount(handoff_path, handoff_path, "rw"),)
 
 
 def test_shared_file_parent_and_attach_root_share_one_mount(tmp_path):

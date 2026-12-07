@@ -9,7 +9,7 @@ Collection and ownership
 Resource statistics starts after workspace preparation and before application
 construction. Each execution observes startup capacity before starting CPU and
 monotonic-duration counters. At completion, it freezes the counters and sends
-its measurements through the existing job outcome path. Reporting failures do
+its measurements through an independent request over the existing transport. Reporting failures do
 not replace the application outcome.
 
 In task mode, the coordinator counts its own CPU and adds settled workers' CPU,
@@ -23,31 +23,27 @@ handoff and checks its launch-generation token. It never substitutes a surviving
 report from an earlier launch. Missing earlier observations mark the available
 subtotal partial. Scheduling retries without execution do not create a gap.
 
-If a job is aborted or the server job fails, cancellation starts immediately.
-After the server job exits, the server allows up to 20 seconds for outstanding
-client resource reports. A shorter ``client_outcome_wait_timeout`` or an earlier
-outcome deadline caps the wait. The server proceeds as soon as it has accepted
-reports from all expected clients other than those marked disabled.
+Server Job (SJ) terminal reporting or observed exit ends client authority over
+the verdict. The server archives the workspace before publishing terminal status
+and releasing the scheduler slot. Client resource reports can arrive after this
+and fill gaps in subsequent queries.
 
-Other jobs continue processing during the wait. When collection closes, the
-server archives the available reports, publishes the job's final status and
-releases its scheduler slot. A client without an accepted report has a gap,
-including for its startup capacity. Successful jobs use the usual client
-outcome timeout.
+Successful clients have 60 seconds from the first SJ terminal report or observed
+exit to finish local ABOUT_TO_END_RUN and END_RUN work. Failed and aborted jobs
+cancel clients immediately. The parent stages the report after process exit and
+can retry delivery across a restart. Before the parent stages it, a crash can
+leave a gap. Essential outputs still need to be confirmed before SJ completion.
+
 
 Stored reports
 ==============
 
-The server stores one file, ``resource_stats/resource_summary.json``, per job.
-It lists every expected participant. Each accepted entry contains the measurements,
-the participant's report time (``reported_at``) and the server's receipt time
-(``received_at``). Job and study queries use those entries to calculate totals.
-A site query returns the selected participant's measurements and original report
-time from the same entry.
-
-Queries look in the workspace archive first. If the summary is absent and the
-job stored outputs separately, they look in the outputs archive. The ZIP reader
-limits the size of archive metadata and the summary it reads.
+The server stores each participant's accepted report under the job. A job query
+combines the expected roster with the available reports. Each accepted entry
+includes the measurements, report time (``reported_at``) and server receipt time
+(``received_at``). A site query returns the selected participant's measurements
+and report time from the same entry. Deleting a job removes its reports. Older
+jobs with an archived summary can still be queried.
 
 Statistics are self-reported. Job code can alter observations in memory or on
 disk. Server checks enforce attribution, bounded input and usable numeric
@@ -56,12 +52,9 @@ measurement checks. File operations retain path and size protections, and local
 handoffs retain stale-launch protection.
 
 Queries use existing job access controls. A study query checks authorization for
-each job before reading it. Each server admits one archive-backed query at a
-time. Concurrent requests receive ``resource query busy; retry later``. A study
-query reads one job at a time. Filesystem storage seeks directly to the summary
-after reading the ZIP index. Other stores may stage a whole archive, so query
-time and temporary disk use can depend on archive size. A client timeout does
-not cancel the scan.
+each job before reading it. Each server admits one resource query at a time.
+Concurrent requests receive ``resource query busy; retry later``. A study query
+reads one job at a time. A client timeout does not cancel the server scan.
 
 JSON fields
 ===========

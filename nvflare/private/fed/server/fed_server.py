@@ -36,6 +36,7 @@ from nvflare.apis.fl_constant import (
     ServerCommandKey,
     ServerCommandNames,
     SiteType,
+    SystemComponents,
     SystemConfigs,
 )
 from nvflare.apis.fl_context import FLContext
@@ -69,6 +70,7 @@ from nvflare.private.defs import (
     new_cell_message,
 )
 from nvflare.private.fed.authenticator import MISSING_CLIENT_FQCN, validate_auth_headers
+from nvflare.private.fed.resource_stats.coordinator import RESOURCE_REPORT_SERVER_ERROR
 from nvflare.private.fed.server.auth_registry import NonRegularAuthRegistry
 from nvflare.private.fed.server.cred_keeper import CredKeeper
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
@@ -667,6 +669,7 @@ class FederatedServer(BaseServer):
                     if execution_error:
                         run_process_info[RunProcessKey.PROCESS_EXE_ERROR] = True
                         self.engine.exception_run_processes[job_id] = run_process_info
+                    run_process_info.setdefault(RunProcessKey.COMPLETION_OBSERVED_AT, time.monotonic())
                     run_process_info[RunProcessKey.PROCESS_FINISHED] = True
                 reply = make_cellnet_reply(F3ReturnCode.OK, "", None)
                 return reply
@@ -978,7 +981,7 @@ class FederatedServer(BaseServer):
             return self._generate_reply(headers=headers, payload=None, fl_ctx=fl_ctx)
 
     def process_job_outcome(self, request: Message):
-        """Apply a client's terminal result and resolve its pending outcome, including success."""
+        """Handle a live client outcome or an independent resource report."""
         payload = request.payload
         client = request.get_header(key=MessageHeaderKey.ORIGIN)
 
@@ -998,24 +1001,38 @@ class FederatedServer(BaseServer):
             )
             return make_cellnet_reply(F3ReturnCode.INVALID_REQUEST, "", None)
         job_id = payload.get(JobOutcomeMsgKey.JOB_ID)
-        if not job_id:
+        if not isinstance(job_id, str) or not job_id:
             self.logger.error(f"dropped bad job outcome report from {client}: no job_id")
             return make_cellnet_reply(F3ReturnCode.INVALID_REQUEST, "", None)
 
-        code = payload.get(JobOutcomeMsgKey.CODE)
-        reason = payload.get(JobOutcomeMsgKey.REASON, "?")
         registered_client = self.client_manager.clients.get(token)
-        if not registered_client:
-            self.logger.warning(f"Dropped terminal outcome from unknown client token for job {job_id}")
+        if registered_client is None:
             return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
         client_name = registered_client.name
-        job_runner = self.engine.job_runner
+        if JobOutcomeMsgKey.RESOURCE_REPORT in payload:
+            if client_name == SiteType.SERVER:
+                return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
+            if not isinstance(self.server_state, HotState):
+                return make_cellnet_reply(F3ReturnCode.COMM_ERROR, "server not in service", None)
+            # Report receipt is independent of the running-job registry. A
+            # telemetry retry can never apply a client exit code.
+            generation = payload.get(JobOutcomeMsgKey.RESOURCE_GENERATION)
+            report = payload[JobOutcomeMsgKey.RESOURCE_REPORT]
+            try:
+                with self.engine.new_context() as fl_ctx:
+                    manager = self.engine.get_component(SystemComponents.JOB_MANAGER)
+                    status = manager.accept_resource_report(job_id, generation, client_name, report, fl_ctx)
+            except Exception as e:
+                self.logger.error(f"Failed to store resource report for job {job_id}: {secure_format_exception(e)}")
+                status = RESOURCE_REPORT_SERVER_ERROR
+            return make_cellnet_reply(F3ReturnCode.OK, "", {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: status})
+
+        code = payload.get(JobOutcomeMsgKey.CODE)
+        reason = payload.get(JobOutcomeMsgKey.REASON, "?")
         with self.engine.new_context() as fl_ctx:
-            report_status = job_runner.process_client_outcome(
-                job_id, client_name, code, payload.get(JobOutcomeMsgKey.RESOURCE_REPORT), fl_ctx
-            )
+            self.engine.job_runner.process_client_outcome(job_id, client_name, code, fl_ctx)
         self.logger.info(f"Client {client_name} reported outcome for job {job_id}: code={code}, reason={reason}")
-        return make_cellnet_reply(F3ReturnCode.OK, "", {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: report_status})
+        return make_cellnet_reply(F3ReturnCode.OK, "", None)
 
     def process_job_failure(self, request: Message):
         """Compatibility entry point; use process_job_outcome for all terminal results."""
@@ -1073,13 +1090,11 @@ class FederatedServer(BaseServer):
             client_jobs = []
 
         client_jobs = set(client_jobs)
-        outcome_jobs = self.engine.job_runner.get_client_outcome_jobs()
-        # Keep normally completed jobs alive until clients report their outcomes, but do not
-        # protect client jobs after the server job has already failed.
-        server_jobs = set(self.engine.run_processes.keys()).union(
-            {job_id for job_id in outcome_jobs if job_id not in self.engine.exception_run_processes}
-        )
-        jobs_need_abort = list(client_jobs.difference(server_jobs))
+        server_jobs = set(self.engine.run_processes)
+        # Successful CJs may still be saving/flushing local artifacts. This
+        # bounded grace changes only orphan cancellation, never SJ publication.
+        cleanup_jobs = self.engine.job_runner.get_client_cleanup_jobs(self.engine)
+        jobs_need_abort = list(client_jobs.difference(server_jobs, cleanup_jobs))
 
         require_previous_report = ConfigService.get_bool_var(
             name=ConfigVarName.SYNC_CLIENT_JOBS_REQUIRE_PREVIOUS_REPORT,
@@ -1108,16 +1123,12 @@ class FederatedServer(BaseServer):
                 self._job_reported_clients.setdefault(job_id, set()).add(client_token)
 
             # Also check jobs that are running on server but not on the client.
-            jobs_on_server_but_not_on_client = list(server_jobs.union(outcome_jobs).difference(client_jobs))
+            jobs_on_server_but_not_on_client = list(server_jobs.difference(client_jobs))
             dead_job_notifications = []
-            missing_outcome_notifications = []
             if jobs_on_server_but_not_on_client:
                 for job_id in jobs_on_server_but_not_on_client:
                     job_info = self.engine.run_processes.get(job_id)
                     if not job_info:
-                        client = self.client_manager.clients.get(client_token)
-                        if client and self.engine.job_runner.is_client_outcome_pending(job_id, client.name):
-                            missing_outcome_notifications.append((client, job_id))
                         continue
 
                     participating_clients = job_info.get(RunProcessKey.PARTICIPANTS, None)
@@ -1135,8 +1146,6 @@ class FederatedServer(BaseServer):
 
         for client, job_id in dead_job_notifications:
             self._notify_dead_job(client, job_id, "missing job on client")
-        for client, job_id in missing_outcome_notifications:
-            self._resolve_missing_client_outcome(client, job_id, "missing job on client")
 
         return jobs_need_abort
 
@@ -1148,13 +1157,6 @@ class FederatedServer(BaseServer):
                 f"Failed to notify_dead_job to runner process of job {job_id}: {secure_format_exception(ex)}"
             )
 
-    def _resolve_missing_client_outcome(self, client, job_id: str, reason: str):
-        job_runner = self.engine.job_runner
-        if not job_runner.is_client_outcome_pending(job_id, client.name):
-            return
-        self.logger.info(f"Job {job_id}: terminal outcome unavailable from {client.name}: {reason}")
-        job_runner.resolve_client_outcome(job_id, client.name)
-
     def notify_dead_client(self, client):
         """Called to do further processing of the dead client
 
@@ -1164,8 +1166,9 @@ class FederatedServer(BaseServer):
         Returns:
 
         """
-        for job_id in self.engine.job_runner.get_client_outcome_jobs(client.name):
-            self._resolve_missing_client_outcome(client, job_id, "client dead")
+        job_runner = self.engine.job_runner
+        for job_id in job_runner.get_client_outcome_jobs(client.name):
+            job_runner.resolve_client_outcome(job_id, client.name)
 
         # find all RUNs that this client is participating
         for job_id, process_info in self.engine.run_processes.items():

@@ -42,7 +42,7 @@ rules and reporting behavior in detail:
 1. [Measurement and accounting](resource_statistics_measurement.md): the APIs,
    limits, execution windows and formulas used to obtain each measurement.
 2. [Reports, delivery and queries](resource_statistics_reporting.md): record
-   formats, validation, deduplication, archive publication and authorized reads.
+   formats, validation, deduplication, durable delivery and authorized reads.
 
 ## Measurement contract
 
@@ -123,8 +123,8 @@ deduplicated network-byte total. Direct in-process delivery is excluded.
 ```text
 Job process: prepare workspace -> probe CPU/RAM and GPU inventory
              -> open counters -> run application -> freeze CPU/duration
-Parent:      consume terminal handoff -> release resources -> report outcome
-Server:      validate participant report -> finalize job archives
+Parent:      release resources -> stage terminal report -> retry delivery
+Server:      validate and store participant reports independently of completion
 User:        authorized job/site/study query -> derive totals -> render
 ```
 
@@ -139,20 +139,18 @@ An empty visibility mask establishes zero without running the command;
 unsupported selectors or failed inventory leave the GPU observation unavailable.
 Collection does not initialize application CUDA or retain a CUDA context.
 
-The parent supplies participant identity and attaches the report to the existing
-`REPORT_JOB_OUTCOME` request. It releases resources through the normal lifecycle
-even if statistics are missing, invalid, or delayed. An error during resource
-release is logged without suppressing the terminal outcome report. After an
-aborted or failed server job exits, the server allows up to 20 seconds for
-outstanding client reports before archiving and releasing the scheduler slot.
-The server atomically publishes
-`resource_stats/resource_summary.json` with each participant's measurements and
-original report timestamp stored once. Queries prefer WORKSPACE and consult
-separately stored OUTPUTS only when the summary is absent. A site query constructs
-the same participant response from the selected summary entry. Queries use
-existing per-job authorization. There is no
-separate statistics database, periodic sender, or live resource-monitoring
-service.
+The parent uses a local outbox to deliver participant reports over authenticated
+`REPORT_JOB_OUTCOME` requests. The server stores each accepted report as one
+private component under the job. A server-issued execution generation and
+roster identify authorized slots. Job and study queries compose their existing
+response shapes from the accepted reports and gaps. Older jobs can be read
+from their archived summary.
+
+The server archives the workspace, publishes the selected terminal status and
+releases the scheduler slot without waiting for reports. A 60-second window
+lets successful clients finish local cleanup after the server job ends. Failed and
+aborted jobs cancel clients immediately. Reports can arrive after terminal
+publication and fill gaps without changing the verdict or archive.
 
 ## Quality, failure, and cost
 
@@ -165,8 +163,8 @@ Reports are site self-reports: job code can change measurements in memory or on
 disk. Server acceptance checks identity, input bounds, structure and arithmetic;
 these checks cannot establish measurement authenticity. Equivalent
 duplicates do not add measurements; conflicting replacements are rejected.
-Missing participants remain explicit gaps. A server crash before archive
-publication or a killed job process can lose statistics. Collection failures
+Missing participants remain explicit gaps. A crash before durable handoff can
+lose statistics. Collection failures
 must not change the training outcome, delay resource release indefinitely, or
 create a second recovery protocol.
 
@@ -180,16 +178,10 @@ The parent accepts only a handoff bound to the terminal launch generation; missi
 remain gaps even if an earlier generation's file survives. Scheduling retries
 alone do not establish that an earlier execution occurred.
 
-Requested archive members and ZIP indexing have separate decoded-data and metadata-read bounds. Remote job
-stores may still transfer whole archives to answer a small query. Filesystem
-storage links the stored archive and already seeks to the summary. Splitting
-outputs can reduce whole-archive staging costs, but does not guarantee faster
-study queries. Query latency and temporary storage can depend on archive size,
-not just the statistics size. Each server admits one archive-backed job or study
-query at a time and rejects concurrent requests with `resource query busy; retry
-later`. This bounds concurrency only; the [reporting
-design](resource_statistics_reporting.md) describes the remaining transfer-size,
-disk-space, and execution-time limitations.
+Each server admits one resource query at a time and rejects overlapping requests
+with `resource query busy; retry later`. Study queries read one job at a time
+and fetch only its accepted participant records. The number of those records
+and the configured store determine the cost of the scan.
 
 ## Task lifetime
 

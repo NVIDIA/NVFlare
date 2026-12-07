@@ -17,7 +17,6 @@ import io
 import json
 import os
 import shutil
-import tempfile
 import threading
 import uuid
 import weakref
@@ -81,11 +80,7 @@ from nvflare.fuel.utils.time_utils import job_start_bounds, utc_time_string
 from nvflare.private.admin_defs import MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.defs import RequestHeader, TrainingTopic
-from nvflare.private.fed.resource_stats.archive_reader import (
-    ParticipantResourceStatsError,
-    WorkspaceResourceStatsError,
-    WorkspaceResourceStatsReader,
-)
+from nvflare.private.fed.resource_stats.coordinator import ParticipantResourceStatsError, project_participant
 from nvflare.private.fed.resource_stats.measurements import (
     SCHEMA_VERSION,
     canonical_json_bytes,
@@ -754,7 +749,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
     @staticmethod
     @contextmanager
     def _resource_query_slot(conn: Connection):
-        """Reject overlapping archive queries on this engine without queuing."""
+        """Reject overlapping resource queries on this engine without queuing."""
 
         lock = conn.app_ctx.resource_query_lock
         if not lock.acquire(blocking=False):
@@ -797,16 +792,11 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                 return
             try:
                 with engine.new_context() as fl_ctx:
-                    with self._staged_resource_reader(
-                        job_def_manager, job_id, fl_ctx, job.meta.get(JobMetaKey.JOB_OUTPUTS_STORED.value) is True
-                    ) as reader:
-                        summary = reader.read_resource_summary()
-                        if summary["job_id"] != job_id:
-                            raise WorkspaceResourceStatsError("resource summary job_id does not match selected job")
-                        result = {"resource_summary": summary, "job_name": _resource_job_name(job, job_id)}
-                        if parsed.site:
-                            result["participant_summary"] = reader.read_participant_summary(parsed.site)
-            except (OSError, StorageException, WorkspaceResourceStatsError) as e:
+                    summary = job_def_manager.get_resource_summary(job_id, fl_ctx)
+                    result = {"resource_summary": summary, "job_name": _resource_job_name(job, job_id)}
+                    if parsed.site:
+                        result["participant_summary"] = project_participant(summary, parsed.site)
+            except (OSError, StorageException, ValueError, NotImplementedError) as e:
                 detail = str(e) if isinstance(e, ParticipantResourceStatsError) else secure_format_exception(e)
                 conn.append_error(detail, meta=make_meta(MetaStatusValue.ERROR, detail))
                 return
@@ -857,13 +847,12 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                         job.job_id,
                         _resource_job_name(job),
                         _resource_job_status(job.meta.get(JobMetaKey.STATUS.value)),
-                        job.meta.get(JobMetaKey.JOB_OUTPUTS_STORED.value) is True,
                     )
                     for job in jobs
                 )
                 rows = []
                 cumulative_row_bytes = 0
-                for job_id, job_name, status, outputs_stored in selected:
+                for job_id, job_name, status in selected:
                     row = {
                         "job_id": job_id,
                         "job_name": job_name,
@@ -872,15 +861,10 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                     }
                     if _is_terminal_resource_job(status):
                         try:
-                            with self._staged_resource_reader(
-                                job_def_manager, job_id, fl_ctx, outputs_stored
-                            ) as reader:
-                                summary = reader.read_resource_summary()
-                            if summary["job_id"] != job_id:
-                                raise WorkspaceResourceStatsError("resource summary job_id does not match selected job")
+                            summary = job_def_manager.get_resource_summary(job_id, fl_ctx)
                             row.update(resource_data="included", totals=sum_job_totals(summary["participants"]))
                             row_bytes = len(canonical_json_bytes(row))
-                        except (OSError, StorageException, WorkspaceResourceStatsError, ValueError):
+                        except (OSError, StorageException, ValueError, NotImplementedError):
                             row.pop("totals", None)
                             row["resource_data"] = "unavailable"
 
@@ -944,29 +928,6 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
             raise ValueError("malformed authorization response")
         authorized, error = decision
         return authorized and not error
-
-    @staticmethod
-    @contextmanager
-    def _staged_resource_reader(job_def_manager: JobDefManagerSpec, job_id: str, fl_ctx, outputs_stored: bool):
-        if not isinstance(job_id, str) or not job_id or job_id in {".", ".."} or os.path.basename(job_id) != job_id:
-            raise WorkspaceResourceStatsError("job_id cannot be used for workspace staging")
-
-        with tempfile.TemporaryDirectory(prefix="nvflare-resource-stats-") as stage_root:
-
-            def stage(component, filename):
-                archive_path = os.path.join(stage_root, job_id, filename)
-                if not os.path.isfile(archive_path):
-                    job_def_manager.get_storage_for_download(
-                        jid=job_id, download_dir=stage_root, component=component, download_file=filename, fl_ctx=fl_ctx
-                    )
-                if not os.path.isfile(archive_path):
-                    raise WorkspaceResourceStatsError(f"staged {component} archive is unavailable")
-                return archive_path
-
-            yield WorkspaceResourceStatsReader(
-                stage(WORKSPACE, WORKSPACE_ZIP),
-                outputs_archive=(lambda: stage(OUTPUTS, OUTPUTS_ZIP)) if outputs_stored else None,
-            )
 
     def get_job_log(self, conn: Connection, args: List[str]):
         try:
