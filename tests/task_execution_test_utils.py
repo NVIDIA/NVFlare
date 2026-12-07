@@ -165,11 +165,17 @@ while flare.is_running():
 """
 
 
-def _adapter(custom, context, policy, script=SCRIPT, **args):
+def _adapter(custom, context, policy, script=SCRIPT, *, enable_task_result_disk_offload=False, **args):
     (custom / "train.py").write_text(script)
     spec = _config(params_exchange_format="numpy", server_expected_format="numpy", **args)["executors"][0]["executor"]
     plan = prepare_task_execution({"execution_lifetime": "task", "executors": [{"executor": spec}]})
-    adapter = TaskWorkerExecutor(spec, (), policy, result_wait_timeout=plan.executors[0].result_wait_timeout)
+    adapter = TaskWorkerExecutor(
+        spec,
+        (),
+        policy,
+        result_wait_timeout=plan.executors[0].result_wait_timeout,
+        enable_task_result_disk_offload=enable_task_result_disk_offload,
+    )
     adapter.handle_event(EventType.START_RUN, context)
     data = DXO(DataKind.WEIGHTS, {"w": np.array([1.0, 2.0])}).to_shareable()
     data.set_header(AppConstants.CURRENT_ROUND, 3)

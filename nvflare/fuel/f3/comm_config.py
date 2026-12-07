@@ -11,10 +11,21 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
+from typing import Optional
+
 from nvflare.fuel.f3.drivers.net_utils import MAX_PAYLOAD_SIZE
 from nvflare.fuel.utils.config_service import ConfigService
 
 _comm_config_files = ["comm_config.json", "comm_config.json.default"]
+
+
+def load_site_comm_config(site_config_dir: str) -> Optional[dict]:
+    for name in _comm_config_files:
+        path = os.path.join(site_config_dir, name)
+        if os.path.isfile(path):
+            return ConfigService.load_config_dict(path)
+    return None
 
 
 DEFAULT_MAX_MSG_SIZE = MAX_PAYLOAD_SIZE
@@ -78,7 +89,7 @@ class CommConfigurator:
     @classmethod
     def reload_from_dir(cls, config_dir: str):
         """Reload communication settings from one directory, including when no file exists there."""
-        cls._configuration = ConfigService.load_config_dict(_comm_config_files[0], [config_dir], raise_exception=False)
+        cls._configuration = load_site_comm_config(config_dir)
         cls._config_loaded = True
 
     def get_config(self):

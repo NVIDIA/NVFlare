@@ -14,6 +14,7 @@
 
 import argparse
 import json
+import random
 from pathlib import Path
 
 import numpy as np
@@ -165,8 +166,48 @@ def _model_difference(trained_state, initial_state):
     return difference
 
 
+def _restore_state(checkpoint, optimizer, *, job_id, client_name, current_round):
+    if checkpoint["input"] is None:
+        if current_round != 0:
+            raise RuntimeError("FedCE requires a client checkpoint after round 0")
+        return None, {}
+    state = torch.load(checkpoint["input"], map_location="cpu", weights_only=True)
+    if state["job_id"] != job_id or state["client_name"] != client_name:
+        raise RuntimeError("FedCE checkpoint belongs to a different job or client")
+    if state["round"] != current_round - 1:
+        raise RuntimeError("FedCE checkpoint must come from the preceding round")
+    optimizer.load_state_dict(state["optimizer"])
+    torch.set_rng_state(state["torch_rng"])
+    if torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda_rng"][: torch.cuda.device_count()])
+    np.random.set_state(state["numpy_rng"])
+    random.setstate(state["python_rng"])
+    return state["previous_local_state"], state["minus_scores"]
+
+
+def _save_state(checkpoint, optimizer, previous_local_state, minus_scores, *, job_id, client_name, current_round):
+    numpy_rng = np.random.get_state()
+    torch.save(
+        {
+            "job_id": job_id,
+            "client_name": client_name,
+            "round": current_round,
+            "previous_local_state": previous_local_state,
+            "minus_scores": minus_scores,
+            "optimizer": optimizer.state_dict(),
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+            "numpy_rng": (numpy_rng[0], numpy_rng[1].tolist(), *numpy_rng[2:]),
+            "python_rng": random.getstate(),
+        },
+        checkpoint["output"],
+    )
+
+
 def main(args):
     flare.init()
+    system_info = flare.system_info()
+    checkpoint = system_info.get("task_checkpoint")
     client_name = flare.get_site_name()
     if client_name not in CLIENTS:
         raise ValueError(f"Unexpected FedCE client {client_name!r}; expected one of {CLIENTS}")
@@ -197,6 +238,14 @@ def main(args):
         if input_model is None:
             break
         current_round = input_model.current_round
+        if checkpoint is not None:
+            previous_local_state, minus_scores = _restore_state(
+                checkpoint,
+                optimizer,
+                job_id=system_info["job_id"],
+                client_name=client_name,
+                current_round=current_round,
+            )
         model.load_state_dict(input_model.params)
         model.to(device)
         initial_state = {name: value.detach().clone() for name, value in model.state_dict().items()}
@@ -249,6 +298,16 @@ def main(args):
             "historical_minus_score": historical_minus_score,
         }
         print(f"FEDCE_METRIC {json.dumps(record, sort_keys=True)}", flush=True)
+        if checkpoint is not None:
+            _save_state(
+                checkpoint,
+                optimizer,
+                previous_local_state,
+                minus_scores,
+                job_id=system_info["job_id"],
+                client_name=client_name,
+                current_round=current_round,
+            )
         flare.send(result)
 
 

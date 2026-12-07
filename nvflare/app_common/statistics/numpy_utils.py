@@ -56,11 +56,28 @@ def get_std_histogram_buckets(nums: np.ndarray, num_bins: int = 10, br: Optional
     num_neginf = len(nums[np.isneginf(nums)])
     if br:
         # Derive the common grid from the shared range, not each site's sample dtype.
-        # Count against those exact edges so values near boundaries use the same bins.
         buckets = np.histogram_bin_edges(
             np.empty(0, dtype=np.float64), bins=num_bins, range=(br.min_value, br.max_value)
         )
-        counts, _ = np.histogram(nums, bins=buckets)
+        equal_width = nums.dtype == np.dtype(np.float64) and isinstance(num_bins, (int, np.integer))
+        if equal_width:
+            low, high = float(br.min_value), float(br.max_value)
+            span = high - low
+            # Subnormal steps can round enough to put the computed index several bins off.
+            # NumPy scalar bounds can also give linspace a different working precision.
+            equal_width = (
+                np.isfinite(span)
+                and span / int(num_bins) >= np.finfo(np.float64).tiny
+                and buckets.dtype == np.float64
+                and np.all(buckets[1:] > buckets[:-1])
+                and np.array_equal(buckets, np.linspace(low, high, int(num_bins) + 1))
+            )
+        if equal_width:
+            # A normalized sample position can underflow to zero within the first bin.
+            with np.errstate(under="ignore"):
+                counts, _ = np.histogram(nums, bins=num_bins, range=(low, high))
+        else:
+            counts, _ = np.histogram(nums, bins=buckets)
     else:
         counts, buckets = np.histogram(nums, bins=num_bins)
 

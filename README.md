@@ -121,6 +121,7 @@ codex plugin add nvidia-nvflare@nvidia-official
 `NVIDIA/skills` marketplace in Cursor.
 
 See the [NVIDIA Skills documentation](https://docs.nvidia.com/skills) for more about verified plugins.
+To build and test the plugin for NVFlare 2.10 from this repository, see the [development packaging guide](PLUGIN.md).
 
 ## Choose your path
 

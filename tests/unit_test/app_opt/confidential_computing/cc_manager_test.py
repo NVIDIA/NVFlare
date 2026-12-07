@@ -1235,3 +1235,20 @@ def test_two_protected_clients_and_ordinary_server_validate_without_observer(sit
     assert {call.args[1] for call in verifier.verify_for_site.call_args_list} == {"site-1", "site-2"}
     assert verifier.verify_for_site.call_count == 2
     assert all(call.kwargs["target"] != "site-observer" for call in cell.send_request.call_args_list)
+
+
+def test_server_fail_closed_shutdown_skips_the_admin_job_check():
+    manager = CCManager([], [], verify_frequency=120, cc_enabled_sites=["site-1"])
+    manager.site_name = "server"
+    engine = Mock(spec=ServerEngineSpec)
+    engine.run_processes = {}
+    engine.server = Mock()
+    context = FLContext()
+    context.set_prop(ReservedKey.ENGINE, engine, private=True, sticky=False)
+    with (
+        patch("nvflare.app_opt.confidential_computing.cc_manager.Connection"),
+        patch("nvflare.app_opt.confidential_computing.cc_manager.TrainingCommandModule") as module,
+    ):
+        manager._shutdown_system("validation failed", context)
+    module.return_value.shutdown.assert_called_once()
+    assert module.return_value.shutdown.call_args.kwargs == {"skip_job_check": True}
