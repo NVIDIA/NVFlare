@@ -3,10 +3,13 @@
 
 """Template for a tabular federated statistics client.
 
+When deployed in a FedStatsRecipe job, this component reads the site's local
+CSV and supplies the DataFrame for the recipe's statistics workflow.
+
 Adapt this template when generating the client:
-- read the user's data inside ``load_data()``: reuse their loading logic when
-  a script provides it, otherwise a plain pandas read; headerless data needs
-  explicit user-supplied feature names via ``names=``;
+- read the user's data inside ``load_data()``: adapt local loading logic from a
+  user-designated script or use a plain pandas read within the requested data
+  scope; headerless data needs explicit user-supplied feature names via ``names=``;
 - porting boundary: population-defining prep (cohort filters, derived
   columns, splits, missing-value encodings) is ported — report imputation,
   it shifts every statistic; summary computation (describe/agg/groupby
@@ -48,13 +51,13 @@ class TabularStatistics(DFStatisticsCore):
         data_path = f"{self.data_root_dir}/{site_name}/{self.filename}"
         self.log_info(fl_ctx, f"loading data for site {site_name}")
 
-        # ADAPTATION POINT: use the user's own loading logic when a script
-        # provides it (their read_csv/read_parquet options, cleaning, and
-        # dataset split); otherwise a plain read. Headerless data requires
+        # ADAPTATION POINT: use local loading logic from a user-designated
+        # script (read_csv/read_parquet options, cleaning, and dataset split)
+        # within the requested data scope. Headerless data requires
         # user-supplied names: pd.read_csv(data_path, names=feature_names).
         df: pd.DataFrame = pd.read_csv(data_path)
 
-        # ADAPTATION POINT: preserve a script's dataset split when it has
+        # ADAPTATION POINT: preserve a designated script's dataset split when it has
         # one; the data-first default returns {"data": df}.
         return {"data": df}
 

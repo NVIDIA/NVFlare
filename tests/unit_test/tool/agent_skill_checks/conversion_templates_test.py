@@ -182,6 +182,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/model",
             "revision": None,
         }
@@ -211,6 +212,7 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/model",
             "revision": None,
         }
@@ -255,6 +257,7 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
         {
             "cache_dir": str(tmp_path),
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/model",
             "revision": revision,
         }
@@ -293,6 +296,7 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
         {
             "cache_dir": None,
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/model",
             "revision": revision,
         }
@@ -307,8 +311,9 @@ def test_huggingface_model_resolver_uses_public_api_for_revision_lookup(monkeypa
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def model_info(self, *, repo_id):
+        def model_info(self, *, repo_id, token):
             assert repo_id == "org/model"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -339,6 +344,7 @@ def test_huggingface_model_resolver_uses_dataset_repo_type_for_cache_only_lookup
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/data",
             "repo_type": "dataset",
             "revision": None,
@@ -354,8 +360,9 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def dataset_info(self, *, repo_id):
+        def dataset_info(self, *, repo_id, token):
             assert repo_id == "org/data"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -396,6 +403,7 @@ def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorize
         {
             "cache_dir": None,
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/data",
             "repo_type": "dataset",
             "revision": revision,

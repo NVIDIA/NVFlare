@@ -47,12 +47,9 @@ env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)
 ```
 
-Use a recipe model dict with the same constructor arguments used by the
-client-side model whenever reconstruction depends on any constructor value:
-
-```python
-model={"class_path": "model.ModelClass", "args": model_args}
-```
+The example runs federated training and produces logs and results under the
+simulator workspace. Use the same constructor arguments in `recipe_model` and
+the client-side model whenever reconstruction depends on them.
 
 Prefer `class_path` at recipe construction time; `path` is the normalized key
 used in exported job config, and recipes accept it as an alias.

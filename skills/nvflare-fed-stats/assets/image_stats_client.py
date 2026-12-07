@@ -3,6 +3,9 @@
 
 """Template for an image-intensity federated statistics client.
 
+When deployed in a FedStatsRecipe job, this component reads the site's local
+images and supplies per-site counts and intensity histograms for aggregation.
+
 Adapt this template when generating the client:
 - swap ``_load_image`` for the format the site actually holds: PIL covers
   PNG/JPEG/BMP/TIFF; DICOM needs ``pydicom`` (or MONAI's ITK reader), NIfTI
@@ -57,7 +60,7 @@ class ImageIntensityStatistics(Statistics):
         site_name = fl_ctx.get_identity_name()
         site_dir = Path(self.data_root_dir) / site_name
         # ADAPTATION POINT: adjust discovery to the site's layout (recursive
-        # globs, a datalist JSON, or format-specific extensions).
+        # globs, a user-designated datalist JSON, or format-specific extensions).
         self.image_paths = sorted(p for p in site_dir.iterdir() if p.name.lower().endswith(IMAGE_EXTENSIONS))
         if not self.image_paths:
             raise ValueError(f"no image files found under {site_dir}")

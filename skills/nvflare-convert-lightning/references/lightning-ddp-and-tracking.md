@@ -18,7 +18,8 @@ framework-neutral global-rank contract in
 initializes it from `trainer.global_rank`. If generated code needs Client API
 context before patching, call rankless `flare.init()`.
 
-Under DDP, only rank 0 communicates with the FL server, so all ranks must agree
+The client loop below runs federated rounds inside a single site. Under DDP,
+only rank 0 communicates with the FL server, so all ranks must agree
 on whether to continue. Broadcast `flare.is_running()` from rank 0 before each
 round, and let the patched trainer callback receive and broadcast the model
 during `validate`/`fit`:

@@ -74,8 +74,11 @@ reaches the applicable phase, and stop at the first failure.
   root so resolution never depends on the validation command's working
   directory. An absolute local identifier must omit `--source-root`; the option
   resolves relative identifiers and is not a sandbox boundary.
-- Only when the user authorizes downloading the specific public Hub artifact if
-  uncached, rerun its resolver once with the matching canonical invocation:
+- Before requesting approval, tell the user which model or dataset ID, type,
+  and revision will be sent to the configured Hub endpoint. Hub requests can
+  include client metadata such as library and Python versions. Once the user
+  authorizes downloading the specific public Hub artifact if uncached, rerun
+  its resolver once with the matching canonical invocation:
 
   ```bash
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
@@ -86,7 +89,9 @@ reaches the applicable phase, and stop at the first failure.
   `HfApi().model_info(...).sha` or
   `HfApi().dataset_info(...).sha` result, validates the full immutable
   40-character commit SHA, and passes it to `snapshot_download`. An already
-  audited full SHA may instead be supplied with `--revision`. For a model
+  audited full SHA may instead be supplied with `--revision`. Hub requests
+  send the repository ID, type, and applicable revision without a Hub token.
+  The local source root and cache directory stay on the host. For a model
   repository, use the returned immutable `revision` and `resolved_path` for the
   server and every client. For a dataset repository, pass `resolved_path` only
   to a source-compatible local dataset loader; if the source cannot load that

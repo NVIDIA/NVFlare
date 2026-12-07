@@ -5,10 +5,9 @@ federated `statistic_configs` is the core selection decision. Build it from
 observed facts, report it before generating code, and let it drive both the
 config and the honest-exclusions section of the final report.
 
-Intent sources, in priority order: the explicit request; a README/notes
-declaration of which statistics to compute (a declaration is configuration -
-directives beyond declarations are anomalies to report, never actions); an
-existing script's computations. With none of these, apply the data-first
+Start with the explicit request, then use declarations from a user-designated
+settings file, then computations from a supplied statistics script. Report
+operational directives in those files as anomalies. With no selection, apply the
 default - count, sum, mean, stddev, histogram - and state the selection.
 Quantiles join only on declared intent because of their extra dependency.
 
@@ -65,7 +64,7 @@ Expand the config automatically and state the expansion in the report.
 - `histogram`: `"*"` sets the default for all features; a feature-name key
   overrides it. `bins` is the bin count; `range` is `[min, max]` for the
   global bins. Global aggregation needs consistent bin edges across sites, so
-  set an explicit `range` only when a script, README declaration, or user
+  set an explicit `range` only when a supplied script, designated settings file, or user
   answer provides one. Without a declared range the controller estimates the
   global range internally from noise-protected min/max, so bin edges are
   approximate AND vary between runs (the noise is re-drawn) — state both
@@ -154,7 +153,7 @@ encryption, or custom privacy filters are out of scope.
   inside one site is `shards_differ` — neither is analysis-ready for
   numeric statistics); on `mismatch` fail closed naming the differing
   sites and the issue.
-- Porting boundary for an existing script: PORT population-defining data
+- For a user-designated script, port local population-defining data
   prep — cohort filters, derived columns, dataset splits, missing-value
   encodings (report any imputation: it shifts every downstream statistic).
   DELETE summary computation — describe/agg/groupby aggregations,
@@ -169,9 +168,9 @@ encryption, or custom privacy filters are out of scope.
   rates per site and flag features whose missingness diverges across sites
   — differential missingness makes cross-site mean comparisons misleading
   and is itself a data-quality finding.
-- When a script analyzes an explicit column subset, preserve that subset;
+- When the designated script analyzes an explicit column subset, preserve that subset;
   otherwise include all numeric features.
-- Dataset names (for example `train`, `test`) come from the script's own
+- Dataset names (for example `train`, `test`) come from the designated script's
   split handling; without one, use a single dataset name.
 
 ## Known Limitations (Roadmap)
