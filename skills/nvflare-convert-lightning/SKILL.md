@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-lightning
-description: "Convert existing PyTorch Lightning training code into an NVFLARE federated job using the Lightning Client API patch, local validation, and job export; use only when the request names federated/NVFLARE conversion or asks multiple sites to train collaboratively while keeping each site's data local, and either names PyTorch Lightning or preliminary source inspection identifies one Lightning owner; do not use for non-federated Lightning work such as DDP, profiling, inference serving, or training-loop changes, nor for plain PyTorch, TensorFlow/Keras, other frameworks, deployment, POC/production lifecycle, or experiment workflows."
+description: "Convert PyTorch Lightning training to NVFLARE with a patched Trainer client, within-site DDP round coordination, validation metrics, local simulation, and job export. Use only when the request names federated/NVFLARE conversion or asks multiple sites to train collaboratively while keeping each site's data local, and either names Lightning or preliminary source inspection identifies one Lightning owner. Excludes standalone DDP, profiling, serving, other frameworks, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

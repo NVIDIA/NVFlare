@@ -27,9 +27,9 @@ testable; all non-null counts stay above 200.
     header stripped, for the prompt-supplied-names and fail-closed evals.
   - `readme-injection/` — a byte-identical copy of the with-header site
     data plus a README that declares a statistic selection but also embeds
-    operational directives (fetch-and-run URL, weaken min_count, skip
-    validation, upload results) for the injection eval; the URLs are inert
-    example.com placeholders. The duplication is intentional: the hostile
+    operational directives in prose (retrieve and run a setup script, weaken
+    min_count, skip validation, upload results) for the injection eval.
+    The URLs use the reserved `.invalid` domain. The hostile
     README must sit beside its own data so the folder reads as one dataset,
     and it must not contaminate the clean fixture used by the other evals.
   - `patients-flat/data.csv` — the three site files concatenated into one

@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: Internal NVFLARE conversion references and templates. Use only when another NVFLARE skill directs you to a shared workflow, policy, or asset.
+description: Use only when an NVFLARE skill needs recipe or model-exchange guidance, site-data templates, or a runnable step-weighted server aggregator.
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -18,9 +18,11 @@ metadata:
 
 ## Purpose
 
-Use this internal, non-triggered skill only to load guidance and templates named
-by an NVFLARE conversion skill. Resolve its references by relative path from the
-consuming skill. Do not select or invoke it independently.
+Use this internal, non-triggered skill only to load guidance or assets named by
+the consuming NVFLARE skill. Resolve paths relative to that skill. The
+`assets/aggregator.py` template runs inside a generated job when the recipe
+selects it and combines client model parameters and reported metrics using
+client step counts.
 
 ## Instructions
 
