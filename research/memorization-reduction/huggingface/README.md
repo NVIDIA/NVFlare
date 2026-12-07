@@ -7,9 +7,27 @@ checks coverage, and audits the saved final global checkpoint. It is an adoption
 example and implementation validation, not a new privacy/utility benchmark or a
 production certification. TRAP has no differential privacy guarantee.
 
+## Models and reference preparation
+
+Three model states have different roles:
+
+| State | How it is created and used |
+| --- | --- |
+| Target model | Starts from the pretrained `initial.pt`, receives the global model each round, and trains locally with CE + TRAP. The Client API sends its full state back for FedAvg aggregation. |
+| Frozen reference | [prepare.py](prepare.py) fine-tunes a separate copy on 32 disjoint public synthetic records using ordinary completion CE for 16 AdamW steps, then saves `reference.pt`. `FrozenReferenceScorer` freezes and scores this model; it does not train it. The reference stays fixed across rounds and is never aggregated. |
+| Incoming audit baseline | `AuditSnapshotFilter` copies the global model received for the current task. The output filter uses it to compare the client's result with that same incoming model, then clears the snapshot. It is not the frozen reference. |
+
+Preparation saves `initial.pt` **before** reference fine-tuning, so the federated
+target does not start from the reference-trained weights. The application owns
+reference preparation and cohort selection; the SDK supplies scoring, the penalty
+and audit/reporting interfaces.
+
 ## Run
 
-Use Python 3.12 and a CUDA PyTorch environment. From the repository root:
+Use Python 3.12 and a CUDA PyTorch virtual environment. Check the
+[measured resource budgets](SDK_VALIDATION.md#measured-resource-envelope) before
+running; the historical hardware measurements are not minimum-memory guarantees.
+From the repository root:
 
 ```bash
 python -m pip install -e .
@@ -46,6 +64,37 @@ filesystem and fictional data are conveniences, not a data-sharing architecture.
 The server needs architecture/initial weights; it need not receive private cohorts
 or the local frozen reference. Do not deploy the shared synthetic bundle as a
 pattern for collecting private patient/user data centrally.
+
+## Expected outputs
+
+After all commands succeed, the fresh `$RUN` directory contains:
+
+| Step | Artifact | What to check |
+| --- | --- | --- |
+| Reference preparation | `$RUN/assets/manifest.json`, `initial.pt`, `reference.pt`, `cohorts.json` and `base/` | The manifest records the pinned model revision, asset hashes and reference-training resources. |
+| Numerical validation | `$RUN/parity/parity.json` | `passed` and `difference_parity` are `true`; errors, tolerances and phase resources are recorded. |
+| Federated training and client audits | `$RUN/federation/simulation/memorization-hf/site-*/simulate_job/memorization_audits/*.json` | Four `completed` reports: sites `site-1` and `site-2`, rounds `0` and `1`. Each has model/baseline fingerprints and 8 members/8 nonmembers for both `likelihood` and `tra`. |
+| Training measurements | `$RUN/federation/measurements/site-*-round-*.json` | Four files record training-phase elapsed time, CUDA allocator peaks and process-lifetime host RSS. Audit resources are in the audit reports. |
+| Last global checkpoint | `$CHECKPOINT`, set in the run commands above | `FL_global_model.pt` is the checkpoint passed to final evaluation. |
+| Final global audit | `$RUN/final/final-evaluation/memorization_audits/*.json` | One `completed` report with `stage="global_model"`, `cohort="final"`, the checkpoint SHA-256, and 16 members/16 nonmembers for both attacks. `evaluate.py` prints its path. |
+
+The coverage command prints this summary and exits with code 0 for a complete
+client-audit run:
+
+```json
+{
+  "complete": true,
+  "expected": 4,
+  "reports": 4,
+  "problems": []
+}
+```
+
+Run it against `$RUN/federation/simulation` as shown above, so the separate parity
+and final-evaluation reports are not included. Coverage checks the client reports;
+the final global audit is a separate step. A successful training run or a saved
+checkpoint alone does not establish audit coverage. These success checks establish
+that measurements completed, not that leakage is acceptably low.
 
 ## Task, cohorts, and attack adapter
 
@@ -107,6 +156,27 @@ architecture, adapters and buffers, with matching baseline/candidate identities,
 and provide its own `MemorizationAuditor` implementation (or explicitly produce
 complete state for the supplied adapter). Never treat an adapter dictionary as a
 complete model or silently fill missing values from an unrelated checkpoint.
+
+## Adapt to your task
+
+Start with the unchanged walkthrough and check its outputs before replacing the
+synthetic task. The application-specific pieces are:
+
+| What to change | Where to change it |
+| --- | --- |
+| Model and tokenizer | `MODEL_ID`, `REVISION`, `CausalLM`, `tokenizer_for()` and `batch()` in [hf_model.py](hf_model.py), plus model loading in [prepare.py](prepare.py). Keep target/reference tokenization and completion masking aligned. |
+| Reference data and training | The reference cohort in `make_cohorts()` in [hf_model.py](hf_model.py) and the CE training loop in [prepare.py](prepare.py). Use suitable same-task data disjoint from protected training records and retain its provenance. |
+| Training, validation and audit cohorts | `make_cohorts()` in [hf_model.py](hf_model.py). Define members from training data, disjoint nonmembers, and reserved final cohorts that do not select checkpoints or settings. |
+| Local training and TRAP strength | [client.py](client.py): optimizer, local updates and `PTTRAPLoss`. Client count and rounds also affect [job.py](job.py) and the constants in [hf_model.py](hf_model.py). |
+| Attack definitions and audit metrics | `DossierAuditor.evaluate()` in [hf_model.py](hf_model.py). Return task-appropriate member/nonmember scores and metrics; the SDK handles reconstruction and paired aggregates. |
+| Audit cadence and coverage | Set matching `start_round`/`frequency` on both filters in [job.py](job.py), and update the expected sites, rounds and cohort counts in [check_coverage.py](check_coverage.py). |
+| Final checkpoint evaluation | [evaluate.py](evaluate.py): pass the explicit checkpoint and adapt the final cohort and round metadata to the workflow. Keep this evaluation separate from local client audits and checkpoint selection. |
+
+Regenerate assets in a fresh directory after changing the model, tokenizer,
+reference or cohorts. Adapt the independent calculations in [validate.py](validate.py)
+to check the new task before interpreting its audit metrics. For adapter-only
+exchange, follow the [complete-state contract](#complete-state-and-adapter-only-updates)
+above rather than passing an adapter dictionary to the supplied auditor.
 
 ## Resource budgets and visibility
 

@@ -12,6 +12,18 @@ The TRAP method is introduced by Muhammed Ustaomeroglu et al. (2026) in
 arXiv:2609.32293. This project integrates the preprint's reference-based penalty
 into federated fine-tuning with NVFlare.
 
+## Start here
+
+| Goal | Starting point |
+| --- | --- |
+| Try the full reference-preparation, TRAP-training and auditing workflow on a language model | Follow the [Hugging Face GPU walkthrough](huggingface/README.md#run). It uses one CUDA GPU, two clients and two rounds, then checks audit coverage and evaluates the final global checkpoint. |
+| Check the filter wiring without a GPU or model download | Run the optional [minimal CPU smoke example](#minimal-smoke-example) below. It is independent of the GPU workflow, not a prerequisite. |
+
+Both examples use the Client API for local training and `FedAvgRecipe` for model
+aggregation. After the GPU walkthrough, use its [expected outputs](huggingface/README.md#expected-outputs)
+to check the run and its [customization map](huggingface/README.md#adapt-to-your-task)
+to find the application-specific code to replace.
+
 ## GPU workflow and SDK validation
 
 The [Pythia Hugging Face workflow](huggingface/README.md) provides a larger runnable
