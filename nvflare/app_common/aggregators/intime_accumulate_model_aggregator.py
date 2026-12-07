@@ -249,7 +249,7 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
         ctrl_dxo = dxos.get(AlgorithmConstants.SCAFFOLD_CTRL_DIFF)
         if isinstance(model_dxo, DXO) and isinstance(ctrl_dxo, DXO):
             model_steps = model_dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND)
-            if is_zero_step_count(model_steps) and ctrl_dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND) is None:
+            if is_zero_step_count(model_steps):
                 dxos[AlgorithmConstants.SCAFFOLD_CTRL_DIFF] = DXO(
                     data_kind=ctrl_dxo.data_kind,
                     data=ctrl_dxo.data,

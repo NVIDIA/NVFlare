@@ -1163,7 +1163,8 @@ def test_all_zero_round_bypasses_fedopt_shareable_generator(monkeypatch):
     assert optimizer.param_groups[0]["lr"] == 0.5
 
 
-def test_scaffold_all_zero_round_preserves_model_metadata_and_global_controls(monkeypatch):
+@pytest.mark.parametrize("ctrl_meta", [None, {MetaKey.NUM_STEPS_CURRENT_ROUND: 1}])
+def test_scaffold_all_zero_round_preserves_model_metadata_and_global_controls(monkeypatch, ctrl_meta):
     clients = [Client("site-1", "token-1"), Client("site-2", "token-2")]
     engine = Mock(spec=ServerEngineSpec)
     engine.get_clients.return_value = clients
@@ -1206,7 +1207,9 @@ def test_scaffold_all_zero_round_preserves_model_metadata_and_global_controls(mo
                     AppConstants.MODEL_WEIGHTS: DXO(
                         DataKind.WEIGHTS, {"w": np.array([9.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
                     ),
-                    AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DXO(DataKind.WEIGHT_DIFF, {"w": np.array([2.0])}),
+                    AlgorithmConstants.SCAFFOLD_CTRL_DIFF: DXO(
+                        DataKind.WEIGHT_DIFF, {"w": np.array([2.0])}, meta=ctrl_meta
+                    ),
                 },
             ).to_shareable()
             result.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
