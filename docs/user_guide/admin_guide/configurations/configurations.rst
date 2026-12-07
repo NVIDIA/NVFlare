@@ -115,13 +115,20 @@ placed in ``startup/`` or ``local/`` as listed below:
   ``local/name.json.default`` wins over ``startup/name.json`` when both folders
   are searched. Missing keys in a selected ``.json`` do not come from its
   ``.json.default`` copy.
-- **Earlier resource files win conflicting settings; component lists are combined.**
+- **Earlier resource files win same-type conflicts; component lists are combined.**
   Merge priority is ``fed_server.json`` or ``fed_client.json``, then
   ``resources.json``, then optional ``job_resources.json`` for job processes, then
   ``startup/`` extras, then ``local/`` extras. The base files beat all extras, and
   ``startup/`` extras beat ``local/`` extras. Within each extras folder, common
   files precede the applicable parent/job files; lexical filename order breaks
   ties within each group, with the earlier filename winning.
+- **Incompatible resource settings stop startup.** The earlier file wins only
+  when both values have the same JSON type. Startup fails with an error naming
+  the file and the key path (for example ``admin.admin_timeout``) when two files
+  set the same key to values of different JSON types (for example
+  ``"admin_timeout": 10`` and ``10.0``), to lists of different lengths, or to
+  lists whose items are not objects, such as lists of strings. Remove the
+  redundant setting or give it the same JSON type.
 - **Communication-file scope is process-specific.** Provisioned servers, clients,
   their job processes and relays read only ``local/comm_config.json``, or
   ``local/comm_config.json.default`` when it is absent; copies in subfolders of

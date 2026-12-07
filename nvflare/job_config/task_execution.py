@@ -80,6 +80,7 @@ class TaskExecutorConfig:
 class TaskExecutionConfig:
     executors: tuple[TaskExecutorConfig, ...]
     compute_component_ids: frozenset[str] = frozenset()
+    enable_task_result_disk_offload: bool = False
 
 
 def _timeout(name, value):
@@ -131,6 +132,9 @@ def prepare_task_execution(client_config):
     if not isinstance(client_config, dict):
         raise TypeError("client config must be a dict")
     lifetime = ExecutionLifetime.validate(client_config.get("execution_lifetime", ExecutionLifetime.JOB))
+    disk_results = client_config.get("enable_task_result_disk_offload", False)
+    if not isinstance(disk_results, bool):
+        raise ValueError("enable_task_result_disk_offload must be bool")
     for name in ("task_execution", "task_launcher"):
         if name in client_config:
             raise ValueError(f"{name} is site configuration; jobs cannot select it")
@@ -141,6 +145,8 @@ def prepare_task_execution(client_config):
         ):
             raise ValueError("TaskWorkerExecutor is framework-managed; select execution_lifetime='task'")
     if lifetime == ExecutionLifetime.JOB:
+        if disk_results:
+            raise ValueError("enable_task_result_disk_offload requires execution_lifetime='task'")
         return None
     if "format_version" in client_config and client_config["format_version"] != 3:
         raise ValueError("task lifetime requires client format_version 3 so older clients reject it")
@@ -204,7 +210,7 @@ def prepare_task_execution(client_config):
                 result_timeout,
             )
         )
-    return TaskExecutionConfig(tuple(plans), frozenset(compute_ids))
+    return TaskExecutionConfig(tuple(plans), frozenset(compute_ids), disk_results)
 
 
 def reject_job_gpu_reservation(meta, site_name):
