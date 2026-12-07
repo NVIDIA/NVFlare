@@ -16,16 +16,23 @@ import math
 import numbers
 import re
 import threading
-from typing import Any, Callable, Dict, Optional, Set
+from typing import Any, Callable, Dict, Optional, Set, Tuple
+
+from nvflare.app_common.app_constant import AppConstants
 
 
 def is_non_finite_number(v: Any) -> bool:
-    """Return True if v is a real scalar (Python or NumPy) that is NaN, +inf or -inf.
+    """Return True if v is a real scalar that is NaN, +inf or -inf.
 
-    Integers and bools are always finite. Arrays, tensors and other types return False.
+    Scalars are Python and NumPy real numbers, and NumPy arrays or PyTorch tensors with exactly one
+    element (zero-dimensional or single-element). Integers and bools are always finite. Arrays and
+    tensors with any other number of elements, and other types, return False.
     The value is compared in its own type rather than converted to a Python float, so a finite
     extended-precision value (for example np.longdouble beyond the float64 range) stays finite.
     """
+    numel = v.numel() if callable(getattr(v, "numel", None)) else getattr(v, "size", None)
+    if numel == 1 and not isinstance(v, numbers.Number) and callable(getattr(v, "item", None)):
+        v = v.item()
     if not isinstance(v, numbers.Real) or isinstance(v, numbers.Integral):
         return False
     return bool(v != v or v == math.inf or v == -math.inf)
@@ -35,8 +42,8 @@ def _is_aggregatable_metric_value(v: Any) -> bool:
     """Return True if the metric value supports weighted aggregation (v * weight and addition).
 
     Boolean values are considered aggregatable and treated as binary values
-    (`True=1.0`, `False=0.0`) when averaged. Non-finite real scalars (NaN, +inf, -inf), including
-    NumPy scalars, are not aggregatable.
+    (`True=1.0`, `False=0.0`) when averaged. Non-finite scalars (NaN, +inf, -inf), including NumPy
+    scalars and single-element NumPy arrays or PyTorch tensors, are not aggregatable.
     """
     if v is None:
         return False
@@ -59,12 +66,14 @@ def filter_aggregatable_metrics(
     metrics: Optional[Dict[str, Any]],
     warn_skipped: Optional[Callable[[str, str], None]] = None,
     warned_metric_keys: Optional[Set[str]] = None,
+    non_finite_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
     """Return metric entries that support weighted aggregation.
 
     Note:
         Boolean metric values are included and aggregate as binary rates.
-        Non-finite real scalars (NaN, +inf, -inf) are skipped without calling warn_skipped.
+        Non-finite scalars (NaN, +inf, -inf; see is_non_finite_number) are skipped without calling
+        warn_skipped.
 
     Args:
         metrics: Dict of metric name -> value.
@@ -72,6 +81,7 @@ def filter_aggregatable_metrics(
             because their type does not support weighted aggregation.
         warned_metric_keys: Optional set of keys already warned about. If provided, warnings are emitted
             at most once per key and newly warned keys are added to this set.
+        non_finite_keys: Optional set to which the keys of skipped non-finite values are added.
     """
     if not metrics:
         return {}
@@ -81,13 +91,35 @@ def filter_aggregatable_metrics(
         if _is_aggregatable_metric_value(value):
             filtered[key] = value
             continue
-        if warn_skipped is None or is_non_finite_number(value):
+        if is_non_finite_number(value):
+            if non_finite_keys is not None:
+                non_finite_keys.add(key)
+            continue
+        if warn_skipped is None:
             continue
         if warned_metric_keys is None or key not in warned_metric_keys:
             warn_skipped(key, type(value).__name__)
             if warned_metric_keys is not None:
                 warned_metric_keys.add(key)
     return filtered
+
+
+def warn_non_finite_metrics(component, client_name: str, keys: Set[str], warned: Set[Tuple[str, str]]):
+    """Warn through component.warning once per (client_name, key) pair not yet in warned, and record it."""
+    for key in sorted(keys):
+        if (client_name, key) not in warned:
+            warned.add((client_name, key))
+            component.warning(f"Skipping non-finite value of metric '{key}' from client '{client_name}'.")
+
+
+def set_non_finite_metric_keys(meta: Dict[str, Any], non_finite_keys: Set[str], metrics: Optional[Dict[str, Any]]):
+    """Set AppConstants.NON_FINITE_METRIC_KEYS in meta to the non-finite keys missing from the aggregated metrics.
+
+    Nothing is set when every such key still has a finite aggregated value.
+    """
+    keys = sorted(non_finite_keys - set(metrics or {}))
+    if keys:
+        meta[AppConstants.NON_FINITE_METRIC_KEYS] = keys
 
 
 class AggregationStatsKey:
