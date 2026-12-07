@@ -60,6 +60,7 @@ class Topic:
     HEARTBEAT = "client_api.heartbeat"
 
     # Teardown / failure
+    TRAINER_STOPPING = "client_api.trainer_stopping"
     ABORT = "client_api.abort"
     SHUTDOWN = "client_api.shutdown"
     ERROR = "client_api.error"

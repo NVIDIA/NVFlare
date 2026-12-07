@@ -81,6 +81,7 @@ _HEARTBEAT_JOIN_TIMEOUT = 1.0
 _OWNER_WATCHDOG_INTERVAL = 0.5
 _CJ_TIMEOUT_ABORT_GRACE = 1.0
 _OWNER_TERM_GRACE = 5.0
+_TRAINER_STOPPING_TIMEOUT = 1.0
 _RESULT_SOURCE_SETTLED_TIMEOUT = SESSION_CONTROL_TIMEOUT
 _RESULT_SOURCE_SETTLED_ATTEMPTS = 3
 _RESULT_SOURCE_SETTLED_RETRY_BACKOFF = 0.1
@@ -870,6 +871,14 @@ class CellClientAPI(APISpec):
         with self._lifecycle_lock:
             with self._lock:
                 close_resources = not self._closed
+                send_stopping = (
+                    close_resources
+                    and not self._is_attach
+                    and not self._abort
+                    and self._cell is not None
+                    and bool(self._session_id)
+                    and bool(self._cj_fqcn)
+                )
                 if close_resources:
                     self._closed = True
                     self._stopped = True
@@ -878,6 +887,8 @@ class CellClientAPI(APISpec):
                 self._result_abort_signal.trigger("client api shutdown")
                 self._stop_owner_watchdog()
                 self._stop_heartbeat()
+            if send_stopping:
+                self._send_trainer_stopping()
             if self._owns_f3_runtime:
                 try:
                     # Keep the Cell alive until DownloadService and all retry/stream
@@ -1251,6 +1262,19 @@ class CellClientAPI(APISpec):
     def _require_control_rank(self, what: str) -> None:
         if str(self._rank) != "0":
             raise RuntimeError(f"only rank 0 can call {what}!")
+
+    def _send_trainer_stopping(self) -> None:
+        try:
+            self._cell.send_request(
+                channel=CHANNEL,
+                topic=Topic.TRAINER_STOPPING,
+                target=self._cj_fqcn,
+                request=new_cell_message({}, {MsgKey.SESSION_ID: self._session_id}),
+                timeout=_TRAINER_STOPPING_TIMEOUT,
+                secure=self._protocol_secure,
+            )
+        except Exception as e:
+            self.logger.debug(f"failed to send trainer stopping notice: {e}")
 
     def _stop_cell(self) -> None:
         cell = self._cell

@@ -4764,3 +4764,85 @@ def test_confirmed_session_stopped_uses_full_disconnect_grace(env, monkeypatch):
         assert wait_timeouts == [backend._result_source_disconnect_grace()]
     finally:
         backend.finalize(FLContext())
+
+
+def test_execute_honors_abort_during_initial_liveness_check_for_finished_trainer(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    trainer.process.exit(0)
+    abort_signal = Signal()
+
+    def trigger_abort_during_liveness(_trainer):
+        abort_signal.trigger("cancelled during liveness check")
+        return "trainer process group exited (rc=0)"
+
+    monkeypatch.setattr(backend, "_trainer_liveness_error", trigger_abort_during_liveness)
+    try:
+        result = backend.execute("train", Shareable(), fl_ctx, abort_signal)
+        assert result.get_return_code() == ReturnCode.TASK_ABORTED
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_trainer_stopping_notice_sets_flag_and_rejects_invalid_session(env):
+    backend, _fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    try:
+        bad_origin_reply = env.cell.deliver(
+            Topic.TRAINER_STOPPING,
+            "site-1.job-1.other_trainer",
+            {MsgKey.SESSION_ID: trainer.session_id},
+        )
+        assert bad_origin_reply.payload[MsgKey.REPLY_TOPIC] == Topic.ERROR
+        assert not trainer.stopping.is_set()
+
+        bad_session_reply = env.cell.deliver(
+            Topic.TRAINER_STOPPING,
+            trainer.trainer_fqcn,
+            {MsgKey.SESSION_ID: "wrong-session"},
+        )
+        assert bad_session_reply.payload[MsgKey.REPLY_TOPIC] == Topic.ERROR
+        assert not trainer.stopping.is_set()
+
+        ok_reply = env.cell.deliver(
+            Topic.TRAINER_STOPPING,
+            trainer.trainer_fqcn,
+            {MsgKey.SESSION_ID: trainer.session_id},
+        )
+        assert ok_reply.payload[MsgKey.REPLY_TOPIC] == Topic.TRAINER_STOPPING
+        assert ok_reply.payload[MsgKey.SESSION_ID] == trainer.session_id
+        assert trainer.stopping.is_set()
+    finally:
+        backend.finalize(FLContext())
+
+
+def test_confirmed_stopping_notice_uses_full_disconnect_grace_on_transport_error(env, monkeypatch):
+    backend, fl_ctx = _initialized_backend(env)
+    trainer = backend._active_launch
+    trainer.train_result_accepted.set()
+    wait_timeouts = []
+
+    ok_reply = env.cell.deliver(
+        Topic.TRAINER_STOPPING,
+        trainer.trainer_fqcn,
+        {MsgKey.SESSION_ID: trainer.session_id},
+    )
+    assert ok_reply.payload[MsgKey.REPLY_TOPIC] == Topic.TRAINER_STOPPING
+
+    env.cell.on_request = lambda *_args: make_cell_reply(CellReturnCode.COMM_ERROR)
+
+    def exit_during_grace(_trainer, timeout, abort_signal=None):
+        wait_timeouts.append(timeout)
+        trainer.process.exit(0)
+        return True
+
+    monkeypatch.setattr(backend, "_await_group_exit", exit_during_grace)
+    try:
+        result = backend._run_task(trainer, "train", Shareable(), fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        assert wait_timeouts == [backend._result_source_disconnect_grace()]
+        dxo = from_shareable(result)
+        assert dxo.get_meta_prop("NUM_STEPS_CURRENT_ROUND") == 0
+    finally:
+        backend.finalize(FLContext())

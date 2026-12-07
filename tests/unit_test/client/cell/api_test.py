@@ -2194,7 +2194,7 @@ class TestReceiveSend:
 
             api.send(FLModel(params={"w": [2.0]}))
 
-            assert events == [Topic.RESULT_READY, Topic.RESULT_SOURCE_SETTLED, "cell.stop"]
+            assert events == [Topic.RESULT_READY, Topic.RESULT_SOURCE_SETTLED, Topic.TRAINER_STOPPING, "cell.stop"]
             assert env.stopped is True
         finally:
             api.shutdown()
@@ -2868,6 +2868,32 @@ class TestControlValidation:
             assert reply.payload[MsgKey.REASON_CODE] == TaskRejectReason.SESSION_STOPPED
         finally:
             api.shutdown()
+
+    def test_shutdown_sends_trainer_stopping_before_stop_cell(self, bootstrap_path, env, monkeypatch):
+        api = _init_api(bootstrap_path, env)
+        events = []
+        original_send = env.send_request
+        original_stop = env.stop
+
+        def record_send(channel, topic, target, request, **kwargs):
+            if topic == Topic.TRAINER_STOPPING:
+                events.append(("stopping", env.stopped, request.payload.get(MsgKey.SESSION_ID), kwargs.get("timeout")))
+                return make_cell_reply(CellReturnCode.TIMEOUT)
+            return original_send(channel, topic, target, request, **kwargs)
+
+        def record_stop():
+            events.append(("stop",))
+            original_stop()
+
+        monkeypatch.setattr(env, "send_request", record_send)
+        monkeypatch.setattr(env, "stop", record_stop)
+
+        api.shutdown()
+
+        assert events == [
+            ("stopping", False, SESSION_ID, cell_api._TRAINER_STOPPING_TIMEOUT),
+            ("stop",),
+        ]
 
 
 def test_shutdown_active_launched_apis_logs_exception(caplog, monkeypatch):

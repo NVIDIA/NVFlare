@@ -83,7 +83,7 @@ from nvflare.utils.process_utils import log_subprocess_output, prepare_subproces
 _RESULT_POLL_INTERVAL = 0.5
 _RESULT_SOURCE_FAILURE_DELIVERY_WAIT = 14.0
 _HELLO_POLL_INTERVAL = 0.1
-_AMBIGUOUS_STOP_EXIT_WAIT = 5.0
+_AMBIGUOUS_STOP_EXIT_WAIT = 0.5
 
 _DEFAULT_SHUTDOWN_TIMEOUT = SESSION_CONTROL_TIMEOUT
 
@@ -173,6 +173,7 @@ class _TrainerSession(CellSession):
         self.result_failure_notified = False
         self.result_failure_delivery_done = threading.Event()
         self.result_failure_delivery_done.set()
+        self.stopping = threading.Event()
         self.shutdown_requested = threading.Event()
         self._shutdown_request_lock = threading.Lock()
         self._next_shutdown_retry = 0.0
@@ -280,6 +281,7 @@ class ExternalProcessBackend(CellBackendBase):
 
             cell.register_request_cb(channel=CHANNEL, topic=Topic.HELLO, cb=self._handle_hello)
             cell.register_request_cb(channel=CHANNEL, topic=Topic.SESSION_READY, cb=self._handle_session_ready)
+            cell.register_request_cb(channel=CHANNEL, topic=Topic.TRAINER_STOPPING, cb=self._handle_trainer_stopping)
 
             if context.launch_once:
                 self._launch_trainer(timeout=context.launch_timeout)
@@ -357,7 +359,14 @@ class ExternalProcessBackend(CellBackendBase):
                     executor.log_error(fl_ctx, f"no established trainer session; failing task '{task_name}'")
                     return make_reply(ReturnCode.EXECUTION_EXCEPTION)
                 liveness_error = self._trainer_liveness_error(trainer)
-                if liveness_error and self._trainer_finished(trainer):
+                finished = (
+                    not abort_signal.triggered
+                    and bool(liveness_error)
+                    and self._trainer_finished(trainer, abort_signal=abort_signal)
+                )
+                if abort_signal.triggered:
+                    return make_reply(ReturnCode.TASK_ABORTED)
+                if finished:
                     return self._finished_trainer_reply(task_name, shareable, fl_ctx)
                 if liveness_error:
                     self._latch_abort(liveness_error)
@@ -1026,7 +1035,9 @@ class ExternalProcessBackend(CellBackendBase):
             result.set_header(AppConstants.CURRENT_ROUND, current_round)
         return result
 
-    def _stopping_rejection_wait_bound(self, reject_reason: str, reply=None) -> Optional[float]:
+    def _stopping_rejection_wait_bound(
+        self, reject_reason: str, reply=None, trainer: Optional[_TrainerSession] = None
+    ) -> Optional[float]:
         body = getattr(reply, "payload", None)
         if isinstance(body, dict) and MsgKey.REASON_CODE in body:
             if body.get(MsgKey.REASON_CODE) == TaskRejectReason.SESSION_STOPPED:
@@ -1037,6 +1048,8 @@ class ExternalProcessBackend(CellBackendBase):
         if reject_reason == "no reply from trainer" or reject_reason.startswith(
             "cell-level failure delivering TASK_READY:"
         ):
+            if trainer is not None and trainer.stopping.is_set():
+                return self._result_source_disconnect_grace()
             return min(self._result_source_disconnect_grace(), _AMBIGUOUS_STOP_EXIT_WAIT)
         return None
 
@@ -1219,7 +1232,9 @@ class ExternalProcessBackend(CellBackendBase):
                 executor.log_error(fl_ctx, f"backend closed while TASK_READY was pending for '{task_name}'")
                 return make_reply(ReturnCode.EXECUTION_EXCEPTION)
             reject_reason = self._check_task_accepted(reply)
-            stop_wait_bound = self._stopping_rejection_wait_bound(reject_reason, reply) if reject_reason else None
+            stop_wait_bound = (
+                self._stopping_rejection_wait_bound(reject_reason, reply, trainer) if reject_reason else None
+            )
             if (
                 stop_wait_bound is not None
                 and launch_once
@@ -1629,6 +1644,19 @@ class ExternalProcessBackend(CellBackendBase):
             if origin:
                 return self._protocol_sessions.get(origin)
             return self._active_launch
+
+    def _handle_trainer_stopping(self, request):
+        if self._closed:
+            return self._protocol_reply(Topic.ERROR, **{MsgKey.REASON: "backend is closed"})
+        payload = request.payload
+        if not isinstance(payload, dict):
+            return make_cell_reply(CellReturnCode.INVALID_REQUEST, error="TRAINER_STOPPING payload must be a dict")
+        session, reason = self._validate_session_msg(request, payload)
+        if reason or not isinstance(session, _TrainerSession):
+            self.logger.warning(f"rejecting TRAINER_STOPPING: {reason or 'no active trainer session'}")
+            return self._protocol_reply(Topic.ERROR, **{MsgKey.REASON: reason or "no active trainer session"})
+        session.stopping.set()
+        return self._protocol_reply(Topic.TRAINER_STOPPING, **{MsgKey.SESSION_ID: session.session_id})
 
     def _handle_hello(self, request):
         """Validates HELLO per the V1 trusted-host proof: plain launch-token match, plus
