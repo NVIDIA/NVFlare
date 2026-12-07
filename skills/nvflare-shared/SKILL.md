@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Guides for site data, recipes, and model exchange. A step-weighted aggregator runs inside jobs. Use only when an NVFLARE skill directs you here."
+description: "Use only when an NVFLARE skill needs site-data filtering, recipe discovery/setup/run/export, model sends, or a runnable step-weighted aggregator."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

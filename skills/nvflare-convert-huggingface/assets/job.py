@@ -1,11 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Standard Hugging Face Trainer FedAvg job template.
+"""Runnable Hugging Face Trainer FedAvg job template for local validation.
 
-Running the adapted job executes local federated training in a simulator
-workspace with logs and results. It temporarily uses the job directory as its
-working directory and restores the original directory afterward.
+This component packages the adapted Trainer client and server model and runs
+the local federated simulation. When the source requires model or dataset
+snapshots, resolve them with the separate ``scripts/resolve_model_snapshot.py``
+CLI before launching the job.
+
+The simulator workspace holds logs and results. The job temporarily uses the
+job directory as its working directory and restores the original afterward.
 
 Copy this file beside ``client.py``, ``server_model.py``, and packaged
 project-local modules such as ``model.py``. Adapt the client argument names and
