@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import copy
+import math
 import os
 from unittest.mock import MagicMock, patch
 
@@ -39,6 +40,18 @@ from nvflare.app_common.utils.tensor_disk_offload_context import (
 )
 from nvflare.app_common.workflows.base_fedavg import BaseFedAvg
 from nvflare.app_common.workflows.fedavg import FedAvg
+
+# (stop_cond, metric key, non-finite value) cases that would compare as better or meet the threshold if not guarded
+NON_FINITE_STOP_CASES = [
+    pytest.param("accuracy >= 0.99", "accuracy", math.inf, id="ge-float-inf"),
+    pytest.param("accuracy >= 0.99", "accuracy", np.float64("inf"), id="ge-float64-inf"),
+    pytest.param("accuracy >= 0.99", "accuracy", np.float32("inf"), id="ge-float32-inf"),
+    pytest.param("accuracy >= 0.99", "accuracy", math.nan, id="ge-float-nan"),
+    pytest.param("loss <= 0.1", "loss", -math.inf, id="le-float-neg-inf"),
+    pytest.param("loss <= 0.1", "loss", np.float64("-inf"), id="le-float64-neg-inf"),
+    pytest.param("loss <= 0.1", "loss", np.float32("-inf"), id="le-float32-neg-inf"),
+    pytest.param("loss <= 0.1", "loss", math.nan, id="le-float-nan"),
+]
 
 
 class MockModelAggregator(ModelAggregator):
@@ -315,6 +328,24 @@ class TestFedAvgEarlyStopping:
         controller = FedAvg(stop_cond="accuracy >= 80")
         assert controller.should_stop({"loss": 0.5}) is False
 
+    @pytest.mark.parametrize("stop_cond, key, value", NON_FINITE_STOP_CASES)
+    def test_should_stop_non_finite_metric_never_meets_condition(self, stop_cond, key, value):
+        """Test a non-finite metric never satisfies the stop condition."""
+        controller = FedAvg(stop_cond=stop_cond)
+        assert controller.should_stop({key: value}) is False
+
+    @pytest.mark.parametrize(
+        "stop_cond, key, value",
+        [
+            pytest.param("accuracy >= 0.99", "accuracy", 0.995, id="ge-float"),
+            pytest.param("loss <= 0.1", "loss", np.float32(0.05), id="le-float32"),
+        ],
+    )
+    def test_should_stop_finite_metric_meets_condition(self, stop_cond, key, value):
+        """Test a finite metric that meets the stop condition still stops."""
+        controller = FedAvg(stop_cond=stop_cond)
+        assert controller.should_stop({key: value}) is True
+
 
 class TestFedAvgModelSelection:
     """Test FedAvg model selection logic."""
@@ -434,6 +465,40 @@ class TestFedAvgModelSelection:
 
         model2 = FLModel(params={}, metrics={"loss": 0.5})  # Wrong metric
         assert controller.is_curr_model_better(model2) is False
+
+    @pytest.mark.parametrize("stop_cond, key, value", NON_FINITE_STOP_CASES)
+    def test_non_finite_metric_never_becomes_best(self, stop_cond, key, value):
+        """Test a non-finite metric is not better, neither as first value nor against a finite best."""
+        controller = FedAvg(stop_cond=stop_cond, patience=3)
+        assert controller.is_curr_model_better(FLModel(params={}, metrics={key: value})) is False
+        assert controller.best_target_metric_value is None
+        assert controller.num_fl_rounds_without_improvement == 1
+
+        controller.best_target_metric_value = 0.5
+        assert controller.is_curr_model_better(FLModel(params={}, metrics={key: value})) is False
+        assert controller.best_target_metric_value == 0.5
+        assert controller.num_fl_rounds_without_improvement == 2
+
+    @pytest.mark.parametrize(
+        "stop_cond, key, first, better, best",
+        [
+            pytest.param("accuracy >= 0.99", "accuracy", math.nan, 0.7, 0.8, id="ge-nan-first"),
+            pytest.param("loss <= 0.1", "loss", -math.inf, 0.5, 0.3, id="le-neg-inf-first"),
+        ],
+    )
+    def test_non_finite_first_round_then_finite_improvement_is_saved(self, stop_cond, key, first, better, best):
+        """Test later finite improvements are saved and reset patience after a non-finite first round."""
+        controller = FedAvg(stop_cond=stop_cond, patience=2)
+
+        assert controller.is_curr_model_better(FLModel(params={}, metrics={key: first})) is False
+        assert controller.best_target_metric_value is None
+        assert controller.num_fl_rounds_without_improvement == 1
+
+        for value in (better, best):
+            assert controller.is_curr_model_better(FLModel(params={}, metrics={key: value})) is True
+            assert controller.best_target_metric_value == value
+            assert controller.num_fl_rounds_without_improvement == 0
+            assert controller.should_stop({key: value}) is False
 
 
 class TestFedAvgAggregation:

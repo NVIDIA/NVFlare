@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import copy
+import math
 
 import numpy as np
 import pytest
@@ -25,6 +26,18 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     _is_aggregatable_metric_value,
     filter_aggregatable_metrics,
 )
+
+NON_FINITE_SCALARS = [
+    pytest.param(math.nan, id="float-nan"),
+    pytest.param(math.inf, id="float-inf"),
+    pytest.param(-math.inf, id="float-neg-inf"),
+    pytest.param(np.float64("nan"), id="float64-nan"),
+    pytest.param(np.float64("inf"), id="float64-inf"),
+    pytest.param(np.float64("-inf"), id="float64-neg-inf"),
+    pytest.param(np.float32("nan"), id="float32-nan"),
+    pytest.param(np.float32("inf"), id="float32-inf"),
+    pytest.param(np.float32("-inf"), id="float32-neg-inf"),
+]
 
 
 class TestIsAggregatableMetricValue:
@@ -57,6 +70,24 @@ class TestIsAggregatableMetricValue:
     def test_torch_tensor_aggregatable(self):
         assert _is_aggregatable_metric_value(torch.tensor([1.0, 2.0])) is True
         assert _is_aggregatable_metric_value(torch.tensor(3.14)) is True
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_non_finite_scalar_not_aggregatable(self, value):
+        assert _is_aggregatable_metric_value(value) is False
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(np.float32(0.5), id="float32"),
+            pytest.param(np.int64(3), id="int64"),
+            pytest.param(np.int32(-2), id="int32"),
+            pytest.param(np.bool_(True), id="bool_-true"),
+            pytest.param(np.bool_(False), id="bool_-false"),
+            pytest.param(10**400, id="int-too-large-for-float"),
+        ],
+    )
+    def test_finite_numpy_scalars_ints_and_bools_aggregatable(self, value):
+        assert _is_aggregatable_metric_value(value) is True
 
     def test_object_with_shape_and_arithmetic_aggregatable(self):
         class FakeArray:
@@ -191,6 +222,73 @@ class TestFilterAggregatableMetrics:
     def test_all_skipped_returns_empty_dict(self):
         filtered = filter_aggregatable_metrics({"a": [], "b": "x"})
         assert filtered == {}
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_non_finite_value_skipped_other_keys_kept(self, value):
+        filtered = filter_aggregatable_metrics({"accuracy": value, "loss": 0.5, "converged": True})
+        assert filtered == {"loss": 0.5, "converged": True}
+
+    def test_non_finite_value_skipped_without_warning(self):
+        warned = []
+        filtered = filter_aggregatable_metrics(
+            {"accuracy": math.nan, "loss": np.float32("inf"), "name": "x"},
+            warn_skipped=lambda key, type_name: warned.append(key),
+        )
+        assert filtered == {}
+        assert warned == ["name"]
+
+
+class TestNonFiniteMetricAggregation:
+    """Non-finite client metrics are skipped per key, as the FedAvg metric aggregation paths use the helpers."""
+
+    @staticmethod
+    def _aggregate(contributions):
+        helper = WeightedAggregationHelper()
+        for name, metrics, weight in contributions:
+            filtered = filter_aggregatable_metrics(metrics)
+            if filtered:
+                helper.add(data=filtered, weight=weight, contributor_name=name, contribution_round=0)
+        return helper.get_result()
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_finite_values_of_other_clients_aggregate(self, value):
+        result = self._aggregate([("site-1", {"accuracy": 0.9}, 10.0), ("site-2", {"accuracy": value}, 10.0)])
+        assert result["accuracy"] == pytest.approx(0.9)
+
+    @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
+    def test_skipped_weight_left_out_of_key_denominator_only(self, value):
+        result = self._aggregate(
+            [
+                ("site-1", {"accuracy": 0.9, "loss": 0.2}, 1.0),
+                ("site-2", {"accuracy": value, "loss": 0.6}, 3.0),
+            ]
+        )
+        # accuracy: only site-1 contributes; loss: both contribute, weighted (0.2 * 1 + 0.6 * 3) / 4
+        assert result["accuracy"] == pytest.approx(0.9)
+        assert result["loss"] == pytest.approx(0.5)
+
+    def test_key_non_finite_for_every_client_is_omitted(self):
+        result = self._aggregate(
+            [
+                ("site-1", {"accuracy": math.nan, "loss": 0.2}, 1.0),
+                ("site-2", {"accuracy": np.float32("inf"), "loss": 0.4}, 1.0),
+                ("site-3", {"accuracy": np.float64("-inf"), "loss": 0.6}, 1.0),
+            ]
+        )
+        assert "accuracy" not in result
+        assert result["loss"] == pytest.approx(0.4)
+
+    def test_finite_numpy_scalars_ints_and_bools_unchanged(self):
+        result = self._aggregate(
+            [
+                ("site-1", {"f64": np.float64(0.2), "f32": np.float32(0.25), "i": 2, "b": True}, 1.0),
+                ("site-2", {"f64": np.float64(0.6), "f32": np.float32(0.75), "i": np.int64(4), "b": False}, 3.0),
+            ]
+        )
+        assert result["f64"] == pytest.approx(0.5)
+        assert result["f32"] == pytest.approx(0.625)
+        assert result["i"] == pytest.approx(3.5)
+        assert result["b"] == pytest.approx(0.25)
 
 
 class TestWeightedAggregationHelper:
