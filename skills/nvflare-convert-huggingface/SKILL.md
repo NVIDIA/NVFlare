@@ -56,8 +56,8 @@ Use `run_script()` only during the validation phase after loading `references/hu
 
 ## Workflow
 
-1. Load each reference from the local skill bundle when its workflow step requires it.
-   If it is missing, report the path and stop until the bundle is complete.
+1. Use only bundled local references. If a required reference is missing, report
+   an incomplete NVFLARE skill installation and stop until the bundle is complete.
    Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the
