@@ -51,6 +51,9 @@ NON_FINITE_STOP_CASES = [
     pytest.param("loss <= 0.1", "loss", np.float64("-inf"), id="le-float64-neg-inf"),
     pytest.param("loss <= 0.1", "loss", np.float32("-inf"), id="le-float32-neg-inf"),
     pytest.param("loss <= 0.1", "loss", math.nan, id="le-float-nan"),
+    pytest.param("accuracy >= 0.99", "accuracy", np.array(np.inf), id="ge-ndarray-0d-inf"),
+    pytest.param("accuracy >= 0.99", "accuracy", np.array([np.inf]), id="ge-ndarray-1-inf"),
+    pytest.param("loss <= 0.1", "loss", np.array([-np.inf], dtype=np.float32), id="le-ndarray-1-neg-inf"),
 ]
 
 
@@ -328,6 +331,13 @@ class TestFedAvgEarlyStopping:
         controller = FedAvg(stop_cond="accuracy >= 80")
         assert controller.should_stop({"loss": 0.5}) is False
 
+    @pytest.mark.parametrize("rounds_without_improvement, expected", [(1, False), (2, True), (3, True)])
+    def test_should_stop_checks_patience_when_metrics_none(self, rounds_without_improvement, expected):
+        """Test patience still stops a round whose aggregated metrics are all dropped."""
+        controller = FedAvg(stop_cond="accuracy >= 80", patience=2)
+        controller.num_fl_rounds_without_improvement = rounds_without_improvement
+        assert controller.should_stop(None) is expected
+
     @pytest.mark.parametrize("stop_cond, key, value", NON_FINITE_STOP_CASES)
     def test_should_stop_non_finite_metric_never_meets_condition(self, stop_cond, key, value):
         """Test a non-finite metric never satisfies the stop condition."""
@@ -465,6 +475,27 @@ class TestFedAvgModelSelection:
 
         model2 = FLModel(params={}, metrics={"loss": 0.5})  # Wrong metric
         assert controller.is_curr_model_better(model2) is False
+        assert controller.num_fl_rounds_without_improvement == 0
+
+    @pytest.mark.parametrize("metrics", [None, {"loss": 0.5}])
+    def test_target_reported_only_non_finite_counts_once(self, metrics):
+        """Test a target whose values were all dropped counts as one round without improvement."""
+        controller = FedAvg(stop_cond="accuracy >= 80", patience=3)
+        controller.best_target_metric_value = 80
+        meta = {AppConstants.NON_FINITE_METRIC_KEYS: ["accuracy"]}
+
+        assert controller.is_curr_model_better(FLModel(params={}, metrics=metrics, meta=meta)) is False
+        assert controller.num_fl_rounds_without_improvement == 1
+        assert controller.best_target_metric_value == 80
+        assert controller.should_stop(metrics) is False
+        assert controller.num_fl_rounds_without_improvement == 1
+
+    def test_other_non_finite_key_does_not_count(self):
+        """Test only the target key in the non-finite meta counts toward patience."""
+        controller = FedAvg(stop_cond="accuracy >= 80", patience=3)
+        model = FLModel(params={}, metrics={"loss": 0.5}, meta={AppConstants.NON_FINITE_METRIC_KEYS: ["auc"]})
+        assert controller.is_curr_model_better(model) is False
+        assert controller.num_fl_rounds_without_improvement == 0
 
     @pytest.mark.parametrize("stop_cond, key, value", NON_FINITE_STOP_CASES)
     def test_non_finite_metric_never_becomes_best(self, stop_cond, key, value):
@@ -785,6 +816,67 @@ class TestFedAvgAggregation:
 
         assert mock_warning.call_count == 1
         assert mock_warning.call_args_list[0].args[0] == "Metric 'meta' (dict) skipped for aggregation."
+
+    @staticmethod
+    def _start_builtin_round(controller, current_round):
+        from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
+
+        controller._aggr_helper = WeightedAggregationHelper()
+        controller._aggr_metrics_helper = WeightedAggregationHelper()
+        controller._all_metrics = True
+        controller._non_finite_metric_keys = set()
+        controller._received_count = 0
+        controller._expected_count = 2
+        controller._reply_count = 2
+        controller._zero_step_count = 0
+        controller._params_type = None
+        controller.current_round = current_round
+
+    @staticmethod
+    def _client_result(client, metrics):
+        return FLModel(
+            params={"w": 1.0},
+            params_type=ParamsType.FULL,
+            metrics=metrics,
+            meta={"client_name": client, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+        )
+
+    @pytest.mark.parametrize(
+        "metrics_1, metrics_2, expected",
+        [
+            pytest.param({"accuracy": math.nan}, {"accuracy": np.float32("inf")}, ["accuracy"], id="all-non-finite"),
+            pytest.param({"accuracy": math.nan, "loss": 0.2}, {"loss": 0.4}, ["accuracy"], id="mixed-omitted"),
+            pytest.param({"accuracy": math.nan}, {"accuracy": 0.5}, None, id="one-finite"),
+            pytest.param({"accuracy": 0.4}, {"accuracy": 0.5}, None, id="all-finite"),
+            pytest.param({"accuracy": math.nan}, None, None, id="round-metrics-disabled"),
+        ],
+    )
+    def test_builtin_aggregation_marks_keys_without_finite_value(self, metrics_1, metrics_2, expected):
+        """Test the aggregated meta lists keys reported only with non-finite values, and only those."""
+        controller = FedAvg(num_clients=2, stop_cond="accuracy >= 0.9")
+        self._start_builtin_round(controller, 0)
+        controller._aggregate_one_result(self._client_result("site-1", metrics_1))
+        controller._aggregate_one_result(self._client_result("site-2", metrics_2))
+
+        aggr_result = controller._get_aggregated_result()
+        assert aggr_result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == expected
+
+    def test_builtin_aggregation_warns_once_per_client_and_non_finite_key(self):
+        """Test a skipped non-finite value warns with client and key, once per client and key across rounds."""
+        controller = FedAvg(num_clients=2)
+        with patch.object(controller, "warning") as mock_warning:
+            for current_round in range(2):
+                self._start_builtin_round(controller, current_round)
+                controller._aggregate_one_result(self._client_result("site-1", {"accuracy": math.nan, "loss": 0.2}))
+                controller._aggregate_one_result(
+                    self._client_result("site-2", {"accuracy": math.inf, "loss": np.array([math.nan])})
+                )
+
+        assert sorted(c.args[0] for c in mock_warning.call_args_list) == [
+            "Skipping non-finite value of metric 'accuracy' from client 'site-1'.",
+            "Skipping non-finite value of metric 'accuracy' from client 'site-2'.",
+            "Skipping non-finite value of metric 'loss' from client 'site-2'.",
+        ]
 
     def test_base_fedavg_aggregate_fn_filters_non_aggregatable_metrics(self):
         """Test BaseFedAvg.aggregate_fn skips unsupported metrics without failing."""

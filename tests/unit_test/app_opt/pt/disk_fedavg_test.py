@@ -247,6 +247,34 @@ def test_missing_and_non_scalar_metrics_follow_fedavg(tmp_path, metrics):
     assert aggr.aggregate_model().metrics == (None if metrics is None else {"loss": 3.0})
 
 
+@pytest.mark.parametrize(
+    "second, expected",
+    [
+        ({"accuracy": float("inf"), "loss": 4.0}, ["accuracy"]),
+        ({"loss": 4.0}, ["accuracy"]),
+        ({"accuracy": 0.5, "loss": 4.0}, None),
+    ],
+)
+def test_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(tmp_path, second, expected):
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    for current_round in range(2):
+        aggr.reset_stats()
+        first = {"accuracy": float("nan"), "loss": 2.0}
+        aggr.accept_model(model(refs(tmp_path, f"one-{current_round}", {"w": torch.ones(1)}), metrics=first))
+        params = refs(tmp_path, f"two-{current_round}", {"w": torch.ones(1)})
+        aggr.accept_model(model(params, client="site-2", metrics=second))
+        result = aggr.aggregate_model()
+        assert result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == expected
+        assert result.metrics["loss"] == 3.0
+
+    warned = sorted(c.args[0] for c in aggr.warning.call_args_list)
+    expected_warnings = ["Skipping non-finite value of metric 'accuracy' from client 'site-1'."]
+    if second.get("accuracy") == float("inf"):
+        expected_warnings.append("Skipping non-finite value of metric 'accuracy' from client 'site-2'.")
+    assert warned == expected_warnings
+
+
 @pytest.mark.parametrize("failure", ["abort", "enospc", "corrupt", "diff"])
 def test_failed_round_keeps_saved_output_and_cleans_staging(tmp_path, monkeypatch, failure):
     saved = tmp_path / disk.SAVED_MODEL

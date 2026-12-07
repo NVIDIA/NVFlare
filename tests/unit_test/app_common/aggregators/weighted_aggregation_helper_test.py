@@ -25,6 +25,7 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     _is_aggregatable_metric_value,
     filter_aggregatable_metrics,
+    is_non_finite_number,
 )
 
 NON_FINITE_SCALARS = [
@@ -40,6 +41,28 @@ NON_FINITE_SCALARS = [
     pytest.param(np.longdouble("nan"), id="longdouble-nan"),
     pytest.param(np.longdouble("inf"), id="longdouble-inf"),
     pytest.param(np.longdouble("-inf"), id="longdouble-neg-inf"),
+]
+
+NON_FINITE_SINGLE_ELEMENT_VALUES = [
+    pytest.param(np.array(np.nan), id="ndarray-0d-nan"),
+    pytest.param(np.array([np.inf]), id="ndarray-1-inf"),
+    pytest.param(np.array([[-np.inf]], dtype=np.float32), id="ndarray-1x1-float32-neg-inf"),
+    pytest.param(np.array(np.inf, dtype=np.longdouble), id="ndarray-0d-longdouble-inf"),
+    pytest.param(torch.tensor(float("nan")), id="tensor-0d-nan"),
+    pytest.param(torch.tensor([float("inf")]), id="tensor-1-inf"),
+    pytest.param(torch.tensor([[float("-inf")]], dtype=torch.float16), id="tensor-1x1-float16-neg-inf"),
+    pytest.param(torch.tensor(float("nan"), dtype=torch.bfloat16), id="tensor-0d-bfloat16-nan"),
+]
+
+FINITE_OR_MULTI_ELEMENT_VALUES = [
+    pytest.param(np.array(0.5), id="ndarray-0d-finite"),
+    pytest.param(np.array([0.5]), id="ndarray-1-finite"),
+    pytest.param(np.array([np.nan, 1.0]), id="ndarray-multi-with-nan"),
+    pytest.param(np.array([], dtype=np.float64), id="ndarray-empty"),
+    pytest.param(torch.tensor(0.5), id="tensor-0d-finite"),
+    pytest.param(torch.tensor([0.5]), id="tensor-1-finite"),
+    pytest.param(torch.tensor([float("inf"), 1.0]), id="tensor-multi-with-inf"),
+    pytest.param(torch.tensor(3), id="tensor-0d-int"),
 ]
 
 requires_extended_longdouble = pytest.mark.skipif(
@@ -83,6 +106,20 @@ class TestIsAggregatableMetricValue:
     @pytest.mark.parametrize("value", NON_FINITE_SCALARS)
     def test_non_finite_scalar_not_aggregatable(self, value):
         assert _is_aggregatable_metric_value(value) is False
+
+    @pytest.mark.parametrize("value", NON_FINITE_SINGLE_ELEMENT_VALUES)
+    def test_non_finite_single_element_array_or_tensor_not_aggregatable(self, value):
+        assert is_non_finite_number(value) is True
+        assert _is_aggregatable_metric_value(value) is False
+
+    @pytest.mark.parametrize("value", FINITE_OR_MULTI_ELEMENT_VALUES)
+    def test_finite_or_multi_element_array_or_tensor_unchanged(self, value):
+        assert is_non_finite_number(value) is False
+        assert _is_aggregatable_metric_value(value) is True
+
+    @requires_extended_longdouble
+    def test_finite_0d_longdouble_array_beyond_float64_range_is_finite(self):
+        assert is_non_finite_number(np.array(np.longdouble("1e400"))) is False
 
     @pytest.mark.parametrize(
         "value",
@@ -245,6 +282,15 @@ class TestFilterAggregatableMetrics:
         )
         assert filtered == {}
         assert warned == ["name"]
+
+    def test_non_finite_keys_collects_only_non_finite_skips(self):
+        non_finite_keys = {"earlier"}
+        filtered = filter_aggregatable_metrics(
+            {"accuracy": math.nan, "auc": np.array([np.inf]), "loss": 0.5, "name": "x"},
+            non_finite_keys=non_finite_keys,
+        )
+        assert filtered == {"loss": 0.5}
+        assert non_finite_keys == {"earlier", "accuracy", "auc"}
 
 
 class TestNonFiniteMetricAggregation:

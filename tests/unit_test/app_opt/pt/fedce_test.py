@@ -12,11 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest.mock import MagicMock
+
 import pytest
 
 torch = pytest.importorskip("torch")
 
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_opt.pt.fedce import FedCEConstants, FedCEModelAggregator, PTFedCEHelper, _normalize
 
 
@@ -226,6 +229,37 @@ def test_fedce_times_mode_handles_zero_updates_and_aggregates_metrics():
     assert result.metrics["accuracy"] == pytest.approx(expected_accuracy)
     assert "label" not in result.metrics
     assert result.meta["nr_aggregated"] == 2
+
+
+@pytest.mark.parametrize(
+    "second, expected",
+    [
+        ({"accuracy": float("-inf"), "loss": 0.4}, ["accuracy"]),
+        ({"loss": 0.4}, ["accuracy"]),
+        ({"accuracy": 0.5, "loss": 0.4}, None),
+    ],
+)
+def test_fedce_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(second, expected):
+    aggregator = FedCEModelAggregator(mode="plus")
+    aggregator.warning = MagicMock()
+    for round_number in range(2):
+        aggregator.reset_stats()
+        site_1 = _result("site-1", [1.0, 0.0], 0.5, round_number)
+        site_1.metrics = {"accuracy": torch.tensor(float("nan")), "loss": 0.2}
+        site_2 = _result("site-2", [0.0, 1.0], 0.5, round_number)
+        site_2.metrics = dict(second)
+        aggregator.accept_model(site_1)
+        aggregator.accept_model(site_2)
+        result = aggregator.aggregate_model()
+        assert result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == expected
+        weights = result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
+        assert result.metrics["loss"] == pytest.approx(0.2 * weights["site-1"] + 0.4 * weights["site-2"])
+
+    warned = sorted(c.args[0] for c in aggregator.warning.call_args_list)
+    expected_warnings = ["Skipping non-finite value of metric 'accuracy' from client 'site-1'."]
+    if "accuracy" in second and expected:
+        expected_warnings.append("Skipping non-finite value of metric 'accuracy' from client 'site-2'.")
+    assert warned == expected_warnings
 
 
 def test_fedce_rejects_updates_without_common_trainable_parameters():
