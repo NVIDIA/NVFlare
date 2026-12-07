@@ -40,12 +40,15 @@ from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.signal import Signal
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
 from nvflare.apis.workspace import Workspace
+from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
 from nvflare.app_common.executors.task_script_runner import TaskScriptRunner
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.client.api_spec import CLIENT_API_KEY
 from nvflare.client.decomposers import register_framework_decomposers
 from nvflare.client.in_process.api import (
+    _API_SHUTDOWN_STOP_REASON,
     TOPIC_ABORT,
     TOPIC_GLOBAL_RESULT,
     TOPIC_LOCAL_RESULT,
@@ -90,6 +93,8 @@ class InProcessBackend(ClientAPIBackendSpec):
         self._local_result = _NO_RESULT
         self._abort = False
         self._abort_reason: Optional[str] = None
+        self._train_result_accepted = False
+        self._trainer_finished_cleanly = False
         self._finalized = False
         self._subscribed = False
 
@@ -112,7 +117,8 @@ class InProcessBackend(ClientAPIBackendSpec):
             self._event_manager = EventManager(self._data_bus)
             self._data_bus.subscribe([TOPIC_LOCAL_RESULT], self._local_result_callback)
             self._data_bus.subscribe([TOPIC_LOG_DATA], self._log_result_callback)
-            self._data_bus.subscribe([TOPIC_ABORT, TOPIC_STOP], self._to_abort_callback)
+            self._data_bus.subscribe([TOPIC_ABORT], self._to_abort_callback)
+            self._data_bus.subscribe([TOPIC_STOP], self._to_stop_callback)
             self._subscribed = True
 
             workspace: Workspace = fl_ctx.get_prop(FLContextKey.WORKSPACE_OBJECT)
@@ -157,7 +163,9 @@ class InProcessBackend(ClientAPIBackendSpec):
             return make_reply(ReturnCode.TASK_ABORTED)
 
         if not self._trainer_thread_is_alive():
-            self._latch_abort("trainer thread exited without signaling ABORT")
+            clean_reply = self._handle_exited_trainer(task_name, shareable, fl_ctx)
+            if clean_reply is not None:
+                return clean_reply
 
         if self._abort:
             # An in-process trainer that aborted (script failure, prior timeout, STOP) is gone
@@ -216,12 +224,17 @@ class InProcessBackend(ClientAPIBackendSpec):
                     current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
                     if current_round is not None:
                         result.set_header(AppConstants.CURRENT_ROUND, current_round)
+                    if self._is_train_task(task_name) and result.get_return_code() == ReturnCode.OK:
+                        self._train_result_accepted = True
                     return result
 
                 if not self._trainer_thread_is_alive():
-                    reason = "trainer thread exited before producing a result"
-                    self._latch_abort(reason)
-                    self._context.executor.log_error(fl_ctx, f"{reason} for task '{task_name}'")
+                    clean_reply = self._handle_exited_trainer(
+                        task_name, shareable, fl_ctx, default_reason="trainer thread exited before producing a result"
+                    )
+                    if clean_reply is not None:
+                        return clean_reply
+                    self._context.executor.log_error(fl_ctx, f"{self._abort_reason} for task '{task_name}'")
                     return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 
                 now = time.monotonic()
@@ -300,7 +313,7 @@ class InProcessBackend(ClientAPIBackendSpec):
                 (TOPIC_LOCAL_RESULT, self._local_result_callback),
                 (TOPIC_LOG_DATA, self._log_result_callback),
                 (TOPIC_ABORT, self._to_abort_callback),
-                (TOPIC_STOP, self._to_abort_callback),
+                (TOPIC_STOP, self._to_stop_callback),
             ):
                 try:
                     self._data_bus.unsubscribe(topic, callback)
@@ -351,3 +364,50 @@ class InProcessBackend(ClientAPIBackendSpec):
     def _to_abort_callback(self, topic, data, databus):
         # keep the FIRST cause: later echoes (e.g. our own fail-fast fires) must not mask it
         self._latch_abort(f"{topic}: {data}")
+
+    def _to_stop_callback(self, topic, data, databus):
+        # InProcessClientAPI.shutdown() fires TOPIC_STOP right before a clean exit; defer
+        # abort latching until the thread actually exits so clean early-stoppers are
+        # distinguished from failures.
+        if data == _API_SHUTDOWN_STOP_REASON:
+            return
+        self._latch_abort(f"{topic}: {data}")
+
+    def _is_train_task(self, task_name: str) -> bool:
+        train_task_name = getattr(self._context, "train_task_name", None) or AppConstants.TASK_TRAIN
+        return task_name == train_task_name
+
+    def _handle_exited_trainer(
+        self,
+        task_name: str,
+        shareable: Shareable,
+        fl_ctx: FLContext,
+        default_reason: str = "trainer thread exited without signaling ABORT",
+    ) -> Optional[Shareable]:
+        if not self._trainer_finished_cleanly:
+            exited_cleanly = getattr(self._task_fn_wrapper, "exited_cleanly", False)
+            if self._train_result_accepted and not self._abort and exited_cleanly:
+                self._trainer_finished_cleanly = True
+            else:
+                exit_reason = getattr(self._task_fn_wrapper, "exit_reason", None)
+                self._latch_abort(exit_reason or default_reason)
+                return None
+
+        if self._is_train_task(task_name):
+            self._context.executor.log_warning(
+                fl_ctx,
+                f"in-process trainer exited cleanly after training; returning 0-step result for '{task_name}'",
+            )
+            reply = FLModelUtils.to_shareable(
+                FLModel(params={}, meta={FLMetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+            )
+            current_round = shareable.get_header(AppConstants.CURRENT_ROUND)
+            if current_round is not None:
+                reply.set_header(AppConstants.CURRENT_ROUND, current_round)
+            return reply
+
+        self._context.executor.log_warning(
+            fl_ctx,
+            f"in-process trainer already exited cleanly; failing non-train task '{task_name}'",
+        )
+        return make_reply(ReturnCode.EXECUTION_EXCEPTION)

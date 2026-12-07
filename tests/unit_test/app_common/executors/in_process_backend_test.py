@@ -791,3 +791,159 @@ class TestMetaPassThrough:
             assert meta[ConfigKey.TASK_NAME] == "my_train"
         finally:
             backend.finalize(FLContext())
+
+
+class TestCleanEarlyStop:
+    """In-process trainers that exit cleanly after a train result must not abort subsequent rounds."""
+
+    def _run_script(self, clean_databus, tmp_path, script_body: str):
+        import nvflare.client.api as client_api
+        from nvflare.apis.fl_constant import FLMetaKey
+        from nvflare.app_common.abstract.fl_model import FLModel
+        from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+
+        client_api.default_context = None
+        client_api.context_dict.clear()
+
+        script_path = tmp_path / "train.py"
+        script_path.write_text(script_body)
+
+        backend = InProcessBackend()
+        fl_ctx = _make_fl_ctx(_make_engine(), str(tmp_path))
+        ctx = _make_context(task_script_path=str(script_path))
+        backend.initialize(ctx, fl_ctx)
+        return backend, fl_ctx, FLModel, FLModelUtils, FLMetaKey
+
+    def _train_shareable(self, FLModel, FLModelUtils, current_round: int = 0) -> Shareable:
+        s = FLModelUtils.to_shareable(FLModel(params={"w": 1.0}))
+        s.set_header(AppConstants.CURRENT_ROUND, current_round)
+        return s
+
+    def test_clean_shutdown_after_train_result_replies_zero_step_and_fails_non_train(self, clean_databus, tmp_path):
+        script = (
+            "import nvflare.client as flare\n"
+            "flare.init()\n"
+            "model = flare.receive()\n"
+            "flare.send(flare.FLModel(params=model.params, meta={'NUM_STEPS_CURRENT_ROUND': 3}))\n"
+            "flare.shutdown()\n"
+        )
+        backend, fl_ctx, FLModel, FLModelUtils, FLMetaKey = self._run_script(clean_databus, tmp_path, script)
+        try:
+            r0 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 0), fl_ctx, Signal()
+            )
+            assert r0.get_return_code() == ReturnCode.OK
+
+            backend._task_fn_thread.join(timeout=5.0)
+            assert not backend._task_fn_thread.is_alive()
+
+            r1 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 1), fl_ctx, Signal()
+            )
+            assert r1.get_return_code() == ReturnCode.OK
+            decoded = FLModelUtils.from_shareable(r1)
+            assert decoded.params == {}
+            assert decoded.meta[FLMetaKey.NUM_STEPS_CURRENT_ROUND] == 0
+
+            eval_res = backend.execute(
+                AppConstants.TASK_VALIDATION, self._train_shareable(FLModel, FLModelUtils, 1), fl_ctx, Signal()
+            )
+            assert eval_res.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        finally:
+            backend.finalize(fl_ctx)
+
+    def test_clean_sys_exit_zero_after_train_result_replies_zero_step(self, clean_databus, tmp_path):
+        script = (
+            "import sys\n"
+            "import nvflare.client as flare\n"
+            "flare.init()\n"
+            "model = flare.receive()\n"
+            "flare.send(flare.FLModel(params=model.params, meta={'NUM_STEPS_CURRENT_ROUND': 2}))\n"
+            "sys.exit(0)\n"
+        )
+        backend, fl_ctx, FLModel, FLModelUtils, FLMetaKey = self._run_script(clean_databus, tmp_path, script)
+        try:
+            r0 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 0), fl_ctx, Signal()
+            )
+            assert r0.get_return_code() == ReturnCode.OK
+
+            backend._task_fn_thread.join(timeout=5.0)
+            r1 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 1), fl_ctx, Signal()
+            )
+            assert r1.get_return_code() == ReturnCode.OK
+            assert FLModelUtils.from_shareable(r1).meta[FLMetaKey.NUM_STEPS_CURRENT_ROUND] == 0
+        finally:
+            backend.finalize(fl_ctx)
+
+    @pytest.mark.parametrize(
+        "exit_stmt",
+        [
+            "import sys; sys.exit(2)",
+            "raise ImportError('missing optional dep')",
+        ],
+    )
+    def test_failed_exit_after_train_result_fails_subsequent_train(self, clean_databus, tmp_path, exit_stmt):
+        script = (
+            "import nvflare.client as flare\n"
+            "flare.init()\n"
+            "model = flare.receive()\n"
+            "flare.send(flare.FLModel(params=model.params, meta={'NUM_STEPS_CURRENT_ROUND': 2}))\n"
+            f"{exit_stmt}\n"
+        )
+        backend, fl_ctx, FLModel, FLModelUtils, FLMetaKey = self._run_script(clean_databus, tmp_path, script)
+        try:
+            r0 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 0), fl_ctx, Signal()
+            )
+            assert r0.get_return_code() == ReturnCode.OK
+
+            backend._task_fn_thread.join(timeout=5.0)
+            r1 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 1), fl_ctx, Signal()
+            )
+            assert r1.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        finally:
+            backend.finalize(fl_ctx)
+
+    def test_runtime_error_after_train_result_fails_subsequent_train(self, clean_databus, tmp_path):
+        script = (
+            "import nvflare.client as flare\n"
+            "flare.init()\n"
+            "model = flare.receive()\n"
+            "flare.send(flare.FLModel(params=model.params, meta={'NUM_STEPS_CURRENT_ROUND': 2}))\n"
+            "flare.receive()\n"
+            "raise RuntimeError('boom')\n"
+        )
+        backend, fl_ctx, FLModel, FLModelUtils, FLMetaKey = self._run_script(clean_databus, tmp_path, script)
+        try:
+            r0 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 0), fl_ctx, Signal()
+            )
+            assert r0.get_return_code() == ReturnCode.OK
+
+            r1 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 1), fl_ctx, Signal()
+            )
+            assert r1.get_return_code() == ReturnCode.TASK_ABORTED
+
+            backend._task_fn_thread.join(timeout=5.0)
+            r2 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 2), fl_ctx, Signal()
+            )
+            assert r2.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        finally:
+            backend.finalize(fl_ctx)
+
+    def test_clean_exit_before_any_train_result_fails_train(self, clean_databus, tmp_path):
+        script = "import nvflare.client as flare\nflare.init()\nflare.shutdown()\n"
+        backend, fl_ctx, FLModel, FLModelUtils, FLMetaKey = self._run_script(clean_databus, tmp_path, script)
+        try:
+            backend._task_fn_thread.join(timeout=5.0)
+            r0 = backend.execute(
+                AppConstants.TASK_TRAIN, self._train_shareable(FLModel, FLModelUtils, 0), fl_ctx, Signal()
+            )
+            assert r0.get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+        finally:
+            backend.finalize(fl_ctx)

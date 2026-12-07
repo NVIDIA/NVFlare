@@ -96,6 +96,18 @@ class TaskScriptRunner:
         self._original_argv_values = None
         self._task_argv = None
         self._print_redirect_enabled = False
+        self._terminated = False
+        self._clean_exit = False
+        self._exit_reason: Optional[str] = None
+
+    @property
+    def exited_cleanly(self) -> bool:
+        """Whether run() finished via normal return or SystemExit(0 / None)."""
+        return self._terminated and self._clean_exit
+
+    @property
+    def exit_reason(self) -> Optional[str]:
+        return self._exit_reason
 
     def run(self):
         """Call the task_fn with any required arguments."""
@@ -104,7 +116,17 @@ class TaskScriptRunner:
             if not self._activate_runtime():
                 return
             runpy.run_path(self.script_full_path, run_name="__main__")
+            self._clean_exit = True
+        except SystemExit as se:
+            if se.code is None or se.code == 0:
+                self._clean_exit = True
+            else:
+                self._clean_exit = False
+                self._exit_reason = f"script exited with code {se.code!r}"
+            raise
         except ImportError as ie:
+            self._clean_exit = False
+            self._exit_reason = f"script import error: {ie}"
             msg = "attempted relative import with no known parent package"
             if ie.msg == msg:
                 xs = [p for p in sys.path if self.script_full_path.startswith(p)]
@@ -115,12 +137,19 @@ class TaskScriptRunner:
             else:
                 raise ie
         except Exception as e:
+            self._clean_exit = False
+            self._exit_reason = f"script raised {type(e).__name__}: {e}"
             msg = traceback.format_exc()
             self.logger.error(msg)
             self.logger.error("fire abort event")
             self.event_manager.fire_event(TOPIC_ABORT, f"'{self.script_full_path}' is aborted, {msg}")
             raise e
+        except BaseException as be:
+            self._clean_exit = False
+            self._exit_reason = f"script terminated with {type(be).__name__}"
+            raise
         finally:
+            self._terminated = True
             self.release_runtime()
 
     def _activate_runtime(self) -> bool:
