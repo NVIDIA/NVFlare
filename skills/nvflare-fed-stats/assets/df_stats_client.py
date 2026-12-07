@@ -14,8 +14,8 @@ Adapt this template when generating the client:
   missing-value handling), and report imputation because it affects statistics;
 - return one DataFrame per dataset name (for example ``train`` and ``test``);
   the data-first default is one entry;
-- parameterize the data location by site identity; do not hardcode one
-  site's absolute path;
+- preserve the site boundary when adapting the loader. Read regular files
+  beneath the site's directory and apply the inspector's symlink exclusions;
 - do not port statistic computations from any script: ``DFStatisticsCore``
   computes every supported statistic from the returned DataFrames;
 - return the DataFrame as loaded, including non-numeric columns: the
@@ -23,6 +23,7 @@ Adapt this template when generating the client:
   columns here.
 """
 
+from pathlib import Path
 from typing import Dict, Optional
 
 import pandas as pd
@@ -36,7 +37,7 @@ class TabularStatistics(DFStatisticsCore):
         """Local statistics generator for tabular data.
 
         Args:
-            filename: per-site data file name under the site's data directory.
+            filename: relative path to a regular CSV within the site's data directory.
             data_root_dir: root directory holding one subdirectory per site.
         """
         super().__init__()
@@ -46,7 +47,25 @@ class TabularStatistics(DFStatisticsCore):
 
     def load_data(self, fl_ctx: FLContext) -> Dict[str, pd.DataFrame]:
         site_name = fl_ctx.get_identity_name()
-        data_path = f"{self.data_root_dir}/{site_name}/{self.filename}"
+        if not site_name or site_name in (".", "..") or Path(site_name).name != site_name:
+            raise ValueError(f"Invalid site name {site_name!r}")
+
+        data_root = Path(self.data_root_dir).expanduser()
+        if data_root.is_symlink():
+            raise ValueError("Tabular data root must be a non-symlink directory")
+        site_dir = data_root.resolve() / site_name
+        if site_dir.is_symlink() or site_dir.resolve() != site_dir or not site_dir.is_dir():
+            raise ValueError(f"Tabular site {site_name!r} must be a non-symlink directory under the data root")
+
+        relative_file = Path(self.filename)
+        if relative_file.anchor or ".." in relative_file.parts:
+            raise ValueError(f"CSV {self.filename!r} must be relative to site {site_name!r}")
+        data_path = site_dir / relative_file
+        if data_path.is_symlink() or data_path.resolve() != data_path:
+            raise ValueError(f"CSV {self.filename!r} must resolve within site {site_name!r} without symlinks")
+        if not data_path.is_file():
+            raise FileNotFoundError(f"CSV {self.filename!r} must be a regular file in site {site_name!r}")
+
         self.log_info(fl_ctx, f"loading data for site {site_name}")
 
         # ADAPTATION POINT: adapt source loading or cleaning only when the
