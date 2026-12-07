@@ -3408,3 +3408,86 @@ def test_step_sync_global_model_validation_excludes_model_pruning():
     assert "fc.weight" in fake.sent[0].params
     assert "fc.weight" in fake.sent[1].params
     assert hasattr(module.fc, "weight_orig")
+
+
+@pytest.mark.parametrize(
+    ("local_logs_metric", "rank_zero_has_metrics"),
+    [
+        (True, True),
+        (False, True),
+    ],
+    ids=["rank-zero-with-metric", "non-root-rank-empty-metrics"],
+)
+def test_step_sync_global_model_validation_allows_empty_non_root_metrics_when_rank_zero_has_metrics(
+    local_logs_metric, rank_zero_has_metrics
+):
+    from unittest.mock import PropertyMock
+
+    class _ConditionalValNet(RecordingNet):
+        def validation_step(self, batch, batch_idx):
+            if local_logs_metric:
+                super().validation_step(batch, batch_idx)
+
+    fake = _FakeFlare(_train_tasks(1))
+    broadcast_calls = []
+
+    with _flare(fake, config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(max_epochs=1, check_val_every_n_epoch=None, val_check_interval=100)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        orig_broadcast = trainer.strategy.broadcast
+
+        def _broadcast(obj, src=0):
+            if trainer.validating:
+                broadcast_calls.append((obj, src))
+                return rank_zero_has_metrics
+            return orig_broadcast(obj, src=src)
+
+        with (
+            patch.object(type(trainer), "world_size", new_callable=PropertyMock, return_value=2),
+            patch.object(trainer.strategy, "broadcast", side_effect=_broadcast),
+        ):
+            trainer.fit(_ConditionalValNet(), train_dataloaders=_loader(4), val_dataloaders=_loader(2))
+
+    assert broadcast_calls == [(local_logs_metric, 0)]
+    assert fake.steps() == [2]
+    if local_logs_metric:
+        assert "val_loss" in fake.sent[0].metrics
+    else:
+        assert fake.sent[0].metrics == {}
+
+
+@pytest.mark.parametrize(
+    "local_logs_metric",
+    [False, True],
+    ids=["rank-zero-empty-metrics", "non-root-rank-with-metrics"],
+)
+def test_step_sync_global_model_validation_raises_on_all_ranks_when_rank_zero_has_no_metrics(local_logs_metric):
+    from unittest.mock import PropertyMock
+
+    class _ConditionalValNet(RecordingNet):
+        def validation_step(self, batch, batch_idx):
+            if local_logs_metric:
+                super().validation_step(batch, batch_idx)
+
+    fake = _FakeFlare(_train_tasks(1))
+    broadcast_calls = []
+
+    with _flare(fake, config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(max_epochs=1, check_val_every_n_epoch=None, val_check_interval=100)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        orig_broadcast = trainer.strategy.broadcast
+
+        def _broadcast(obj, src=0):
+            if trainer.validating:
+                broadcast_calls.append((obj, src))
+                return False
+            return orig_broadcast(obj, src=src)
+
+        with (
+            patch.object(type(trainer), "world_size", new_callable=PropertyMock, return_value=2),
+            patch.object(trainer.strategy, "broadcast", side_effect=_broadcast),
+            pytest.raises(RuntimeError, match="produced no epoch-level validation metrics"),
+        ):
+            trainer.fit(_ConditionalValNet(), train_dataloaders=_loader(4), val_dataloaders=_loader(2))
+
+    assert broadcast_calls == [(local_logs_metric, 0)]

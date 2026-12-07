@@ -732,7 +732,11 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
                             if callable(shutdown):
                                 shutdown()
         metrics = dict(connector.callback_metrics)
-        if not metrics:
+        has_metrics = bool(metrics)
+        world_size = getattr(trainer, "world_size", 1)
+        if isinstance(world_size, int) and world_size > 1:
+            has_metrics = bool(trainer.strategy.broadcast(has_metrics, src=0))
+        if not has_metrics:
             raise RuntimeError(
                 "train_with_evaluation with sync_every_n_steps validates the received global model at each sync, "
                 "but that validation produced no epoch-level validation metrics. Pass val_dataloaders with at least "

@@ -334,7 +334,10 @@ callback raises `RuntimeError` at the first sync.
 Under DDP every rank runs the validation at the same point (each rank loads the global model there): with
 `self.log(..., sync_dist=True)` the loop all-reduces, and a rank-0-only run hangs. Rank 0 sends the synced metrics.
 
-Cost: one blocking validation pass per sync, equal to an in-fit validation pass. It relies on private Lightning
+Cost: one blocking validation pass per sync, equal to an in-fit validation pass. When the validation `DataLoader`
+uses `persistent_workers=True` (`num_workers > 0`), each sync also pays worker-pool startup and teardown for the
+temporary global-evaluation pool, and the scheduled validation workers can stay resident while that temporary pool
+runs, increasing peak host memory during the overlap. It relies on private Lightning
 attributes (`_logger_connector._callback_metrics`, `_logged_metrics`, `_progress_bar_metrics`, `_first_loop_iter`,
 `_current_fx`, `log_metrics`, `trainer._last_val_time`, `val_loop._data_source`, `_has_run`,
 `_seen_batches_per_dataloader`); a unit test fails when a Lightning upgrade drops one of them.

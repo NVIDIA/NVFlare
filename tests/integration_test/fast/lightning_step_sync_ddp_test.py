@@ -95,7 +95,7 @@ def _val_loss_over_all_samples(round_idx, num_samples):
     return torch.nn.functional.cross_entropy(logits, torch.arange(num_samples) % 2).item()
 
 
-def _worker(rank, port, result_queue, accelerator, num_samples, train_with_evaluation=False):
+def _worker(rank, port, result_queue, accelerator, num_samples, train_with_evaluation=False, rank_zero_only=False):
     import torch.nn.functional as F
     from pytorch_lightning.plugins.environments import LightningEnvironment
     from pytorch_lightning.strategies import DDPStrategy
@@ -119,7 +119,12 @@ def _worker(rank, port, result_queue, accelerator, num_samples, train_with_evalu
 
         def validation_step(self, batch, batch_idx):
             inputs, labels = batch
-            self.log("val_loss", F.cross_entropy(self.fc(inputs), labels), sync_dist=True)
+            self.log(
+                "val_loss",
+                F.cross_entropy(self.fc(inputs), labels),
+                rank_zero_only=rank_zero_only,
+                sync_dist=not rank_zero_only,
+            )
 
         def on_validation_end(self):
             self.validated += 1
@@ -185,7 +190,7 @@ def _worker(rank, port, result_queue, accelerator, num_samples, train_with_evalu
         result_queue.put({"rank": rank, "ok": False, "error": repr(e)})
 
 
-def _run_workers(accelerator, num_samples, train_with_evaluation=False):
+def _run_workers(accelerator, num_samples, train_with_evaluation=False, rank_zero_only=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -193,7 +198,10 @@ def _run_workers(accelerator, num_samples, train_with_evaluation=False):
     ctx = torch.multiprocessing.get_context("spawn")
     result_queue = ctx.Queue()
     procs = [
-        ctx.Process(target=_worker, args=(rank, port, result_queue, accelerator, num_samples, train_with_evaluation))
+        ctx.Process(
+            target=_worker,
+            args=(rank, port, result_queue, accelerator, num_samples, train_with_evaluation, rank_zero_only),
+        )
         for rank in range(2)
     ]
     try:
@@ -253,3 +261,14 @@ def test_step_sync_under_ddp_validates_each_global_model_on_all_ranks(accelerato
     assert rank0["validated"] == rank1["validated"] == 5
     assert rank0["seen"] == rank1["seen"]
     assert [rank0["seen"][0][1], rank0["seen"][2][1]] == [0.0, 1.0]
+
+
+@pytest.mark.skipif(running_under_xdist, reason="nested torch.multiprocessing DDP tests are unstable under xdist")
+@pytest.mark.skipif(not gloo_available, reason="torch.distributed gloo is required")
+def test_step_sync_under_ddp_allows_rank_zero_only_global_validation():
+    rank0, rank1 = _run_workers("cpu", num_samples=8, train_with_evaluation=True, rank_zero_only=True)
+
+    assert rank0["global_step"] == rank1["global_step"] == 4
+    assert rank0["sent_steps"] == [2, 2, "metrics"]
+    assert all("val_loss" in metrics for metrics in rank0["sent_metrics"])
+    assert rank0["validated"] == rank1["validated"] == 5
