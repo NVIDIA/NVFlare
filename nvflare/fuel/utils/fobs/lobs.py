@@ -100,16 +100,16 @@ def dump_to_stream(obj: Any, stream: BinaryIO, max_value_size=None, fobs_ctx: Op
 
     datums = mgr.get_datums()
     for datum_id, datum in datums.items():
-        if datum.datum_type == DatumType.TEXT:
+        if datum.datum_type is DatumType.TEXT:
             # text representation is platform specific.
             # we convert it to utf-8 based bytes, which is platform independent.
             data_bytes = datum.value.encode("utf-8")
             _write_datum_header(stream, MARKER_DATUM_TEXT, datum.dot, datum_id, len(data_bytes))
             stream.write(data_bytes)
-        elif datum.datum_type == DatumType.BLOB:
+        elif datum.datum_type is DatumType.BLOB:
             _write_datum_header(stream, MARKER_DATUM_BLOB, datum.dot, datum_id, len(datum.value))
             stream.write(datum.value)
-        else:
+        elif datum.datum_type is DatumType.FILE:
             # file type:
             file_path = datum.value
             if not os.path.exists(file_path):
@@ -126,6 +126,8 @@ def dump_to_stream(obj: Any, stream: BinaryIO, max_value_size=None, fobs_ctx: Op
                     if not bytes_read:
                         break
                     stream.write(bytes_read)
+        else:
+            raise ValueError("Invalid datum type")
 
 
 def _get_datum_id(stream: BinaryIO, header: _Header):
