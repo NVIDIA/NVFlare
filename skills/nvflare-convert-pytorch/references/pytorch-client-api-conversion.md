@@ -170,7 +170,6 @@ it.
 
 ## Job Pattern Reference
 
-Before creating or updating `job.py`, load `recipe-selection.md` for a
-non-FedAvg recipe or when `recipe show` lacks required execution-mode details.
-Use the shared construction reference for standard FedAvg. Do not assume
-NVFLARE repository examples are available in the user's environment.
+Load `recipe-selection.md` before creating or updating `job.py` so the selected
+recipe matches the user's requested FL workflow. Do not assume NVFLARE
+repository examples are available in the user's environment.

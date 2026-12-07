@@ -148,8 +148,8 @@ reaches the applicable phase, and stop at the first failure.
   unconditional full-state equality assertion and then recover by excluding
   newly initialized keys after it fails.
 - Require exact full-model key agreement after any documented prefix
-  transformation. For PEFT or auxiliary trainable models, run the adapter and
-  ownership checks in `huggingface-state-and-distributed.md`.
+  transformation. For PEFT or auxiliary trainable models, load
+  `huggingface-state-and-distributed.md` and run its adapter/ownership checks.
 - Confirm tensor-native exchange only when selected by the capability profile.
 
 ## Standard Execution Checks
@@ -177,8 +177,8 @@ reaches the applicable phase, and stop at the first failure.
   blocker. Do not retry the same payload with guessed concurrency settings, and
   make at most one expensive real-model retry.
 - For non-default checkpoint/restore behavior, PEFT, auxiliary trainable
-  models, or DDP, run the applicable checks from the state and distributed
-  reference used during conversion.
+  models, or DDP, load `huggingface-state-and-distributed.md` and run only its
+  applicable checks.
 - Do not report DDP validated from a single-process or rank-zero-only
   simulation. A DDP validation claim requires a two-process `torchrun` case in
   which each process records its launcher rank and product-resolved Client API

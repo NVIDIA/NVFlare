@@ -64,14 +64,11 @@ statistic_configs = {
 
 ## Histogram Range And Bins
 
-- Choose the histogram range based on the values the loader returns. Use the
-  sampled `pixel_depth` and loader behavior as evidence. Common ranges are
-  `[0, 2]` for binary grayscale, `[0, 256]` for 8-bit grayscale (including
-  converted color images), `[0, 65536]` for unsigned 16-bit grayscale, and
-  `[0, 1]` for normalized floats. For signed integers of one dtype, use that
-  dtype's range. For mixed depths or unnormalized floats, establish a common
-  range from the format, designated settings, or user input before running.
-  Report the chosen range and honor a range the user provides or designates.
+- The intensity range comes from the pixel dtype/bit depth, which is
+  legitimate static evidence: `[0, 256]` for 8-bit, `[0, 65536]` for
+  16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
+  `pixel_depth` and state the choice. Use an explicit user range or a range
+  from settings designated for that purpose when supplied.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count
@@ -83,9 +80,8 @@ statistic_configs = {
 
 - pandas is NOT an image-path dependency: probing it on an image run only
   creates dependency noise. The image path needs numpy plus a loader.
-- Pillow is the template loader for PNG/JPEG/BMP/TIFF. It preserves grayscale
-  intensities, including binary 0/1, 16-bit, integer, and float values.
-  Color images use 8-bit grayscale conversion. State the loader policy in the
+- PIL (Pillow) covers PNG/JPEG/BMP/TIFF and is the template default, with
+  grayscale conversion before histogramming — state that policy in the
   report; per-channel statistics are not supported in this version.
 - DICOM requires `pydicom` (or MONAI's ITK reader); NIfTI requires
   `nibabel`. Preflight the import for the format actually present before
@@ -120,7 +116,7 @@ The statistics rungs:
   probe the actual JSON shapes before parsing (ephemeral commands only).
 - **Parity (harness-owned, not performed by the skill)** — for offline
   verification: recompute one site's histogram independently (same
-  loader and intensity policy, same bins/range) and compare bin
+  loader, same grayscale conversion, same bins/range) and compare bin
   counts exactly; `Global` histogram bins equal the element-wise sum of
   the site bins, and `Global` count the sum of site counts.
 - **Failure reporting** — nonzero `failure_count` at a site is a data-quality

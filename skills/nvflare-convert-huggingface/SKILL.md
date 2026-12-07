@@ -86,10 +86,7 @@ Use `run_script()` only during the validation phase after loading `references/hu
    sites genuinely differ. Load
    `../nvflare-shared/references/pytorch-family-recipe-selection.md` only for
    ambiguous, evaluation-only, or non-FedAvg requests.
-5. Convert with `references/huggingface-conversion.md`. When inspection finds
-   PEFT, DDP, checkpoint or restore overrides, auxiliary trainable models, or
-   other non-default patch settings, read `references/huggingface-state-and-distributed.md`
-   before adapting the client and server templates. Then adapt
+5. Convert with `references/huggingface-conversion.md` and adapt
    `assets/client_with_eval.py` rather than drafting a new round loop. Preserve
    model, tokenizer/processor, datasets, collator, Trainer arguments,
    callbacks, and metrics. Apply the step-1 data-location rules to the client's
@@ -123,7 +120,10 @@ Use `run_script()` only during the validation phase after loading `references/hu
    inspect a local target's materialized evidence after its run. Apply only the
    standard HF Trainer checks and stop at the first failed rung. Review and exercise
    the maintained assets directly; do not inspect NVFLARE implementation source,
-   improvise Recipe API probes, or write one-off AST programs to re-prove them.
+   improvise Recipe API probes, or write one-off AST programs to re-prove them. Use
+   `references/huggingface-state-and-distributed.md`
+   only when inspection found PEFT, DDP, checkpoint/restore overrides,
+   auxiliary trainable models, or another non-default patch setting.
 8. Report the recipe, source facts, parameter scope, data partition, changed
    files, validation status, and exact artifact paths. When validation produces
    metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`
@@ -137,7 +137,9 @@ Use `run_script()` only during the validation phase after loading `references/hu
   second copy of the global model.
 - Must follow the Client API initialization and conditional rank contract in
   `../nvflare-shared/references/conversion-common.md`. Keep the generated client
-  rankless. The public Client API owns distributed-rank resolution and rejection.
+  rankless; the public Client API owns distributed-rank resolution and
+  rejection. Load `references/huggingface-state-and-distributed.md` only for a
+  distributed multi-process source path.
 - Must preserve source evaluation. When per-round global-model evaluation is
   required, call `trainer.evaluate()` before `trainer.train()` on every rank.
   Do not invent `compute_metrics`, label mappings, averaging denominators, or
@@ -163,9 +165,8 @@ Use `run_script()` only during the validation phase after loading `references/hu
   state required by the algorithm.
 - Must preserve model constructor values needed on both server and clients per
   `../nvflare-shared/references/pytorch-model-exchange.md` (State-Dict
-  Compatibility). If required values are missing, ask which values to use in an
-  interactive session. In unattended mode, report the missing values and stop
-  before constructing the recipe.
+  Compatibility). Ask one semantic question or fail closed when required values
+  are not statically available.
 - Must patch only one Trainer per Python process. Preserve a single Trainer
   lifecycle across rounds when `restore_state=True`.
 - Must use a positive `TrainingArguments.max_steps` budget for a length-less

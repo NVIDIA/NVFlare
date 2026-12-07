@@ -64,8 +64,13 @@ active simulation. This framework-neutral rule applies to every converter that
 loads this reference. The final validation must finish in the same step before
 you report success.
 
-Wait for the final process to exit and collect its terminal artifacts in the
-same turn. Record the exit code before reporting the validation result.
+Prefer foreground execution for the final run. Do not depend on a background
+task notifying you after your final answer: in a non-interactive run the task
+ends with your final message, so a backgrounded run can be killed before it
+finishes and before metrics are written. If you do background a run, you must
+poll for the terminal artifact within the same turn, record the exit code, and
+confirm completion before reporting success — never finalize on a still-running
+or "will be notified" basis.
 
 Required success evidence is process exit code 0, terminal FL evidence such as
 the server log reaching a Finished state, and workflow-native metric evidence.
