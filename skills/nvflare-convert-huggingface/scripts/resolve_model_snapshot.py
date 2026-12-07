@@ -18,13 +18,15 @@
 The CLI checks local model or dataset paths and cached Hub repositories.
 With --allow-download, it can send the repository ID, type, and revision to
 the configured Hugging Face Hub. It never sends a Hub token, local source
-root, or cache directory.
+root, or cache directory. HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE each
+disable downloads and metadata lookups when enabled.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
@@ -106,10 +108,17 @@ def resolve_model_snapshot(
     if source_root is not None:
         raise ValueError("source_root can only be used with source='local'")
     if allow_download:
+        if revision is not None and not _COMMIT_SHA_RE.fullmatch(revision):
+            raise ValueError("authorized Hub downloads require a 40-character commit SHA revision")
+        if any(
+            os.environ.get(name, "").strip().upper() in {"1", "ON", "YES", "TRUE"}
+            for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+        ):
+            raise ValueError(
+                "--allow-download is blocked by Hugging Face offline mode (HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE)"
+            )
         if revision is None:
             revision = _resolve_hub_revision(identifier, repo_type)
-        elif not _COMMIT_SHA_RE.fullmatch(revision):
-            raise ValueError("authorized Hub downloads require a 40-character commit SHA revision")
 
     snapshot_download, local_entry_not_found = _load_huggingface_hub()
     try:
