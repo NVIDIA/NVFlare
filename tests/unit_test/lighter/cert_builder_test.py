@@ -106,6 +106,22 @@ def test_certificate_state_is_private_on_first_and_repeat_provision(tmp_path):
     assert cert_file.read_bytes() == original_state
 
 
+def test_provision_without_cert_builder_preserves_shared_state(tmp_path):
+    project = _make_project()
+    state_dir = tmp_path / project.name / "state"
+    state_dir.mkdir(parents=True)
+    state_dir.chmod(0o750)
+    custom_file = state_dir / "builder-state"
+    custom_file.write_text("custom state")
+
+    ctx = Provisioner(str(tmp_path), [WorkspaceBuilder()]).provision(project)
+
+    assert ctx[CtxKey.PROVISION_SUCCESS], ctx.get_errors()
+    assert not ctx.get_warnings()
+    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o750
+    assert list(state_dir.iterdir()) == [custom_file]
+
+
 def test_new_private_keys_are_hidden_from_existing_state_readers(tmp_path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
@@ -171,6 +187,34 @@ def test_certificate_state_permission_error_identifies_owner_and_path(tmp_path):
         _CertState(str(tmp_path))
     assert exc.value.errno == errno.EPERM
     assert exc.value.filename == str(cert_file)
+
+
+@pytest.mark.parametrize("foreign_entry", ["directory", "file"])
+def test_signing_rejects_foreign_owner_before_changing_permissions(tmp_path, foreign_entry):
+    cert_file = tmp_path / "cert.json"
+    cert_file.write_text("{}")
+    tmp_path.chmod(0o750)
+    cert_file.chmod(0o640)
+    foreign_path = tmp_path if foreign_entry == "directory" else cert_file
+    foreign_inode = foreign_path.stat().st_ino
+    fstat, stat_path = os.fstat, os.stat
+
+    def foreign_owner(info):
+        if info.st_ino != foreign_inode:
+            return info
+        fields = list(info)
+        fields[stat.ST_UID] = os.geteuid() + 1
+        return os.stat_result(fields)
+
+    with (
+        patch("os.fstat", side_effect=lambda fd: foreign_owner(fstat(fd))),
+        patch("os.stat", side_effect=lambda *args, **kwargs: foreign_owner(stat_path(*args, **kwargs))),
+        pytest.raises(PermissionError, match="owner") as exc,
+    ):
+        _CertState(str(tmp_path))
+    assert exc.value.filename == str(foreign_path)
+    assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o750
+    assert stat.S_IMODE(cert_file.stat().st_mode) == 0o640
 
 
 def test_certificate_state_rejects_unenforced_owner_only_permissions(tmp_path):

@@ -36,8 +36,10 @@ class ProvisionContext(dict):
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
         os.makedirs(wip_dir, exist_ok=True)
+        self.state_dir_created = False
         with suppress(FileExistsError):
             os.mkdir(state_dir, mode=0o700)
+            self.state_dir_created = True
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project

@@ -173,11 +173,17 @@ def serialize_cert(cert):
     return cert.public_bytes(serialization.Encoding.PEM)
 
 
+def _check_state_owner(info: os.stat_result, path: str):
+    if info.st_uid != os.geteuid():
+        raise PermissionError(errno.EPERM, "Run provisioning as the owner of the certificate state", path)
+
+
 def _restrict_to_owner(fd: int, mode: int, path: str):
+    _check_state_owner(os.fstat(fd), path)
     try:
         os.fchmod(fd, mode)
     except PermissionError as exc:
-        raise PermissionError(exc.errno, "Run provisioning as the owner of the certificate state", path) from exc
+        raise PermissionError(exc.errno, "Could not set owner-only certificate state permissions", path) from exc
     if sys.platform == "darwin":
         # macOS can grant access through inherited ACL entries regardless of the mode bits.
         libc = ctypes.CDLL(None, use_errno=True)
@@ -201,16 +207,26 @@ def _restrict_to_owner(fd: int, mode: int, path: str):
 
 
 @contextmanager
-def open_cert_state_file(state_dir: str, *, write: bool = False):
+def open_cert_state_file(state_dir: str, *, write: bool = False, secure_empty_dir: bool = True):
     """Yield the existing file or None for a read. A successful write atomically replaces the saved state."""
     dir_fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        filename = "cert.json"
+        cert_path = os.path.join(state_dir, filename)
+        # Check existing state before changing its directory. Recheck the descriptor after opening it.
+        try:
+            info = os.stat(filename, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not write and not secure_empty_dir:
+                yield None
+                return
+        else:
+            _check_state_owner(info, cert_path)
         _restrict_to_owner(dir_fd, 0o700, state_dir)
 
         def opener(name, flags):
             return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
 
-        filename = "cert.json"
         try:
             saved = open(filename, opener=opener)
         except FileNotFoundError:
@@ -220,7 +236,7 @@ def open_cert_state_file(state_dir: str, *, write: bool = False):
                 info = os.fstat(state.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise OSError("certificate state must be a regular file with a single link")
-                _restrict_to_owner(state.fileno(), 0o600, os.path.join(state_dir, filename))
+                _restrict_to_owner(state.fileno(), 0o600, cert_path)
             if not write:
                 yield state
                 return

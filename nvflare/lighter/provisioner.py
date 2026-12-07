@@ -136,7 +136,7 @@ class Provisioner:
                 state_dir = ctx.get_state_dir()
                 try:
                     # Repair ordinary legacy state without loading unused signing keys.
-                    with open_cert_state_file(state_dir):
+                    with open_cert_state_file(state_dir, secure_empty_dir=ctx.state_dir_created):
                         pass
                 except OSError as exc:
                     ctx.warning(f"Could not secure unused certificate state in {state_dir}: {exc}")
