@@ -160,7 +160,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ ubuntu-22.04, ubuntu-24.04 ]
-        python-version: [ "3.10", "3.11", "3.12", "3.13", "3.14", "3.15" ]
+        python-version: [ "3.11", "3.12", "3.13", "3.14", "3.15" ]
     steps:
       - name: Require successful CI selection
         shell: bash
@@ -274,10 +274,10 @@ jobs:
             test_command: python3 -m py_compile examples/hello-world/hello-huggingface/client.py examples/hello-world/hello-huggingface/model.py examples/hello-world/hello-huggingface/prepare_data.py examples/hello-world/hello-huggingface/job.py && python3 examples/hello-world/hello-huggingface/client.py --help && python3 examples/hello-world/hello-huggingface/prepare_data.py --help && python3 examples/hello-world/hello-huggingface/job.py --help && python3 -m pytest -q tests/unit_test/app_opt/hf/real_trl_contract_test.py
     steps:
       - uses: actions/checkout@v4
-      - name: Set up Python 3.10
+      - name: Set up Python 3.11
         uses: actions/setup-python@v6
         with:
-          python-version: "3.10"
+          python-version: "3.11"
       - name: Install uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:

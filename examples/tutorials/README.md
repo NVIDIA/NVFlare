@@ -20,7 +20,7 @@ Looking for something else?
 ## Setup
 
 1. Create a virtual environment and install NVFLARE following the
-   [example root README](../README.md). Supported Python: 3.10 or later.
+   [example root README](../README.md). Use Python 3.11–3.15 for FLARE 2.10.
 2. Install and start JupyterLab from this directory, then open a notebook in
    a fresh kernel. Follow each section's prerequisites before running it;
    optional Docker, HE, and production sections need additional setup.

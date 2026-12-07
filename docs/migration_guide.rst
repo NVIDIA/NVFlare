@@ -27,6 +27,12 @@ Verify with ``nvflare system version``. Leftover 2.9 peers are rejected before
 endpoint attachment and cannot replace a 2.10 connection. This procedure
 includes a server outage and does not resume running jobs across the upgrade.
 
+Python Version
+--------------
+
+FLARE 2.10 supports Python 3.11 through 3.15. Create new virtual environments and
+rebuild any FLARE container images that use Python 3.10 before upgrading.
+
 MLflow Tracking Backend by Study
 --------------------------------
 
