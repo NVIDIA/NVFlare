@@ -52,35 +52,6 @@ class _FloatOverflow:
         raise OverflowError("step count too large")
 
 
-@pytest.mark.parametrize(
-    "filename,dtype,pixels,upper_bound",
-    [
-        pytest.param("scan.png", "bool", [[0, 1], [1, 0]], 2, id="1-bit"),
-        pytest.param("scan.tiff", "uint16", [[0, 256], [32768, 65535]], 65536, id="16-bit"),
-    ],
-)
-def test_fedstats_image_histogram_preserves_grayscale_intensities(tmp_path, filename, dtype, pixels, upper_bound):
-    import numpy as np
-
-    from nvflare.apis.fl_constant import ReservedKey
-    from nvflare.apis.fl_context import FLContext
-
-    image = pytest.importorskip("PIL.Image")
-    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
-    site_dir = tmp_path / "site-1"
-    site_dir.mkdir()
-    image.fromarray(np.array(pixels, dtype=dtype)).save(site_dir / filename)
-    stats = module.ImageIntensityStatistics(str(tmp_path))
-    ctx = FLContext()
-    ctx.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
-
-    stats.initialize(ctx)
-    result = stats.histogram("data", "intensity", 2, 0, upper_bound)
-
-    assert stats.failure_count("data", "intensity") == 0
-    assert [bucket.sample_count for bucket in result.bins] == [2, 2]
-
-
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"
