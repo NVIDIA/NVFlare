@@ -13,6 +13,9 @@ Review the changes below if your jobs use MLflow, Weights & Biases, or custom
 container streaming. Container streams now support only exact ``dict``,
 ``list``, ``set``, and ``collections.OrderedDict`` values. Convert custom
 container subclasses to one of these types before sending or registration.
+During a rolling upgrade, a receiver rejects an unsupported type from an older
+sender before construction. The retriever then waits for its configured timeout
+because this branch cannot verify the sender's declared origin against its peer.
 See the :github_nvflare_link:`streaming guide
 <examples/advanced/streaming/README.md>` for the supported wire types.
 

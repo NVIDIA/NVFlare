@@ -18,7 +18,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey, ProcessType, ReservedKey
+from nvflare.apis.fl_constant import ReservedKey
 from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.shareable import ReturnCode, Shareable, make_reply
 from nvflare.apis.streaming import StreamableEngine, StreamContextKey
@@ -27,7 +27,7 @@ from nvflare.app_common.streamers.container_streamer import ContainerStreamer
 from nvflare.app_common.streamers.object_retriever import RETRIEVER_TX_ID
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
 from nvflare.fuel.f3.message import Message
-from nvflare.private.aux_runner import AuxMsgTarget, AuxRunner
+from nvflare.private.aux_runner import AuxRunner
 from nvflare.private.fed.client.client_run_manager import ClientRunManager
 from nvflare.private.fed.client.command_agent import CommandAgent
 from nvflare.private.stream_runner import TOPIC_STREAM_ABORT, TOPIC_STREAM_REQUEST, HeaderKey, ObjectStreamer
@@ -124,32 +124,9 @@ def test_retriever_rejects_unsupported_container_at_registration():
     assert retriever.containers["model"] is container
 
 
-@pytest.mark.parametrize(
-    "process_type, custom_route, expected_origin",
-    [
-        (ProcessType.CLIENT_JOB, False, "relay.source.job"),
-        (ProcessType.SERVER_PARENT, False, "relay.source"),
-        (ProcessType.SERVER_PARENT, True, "relay.source.job"),
-    ],
-)
-def test_legacy_container_rejection_completes_only_its_retrieval_from_the_expected_peer(
-    process_type, custom_route, expected_origin
-):
+def test_legacy_container_rejection_leaves_retrieval_pending():
     engine = Mock(spec=ClientRunManager)
-    if custom_route:
-        del engine._get_aux_msg_target
-        engine.get_stream_peer_origin.return_value = expected_origin
-    else:
-        engine._get_aux_msg_target.return_value = AuxMsgTarget("source", "relay.source")
-        engine.get_stream_peer_origin.side_effect = lambda site, ctx: ClientRunManager.get_stream_peer_origin(
-            engine, site, ctx
-        )
-    context_manager = FLContextManager(
-        engine=engine,
-        identity_name="receiver",
-        job_id="job",
-        private_stickers={FLContextKey.PROCESS_TYPE: process_type},
-    )
+    context_manager = FLContextManager(engine=engine, identity_name="receiver", job_id="job")
     engine.new_context.side_effect = context_manager.new_context
     aux = AuxRunner(engine)
     engine.dispatch.side_effect = aux.dispatch
@@ -163,11 +140,10 @@ def test_legacy_container_rejection_completes_only_its_retrieval_from_the_expect
     stream_replies = []
     waiter_ready = []
 
-    def send_legacy_container(origin, stream_id, retrieval_id):
-        # An older sender acknowledges the retrieval and describes its mapping
-        # subclass using the original first-chunk headers.
+    def send_legacy_container(retrieval_id):
+        # An older sender describes a mapping subclass in its first chunk.
         stream_request = Shareable({"ContainerStreamer.entry": ("key", 1), "ContainerStreamer.last": True})
-        stream_request.set_header(HeaderKey.TX_ID, stream_id)
+        stream_request.set_header(HeaderKey.TX_ID, "legacy-stream")
         stream_request.set_header(HeaderKey.SEQ, 0)
         stream_request.set_header(HeaderKey.CHANNEL, retriever.stream_channel)
         stream_request.set_header(HeaderKey.TOPIC, retriever.topic)
@@ -179,10 +155,10 @@ def test_legacy_container_rejection_completes_only_its_retrieval_from_the_expect
                 "ContainerStreamer.size": 1,
             },
         )
-        # The wrong sender also claims to be the expected site in the payload.
         stream_request.set_peer_props({ReservedKey.IDENTITY_NAME: "source"})
         message = Message(
-            {MessageHeaderKey.TOPIC: TOPIC_STREAM_REQUEST, MessageHeaderKey.ORIGIN: origin}, stream_request
+            {MessageHeaderKey.TOPIC: TOPIC_STREAM_REQUEST, MessageHeaderKey.ORIGIN: "relay.source.job"},
+            stream_request,
         )
         stream_replies.append(agent.aux_communication(message).payload.get_return_code())
 
@@ -190,38 +166,35 @@ def test_legacy_container_rejection_completes_only_its_retrieval_from_the_expect
         assert targets == ["source"]
         retrieval_id = request[RETRIEVER_TX_ID]
         waiter = retriever.tx_table[retrieval_id]
-        wrong_origin = "relay.source" if expected_origin.endswith(".job") else "relay.source.job"
-        for origin, stream_id, claimed_retrieval in (
-            (expected_origin, "wrong-request", "different-retrieval"),
-            ("relay.other.job", "wrong-peer", retrieval_id),
-            (wrong_origin, "wrong-process-scope", retrieval_id),
-            (expected_origin, "matching", retrieval_id),
-        ):
-            send_legacy_container(origin, stream_id, claimed_retrieval)
-            waiter_ready.append(waiter.is_set())
+        send_legacy_container(retrieval_id)
+        waiter_ready.append(waiter.is_set())
         return {"source": make_reply(ReturnCode.OK)}
 
     engine.send_aux_request.side_effect = send_aux_request
     try:
         retriever.handle_event(EventType.START_RUN, fl_ctx)
-        result = retriever.retrieve_container("source", fl_ctx, timeout=0.5, name="model")
-        assert result == (ReturnCode.UNSUPPORTED_CONTAINER_TYPE, None)
-        assert waiter_ready == [False, False, False, True]
-        assert stream_replies == [ReturnCode.EXECUTION_EXCEPTION] * 4
+        result = retriever.retrieve_container("source", fl_ctx, timeout=0.01, name="model")
+        assert result == (ReturnCode.TIMEOUT, None)
+        assert waiter_ready == [False]
+        assert stream_replies == [ReturnCode.EXECUTION_EXCEPTION]
         assert not retriever.tx_table
         assert not streamer.tx_table
     finally:
         streamer.shutdown()
 
 
-@pytest.mark.parametrize("route_resolution_fails", [False, True])
-def test_container_retrieval_can_complete_without_origin_resolution(route_resolution_fails):
-    methods = ["send_aux_request", "fire_event"]
-    if route_resolution_fails:
-        methods.append("get_stream_peer_origin")
-    engine = Mock(spec=methods)
-    if route_resolution_fails:
-        engine.get_stream_peer_origin.side_effect = RuntimeError("origin unavailable")
+def test_stream_completion_callback_kwargs_are_forwarded():
+    engine = Mock(spec=StreamableEngine)
+    fl_ctx = FLContextManager(engine=engine).new_context()
+    callback = Mock()
+    ContainerStreamer.register_stream_processing(
+        fl_ctx, "container", "data", stream_done_cb=callback, on_unsupported_type="callback-value"
+    )
+    assert engine.register_stream_processing.call_args.kwargs["on_unsupported_type"] == "callback-value"
+
+
+def test_container_retrieval_can_complete():
+    engine = Mock(spec=["send_aux_request", "fire_event"])
     fl_ctx = FLContextManager(engine=engine, job_id="job").new_context()
     retriever = ContainerRetriever()
 
