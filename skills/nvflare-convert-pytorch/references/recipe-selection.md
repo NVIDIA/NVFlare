@@ -70,13 +70,13 @@ explicit `train_args` values over hard-coded divergent defaults.
 Follow the shared construction reference for `key_metric` capability, exact
 client-metric matching, and lower-is-better metric direction.
 
-Use these portable imports when writing custom Job API code:
+Use the public Job API imports below when writing a custom PyTorch job.
 
-```python
-from nvflare.job_config.api import FedJob
-from nvflare.job_config.script_runner import ScriptRunner
-from nvflare.recipe.sim_env import SimEnv
-```
+| Public import | Role in the converted job |
+| --- | --- |
+| `from nvflare.job_config.api import FedJob` | Define the job and configure its server and clients. |
+| `from nvflare.job_config.script_runner import ScriptRunner` | Package and run the converted Client API training script on each client. |
+| `from nvflare.recipe.sim_env import SimEnv` | Configure the local simulation used to validate the job. |
 
 Do not inspect large NVFLARE modules to recover these imports unless validation
 shows that the installed version differs.

@@ -18,15 +18,12 @@ each site frame with `df.iloc[positions]` or equivalent. Do not apply generic
 array chunking directly to a `DataFrame`; library versions can return chunks
 that no longer behave like data frames.
 
-Make every array passed to an in-place shuffle writable. For label-stratified
-partitioning, derive positional indices from the observed label column and copy
-them before shuffling:
-
-```python
-positions = np.flatnonzero(frame[label_column].to_numpy() == label).copy()
-rng.shuffle(positions)
-site_frame = frame.iloc[positions]
-```
+Make every array passed to an in-place shuffle writable. For a label-stratified
+NVFLARE training split, derive a writable array for each label with
+`positions = np.flatnonzero(frame[label_column].to_numpy() == label).copy()`.
+Shuffle it with the seeded generator (`rng.shuffle(positions)`), distribute
+the shuffled positions across the configured sites, and build each site's
+training frame with `frame.iloc[site_positions]` using its assigned positions.
 
 Do not shuffle a possibly read-only array returned by `Index.to_numpy()`, and do
 not pass positional indices to `DataFrame.loc`.
