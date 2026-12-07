@@ -116,11 +116,14 @@ def _verify_backend(base_url):
     key = os.environ.get("WANDB_API_KEY") or _get_netrc_key(base_url)
     if not key:
         raise ValueError("No W&B API key available for the selected backend")
+    # Match the SDK's default read timeout, allowing a site operator to tune it.
+    # Cap the preflight so a stalled approved backend cannot block initialization indefinitely.
+    read_timeout = min(120, max(1, int(os.environ.get("WANDB_HTTP_TIMEOUT", "20"))))
     response = requests.post(
         f"{base_url}/graphql",
         json={"query": "query { viewer { id } }"},
         auth=("api", key),
-        timeout=(1.0, 1.0),
+        timeout=(5.0, read_timeout),
         allow_redirects=False,
     )
     if response.status_code != 200 or not (response.json().get("data") or {}).get("viewer"):
