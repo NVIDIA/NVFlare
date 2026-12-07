@@ -22,10 +22,11 @@ Adapt this template when generating the client:
   withhold output based on the honest effective count;
 - grayscale conversion is applied before histogramming; state that policy in
   the report (multi-channel per-channel statistics are not supported here);
-- parameterize the data location by site identity; do not hardcode one
-  site's absolute path.
+- parameterize the data location by site identity; use the same regular
+  files within the site for inspection and simulation, skipping symlinks.
 """
 
+import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -58,12 +59,25 @@ class ImageIntensityStatistics(Statistics):
 
     def initialize(self, fl_ctx: FLContext):
         site_name = fl_ctx.get_identity_name()
-        site_dir = Path(self.data_root_dir) / site_name
-        # ADAPTATION POINT: adjust discovery to the site's layout (recursive
-        # globs, a user-designated datalist JSON, or format-specific extensions).
-        self.image_paths = sorted(p for p in site_dir.iterdir() if p.name.lower().endswith(IMAGE_EXTENSIONS))
-        if not self.image_paths:
+        if not site_name or site_name in (".", "..") or Path(site_name).name != site_name:
+            raise ValueError(f"Invalid site name {site_name!r}")
+        data_root = Path(self.data_root_dir).expanduser()
+        if data_root.is_symlink():
+            raise ValueError("Image data root must be a non-symlink directory")
+        site_dir = data_root.resolve() / site_name
+        if site_dir.is_symlink() or site_dir.resolve() != site_dir or not site_dir.is_dir():
+            raise ValueError(f"Image site {site_name!r} must be a non-symlink directory under the data root")
+
+        # Match the inspector's recursive discovery without following links.
+        image_paths = []
+        for directory, _, file_names in os.walk(site_dir, followlinks=False):
+            for name in file_names:
+                path = Path(directory) / name
+                if name.lower().endswith(IMAGE_EXTENSIONS) and not path.is_symlink() and path.is_file():
+                    image_paths.append(path)
+        if not image_paths:
             raise ValueError(f"no image files found under {site_dir}")
+        image_paths.sort()
         # Verify readability up front with the SAME operation the histogram
         # pass uses, so failure_count is correct in the FIRST statistics
         # round (histogramming only happens in round 2, after the server has
@@ -71,15 +85,24 @@ class ImageIntensityStatistics(Statistics):
         # later read: header-only checks miss broken pixel data. Trade-off:
         # every image is decoded twice; for very large datasets an adapted
         # client may relax this and accept round-2-only failure discovery.
-        for path in self.image_paths:
+        failed_paths = set()
+        for path in image_paths:
             try:
-                self._load_image(path)
+                self._read_image(path)
             except Exception:
-                self.failed_paths.add(path)
+                failed_paths.add(path)
+        self.image_paths = image_paths
+        self.failed_paths = failed_paths
         self.log_info(
             fl_ctx,
             f"site {site_name}: {len(self.image_paths)} image files, {len(self.failed_paths)} unreadable",
         )
+
+    def _read_image(self, path: Path) -> np.ndarray:
+        # Check again before decoding in case a file or directory was replaced.
+        if path.is_symlink() or path.resolve() != path or not path.is_file():
+            raise ValueError("Image must remain a non-symlink regular file under its site directory")
+        return self._load_image(path)
 
     @staticmethod
     def _load_image(path: Path) -> np.ndarray:
@@ -108,7 +131,7 @@ class ImageIntensityStatistics(Statistics):
             if path in self.failed_paths:
                 continue  # known-bad since initialize(); do not decode again
             try:
-                arr = self._load_image(path)
+                arr = self._read_image(path)
                 counts, edges = np.histogram(arr, bins=num_of_bins, range=(global_min_value, global_max_value))
                 totals += counts
             except Exception:
