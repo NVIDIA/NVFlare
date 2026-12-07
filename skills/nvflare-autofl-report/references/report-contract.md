@@ -195,7 +195,12 @@ Each refresh records both the existing and staged plots until it finishes, so
 an interrupted export can be retried with the same paths. If someone replaces
 the PNG, or a custom export has an older summary without a file receipt, choose
 a fresh plot filename. The campaign runner's own progress path can still be
-refreshed using its recorded settings.
+refreshed using its recorded settings. After copying or moving a campaign,
+the helper recognizes the runner plot and previous Markdown and JSON reports
+at their original positions within the copied directory. Use fresh destinations
+for exports that were stored outside that directory. If copying changed the
+file identity of a report-generated runner plot, the report can still display
+the copy when its checksum matches. Use a fresh plot filename to render it again.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in
