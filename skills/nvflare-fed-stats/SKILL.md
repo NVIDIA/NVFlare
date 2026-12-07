@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Build and validate NVFLARE FedStatsRecipe jobs with separate tabular and image client templates. Run local simulations that read per-site data and write aggregate statistics, workspaces, and logs. Use the request or designated settings to select statistics. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
+description: "Guide creation and validation of NVFLARE FedStatsRecipe jobs. Includes separate CSV data-loading and image histogram client templates. Examples show statistics configuration and local simulation that reads per-site data and writes aggregate statistics, workspaces, and logs. Use the request or designated settings to select statistics. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

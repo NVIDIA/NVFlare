@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Convert Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE with flare.patch(trainer), a runnable local FedAvg simulation, and job export. Includes an offline-first model and dataset snapshot CLI with user-approved anonymous Hub downloads. Use when the request names Hugging Face or preliminary source inspection identifies one Hugging Face owner. Excludes manual PyTorch, Lightning, inference, deployment, and experiments."
+description: "Guide NVFLARE conversion of Hugging Face Transformers Trainer or TRL SFTTrainer training. Includes a flare.patch(trainer) client template, a server-model template, and a runnable FedAvg job for local simulation and export. A standalone model and dataset snapshot CLI defaults to local paths or cache. With user approval, it can query the Hub anonymously and cache commit-pinned snapshots. Use when the request names Hugging Face or preliminary source inspection identifies one Hugging Face owner. Excludes manual PyTorch, Lightning, inference, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
