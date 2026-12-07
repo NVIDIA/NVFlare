@@ -10,7 +10,7 @@ from the :ref:`fl_introduction` and have reviewed the :ref:`flare_overview` to u
 
 Prerequisites
 =============
-- Python 3.10+ (tested through Python 3.14, including Python 3.13)
+- Python 3.10 through 3.15
 - pip
 - Git
 
@@ -91,8 +91,7 @@ NVFlare provides several optional dependency groups that you can install based o
 
   .. note::
 
-     ``nvflare[HE]`` currently supports Python 3.10-3.13.
-     On Python 3.14, ``tenseal`` is not available yet, so the HE extra is not installed.
+     ``nvflare[HE]`` installs TenSEAL on Python 3.10 through 3.13.
 
 * **PSI** - Private Set Intersection support:
 
@@ -102,8 +101,7 @@ NVFlare provides several optional dependency groups that you can install based o
 
   .. note::
 
-     ``nvflare[PSI]`` currently supports Python 3.10-3.13.
-     On Python 3.14, ``openmined.psi`` is not available yet, so the PSI extra is not installed.
+     ``nvflare[PSI]`` installs ``openmined.psi`` on Python 3.10 through 3.13.
 
 * **PT** - PyTorch support:
 
