@@ -3,6 +3,10 @@
 
 """Standard Hugging Face Trainer FedAvg job template.
 
+Running the adapted job executes local federated training in a simulator
+workspace with logs and results. It temporarily uses the job directory as its
+working directory and restores the original directory afterward.
+
 Copy this file beside ``client.py``, ``server_model.py``, and packaged
 project-local modules such as ``model.py``. Adapt the client argument names and
 capability-gated recipe options to the source project. Use

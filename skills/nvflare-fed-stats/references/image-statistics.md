@@ -17,8 +17,9 @@ discovery extensions and swap `_load_image` for the preflighted loader.
 Select the image/tabular path from `dataset.modality` rather than re-deriving
 it; `counts_approximate:
 true` means the walk hit its file limit — verify site counts directly
-before bin-cap decisions. Datalist-JSON layouts may return `dataset: null`;
-read the datalist as declared layout evidence in that case. Companion tabular
+before bin-cap decisions. Datalist-JSON layouts may return `dataset: null`.
+Read a datalist for layout only when the user designates it. Resolve its paths
+and use only those within the user's authorized data scope. Companion tabular
 metadata (a `labels.csv` beside the scans) keeps
 the dataset `image` and appears per site as `tabular_companions`: mention
 it in the report, never treat it as a statistics target — but offer a
@@ -66,7 +67,8 @@ statistic_configs = {
 - The intensity range comes from the pixel dtype/bit depth, which is
   legitimate static evidence: `[0, 256]` for 8-bit, `[0, 65536]` for
   16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
-  `pixel_depth` and state the choice; a user/README declaration overrides.
+  `pixel_depth` and state the choice. Use an explicit user range or a range
+  from settings designated for that purpose when supplied.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count
