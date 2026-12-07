@@ -83,9 +83,11 @@ distribution; handle conversion later as a separate request.
    optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
    evaluation code into the packaged template. If the source has no evaluation
    and the request and workflow allow training alone, preserve the train-only
-   loop and use the disabled model-selection configuration. Ask or fail closed
-   when evaluation is required and its semantics are missing. Apply the step-1
-   data-location rules to the generated client's data argument.
+   loop and use the disabled model-selection configuration. If required
+   evaluation inputs are missing, ask for them in interactive mode. For an
+   unattended run missing those inputs, stop before generating or running the
+   job and report which inputs are missing. Apply the step-1 data-location
+   rules to the generated client's data argument.
 6. Add or update `job.py` under the shared constructor-serialization rule:
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
