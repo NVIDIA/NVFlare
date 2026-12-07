@@ -26,7 +26,6 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from torchvision import datasets
 
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP
 from nvflare.collab import collab
 
 
@@ -104,7 +103,8 @@ class FedReviveObserver:
             json.dump(self.run_config, stream, indent=2)
         self.writer = SummaryWriter(log_dir=str(self.run_dir / "tensorboard"))
         self.history = []
-        self.simulated_time = 0.0 if self.run_config["arrival_mode"] == "simulated" else None
+        # FedBuff sends on_time(0.0) before the version-0 model when the plan is timed.
+        self.simulated_time = None
         self._eval_model = None
         self.test_loader = DataLoader(
             datasets.CIFAR10(root=self.data_root, train=False, download=False, transform=test_transform()),
@@ -171,10 +171,8 @@ class FedReviveObserver:
         (self.run_dir / "accuracy_history.json").write_text(json.dumps(self.history, indent=2))
 
     def on_finish(self, model, version):
-        # The replay horizon can advance beyond the last observed phase event.
-        runtime = collab.fl_ctx.get_prop(SIMULATION_PLAN_PROP)
-        if runtime is not None and runtime.virtual_time is not None:
-            self.simulated_time = runtime.virtual_time
+        # FedBuff sends the replay horizon through on_time before on_finish; it can
+        # lie beyond the last observed phase event.
         if not self.history or self.history[-1]["model_version"] != version:
             self._evaluate(model, version)
         self.history[-1]["final"] = True

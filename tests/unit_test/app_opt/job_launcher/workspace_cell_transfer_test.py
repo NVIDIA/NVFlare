@@ -33,6 +33,7 @@ from nvflare.app_opt.job_launcher.workspace_cell_transfer import (
     _bootstrap_credentials,
     _create_bootstrap_cell,
     _hash_file,
+    _initialize_workspace_config,
     _install_job_cert,
     _wait_for_bootstrap_ready,
     _zip_results_to_file,
@@ -171,20 +172,25 @@ class TestWorkspaceTransferManager:
             assert "local/study_data.yaml" not in names
             assert "local/study_runtime.yaml" not in names
 
-    def test_workspace_bundle_excludes_study_runtime_pod_templates(self):
+    @pytest.mark.parametrize("worker_template", ["worker.yaml", r"worker\private.yaml"])
+    def test_workspace_bundle_excludes_study_runtime_pod_templates(self, worker_template):
         with tempfile.TemporaryDirectory() as ws_root, tempfile.TemporaryDirectory() as tmp:
             _make_workspace(ws_root, JOB_ID)
             _write_file(
                 os.path.join(ws_root, "local", "study_runtime.yaml"),
-                b"format_version: 2\n"
-                b"studies:\n"
-                b"  study-a:\n"
-                b"    pod_template: pod_specs/h100-pod.yaml\n"
-                b"  study-b:\n"
-                b"    pod_template:\n"
-                b"      spec: {}\n",
+                (
+                    "format_version: 2\n"
+                    "studies:\n"
+                    "  study-a:\n"
+                    "    pod_template: pod_specs/h100-pod.yaml\n"
+                    f"    worker_pod_template: 'pod_specs/{worker_template}'\n"
+                    "  study-b:\n"
+                    "    pod_template:\n"
+                    "      spec: {}\n"
+                ).encode(),
             )
             _write_file(os.path.join(ws_root, "local", "pod_specs", "h100-pod.yaml"), b"kind: Pod\n")
+            _write_file(os.path.join(ws_root, "local", "pod_specs", worker_template), b"kind: Pod\n")
             _write_file(os.path.join(ws_root, "local", "custom", "helper.py"), b"VALUE = 1\n")
             zip_path = os.path.join(tmp, "workspace.zip")
 
@@ -197,6 +203,7 @@ class TestWorkspaceTransferManager:
             assert f"{JOB_ID}/app/config/config_train.json" in names
             assert "local/study_runtime.yaml" not in names
             assert "local/pod_specs/h100-pod.yaml" not in names
+            assert "local/pod_specs/" + worker_template.replace(os.sep, "/") not in names
 
     @pytest.mark.parametrize("zip_fn", [_zip_workspace_to_file, _zip_results_to_file])
     def test_bundles_exclude_job_credential(self, zip_fn):
@@ -1138,3 +1145,27 @@ def test_download_discards_bootstrap_scalar_reads_during_comm_reload(tmp_path, m
     job_config = CommConfigurator()
     assert job_config.get_max_message_size() == site_config["max_message_size"]
     assert job_config.get_streaming_chunk_size(1234) == site_config["streaming_chunk_size"]
+
+
+@pytest.mark.parametrize("startup_present", [False, True])
+@pytest.mark.parametrize("local_present", [False, True])
+def test_workspace_config_keeps_job_files_out_of_site_lookup(tmp_path, startup_present, local_present):
+    job_app = tmp_path / JOB_ID / "app" / "custom"
+    job_app.mkdir(parents=True)
+    (job_app / "resources.json").write_text('{"origin": "job"}')
+    (job_app / "comm_config.json").write_text('{"max_message_size": 3000}')
+    startup = tmp_path / "startup"
+    if startup_present:
+        startup.mkdir()
+        (startup / "comm_config.json.default").write_text('{"max_message_size": 1000}')
+    local = tmp_path / "local"
+    if local_present:
+        local.mkdir()
+        (local / "resources.json.default").write_text('{"origin": "site"}')
+        (local / "comm_config.json").write_text('{"max_message_size": 2000}')
+
+    _initialize_workspace_config(str(tmp_path))
+
+    assert ConfigService.load_configuration("resources.json") == ({"origin": "site"} if local_present else None)
+    assert str(tmp_path) not in ConfigService._config_path
+    assert CommConfigurator().get_config() == ({"max_message_size": 2000} if local_present else None)

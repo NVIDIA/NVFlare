@@ -12,31 +12,45 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import json
 import os
 from contextlib import nullcontext
+from threading import Event, Lock
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, call, patch
+from zipfile import ZipFile
 
 import pytest
 
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import ConfigVarName, FLContextKey, RunProcessKey, SystemConfigs
+from nvflare.apis.fl_constant import ConfigVarName, FLContextKey, RunProcessKey, SystemConfigs, WorkspaceConstants
 from nvflare.apis.fl_context import FLContextManager
+from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_launcher_spec import JobReturnCode
 from nvflare.apis.utils.event import fire_event_to_components
+from nvflare.apis.workspace import Workspace
 from nvflare.app_common.job_schedulers.job_scheduler import DefaultJobScheduler
+from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
 from nvflare.fuel.common.exit_codes import ProcessExitCode
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
+from nvflare.fuel.utils.archive_source import ArchivePlatformUnsupported
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.zip_utils import get_all_file_paths, zip_directory_to_file
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
+from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
 from nvflare.private.fed.resource_stats.archive_reader import WorkspaceResourceStatsReader
 from nvflare.private.fed.resource_stats.handoff import terminal_handoff_path, write_terminal_handoff
+from nvflare.private.fed.server.fed_server import FederatedServer
 from nvflare.private.fed.server.job_runner import JobRunner, _FinishedJobState
 from nvflare.private.fed.server.message_send import ClientReply
+from nvflare.private.fed.server.server_engine import ServerEngine
+from nvflare.private.fed.server.training_cmds import TrainingCommandModule
 from nvflare.private.fed.utils.job_cert_utils import write_job_cert
 from tests.resource_stats_report_test_utils import _participant_summary
-from tests.timing_utils import ManualClock
+from tests.timing_utils import WAIT_TIMEOUT, ManualClock, ThreadGroup
 
 
 def _patch_job_runner_sleep(side_effect):
@@ -86,10 +100,7 @@ def _make_workspace_save_inputs(run_dir, result_root, log_root, audit_root):
     runner.log_warning = MagicMock()
 
     workspace = MagicMock()
-    workspace.get_run_dir.return_value = run_dir
-    workspace.get_result_root.return_value = result_root
-    workspace.get_log_root.return_value = log_root
-    workspace.get_audit_root.return_value = audit_root
+    workspace.get_job_archive_dirs.return_value = (run_dir, result_root, log_root, audit_root)
 
     job_manager = MagicMock()
     # no stored job by default, so the workspace is archived whole; tests of the outputs split set one with
@@ -362,11 +373,8 @@ def test_save_workspace_skips_duplicate_missing_sources(tmp_path):
 
 def _deployed_job(job_manager, app_files=None, deploy_to=("server",), meta=None):
     """A stored job whose server app holds ``app_files``: path in the app -> content as deployed."""
-    import io
-    import zipfile
-
     data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as z:
+    with ZipFile(data, "w") as z:
         for name, content in dict(app_files or {}).items():
             z.writestr(name, content)
     job = MagicMock(meta=dict(meta or {}))
@@ -421,6 +429,78 @@ def test_save_workspace_stores_the_jobs_outputs_once_apart_from_the_rest(tmp_pat
     assert archived == {"outputs": ["app_server/FL_global_model.pt"], "workspace": ["log.txt"]}
     assert not run_dir.exists()
     assert _no_link_folders_left(tmp_path)
+
+
+@pytest.mark.parametrize("split", [True, False])
+@pytest.mark.parametrize("linked_credentials", [False, True])
+def test_workspace_download_archive_symlink_policy(tmp_path, monkeypatch, split, linked_credentials):
+    job_id = "job-1"
+    workspace_root = tmp_path / "workspace"
+    (workspace_root / "startup").mkdir(parents=True)
+    (workspace_root / "local").mkdir()
+    result_root = tmp_path / "results"
+    monkeypatch.setenv(WorkspaceConstants.ENV_VAR_RESULT_ROOT, str(result_root))
+    monkeypatch.delenv(WorkspaceConstants.ENV_VAR_LOG_ROOT, raising=False)
+    monkeypatch.delenv(WorkspaceConstants.ENV_VAR_AUDIT_ROOT, raising=False)
+    workspace = Workspace(str(workspace_root), "server")
+
+    run_dir = workspace_root / f"{WorkspaceConstants.WORKSPACE_PREFIX}{job_id}"
+    run_dir.mkdir()
+    (run_dir / "model.pt").write_bytes(b"model")
+    (run_dir / "log.txt").write_bytes(b"log")
+    external = tmp_path / "external"
+    external.mkdir()
+    (external / "sentinel.txt").write_bytes(b"external")
+    (run_dir / "external.txt").symlink_to(external / "sentinel.txt")
+    (run_dir / "external_dir").symlink_to(external, target_is_directory=True)
+    (run_dir / "latest.pt").symlink_to("model.pt")
+    if linked_credentials:
+        write_job_cert(str(run_dir), b"cert", b"key")
+        (run_dir / "job_cert").rename(run_dir / "private-identity")
+        (run_dir / "job_cert").symlink_to("private-identity", target_is_directory=True)
+    # A configured job result directory is also an archive input. Its name must
+    # be checked before a workspace getter can resolve it to another directory.
+    unrelated = result_root / "unrelated"
+    unrelated.mkdir()
+    (unrelated / "sentinel.txt").write_bytes(b"unrelated")
+    (result_root / "server" / job_id).symlink_to(unrelated, target_is_directory=True)
+
+    runner, fl_ctx, job = _make_workspace_save_inputs("", "", "", "")
+    fl_ctx.get_workspace.return_value = workspace
+    monkeypatch.delenv("NVFL_JOB_STORE_ROOT", raising=False)
+    store = FilesystemStorage()
+    manager = SimpleJobDefManager(uri_root=str(tmp_path / "jobs"))
+    store.create_object(manager.job_uri(job_id), b"job", {})
+    monkeypatch.setattr(manager, "_get_job_store", lambda ctx: store)
+    if split:
+        _deployed_job(job)
+    monkeypatch.setattr(manager, "get_job", job.get_job)
+    fl_ctx.get_engine.return_value.get_component.return_value = manager
+
+    if linked_credentials:
+        with pytest.raises(OSError, match="job_cert"):
+            runner._save_workspace(fl_ctx)
+        assert {"workspace", "outputs"}.isdisjoint(store.list_components_of_object(manager.job_uri(job_id)))
+        assert (run_dir / "job_cert").is_symlink()
+        assert (run_dir / "private-identity" / "job.key").read_bytes() == b"key"
+        assert (run_dir / "model.pt").read_bytes() == b"model"
+        return
+
+    runner._save_workspace(fl_ctx)
+
+    with ZipFile(io.BytesIO(manager.get_storage_component(job_id, "workspace", fl_ctx))) as archive:
+        expected = {"log.txt": b"log"}
+        if not split:
+            expected["model.pt"] = b"model"
+        assert {name: archive.read(name) for name in archive.namelist()} == expected
+
+    if split:
+        with ZipFile(io.BytesIO(manager.get_storage_component(job_id, "outputs", fl_ctx))) as archive:
+            assert archive.namelist() == ["model.pt"]
+            assert archive.read("model.pt") == b"model"
+    assert (unrelated / "sentinel.txt").read_bytes() == b"unrelated"
+    assert (external / "sentinel.txt").read_bytes() == b"external"
+    assert not run_dir.exists()
 
 
 def test_save_workspace_keeps_the_running_jobs_client_logs_in_the_workspace(tmp_path):
@@ -708,6 +788,48 @@ def test_save_workspace_destroys_job_credential_before_archiving(tmp_path):
     assert not run_dir.exists()
 
 
+def test_save_workspace_leaves_credentials_outside_a_symlink_untouched(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    other_run = tmp_path / "other"
+    write_job_cert(str(other_run), b"other-cert", b"other-key")
+    (run_dir / "job_cert").symlink_to(other_run / "job_cert", target_is_directory=True)
+    runner, fl_ctx, job_manager = _make_workspace_save_inputs(*([str(run_dir)] * 4))
+    with pytest.raises(OSError, match="job_cert"):
+        runner._save_workspace(fl_ctx)
+
+    job_manager.save_workspace.assert_not_called()
+    job_manager.save_job_outputs.assert_not_called()
+    assert (other_run / "job_cert" / "job.crt").read_bytes() == b"other-cert"
+    assert (other_run / "job_cert" / "job.key").read_bytes() == b"other-key"
+    assert (run_dir / "job_cert").is_symlink()
+
+
+def test_job_completion_reports_unsupported_archiving_without_retrying(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    runner, ctx, job_manager = _make_workspace_save_inputs(*([str(run_dir)] * 4))
+    runner.fire_event = MagicMock()
+    runner.log_error = MagicMock()
+    runner.log_exception = MagicMock()
+    engine = ctx.get_engine.return_value
+    engine.run_processes = {}
+    engine.exception_run_processes = {}
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    job = MagicMock(job_id="job-1", run_aborted=True)
+    runner.running_jobs = {"job-1": job}
+    runner._save_workspace = MagicMock(side_effect=ArchivePlatformUnsupported("no-follow operations unavailable"))
+    runner.ask_to_stop = False
+    with _patch_job_runner_sleep(lambda _: setattr(runner, "ask_to_stop", True)):
+        runner._job_complete_process(engine)
+
+    runner._save_workspace.assert_called_once()
+    runner.log_exception.assert_not_called()
+    assert "Workspace sources were retained" in runner.log_error.call_args.args[1]
+    job_manager.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_ABORTED, ctx)
+    assert run_dir.is_dir()
+
+
 def test_save_workspace_tolerates_source_disappearing_during_cleanup(tmp_path):
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -805,8 +927,7 @@ def test_save_workspace_uses_explicit_job_id_over_sticky_context_id(tmp_path):
     runner, fl_ctx, job_manager = _make_workspace_save_inputs("", "", "", "")
     fl_ctx.get_prop.return_value = "job-B"  # racy sticky CURRENT_JOB_ID points at another job
     workspace = fl_ctx.get_workspace.return_value
-    for getter in (workspace.get_run_dir, workspace.get_result_root, workspace.get_log_root, workspace.get_audit_root):
-        getter.side_effect = lambda job_id: str(tmp_path / job_id)
+    workspace.get_job_archive_dirs.side_effect = lambda job_id: (str(tmp_path / job_id),) * 4
 
     runner._save_workspace(fl_ctx, job_id="job-A")
 
@@ -885,19 +1006,20 @@ def test_job_complete_process_publishes_status_after_persistent_cleanup_failure(
     runner.running_jobs = {"job-1": job}
 
     sleep_count = 0
+    clock = ManualClock(now=0)
 
     def _stop_after_second_pass(_):
         nonlocal sleep_count
         sleep_count += 1
         if sleep_count == 2:
             runner.ask_to_stop = True
+        else:
+            clock.advance(60)
 
+    clock.sleep = _stop_after_second_pass
     with (
         patch("nvflare.private.fed.server.job_runner.shutil.rmtree", side_effect=PermissionError("denied")) as rmtree,
-        patch(
-            "nvflare.private.fed.server.job_runner.time",
-            **{"sleep.side_effect": _stop_after_second_pass, "monotonic.side_effect": [0.0, 60.0]},
-        ),
+        patch("nvflare.private.fed.server.job_runner.time", clock),
     ):
         runner._job_complete_process(engine)
 
@@ -986,7 +1108,7 @@ def test_get_finished_job_status_maps_aborted_launcher_return_code_to_finished_a
 
     assert status == RunStatus.FINISHED_ABORTED
     job_manager.set_status.assert_not_called()
-    runner.abort_client_run.assert_called_once_with("job-1", [], fl_ctx)
+    runner.abort_client_run.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1021,7 +1143,7 @@ def test_get_finished_job_status_maps_failure_return_code(failure_code, expected
 
     assert status == expected_status
     job_manager.set_status.assert_not_called()
-    runner.abort_client_run.assert_called_once_with("job-1", [], fl_ctx)
+    runner.abort_client_run.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1166,6 +1288,7 @@ def test_stop_run_does_not_publish_terminal_status_before_completion():
     runner._stop_run = MagicMock()
 
     fl_ctx = MagicMock()
+    fl_ctx.get_engine.return_value.run_processes = {}
 
     job = MagicMock()
     job.job_id = "job-1"
@@ -1176,8 +1299,255 @@ def test_stop_run_does_not_publish_terminal_status_before_completion():
 
     runner._stop_run.assert_called_once_with("job-1", fl_ctx)
     assert job.run_aborted is True
-    fl_ctx.get_engine.assert_not_called()
     runner.fire_event.assert_not_called()
+
+
+@pytest.mark.parametrize("dispatch_stage", ["client-abort", "server-abort"])
+def test_admin_abort_wins_clean_sj_exit_during_abort_dispatch(dispatch_stage):
+    runner = JobRunner("/tmp")
+    runner.log_info = MagicMock()
+    runner.log_debug = MagicMock()
+    runner.fire_event = MagicMock()
+    runner._save_workspace = MagicMock()
+    engine = MagicMock()
+    engine.lock = Lock()
+    client = SimpleNamespace(name="site-1")
+    engine.client_manager.clients = {"token-1": client}
+    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {"token-1": client}}}
+    engine.exception_run_processes = {}
+    ctx = FLContextManager(engine=engine).new_context()
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
+    runner.running_jobs = {"job-1": job}
+    runner._pending_client_outcomes = {"job-1": {"site-1"}}
+
+    def finish_sj_during_rpc(*_args):
+        # These are synchronous fake RPC boundaries, not real workers. Verify
+        # dispatch holds neither lifecycle lock, then reproduce the exit ordering.
+        assert runner.lock.acquire(blocking=False)
+        runner.lock.release()
+        assert engine.lock.acquire(blocking=False)
+        engine.lock.release()
+        engine.run_processes.clear()
+        with _patch_job_runner_sleep(lambda _: setattr(runner, "ask_to_stop", True)):
+            runner._job_complete_process(engine)
+        return ""
+
+    runner.abort_client_run = MagicMock(side_effect=finish_sj_during_rpc if dispatch_stage == "client-abort" else None)
+    engine.abort_app_on_server.side_effect = finish_sj_during_rpc if dispatch_stage == "server-abort" else None
+    engine.abort_app_on_server.return_value = ""
+
+    assert runner.stop_run("job-1", ctx) == ""
+
+    engine.get_component.return_value.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_ABORTED, ctx)
+    assert "job-1" not in runner.running_jobs
+
+
+def test_unsafe_startup_abort_survives_registration_and_clean_sj_exit():
+    runner, ctx, engine, job, client_sites = _make_runner_inputs()
+    runner.abort_client_run = MagicMock()
+    job.run_aborted = False
+    engine.lock = Lock()
+    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
+    engine.exception_run_processes = {}
+    runner.log_debug = MagicMock()
+    runner._save_workspace = MagicMock()
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    client = engine.get_job_clients.return_value["token-1"]
+    client.name = "site-1"
+    server = object.__new__(FederatedServer)
+    server.engine = engine
+    server.logger = MagicMock()
+    server.client_manager = MagicMock()
+    server.client_manager.clients = {"token-1": client}
+    server.client_manager.is_from_authorized_client.return_value = True
+    engine.job_runner = runner
+
+    def finish_startup_during_abort(*_args):
+        # Registration can finish while abort dispatch waits for its fake RPC.
+        # The SJ then exits cleanly; its accepted startup abort must survive.
+        with engine.lock:
+            engine.run_processes.clear()
+        with runner.lock:
+            runner.running_jobs["job-1"] = job
+
+    runner._stop_run = MagicMock(side_effect=finish_startup_during_abort)
+
+    def report_unsafe_while_start_replies_are_pending(*_args):
+        assert "job-1" not in runner.running_jobs
+        assert runner.is_client_outcome_pending("job-1", "site-1")
+        reply = server.process_job_outcome(
+            new_cell_message(
+                {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "site-1"},
+                {JobOutcomeMsgKey.JOB_ID: "job-1", JobOutcomeMsgKey.CODE: ProcessExitCode.UNSAFE_COMPONENT},
+            )
+        )
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+        return [ClientReply("token-1", "site-1", None, Message(topic="start", body=""))]
+
+    engine.start_client_job.side_effect = report_unsafe_while_start_replies_are_pending
+    runner._start_run("job-1", job, client_sites, ctx)
+    assert not job.run_aborted  # Registration did not copy a flag onto the job object.
+    with _patch_job_runner_sleep(lambda _: setattr(runner, "ask_to_stop", True)):
+        runner._job_complete_process(engine)
+
+    engine.get_component.return_value.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_ABORTED, ctx)
+
+
+@pytest.mark.parametrize(
+    "code, expected_status",
+    [
+        (ProcessExitCode.EXCEPTION, RunStatus.FINISHED_EXECUTION_EXCEPTION),
+        (ProcessExitCode.INFRASTRUCTURE_ERROR, RunStatus.FINISHED_ABNORMAL),
+        (ProcessExitCode.UNSAFE_COMPONENT, RunStatus.FINISHED_ABORTED),
+        (0, RunStatus.FINISHED_COMPLETED),
+    ],
+)
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("validation", ["accepted", "invalid", "raises"])
+def test_start_replies_during_client_statistics_preserve_accepted_verdict(
+    monkeypatch, code, expected_status, strict, validation
+):
+    from nvflare.private.fed.server import job_runner as subject
+    from nvflare.private.fed.server.server_state import HotState
+
+    runner, ctx, engine, job, sites = _make_runner_inputs()
+    job.run_aborted = False
+    engine.lock = Lock()
+    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
+    engine.exception_run_processes = {}
+    engine.server.server_state = HotState.__new__(HotState)
+    engine.get_cell.return_value = None
+    engine.new_context.side_effect = FLContextManager(engine=engine).new_context
+    runner.log_debug = MagicMock()
+    runner.log_error = MagicMock()
+    runner._save_workspace = MagicMock()
+    runner._stop_run = MagicMock()
+    runner._fire_job_lifecycle_event = MagicMock()
+    runner.scheduler = MagicMock()
+    runner.scheduler.schedule_job.return_value = (job, sites)
+    runner._deploy_job = MagicMock(return_value=("job-1", []))
+    runner._check_job_status = MagicMock(
+        side_effect=lambda _mgr, _id, status, _ctx: status == RunStatus.FINISHED_ABORTED
+    )
+    ctx.get_prop.return_value = None
+    client = engine.get_job_clients.return_value["token-1"]
+    client.name = "site-1"
+    server = object.__new__(FederatedServer)
+    server.engine = engine
+    server.logger = MagicMock()
+    server.client_manager = SimpleNamespace(
+        clients={"token-1": client}, is_from_authorized_client=lambda token: token == "token-1"
+    )
+    engine.job_runner = runner
+    manager = engine.get_component.return_value
+    validation_entered, release_validation = Event(), Event()
+    responses = []
+
+    def validate(*_args):
+        validation_entered.set()
+        release_validation.wait()
+        if validation == "raises":
+            raise RuntimeError("optional statistics unavailable")
+        return validation
+
+    runner.accept_client_resource_report = MagicMock(side_effect=validate)
+
+    def report_outcome():
+        responses.append(
+            server.process_job_outcome(
+                new_cell_message(
+                    {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "site-1"},
+                    {
+                        JobOutcomeMsgKey.JOB_ID: "job-1",
+                        JobOutcomeMsgKey.CODE: code,
+                        JobOutcomeMsgKey.RESOURCE_REPORT: {"participant_summary": b"test-report"},
+                    },
+                )
+            )
+        )
+
+    # Keep the real handler paused inside the optional validator while real
+    # startup consumes the replies and registers the job. No child or transport
+    # is launched; the scheduler's completion worker is controlled separately.
+    with ThreadGroup(release_validation) as workers:
+
+        def start_replies(*_args):
+            assert not runner.running_jobs
+            assert runner.is_client_outcome_pending("job-1", "site-1")
+            workers.start(report_outcome)
+            assert validation_entered.wait(WAIT_TIMEOUT), "outcome handler did not reach statistics validation"
+            runner.ask_to_stop = True  # Stop the scheduler after this startup attempt.
+            reply = Message(topic="start", body="")
+            reply.set_header(MsgHeader.RETURN_CODE, ReturnCode.OK)
+            return [ClientReply("token-1", "site-1", None, reply)]
+
+        engine.start_client_job.side_effect = start_replies
+        monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock(), Lock=Lock))
+        monkeypatch.setattr(subject.ConfigService, "get_bool_var", lambda **_: strict)
+        with _patch_job_runner_sleep([None, AssertionError("unexpected scheduler retry")]):
+            runner.run(ctx)
+
+        assert manager.set_status.call_args_list == [
+            call("job-1", RunStatus.DISPATCHED, ctx),
+            call("job-1", RunStatus.RUNNING, ctx),
+        ]
+        assert runner.running_jobs == {"job-1": job}
+        assert not engine.run_processes["job-1"].get(RunProcessKey.STARTUP_FAILED)
+        assert job.meta[JobMetaKey.JOB_CLIENTS] == [{"name": "site-1"}]
+        runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_STARTED, "job-1", ctx)
+        if code in (ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR):
+            assert "job-1" not in runner._pending_client_outcomes
+            assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == code
+
+    assert len(responses) == 1
+    assert responses[0].get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    assert responses[0].payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == (
+        "server_error" if validation == "raises" else validation
+    )
+    assert not runner.is_client_outcome_pending("job-1", "site-1")
+    assert runner._stop_run.call_count == (0 if code == 0 else 1)
+    engine.run_processes.clear()  # SJ exits cleanly after startup.
+    runner.ask_to_stop = False
+    monkeypatch.setattr(subject, "time", SimpleNamespace(sleep=lambda _: runner.stop()))
+    runner._job_complete_process(engine)
+    assert manager.set_status.call_args_list[-1] == call("job-1", expected_status, ANY)
+    assert not runner.running_jobs
+
+
+def test_admin_abort_during_archival_preserves_verdict_and_allows_shutdown():
+    runner = JobRunner("/tmp")
+    runner.log_debug = MagicMock()
+    runner.fire_event = MagicMock()
+    runner._stop_run = MagicMock()
+    engine = MagicMock(spec=ServerEngine)
+    engine.lock = Lock()
+    engine.run_processes = {}
+    engine.exception_run_processes = {}
+    engine.job_runner = runner
+    engine.get_clients.return_value = []
+    ctx = FLContextManager(engine=engine).new_context()
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
+    runner.running_jobs = {"job-1": job}
+    module = TrainingCommandModule()
+    module._shutdown_app_on_server = MagicMock(return_value="")
+    conn = MagicMock(app_ctx=engine)
+
+    def abort_during_archive(*_args):
+        assert runner.stop_run("job-1", ctx) == ""
+        assert job.run_aborted
+        engine.get_component.return_value.set_status.assert_not_called()
+        module.shutdown(conn, ["shutdown", "server"])
+        module._shutdown_app_on_server.assert_called_once_with(conn)
+
+    runner._save_workspace = MagicMock(side_effect=abort_during_archive)
+    with _patch_job_runner_sleep(lambda _: setattr(runner, "ask_to_stop", True)):
+        runner._job_complete_process(engine)
+
+    runner._save_workspace.assert_called_once()
+    runner._stop_run.assert_called_once_with("job-1", ctx)
+    engine.get_component.return_value.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_COMPLETED, ctx)
 
 
 def test_stop_all_runs_logs_info_for_untracked_run_process():
@@ -1195,7 +1565,7 @@ def test_stop_all_runs_logs_info_for_untracked_run_process():
 
     runner._stop_run.assert_called_once_with("job-1", fl_ctx)
     assert runner.log_info.call_args_list == [
-        call(fl_ctx, "Job job-1 is not running. It can not be stopped."),
+        call(fl_ctx, "Stop the job run: job-1"),
         call(fl_ctx, "Stop all the running jobs."),
     ]
     assert runner.ask_to_stop is True
@@ -1205,6 +1575,7 @@ def test_mark_run_aborted_logs_info_when_job_not_running():
     runner = JobRunner(workspace_root="/tmp")
     runner.log_info = MagicMock()
     fl_ctx = MagicMock()
+    fl_ctx.get_engine.return_value.run_processes = {}
     runner.running_jobs = {}
 
     msg = runner.mark_run_aborted("job-1", fl_ctx)
@@ -1257,7 +1628,7 @@ def test_fail_run_skips_outcome_wait_and_cancels_immediately():
     assert runner.fail_run("job-1", ProcessExitCode.EXCEPTION, fl_ctx) == ""
 
     assert "job-1" not in runner._pending_client_outcomes
-    assert runner._client_outcome_deadlines["job-1"] == 123.0  # A failure cannot extend an existing deadline.
+    assert runner._client_outcome_deadlines["job-1"] == 123.0
     runner._stop_run.assert_called_once_with("job-1", fl_ctx)
 
 
@@ -1744,17 +2115,18 @@ def test_job_complete_process_publishes_terminal_status_after_workspace_save_gra
     runner.running_jobs = {"job-1": job}
 
     sleep_count = 0
+    clock = ManualClock(now=0)
 
     def _stop_after_second_pass(_):
         nonlocal sleep_count
         sleep_count += 1
         if sleep_count == 2:
             runner.ask_to_stop = True
+        else:
+            clock.advance(60)
 
-    with patch(
-        "nvflare.private.fed.server.job_runner.time",
-        **{"sleep.side_effect": _stop_after_second_pass, "monotonic.side_effect": [0.0, 60.0]},
-    ):
+    clock.sleep = _stop_after_second_pass
+    with patch("nvflare.private.fed.server.job_runner.time", clock):
         runner._job_complete_process(engine)
 
     assert runner._save_workspace.call_args_list == [call(first_ctx, ANY, "job-1"), call(second_ctx, ANY, "job-1")]
@@ -2170,3 +2542,249 @@ def test_server_missing_generation_or_report_never_uses_old_or_unbound_file(tmp_
     assert server["resource_utilization"]["cpu_consumed"] == unavailable
     assert old_path.exists()
     assert diagnostic_path.exists()
+
+
+def test_job_runner_run_survives_get_jobs_to_schedule_exception(tmp_path):
+    from nvflare.apis.storage import StorageException
+    from nvflare.private.fed.server.server_state import HotState
+
+    runner = JobRunner(workspace_root=str(tmp_path))
+    runner.scheduler = MagicMock()
+    runner.scheduler.schedule_job.return_value = (None, {})
+    runner.log_error = MagicMock()
+    runner.log_debug = MagicMock()
+
+    job_manager = MagicMock()
+    call_count = 0
+
+    def side_effect(_fl_ctx):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise StorageException("deleted mid-scan")
+        runner.ask_to_stop = True
+        return []
+
+    job_manager.get_jobs_to_schedule.side_effect = side_effect
+
+    engine = MagicMock()
+    engine.get_component.return_value = job_manager
+    engine.server.server_state = HotState(host="localhost", port=8002, ssid="test")
+    engine.get_clients.return_value = [MagicMock()]
+
+    fl_ctx = MagicMock()
+    fl_ctx.get_engine.return_value = engine
+
+    with (
+        _patch_job_runner_sleep(None),
+        patch.object(runner, "_job_complete_process"),
+    ):
+        runner.run(fl_ctx)
+
+    assert call_count == 2
+    runner.log_error.assert_called_once()
+    runner.scheduler.schedule_job.assert_called_once()
+
+
+@pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR])
+def test_accepted_startup_abort_survives_client_teardown_failure(failure_code):
+    runner, ctx, engine, job, _ = _make_runner_inputs()
+    engine.lock = Lock()
+    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
+    engine.exception_run_processes = {}
+    runner._stop_run = MagicMock()
+    assert not runner.running_jobs
+    assert runner.stop_run("job-1", ctx) == ""
+    runner.fail_run("job-1", failure_code, ctx, from_client=True)
+    info = engine.exception_run_processes["job-1"]
+    assert info[RunProcessKey.PROCESS_RETURN_CODE] == JobReturnCode.ABORTED
+    info[RunProcessKey.PROCESS_FINISHED] = True
+    runner.running_jobs["job-1"] = job
+    assert runner._classify_finished_job_status(info) == RunStatus.FINISHED_ABORTED
+
+
+@pytest.mark.parametrize("abort_requested", [True, False])
+def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requested):
+    import nvflare.private.fed.server.job_runner as subject
+    from nvflare.private.fed.server.server_state import HotState
+
+    runner, ctx, engine, job, sites = _make_runner_inputs()
+    job.run_aborted = False
+    job.required_sites = ["site-1"]
+    engine.lock = Lock()
+    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
+    engine.exception_run_processes = {}
+    engine.server.server_state = HotState.__new__(HotState)
+    runner.log_debug = MagicMock()
+    runner.log_error = MagicMock()
+    runner.scheduler = MagicMock()
+    runner.scheduler.schedule_job.return_value = (job, sites)
+    runner._deploy_job = MagicMock(return_value=("job-1", []))
+    runner._check_job_status = MagicMock(
+        side_effect=lambda _mgr, _id, status, _ctx: status == RunStatus.FINISHED_ABORTED
+    )
+    runner._stop_run = MagicMock()
+    ctx.get_prop.return_value = None
+
+    def startup_timeout(*_args):
+        assert not runner.running_jobs
+        if abort_requested:
+            assert runner.stop_run("job-1", ctx) == ""
+        runner.ask_to_stop = True
+        return [ClientReply("token-1", "site-1", None, None)]
+
+    engine.start_client_job.side_effect = startup_timeout
+    monkeypatch.setattr(subject, "threading", SimpleNamespace(Thread=MagicMock(), Lock=Lock))
+    monkeypatch.setattr(
+        subject,
+        "time",
+        SimpleNamespace(sleep=MagicMock(side_effect=[None, AssertionError("unexpected scheduler retry")])),
+    )
+    monkeypatch.setattr(subject.ConfigService, "get_bool_var", lambda **_: True)
+    runner.run(ctx)
+
+    assert not runner.running_jobs
+    assert not runner._pending_client_outcomes
+    assert not engine.exception_run_processes
+    assert engine.run_processes["job-1"][RunProcessKey.STARTUP_FAILED]
+    engine.get_component.return_value.set_status.assert_any_call(
+        "job-1", RunStatus.FINISHED_ABORTED if abort_requested else RunStatus.FAILED_TO_RUN, ctx
+    )
+    runner.fail_run("job-1", ProcessExitCode.EXCEPTION, ctx, from_client=True)
+    assert not engine.exception_run_processes
+
+
+@pytest.mark.parametrize("client_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])
+def test_existing_wait_archives_late_client_statistics_without_changing_sj_verdict(monkeypatch, tmp_path, client_code):
+    from nvflare.private.fed.server import job_runner as runner_module
+
+    run_dir, archive = tmp_path / "job-1", tmp_path / "workspace.zip"
+    runner, ctx, manager = _make_workspace_save_inputs(*([str(run_dir)] * 4))
+    manager.save_workspace.side_effect = lambda jid, folders, ctx: zip_directory_to_file(folders[0], "", archive)
+    runner.client_outcome_wait_timeout = 900
+    runner._fire_job_lifecycle_event = MagicMock()
+    runner._accept_server_resource_report = MagicMock()
+    runner._stop_run = MagicMock()
+    runner.resource_stats.start_job("job-1", ["site-1"], run_dir)
+    runner.running_jobs = {"job-1": SimpleNamespace(job_id="job-1", run_aborted=False, meta={})}
+    runner._pending_client_outcomes = {"job-1": {"site-1"}}
+    engine = ctx.get_engine.return_value
+    engine.lock, engine.run_processes, engine.exception_run_processes = Lock(), {}, {}
+    engine.job_runner = runner
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    server = object.__new__(FederatedServer)
+    server.engine, server.logger, server.client_manager = engine, MagicMock(), MagicMock()
+    server.client_manager.is_from_authorized_client.return_value = True
+    server.client_manager.clients = {"token": SimpleNamespace(name="site-1")}
+    clock, polls = ManualClock(now=0), []
+    monkeypatch.setattr(runner_module, "time", clock)
+
+    def poll(_):
+        polls.append(clock.monotonic())
+        assert len(polls) <= 2, "outcome wait did not resolve after the client report"
+        if len(polls) == 1:
+            assert not archive.exists()
+            assert runner._client_outcome_deadlines["job-1"] == 900
+            clock.advance(120)
+            reply = server.process_job_outcome(
+                new_cell_message(
+                    {MessageHeaderKey.ORIGIN: "site-1", CellMessageHeaderKeys.TOKEN: "token"},
+                    {
+                        JobOutcomeMsgKey.JOB_ID: "job-1",
+                        JobOutcomeMsgKey.CODE: client_code,
+                        JobOutcomeMsgKey.RESOURCE_REPORT: {
+                            "participant_summary": json.dumps(_participant_summary()).encode()
+                        },
+                    },
+                )
+            )
+            assert reply.payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS] == "accepted"
+            assert not engine.exception_run_processes
+        else:
+            runner.ask_to_stop = True
+
+    clock.sleep = poll
+    runner._job_complete_process(engine)
+    assert polls == [0, 120]
+    runner._stop_run.assert_not_called()
+    manager.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_COMPLETED, ctx)
+    assert not runner.running_jobs and not runner._client_outcome_deadlines
+    summary = WorkspaceResourceStatsReader(archive).read_resource_summary()
+    site = next(p for p in summary["participants"] if p["participant_name"] == "site-1")
+    assert site["resource_utilization"] == _participant_summary()["resource_utilization"]
+
+
+def test_admin_abort_still_takes_effect_during_existing_outcome_wait(monkeypatch):
+    from nvflare.private.fed.server import job_runner as runner_module
+
+    runner = JobRunner("/tmp")
+    runner._stop_run = MagicMock()
+    runner._save_workspace = MagicMock()
+    runner._fire_job_lifecycle_event = MagicMock()
+    job = SimpleNamespace(job_id="job-1", run_aborted=False, meta={})
+    runner.running_jobs["job-1"] = job
+    runner._pending_client_outcomes["job-1"] = {"site-1"}
+    engine = SimpleNamespace(lock=Lock(), run_processes={}, exception_run_processes={})
+    manager = MagicMock()
+    engine.get_component = lambda _: manager
+    engine.get_cell = lambda: None
+    engine.remove_exception_process = MagicMock()
+    ctx = FLContextManager(engine=engine).new_context()
+    engine.new_context = lambda: nullcontext(ctx)
+    clock = ManualClock(now=0)
+    monkeypatch.setattr(runner_module, "time", clock)
+    polls = []
+
+    def poll(_):
+        polls.append(clock.monotonic())
+        assert len(polls) <= 2, "accepted abort did not bypass the outcome wait"
+        if len(polls) == 1:
+            manager.set_status.assert_not_called()
+            assert "job-1" not in runner._finished_job_states
+            assert runner.stop_run("job-1", ctx) == ""
+            assert job.run_aborted
+            assert runner._client_outcome_deadlines["job-1"] == 900
+        else:
+            runner.ask_to_stop = True
+
+    clock.sleep = poll
+    runner._job_complete_process(engine)
+    runner._stop_run.assert_called_once_with("job-1", ctx)
+    manager.set_status.assert_called_once_with("job-1", RunStatus.FINISHED_ABORTED, ctx)
+    assert not runner._client_outcome_deadlines
+
+
+def test_failed_client_cancellation_does_not_skip_sj_cancellation():
+    runner, ctx, engine, _, _ = _make_runner_inputs()
+    runner.abort_client_run = MagicMock(side_effect=OSError("transport unavailable"))
+    engine.client_manager.clients = {"token": SimpleNamespace(name="site-1")}
+    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: engine.client_manager.clients}}
+    engine.abort_app_on_server.return_value = ""
+    with pytest.raises(OSError, match="transport unavailable"):
+        runner._stop_run("job-1", ctx)
+    engine.abort_app_on_server.assert_called_once_with("job-1")
+
+
+def test_client_cleanup_exception_does_not_stop_completion_of_other_jobs():
+    runner, ctx, engine, job, _ = _make_runner_inputs()
+    runner.log_debug = MagicMock()
+    job.run_aborted = False
+    engine.lock = Lock()
+    engine.run_processes = {}
+    engine.exception_run_processes = {"job-1": {RunProcessKey.PROCESS_RETURN_CODE: ProcessExitCode.EXCEPTION}}
+    runner.running_jobs = {
+        "job-1": job,
+        "job-2": SimpleNamespace(job_id="job-2", run_aborted=False, meta={}),
+    }
+    runner._abort_clients_after_server_failure = MagicMock(side_effect=OSError("transport unavailable"))
+    runner._save_workspace = MagicMock()
+    runner.log_exception = MagicMock()
+    engine.new_context.side_effect = lambda: nullcontext(ctx)
+    with _patch_job_runner_sleep(lambda _: runner.stop()):
+        runner._job_complete_process(engine)
+    assert engine.get_component.return_value.set_status.call_args_list == [
+        call("job-1", RunStatus.FINISHED_EXECUTION_EXCEPTION, ctx),
+        call("job-2", RunStatus.FINISHED_COMPLETED, ctx),
+    ]
+    assert not runner.running_jobs
+    runner.log_exception.assert_called_once()

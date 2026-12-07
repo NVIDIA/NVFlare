@@ -10,6 +10,36 @@ At the core, the ``control_flow`` of :class:`nvflare.app_common.workflows.scatte
 .. image:: ../../resources/fed_sag_round.png
     :height: 400px
 
+At the end of result collection, the workflow waits for any active contribution-acceptance callback
+to finish and closes the round before firing ``BEFORE_AGGREGATION``. Results arriving after closure
+are ignored, including during aggregation, persistence, and reset. Acceptance reopens when the next
+round starts. No result is accepted before the first round opens.
+This behavior applies to every aggregator configured with ``ScatterAndGather`` and
+``ScatterAndGatherScaffold``.
+
+While a round is open, the workflow passes every result to the aggregator, including a late result
+of an earlier round's task. Aggregators define their own round policy.
+``InTimeAccumulateWeightedAggregator`` and ``CollectAndAssembleAggregator``, for example, reject a
+result when its contribution-round cookie differs from the current round. An aggregator that does
+not check the round may use such results, for example to weigh an update by its staleness.
+
+Abort, stop, and exception cleanup close acceptance without waiting for an active callback.
+Only normal aggregation waits for the workflow's acceptance lock, and that wait responds to abort or stop.
+Already executing acceptance functions and event handlers must finish or handle their own cancellation.
+
+Subclasses that override ``control_flow`` should call ``_open_round()`` before dispatching each round,
+use ``_aggregate_train_results(fl_ctx, abort_signal)`` to close the round and aggregate, and call ``_close_round()``
+when leaving the workflow, including on abort or exception.
+The aggregation helper returns an empty ``Shareable`` on abort or stop; check ``_check_abort_signal``
+immediately afterward and exit before processing the result.
+
+The research controllers
+:github_nvflare_link:`ScatterAndGatherFedSM <research/fed-sm/jobs/fedsm_prostate/app/custom/workflows/scatter_and_gather_fedsm.py>`
+and
+:github_nvflare_link:`ScatterAndGatherAutoFedRL <research/auto-fed-rl/src/autofedrl/autofedrl_scatter_and_gather.py>`
+override their training loops and have not adopted these helpers. They retain their existing
+late-result limitation; the round-closure guarantees above require adopting the helper contract.
+
 Trainer
 ^^^^^^^
 A :class:`Trainer<nvflare.app_common.executors.trainer.Trainer>` is a type of :class:`Executor<nvflare.apis.executor.Executor>` in NVIDIA FLARE.

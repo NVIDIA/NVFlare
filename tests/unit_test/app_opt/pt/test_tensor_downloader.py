@@ -32,6 +32,7 @@ import nvflare.app_opt.pt.tensor_downloader as tensor_downloader
 from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
 from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
 from nvflare.fuel.f3.streaming.download_service import ProduceRC
+from tests.pt_tensor_test_utils import TENSOR_LAYOUTS, make_tensor_for_layout
 from tests.timing_utils import WAIT_TIMEOUT, ThreadGroup
 
 
@@ -41,6 +42,24 @@ def _open_paths():
 
 class TestTensorDownloadableBasic:
     """Test basic TensorDownloadable functionality."""
+
+    @pytest.mark.parametrize("layout", TENSOR_LAYOUTS)
+    @pytest.mark.parametrize("prefetch", [False, True])
+    def test_serialization_preserves_tensor_values_and_input_layout(self, layout, prefetch):
+        tensor = make_tensor_for_layout(layout)
+        assert tensor.is_contiguous() == (layout == "contiguous")
+        expected, strides = tensor.clone(), tensor.stride()
+        downloadable = TensorDownloadable({"weight": tensor}, max_chunk_size=1024)
+        try:
+            if prefetch:
+                downloadable.prefetch_item(0)
+                assert 0 in downloadable._prefetch_futures
+            restored = load_tensors(downloadable.produce_item(0))
+            torch.testing.assert_close(restored["weight"], expected, rtol=0, atol=0)
+            torch.testing.assert_close(tensor, expected, rtol=0, atol=0)
+            assert tensor.stride() == strides
+        finally:
+            downloadable.release()
 
     def test_basic_functionality(self):
         """Verify basic Downloadable creation and data access."""
@@ -103,6 +122,31 @@ class TestTensorDownloadableBasic:
         assert rc == ProduceRC.OK
         assert load_tensors(second_items[0])["second"].item() == 2.0
         assert not downloadable._prefetch_futures
+
+    def test_streams_parameters_as_tensors(self):
+        # ViaDownloaderDecomposer hands the live nn.Parameter objects to TensorDownloadable.
+        tensors = {
+            "weight": torch.nn.Parameter(torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])),
+            "bias": torch.nn.Parameter(torch.tensor([0.5, 1.5])),
+        }
+        downloadable = TensorDownloadable(tensors=tensors, max_chunk_size=1)
+
+        rc, first_items, state = downloadable.produce({}, "receiver")
+
+        assert rc == ProduceRC.OK
+        # The second Parameter is serialized on the stream thread pool.
+        assert 1 in downloadable._prefetch_futures
+
+        rc, second_items, state = downloadable.produce(state, "receiver")
+
+        assert rc == ProduceRC.OK
+        weight = load_tensors(first_items[0])["weight"]
+        bias = load_tensors(second_items[0])["bias"]
+        assert type(weight) is torch.Tensor
+        assert type(bias) is torch.Tensor
+        assert torch.equal(weight, tensors["weight"].detach())
+        assert torch.equal(bias, tensors["bias"].detach())
+        downloadable.release()
 
     def test_prefetch_does_not_queue_two_oversized_tensors(self):
         tensors = {

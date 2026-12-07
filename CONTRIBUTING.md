@@ -114,10 +114,22 @@ before committing new versions.
 #### Signing your work
 NVIDIA FLARE enforces the [Developer Certificate of Origin](https://developercertificate.org/) (DCO) on all pull requests.
 
-For a detailed guide on signing commits, please see [Signing commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) from GitHub.
+Sign off each commit with `git commit -s`.
+
+```bash
+git commit -s -m "Describe the change"
+```
+
+Git uses your configured name and email address to append a line like this to the commit message.
+
+```text
+Signed-off-by: Your Name <you@example.com>
+```
 
 #### Commit signature verification
 NVIDIA FLARE enforces commit signature verification, a security feature provided by GitHub. Developers are required to setup GPG keys as described in [Commit Signature Verification](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification#gpg-commit-signature-verification).
+
+For a detailed guide on signing commits, please see [Signing commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) from GitHub.
 
 Full text of the DCO:
 ```
@@ -198,7 +210,7 @@ Link existing design documents where useful and summarize the key decisions in t
 - **Complex bug fix:** Include a reproduction scenario, root cause, overall fix approach, changes across affected modules, compatibility risks, and regression coverage.
 - **Feature enhancement:** Explain the motivation, design, workflow, risks, validation, and documentation updates. Include architecture and alternatives considered with their tradeoffs where relevant.
 - **FL algorithm implementation:** Include paper references where applicable, the main research idea, implementation design and workflow, and deviations from the paper. Apply the relevant feature enhancement guidance, including architecture, alternatives, and risks. Describe the experiment setup, results, and limitations, and provide a runnable example and User Guide.
-- **FL algorithm / research example:** Include paper references where applicable, the main research idea, and experiment approach. Provide a README covering dependencies, setup, data preparation, execution commands, expected results, and limitations.
+- **FL algorithm / research example:** Include paper references where applicable, the main research idea, and experiment approach. Provide a README covering dependencies, setup, data preparation, execution commands, expected results, and limitations. For examples under `examples/`, follow the [Example README Guidelines](https://github.com/NVIDIA/NVFlare/blob/main/examples/EXAMPLE_README_GUIDELINES.md); for research projects, follow [research/CONTRIBUTING.md](https://github.com/NVIDIA/NVFlare/blob/main/research/CONTRIBUTING.md).
 - **Documentation, refactoring, dependency, or tooling change:** Briefly describe the purpose, affected areas, and relevant validation. Explain behavior or compatibility changes, if any.
 
 Benchmarks are optional for algorithm implementations and research examples unless needed to support performance claims.

@@ -1,4 +1,4 @@
-# Copyright (c) 2023, NVIDIA CORPORATION.  All rights reserved.
+# Copyright (c) 2023-2026, NVIDIA CORPORATION.  All rights reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@ from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType
 from nvflare.apis.dxo import from_shareable
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.app_common.tracking._tb_args import normalize_scalar_options
 from nvflare.app_common.utils.file_utils import resolve_path_under_root
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
 from nvflare.app_opt.tracking.tb.tb_event_writer import TensorBoardEventWriter
@@ -131,10 +132,27 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
                 return
 
             func = getattr(writer, func_name)
+            # Forward only supported scalar options, not transport metadata such as global_step.
+            option_names = ()
+            if func_name == "add_scalar":
+                option_names = ("walltime", "new_style", "double_precision")
+            elif func_name == "add_scalars":
+                option_names = ("walltime",)
+            options = {}
+            for name in option_names:
+                if name not in data_record.kwargs:
+                    continue
+                try:
+                    options.update(normalize_scalar_options(**{name: data_record.kwargs[name]}))
+                except (TypeError, ValueError, OverflowError) as e:
+                    # Generic APIs and older senders may bypass sender-side validation.
+                    self.log_warning(
+                        fl_ctx, f"Ignoring invalid TensorBoard {name}: {e}. Using default.", fire_event=False
+                    )
             if data_record.step is not None:
-                func(data_record.tag, data_record.value, data_record.step)
+                func(data_record.tag, data_record.value, data_record.step, **options)
             else:
-                func(data_record.tag, data_record.value)
+                func(data_record.tag, data_record.value, **options)
 
     def finalize(self, fl_ctx: FLContext):
         for writer in self.writers_table.values():

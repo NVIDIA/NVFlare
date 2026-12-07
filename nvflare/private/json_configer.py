@@ -78,9 +78,11 @@ class JsonConfigurator(JsonObjectProcessor, ComponentBuilder):
         for f in config_files:
             data = ConfigService.load_config_dict(f)
             try:
-                augment(to_dict=config_data, from_dict=data, from_override_to=False)
+                err = augment(to_dict=config_data, from_dict=data, from_override_to=False)
             except Exception as e:
                 raise RuntimeError("Error processing config file {}: {}".format(f, secure_format_exception(e)))
+            if err:
+                raise RuntimeError(f"Error processing config file {f}: {err}")
 
         self.config_data = config_data
         self.config_ctx = self._make_config_ctx()
@@ -288,7 +290,7 @@ class JsonConfigurator(JsonObjectProcessor, ComponentBuilder):
             all_vars.update(self.sys_vars)
 
         # resolve var references
-        resolve_var_refs(self.json_scanner, all_vars)
+        self._resolve_config_vars(all_vars)
 
         self.start_config(self.config_ctx)
 
@@ -299,6 +301,9 @@ class JsonConfigurator(JsonObjectProcessor, ComponentBuilder):
 
         # finalize configuration
         self.finalize_config(self.config_ctx)
+
+    def _resolve_config_vars(self, all_vars):
+        resolve_var_refs(self.json_scanner, all_vars)
 
     def configure(self):
         try:

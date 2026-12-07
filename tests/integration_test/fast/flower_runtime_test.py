@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Real SuperLink, SuperNodes, app workers and ReliableMessage; selected by flower-runtime CI.
+"""Real SuperLink, SuperNodes, app workers and ReliableMessage; run by ci/run_integration.sh fast.
 
 Requires the full flwr>=1.43 runtime on Python 3.11+. No GPU or data download.
 """

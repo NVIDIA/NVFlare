@@ -11,21 +11,30 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from functools import partial
+from math import isfinite
+from time import monotonic
+
 from nvflare.collab.api.app import App
 from nvflare.collab.api.call_utils import check_call_args
 from nvflare.collab.api.constants import CollabMethodArgName
 from nvflare.collab.api.context import get_call_context, set_call_context
 from nvflare.collab.api.decorators import adjust_kwargs
+from nvflare.collab.api.exceptions import RunAborted
 from nvflare.fuel.f3.cellnet.cell import Adapter
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.utils import new_cell_message
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.f3.streaming.deadline_scheduler import DeadlineScheduler
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC, StreamHeaderKey
 from nvflare.fuel.f3.streaming.stream_types import StreamError
+from nvflare.fuel.sec.authn import is_message_origin_trusted
 from nvflare.security.logging import secure_format_exception, secure_format_traceback
 
 from .defs import CALL_PROTOCOL_VERSION, MSG_CHANNEL, MSG_TOPIC, CallHeaderKey, CallReplyKey, ObjectCallKey
+
+_queue_call_deadlines = DeadlineScheduler()
 
 
 class CollabCallAuthorizer:
@@ -100,7 +109,12 @@ class _CollabStreamFilter:
         ):
             return None
 
-        rejection = self.authorizer.authorize(message.headers)
+        if not is_message_origin_trusted(message, self.authorizer.local_fqcn):
+            rejection = self.authorizer._reject(
+                message.get_header(MessageHeaderKey.ORIGIN), "untrusted transport origin"
+            )
+        else:
+            rejection = self.authorizer.authorize(message.headers)
         if rejection:
             self.byte_receiver.reject(message, rejection)
             # Incoming request filters stop delivery when they return a Message. The
@@ -135,6 +149,7 @@ def make_participant_map(
 def prepare_for_remote_call(cell, app, logger, executor, participants: dict[str, str]):
     logger.info(f"register cb for cell {cell.get_fqcn()}: {type(cell)}")
     authorizer = CollabCallAuthorizer(app, cell.get_fqcn(), participants, logger)
+    app._delivery_executor = executor
     adapter = Adapter(_submit_app_method, cell.core_cell.my_info, cell)
     stream_filter = _CollabStreamFilter(authorizer, cell.byte_receiver)
     # Request filters run only after CoreCell has routed the frame to this
@@ -151,16 +166,67 @@ def prepare_for_remote_call(cell, app, logger, executor, participants: dict[str,
     logger.info(f"registered request CB for {MSG_CHANNEL}/{MSG_TOPIC}")
 
 
-def _submit_app_method(request: Message, app: App, logger, executor):
-    """Move user code off the shared Cell/stream callback executor."""
-    try:
-        return executor.submit(_call_app_method, request, app, logger)
-    except RuntimeError:
+def _submit_app_method(request: Message, app: App, logger, executor, *, wait_key=None, deadline=None, copy_value=None):
+    """Queue validated user work off the shared Cell/stream callback executor."""
+    timeout = request.get_header(CallHeaderKey.QUEUE_TIMEOUT)
+    queue_deadline = None
+    if timeout is not None:
+        try:
+            if type(timeout) not in (int, float) or timeout < 0 or not isfinite(timeout):
+                raise ValueError
+            queue_deadline = monotonic() + timeout
+        except (ValueError, OverflowError):
+            return _error_reply("invalid Collab queue timeout", logger, error_type=ValueError.__name__)
+
+    prepared = _prepare_app_method(request, app, logger, deadline, copy_value, wait_key)
+    if prepared is None or isinstance(prepared, Message):
+        return prepared
+    delivery, invoke = prepared
+
+    def invoke_if_current():
+        if _expired(queue_deadline):
+            return _timeout_reply()
+        return invoke()
+
+    future = delivery.submit(executor, invoke_if_current if queue_deadline is not None else invoke, wait_key=wait_key)
+    if future.cancelled():
         return _error_reply(
             "cannot process remote call because the Collab runtime is shutting down",
             logger,
             error_type=RuntimeError.__name__,
         )
+    if queue_deadline is not None:
+
+        def expire():
+            if delivery.discard_pending(future):
+                # Completion can invoke the Cell reply callback. Keep it off
+                # the deadline thread and release the invocation immediately.
+                try:
+                    completion = executor.submit(future.set_result, _timeout_reply())
+                except RuntimeError:
+                    future.cancel()
+                else:
+                    completion.add_done_callback(partial(_cancel_undelivered_timeout, future))
+
+        timer = _schedule_call_deadline(_queue_call_deadlines, max(0, queue_deadline - monotonic()), expire, logger)
+        if timer is not None:
+            future.add_done_callback(lambda _: timer.cancel())
+    return future
+
+
+def _schedule_call_deadline(scheduler, interval, callback, logger):
+    try:
+        return scheduler.schedule(interval, callback)
+    except RuntimeError as ex:
+        # The queued invocation also checks its deadline before delivery.
+        # Keep its completion path available if the timer worker cannot start.
+        logger.warning(f"could not start Collab deadline worker: {secure_format_exception(ex)}")
+        return None
+
+
+def _cancel_undelivered_timeout(future, completion):
+    if completion.cancelled():
+        future.cancel()
 
 
 def _error_reply(error: str, logger, error_type: str = None, traceback_text: str = None) -> Message:
@@ -197,11 +263,11 @@ def _preprocess(app: App, caller, target_obj_name, func_name, func, args, kwargs
     return ctx, call_args, kwargs
 
 
-def _call_app_method(request: Message, app: App, logger) -> Message:
+def _prepare_app_method(request: Message, app: App, logger, deadline=None, copy_value=None, wait_key=None):
     logger.debug("got a remote call")
     payload = request.payload
     if not isinstance(payload, dict):
-        raise RuntimeError(f"request payload must be dict but got {type(payload)}")
+        return _error_reply("request payload must be a dict", logger, error_type="RuntimeError")
 
     caller = request.get_header(CallHeaderKey.AUTHENTICATED_CALLER)
     if not isinstance(caller, str) or not caller:
@@ -248,43 +314,94 @@ def _call_app_method(request: Message, app: App, logger) -> Message:
     parts = target_name.split(".")
     if len(parts) not in (1, 2) or parts[0] != app.name or any(not p for p in parts):
         return _error_reply(f"target '{target_name}' does not match receiving app '{app.name}'", logger)
-    obj_name = ""
-    if len(parts) == 2:
-        obj_name = parts[1]
-    if obj_name:
-        target_objs = app.get_collab_objects()
-        target_obj = target_objs.get(obj_name)
-        logger.debug(f"calling target obj: {app.name}.{obj_name}")
-    else:
-        target_obj = app
-        logger.debug(f"calling target app: {app.name}")
-
-    if not target_obj:
+    obj_name = parts[1] if len(parts) == 2 else ""
+    if obj_name and obj_name not in app.get_collab_objects():
         return _error_reply(f"no object named '{target_name}'", logger)
 
-    m = app.find_collab_method(target_obj, method_name)
-    if not m:
-        return _error_reply(f"no method named '{method_name}' or it is not collab", logger)
-    else:
-        logger.debug(f"found method for {method_name}")
+    try:
+        owner, method = app._get_published_method(obj_name, method_name)
+        if method is None:
+            return _error_reply(f"no method named '{method_name}' or it is not collab", logger)
 
-    # invoke this method
+        delivery = app._delivery_for(owner)
+        if wait_key is not None and delivery is not wait_key.origin_delivery:
+            return None
+        if copy_value is not None:
+            if _expired(deadline):
+                return _timeout_reply()
+            # Capture the caller's inputs before the call waits in the queue.
+            method_kwargs = copy_value(method_kwargs)
+            if _expired(deadline):
+                return _timeout_reply()
+    except Exception as ex:
+        if not isinstance(ex, RunAborted) and _expired(deadline):
+            return _timeout_reply()
+        traceback_text = secure_format_traceback()
+        return _error_reply(
+            secure_format_exception(ex), logger, error_type=type(ex).__name__, traceback_text=traceback_text
+        )
+
+    return delivery, partial(
+        _invoke_app_method,
+        app,
+        caller,
+        obj_name,
+        method_name,
+        method,
+        method_args,
+        method_kwargs,
+        logger,
+        deadline,
+        copy_value,
+    )
+
+
+def _invoke_app_method(
+    app, caller, obj_name, method_name, method, method_args, method_kwargs, logger, deadline, copy_result
+):
     previous_ctx = get_call_context()
     try:
-        _, method_args, method_kwargs = _preprocess(app, caller, obj_name, method_name, m, method_args, method_kwargs)
-        result = m(*method_args, **method_kwargs)
-
-        return new_cell_message(
-            headers={MessageHeaderKey.RETURN_CODE: ReturnCode.OK}, payload={CallReplyKey.RESULT: result}
+        if _expired(deadline):
+            return _timeout_reply()
+        ctx, method_args, method_kwargs = _preprocess(
+            app, caller, obj_name, method_name, method, method_args, method_kwargs
         )
+        if ctx.is_aborted():
+            raise RunAborted("run was aborted before call delivery")
+        if not _expired(deadline):
+            result = method(*method_args, **method_kwargs)
+            if copy_result is not None:
+                result = copy_result(result)
+            if not _expired(deadline):
+                return new_cell_message(
+                    headers={MessageHeaderKey.RETURN_CODE: ReturnCode.OK}, payload={CallReplyKey.RESULT: result}
+                )
     except Exception as ex:
-        traceback_text = secure_format_traceback()
-        logger.error(traceback_text)
-        return _error_reply(
-            secure_format_exception(ex),
-            logger,
-            error_type=type(ex).__name__,
-            traceback_text=traceback_text,
-        )
+        if isinstance(ex, RunAborted) or not _expired(deadline):
+            traceback_text = secure_format_traceback()
+            logger.error(traceback_text)
+            return _error_reply(
+                secure_format_exception(ex),
+                logger,
+                error_type=type(ex).__name__,
+                traceback_text=traceback_text,
+            )
     finally:
         set_call_context(previous_ctx)
+    return _timeout_reply()
+
+
+def _timeout_reply():
+    return new_cell_message(headers={MessageHeaderKey.RETURN_CODE: ReturnCode.TIMEOUT}, payload={})
+
+
+def _expired(deadline):
+    return deadline is not None and monotonic() >= deadline
+
+
+def _call_app_method(request: Message, app: App, logger) -> Message:
+    prepared = _prepare_app_method(request, app, logger)
+    if isinstance(prepared, Message):
+        return prepared
+    _, invoke = prepared
+    return invoke()

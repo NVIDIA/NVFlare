@@ -29,6 +29,8 @@ from typing import List, Optional, Tuple
 
 from nvflare.apis.utils.job_submit_token import validate_submit_token
 from nvflare.cli_unknown_cmd_exception import CLIUnknownCmdException
+from nvflare.fuel.flare_api import api_spec
+from nvflare.tool import cli_output, cli_schema
 from nvflare.tool.cli_arg_utils import get_arg_value
 from nvflare.tool.cli_session import add_startup_kit_selection_args, new_cli_session, new_cli_session_for_args
 from nvflare.tool.job.job_client_const import CONFIG_FED_SERVER_JSON, DEFAULT_APP_NAME, JOB_META_BASE_NAME
@@ -1271,11 +1273,7 @@ def _is_terminal_job_status(status: str) -> bool:
 
 
 def cmd_job_stats(cmd_args):
-    from nvflare.fuel.flare_api.api_spec import AuthenticationError, JobNotFound, JobNotRunning, NoConnection
-    from nvflare.tool.cli_output import output_error, output_ok
-    from nvflare.tool.cli_schema import handle_schema_flag
-
-    handle_schema_flag(
+    cli_schema.handle_schema_flag(
         job_sub_cmd_parser[CMD_JOB_STATS],
         "nvflare job stats",
         [
@@ -1301,28 +1299,33 @@ def cmd_job_stats(cmd_args):
     try:
         with _job_session_for_args(cmd_args, study=study) as sess:
             result = sess.show_stats(cmd_args.job_id, target_type, targets)
-    except JobNotFound:
-        output_error(
+    except api_spec.JobNotFound:
+        cli_output.output_error(
             "JOB_NOT_FOUND",
             job_id=cmd_args.job_id,
             detail=f"searched study '{study}'",
             hint=_job_not_found_hint(study),
         )
         return
-    except JobNotRunning:
-        output_error(
+    except api_spec.JobNotRunning:
+        cli_output.output_error(
             "JOB_NOT_RUNNING",
             job_id=cmd_args.job_id,
             detail="stats are available only while the job is running",
         )
         return
-    except AuthenticationError:
+    except api_spec.AuthenticationError:
         raise
-    except NoConnection as e:
-        output_error("CONNECTION_FAILED", exit_code=2, detail=str(e))
+    except api_spec.NoConnection as e:
+        cli_output.output_error("CONNECTION_FAILED", exit_code=2, detail=str(e))
         return
 
-    output_ok({"job_id": cmd_args.job_id, "stats": result})
+    if cli_output.is_json_mode() or cli_output.is_jsonl_mode():
+        cli_output.output_ok({"job_id": cmd_args.job_id, "stats": result})
+        return
+
+    cli_output.print_human(f"job_id: {cmd_args.job_id}")
+    cli_output.print_human("stats:", json.dumps(cli_output.sanitize_cli_output(result), indent=2))
 
 
 def _normalize_log_timestamp(value: str) -> datetime.datetime:
@@ -1730,7 +1733,9 @@ def _print_job_logs_human(target: str, logs: dict, unavailable: dict, print_func
 
 
 def define_job_stats_parser(job_subparser):
-    p = job_subparser.add_parser(CMD_JOB_STATS, help="show running job statistics")
+    p = job_subparser.add_parser(
+        CMD_JOB_STATS, help="show running job statistics", epilog="Use --format json for machine-readable output."
+    )
     p.add_argument("job_id", type=str, help="job ID")
     p.add_argument("--site", default="all", help="target site name or all")
     p.add_argument("--study", type=str, default="default", help="study containing the job")

@@ -6,8 +6,8 @@ FedBuff Training Recipe
 ``FedBuffRecipe`` runs buffered, actual-arrival training over the
 :ref:`Collaboration API <collab_api>`. It uses the existing controller, executor,
 serialization and execution environments. The
-:github_nvflare_link:`NumPy example <examples/advanced/collab/numpy_async>` and
-:github_nvflare_link:`CIFAR-10 example <examples/advanced/collab/pt_async_cifar10>`
+:github_nvflare_link:`NumPy example <examples/advanced/collab/fedbuff/numpy_async>` and
+:github_nvflare_link:`CIFAR-10 example <examples/advanced/collab/fedbuff/pt_async_cifar10>`
 demonstrate the same workflow with example-owned model helpers.
 
 ``model_loader``, ``model_ops`` and the optional ``observer`` run on the server.
@@ -41,8 +41,11 @@ Supply a client, model loader and model operations. An observer is optional:
 
 Use ``SimEnv``, ``PocEnv`` or ``ProdEnv`` from ``nvflare.recipe`` after preparing
 the target environment and site data. Runtime options pass to ``CollabRecipe``;
-``min_clients`` defaults to ``concurrency``. Export with
-``recipe.export(path)``. Components must be importable and reconstructible from
+``min_clients`` defaults to ``concurrency``. To replay a fixed schedule, run
+the same recipe with ``FedBuffSimEnv(simulation_plan=...)`` (a dictionary or
+JSON path); see :ref:`Reproducible Simulation Plans <reproducible_simulation>`.
+Export with ``recipe.export(path)``; the recipe holds no plan, so an exported
+job never contains one. Components must be importable and reconstructible from
 constructor arguments. ``CollabRecipe`` reconstructs these direct component
 arguments in exported jobs. Bundle supporting code with the existing source
 packaging and ``add_server_file``/``add_client_file`` methods. The optional
@@ -158,8 +161,8 @@ Model Operations and Ownership
 Supply ``ModelOps`` with four methods: ``snapshot``, ``validate``,
 ``difference`` and ``apply``. Operations leave inputs unchanged; ``apply`` must
 return a new state. The concrete helpers live in the
-:github_nvflare_link:`NumPy example <examples/advanced/collab/numpy_async/job.py>`
-and :github_nvflare_link:`PyTorch example <examples/advanced/collab/pt_async_cifar10/model.py>`.
+:github_nvflare_link:`NumPy example <examples/advanced/collab/fedbuff/numpy_async/job.py>`
+and :github_nvflare_link:`PyTorch example <examples/advanced/collab/fedbuff/pt_async_cifar10/model.py>`.
 They validate keys/shapes/dtypes/finite values, aggregate floating entries and
 preserve non-floating global buffers. PyTorch snapshots are detached CPU tensors.
 The async examples use float32 and expose no precision setting. Aggregation uses
@@ -218,7 +221,7 @@ serially on the workflow thread and must leave borrowed states unchanged.
 Component Scope
 ---------------
 
-The core implementation lives in ``nvflare.collab.fedbuff_recipe``. Separate
+The core implementation lives in ``nvflare.collab.fedbuff.recipe``. Separate
 classes keep recipe configuration, Collab execution, and training state accounting
 distinct within that module.
 
@@ -229,7 +232,7 @@ distinct within that module.
    * - Component
      - Owns
      - Responsibilities supplied elsewhere
-   * - :github_nvflare_link:`fedbuff_recipe.py <nvflare/collab/fedbuff_recipe.py>`:
+   * - :github_nvflare_link:`fedbuff_recipe.py <nvflare/collab/fedbuff/recipe.py>`:
        ``FedBuffRecipe`` and ``FedBuffWorkflow``
      - Configuration/export; Collab calls; actual-arrival dispatch/result
        delivery through one bounded result queue; timeout/abort cleanup;
@@ -237,7 +240,7 @@ distinct within that module.
      - Numerical acceptance/publication belongs to the coordinator. The loader
        supplies the initial model; the observer supplies artifacts; model operations supply arithmetic.
    * - :github_nvflare_link:`FedBuffTrainingCoordinator
-       <nvflare/collab/fedbuff_recipe.py>` and server-local records/interfaces
+       <nvflare/collab/fedbuff/recipe.py>` and server-local records/interfaces
      - Assignment IDs, active bases and versions; client concurrency, refill and contribution
        budget; result/weight validation; exact-base deltas; buffered publication;
        update-transform context.
@@ -252,28 +255,28 @@ distinct within that module.
        evaluation, metrics and artifacts through observer hooks.
      - Core assignment/version accounting and buffered aggregation.
    * - :ref:`Simulation plan runtime <reproducible_simulation>`
-     - Simulator-only logical starts, acceptance, virtual time,
-       disk evidence and model history.
+     - ``FedBuffSimEnv``-only logical starts, acceptance, virtual time,
+       disk evidence and model history, owned by ``FedBuffWorkflow``.
      - Recipe construction, exported job configuration and production arrivals.
    * - :github_nvflare_link:`Reproducible simulation example
-       <examples/advanced/collab/numpy_async_reproducible>`
+       <examples/advanced/collab/fedbuff/numpy_async_reproducible>`
      - A complete ``FedBuffRecipe`` composition with independent client seed
-       streams and simulator plans for fixed acceptance or virtual timing.
+       streams and simulation plans for fixed acceptance or virtual timing.
      - Shared execution controls, retained model/result evidence and numerical
-       acceptance are supplied by the simulator and core recipe.
+       acceptance are supplied by the core recipe and workflow.
 
 ``FedBuffRecipe`` builds ``FedBuffWorkflow``, which invokes ``FedBuffTrainingCoordinator``.
 The coordinator performs no Collab calls and uses caller-supplied model arithmetic.
 Both live and planned runs use the same numerical acceptance/publication path.
-``SimEnv`` selects planned execution and owns retained bases/results; core never
-imports the examples.
+A plan given to ``FedBuffSimEnv`` selects planned execution for that run, and
+the workflow owns retained bases/results; core never imports the examples.
 
 The same module defines ``Assignment``, ``FedBuffResult``, ``AcceptedUpdate``,
 ``FedBuffEvent``. They describe server-local state and hook inputs, and introduce
 no additional wire format. The generic ``ModelOps`` interface is in
 ``nvflare.collab.model_ops`` for use by other recipes. Normal consumers
 import ``FedBuffRecipe`` from ``nvflare.collab``; alternative orchestration can
-import ``FedBuffTrainingCoordinator`` from ``nvflare.collab.fedbuff_recipe``. Protected
+import ``FedBuffTrainingCoordinator`` from ``nvflare.collab.fedbuff.recipe``. Protected
 workflow methods are implementation reuse points rather than a public scheduler/storage
 plugin API.
 
@@ -282,14 +285,14 @@ Reproducible Simulation
 
 Actual arrivals depend on training/RPC timing; fixed seeds alone do not make them
 reproducible. :ref:`Reproducible Simulation Plans <reproducible_simulation>`
-describe simulator-owned fixed acceptance and virtual-time controls for this
+describe the fixed acceptance and virtual-time controls for this
 same recipe. The
-:github_nvflare_link:`reproducible example <examples/advanced/collab/numpy_async_reproducible>`
-shows an ordinary ``FedBuffRecipe`` run with a simulator-owned plan, seed
+:github_nvflare_link:`reproducible example <examples/advanced/collab/fedbuff/numpy_async_reproducible>`
+shows an ordinary ``FedBuffRecipe`` run with a simulation plan, seed
 helpers and retained experiment evidence. Its concrete model and seed helpers
 remain example code, outside the installed SDK. A new async algorithm can
 connect its assignment, acceptance and publication operations through the
-shared execution port; this example needs no recipe subclass.
+shared execution adapter; this example needs no recipe subclass.
 
 Failure and Recovery Limits
 ---------------------------

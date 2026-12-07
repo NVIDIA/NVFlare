@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import logging
+import math
 import os
 import threading
 import time
@@ -406,9 +407,17 @@ class ConnManager(ConnMonitor):
                 if prefix.type == Types.HELLO:
                     sfm_conn.send_handshake(Types.READY)
 
+                # Older peers send PING only while receive-idle. They cannot keep
+                # our receive deadline alive during a long one-way DATA send.
+                peer_interval = data.get(HandshakeKeys.HEARTBEAT_INTERVAL)
+                sfm_conn.peer_heartbeat_interval = (
+                    peer_interval
+                    if type(peer_interval) in (int, float) and math.isfinite(peer_interval) and peer_interval > 0
+                    else 0.0
+                )
                 self.update_endpoint(sfm_conn, data)
             elif prefix.type == Types.PING:
-                sfm_conn.send_heartbeat(Types.PONG)
+                sfm_conn.send_heartbeat_async(Types.PONG)
             elif prefix.type == Types.PONG:
                 log.debug(f"PONG received for {sfm_conn.conn}")
                 # No action is needed for PONG. The last_activity is already updated
@@ -447,6 +456,23 @@ class ConnManager(ConnMonitor):
             return
 
         try:
+            prefix = Prefix.from_bytes(frame)
+        except RuntimeError:
+            log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
+            return
+        except Exception:
+            # Keep malformed-frame reporting in process_frame_task, which owns
+            # the normal frame parser's exception handling.
+            prefix = None
+
+        if prefix is not None and prefix.type == Types.PING:
+            sfm_conn.send_heartbeat_async(Types.PONG)
+            return
+        if prefix is not None and prefix.type == Types.PONG:
+            log.debug(f"PONG received for {sfm_conn.conn}")
+            return
+
+        try:
             self.frame_mgr_executor.submit(self.process_frame_task, sfm_conn, frame)
         except RuntimeError:
             log.debug(f"Frame received after shutdown for connection {sfm_conn.get_name()}")
@@ -472,32 +498,33 @@ class ConnManager(ConnMonitor):
             )
 
         conn_props = sfm_conn.conn.get_conn_properties()
-        # Passive mTLS connections must always present the connecting peer's CN.
-        # Active mTLS connections enforce the same binding when the driver exposes
-        # a real peer CN; gRPC active-side connections may report "N/A"/None.
+        # Both sides of an mTLS connection must bind the claimed endpoint to
+        # the authenticated peer certificate, including active gRPC connections.
         if is_mtls_connection(sfm_conn.conn.connector.params):
             peer_cn = get_param(conn_props, DriverParams.PEER_CN)
-            if sfm_conn.conn.connector.mode == Mode.PASSIVE or (peer_cn and peer_cn != "N/A"):
-                if (
-                    is_valid_admin_client_name(endpoint_name)
-                    and sfm_conn.conn.connector.mode == Mode.PASSIVE
-                    and not is_admin_listener(sfm_conn.conn.connector.params)
-                ):
-                    sfm_conn.conn.close()
-                    raise CommError(
-                        CommError.BAD_DATA,
-                        f"Admin endpoint '{endpoint_name}' can only connect through an admin listener",
-                    )
-                try:
-                    self.identity_resolver.require_match(
-                        endpoint_name,
-                        peer_cn,
-                        f"connection {sfm_conn.get_name()}",
-                        peer_cert=_peer_cert(conn_props),
-                    )
-                except ValueError as ex:
-                    sfm_conn.conn.close()
-                    raise CommError(CommError.BAD_DATA, str(ex))
+            if not peer_cn or peer_cn == "N/A":
+                sfm_conn.conn.close()
+                raise CommError(CommError.BAD_DATA, f"mTLS peer identity is unavailable for {sfm_conn.get_name()}")
+            if (
+                is_valid_admin_client_name(endpoint_name)
+                and sfm_conn.conn.connector.mode == Mode.PASSIVE
+                and not is_admin_listener(sfm_conn.conn.connector.params)
+            ):
+                sfm_conn.conn.close()
+                raise CommError(
+                    CommError.BAD_DATA,
+                    f"Admin endpoint '{endpoint_name}' can only connect through an admin listener",
+                )
+            try:
+                self.identity_resolver.require_match(
+                    endpoint_name,
+                    peer_cn,
+                    f"connection {sfm_conn.get_name()}",
+                    peer_cert=_peer_cert(conn_props),
+                )
+            except ValueError as ex:
+                sfm_conn.conn.close()
+                raise CommError(CommError.BAD_DATA, str(ex))
 
         endpoint = Endpoint(endpoint_name, data)
         endpoint.state = EndpointState.READY
@@ -535,7 +562,7 @@ class ConnManager(ConnMonitor):
 
     def handle_new_connection(self, connection: Connection):
 
-        sfm_conn = SfmConnection(connection, self.local_endpoint)
+        sfm_conn = SfmConnection(connection, self.local_endpoint, heartbeat_interval=self.heartbeat_monitor.interval)
         with self.lock:
             self.sfm_conns[sfm_conn.get_name()] = sfm_conn
 
@@ -597,13 +624,16 @@ class SfmFrameReceiver(FrameReceiver):
         self.conn = conn
 
     def process_frame(self, frame: BytesAlike):
-        self.conn.last_activity = time.time()
+        self.conn.record_receive_activity()
 
         try:
             self.conn_manager.process_frame(self.conn, frame)
         except Exception as ex:
             log.error(f"Error processing frame: {secure_format_exception(ex)}")
             log.debug(secure_format_traceback())
+
+    def on_receive_progress(self):
+        self.conn.record_receive_activity()
 
 
 class NullConnection(Connection):

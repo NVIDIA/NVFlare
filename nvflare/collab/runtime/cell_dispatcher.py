@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from concurrent.futures import CancelledError
+from math import isfinite
+from threading import Lock
+from time import monotonic
 
 from nvflare.collab.api._invocation import _InvocationDispatcher
 from nvflare.collab.api.call_opt import CallOption
@@ -26,10 +29,15 @@ from nvflare.collab.runtime.defs import (
     CallReplyKey,
     ObjectCallKey,
 )
+from nvflare.collab.runtime.dispatch import _schedule_call_deadline, _submit_app_method, _timeout_reply
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.cellnet.utils import new_cell_message
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.f3.streaming.deadline_scheduler import DeadlineScheduler
+from nvflare.fuel.utils.fobs import FOBSContextKey, dumps, loads
 from nvflare.security.logging import secure_log_traceback
+
+_local_call_deadlines = DeadlineScheduler()
 
 
 class CellDispatcher(_InvocationDispatcher):
@@ -47,6 +55,23 @@ class CellDispatcher(_InvocationDispatcher):
         if call_opt.secure and not self.cell.core_cell.supports_secure_messages():
             raise RuntimeError("secure Collab call requires a Cell configured with certificates")
 
+    def _make_request(self, target_name, func_name, args, kwargs):
+        payload = {
+            ObjectCallKey.CALLER: self.caller,
+            ObjectCallKey.TARGET_NAME: target_name,
+            ObjectCallKey.METHOD_NAME: func_name,
+            ObjectCallKey.ARGS: args,
+            ObjectCallKey.KWARGS: kwargs,
+        }
+        return new_cell_message(
+            {
+                CallHeaderKey.PROTOCOL_VERSION: CALL_PROTOCOL_VERSION,
+                CallHeaderKey.TARGET_NAME: target_name,
+                CallHeaderKey.METHOD_NAME: func_name,
+            },
+            payload,
+        )
+
     def _call_target(
         self,
         context,
@@ -60,24 +85,11 @@ class CellDispatcher(_InvocationDispatcher):
 
         self._check_secure_call_supported(call_opt)
 
-        payload = {
-            ObjectCallKey.CALLER: self.caller,
-            ObjectCallKey.TARGET_NAME: target_name,
-            ObjectCallKey.METHOD_NAME: func_name,
-            ObjectCallKey.ARGS: args,
-            ObjectCallKey.KWARGS: kwargs,
-        }
-        request = new_cell_message(
-            {
-                CallHeaderKey.PROTOCOL_VERSION: CALL_PROTOCOL_VERSION,
-                CallHeaderKey.TARGET_NAME: target_name,
-                CallHeaderKey.METHOD_NAME: func_name,
-            },
-            payload,
-        )
-
+        request = self._make_request(target_name, func_name, args, kwargs)
         timeout = call_opt.timeout
         if call_opt.expect_result:
+            if timeout is not None and isfinite(timeout):
+                request.set_header(CallHeaderKey.QUEUE_TIMEOUT, float(timeout))
             self.logger.info(f"send_request from {self.cell.get_fqcn()} to {self.target_fqcn}: {func_name=} {call_opt}")
 
             reply = self.cell.send_request(
@@ -90,48 +102,7 @@ class CellDispatcher(_InvocationDispatcher):
                 optional=call_opt.optional,
                 abort_signal=self.abort_signal,
             )
-            if not isinstance(reply, Message):
-                self.logger.error(f"cell message reply must be Message but got {type(reply)}")
-                raise RuntimeError(f"function {func_name} failed with internal error")
-
-            rc = reply.get_header(MessageHeaderKey.RETURN_CODE, ReturnCode.OK)
-            if rc == ReturnCode.TIMEOUT:
-                cause = TimeoutError(f"function {func_name} timed out after {timeout} seconds")
-                raise CollabCallError(target_name, func_name, cause)
-            elif rc != ReturnCode.OK:
-                error = None
-                error_type = None
-                error_traceback = None
-                if isinstance(reply.payload, dict):
-                    error = reply.payload.get(CallReplyKey.ERROR)
-                    error_type = reply.payload.get(CallReplyKey.ERROR_TYPE)
-                    error_traceback = reply.payload.get(CallReplyKey.ERROR_TRACEBACK)
-                error = error or reply.get_header(MessageHeaderKey.ERROR)
-                cause = error or f"remote call returned {rc=}"
-                raise CollabCallError(
-                    target_name,
-                    func_name,
-                    cause,
-                    cause_type=error_type,
-                    remote_traceback=error_traceback,
-                )
-
-            if not isinstance(reply.payload, dict):
-                raise RuntimeError(f"function {func_name} failed: reply must be dict but got {type(reply.payload)}")
-
-            error = reply.payload.get(CallReplyKey.ERROR)
-            if error:
-                raise CollabCallError(
-                    target_name,
-                    func_name,
-                    error,
-                    cause_type=reply.payload.get(CallReplyKey.ERROR_TYPE),
-                    remote_traceback=reply.payload.get(CallReplyKey.ERROR_TRACEBACK),
-                )
-
-            result = reply.payload.get(CallReplyKey.RESULT)
-            self.logger.info(f"got result from {self.target_fqcn} {func_name=}")
-            return result
+            return self._read_reply(reply, target_name, func_name, timeout)
         else:
             # fire and forget
             self.logger.info(f"fire_and_forget from {self.cell.get_fqcn()} to {self.target_fqcn}")
@@ -145,13 +116,149 @@ class CellDispatcher(_InvocationDispatcher):
             )
             return None
 
+    def _read_reply(self, reply, target_name, func_name, timeout):
+        if not isinstance(reply, Message):
+            self.logger.error(f"cell message reply must be Message but got {type(reply)}")
+            raise RuntimeError(f"function {func_name} failed with internal error")
+
+        rc = reply.get_header(MessageHeaderKey.RETURN_CODE, ReturnCode.OK)
+        if rc == ReturnCode.TIMEOUT:
+            cause = TimeoutError(f"function {func_name} timed out after {timeout} seconds")
+            raise CollabCallError(target_name, func_name, cause)
+        elif rc != ReturnCode.OK:
+            error = None
+            error_type = None
+            error_traceback = None
+            if isinstance(reply.payload, dict):
+                error = reply.payload.get(CallReplyKey.ERROR)
+                error_type = reply.payload.get(CallReplyKey.ERROR_TYPE)
+                error_traceback = reply.payload.get(CallReplyKey.ERROR_TRACEBACK)
+            error = error or reply.get_header(MessageHeaderKey.ERROR)
+            cause = error or f"remote call returned {rc=}"
+            raise CollabCallError(
+                target_name,
+                func_name,
+                cause,
+                cause_type=error_type,
+                remote_traceback=error_traceback,
+            )
+
+        if not isinstance(reply.payload, dict):
+            raise RuntimeError(f"function {func_name} failed: reply must be dict but got {type(reply.payload)}")
+
+        error = reply.payload.get(CallReplyKey.ERROR)
+        if error:
+            raise CollabCallError(
+                target_name,
+                func_name,
+                error,
+                cause_type=reply.payload.get(CallReplyKey.ERROR_TYPE),
+                remote_traceback=reply.payload.get(CallReplyKey.ERROR_TRACEBACK),
+            )
+
+        self.logger.info(f"got result from {self.target_fqcn} {func_name=}")
+        return reply.payload.get(CallReplyKey.RESULT)
+
     def call_target_in_group(self, gcc: GroupCallContext, func_name: str, *args, **kwargs):
         # Validate local preconditions before handing work to the executor. In
         # particular, fire-and-forget calls return before worker failures can
         # be observed, so an invalid secure configuration must fail here.
         self._check_secure_call_supported(gcc.call_opt)
+        if self._submit_reentrant_call(gcc, func_name, args, kwargs):
+            return
         future = self.thread_executor.submit(self._run_func, gcc, func_name, args, kwargs)
         future.add_done_callback(lambda done: self._group_call_done(done, gcc, func_name))
+
+    def _submit_reentrant_call(self, gcc, func_name, args, kwargs):
+        app = gcc.app
+        origin = gcc.waiter.origin_delivery
+        if (
+            not gcc.call_opt.expect_result
+            or origin is None
+            or origin.app is not app
+            or self.target_fqcn != self.cell.get_fqcn()
+            or self.caller != app.name
+        ):
+            return False
+        # Only a locally constructed call to the exact job cell and active
+        # object may take this path. Deliver it with the same validation and
+        # reply handling as a Cell-delivered call.
+        request = self._make_request(gcc.target_name, func_name, args, kwargs)
+        request.set_header(CallHeaderKey.AUTHENTICATED_CALLER, app.name)
+        timeout = gcc.call_opt.timeout
+        deadline = None if timeout is None else monotonic() + timeout
+        pending = _submit_app_method(
+            request,
+            app,
+            self.logger,
+            app._delivery_executor,
+            wait_key=gcc.waiter,
+            deadline=deadline,
+            copy_value=self._copy_local_value,
+        )
+        if pending is None:
+            return False
+        if isinstance(pending, Message):
+            self._complete_local_call(gcc, func_name, pending)
+        else:
+            self._watch_local_call(gcc, func_name, pending, deadline)
+            gcc.waiter.notify_delivery()
+        return True
+
+    def _watch_local_call(self, gcc, func_name, pending, deadline):
+        if deadline is None or not isfinite(deadline):
+            pending.add_done_callback(lambda done: self._complete_local_call(gcc, func_name, done))
+            return
+
+        outcome_lock = Lock()
+        settled = False
+
+        def claim_outcome():
+            nonlocal settled
+            with outcome_lock:
+                if settled:
+                    return False
+                settled = True
+                return True
+
+        def expire():
+            # Publish the timeout even when the running invocation cannot be cancelled.
+            if claim_outcome():
+                pending.cancel()
+                self._complete_local_call(gcc, func_name, _timeout_reply())
+
+        timer = _schedule_call_deadline(_local_call_deadlines, max(0, deadline - monotonic()), expire, self.logger)
+
+        def completed(done):
+            if timer is not None:
+                timer.cancel()
+            if claim_outcome():
+                self._complete_local_call(gcc, func_name, done, deadline)
+
+        pending.add_done_callback(completed)
+
+    def _copy_local_value(self, value):
+        # Snapshot arguments and results as Cell would. Keep tensors in-band
+        # so the invocation cannot wait on a new transfer to its own job cell.
+        context = self.cell.get_fobs_context({FOBSContextKey.ABORT_SIGNAL: self.abort_signal})
+        return loads(dumps(value, fobs_ctx={**context, "native": True}), fobs_ctx=context)
+
+    def _complete_local_call(self, gcc, func_name, pending, deadline=None):
+        try:
+            if isinstance(pending, Message):
+                reply = pending
+            elif pending.cancelled() and deadline is not None and monotonic() >= deadline:
+                reply = _timeout_reply()
+            else:
+                reply = pending.result()
+            result = self._read_reply(reply, gcc.target_name, func_name, gcc.call_opt.timeout)
+        except Exception as ex:
+            try:
+                gcc.set_exception(ex)
+            finally:
+                gcc.call_completed()
+        else:
+            gcc.complete_result(result)
 
     @staticmethod
     def _group_call_done(future, gcc: GroupCallContext, func_name: str):
@@ -170,12 +277,15 @@ class CellDispatcher(_InvocationDispatcher):
                 *args,
                 **kwargs,
             )
-            gcc.set_result(result)
         except Exception as ex:
-            gcc.set_exception(ex)
+            try:
+                gcc.set_exception(ex)
+            finally:
+                gcc.call_completed()
+        else:
+            gcc.complete_result(result)
         finally:
             set_call_context(previous_ctx)
-            gcc.call_completed()
 
     def handle_exception(self, exception: Exception):
         fl_ctx = self.engine.new_context()

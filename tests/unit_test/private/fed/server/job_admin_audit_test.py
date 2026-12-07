@@ -97,7 +97,7 @@ def audit_records(tmp_path, monkeypatch):
 
 
 def make_engine(manager):
-    return SimpleNamespace(job_def_manager=manager, new_context=lambda: nullcontext(object()))
+    return SimpleNamespace(job_def_manager=manager, lock=Lock(), new_context=lambda: nullcontext(object()))
 
 
 def make_job(status=RunStatus.FINISHED_COMPLETED.value):
@@ -109,7 +109,9 @@ def job_connection(engine, status=RunStatus.FINISHED_COMPLETED.value):
 
 
 @pytest.mark.parametrize("failure", [None, "delete", "mark_deleted", "mark_records", "remove_logs", "context_exit"])
-def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(audit_records, monkeypatch, failure):
+def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(
+    audit_records, monkeypatch, tmp_path, failure
+):
     records, writer = audit_records
     locked = False
     deleted = []
@@ -142,8 +144,11 @@ def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(au
         mark_deleted=lambda *args: fail_at("mark_deleted"),
         remove_closed_job_logs=lambda *args: fail_at("remove_logs"),
     )
-    manager = SimpleNamespace(delete=delete, mark_submit_records_job_deleted=mark_records)
+    manager = SimpleNamespace(
+        get_job=lambda *_: make_job(), delete=delete, mark_submit_records_job_deleted=mark_records
+    )
     engine = make_engine(manager)
+    engine.job_runner = JobRunner(str(tmp_path))
     engine.get_workspace = lambda: object()
 
     @contextmanager
@@ -157,6 +162,8 @@ def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(au
 
     def checked_add_event(*args, **kwargs):
         assert not locked, "audit I/O must happen after staging lock release"
+        assert not engine.job_runner._start_lock.locked(), "audit I/O must happen after startup lock release"
+        assert not engine.job_runner._get_job_start_lock(JOB_ID).locked()
         return real_add_event(*args, **kwargs)
 
     monkeypatch.setattr(writer, "add_event", checked_add_event)
@@ -178,10 +185,12 @@ def test_deletion_records_manager_effect_outside_lock_even_when_cleanup_fails(au
 
 
 @pytest.mark.parametrize("status", [RunStatus.RUNNING.value, RunStatus.DISPATCHED.value])
-def test_running_job_delete_is_rejected_without_effect(audit_records, status):
+def test_running_job_delete_is_rejected_without_effect(audit_records, tmp_path, status):
     records, _writer = audit_records
-    manager = SimpleNamespace(delete=MagicMock())
-    conn = job_connection(make_engine(manager), status)
+    manager = SimpleNamespace(get_job=lambda *_: make_job(status), delete=MagicMock())
+    engine = make_engine(manager)
+    engine.job_runner = JobRunner(str(tmp_path))
+    conn = job_connection(engine, status)
     JobCommandModule().delete_job(conn, ["delete_job", JOB_ID])
     manager.delete.assert_not_called()
     assert [event["action"] for event in records()] == ["job.delete.rejected"]
@@ -191,6 +200,7 @@ def test_running_job_delete_is_rejected_without_effect(audit_records, status):
 @pytest.mark.parametrize(
     "state, signal_result, expected_action, reason",
     [
+        (JobRunner.JOB_NOT_FOUND, None, "job.abort.rejected", "missing_job"),
         ("starting", None, "job.abort.retry_required", "job_starting"),
         (RunStatus.SUBMITTED.value, None, "job.abort.before_execution", "aborted_before_execution"),
         (RunStatus.DISPATCHED.value, None, "job.abort.before_execution", "aborted_before_execution"),
@@ -207,6 +217,7 @@ def test_abort_reports_observed_state_without_claiming_execution_completion(
     starting = object()
     runner = SimpleNamespace(
         STARTING=starting,
+        JOB_NOT_FOUND=JobRunner.JOB_NOT_FOUND,
         abort_before_start=MagicMock(return_value=starting if state == "starting" else state),
         stop_run=MagicMock(return_value=signal_result),
     )
@@ -220,7 +231,10 @@ def test_abort_reports_observed_state_without_claiming_execution_completion(
     assert event["action"] == expected_action
     assert event["message"] == "reason=" + reason
     assert event["job"] == JOB_ID
-    if expected_action in {"job.abort.retry_required", "job.abort.before_execution", "job.abort.unchanged"}:
+    if state is JobRunner.JOB_NOT_FOUND:
+        assert conn.errors[0][1][MetaKey.STATUS] == MetaStatusValue.INVALID_JOB_ID
+        runner.stop_run.assert_not_called()
+    elif expected_action in {"job.abort.retry_required", "job.abort.before_execution", "job.abort.unchanged"}:
         runner.stop_run.assert_not_called()
     elif state != "exception":
         runner.stop_run.assert_called_once()
@@ -413,6 +427,34 @@ def test_direct_job_log_invalid_input_is_rejected_once_without_raw_arguments(aud
     assert event["action"] == "download.setup.rejected"
     assert event["message"] == "reason=invalid_arguments component=job_log"
     assert "job" not in event
+
+
+@pytest.mark.parametrize("latest_status", [RunStatus.FINISHED_COMPLETED, RunStatus.RUNNING, None])
+def test_abort_when_running_job_disappears_before_stop(audit_records, tmp_path, latest_status):
+    records, _writer = audit_records
+    # The initial read sees RUNNING. By the time stop_run looks, the runtime entry is gone.
+    latest_job = make_job(latest_status) if latest_status else None
+    manager = SimpleNamespace(get_job=MagicMock(side_effect=[make_job(RunStatus.RUNNING), latest_job]))
+    engine = make_engine(manager)
+    engine.job_runner = JobRunner(str(tmp_path))
+    engine.run_processes = {}
+    fl_ctx = FLContext()
+    fl_ctx.set_prop(ReservedKey.ENGINE, engine, private=True, sticky=False)
+    engine.new_context = lambda: nullcontext(fl_ctx)
+    conn = job_connection(engine, RunStatus.RUNNING)
+
+    JobCommandModule().abort_job(conn, ["abort_job", JOB_ID])
+
+    [event] = records()
+    if latest_status == RunStatus.FINISHED_COMPLETED:
+        assert not conn.errors
+        assert conn.successes[0][1][MetaKey.STATUS] == MetaStatusValue.OK
+        assert event["action"] == "job.abort.unchanged"
+    else:
+        assert not conn.successes
+        assert conn.errors[0][0] == f"Job {JOB_ID} is not running."
+        assert conn.errors[0][1][MetaKey.STATUS] == MetaStatusValue.INTERNAL_ERROR
+        assert event["action"] == "job.abort.error"
 
 
 def test_abort_request_after_server_exit_does_not_claim_dispatch(audit_records, tmp_path):

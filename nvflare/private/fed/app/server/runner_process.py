@@ -19,11 +19,12 @@ import os
 import sys
 import threading
 
-from nvflare.apis.fl_constant import ConfigVarName, JobConstants, SiteType, SystemConfigs
+from nvflare.apis.fl_constant import ConfigVarName, FLContextKey, JobConstants, SiteType, SystemConfigs
 from nvflare.apis.job_launcher_spec import JobProcessEnv, pop_credential_env
 from nvflare.apis.workspace import Workspace
 from nvflare.app_opt.job_launcher.workspace_cell_transfer import download_workspace, upload_results_on_shutdown
 from nvflare.fuel.common.excepts import ConfigError
+from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
 from nvflare.fuel.sec.authn import set_add_auth_headers_filters
 from nvflare.fuel.utils.argument_utils import parse_vars
@@ -194,6 +195,13 @@ def main(args):
         logger.exception(f"ConfigError: {secure_format_exception(e)}")
         secure_log_traceback(logger)
         raise e
+
+    # The terminal message can be lost. Preserve SJ's own fatal result in the
+    # code returned to MPM (and sys.exit), after results upload and cleanup.
+    if server:
+        with server.engine.new_context() as fl_ctx:
+            if fl_ctx.get_prop(FLContextKey.FATAL_SYSTEM_ERROR, False):
+                return ProcessExitCode.EXCEPTION
 
 
 def parse_arguments():

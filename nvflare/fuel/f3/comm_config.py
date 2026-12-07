@@ -11,10 +11,21 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
+from typing import Optional
+
 from nvflare.fuel.f3.drivers.net_utils import MAX_PAYLOAD_SIZE
 from nvflare.fuel.utils.config_service import ConfigService
 
 _comm_config_files = ["comm_config.json", "comm_config.json.default"]
+
+
+def load_site_comm_config(site_config_dir: str) -> Optional[dict]:
+    for name in _comm_config_files:
+        path = os.path.join(site_config_dir, name)
+        if os.path.isfile(path):
+            return ConfigService.load_config_dict(path)
+    return None
 
 
 DEFAULT_MAX_MSG_SIZE = MAX_PAYLOAD_SIZE
@@ -50,6 +61,7 @@ class VarName:
     SFM_SEND_STALL_TIMEOUT = "sfm_send_stall_timeout"
     SFM_CLOSE_STALLED_CONNECTION = "sfm_close_stalled_connection"
     SFM_SEND_STALL_CONSECUTIVE_CHECKS = "sfm_send_stall_consecutive_checks"
+    SFM_RECEIVE_IDLE_TIMEOUT = "sfm_receive_idle_timeout"
     TCP_NO_DELAY = "tcp_no_delay"
 
 
@@ -77,7 +89,7 @@ class CommConfigurator:
     @classmethod
     def reload_from_dir(cls, config_dir: str):
         """Reload communication settings from one directory, including when no file exists there."""
-        cls._configuration = ConfigService.load_config_dict(_comm_config_files[0], [config_dir], raise_exception=False)
+        cls._configuration = load_site_comm_config(config_dir)
         cls._config_loaded = True
 
     def get_config(self):
@@ -165,6 +177,9 @@ class CommConfigurator:
 
     def get_sfm_send_stall_consecutive_checks(self, default=3):
         return ConfigService.get_int_var(VarName.SFM_SEND_STALL_CONSECUTIVE_CHECKS, self.config, default=default)
+
+    def get_sfm_receive_idle_timeout(self, default):
+        return ConfigService.get_float_var(VarName.SFM_RECEIVE_IDLE_TIMEOUT, self.config, default=default)
 
     def get_tcp_no_delay(self, default=True):
         return ConfigService.get_bool_var(VarName.TCP_NO_DELAY, self.config, default=default)

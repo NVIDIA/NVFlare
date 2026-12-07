@@ -19,7 +19,7 @@ all configurable aspects of the system.
 Configuration Formats & Files
 =============================
 
-- :doc:`Configuration Files <configurations>` -- Supported formats, search order, and configuration reference
+- :doc:`Configuration Files <configurations>` -- Supported formats, file locations, lookup order, and configuration reference
 
 Communication & Networking
 ==========================

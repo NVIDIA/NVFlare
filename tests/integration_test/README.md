@@ -18,15 +18,25 @@ export GRPC_ENABLE_FORK_SUPPORT=False
 
 ## Run
 
-Direct pytest suites are grouped by expected CI cadence:
+Direct pytest suites are grouped by cost and setup. `fast/` suites need no extra setup and
+take seconds to about a minute per scenario. `slow/` suites are long, or need extra setup
+such as GPUs, the federated XGBoost wheel, or dataset downloads.
 
-The Dashboard browser suite, ``fast/dashboard_validation_ui_test.py``, runs against the shipped static pages
-and an isolated live Flask backend. Premerge explicitly runs it with Playwright Chromium on Ubuntu 24.04 /
-Python 3.12. For local runs, install ``playwright`` and run ``python -m playwright install chromium``;
-``NVFLARE_TEST_BROWSER_CHANNEL=chrome`` selects an installed Google Chrome instead. The browser suite covers
-Org Admin signup, pending site registration, user/site approval, encrypted kit downloads, and correction of
-rejected form values. ``fast/dashboard_kit_test.py`` checks real provisioning/system ZIP execution in the
-shared process-contract matrix, preserving the former unit test's OS/Python coverage.
+The Dashboard browser suite, `fast/dashboard_validation_ui_test.py`, runs against the shipped static pages
+and an isolated live Flask backend. It needs Playwright and a browser, and skips when Playwright is not
+installed. `ci/run_integration.sh fast` installs Playwright and its Chromium; if that install fails, the
+other fast suites still run and the stage fails at the end. To run the suite with an installed Google
+Chrome instead, run these commands from the repository root.
+
+```bash
+python -m pip install playwright==1.64.1
+NVFLARE_TEST_BROWSER_CHANNEL=chrome python -m pytest -q -rs tests/integration_test/fast/dashboard_validation_ui_test.py
+```
+
+For a run with Playwright-managed Chromium, run `python -m playwright install chromium` and leave
+`NVFLARE_TEST_BROWSER_CHANNEL` unset when running pytest. The browser suite covers Org Admin signup,
+pending site registration, user/site approval, encrypted kit downloads, and correction of rejected form
+values. `fast/dashboard_kit_test.py` checks real provisioning/system ZIP execution.
 
 ```bash
 cd tests/integration_test
@@ -37,11 +47,20 @@ python -m pytest -v --log-cli-level=INFO --capture=no slow
 The fast suites also cover real worker/launcher process lifecycles, AutoFL child
 process output and cleanup, live mTLS certificate binding, pass-through streaming,
 and Hugging Face distributed contracts. These tests run serially; deadline policy
-and configuration cases remain in `tests/unit_test/`. Premerge explicitly runs the
-extracted lifecycle suites on the full unit-test OS/Python matrix, including the
-HF/Gloo suite that skips under pytest-xdist. Use a fresh pytest invocation rather
-than appending these cases to an xdist unit run. Run this shared CI selection with
-`python3 ci/run_process_contracts.py` from the repository root.
+and configuration cases remain in `tests/unit_test/`. Integration CI runs the whole
+directory in one fresh pytest invocation with `ci/run_integration.sh fast`; the GitHub
+pre-merge workflow does not run these suites. Do not append them to an xdist unit
+run: the HF/Gloo suite, for example, skips under pytest-xdist.
+
+`fast/f3_heartbeat_backpressure_test.py` exercises live F3 connections under
+heartbeat and application-worker backpressure.
+
+`fast/flower_runtime_test.py` needs the full `flwr>=1.43` runtime on Python 3.11 or later and skips
+without it. Flower pins older FastAPI, Starlette and Uvicorn than the development environment, so
+`ci/run_integration.sh fast` installs Flower after the main run and then runs this suite with
+`NVFLARE_REQUIRE_FLOWER_RUNTIME=1`, which turns a missing runtime into a failure. That run writes
+its results to `flower_runtime_test.xml`; `integration_test.xml` from the main run lists the suite as
+skipped. On Python older than 3.11 the runner prints a message and skips this phase.
 
 The slow suite includes XGBoost recipe tests that require the federated XGBoost wheel. CI installs it
 through `ci/run_integration.sh slow`. For direct local pytest runs, install the wheel from
@@ -87,8 +106,8 @@ does not provide a second local wrapper script.
 The integration tests have these main entry paths:
   - The integration tests entry file is `tests/integration_test/system_test.py`.
     It reads the selected system-test config group from `./test_configs.yml`.
-  - The premerge pytest entry points live under `tests/integration_test/fast/`.
-  - The nightly pytest entry points live under `tests/integration_test/slow/`.
+  - Pytest suites that need no extra setup live under `tests/integration_test/fast/`.
+  - Long pytest suites, and ones that need extra setup, live under `tests/integration_test/slow/`.
   - Helper scripts used by test setup commands live under `tests/integration_test/tools/`.
 
 `test_configs.yml` is only for `system_test.py` configuration. Direct pytest suites should be
@@ -251,8 +270,8 @@ tests/integration_test/
 ```
 
 - test_configs.yml: `system_test.py` config selector only
-- fast: premerge pytest suites
-- slow: nightly pytest suites
+- fast: pytest suites that need no extra setup
+- slow: long pytest suites and ones that need extra setup
 - system_test.py: config-driven integration test runner
 - tools: helper scripts used by integration test setup commands
 - src: source codes for the integration test system:

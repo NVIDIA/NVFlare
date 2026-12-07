@@ -24,7 +24,7 @@ def test_horizon_stop_evaluates_only_published_cifar_snapshots(tmp_path, monkeyp
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    example_dir = Path(__file__).resolve().parents[3] / "examples/advanced/collab/pt_async_cifar10"
+    example_dir = Path(__file__).resolve().parents[3] / "examples/advanced/collab/fedbuff/pt_async_cifar10"
     model_spec = importlib.util.spec_from_file_location("pt_async_cifar10_model", example_dir / "model.py")
     model_module = importlib.util.module_from_spec(model_spec)
     model_spec.loader.exec_module(model_module)
