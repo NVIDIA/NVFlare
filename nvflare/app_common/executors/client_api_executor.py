@@ -25,20 +25,20 @@ from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DXO
 from nvflare.apis.event_type import EventType
 from nvflare.apis.executor import Executor
-from nvflare.apis.fl_constant import FilterKey, FLContextKey, ReturnCode
+from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_exception import UnsafeJobError
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.signal import Signal
 from nvflare.apis.utils.analytix_utils import send_analytic_dxo
-from nvflare.apis.utils.task_utils import contains_lazy_download_ref, get_filters, materialize_lazy_download_refs
+from nvflare.apis.utils.task_utils import contains_lazy_download_ref, materialize_lazy_download_refs
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext, ClientAPIBackendSpec
+from nvflare.app_common.utils.task_result_utils import requires_materialized_task_result
 from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX
 from nvflare.client.config import ExchangeFormat, TransferType, normalize_exchange_format
 from nvflare.client.converter_utils import validate_format_pair
 from nvflare.fuel.utils.fobs import FOBSContextKey
-from nvflare.private.privacy_manager import Scope
 from nvflare.security.logging import secure_format_exception, secure_format_traceback
 from nvflare.utils.argv_utils import CommandArg, normalize_argv
 
@@ -370,9 +370,8 @@ class ClientAPIExecutor(Executor):
             return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 
         try:
-            materialize_result = (
-                self._execution_mode != ExecutionMode.IN_PROCESS
-                and self._requires_materialized_result(task_name, fl_ctx)
+            materialize_result = self._execution_mode != ExecutionMode.IN_PROCESS and requires_materialized_task_result(
+                task_name, fl_ctx
             )
             result_cell = None
             if materialize_result:
@@ -395,42 +394,6 @@ class ClientAPIExecutor(Executor):
             self.log_error(fl_ctx, f"bad result from backend: expected Shareable but got {type(result)}")
             return make_reply(ReturnCode.EXECUTION_EXCEPTION)
         return result
-
-    @staticmethod
-    def _requires_materialized_result(task_name: str, fl_ctx: FLContext) -> bool:
-        """Whether the active ClientRunner pipeline consumes the concrete Client API result."""
-        runner = fl_ctx.get_prop(FLContextKey.RUNNER)
-        active_task_name = fl_ctx.get_prop(FLContextKey.TASK_NAME)
-        if active_task_name != task_name:
-            # A client-side workflow controller can call its learn executor directly.
-            # Ask the executor for the outer active task whether it consumes the nested
-            # result locally; unrelated nested workflows keep pass-through behavior.
-            find_executor = getattr(runner, "find_executor", None)
-            active_executor = (
-                find_executor(active_task_name)
-                if callable(find_executor) and isinstance(active_task_name, str)
-                else None
-            )
-            requirement = getattr(active_executor, "requires_materialized_task_result", None)
-            return callable(requirement) and requirement(task_name) is True
-
-        config_filters = getattr(runner, "task_result_filters", None)
-        if isinstance(config_filters, dict) and get_filters(
-            Scope.TASK_RESULT_FILTERS_NAME, fl_ctx, config_filters, task_name, FilterKey.OUT
-        ):
-            return True
-
-        engine = fl_ctx.get_engine()
-        get_all_components = getattr(engine, "get_all_components", None) if engine is not None else None
-        components = get_all_components() if callable(get_all_components) else None
-        if not isinstance(components, dict):
-            return False
-
-        for component in components.values():
-            requirement = getattr(component, "requires_materialized_task_result", None)
-            if callable(requirement) and requirement(task_name) is True:
-                return True
-        return False
 
     @staticmethod
     def _route_result_to_cj(shareable: Shareable, fl_ctx: FLContext):

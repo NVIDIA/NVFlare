@@ -1038,6 +1038,7 @@ class TestDockerJobLauncherLaunchJob:
         container = MagicMock()
         container.id = "abc123"
         dc.containers.run.return_value = container
+        dc.containers.get.return_value = _make_container("running")
 
         fl_ctx, _ = _make_fl_ctx(
             identity_name="site-1",

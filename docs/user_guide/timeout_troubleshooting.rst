@@ -301,7 +301,7 @@ Set the server-parent (SP) safety flags through SP's environment or Python start
 - ``sync_client_jobs_require_previous_report`` (default ``true``): keep enabled to avoid false dead-job reports
   caused by transient startup or sync races.
 
-**comm_config.json** (system-level, in startup kit):
+**local/comm_config.json** (system-level, relative to the site workspace):
 
 .. code-block:: json
 
@@ -364,7 +364,7 @@ High-Latency Networks
        "submit_task_result_timeout": 600,
    })
 
-System-level (``comm_config.json`` in startup kit):
+System-level (``local/comm_config.json`` in the site workspace):
 
 .. code-block:: json
 
@@ -378,7 +378,7 @@ Streaming Stall Guardrail (``comm_config.json``)
 ------------------------------------------------
 
 For large payload/model transfers, configure F3 stream stall detection in
-``comm_config.json`` (server and client startup kits).
+``local/comm_config.json`` in each server and client workspace.
 
 **Runtime defaults** (if not set explicitly):
 

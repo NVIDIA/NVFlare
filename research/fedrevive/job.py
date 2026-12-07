@@ -39,14 +39,13 @@ from schedule_standard import make_simulation_plan
 from server import FedReviveModelLoader, FedReviveModelOps, FedReviveObserver
 from update import FedAvgUpdate, FedReviveUpdate
 
-from nvflare.apis.simulation_plan import ASYNC_EXECUTION, load_simulation_plan
-from nvflare.collab import FedBuffRecipe
-from nvflare.recipe import SimEnv
+from nvflare.collab import FedBuffRecipe, FedBuffSimEnv
+from nvflare.collab.fedbuff.simulation_plan import ASYNC_EXECUTION, load_simulation_plan
 
 PROJECT_DIR = Path(__file__).resolve().parent
 
 
-class FedReviveSimEnv(SimEnv):
+class FedReviveSimEnv(FedBuffSimEnv):
     """Reserve a fresh experiment directory before simulator startup."""
 
     def deploy(self, job):
@@ -76,9 +75,9 @@ def define_parser():
         "--arrival-mode",
         choices=("simulated", "actual", "replay"),
         default="simulated",
-        help="Preplanned paper phases, live arrivals, or a supplied SimEnv plan",
+        help="Preplanned paper phases, live arrivals, or a supplied FedBuff simulation plan",
     )
-    parser.add_argument("--simulation-plan", help="SimEnv JSON plan required for --arrival-mode replay")
+    parser.add_argument("--simulation-plan", help="FedBuff simulation plan (JSON) required for --arrival-mode replay")
     parser.add_argument(
         "--method",
         choices=[method.value for method in Method],
@@ -348,7 +347,7 @@ def make_sim_env(args, manifest):
         missing = set(plan[ASYNC_EXECUTION]["logical_sequence"]) - set(profiles)
         if missing:
             raise ValueError(f"Simulation plan names unprepared logical clients: {sorted(missing)}")
-    return FedReviveSimEnv(reprod=True, plan=plan, **options)
+    return FedReviveSimEnv(simulation_plan=plan, **options)
 
 
 def main():

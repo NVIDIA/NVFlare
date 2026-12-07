@@ -90,7 +90,7 @@ def test_revival_uses_current_global_delta_and_refreshes_arriving_teacher(
 ):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
-    from nvflare.collab.fedbuff_recipe import AcceptedUpdate, Assignment
+    from nvflare.collab.fedbuff.recipe import AcceptedUpdate, Assignment
 
     policy_module = research("update")
     policy = policy_module.FedReviveUpdate("unused")
@@ -217,7 +217,7 @@ def test_replay_plan_is_supplied_to_simenv_and_excluded_from_fedrevive_export(re
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    from nvflare.collab import FedBuffRecipe
+    from nvflare.collab import FedBuffRecipe, FedBuffSimEnv
 
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         monkeypatch.setenv(name, "1")
@@ -251,6 +251,7 @@ def test_replay_plan_is_supplied_to_simenv_and_excluded_from_fedrevive_export(re
     )
     manifest = {"runtime_profiles": {"client-0": {}, "client-1": {}}}
     env = job.make_sim_env(args, manifest)
+    assert isinstance(env, FedBuffSimEnv)
     assert env.num_clients == 1
     assert env.simulation_plan["async_execution"]["arrival_sequence"] == [1, 0]
     with pytest.raises(ValueError, match="unprepared logical clients.*client-1"):
@@ -261,7 +262,7 @@ def test_replay_plan_is_supplied_to_simenv_and_excluded_from_fedrevive_export(re
     recipe.export(str(tmp_path / "job"))
     config = next((tmp_path / "job").rglob("config_fed_server.json")).read_text()
     workflow = next(item for item in json.loads(config)["components"] if item["id"] == "_server")
-    assert workflow["path"] == "nvflare.collab.fedbuff_recipe.FedBuffWorkflow"
+    assert workflow["path"] == "nvflare.collab.fedbuff.recipe.FedBuffWorkflow"
     assert workflow["args"]["num_rounds"] == 2
     assert str(plan_path) not in config and "simulation_plan" not in config
 
@@ -270,8 +271,6 @@ def test_evaluation_preserves_training_rng(research, tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    from nvflare.apis.simulation_plan import ASYNC_EXECUTION, SIMULATION_PLAN_PROP
-
     server = research("server")
     dataset = torch.utils.data.TensorDataset(torch.zeros(2, 2), torch.tensor([0, 1]))
     monkeypatch.setattr(server.datasets, "CIFAR10", lambda **kwargs: dataset)
@@ -282,14 +281,14 @@ def test_evaluation_preserves_training_rng(research, tmp_path, monkeypatch):
         "collab",
         SimpleNamespace(
             workspace=SimpleNamespace(get_run_dir=lambda _: str(tmp_path)),
-            fl_ctx=SimpleNamespace(
-                get_job_id=lambda: "job",
-                get_prop={SIMULATION_PLAN_PROP: SimpleNamespace(plan={ASYNC_EXECUTION: {"timing": {}}})}.get,
-            ),
+            fl_ctx=SimpleNamespace(get_job_id=lambda: "job"),
         ),
     )
     observer = server.FedReviveObserver("unused", {"arrival_mode": "simulated"}, device="cpu", eval_interval=1)
     observer.initialize()
+    assert observer.simulated_time is None
+    # FedBuff sends the start of virtual time for a timed plan before the version-0 model.
+    observer.on_time(0.0)
     assert observer.simulated_time == 0.0
 
     with torch.random.fork_rng(devices=[]):
@@ -305,21 +304,15 @@ def test_replay_observer_records_horizon_when_no_model_was_published(research, t
     torch = pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP
-
     server = research("server")
-    runtime = SimpleNamespace(virtual_time=5.0)
-    monkeypatch.setattr(
-        server,
-        "collab",
-        SimpleNamespace(fl_ctx=SimpleNamespace(get_prop={SIMULATION_PLAN_PROP: runtime}.get)),
-    )
     observer = server.FedReviveObserver("unused", {"arrival_mode": "replay"})
     observer.run_dir = tmp_path
     observer.history = [{"model_version": 0, "simulated_time": None}]
     observer.simulated_time = None
     model = {"w": torch.tensor([1.0])}
 
+    # FedBuff sends the replay horizon through on_time before on_finish.
+    observer.on_time(5.0)
     observer.on_finish(model, 0)
 
     result = json.loads((tmp_path / "results.json").read_text())
@@ -333,7 +326,7 @@ def test_simulator_preserves_workspace_across_arrival_modes(research, tmp_path, 
     pytest.importorskip("torch")
     pytest.importorskip("torchvision")
     pytest.importorskip("tensorboard")
-    from nvflare.recipe import SimEnv
+    from nvflare.collab import FedBuffSimEnv
     from nvflare.recipe.sim_env import SIMULATOR_WORKSPACE_ROOT_ENV_VAR
 
     monkeypatch.setenv(SIMULATOR_WORKSPACE_ROOT_ENV_VAR, str(tmp_path))
@@ -348,6 +341,7 @@ def test_simulator_preserves_workspace_across_arrival_modes(research, tmp_path, 
     paper = job.make_sim_env(paper_args, {"runtime_profiles": {"client-0": profile}})
     assert paper.simulation_plan["async_execution"]["timing"]["events"][0]["phase"] == "start"
     actual = job.make_sim_env(actual_args, {})
+    assert actual.simulation_plan is None
     fed_job = SimpleNamespace(name="fedrevive_fedrevive")
     workspace = tmp_path / fed_job.name
     reservation = workspace.with_name(f".{workspace.name}.running")
@@ -366,7 +360,8 @@ def test_simulator_preserves_workspace_across_arrival_modes(research, tmp_path, 
         trace.write_text("paper run\n")
         return submitted_job.name
 
-    monkeypatch.setattr(SimEnv, "deploy", deploy)
+    # FedReviveSimEnv reserves the workspace, then hands the job to FedBuffSimEnv.
+    monkeypatch.setattr(FedBuffSimEnv, "deploy", deploy)
     assert paper.deploy(fed_job) == fed_job.name
     with pytest.raises(FileExistsError, match="already exists"):
         actual.deploy(fed_job)

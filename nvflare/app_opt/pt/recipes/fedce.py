@@ -36,8 +36,10 @@ class FedCERecipe(FedAvgRecipe):
     participate in every round. If participation changes, the aggregator logs
     a warning and carries prior contribution weights forward.
 
-    Task lifetime is not supported: client previous-model and score-history state
-    must survive between rounds. Use job lifetime.
+    Client scripts using task lifetime must save and restore their previous local
+    model, minus-model score history, and training state through the native task
+    checkpoint contract. The shipped research client implements this contract
+    and uses job lifetime by default.
     """
 
     def __init__(

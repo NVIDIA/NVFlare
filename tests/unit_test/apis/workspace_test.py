@@ -11,16 +11,59 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import json
 import os
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
+from nvflare.apis import workspace as workspace_module
 from nvflare.apis.fl_constant import WorkspaceConstants
 from nvflare.apis.workspace import Workspace
+from nvflare.private.json_configer import JsonConfigurator
 
 
 class TestWorkspace:
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("for_job", [False, True])
+    @pytest.mark.parametrize("presence", range(16))
+    def test_extra_resource_merge_is_independent_of_glob_order(self, tmp_path, monkeypatch, reverse, for_job, presence):
+        ws = self._make_workspace(str(tmp_path))
+        (tmp_path / "startup" / "fed_server.json").write_text("{}")
+        (tmp_path / "local" / "resources.json.default").write_text("{}")
+        matches = {}
+        expected = []
+        role_pattern = (
+            WorkspaceConstants.JOB_RESOURCE_FILE_NAME_PATTERN
+            if for_job
+            else WorkspaceConstants.PARENT_RESOURCE_FILE_NAME_PATTERN
+        )
+        other_pattern = (
+            WorkspaceConstants.PARENT_RESOURCE_FILE_NAME_PATTERN
+            if for_job
+            else WorkspaceConstants.JOB_RESOURCE_FILE_NAME_PATTERN
+        )
+        for directory_index, directory in enumerate(["startup", "local"]):
+            for pattern_index, pattern in enumerate([WorkspaceConstants.RESOURCE_FILE_NAME_PATTERN, role_pattern]):
+                rank = directory_index * 2 + pattern_index
+                files = []
+                if presence & (1 << rank):
+                    for name in ["alpha", "zeta"]:
+                        path = tmp_path / directory / pattern.replace("*", name)
+                        marker = directory + "-" + str(pattern_index) + "-" + name
+                        path.write_text(json.dumps({"marker": marker}))
+                        files.append(str(path))
+                        expected.append(marker)
+                matches[str(tmp_path / directory / pattern)] = list(reversed(files)) if reverse else files
+            other = tmp_path / directory / other_pattern.replace("*", "wrong-role")
+            other.write_text('{"marker": "wrong-role"}')
+            matches[str(tmp_path / directory / other_pattern)] = [str(other)]
+        monkeypatch.setattr(workspace_module, "glob", SimpleNamespace(glob=lambda pattern: matches.get(pattern, [])))
+        files = ws.get_config_files_for_startup(is_server=True, for_job=for_job)
+        config = JsonConfigurator(config_file_name=files, base_pkgs=["nvflare"], module_names=["apis"])
+        assert config.config_data.get("marker") == (expected[0] if expected else None)
+
     @staticmethod
     def _make_workspace(root_dir: str):
         os.makedirs(os.path.join(root_dir, "startup"), exist_ok=True)
