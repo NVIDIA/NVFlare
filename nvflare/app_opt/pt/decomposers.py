@@ -32,6 +32,7 @@ from nvflare.fuel.utils.fobs.decomposers.via_downloader import ViaDownloaderDeco
 from ...fuel.f3.cellnet.cell import Cell
 from .lazy_tensor_dict import LazyTensorDict, _LazyRef
 from .tensor_downloader import TensorDownloadable, download_tensors, download_tensors_to_disk
+from .tensor_file_ref import _TensorFileRef
 
 
 class SerializationModule(torch.nn.Module):
@@ -41,6 +42,15 @@ class SerializationModule(torch.nn.Module):
 
 
 class TensorDecomposer(ViaDownloaderDecomposer):
+    """FOBS decomposer for ``torch.Tensor``.
+
+    ``torch.nn.Parameter`` values are serialized as their tensor data. After
+    crossing a serialization boundary they are rebuilt as plain ``torch.Tensor``
+    objects with ``requires_grad=False``, not as ``nn.Parameter``. Callers that
+    need a Parameter on the receiving side should wrap the value again, for
+    example ``torch.nn.Parameter(received["weight"])``, or load it with
+    ``module.load_state_dict()``.
+    """
 
     def __init__(self):
         ViaDownloaderDecomposer.__init__(self, 1024 * 1024 * 2, "tensor_")
@@ -50,7 +60,10 @@ class TensorDecomposer(ViaDownloaderDecomposer):
 
     def supported_aliases(self):
         # Disk-backed lazy refs travel the wire as the tensors they stand for.
-        return [_LazyRef]
+        # nn.Parameter is a Tensor subclass: send it as a tensor so the receiving
+        # process rebuilds the values instead of failing on the Parameter type or
+        # rebuilding an empty tensor from Parameter.__dict__.
+        return [_LazyRef, _TensorFileRef, torch.nn.Parameter]
 
     def get_download_dot(self) -> int:
         return dots.TENSOR_DOWNLOAD
@@ -134,11 +147,14 @@ class TensorDecomposer(ViaDownloaderDecomposer):
     def native_decompose(self, target: torch.Tensor, manager: DatumManager = None) -> bytes:
         sink = manager.fobs_ctx.get(FOBSContextKey.TENSOR_FILE_SINK) if manager else None
         if sink is not None:
-            return json.dumps(sink.add(target)).encode("utf-8")
+            tensor = target.materialize() if isinstance(target, _TensorFileRef) else target
+            return json.dumps(sink.add(tensor)).encode("utf-8")
+        if isinstance(target, _TensorFileRef):
+            return target.serialize("t")
         if isinstance(target, _LazyRef):
             raise ValueError("disk-backed tensors require an active Cell and tensor streaming")
         # save the tensor to bytes using safetensors
-        dummy = {"t": target}
+        dummy = {"t": target.contiguous()}
         return save(dummy)
 
     def native_recompose(self, data: bytes, manager: DatumManager = None) -> torch.Tensor:

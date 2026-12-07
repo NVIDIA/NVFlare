@@ -1041,6 +1041,13 @@ Lazy aggregator for async aggregation (lazy.py):
      - 600.0
      - Max time to wait for accept to finish
 
+If queued contribution acceptance does not finish within ``accept_timeout``, ``aggregate()`` raises
+``TimeoutError``. The workflow fails the round without aggregating, resetting, or saving a partial model.
+An unexpected wait error also raises an exception. Acceptance remains closed after either failure;
+the workflow must terminate instead of starting another round with pending worker updates.
+The failed ``LazyAggregator`` instance cannot be reused, even by calling ``reset()``: an acceptance
+already executing in its worker can still finish and mutate the underlying aggregator.
+
 
 Job Scheduler Timeouts
 ----------------------

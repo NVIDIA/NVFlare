@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import inspect
 import json
 import logging
 import math
@@ -402,12 +403,9 @@ def _load_checkpoint_file(path: str) -> dict:
         return _detach_cpu_state_dict(load_file(path))
 
     torch = _import_torch()
-    try:
-        state_dict = torch.load(path, map_location="cpu", weights_only=True)
-    except TypeError:
-        # weights_only is not available on older PyTorch. This fallback is only
-        # for checkpoint files produced locally by HF Trainer or this adapter.
-        state_dict = torch.load(path, map_location="cpu")
+    if "weights_only" not in inspect.signature(torch.load).parameters:
+        raise RuntimeError("torch.load lacks weights_only support. Upgrade PyTorch or use a safetensors checkpoint.")
+    state_dict = torch.load(path, map_location="cpu", weights_only=True)
     return _detach_cpu_state_dict(state_dict)
 
 

@@ -33,7 +33,7 @@ MIGRATED_SPLITTER_PATHS = [
     REPO_ROOT / "examples/advanced/cifar10/pt/src/data/cifar10_data_split.py",
     REPO_ROOT / "examples/advanced/cifar10/tf/src/data/cifar10_data_utils.py",
     REPO_ROOT / "examples/advanced/collab/pt_cifar10/prepare_data.py",
-    REPO_ROOT / "examples/advanced/collab/pt_async_cifar10/cifar10_data.py",
+    REPO_ROOT / "examples/advanced/collab/fedbuff/pt_async_cifar10/cifar10_data.py",
     REPO_ROOT / "examples/advanced/job_api/pt/fedavg_script_runner_xsite_val_cifar10.py",
     REPO_ROOT / "examples/advanced/job_api/tf/src/cifar10_data_split.py",
     REPO_ROOT
@@ -231,7 +231,7 @@ def _load_splitter(kind: str, labels: np.ndarray, load_counter: list):
             return mod
 
     if kind == "collab_async":
-        root = REPO_ROOT / "examples/advanced/collab/pt_async_cifar10"
+        root = REPO_ROOT / "examples/advanced/collab/fedbuff/pt_async_cifar10"
 
         class _CountingCIFAR10:
             def __init__(self, root=None, train=True, download=False):

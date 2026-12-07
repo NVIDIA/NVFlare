@@ -415,13 +415,13 @@ class Recipe(ABC):
         pass
 
     def add_client_input_filter(
-        self, filter: Filter, tasks: Optional[List[str]] = None, clients: Optional[List[str]] = None
+        self, filter: Filter, tasks: str | list[str] | None = None, clients: Optional[List[str]] = None
     ):
         """Add a filter to clients for incoming tasks from the server.
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: A task name or list of names. None selects the ``*`` wildcard. Exact task names take precedence.
             clients: client names to add, if None, all clients will be added.
 
         Returns: None
@@ -430,13 +430,13 @@ class Recipe(ABC):
         self._add_to_client_apps(filter, clients=clients, filter_type=FilterType.TASK_DATA, tasks=tasks)
 
     def add_client_output_filter(
-        self, filter: Filter, tasks: Optional[List[str]] = None, clients: Optional[List[str]] = None
+        self, filter: Filter, tasks: str | list[str] | None = None, clients: Optional[List[str]] = None
     ):
         """Add a filter to clients for outgoing result to server.
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: A task name or list of names. None selects the ``*`` wildcard. Exact task names take precedence.
             clients: client names to add, if None, all clients will be added.
 
         Returns: None
@@ -491,24 +491,24 @@ class Recipe(ABC):
 
         self._add_to_client_apps(file_path, clients=clients)
 
-    def add_server_output_filter(self, filter: Filter, tasks: Optional[List[str]] = None):
+    def add_server_output_filter(self, filter: Filter, tasks: str | list[str] | None = None):
         """Add a filter to the server for outgoing tasks to clients.
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: A task name or list of names. None selects the ``*`` wildcard. Exact task names take precedence.
 
         Returns: None
 
         """
         self._job.to_server(filter, filter_type=FilterType.TASK_DATA, tasks=tasks)
 
-    def add_server_input_filter(self, filter: Filter, tasks: Optional[List[str]] = None):
+    def add_server_input_filter(self, filter: Filter, tasks: str | list[str] | None = None):
         """Add a filter to server for incoming task result from clients. .
 
         Args:
             filter: the filter to be added
-            tasks: tasks that the filter applies to
+            tasks: A task name or list of names. None selects the ``*`` wildcard. Exact task names take precedence.
 
         Returns: None
 

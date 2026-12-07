@@ -48,6 +48,7 @@ class ReturnCode:
     VALIDATE_TYPE_UNKNOWN = "VALIDATE_TYPE_UNKNOWN"
     EMPTY_RESULT = "EMPTY_RESULT"
     UNSAFE_JOB = "UNSAFE_JOB"
+    UNSUPPORTED_CONTAINER_TYPE = "UNSUPPORTED_CONTAINER_TYPE"
     EARLY_TERMINATION = "EARLY_TERMINATION"
     SERVER_NOT_READY = "SERVER_NOT_READY"
     SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
@@ -399,6 +400,9 @@ class RunProcessKey:
     JOB_ID = "_job_id"
     PARTICIPANTS = "_participants"
     PROCESS_FINISHED = "_process_finished"
+    PROCESS_EXITED = "_process_exited"
+    ABORT_REQUESTED = "_abort_requested"
+    STARTUP_FAILED = "_startup_failed"
     PROCESS_EXE_ERROR = "_process_exe_error"
     PROCESS_RETURN_CODE = "_process_return_code"
 

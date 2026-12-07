@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Manual CPU qualification of the shipped FedCE client; requires MONAI."""
+"""Compare the shipped FedCE client's resident and fresh-worker training; requires MONAI."""
 
 import json
 import math
@@ -29,12 +29,30 @@ pytest.importorskip("monai")
 
 from nvflare.app_opt.pt.fedce import FedCEConstants
 from nvflare.app_opt.pt.recipes.fedce import FedCERecipe
+from nvflare.job_config import fed_job_config
 from nvflare.recipe import SimEnv
+from tests.process_test_utils import OwnedProcesses
+from tests.recipe_task_test_utils import RecipeTaskRecorder
 
 ROOT = Path(__file__).resolve().parents[3]
 RESEARCH = ROOT / "research/fed-ce/jobs/fedce_prostate"
 FIXTURE = ROOT / "tests/integration_test/data/fedce_task/fedce_observer.py"
 CLIENTS = ["client_I2CVB", "client_MSD"]
+
+
+def _equal(left, right):
+    if isinstance(left, torch.Tensor):
+        torch.testing.assert_close(left, right, rtol=0, atol=0)
+    elif isinstance(left, dict):
+        assert left.keys() == right.keys()
+        for key in left:
+            _equal(left[key], right[key])
+    elif isinstance(left, list):
+        assert len(left) == len(right)
+        for a, b in zip(left, right):
+            _equal(a, b)
+    else:
+        assert left == right
 
 
 def _site_record(root, site, name):
@@ -62,9 +80,9 @@ def _synthetic_segmentation_data(root):
         (datalists / f"{site}.json").write_text(json.dumps({"training": records[:2], "validation": records[2:]}))
 
 
-@pytest.mark.timeout(1200)
+@pytest.mark.timeout(600)
 @pytest.mark.parametrize("fedce_mode", ["plus", "times"])
-def test_shipped_fedce_job_preserves_previous_model_and_score_history(tmp_path, monkeypatch, fedce_mode):
+def test_shipped_fedce_job_and_task_preserve_client_state(tmp_path, monkeypatch, fedce_mode, replay_recipe_tasks):
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(ROOT), os.environ.get("PYTHONPATH", ""))))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
@@ -74,7 +92,7 @@ def test_shipped_fedce_job_preserves_previous_model_and_score_history(tmp_path, 
     _synthetic_segmentation_data(data)
     model_class = runpy.run_path(str(RESEARCH / "model.py"))["UNet"]
     torch.manual_seed(173)
-    model = model_class(in_channels=1, out_channels=1)
+    model = model_class(in_channels=1, out_channels=1, init_features=4)
     initial = tmp_path / "initial.pt"
     torch.save({"model": model.state_dict()}, initial)
     source = RESEARCH / "client.py"
@@ -86,7 +104,7 @@ def test_shipped_fedce_job_preserves_previous_model_and_score_history(tmp_path, 
     shutil.copy2(RESEARCH / "model.py", model_script)
     recipe = FedCERecipe(
         name=f"fedce_{fedce_mode}_job",
-        model={"path": "model.UNet", "args": {"in_channels": 1, "out_channels": 1}},
+        model={"path": "model.UNet", "args": {"in_channels": 1, "out_channels": 1, "init_features": 4}},
         initial_ckpt=str(initial),
         trainable_param_names=[name for name, _ in model.named_parameters()],
         min_clients=2,
@@ -112,9 +130,13 @@ def test_shipped_fedce_job_preserves_previous_model_and_score_history(tmp_path, 
     recipe.add_server_file(str(model_script))
     recipe.add_client_file(str(model_script))
     recipe.add_client_file(str(script))
+    recipe._add_to_client_apps(RecipeTaskRecorder())
     env = SimEnv(clients=CLIENTS, num_threads=2, workspace_root=str(tmp_path / "simulation"))
-    run = recipe.execute(env)
-    result = run.get_result(timeout=900, clean_up=False)
+    with OwnedProcesses(grace=10) as owner:
+        with monkeypatch.context() as launch:
+            launch.setattr(fed_job_config, "popen_in_new_session", owner.start)
+            run = recipe.execute(env)
+            result = run.get_result(clean_up=False)
     assert result is not None and not env.last_run_failed
     root = Path(result)
     deployed = list(root.rglob("shipped_client.py"))
@@ -146,4 +168,17 @@ def test_shipped_fedce_job_preserves_previous_model_and_score_history(tmp_path, 
     final = torch.load(model_files[0], map_location="cpu", weights_only=True)["model"]
     assert all(torch.isfinite(value).all() for value in final.values())
     assert any(not torch.equal(final[name], value) for name, value in model.state_dict().items())
-    assert not list(root.rglob("completion.json"))
+    recipe.add_client_config({"execution_lifetime": "task"})
+    task_root = replay_recipe_tasks(recipe, root, tmp_path / "task", _equal, sites=CLIENTS)
+    for site in CLIENTS:
+        pids = set()
+        for current_round in range(3):
+            resident = _site_record(root, site, f"{current_round}_output.pt")
+            fresh = _site_record(task_root, site, f"{current_round}_output.pt")
+            pids.add(fresh.pop("pid"))
+            resident.pop("pid")
+            _equal(resident, fresh)
+        assert len(pids) == 3
+    completions = [json.loads(path.read_text()) for path in task_root.rglob("completion.json")]
+    assert len(completions) == 6
+    assert all("checkpoint" in item["diagnostics"] for item in completions)

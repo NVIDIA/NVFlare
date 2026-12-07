@@ -20,10 +20,18 @@ import re
 import sys
 
 from nvflare.apis.fl_component import FLComponent
-from nvflare.apis.fl_constant import ConnectionSecurity, ConnPropKey, FilterKey, SiteType, SystemConfigs
+from nvflare.apis.fl_constant import (
+    ConnectionSecurity,
+    ConnPropKey,
+    FilterKey,
+    SiteType,
+    SystemComponents,
+    SystemConfigs,
+)
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.data_event.utils import set_scope_property
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.utils.argument_utils import parse_vars
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.json_scanner import Node
@@ -43,6 +51,18 @@ FL_PACKAGES = ["nvflare"]
 FL_MODULES = ["server", "client", "app_common", "private"]
 
 _logger = logging.getLogger(__name__)
+
+
+def _register_site_config(workspace: Workspace, config_files: list, args, cmd_vars: dict):
+    ConfigService.initialize(
+        section_files={},
+        config_path=[workspace.get_site_config_dir(), workspace.get_startup_kit_dir()],
+        parsed_args=args,
+        var_dict=cmd_vars,
+    )
+    ConfigService.add_section(SystemConfigs.STARTUP_CONF, ConfigService.load_config_dict(config_files[0]))
+    ConfigService.add_section(SystemConfigs.RESOURCES_CONF, ConfigService.load_config_dict(config_files[1]))
+    CommConfigurator.reload_from_dir(workspace.get_site_config_dir())
 
 
 class FLServerStarterConfiger(JsonConfigurator):
@@ -71,6 +91,7 @@ class FLServerStarterConfiger(JsonConfigurator):
             self.cmd_vars = {}
 
         config_files = workspace.get_config_files_for_startup(is_server=True, for_job=True if args.job_id else False)
+        _register_site_config(workspace, config_files, args, self.cmd_vars)
 
         JsonConfigurator.__init__(
             self,
@@ -198,15 +219,9 @@ class FLServerStarterConfiger(JsonConfigurator):
         self.deployer = deployer
         self.site_org = build_ctx["site_org"]
 
-        ConfigService.initialize(
-            section_files={
-                SystemConfigs.STARTUP_CONF: os.path.basename(self.server_config_file_names[0]),
-                SystemConfigs.RESOURCES_CONF: os.path.basename(self.server_config_file_names[1]),
-            },
-            config_path=[self.args.workspace],
-            parsed_args=self.args,
-            var_dict=self.cmd_vars,
-        )
+
+# Components that only the client parent process uses (job scheduling and launching).
+_CLIENT_PARENT_ONLY_COMPONENTS = (SystemComponents.RESOURCE_MANAGER, SystemComponents.RESOURCE_CONSUMER)
 
 
 class FLClientStarterConfiger(JsonConfigurator):
@@ -235,6 +250,7 @@ class FLClientStarterConfiger(JsonConfigurator):
             self.cmd_vars = {}
 
         config_files = workspace.get_config_files_for_startup(is_server=False, for_job=True if args.job_id else False)
+        _register_site_config(workspace, config_files, args, self.cmd_vars)
 
         JsonConfigurator.__init__(
             self,
@@ -272,8 +288,14 @@ class FLClientStarterConfiger(JsonConfigurator):
             return
 
         if re.search(r"^components\.#[0-9]+$", path):
-            c = self.build_component(element)
             cid = element.get("id", None)
+            if self.args.job_id and cid in _CLIENT_PARENT_ONLY_COMPONENTS:
+                # Only the client parent schedules and launches jobs. The job process gets a
+                # CUDA_VISIBLE_DEVICES mask with just the job's GPUs, so building the site's
+                # GPUResourceManager there would check the whole pool against that mask and fail.
+                return
+
+            c = self.build_component(element)
             if not cid:
                 raise ConfigError("missing component id")
 
@@ -449,16 +471,6 @@ class FLClientStarterConfiger(JsonConfigurator):
         self.site_org = build_ctx["site_org"]
         self.base_deployer = BaseClientDeployer()
         self.base_deployer.build(build_ctx)
-
-        ConfigService.initialize(
-            section_files={
-                SystemConfigs.STARTUP_CONF: os.path.basename(self.client_config_file_names[0]),
-                SystemConfigs.RESOURCES_CONF: os.path.basename(self.client_config_file_names[1]),
-            },
-            config_path=[self.args.workspace],
-            parsed_args=self.args,
-            var_dict=self.cmd_vars,
-        )
 
 
 class PrivacyConfiger(JsonConfigurator):
