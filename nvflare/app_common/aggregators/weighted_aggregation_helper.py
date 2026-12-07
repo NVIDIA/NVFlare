@@ -12,20 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
+import numbers
 import re
 import threading
 from typing import Any, Callable, Dict, Optional, Set
+
+
+def is_non_finite_number(v: Any) -> bool:
+    """Return True if v is a real scalar (Python or NumPy) that is NaN, +inf or -inf.
+
+    Integers and bools are always finite. Arrays, tensors and other types return False.
+    """
+    return isinstance(v, numbers.Real) and not isinstance(v, numbers.Integral) and not math.isfinite(v)
 
 
 def _is_aggregatable_metric_value(v: Any) -> bool:
     """Return True if the metric value supports weighted aggregation (v * weight and addition).
 
     Boolean values are considered aggregatable and treated as binary values
-    (`True=1.0`, `False=0.0`) when averaged.
+    (`True=1.0`, `False=0.0`) when averaged. Non-finite real scalars (NaN, +inf, -inf), including
+    NumPy scalars, are not aggregatable.
     """
     if v is None:
         return False
     if isinstance(v, (dict, list, set, tuple, str)):
+        return False
+    if is_non_finite_number(v):
         return False
     # Bool metrics are treated as binary values (True=1, False=0) and averaged.
     if isinstance(v, (int, float, bool)):
@@ -47,10 +60,12 @@ def filter_aggregatable_metrics(
 
     Note:
         Boolean metric values are included and aggregate as binary rates.
+        Non-finite real scalars (NaN, +inf, -inf) are skipped without calling warn_skipped.
 
     Args:
         metrics: Dict of metric name -> value.
-        warn_skipped: Optional callback invoked as warn_skipped(key, type_name) for skipped metrics.
+        warn_skipped: Optional callback invoked as warn_skipped(key, type_name) for metrics skipped
+            because their type does not support weighted aggregation.
         warned_metric_keys: Optional set of keys already warned about. If provided, warnings are emitted
             at most once per key and newly warned keys are added to this set.
     """
@@ -62,7 +77,7 @@ def filter_aggregatable_metrics(
         if _is_aggregatable_metric_value(value):
             filtered[key] = value
             continue
-        if warn_skipped is None:
+        if warn_skipped is None or is_non_finite_number(value):
             continue
         if warned_metric_keys is None or key not in warned_metric_keys:
             warn_skipped(key, type(value).__name__)

@@ -26,6 +26,7 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    is_non_finite_number,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -483,6 +484,8 @@ class FedAvg(BaseFedAvg):
     def should_stop(self, metrics: Optional[Dict] = None) -> bool:
         """Checks whether the current FL experiment should stop.
 
+        A non-finite metric value (NaN, +inf, -inf) never satisfies the stop condition.
+
         Args:
             metrics (Dict, optional): experiment metrics.
 
@@ -505,7 +508,7 @@ class FedAvg(BaseFedAvg):
             self.warning(f"Stop criteria key '{key}' doesn't exist in metrics: {list(metrics.keys())}")
             return False
 
-        if op_fn(value, target):
+        if not is_non_finite_number(value) and op_fn(value, target):
             self.info(f"Early stop condition satisfied: {self.stop_cond}")
             return True
 
@@ -513,6 +516,9 @@ class FedAvg(BaseFedAvg):
 
     def is_curr_model_better(self, curr_model: FLModel) -> bool:
         """Checks if the new model is better than the current best model.
+
+        A non-finite target metric value (NaN, +inf, -inf) is never stored as the best value; it counts as a
+        round without improvement.
 
         Args:
             curr_model (FLModel): the new model to evaluate.
@@ -532,7 +538,9 @@ class FedAvg(BaseFedAvg):
         if curr_target_metric is None:
             return False
 
-        if self.best_target_metric_value is None or op_fn(curr_target_metric, self.best_target_metric_value):
+        if not is_non_finite_number(curr_target_metric) and (
+            self.best_target_metric_value is None or op_fn(curr_target_metric, self.best_target_metric_value)
+        ):
             if self.patience and self.best_target_metric_value == curr_target_metric:
                 self.num_fl_rounds_without_improvement += 1
                 return False
