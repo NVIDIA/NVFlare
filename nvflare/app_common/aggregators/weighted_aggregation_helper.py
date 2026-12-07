@@ -23,8 +23,12 @@ def is_non_finite_number(v: Any) -> bool:
     """Return True if v is a real scalar (Python or NumPy) that is NaN, +inf or -inf.
 
     Integers and bools are always finite. Arrays, tensors and other types return False.
+    The value is compared in its own type rather than converted to a Python float, so a finite
+    extended-precision value (for example np.longdouble beyond the float64 range) stays finite.
     """
-    return isinstance(v, numbers.Real) and not isinstance(v, numbers.Integral) and not math.isfinite(v)
+    if not isinstance(v, numbers.Real) or isinstance(v, numbers.Integral):
+        return False
+    return bool(v != v or v == math.inf or v == -math.inf)
 
 
 def _is_aggregatable_metric_value(v: Any) -> bool:
