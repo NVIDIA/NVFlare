@@ -123,8 +123,10 @@ must reach the server through `FLModel.metrics`. Adapt the user's existing
 evaluation code into this template. Do not synthesize metric semantics,
 validation loaders, label mappings, or averaging denominators from scratch.
 When the user asks for global-model evaluation or metric-based selection, or
-the selected workflow requires evaluation, ask in interactive mode or fail
-closed in unattended mode if the source does not supply the required semantics.
+the selected workflow requires evaluation, identify any missing evaluation
+inputs. Ask for missing inputs in interactive mode. For an unattended run
+missing required inputs, stop before generating or running the job and report
+which evaluation inputs are missing.
 
 If the source has no evaluation and the request and workflow allow train-only
 conversion, adapt the template's initialization, receive, train, and send path.
