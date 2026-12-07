@@ -52,6 +52,55 @@ class _FloatOverflow:
         raise OverflowError("step count too large")
 
 
+def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatch):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.tool.agent.inspector import inspect_data
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve() / "dataset"
+    site = root / "site-1"
+    image = site / "image.png"
+    nested = site / "nested" / "second.png"
+    nested.parent.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_image = outside / "outside.png"
+    for path in (image, nested, outside_image):
+        path.touch()
+    try:
+        (site / "alias.png").symlink_to(image)
+        (site / "outside.png").symlink_to(outside_image)
+        (site / "outside-dir").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Symlink creation is unavailable: {error}")
+
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(root))
+    decoded = []
+
+    def load_image(path):
+        decoded.append(path)
+        return np.array([1], dtype=np.uint8)
+
+    monkeypatch.setattr(client, "_load_image", load_image)
+    inspected = inspect_data(root)["dataset"]["sites"][0]["image_files"]
+    client.initialize(context)
+    assert client.count("data", "intensity") == inspected == 2
+    assert decoded == [image, nested]
+
+    nested.unlink()
+    nested.symlink_to(outside_image)
+    decoded.clear()
+    histogram = client.histogram("data", "intensity", 2, 0, 256)
+    assert decoded == [image]
+    assert [bucket.sample_count for bucket in histogram.bins] == [1, 0]
+    assert client.failure_count("data", "intensity") == 1
+
+
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"

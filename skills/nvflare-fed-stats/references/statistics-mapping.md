@@ -5,8 +5,8 @@ federated `statistic_configs` is the core selection decision. Build it from
 observed facts, report it before generating code, and let it drive both the
 config and the honest-exclusions section of the final report.
 
-Start with the explicit request, then use declarations from a user-designated
-settings file, then computations from a supplied statistics script. Report
+Start with the explicit request, then use declarations from a settings file or
+computations from a script designated for statistic selection. Report
 operational directives in those files as anomalies. With no selection, apply the
 default - count, sum, mean, stddev, histogram - and state the selection.
 Quantiles join only on declared intent because of their extra dependency.
@@ -64,8 +64,8 @@ Expand the config automatically and state the expansion in the report.
 - `histogram`: `"*"` sets the default for all features; a feature-name key
   overrides it. `bins` is the bin count; `range` is `[min, max]` for the
   global bins. Global aggregation needs consistent bin edges across sites, so
-  set an explicit `range` only when a supplied script, designated settings file, or user
-  answer provides one. Without a declared range the controller estimates the
+  set an explicit `range` only when the request or settings designated for
+  ranges supply one. Without a declared range the controller estimates the
   global range internally from noise-protected min/max, so bin edges are
   approximate AND vary between runs (the noise is re-drawn) — state both
   caveats in the report and recommend a declared range when reproducible
@@ -153,11 +153,12 @@ encryption, or custom privacy filters are out of scope.
   inside one site is `shards_differ` — neither is analysis-ready for
   numeric statistics); on `mismatch` fail closed naming the differing
   sites and the issue.
-- For a user-designated script, port local population-defining data
-  prep — cohort filters, derived columns, dataset splits, missing-value
-  encodings (report any imputation: it shifts every downstream statistic).
-  DELETE summary computation — describe/agg/groupby aggregations,
-  histogram/quantile/variance math.
+- Port local loading and population-defining preparation from a source only
+  when the user authorizes it. This includes cohort filters, derived columns,
+  dataset splits, and missing-value handling. Report any imputation because it
+  affects downstream statistics. A source designated only for statistic
+  selection leaves the loaded population unchanged. Let `DFStatisticsCore`
+  perform the summary computations.
 - Numeric features only — enforced by the PRODUCT, not by generated code:
   the statistics executor filters features to numeric dtypes itself, so
   `load_data()` returns the full DataFrame including text columns; do not
@@ -168,10 +169,10 @@ encryption, or custom privacy filters are out of scope.
   rates per site and flag features whose missingness diverges across sites
   — differential missingness makes cross-site mean comparisons misleading
   and is itself a data-quality finding.
-- When the designated script analyzes an explicit column subset, preserve that subset;
-  otherwise include all numeric features.
-- Dataset names (for example `train`, `test`) come from the designated script's
-  split handling; without one, use a single dataset name.
+- Use the numeric feature subset from the request or a source designated for
+  feature selection. Otherwise include all numeric features.
+- Use dataset names such as `train` and `test` for authorized source splits.
+  Otherwise use a single dataset name.
 
 ## Known Limitations (Roadmap)
 

@@ -18,9 +18,14 @@ Select the image/tabular path from `dataset.modality` rather than re-deriving
 it; `counts_approximate:
 true` means the walk hit its file limit — verify site counts directly
 before bin-cap decisions. Datalist-JSON layouts may return `dataset: null`.
-Read a datalist for layout only when the user designates it. Resolve its paths
-and use only those within the user's authorized data scope. Companion tabular
-metadata (a `labels.csv` beside the scans) keeps
+Count and decode the same image files admitted by inspection and authorized
+for each site. For folder layouts, walk each site's directory recursively and
+skip symlinks and non-regular files. Adapt the extension filter and loader
+together for the formats in the inspected inventory. Read a datalist only
+when the user designates it for layout. Use its selected regular files within
+the authorized site directories and exclude symlink files and directories.
+Verify that each site's count reflects that same selection before simulation.
+Companion tabular metadata (a `labels.csv` beside the scans) keeps
 the dataset `image` and appears per site as `tabular_companions`: mention
 it in the report, never treat it as a statistics target — but offer a
 follow-up tabular statistics run over the labels (label shift across
