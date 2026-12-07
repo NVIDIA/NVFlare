@@ -52,6 +52,63 @@ class _FloatOverflow:
         raise OverflowError("step count too large")
 
 
+@pytest.mark.parametrize("link_directory", [False, True], ids=["file-symlink", "directory-symlink"])
+def test_fedstats_tabular_client_rejects_csv_alias_excluded_by_inspection(tmp_path, monkeypatch, link_directory):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.tool.agent.inspector import inspect_data
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site_1 = tmp_path / "site-1"
+    site_2 = tmp_path / "site-2"
+    for site in (site_1, site_2):
+        site.mkdir()
+        (site / "data.csv").write_text("value\n1\n", encoding="utf-8")
+    try:
+        if link_directory:
+            (site_1 / "alias").symlink_to(site_2, target_is_directory=True)
+            filename = "alias/data.csv"
+        else:
+            (site_1 / "alias.csv").symlink_to(site_2 / "data.csv")
+            filename = "alias.csv"
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Symlink creation is unavailable: {error}")
+
+    sites = inspect_data(tmp_path)["dataset"]["sites"]
+    assert {site["name"]: site["tabular_files"] for site in sites} == {"site-1": 1, "site-2": 1}
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.TabularStatistics(filename, str(tmp_path))
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("CSV loading followed a symlink excluded by inspection")
+
+    monkeypatch.setattr(module.pd, "read_csv", unexpected_read)
+    with pytest.raises(ValueError, match="without symlinks"):
+        client.load_data(context)
+
+
+def test_fedstats_tabular_client_requires_a_regular_csv_within_the_site(tmp_path):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site = tmp_path / "site-1"
+    nested = site / "nested"
+    nested.mkdir(parents=True)
+    (nested / "data.csv").write_text("value\n23\n", encoding="utf-8")
+    (site / "directory.csv").mkdir()
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+
+    data = module.TabularStatistics("nested/data.csv", str(tmp_path)).load_data(context)
+    assert data["data"]["value"].tolist() == [23]
+    with pytest.raises(ValueError, match="relative to"):
+        module.TabularStatistics("../site-1/nested/data.csv", str(tmp_path)).load_data(context)
+    with pytest.raises(FileNotFoundError, match="regular file"):
+        module.TabularStatistics("directory.csv", str(tmp_path)).load_data(context)
+
+
 def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatch):
     import numpy as np
 
