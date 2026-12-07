@@ -19,6 +19,7 @@ import json
 import os
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,7 +32,7 @@ pytest.importorskip("wandb")
 
 
 @contextmanager
-def listener(key, accepted=False):
+def listener(key, accepted=False, delay=0):
     records = []
     expected = {"Basic " + base64.b64encode(f"api:{key}".encode()).decode(), "Bearer " + key}
 
@@ -39,6 +40,8 @@ def listener(key, accepted=False):
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length", "0")))
             records.append(self.headers.get("Authorization") in expected)
+            if delay:
+                time.sleep(delay)
             # A deliberate auth failure bounds this local SDK fixture. Online
             # initialization retains the receiver's existing offline fallback.
             if accepted:
@@ -79,6 +82,7 @@ def listener(key, accepted=False):
         "saved-default",
         "approved",
         "approved-success",
+        "approved-delayed-success",
         "approved-worker-success",
         "offline",
         "default-run",
@@ -91,7 +95,11 @@ def test_real_sdk_backend_approval_and_offline_logging(tmp_path, case):
     key = "a" * 40
     with (
         listener(key) as (trusted, trusted_requests),
-        listener(key, accepted=case in ("approved-success", "approved-worker-success")) as (
+        listener(
+            key,
+            accepted=case in ("approved-success", "approved-delayed-success", "approved-worker-success"),
+            delay=1.3 if case == "approved-delayed-success" else 0,
+        ) as (
             selected,
             selected_requests,
         ),
@@ -104,15 +112,22 @@ def test_real_sdk_backend_approval_and_offline_logging(tmp_path, case):
         if case in (
             "approved",
             "approved-success",
+            "approved-delayed-success",
             "approved-worker-success",
             "approved-run",
             "reject-online",
             "reject-run",
         ):
             config["selected"] = selected
-        if case in ("approved", "approved-success", "approved-worker-success", "approved-run"):
+        if case in (
+            "approved",
+            "approved-success",
+            "approved-delayed-success",
+            "approved-worker-success",
+            "approved-run",
+        ):
             config["approved"] = [selected]
-        if case == "approved-success":
+        if case in ("approved-success", "approved-delayed-success"):
             config["preflight_only"] = True
         if case == "approved-worker-success":
             config["controlled_online_worker"] = True
@@ -128,6 +143,8 @@ def test_real_sdk_backend_approval_and_offline_logging(tmp_path, case):
             NETRC=str(tmp_path / "absent.netrc"),
             PYTHONPATH=str(Path(__file__).resolve().parents[3]),
         )
+        if case == "approved-delayed-success":
+            env["WANDB_HTTP_TIMEOUT"] = "2"
         sdk_config = Path(env["WANDB_CONFIG_DIR"])
         sdk_config.mkdir()
         saved_settings = sdk_config / "settings"
@@ -166,7 +183,7 @@ def test_real_sdk_backend_approval_and_offline_logging(tmp_path, case):
             else:
                 assert selected_requests and all(selected_requests)
                 assert trusted_requests == []
-        elif case == "approved-success":
+        elif case in ("approved-success", "approved-delayed-success"):
             assert report["status"] == "finished" and report["mode"] == "online"
             assert selected_requests == [True] and trusted_requests == []
         elif case == "approved-worker-success":

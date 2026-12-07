@@ -33,7 +33,6 @@ class _Waiter(threading.Event):
     def __init__(self):
         super().__init__()
         self.result = None
-        self.expected_origin = None
         self._result_lock = threading.Lock()
 
     def set_result(self, result):
@@ -170,15 +169,6 @@ class ObjectRetriever(FLComponent, ABC):
         self.log_debug(fl_ctx, f"set waiter for Rtr {tx_id}")
 
         try:
-            get_origin = getattr(engine, "get_stream_peer_origin", None)
-            if callable(get_origin):
-                try:
-                    waiter.expected_origin = get_origin(from_site, fl_ctx)
-                except Exception as ex:
-                    self.log_debug(
-                        fl_ctx, f"Could not resolve stream origin for {from_site}: {secure_format_exception(ex)}"
-                    )
-
             request = Shareable({RETRIEVER_TX_ID: tx_id})
             if obj_attrs:
                 request.update(obj_attrs)
