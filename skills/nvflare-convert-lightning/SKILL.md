@@ -109,10 +109,9 @@ distribution; handle conversion later as a separate request.
    `references/lightning-conversion.md` and use `self.log`. Derive
    `evaluate_only=True` only for FedEval; omit it for training recipes so its
    default stays `False`. Derive `evaluate_before_train = recipe_algorithm !=
-   "cyclic"`: Cyclic persists its final sequential model. Other algorithms
-   validate explicitly for server metrics and training-time best-model selection.
-   In step 8, verify the expected Lightning metric in a server metric artifact or bounded server logs.
-   For best-model selection, verify the configured `key_metric`. Report missing required metrics as incomplete validation.
+   "cyclic"`: Cyclic persists only its final sequential model; every other
+   algorithm uses explicit validation for server metrics and, for training,
+   best-model selection. Verify the key in server evidence or fail closed.
 7. Add or update `job.py` under the shared constructor-serialization rule. Use
    the recipe's `class_path` or `path` key plus complete `args` when values are
    needed; a permitted zero-argument instance is the complete module. Add
