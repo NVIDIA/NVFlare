@@ -56,8 +56,8 @@ Use `run_script()` only during the validation phase after loading `references/hu
 
 ## Workflow
 
-1. Use only bundled local references. If a required reference is missing, report
-   an incomplete NVFLARE skill installation and stop until the bundle is complete.
+1. Load each reference from the local skill bundle when its workflow step requires it.
+   If it is missing, report the path and stop until the bundle is complete.
    Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the
@@ -87,7 +87,10 @@ Use `run_script()` only during the validation phase after loading `references/hu
    sites genuinely differ. Load
    `../nvflare-shared/references/pytorch-family-recipe-selection.md` only for
    ambiguous, evaluation-only, or non-FedAvg requests.
-5. Convert with `references/huggingface-conversion.md` and adapt
+5. Convert with `references/huggingface-conversion.md`. Before generating files,
+   load `references/huggingface-state-and-distributed.md` when inspection found
+   PEFT, a distributed multi-process launch, checkpoint/restore overrides,
+   auxiliary trainable models, or another non-default patch setting. Then adapt
    `assets/client_with_eval.py` rather than drafting a new round loop. Preserve
    model, tokenizer/processor, datasets, collator, Trainer arguments,
    callbacks, and metrics. Apply the step-1 data-location rules to the client's
@@ -121,13 +124,11 @@ Use `run_script()` only during the validation phase after loading `references/hu
    inspect a local target's materialized evidence after its run. Apply only the
    standard HF Trainer checks and stop at the first failed rung. Review and exercise
    the maintained assets directly; do not inspect NVFLARE implementation source,
-   improvise Recipe API probes, or write one-off AST programs to re-prove them. Use
-   `references/huggingface-state-and-distributed.md`
-   only when inspection found PEFT, DDP, checkpoint/restore overrides,
-   auxiliary trainable models, or another non-default patch setting.
+   improvise Recipe API probes, or write one-off AST programs to re-prove them.
 8. Report the recipe, source facts, parameter scope, data partition, changed
-   files, validation status, and exact artifact paths. When validation produces
-   metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`
+   files, validation status, and exact artifact paths. At a failed rung, report
+   the check, redacted command, exit status if available, and partial artifacts.
+   When validation produces metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`
    before the final response and report each observed primary scalar with its
    metric name, numeric value, and artifact or bounded-log source.
 
@@ -139,8 +140,7 @@ Use `run_script()` only during the validation phase after loading `references/hu
 - Must follow the Client API initialization and conditional rank contract in
   `../nvflare-shared/references/conversion-common.md`. Keep the generated client
   rankless; the public Client API owns distributed-rank resolution and
-  rejection. Load `references/huggingface-state-and-distributed.md` only for a
-  distributed multi-process source path.
+  rejection.
 - Must preserve source evaluation. When per-round global-model evaluation is
   required, call `trainer.evaluate()` before `trainer.train()` on every rank.
   Do not invent `compute_metrics`, label mappings, averaging denominators, or
