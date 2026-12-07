@@ -74,16 +74,12 @@ def terminal_handoff_path(run_dir: str | Path, *, launch_generation: str) -> Pat
     return Path(run_dir) / _handoff_filename(launch_generation)
 
 
-def _open_handoff_directory(run_dir: str | Path, *, create: bool = False) -> int:
-    """Anchor file operations to the assigned run directory without following a symlink."""
+def _open_handoff_directory(run_dir: str | Path) -> int:
+    """Anchor file operations to the existing run directory without following a symlink."""
 
-    root = Path(run_dir)
-    if not _SECURE_HANDOFF_DIR_FD or (create and not _SECURE_HANDOFF_WRITE_DIR_FD):
+    if not _SECURE_HANDOFF_DIR_FD:
         raise OSError("resource handoff requires directory-relative filesystem operations")
-    if create:
-        root.mkdir(parents=True, exist_ok=True)
-
-    return os.open(root, _DIRECTORY_OPEN_FLAGS)
+    return os.open(run_dir, _DIRECTORY_OPEN_FLAGS)
 
 
 def write_terminal_handoff(run_dir: str | Path, handoff: Mapping[str, Any], *, launch_generation: str) -> Path:
@@ -94,8 +90,10 @@ def write_terminal_handoff(run_dir: str | Path, handoff: Mapping[str, Any], *, l
     data = canonical_json_bytes(handoff)
     if len(data) > MAX_TERMINAL_HANDOFF_BYTES:
         raise InvalidTerminalHandoff("terminal handoff exceeds its size limit")
+    if not _SECURE_HANDOFF_WRITE_DIR_FD:
+        raise OSError("resource handoff requires directory-relative filesystem operations")
     path = Path(run_dir) / filename
-    directory_fd = _open_handoff_directory(run_dir, create=True)
+    directory_fd = _open_handoff_directory(run_dir)
     temp_name = f".terminal-{secrets.token_hex(16)}.tmp"
     fd = None
     try:

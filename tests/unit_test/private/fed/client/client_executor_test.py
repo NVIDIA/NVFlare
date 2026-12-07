@@ -508,7 +508,8 @@ def test_reportable_job_failures_has_expected_codes():
 
 
 def test_build_participant_resource_report_binds_parent_identity_and_removes_handoff(tmp_path):
-    run_dir = Workspace._join_under_root(str(tmp_path), WorkspaceConstants.WORKSPACE_PREFIX + "job-1")
+    run_dir = tmp_path / "job-1"
+    run_dir.mkdir()
     handoff = _participant_summary(job_id="untrusted-job", participant_name="untrusted-site")
     handoff["resource_utilization"] = {
         "cpu_consumed": {"cpu_seconds": 12.5},
@@ -538,8 +539,10 @@ def test_slow_handoff_preserves_its_report_without_skipping_another_job(tmp_path
     client.send_request_before_shutdown.return_value.payload = {}
     executor = JobExecutor(client, "startup")
     for job_id in ("job-1", "job-2"):
+        run_dir = tmp_path / job_id
+        run_dir.mkdir()
         write_terminal_handoff(
-            tmp_path / job_id,
+            run_dir,
             participant_measurements(_participant_summary(job_id=job_id)),
             launch_generation="test-launch",
         )
@@ -2117,6 +2120,7 @@ def test_recovery_never_substitutes_stale_report_when_retirement_fails(tmp_path,
 @pytest.mark.parametrize("status", [None, "partial", "unavailable"])
 def test_client_relaunch_preserves_values_and_marks_only_usable_measurements_partial(tmp_path, status):
     run_dir = tmp_path / (WorkspaceConstants.WORKSPACE_PREFIX + "job-1")
+    run_dir.mkdir()
     handoff = _participant_summary()
     measurements = {
         "resource_capacity": handoff["resource_capacity"],

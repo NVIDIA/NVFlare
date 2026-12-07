@@ -32,6 +32,7 @@ def _link(path, target, *, directory):
 
 def test_atomic_writer_round_trip_and_replacement_without_leftover_temp_files(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     original = make_handoff()
     original["duration_seconds"] = 1
     path = module.write_terminal_handoff(run, original, launch_generation=_GENERATION)
@@ -95,6 +96,7 @@ def test_final_file_symlink_is_replaced_not_followed(make_handoff, tmp_path, mon
 @pytest.mark.skipif(not module._SECURE_HANDOFF_WRITE_DIR_FD, reason="requires directory-relative safe writes")
 def test_open_directory_cannot_be_redirected_to_outside_after_check(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     sentinel = outside / _HANDOFF_FILE
@@ -118,6 +120,7 @@ def test_open_directory_cannot_be_redirected_to_outside_after_check(make_handoff
 
 def test_replace_failure_preserves_previous_file_and_cleans_temporary_file(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     path = module.write_terminal_handoff(run, make_handoff(), launch_generation=_GENERATION)
     old = path.read_bytes()
 
@@ -134,6 +137,7 @@ def test_replace_failure_preserves_previous_file_and_cleans_temporary_file(make_
 @pytest.mark.skipif(not module._SECURE_HANDOFF_WRITE_DIR_FD, reason="requires directory-relative safe writes")
 def test_temporary_name_collisions_are_bounded_and_do_not_overwrite_existing_file(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     path = module.write_terminal_handoff(run, make_handoff(), launch_generation=_GENERATION)
     collision = path.parent / ".terminal-existing.tmp"
     collision.write_bytes(b"keep existing file")
@@ -150,6 +154,7 @@ def test_temporary_name_collisions_are_bounded_and_do_not_overwrite_existing_fil
 @pytest.mark.skipif(not module._SECURE_HANDOFF_WRITE_DIR_FD, reason="requires directory-relative safe writes")
 def test_fdopen_failure_closes_descriptors_and_cleans_temporary_file(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     path = module.write_terminal_handoff(run, make_handoff(), launch_generation=_GENERATION)
     descriptors = []
     original_open = os.open
