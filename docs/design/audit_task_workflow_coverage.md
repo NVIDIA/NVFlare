@@ -192,9 +192,8 @@ callback errors after receipt; task retirement and finalization; workflow
 initialization/control/finalization errors; missing/closed/empty/failing writers;
 bounded nested collectors, context reset, reentrant writers and lock exclusion.
 
-The live administrator-authorization suite already selected by
-`ci/run_process_contracts.py` runs one real training round directly and through a
-relay. It additionally checks server-job and client-job audit files at the
+The live administrator-authorization suite runs one real training round
+directly and through a relay. It additionally checks server-job and client-job audit files at the
 workspace-selected locations, validates task/result/workflow reference chains,
 and plants private task/result markers to prove the new records exclude them.
 Bounded readiness accounts for final audit flushing after job status changes.

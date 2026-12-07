@@ -14,12 +14,14 @@
 import copy
 import queue
 import threading
+from weakref import WeakMethod
 
 from nvflare.collab.api.call_utils import check_context_support
 from nvflare.collab.api.exceptions import CollabCallError, RunAborted
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.security.logging import secure_log_traceback
 
+from ._delivery import current_delivery
 from .call_opt import CallOption
 from .constants import CollabMethodArgName
 from .context import Context, get_call_context, set_call_context
@@ -49,7 +51,7 @@ class FrozenResultQueue:
 
 
 class ResultQueue:
-    def __init__(self, limit: int, retain_history=True):
+    def __init__(self, limit: int, retain_history=True, wait_for_nested_result: WeakMethod | None = None):
         if limit <= 0:
             raise ValueError(f"bad queue limit {limit}: must be > 0")
 
@@ -64,6 +66,7 @@ class ResultQueue:
         self.update_lock = threading.Lock()
         self._items = [] if retain_history else None
         self._frozen_results = None
+        self._wait_for_nested_result = wait_for_nested_result
 
     def append(self, item, is_whole=True):
         """Append an item to the result queue.
@@ -125,6 +128,9 @@ class ResultQueue:
 
             # More outcomes are expected. Do not hold update_lock while
             # waiting, because append() needs it to enqueue the next item.
+            wait_for_nested_result = self._wait_for_nested_result() if self._wait_for_nested_result else None
+            if wait_for_nested_result and wait_for_nested_result():
+                continue
             item = self.q.get(block=True)
             if item is _FAILURE_MARKER:
                 continue
@@ -152,7 +158,7 @@ class ResultQueue:
 
 class ResultWaiter(threading.Event):
 
-    def __init__(self, sites: list[str], retain_history=True):
+    def __init__(self, sites: list[str], retain_history=True, callback_delivery=None, abort_signal=None):
         super().__init__()
         self.sites = sites
         self._expected_sites = {_get_site_name(site) for site in sites}
@@ -160,7 +166,15 @@ class ResultWaiter(threading.Event):
             raise ValueError(f"sites must be unique but got {sites}")
         self._received_sites = set()
         self._result_lock = threading.Lock()
-        self.results = ResultQueue(len(self._expected_sites), retain_history=retain_history)
+        self.origin_delivery = current_delivery()
+        self.callback_delivery = callback_delivery
+        self._abort_signal = abort_signal
+        self._delivery_progress = threading.Event()
+        self.results = ResultQueue(
+            len(self._expected_sites),
+            retain_history=retain_history,
+            wait_for_nested_result=WeakMethod(self._wait_for_next_result),
+        )
         self.standing_call_count = 0
         self.call_count_decreased = threading.Condition(threading.Lock())
         self.logger = get_obj_logger(self)
@@ -183,6 +197,49 @@ class ResultWaiter(threading.Event):
         with self.call_count_decreased:
             self.standing_call_count -= 1
             self.call_count_decreased.notify()
+        self.notify_delivery()
+
+    def notify_delivery(self):
+        self._delivery_progress.set()
+
+    def _can_deliver_while_waiting(self):
+        active = current_delivery()
+        return active is not None and (active is self.origin_delivery or self.callback_delivery is not None)
+
+    def _run_waited_delivery(self):
+        active = current_delivery()
+        if active is not None and (active is self.origin_delivery or active is self.callback_delivery):
+            if active.run_nested(self):
+                return True
+        if self.callback_delivery is not None and self.callback_delivery is not active:
+            return self.callback_delivery.run_waited(self)
+        return False
+
+    def _wait_with_delivery(self, ready, abort_signal, abort_reason):
+        # Clear the wakeup before checking readiness so a racing reply cannot
+        # lose a wakeup. Executing a dependency can publish another outcome.
+        while True:
+            self._delivery_progress.clear()
+            if abort_signal and abort_signal.triggered:
+                raise RunAborted(abort_reason)
+            if ready():
+                return
+            if not self._run_waited_delivery():
+                self._delivery_progress.wait(_SHORT_WAIT)
+
+    def _wait_for_next_result(self):
+        if not self._can_deliver_while_waiting():
+            return False
+        self._wait_with_delivery(
+            lambda: self.is_set() or not self.results.q.empty(),
+            self._abort_signal,
+            "run is aborted while waiting for remote responses",
+        )
+        return True
+
+    def _has_send_slot(self, limit):
+        with self.call_count_decreased:
+            return self.standing_call_count < limit
 
     def wait_for_call_permission(self, limit, abort_signal):
         """Wait for the permission to make next call.
@@ -195,10 +252,14 @@ class ResultWaiter(threading.Event):
         Returns: None
 
         """
+        abort_reason = "run is aborted while waiting for sending availability"
+        if self._can_deliver_while_waiting():
+            self._wait_with_delivery(lambda: self._has_send_slot(limit), abort_signal, abort_reason)
+            return
         while True:
             with self.call_count_decreased:
                 if abort_signal and abort_signal.triggered:
-                    raise RunAborted("run is aborted while waiting for sending availability")
+                    raise RunAborted(abort_reason)
 
                 if self.standing_call_count < limit:
                     return
@@ -206,9 +267,13 @@ class ResultWaiter(threading.Event):
                     self.call_count_decreased.wait(_SHORT_WAIT)
 
     def wait_for_responses(self, abort_signal):
+        abort_reason = "run is aborted while waiting for remote responses"
+        if self._can_deliver_while_waiting():
+            self._wait_with_delivery(self.is_set, abort_signal, abort_reason)
+            return
         while True:
-            if abort_signal.triggered:
-                raise RunAborted("run is aborted while waiting for remote responses")
+            if abort_signal and abort_signal.triggered:
+                raise RunAborted(abort_reason)
 
             done = self.wait(_SHORT_WAIT)
             if done:
@@ -237,11 +302,13 @@ class ResultWaiter(threading.Event):
             self._received_sites.add(site_name)
             if all_received:
                 self.set()
-            return True
+        self.notify_delivery()
+        return True
 
     def add_partial_result(self, target_name: str, partial_result):
         site_name = _get_site_name(target_name)
         self.results.append((site_name, partial_result), is_whole=False)
+        self.notify_delivery()
 
 
 class GroupCallContext:
@@ -300,6 +367,28 @@ class GroupCallContext:
         if cb:
             cb(**cb_kwargs)
 
+    def complete_result(self, result):
+        """Publish a backend result, scheduling any user callback on its owner's queue."""
+        delivery = self.waiter.callback_delivery
+        if delivery is None or isinstance(result, Exception):
+            try:
+                self.set_result(result)
+            finally:
+                self.call_completed()
+            return
+
+        future = delivery.submit(self.app._delivery_executor, self.set_result, result, wait_key=self.waiter)
+        future.add_done_callback(self._result_delivered)
+        self.waiter.notify_delivery()
+
+    def _result_delivered(self, future):
+        try:
+            future.result()
+        except Exception as ex:
+            self.set_exception(ex)
+        finally:
+            self.call_completed()
+
     def set_result(self, result):
         """This is called by the backend to set the result received from the remote app.
         If process_cb is available, it will be called with the result from the remote app.
@@ -326,6 +415,8 @@ class GroupCallContext:
                 set_call_context(ctx)
                 try:
                     if self.process_cb:
+                        if ctx.is_aborted():
+                            raise RunAborted("run was aborted before callback delivery")
                         callback_kwargs = copy.copy(self.cb_kwargs)
                         callback_kwargs[CollabMethodArgName.CONTEXT] = ctx
                         check_context_support(self.process_cb, callback_kwargs)

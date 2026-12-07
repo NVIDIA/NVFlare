@@ -460,7 +460,7 @@ enforces NVFlare's exchange order: a send without a preceding receive fails.
 | `train_with_evaluation` without epoch-level validation metrics fails at the first sync | `RuntimeError`: no val loader, `limit_val_batches=0`, empty `IterableDataset`, step-only metrics |
 | The private Lightning attributes the validation relies on still exist | attribute test |
 | Fit-per-round mode is unchanged | the existing tests; a test pins `FLCallback`'s constructor and methods |
-| Under DDP, all ranks pause at the same step, hold identical weights after each sync, only rank 0 sends, no hang | 2-rank test in `tests/integration_test/fast/lightning_step_sync_ddp_test.py`, run serially by `ci/run_process_contracts.py`: CPU with gloo, and GPU with NCCL when two GPUs are available |
+| Under DDP, all ranks pause at the same step, hold identical weights after each sync, only rank 0 sends, no hang | 2-rank test in `tests/integration_test/fast/lightning_step_sync_ddp_test.py`: CPU with gloo, and GPU with NCCL when two GPUs are available |
 | Under DDP, the evaluate loop after `fit()` validates on all ranks and leaves on any other task | the same test, with a pending evaluate task and then a `submit_model` task |
 | Under DDP, the batch-start and epoch-end receives keep ranks aligned, with no extra optimizer step on any rank | the same test with `val_check_interval`, sync at epoch end and mid-epoch |
 | Under DDP, `train_with_evaluation` validates each global model on all ranks without a hang, and rank 0 sends the synced metrics | the same test with `train_with_evaluation`; the ranks see different losses, so the sent value matches only when synced |

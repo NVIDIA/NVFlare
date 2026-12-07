@@ -270,22 +270,33 @@ class _FLCallbackBase(Callback):
         else:
             fl_meta = {}
         if self._is_training:
-            algorithm_result = self._algorithm_handler_manager.finish_round(pl_module)
-            metadata_conflicts = sorted(set(fl_meta).intersection(algorithm_result.metadata))
-            if metadata_conflicts:
-                raise RuntimeError(
-                    "Lightning automatic algorithm metadata conflicts with user-provided "
-                    f"{FL_META_KEY} keys: {metadata_conflicts}. Remove these reserved keys from {FL_META_KEY}; "
-                    "manual algorithm integration must use an explicit receive/train/send loop without "
-                    "flare.patch()."
+            manual_step_override = (
+                not getattr(pl_module, "automatic_optimization", True) and MetaKey.NUM_STEPS_CURRENT_ROUND in fl_meta
+            )
+            if self._training_round_started and self._get_round_num_steps(trainer) == 0 and not manual_step_override:
+                self.logger.warning(
+                    f"Training stopped before the first optimizer step of round {self.current_round}. Replying with "
+                    "0 optimizer steps and no generated algorithm update."
                 )
-            fl_meta.update(algorithm_result.metadata)
-            if MetaKey.NUM_STEPS_CURRENT_ROUND not in fl_meta:
-                fl_meta[MetaKey.NUM_STEPS_CURRENT_ROUND] = (
-                    algorithm_result.num_steps
-                    if algorithm_result.num_steps is not None
-                    else self._get_round_num_steps(trainer)
-                )
+                self._algorithm_handler_manager.abort_round()
+                fl_meta[MetaKey.NUM_STEPS_CURRENT_ROUND] = 0
+            else:
+                algorithm_result = self._algorithm_handler_manager.finish_round(pl_module)
+                metadata_conflicts = sorted(set(fl_meta).intersection(algorithm_result.metadata))
+                if metadata_conflicts:
+                    raise RuntimeError(
+                        "Lightning automatic algorithm metadata conflicts with user-provided "
+                        f"{FL_META_KEY} keys: {metadata_conflicts}. Remove these reserved keys from {FL_META_KEY}; "
+                        "manual algorithm integration must use an explicit receive/train/send loop without "
+                        "flare.patch()."
+                    )
+                fl_meta.update(algorithm_result.metadata)
+                if MetaKey.NUM_STEPS_CURRENT_ROUND not in fl_meta:
+                    fl_meta[MetaKey.NUM_STEPS_CURRENT_ROUND] = (
+                        algorithm_result.num_steps
+                        if algorithm_result.num_steps is not None
+                        else self._get_round_num_steps(trainer)
+                    )
             model = FLModel(params=self._params_to_send(trainer, pl_module), meta=fl_meta)
             if self.train_with_evaluation and self.metrics is None:
                 raise RuntimeError("train with evaluation requires validation metrics; call validate before fit.")
@@ -603,6 +614,7 @@ class _StepSyncFLCallback(_FLCallbackBase):
                 f"Training stopped before the first optimizer step of round {self.current_round}. No result is sent "
                 "for it, so the server handles this site as one that stopped responding."
             )
+            self._algorithm_handler_manager.abort_round()
             self._training_round_started = False
             self._round_start_global_step = None
             self.metrics = None

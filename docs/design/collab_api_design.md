@@ -68,12 +68,45 @@ request/response transport:
   workspace access, application properties, and group information.
 - Calls support options such as timeout, optional delivery, result expectation,
   security, and maximum parallelism.
-- Group response callbacks can run concurrently on backend result-delivery
-  threads. Callbacks that mutate shared state must synchronize that access.
 - A failed single-site call raises by default so workflow code can recover with
   `try`/`except CollabCallError`. An `optional=True` call logs a warning and
   returns `None` instead. Group iteration yields successful results only;
   `results.failures` maps failed sites to their `CollabCallError` objects.
+
+### Delivery and concurrency
+
+Collab delivers published calls, including notifications expressed as published
+methods, and group response callbacks one at a time per object. The runtime
+queues these deliveries in the order they are submitted for execution. Different objects and sites can run
+in parallel. A bound callback uses its receiver's queue. A callable instance
+uses its own queue, including when passed as a bound `__call__` method. A function
+or closure belongs to the object that initiated the call, or to the site's
+primary object when called from orchestration code.
+
+A call that expects a result can reenter the same object in the same job cell.
+While the current invocation waits, its thread can deliver that local call and
+its own group's response callbacks for the object inline. Unrelated calls
+into the active object remain queued. A waiting thread can also run work from
+an idle callback receiver's queue in FIFO order when the callback needs it to
+make progress. A consumer on another thread can observe a local self-call
+timeout while the method is still running. A thread executing the method
+inline can observe the timeout after the method returns. Running methods may
+finish, and their late results are discarded. Application code must avoid
+circular synchronous waits across different objects or sites.
+
+For Cell-delivered calls that expect a result, the receiver uses the caller's
+finite timeout as a queue budget starting when the decoded request reaches
+dispatch. If the budget expires before delivery, the receiver skips the call
+and returns a timeout reply. The sender's transport waits use their own clock,
+so they may expire earlier. Calls already dispatched to the method can finish.
+Fire-and-forget calls and requests from peers that omit the budget have no
+receiver-side queue deadline.
+
+The delivery queue covers work invoked by the runtime. Lifecycle functions
+such as `@collab.main` and user-created threads can run concurrently with
+deliveries, so protect any state they access concurrently. A blocking group
+call completes after its callbacks finish, so the caller can safely read
+results accumulated solely by those callbacks.
 
 ## Public API
 

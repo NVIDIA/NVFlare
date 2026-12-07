@@ -292,6 +292,23 @@ def test_containerized_client_mounts_shared_file_attach_root_read_write(tmp_path
     assert plan.mounts == (BindMount(str(attach_root), str(attach_root), "rw"),)
 
 
+def test_containerized_client_ignores_attach_config_outside_top_level_local(tmp_path):
+    workspace = _workspace(tmp_path)
+    image = tmp_path / "image.sif"
+    image.write_text("image", encoding="utf-8")
+    attach_root = tmp_path / "attach"
+    attach_root.mkdir()
+    _write_attach_config(workspace, attach_root)
+    nested = workspace / "local" / "custom" / "pkg"
+    nested.mkdir(parents=True)
+    (workspace / "local" / "comm_config.json").rename(nested / "comm_config.json")
+    launcher = _launcher(tmp_path, workspace, sandbox="apptainer", image=str(image))
+
+    plan = launcher._build_launch_plan({JobConstants.JOB_ID: "job-1"}, _fl_ctx(workspace))
+
+    assert plan.mounts == ()
+
+
 @pytest.mark.parametrize("root_dir_format", ["{root}/", "{parent}//attach"])
 def test_containerized_client_normalizes_shared_file_attach_root(tmp_path, root_dir_format):
     workspace = _workspace(tmp_path)
