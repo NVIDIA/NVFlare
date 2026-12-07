@@ -14,6 +14,7 @@
 
 import ctypes
 import datetime
+import errno
 import ipaddress
 import json
 import os
@@ -172,8 +173,11 @@ def serialize_cert(cert):
     return cert.public_bytes(serialization.Encoding.PEM)
 
 
-def _restrict_to_owner(fd: int, mode: int):
-    os.fchmod(fd, mode)
+def _restrict_to_owner(fd: int, mode: int, path: str):
+    try:
+        os.fchmod(fd, mode)
+    except PermissionError as exc:
+        raise PermissionError(exc.errno, "Run provisioning as the owner of the certificate state", path) from exc
     if sys.platform == "darwin":
         # macOS can grant access through inherited ACL entries regardless of the mode bits.
         libc = ctypes.CDLL(None, use_errno=True)
@@ -183,9 +187,17 @@ def _restrict_to_owner(fd: int, mode: int):
             raise MemoryError("Could not allocate an empty macOS ACL")
         try:
             if libc.acl_set_fd(fd, empty_acl) != 0:
-                raise PermissionError(f"Could not clear the certificate state ACL: {os.strerror(ctypes.get_errno())}")
+                err = ctypes.get_errno()
+                raise PermissionError(
+                    err,
+                    f"Could not clear the macOS ACL ({os.strerror(err)}). "
+                    "Use a filesystem that supports macOS ACLs and owner-only permissions",
+                    path,
+                )
         finally:
             libc.acl_free(empty_acl)
+    if os.fstat(fd).st_mode & 0o077:
+        raise PermissionError(errno.EACCES, "Filesystem did not enforce owner-only certificate state permissions", path)
 
 
 @contextmanager
@@ -193,7 +205,7 @@ def open_cert_state_file(state_dir: str, *, write: bool = False):
     """Yield the existing file or None for a read. A successful write atomically replaces the saved state."""
     dir_fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        _restrict_to_owner(dir_fd, 0o700)
+        _restrict_to_owner(dir_fd, 0o700, state_dir)
 
         def opener(name, flags):
             return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
@@ -208,7 +220,7 @@ def open_cert_state_file(state_dir: str, *, write: bool = False):
                 info = os.fstat(state.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise OSError("certificate state must be a regular file with a single link")
-                _restrict_to_owner(state.fileno(), 0o600)
+                _restrict_to_owner(state.fileno(), 0o600, os.path.join(state_dir, filename))
             if not write:
                 yield state
                 return
@@ -218,9 +230,12 @@ def open_cert_state_file(state_dir: str, *, write: bool = False):
         new_state = open(temporary, "x", opener=opener)
         try:
             with new_state:
-                _restrict_to_owner(new_state.fileno(), 0o600)
+                _restrict_to_owner(new_state.fileno(), 0o600, os.path.join(state_dir, temporary))
                 yield new_state
+                new_state.flush()
+                os.fsync(new_state.fileno())
             os.replace(temporary, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.fsync(dir_fd)
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(temporary, dir_fd=dir_fd)

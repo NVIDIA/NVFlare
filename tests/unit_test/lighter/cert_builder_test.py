@@ -28,7 +28,6 @@ from cryptography.x509.oid import NameOID
 
 from nvflare.fuel.sec.cert_uri import CA_URI_KIND, JOB_CA_URI_VALUE, cert_uri_values
 from nvflare.lighter.constants import CtxKey, ParticipantType, ProvFileName
-from nvflare.lighter.ctx import ProvisionContext
 from nvflare.lighter.entity import Participant, Project
 from nvflare.lighter.impl.cert import CertBuilder, _CertState
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
@@ -133,10 +132,75 @@ def test_failed_state_write_preserves_saved_keys(tmp_path):
     assert cert_file.read_text() == '{"root_pri_key": "saved key"}'
 
 
+@pytest.mark.parametrize("fail_at", [None, "file", "directory"])
+def test_certificate_state_syncs_before_and_after_replace(tmp_path, fail_at):
+    cert_file = tmp_path / "cert.json"
+    cert_file.write_text("{}")
+    state = _CertState(str(tmp_path))
+    state.set_root_pri_key("new key")
+    synced = []
+
+    def sync(fd):
+        info = os.fstat(fd)
+        if stat.S_ISDIR(info.st_mode):
+            assert info.st_ino == tmp_path.stat().st_ino
+            assert json.loads(cert_file.read_text()) == state.content
+            synced.append("directory")
+        else:
+            assert info.st_size > 0
+            assert cert_file.read_text() == "{}"
+            synced.append("file")
+        if synced[-1] == fail_at:
+            raise OSError(errno.EIO, "sync failed")
+
+    with patch("os.fsync", side_effect=sync):
+        if fail_at:
+            with pytest.raises(OSError, match="sync failed"):
+                state.persist()
+        else:
+            state.persist()
+    assert synced == (["file"] if fail_at == "file" else ["file", "directory"])
+    assert json.loads(cert_file.read_text()) == ({} if fail_at == "file" else state.content)
+
+
+def test_certificate_state_permission_error_identifies_owner_and_path(tmp_path):
+    cert_file = tmp_path / "cert.json"
+    cert_file.write_text("{}")
+    denied = PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+    with patch("os.fchmod", side_effect=[None, denied]), pytest.raises(PermissionError, match="owner") as exc:
+        _CertState(str(tmp_path))
+    assert exc.value.errno == errno.EPERM
+    assert exc.value.filename == str(cert_file)
+
+
+def test_certificate_state_rejects_unenforced_owner_only_permissions(tmp_path):
+    cert_file = tmp_path / "cert.json"
+    cert_file.write_text("{}")
+    cert_file.chmod(0o644)
+    with patch("os.fchmod"), pytest.raises(PermissionError, match="owner-only") as exc:
+        _CertState(str(tmp_path))
+    assert exc.value.filename == str(cert_file)
+
+
+def test_unsupported_macos_acl_identifies_filesystem_and_path(tmp_path):
+    with (
+        patch("nvflare.lighter.utils.sys.platform", "darwin"),
+        patch("nvflare.lighter.utils.ctypes.CDLL") as libc,
+        patch("ctypes.get_errno", return_value=errno.ENOTSUP),
+        pytest.raises(OSError, match="filesystem") as exc,
+    ):
+        libc.return_value.acl_init.return_value = 1
+        libc.return_value.acl_set_fd.return_value = -1
+        _CertState(str(tmp_path))
+    assert exc.value.errno == errno.ENOTSUP
+    assert exc.value.filename == str(tmp_path)
+
+
 @pytest.mark.parametrize("linked_entry", ["state", "cert.json", "hard-linked cert.json"])
 def test_certificate_state_does_not_follow_links(tmp_path, linked_entry):
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
+    project_dir = tmp_path / "test-project"
+    state_dir = project_dir / "state"
+    state_dir.mkdir(parents=True)
     state = _CertState(str(state_dir))
 
     outside = tmp_path / "outside"
@@ -153,13 +217,17 @@ def test_certificate_state_does_not_follow_links(tmp_path, linked_entry):
     else:
         (state_dir / "cert.json").hardlink_to(target)
 
-    with pytest.raises(OSError):
-        ProvisionContext(str(tmp_path), _make_project())
-    assert not (tmp_path / "wip").exists()
+    ctx = _provision(tmp_path, CertBuilder())
+    assert ctx.get(CtxKey.BUILD_ERROR)
+    assert not (project_dir / "wip").exists()
     with pytest.raises(OSError):
         _CertState(str(state_dir))
     with pytest.raises(OSError):
         state.persist()
+
+    ctx = Provisioner(str(tmp_path), [WorkspaceBuilder()]).provision(_make_project())
+    assert ctx[CtxKey.PROVISION_SUCCESS], ctx.get_errors()
+    assert any(str(state_dir) in warning for warning in ctx.get_warnings())
     assert stat.S_IMODE(outside.stat().st_mode) == 0o755
     assert stat.S_IMODE(target.stat().st_mode) == 0o644
     assert target.read_text() == '{"original": true}'
@@ -189,14 +257,15 @@ def test_certificate_state_clears_inherited_acl(tmp_path, existing):
     finally:
         libc.acl_free(acl)
 
-    state_dir = tmp_path / "state"
+    state_dir = tmp_path / "test-project" / "state"
     cert_file = state_dir / "cert.json"
     if existing:
-        state_dir.mkdir(mode=0o700)
+        state_dir.mkdir(mode=0o700, parents=True)
         cert_file.touch(mode=0o600)
         assert has_acl(state_dir) and has_acl(cert_file)
 
-    ProvisionContext(str(tmp_path), _make_project())
+    ctx = Provisioner(str(tmp_path), [WorkspaceBuilder()]).provision(_make_project())
+    assert ctx[CtxKey.PROVISION_SUCCESS], ctx.get_errors()
     assert not has_acl(state_dir)
     if not existing:
         _CertState(str(state_dir)).persist()

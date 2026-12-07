@@ -20,6 +20,7 @@ from .constants import CtxKey, ProvisionMode, WorkDir
 from .ctx import ProvisionContext
 from .entity import Project
 from .spec import Builder, Packager
+from .utils import open_cert_state_file
 
 
 class Provisioner:
@@ -131,6 +132,14 @@ class Provisioner:
             ctx[CtxKey.PUBLIC_ROOT_ONLY] = any(b.public_root_cert is not None for b in cert_builders)
             if ctx[CtxKey.PUBLIC_ROOT_ONLY] and len(cert_builders) != 1:
                 raise ValueError("public_root_cert requires exactly one CertBuilder")
+            if not cert_builders or ctx[CtxKey.PUBLIC_ROOT_ONLY]:
+                state_dir = ctx.get_state_dir()
+                try:
+                    # Repair ordinary legacy state without loading unused signing keys.
+                    with open_cert_state_file(state_dir):
+                        pass
+                except OSError as exc:
+                    ctx.warning(f"Could not secure unused certificate state in {state_dir}: {exc}")
             for b in self.builders:
                 b.initialize(project, ctx)
 

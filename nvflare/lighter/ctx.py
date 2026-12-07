@@ -14,6 +14,7 @@
 import json
 import os
 import sys
+from contextlib import suppress
 from typing import List, Optional, Union
 
 import yaml
@@ -34,10 +35,9 @@ class ProvisionContext(dict):
         wip_dir = os.path.join(workspace_root_dir, "wip")
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
-        os.makedirs(state_dir, mode=0o700, exist_ok=True)
-        # Repair saved signing state before creating the builder workspace.
-        with utils.open_cert_state_file(state_dir):
-            os.makedirs(wip_dir, exist_ok=True)
+        os.makedirs(wip_dir, exist_ok=True)
+        with suppress(FileExistsError):
+            os.mkdir(state_dir, mode=0o700)
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project

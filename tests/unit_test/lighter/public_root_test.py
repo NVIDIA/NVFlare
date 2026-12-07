@@ -14,6 +14,7 @@
 
 import datetime
 import json
+import stat
 from pathlib import Path
 from unittest.mock import patch
 
@@ -68,6 +69,8 @@ def provision(tmp_path, project):
 
 def test_public_root_distributed_without_issuance_or_reading_previous_keys(tmp_path, project):
     p, _, root = project
+    state_dir = tmp_path / "workspace/demo/state"
+    cert_file = state_dir / "cert.json"
     with (
         patch("nvflare.lighter.impl.cert.generate_keys", side_effect=AssertionError("generated a key")),
         patch("nvflare.lighter.impl.cert._CertState", side_effect=AssertionError("read private-key state")),
@@ -95,7 +98,32 @@ def test_public_root_distributed_without_issuance_or_reading_previous_keys(tmp_p
             if stage == 0:
                 # Deployment-installed credentials and old legacy state are never imported.
                 (prod / "server/startup/server.key").write_text("deployment-owned key")
-                (tmp_path / "workspace/demo/state/cert.json").write_text("invalid legacy state")
+                cert_file.write_text("invalid legacy state")
+                state_dir.chmod(0o755)
+                cert_file.chmod(0o644)
+    assert stat.S_IMODE(state_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(cert_file.stat().st_mode) == 0o600
+    assert cert_file.read_text() == "invalid legacy state"
+
+
+@pytest.mark.parametrize("directory", [True, False], ids=["directory", "file"])
+def test_public_root_provision_allows_linked_state(tmp_path, project, directory):
+    p, _, _ = project
+    state_dir = tmp_path / "workspace" / p.name / "state"
+    state_dir.parent.mkdir(parents=True)
+    target = tmp_path / "target"
+    if directory:
+        target.mkdir()
+    else:
+        target.touch()
+    target.chmod(0o755)
+    state_dir.symlink_to(target, target_is_directory=directory)
+
+    ctx = provision(tmp_path, p)
+    assert ctx[CtxKey.PROVISION_SUCCESS], ctx.get_errors()
+    assert any(str(state_dir) in warning for warning in ctx.get_warnings())
+    assert stat.S_IMODE(target.stat().st_mode) == 0o755
+    assert not (state_dir / "cert.json").exists()
 
 
 @pytest.mark.parametrize(
