@@ -155,9 +155,11 @@ and generation. It checks the existing schema, identity, numeric and input bound
 A private job-store component holds each accepted participant's measurements
 and receipt timestamp. The manifest records which slots are committed. If a
 parent stops after writing a slot but before updating the manifest, the retry
-can replace the uncommitted slot. The server acknowledges acceptance after
-both writes. The same payload is a duplicate with the original receipt time.
-A different valid payload for that slot is a conflict. An invalid first report
+can replace the uncommitted slot. The filesystem store syncs the job directory
+after each rename, first for the report and then for the manifest, before the
+server acknowledges acceptance. An identical retry preserves the original
+receipt time and republishes the manifest so a failed sync can be retried. A
+different valid payload for that slot is a conflict. An invalid first report
 leaves an explicit gap that a valid retry can repair.
 
 The job-store owner serializes report commits, generation changes and deletion.

@@ -200,7 +200,11 @@ class ResourceReportStore:
                 **participant_measurements(record),
             )
             if accepted:
-                return RESOURCE_REPORT_DUPLICATE if previous == entry else RESOURCE_REPORT_CONFLICT
+                if previous != entry:
+                    return RESOURCE_REPORT_CONFLICT
+                # The previous rename may be visible even if its directory sync failed.
+                self._write_manifest(store, uri, manifest)
+                return RESOURCE_REPORT_DUPLICATE
             data = canonical_json_bytes(entry)
             size = _entry_bytes(data)
             summary_bytes = (

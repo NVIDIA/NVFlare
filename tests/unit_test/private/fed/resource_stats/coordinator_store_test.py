@@ -15,9 +15,13 @@
 """Exercise durable report receipt through the filesystem job store."""
 
 import io
+import json
+import os
 import threading
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 from zipfile import ZipFile
 
@@ -28,8 +32,11 @@ from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.storage import OUTPUTS, RESOURCE_STATS, WORKSPACE, StorageException
 from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
+from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
 from nvflare.private.fed.resource_stats import archive_reader, coordinator
 from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes
+from nvflare.private.fed.server.fed_server import FederatedServer
+from nvflare.private.fed.server.server_state import HotState
 from tests.resource_stats_report_test_utils import _participant_summary, _resource_summary
 from tests.timing_utils import ObservedLock, ThreadGroup
 
@@ -193,6 +200,61 @@ def test_interrupted_manifest_write_can_retry(job_store, monkeypatch):
     restarted = SimpleJobDefManager(uri_root=manager.uri_root)
     assert restarted.get_resource_summary(job_id, ctx)["participants"][0]["status"] == "missing"
     assert restarted.accept_resource_report(job_id, "epoch", "site-1", report, ctx) == "accepted"
+
+
+def test_manifest_sync_failure_requires_a_durable_retry_before_acknowledgment(job_store, monkeypatch):
+    manager, _, job_id, ctx = job_store
+    site = "site-1"
+    manager.start_resource_run(job_id, "epoch", [site], ctx)
+    job_dir = Path(manager.job_uri(job_id))
+    manifest_path = job_dir / RESOURCE_STATS
+    original_fsync = os.fsync
+    job_dir_info = job_dir.stat()
+    fail_manifest_sync = True
+    observed = []
+
+    def sync(fd):
+        if os.path.samestat(os.fstat(fd), job_dir_info):
+            assert (job_dir / coordinator.report_component(site)).is_file()
+            committed = site in json.loads(manifest_path.read_bytes())["accepted"]
+            observed.append(committed)
+            if committed and fail_manifest_sync:
+                raise OSError("simulated manifest directory sync failure")
+        original_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", sync)
+    server = object.__new__(FederatedServer)
+    server.logger = Mock()
+    server.server_state = HotState()
+    server.client_manager = SimpleNamespace(
+        is_from_authorized_client=lambda token: token == "token",
+        clients={"token": SimpleNamespace(name=site)},
+    )
+    server.engine = SimpleNamespace(new_context=lambda: nullcontext(ctx), get_component=lambda _: manager)
+    request = new_cell_message(
+        {CellMessageHeaderKeys.TOKEN: "token"},
+        {
+            JobOutcomeMsgKey.JOB_ID: job_id,
+            JobOutcomeMsgKey.RESOURCE_GENERATION: "epoch",
+            JobOutcomeMsgKey.RESOURCE_REPORT: _report(job_id, site),
+        },
+    )
+
+    def report_status():
+        return server.process_job_outcome(request).payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS]
+
+    assert report_status() == "server_error"
+    assert observed == [False, True]
+    manifest = manifest_path.read_bytes()
+    receipt = manager.get_resource_summary(job_id, ctx)["participants"][0]["received_at"]
+
+    # The rename already succeeded. A retry must sync it before replying duplicate.
+    assert report_status() == "server_error"
+    fail_manifest_sync = False
+    assert report_status() == "duplicate"
+    assert observed == [False, True, True, True]
+    assert manifest_path.read_bytes() == manifest
+    assert manager.get_resource_summary(job_id, ctx)["participants"][0]["received_at"] == receipt
 
 
 def test_budget_includes_roster_and_preserves_accepted_reports(job_store, monkeypatch):

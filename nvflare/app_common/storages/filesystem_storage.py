@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import List, Tuple
 from zipfile import ZipFile, ZipInfo
 
-from nvflare.apis.storage import DATA, META, StorageException, StorageSpec
+from nvflare.apis.storage import DATA, META, StorageException, StorageSpec, is_resource_component
 from nvflare.apis.utils.format_check import validate_class_methods_args
 from nvflare.fuel.utils.archive_source import ArchivePlatformUnsupported, open_archive_entry, walk_archive_directory
 from nvflare.fuel.utils.zip_utils import validate_zip_member_name
@@ -33,7 +33,7 @@ from nvflare.security.logging import secure_format_exception
 log = logging.getLogger(__name__)
 
 
-def _write(path: str, content, mv_file=True):
+def _write(path: str, content, mv_file=True, *, sync_directory=False):
     """Create a file at the specified 'path' with the specified 'content'.
 
     Args:
@@ -44,13 +44,15 @@ def _write(path: str, content, mv_file=True):
             only when the 'content' is the path of the source file. If mv_file is False, the destination is created
             by copying from the source file, and the source file will remain intact; If mv_file is True, the
             destination file is created by "move" the source file, and the original source file will no longer exist.
+        sync_directory: sync the directory entry before returning.
 
     Returns:
 
     """
     tmp_path = path + "_" + str(uuid.uuid4())
+    directory = os.path.dirname(path)
     try:
-        Path(os.path.dirname(path)).mkdir(parents=True, exist_ok=True)
+        Path(directory).mkdir(parents=True, exist_ok=True)
         if isinstance(content, bytes):
             with open(tmp_path, "wb") as f:
                 f.write(content)
@@ -71,8 +73,14 @@ def _write(path: str, content, mv_file=True):
         else:
             raise RuntimeError(f"content must be bytes, str, or list but got {type(content)}")
 
-        if os.path.exists(tmp_path):
+        if sync_directory or os.path.exists(tmp_path):
             os.replace(tmp_path, path)
+            if sync_directory:
+                fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
     except Exception as e:
         if os.path.isfile(tmp_path):
             os.remove(tmp_path)
@@ -278,7 +286,7 @@ class FilesystemStorage(StorageSpec):
             raise StorageException(f"{component_name} is not a valid component for storage object.")
 
         component_path = os.path.join(full_dir_path, component_name)
-        _write(component_path, data)
+        _write(component_path, data, sync_directory=is_resource_component(component_name))
         return component_path
 
     def update_meta(self, uri: str, meta: dict, replace: bool):
