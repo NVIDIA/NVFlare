@@ -76,14 +76,16 @@ distribution; handle conversion later as a separate request.
    derive the recipe's construction capabilities. Load
    `references/recipe-selection.md` only when non-FedAvg or execution-mode
    details are needed.
-5. Convert training and evaluation as a pair using
+5. Convert training and any source evaluation using
    `references/pytorch-client-api-conversion.md`: initialize FLARE, receive an
-   `FLModel`, load `params`, evaluate the received global model, train, and
-   send an `FLModel` with updated `params`, `metrics`, and the actual completed
-   local optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
-   evaluation code into the packaged evaluation template; if evaluation is
-   required but missing, ask or fail closed. Apply the step-1 data-location
-   rules to the generated client's data argument.
+   `FLModel`, load `params`, run any required evaluation before training, and
+   send updated `params`, available `metrics`, and the actual completed local
+   optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
+   evaluation code into the packaged template. If the source has no evaluation
+   and the request and workflow allow training alone, preserve the train-only
+   loop and use the disabled model-selection configuration. Ask or fail closed
+   when evaluation is required and its semantics are missing. Apply the step-1
+   data-location rules to the generated client's data argument.
 6. Add or update `job.py` under the shared constructor-serialization rule:
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
