@@ -165,6 +165,8 @@ establishes that lower `val_loss` is better, preserve its existing epoch-level
 log:
 
 ```python
+# Inside validation_step of the LightningModule used by the NVFLARE-patched Trainer.
+# The patched callback forwards this exact epoch metric for server model selection.
 self.log("val_loss", loss, on_step=False, on_epoch=True)
 ```
 
