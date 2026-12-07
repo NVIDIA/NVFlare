@@ -37,7 +37,16 @@ NON_FINITE_SCALARS = [
     pytest.param(np.float32("nan"), id="float32-nan"),
     pytest.param(np.float32("inf"), id="float32-inf"),
     pytest.param(np.float32("-inf"), id="float32-neg-inf"),
+    pytest.param(np.longdouble("nan"), id="longdouble-nan"),
+    pytest.param(np.longdouble("inf"), id="longdouble-inf"),
+    pytest.param(np.longdouble("-inf"), id="longdouble-neg-inf"),
 ]
+
+requires_extended_longdouble = pytest.mark.skipif(
+    np.finfo(np.longdouble).max <= np.finfo(np.float64).max,
+    reason="np.longdouble has no range beyond float64 on this platform (for example Windows), "
+    "so a finite value larger than the float64 max cannot be represented",
+)
 
 
 class TestIsAggregatableMetricValue:
@@ -289,6 +298,16 @@ class TestNonFiniteMetricAggregation:
         assert result["f32"] == pytest.approx(0.625)
         assert result["i"] == pytest.approx(3.5)
         assert result["b"] == pytest.approx(0.25)
+
+    @requires_extended_longdouble
+    def test_finite_longdouble_beyond_float64_range_is_kept(self):
+        big = np.longdouble("1e400")
+        assert _is_aggregatable_metric_value(big) is True
+        assert filter_aggregatable_metrics({"score": big}) == {"score": big}
+
+        result = self._aggregate([("site-1", {"score": big}, 1.0), ("site-2", {"score": 3 * big}, 1.0)])
+        assert np.isfinite(result["score"])
+        assert abs(result["score"] / (2 * big) - 1) < 1e-12
 
 
 class TestWeightedAggregationHelper:
