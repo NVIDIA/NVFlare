@@ -60,10 +60,10 @@ Use `run_script()` only during the validation phase after loading `references/hu
    an incomplete NVFLARE skill installation and stop until the bundle is complete.
    Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
-   rerun, authorization, or missing-semantics case. `conversion-common.md` owns
-   the data-location and partitioning rules. Load
-   `../nvflare-shared/references/site-data-and-paths.md` for generated partitions,
-   relative paths, or per-site data locations.
+   rerun, authorization, or missing-semantics case, since it no longer holds the
+   data-location or partitioning contracts, which `conversion-common.md` owns.
+   Load `../nvflare-shared/references/site-data-and-paths.md` for generated
+   partitions, relative paths, or per-site data locations.
 2. Inspect before editing with `nvflare agent inspect source <path> --format json`
    plus direct source reading. Load `references/huggingface-detection.md` during
    this phase. If inspect recommends `nvflare-orient` for unresolved Trainer
