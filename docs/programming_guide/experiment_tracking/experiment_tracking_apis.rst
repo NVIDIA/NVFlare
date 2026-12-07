@@ -42,8 +42,9 @@ Here are the APIs:
 .. code-block:: python
 
   class TBWriter(LogWriter):
-    def add_scalar(self, tag: str, scalar: float, global_step: Optional[int] = None, **kwargs):
-    def add_scalars(self, tag: str, scalars: dict, global_step: Optional[int] = None, **kwargs):
+    def add_scalar(self, tag, scalar_value, global_step=None, walltime=None,
+                   new_style=False, double_precision=False, **kwargs):
+    def add_scalars(self, main_tag, tag_scalar_dict, global_step=None, walltime=None, **kwargs):
 
 
   class WandBWriter(LogWriter):
@@ -59,6 +60,32 @@ Here are the APIs:
       def set_tag(self, key: str, tag: any) -> None:
       def set_tags(self, tags: dict) -> None:
 
+
+``TBWriter`` and ``nvflare.client.tracking.SummaryWriter`` accept the PyTorch
+TensorBoard scalar argument names and positional order shown above. Existing
+FLARE keywords remain supported: ``scalar`` for ``scalar_value``, and ``tag`` /
+``scalars`` for ``main_tag`` / ``tag_scalar_dict``. Supplying both an argument and
+its legacy alias raises ``TypeError``. The writers also validate scalar options
+before sending a record: ``walltime`` must be ``None`` or a real numeric scalar
+(booleans are rejected), and ``new_style`` / ``double_precision`` must be booleans.
+Real numeric timestamps, including NumPy integer and floating-point scalars and
+``decimal.Decimal`` values, are converted to Python ``float`` values for transport.
+Invalid option types raise ``TypeError`` in the calling process.
+Explicit ``False`` format flags and ``walltime=None`` are preserved in analytics
+records. Omitted options remain absent so custom receivers can apply their own
+defaults.
+
+With ``TBAnalyticsReceiver``, ``walltime`` overrides the event timestamp in
+seconds since the epoch. For ``add_scalar``, ``new_style=True`` writes a tensor
+summary; adding ``double_precision=True`` stores that tensor as float64.
+``double_precision`` has no effect when ``new_style=False``. The writers'
+``flush()`` methods are compatibility no-ops; the receiver flushes and closes its
+event files when the run ends.
+
+For records from generic logging APIs or older senders, ``TBAnalyticsReceiver``
+validates each incoming scalar option independently. An invalid option produces a
+warning and uses its default, so invalid timestamp metadata does not drop the
+metric or discard valid formatting options.
 
 After you've modified the training code, you can use the NVFlare's job configuration to configure the system to stream the logs appropriately.
 
@@ -98,11 +125,10 @@ For example, here we add the ``MLflowReceiver`` component to the components conf
 .. code-block:: json
 
   {
-    "id": "mlflow_receiver_with_tracking_uri",
+    "id": "mlflow_receiver",
     "path": "nvflare.app_opt.tracking.mlflow.mlflow_receiver.MLflowReceiver",
     "args": {
-      "tracking_uri": "file:///{WORKSPACE}/{JOB_ID}/mlruns",
-      "kwargs": {
+      "kw_args": {
         "experiment_name": "hello-pt-experiment",
         "run_name": "hello-pt-with-mlflow",
         "experiment_tags": {
@@ -118,22 +144,39 @@ For example, here we add the ``MLflowReceiver`` component to the components conf
 
 Notice the ``args`` are user defined, such as tracking_uri, experiment_name, tags etc., and will be specific to which receiver is configured.
 
-The MLflow tracking URL argument ``tracking_uri`` is None by default, which uses the MLflow default URL, ``http://localhost:5000``.
-To make this accessible from another machine, make sure to change it in the receiver ``args`` to the correct URL, or point to to the ``mlruns`` directory in the workspace.
+When a study has a configured endpoint, the receiver uses it automatically
+and lets the tracking backend select the artifact location.
+For other jobs, ``tracking_uri=None`` creates ``mlflow.db`` in the receiving site's
+job result directory. An explicit job-local SQLite database must resolve
+inside that directory. Job-local artifact paths must stay inside the job run
+directory. A FileStore backend requires a site-configured study endpoint.
+If the installed MLflow version requires FileStore opt-in, set
+``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's environment.
+
+For job-local tracking, use a named experiment when the built-in ``Default``
+experiment's artifact location is outside the job directory. Set
+``kw_args["experiment_name"]`` to a new name or let NVFlare choose one.
+
+Site operators configure a single endpoint per study in ``local/resources.json``
+or its ``resources.json.default`` fallback.
 
 .. code-block:: json
 
   {
-    "tracking_uri": "<the Mlflow Server endpoint URL>"
+    "mlflow_study_tracking_uris": {
+      "cardiology": "https://mlflow.example.com:5000"
+    }
   }
 
-.. code-block:: json
+Apply this setting at each site that runs a receiver. Job authors use
+``add_experiment_tracking(recipe, "mlflow")`` and submit the job under the study.
+An explicit job URI must match the study endpoint exactly. Job configuration
+and MLflow environment variables cannot authorize other backends. Configure
+only backends trusted with the site's credentials, tracking data, and artifacts.
 
-  {
-    "tracking_uri": "file:///{WORKSPACE}/{JOB_ID}/mlruns"
-  }
 
-You can change other arguments such as experiments, run_name, tags (using Markdown syntax), and artifact location.
+You can change other arguments such as the experiment name, run name, tags
+(including Markdown descriptions), and the artifact location for job-local tracking.
 
 Start the MLflow server with one of the following commands:
 

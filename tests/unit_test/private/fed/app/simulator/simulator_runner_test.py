@@ -19,7 +19,7 @@ import subprocess
 import sys
 import threading
 import uuid
-from argparse import Namespace
+from argparse import ArgumentParser, Namespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -32,14 +32,14 @@ from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_constant import FLContextKey, MachineStatus, RunnerTask, WorkspaceConstants
 from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.fl_exception import NotReadyToEndRun
-from nvflare.apis.job_def import JobMetaKey
+from nvflare.apis.job_def import ALL_SITES, JobMetaKey
 from nvflare.apis.signal import Signal
-from nvflare.apis.simulation_plan import SIMULATION_PLAN_PROP
 from nvflare.apis.utils.event import fire_event_to_components
 from nvflare.fuel.utils import gpu_utils
 from nvflare.private.fed import tbi as tbi_module
 from nvflare.private.fed.app.simulator import simulator_runner as simulator_runner_module
 from nvflare.private.fed.app.simulator import simulator_worker
+from nvflare.private.fed.app.simulator.simulator import define_simulator_parser
 from nvflare.private.fed.app.simulator.simulator_runner import SimulatorClientRunner, SimulatorRunner
 from nvflare.private.fed.client.client_runner import ClientRunner
 from nvflare.private.fed.utils.fed_utils import split_gpus
@@ -609,7 +609,8 @@ def test_exported_task_app_is_rejected_before_simulator_services_start(tmp_path,
     create_client.assert_not_called()
 
 
-def test_async_plan_allows_explicit_site_job_with_smaller_physical_pool(tmp_path, monkeypatch):
+def test_explicit_site_job_with_smaller_physical_pool_is_rejected(tmp_path, monkeypatch):
+    """The simulator applies the standard min_clients validation; it has no plan-based relaxation."""
     source = Path(__file__).resolve().parents[4] / "data" / "jobs" / "valid_job"
     job = tmp_path / "explicit_job"
     shutil.copytree(source, job)
@@ -624,13 +625,28 @@ def test_async_plan_allows_explicit_site_job_with_smaller_physical_pool(tmp_path
 
     with pytest.raises(RuntimeError, match="min 2 clients required"):
         runner.validate_job_data()
-    plan = {
-        "format_version": 1,
-        "async_execution": {"logical_sequence": ["a", "b"], "arrival_sequence": [1, 0]},
-    }
-    _, _, validated_meta = runner.validate_job_data(plan)
-    assert validated_meta[JobMetaKey.MIN_CLIENTS] == 2
     assert json.loads(meta_path.read_text())[JobMetaKey.MIN_CLIENTS] == 2
+
+
+def test_simulator_server_job_context_is_marked_as_simulated():
+    # Workflows use this marker to accept simulation-only inputs, such as FedBuff plans, only in the simulator.
+    from nvflare.private.fed.simulator.simulator_server import SimulatorRunManager
+
+    manager = object.__new__(SimulatorRunManager)
+    with patch(
+        "nvflare.private.fed.server.run_manager.create_job_processing_context_properties", return_value={"k": "v"}
+    ):
+        props = manager.create_job_processing_context_properties(workspace=None, job_id="simulate_job")
+    assert props == {"k": "v", FLContextKey.SIMULATE_MODE: True}
+
+
+def test_simulator_has_no_simulation_plan_option():
+    parser = ArgumentParser()
+    define_simulator_parser(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["job", "--simulation-plan", "plan.json"])
+    with pytest.raises(TypeError):
+        SimulatorRunner("job", "workspace", simulation_plan="plan.json")
 
 
 @pytest.fixture
@@ -659,6 +675,50 @@ def simulator_gpu_setup(tmp_path, monkeypatch):
     query = Mock(side_effect=AssertionError("unexpected nvidia-smi execution"))
     monkeypatch.setattr(gpu_utils.subprocess, "run", query)
     return runner, query
+
+
+@pytest.mark.parametrize(
+    "sites,clients,n_clients,minimum,expected",
+    [
+        ([ALL_SITES], None, 2, 5, False),
+        (["server", "site-1", "site-2"], "site-1", None, 2, False),
+        ([ALL_SITES], None, None, 3, False),
+        ([ALL_SITES], "site-1,site-1", None, 2, False),
+        ([ALL_SITES], None, 2, "2", True),
+        ([ALL_SITES], None, 3, 2, True),
+        ([ALL_SITES], None, 1, None, True),
+    ],
+)
+def test_simulator_enforces_minimum_actual_clients(
+    simulator_gpu_setup, tmp_path, monkeypatch, caplog, sites, clients, n_clients, minimum, expected
+):
+    runner, _ = simulator_gpu_setup
+    source = Path(__file__).resolve().parents[4] / "data" / "jobs" / "valid_job"
+    job = tmp_path / "exported"
+    shutil.copytree(source, job)
+    meta_path = job / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    meta[JobMetaKey.DEPLOY_MAP] = {"sag": sites}
+    if minimum is not None:
+        meta[JobMetaKey.MIN_CLIENTS] = minimum
+    meta_path.write_text(json.dumps(meta))
+    runner.job_folder = str(job)
+    runner.clients = clients
+    runner.n_clients = n_clients
+    runner.gpu = None
+    runner.threads = 1
+    # Exercise the actual exported-job validator; keep service creation mocked.
+    monkeypatch.setattr(runner, "validate_job_data", SimulatorRunner.validate_job_data.__get__(runner))
+
+    assert runner.setup() is expected
+
+    if expected:
+        runner.deployer.create_fl_server.assert_called_once()
+        runner._deploy_apps.assert_called_once()
+    else:
+        assert f"min {minimum} clients required" in caplog.text
+        runner.deployer.create_fl_server.assert_not_called()
+        runner._deploy_apps.assert_not_called()
 
 
 def test_simulator_gpu_setup_accepts_explicit_groups_without_nvidia_smi(simulator_gpu_setup):
@@ -791,7 +851,6 @@ class TestSimulatorRunner:
         assert runner._get_server_run_status() == expected_status
 
         assert fl_ctx.get_prop.call_args_list[0].args == (FLContextKey.FATAL_SYSTEM_ERROR, False)
-        assert fl_ctx.get_prop.call_args_list[1].args == (SIMULATION_PLAN_PROP,)
 
     @pytest.mark.parametrize("server_workflow_done,expected_status", [(False, 2), (True, 0)])
     def test_client_fatal_error_sets_simulator_status(self, server_workflow_done, expected_status):

@@ -237,6 +237,5 @@ The existing `peer_admin_authorization_test.py` runs a real administrator, serve
 and clients directly and through a relay. It inspects actual server/client audit
 files and verifies rejected origins and reference chains. The new
 `admin_download_audit_test.py` uses real communication endpoints for completed,
-failed, cancelled, and timed-out bounded transfers. Both are explicitly selected
-by `ci/run_process_contracts.py`, the shared automated process/transport test
-runner. Test workers and communication endpoints are cleaned up on failure.
+failed, cancelled, and timed-out bounded transfers. Test workers and
+communication endpoints are cleaned up on failure.

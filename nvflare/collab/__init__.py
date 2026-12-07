@@ -17,13 +17,15 @@ from .api.facade import Facade as collab
 
 if TYPE_CHECKING:
     from .api.exceptions import CollabCallError
-    from .fedbuff_recipe import FedBuffRecipe, FedBuffScheduleState
+    from .fedbuff.recipe import FedBuffRecipe, FedBuffScheduleState
+    from .fedbuff.sim_env import FedBuffSimEnv
     from .model_ops import ModelOps
     from .recipe import CollabRecipe
 
 __all__ = [
     "FedBuffRecipe",
     "FedBuffScheduleState",
+    "FedBuffSimEnv",
     "ModelOps",
     "collab",
     "CollabCallError",
@@ -36,8 +38,9 @@ __all__ = [
 # recipe pulls in FLARE job/runtime machinery, which client-side
 # training scripts that only need the `collab` facade should not pay for.
 _EXPORTS = {
-    "FedBuffRecipe": ".fedbuff_recipe",
-    "FedBuffScheduleState": ".fedbuff_recipe",
+    "FedBuffRecipe": ".fedbuff.recipe",
+    "FedBuffScheduleState": ".fedbuff.recipe",
+    "FedBuffSimEnv": ".fedbuff.sim_env",
     "ModelOps": ".model_ops",
     "CollabCallError": ".api.exceptions",
     "CollabRecipe": ".recipe",

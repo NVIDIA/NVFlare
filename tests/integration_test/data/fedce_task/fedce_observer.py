@@ -14,6 +14,7 @@
 
 import os
 import runpy
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -27,6 +28,7 @@ def main():
     folder.mkdir(exist_ok=True)
     current_round = None
     scores = {}
+    optimizer_state = None
 
     def receive(*args, **kwargs):
         nonlocal current_round
@@ -46,6 +48,8 @@ def main():
                 "meta": model.meta,
                 "pid": os.getpid(),
                 "validations": scores[current_round],
+                "optimizer": optimizer_state,
+                "torch_rng": torch.get_rng_state(),
             },
             folder / f"{current_round}_output.pt",
         )
@@ -54,6 +58,12 @@ def main():
     flare.receive, flare.send = receive, send
     namespace = runpy.run_path(str(Path(__file__).with_name("shipped_client.py")), run_name="fedce_shipped")
     validate_model = namespace["_validate"]
+    train_model = namespace["_train"]
+
+    def train(*args, **kwargs):
+        nonlocal optimizer_state
+        train_model(*args, **kwargs)
+        optimizer_state = kwargs["optimizer"].state_dict()
 
     def validate(*args, **kwargs):
         score = validate_model(*args, **kwargs)
@@ -61,6 +71,9 @@ def main():
         return score
 
     namespace["main"].__globals__["_validate"] = validate
+    namespace["main"].__globals__["_train"] = train
+    # Exercise the shipped training loop with a smaller instance of the same UNet.
+    namespace["main"].__globals__["UNet"] = partial(namespace["UNet"], init_features=4)
     namespace["main"](namespace["_parse_args"]())
 
 
