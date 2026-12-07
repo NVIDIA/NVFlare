@@ -1262,12 +1262,22 @@ def restore_managed_source_versions(
         for path, version in versions.items()
     }
     current_paths = managed_source_paths_from_validated(workspace, config, list(expected))
+    blocked_directories = set()
+    restorable = {}
     for relative in current_paths:
-        ensure_managed_parent_directories(workspace, relative)
         path = workspace / relative
+        # Paths are sorted parent-first. A matching source inside a collision belongs to that directory.
+        if any(parent in blocked_directories for parent in path.parents):
+            continue
+        ensure_managed_parent_directories(workspace, relative)
         if not path.is_symlink() and path.is_dir():
-            raise ValueError(f"cannot restore managed file over an unexpected directory: {path}")
-    restore_file_versions({workspace / relative: expected.get(relative) for relative in current_paths})
+            blocked_directories.add(path)
+        else:
+            restorable[path] = expected.get(relative)
+    restore_file_versions(restorable)
+    if blocked_directories:
+        paths = ", ".join(str(path) for path in sorted(blocked_directories))
+        raise ValueError(f"cannot restore managed files over unexpected directory paths: {paths}")
 
 
 def file_map(root: Path) -> Dict[str, str]:
@@ -1417,7 +1427,7 @@ def campaign_metadata_path(workspace: Path) -> Path:
     return workspace / CAMPAIGN_METADATA_PATH
 
 
-def load_campaign_metadata(workspace: Path, job: Path) -> Dict[str, Any]:
+def load_campaign_metadata(workspace: Path, job: Path, *, status_state: Optional[str] = None) -> Dict[str, Any]:
     metadata = read_json(campaign_metadata_path(workspace))
     if metadata.get("schema_version") != CAMPAIGN_METADATA_SCHEMA_VERSION:
         raise ValueError("unsupported Auto-FL campaign metadata schema")
@@ -1425,7 +1435,7 @@ def load_campaign_metadata(workspace: Path, job: Path) -> Dict[str, Any]:
         raise ValueError("campaign metadata belongs to a different job.py")
     settings = metadata.get("settings")
     if isinstance(settings, dict):
-        validate_saved_run_output_root(workspace, settings)
+        validate_saved_campaign_output(workspace, settings, status_state=status_state)
         persisted_mode = settings.get("mode", "max")
         legacy_min = (
             persisted_mode == "min"
@@ -1979,7 +1989,8 @@ def validate_physical_output_path(path: Path) -> None:
             continue
         if (
             sys.platform == "darwin"
-            and component in (Path("/var"), Path("/tmp"))
+            and component.parent == Path("/")
+            and component.name in {"tmp", "var"}
             and component.resolve() == Path("/private") / component.name
         ):
             continue
@@ -1992,11 +2003,20 @@ def validate_run_output_root(output_root: Path) -> None:
         raise ValueError(f"run output root is not a directory: {output_root}")
 
 
-def validate_saved_run_output_root(workspace: Path, settings: Dict[str, Any]) -> None:
+def validate_saved_campaign_output(
+    workspace: Path, settings: Dict[str, Any], *, status_state: Optional[str] = None
+) -> None:
     value = settings.get("output_root", "autofl_runs")
     if not isinstance(value, str) or not value:
         raise ValueError("campaign metadata has an invalid output_root")
-    validate_run_output_root(resolve_output_path(workspace, value))
+    if status_state is None:
+        validate_run_output_root(resolve_output_path(workspace, value))
+    else:
+        # Status refreshes campaign state but does not write trial artifacts.
+        state = settings.get("state", status_state)
+        if not isinstance(state, str) or not state:
+            raise ValueError("campaign metadata has an invalid state path")
+        validate_physical_output_path(resolve_output_path(workspace, state))
 
 
 def create_run_directory(output_root: Path, name: str) -> Path:
@@ -4711,7 +4731,7 @@ def record_external_result(args: argparse.Namespace, job: Path) -> int:
 
 
 def show_campaign_status(args: argparse.Namespace, job: Path) -> int:
-    metadata = load_campaign_metadata(job.parent, job)
+    metadata = load_campaign_metadata(job.parent, job, status_state=args.state)
     restore_campaign_settings(args, metadata)
     paths = campaign_paths(args, job)
     records, state = refresh_campaign_state(args, job, metadata, paths)
@@ -4755,7 +4775,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if metadata_path.exists():
             settings = read_json(metadata_path).get("settings")
             if isinstance(settings, dict):
-                validate_saved_run_output_root(job.parent, settings)
+                validate_saved_campaign_output(
+                    job.parent, settings, status_state=args.state if args.action == "status" else None
+                )
         elif args.action == "initialize":
             prepare_initial_campaign(args, job)
         with locked_campaign_workspace(job.parent, args.action):

@@ -2500,14 +2500,18 @@ def test_candidate_permission_only_drift_restores_live_permissions(tmp_path, mon
     assert client.read_text() == "ALGORITHM = 'baseline'\n"
 
 
-def test_candidate_rollback_preserves_unexpected_directory_and_its_contents(tmp_path, monkeypatch, capsys):
+def test_candidate_rollback_restores_siblings_and_preserves_unexpected_directory(tmp_path, monkeypatch, capsys):
     runner = _load_runner()
     job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    baseline_job = job.read_bytes()
     assert runner.main(["prepare", str(job), "--name", "collision", "--hypothesis", "try a new algorithm"]) == 0
     candidate_dir = tmp_path / ".nvflare/autofl/candidates/collision"
     (candidate_dir / "source/client.py").write_text("ALGORITHM = 'changed'\n", encoding="utf-8")
+    candidate_job = baseline_job + b"# candidate change\n"
+    (candidate_dir / "source/job.py").write_bytes(candidate_job)
 
     def replace_file_with_directory(run_def, **kwargs):
+        assert job.read_bytes() == candidate_job
         client.unlink()
         client.mkdir()
         (client / "notes.txt").write_text("unrelated notes")
@@ -2516,7 +2520,10 @@ def test_candidate_rollback_preserves_unexpected_directory_and_its_contents(tmp_
 
     monkeypatch.setattr(runner, "run_job", replace_file_with_directory)
     assert runner.main(["evaluate", str(job)]) == 2
-    assert "unexpected directory" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "unexpected directory" in error
+    assert str(client) in error
+    assert job.read_bytes() == baseline_job
     assert (client / "notes.txt").read_text() == "unrelated notes"
     assert (client / "new.py").read_text() == "unrelated code"
     manifest = runner.read_json(candidate_dir / "candidate_manifest.json")
@@ -3818,6 +3825,49 @@ def test_initialize_revalidates_saved_external_output_root_before_writing(tmp_pa
     assert lock.read_text() == "prior lock contents"
     assert list(outside.iterdir()) == [sentinel]
     assert sentinel.read_text() == "keep"
+
+
+def test_status_refreshes_local_state_with_a_linked_run_directory(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job, _, _ = _initialize_fake_campaign(runner, workspace, monkeypatch)
+    capsys.readouterr()
+    runs = workspace / "autofl_runs"
+    archived_runs = tmp_path / "archived-runs"
+    runs.rename(archived_runs)
+    runs.symlink_to(archived_runs, target_is_directory=True)
+    receipt = archived_runs / "import.log"
+    original_receipt = receipt.read_bytes()
+    state = workspace / ".nvflare/autofl/campaign_state.json"
+    state.unlink()
+
+    assert runner.main(["status", str(job)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["baseline_score"] == 0.5
+    assert runner.read_json(state)["baseline_score"] == 0.5
+    assert runner.main(["prepare", str(job), "--name", "trial", "--hypothesis", "edit"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert list(archived_runs.iterdir()) == [receipt]
+    assert receipt.read_bytes() == original_receipt
+
+
+def test_status_refuses_to_refresh_state_through_a_linked_directory(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    job, _, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    state_dir = tmp_path / "saved-state"
+    state_dir.mkdir()
+    (tmp_path / "state-link").symlink_to(state_dir, target_is_directory=True)
+    metadata_path = tmp_path / runner.CAMPAIGN_METADATA_PATH
+    metadata = runner.read_json(metadata_path)
+    metadata["settings"]["state"] = "state-link/state.json"
+    runner.write_json(metadata_path, metadata)
+    original = metadata_path.read_bytes()
+
+    assert runner.main(["status", str(job), "--max-candidates", "3"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert list(state_dir.iterdir()) == []
+    assert metadata_path.read_bytes() == original
 
 
 def test_initialize_revalidates_source_after_in_memory_admission(tmp_path, monkeypatch):
