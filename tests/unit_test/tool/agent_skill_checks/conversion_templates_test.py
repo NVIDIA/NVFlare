@@ -243,6 +243,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
 
 def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypatch, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     calls = []
 
     class _CacheMiss(Exception):
@@ -278,8 +279,32 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
     }
 
 
+@pytest.mark.parametrize(
+    "hub_offline,transformers_offline,revision",
+    [("0", "1", None), ("1", "0", "a" * 40)],
+    ids=["transformers-offline-metadata", "hub-offline-pinned"],
+)
+def test_huggingface_model_resolver_blocks_download_when_offline(
+    monkeypatch, hub_offline, transformers_offline, revision
+):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", hub_offline)
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", transformers_offline)
+
+    def unexpected_hub_call(*args, **kwargs):
+        pytest.fail("Offline mode must block before Hub metadata lookup or snapshot loading")
+
+    monkeypatch.setattr(module, "_resolve_hub_revision", unexpected_hub_call)
+    monkeypatch.setattr(module, "_load_huggingface_hub", unexpected_hub_call)
+
+    with pytest.raises(ValueError, match="blocked by Hugging Face offline mode"):
+        module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
+
+
 def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "a" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
     snapshot_dir.mkdir(parents=True)
@@ -324,6 +349,8 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
 
 def test_huggingface_model_resolver_resolves_revision_for_authorized_download(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "b" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
     snapshot_dir.mkdir(parents=True)
@@ -422,6 +449,8 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
 
 def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "f" * 40
     dataset_snapshot = tmp_path / "datasets--org--data" / "snapshots" / revision
     dataset_snapshot.mkdir(parents=True)
@@ -478,6 +507,8 @@ def test_huggingface_model_resolver_requires_immutable_revision_for_download(mon
 
 def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(monkeypatch):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
 
     class _CacheMiss(Exception):
         pass
