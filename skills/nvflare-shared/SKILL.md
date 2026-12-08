@@ -94,12 +94,14 @@ Load the dependency policy only when a consuming skill reaches installation:
 ../nvflare-shared/references/dependency-install.md
 ```
 
-Adapt the shared aggregator template when the selected recipe needs custom
-aggregation:
-
-```text
-../nvflare-shared/assets/aggregator.py
-```
+For custom step weighting, adapt the [shared aggregator template](assets/aggregator.py).
+In `job.py`, pass a `WeightedAggregator` instance through the recipe's
+`aggregator=` parameter. The existing plain PyTorch Client API `flare.send(...)`
+path sends the parameters, metrics, and the round weight in
+`FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`. Patched trainers supply the
+weight as described in [Custom Aggregation](references/conversion-workflow.md#custom-aggregation).
+For a read-only review, explain the weighted result, per-key metric handling,
+and both sides of the wiring without launching a job or writing files.
 
 ## Prerequisites
 
