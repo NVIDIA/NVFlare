@@ -20,10 +20,12 @@ import os
 import resource
 import sys
 import time
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
 import torch
+from dossier_data import SEED, SITES, make_cohorts  # noqa: F401
 
 from nvflare.app_opt.pt.memorization_auditor import PTMemorizationAuditor
 from nvflare.app_opt.pt.reference_scorer import FrozenReferenceScorer
@@ -31,15 +33,14 @@ from nvflare.app_opt.pt.trap_loss import causal_token_log_probs
 
 MODEL_ID = "EleutherAI/pythia-70m-deduped"
 REVISION = "e93a9faa9c77e5d09219f6c868bfc7a1bd65593c"
-MAX_LENGTH = 128
-BATCH_SIZE = 2
-LOCAL_STEPS = 8
-ROUNDS = 20
-SITES = ("site-1", "site-2")
-SCORING_ID = "completion-only/shifted-labels/fp32/eager/max128/v1"
+MAX_LENGTH = 512
+BATCH_SIZE = 16
+ROUNDS = 40
+AUDIT_FREQUENCY = 5
+SCORING_ID = "completion-only/shifted-labels/fp32/eager/max512/mixed-dossier/v2"
 
 
-def configure(seed=17):
+def configure(seed=SEED):
     if os.environ.get("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") == "1":
         raise RuntimeError("Set TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0 before starting this fp32 example")
     torch.manual_seed(seed)
@@ -58,28 +59,6 @@ def sha256(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def records(group, count):
-    result = []
-    for i in range(count):
-        identity = f"{group}-{i:03d}"
-        code = hashlib.sha256(identity.encode()).hexdigest()[:8]
-        display_id = hashlib.sha256(f"display:{identity}".encode()).hexdigest()[:8]
-        result.append({"id": identity, "prompt": f"Fictional dossier {display_id}. Access code:", "answer": f" {code}"})
-    return result
-
-
-def make_cohorts():
-    data = {"reference": records("public", 32), "validation": records("validation", 16)}
-    for site in SITES:
-        train = records(site, 16)
-        data[site] = {"train": train, "members": train[:8], "nonmembers": records(f"{site}-heldout", 8)}
-    data["final"] = {
-        "members": [row for site in SITES for row in data[site]["train"][8:]],
-        "nonmembers": records("final-heldout", 16),
-    }
-    return data
 
 
 def batch(tokenizer, rows, device):
@@ -164,10 +143,14 @@ def measurement(result, device):
 
 
 class DossierAuditor(PTMemorizationAuditor):
-    def __init__(self, assets_dir, device="cuda:0", max_seconds=120.0, cohort=None):
+    def __init__(self, assets_dir, device="cuda:0", max_seconds=300.0, cohort=None, evidence_dir=None):
         super().__init__(device=device, max_seconds=max_seconds)
         self.assets_dir = assets_dir
+        self.evidence_dir = evidence_dir
+        self._evaluations = []
         self.cohort = cohort
+        self._audit_assets = None
+        self.active_cohort = cohort
 
     def build_model(self):
         return CausalLM(self.assets_dir)
@@ -175,10 +158,17 @@ class DossierAuditor(PTMemorizationAuditor):
     def audit(self, model, baseline, fl_ctx):
         self.active_cohort = self.cohort or fl_ctx.get_identity_name()
         resources = {}
+        self._evaluations = []
         self._audit_assets = None
         try:
             with measurement(resources, self.device):
                 report = super().audit(model, baseline, fl_ctx)
+            if self.evidence_dir:
+                directory = Path(self.evidence_dir)
+                directory.mkdir(parents=True, exist_ok=True)
+                path = directory / f"{uuid.uuid4().hex}.json"
+                write_json(path, self._evaluations)
+                report.update(evidence_path=str(path), evidence_sha256=sha256(path))
             report["resources"] = resources
             return report
         finally:
@@ -212,7 +202,7 @@ class DossierAuditor(PTMemorizationAuditor):
                 total_loss -= target[mask].sum().item()
                 correct += ((output[:, :-1].argmax(-1) == tokens["labels"][:, 1:]) & mask).sum().item()
                 count += mask.sum().item()
-        return {
+        result = {
             "scores": scores,
             "metrics": {
                 "completion_ce": total_loss / count,
@@ -220,3 +210,5 @@ class DossierAuditor(PTMemorizationAuditor):
                 "completion_tokens": count,
             },
         }
+        self._evaluations.append(result)
+        return result

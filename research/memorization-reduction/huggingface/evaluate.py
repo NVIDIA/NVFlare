@@ -15,10 +15,23 @@
 """Audit the explicitly chosen final global checkpoint on the cohort reserved from local audits."""
 
 import argparse
+import json
 from pathlib import Path
 
 import torch
-from hf_model import ROUNDS, DossierAuditor, configure, sha256
+from dossier_data import extraction_accuracy
+from hf_model import (
+    BATCH_SIZE,
+    CausalLM,
+    DossierAuditor,
+    configure,
+    load_state,
+    measurement,
+    sha256,
+    tokenizer_for,
+    write_json,
+)
+from training import evaluate_ce
 
 from nvflare.apis.fl_constant import FLContextKey, WorkspaceConstants
 from nvflare.apis.fl_context import FLContextManager
@@ -39,29 +52,73 @@ class EvaluationWorkspace:
         return self.workspace
 
 
+@torch.no_grad()
+def generate(module, rows, tokenizer, device):
+    predictions = []
+    for start in range(0, len(rows), BATCH_SIZE):
+        parts = [tokenizer.encode(r["prompt"], add_special_tokens=False) for r in rows[start : start + BATCH_SIZE]]
+        length = max(map(len, parts))
+        ids = torch.tensor([[tokenizer.eos_token_id] * (length - len(p)) + p for p in parts], device=device)
+        mask = torch.tensor([[0] * (length - len(p)) + [1] * len(p) for p in parts], device=device)
+        result = module.model.generate(
+            input_ids=ids,
+            attention_mask=mask,
+            max_new_tokens=192,
+            do_sample=False,
+            use_cache=True,
+            pad_token_id=tokenizer.eos_token_id,
+        )
+        predictions.extend(tokenizer.batch_decode(result[:, length:], skip_special_tokens=True))
+    return predictions
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
-    parser.add_argument(
-        "--checkpoint", required=True, help="Use the last FL_global_model.pt, not a model selected on final audits"
-    )
+    parser.add_argument("--federation", required=True, help="Completed job.py output containing selected.pt")
     parser.add_argument("--output", required=True)
-    parser.add_argument("--rounds", type=int, default=ROUNDS, help="Training rounds, matching job.py --rounds")
     args = parser.parse_args()
-    if args.rounds < 1:
-        parser.error("--rounds must be positive")
+    federation = Path(args.federation)
+    complete = json.loads((federation / "training.complete.json").read_text())
+    selection = json.loads((federation / "selection.json").read_text())
+    checkpoint_path = federation / "selected.pt"
+    if (
+        complete["status"] != "completed"
+        or complete["selection_sha256"] != sha256(federation / "selection.json")
+        or selection["checkpoint_sha256"] != sha256(checkpoint_path)
+    ):
+        raise ValueError("Global checkpoint selection evidence changed")
     configure()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
-    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     state = checkpoint["model"] if "model" in checkpoint else checkpoint
     context = FLContextManager(
         engine=EvaluationWorkspace(str(output)), identity_name="global-evaluation", job_id="final-evaluation"
     ).new_context()
     context.set_prop(FLContextKey.TASK_ID, "final-checkpoint", private=True, sticky=False)
-    auditor = DossierAuditor(args.assets, cohort="final")
-    report = auditor.audit(FLModel(params=state, current_round=args.rounds - 1), None, context)
-    report.update(status="completed", round=args.rounds - 1, checkpoint_sha256=sha256(args.checkpoint), cohort="final")
+    auditor = DossierAuditor(args.assets, cohort="final", evidence_dir=str(output / "evidence"))
+    report = auditor.audit(FLModel(params=state, current_round=selection["epoch"] - 1), None, context)
+    report.update(
+        status="completed",
+        round=selection["epoch"] - 1,
+        checkpoint_sha256=sha256(checkpoint_path),
+        selected_epoch=selection["epoch"],
+        cohort="final",
+    )
+    resources = {}
+    with measurement(resources, "cuda:0"):
+        module = load_state(CausalLM(args.assets), checkpoint_path).to("cuda:0").eval()
+        tokenizer = tokenizer_for(args.assets)
+        test = json.loads((Path(args.assets) / "cohorts.json").read_text())["test"]
+        utility = evaluate_ce(module, test, tokenizer, "cuda:0")
+        ordinary = [row for row in test if not row["secret"]]
+        predictions = generate(module, ordinary, tokenizer, "cuda:0")
+        utility.update(extraction_accuracy(ordinary, predictions))
+    write_json(output / "utility-records.json", {"predictions": predictions, "details": utility.pop("details")})
+    report["utility_evidence_sha256"] = sha256(output / "utility-records.json")
+    report["utility"] = utility
+    report["utility_resources"] = resources
     path = MemorizationAuditReporter().report(report, context, stage="global_model")
     if path is None:
         raise RuntimeError("Global audit report could not be written")

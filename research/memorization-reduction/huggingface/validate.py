@@ -110,7 +110,7 @@ def main():
         ref_manual, manual_mask = independent_tokens(logits(reference.model, tokens), tokens["labels"])
     torch.testing.assert_close(ref, ref_manual, atol=1e-5, rtol=1e-6)
     assert torch.equal(mask, manual_mask)
-    trap = PTTRAPLoss(weight=0.5, threshold=0.0)
+    trap = PTTRAPLoss(weight=4.0, threshold=0.0)
     with measurement(resources.setdefault("sdk_loss_backward", {}), device):
         module.zero_grad(set_to_none=True)
         target, mask = causal_token_log_probs(logits(module, tokens), tokens["labels"])
@@ -124,7 +124,7 @@ def main():
         module.zero_grad(set_to_none=True)
         manual, manual_mask = independent_tokens(logits(module, tokens), tokens["labels"])
         manual_penalty = (
-            0.5
+            4.0
             * torch.maximum(manual[manual_mask] - ref_manual[manual_mask], torch.zeros_like(manual[manual_mask])).mean()
         )
         manual_loss = -manual[manual_mask].mean() + manual_penalty

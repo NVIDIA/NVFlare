@@ -16,13 +16,13 @@
 
 import argparse
 import json
-import math
 from pathlib import Path
 
-from hf_model import ROUNDS, DossierAuditor, sha256, write_json
+from dossier_data import SEED
+from hf_model import AUDIT_FREQUENCY, ROUNDS, DossierAuditor, sha256, write_json
+from workflow import DossierRecipe
 
 from nvflare.app_common.filters.memorization_audit_filter import AuditSnapshotFilter, MemorizationAuditFilter
-from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe import SimEnv
 
 
@@ -30,13 +30,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--trap-weight", type=float, default=0.5, help="TRAP penalty weight; 0 uses CE only")
+    parser.add_argument(
+        "--trap-weight", type=float, choices=(0.0, 4.0), default=4.0, help="TRAP penalty weight; 0 uses CE only"
+    )
     parser.add_argument("--rounds", type=int, default=ROUNDS, help="FedAvg rounds; use 2 for a short smoke run")
     args = parser.parse_args()
-    if args.rounds < 1:
-        parser.error("--rounds must be positive")
-    if not math.isfinite(args.trap_weight) or args.trap_weight < 0:
-        parser.error("--trap-weight must be finite and nonnegative")
+    if not 1 <= args.rounds <= ROUNDS:
+        parser.error("--rounds must be between 1 and 40")
     assets = str(Path(args.assets).resolve())
     manifest = json.loads((Path(assets) / "manifest.json").read_text())
     for name, expected in manifest["files"].items():
@@ -50,15 +50,19 @@ def main():
         output / "run-config.json",
         {
             "trap_weight": args.trap_weight,
-            "seed": 17,
+            "seed": SEED,
             "rounds": args.rounds,
+            "audit_frequency": AUDIT_FREQUENCY,
             "assets_manifest_sha256": sha256(Path(assets) / "manifest.json"),
             "source_sha256": {
-                name: sha256(Path(__file__).with_name(name)) for name in ("client.py", "hf_model.py", "job.py")
+                name: sha256(Path(__file__).with_name(name))
+                for name in ("client.py", "hf_model.py", "job.py", "dossier_data.py", "training.py", "workflow.py")
             },
         },
     )
-    recipe = FedAvgRecipe(
+    recipe = DossierRecipe(
+        assets_dir=assets,
+        output_dir=str(output),
         name="memorization-hf",
         min_clients=2,
         num_rounds=args.rounds,
@@ -69,11 +73,18 @@ def main():
         key_metric="ce",
         key_metric_mode="min",
     )
-    recipe.add_client_input_filter(AuditSnapshotFilter(), tasks=["train"])
-    recipe.add_client_output_filter(MemorizationAuditFilter(auditor=DossierAuditor(assets)), tasks=["train"])
+    recipe.add_client_input_filter(AuditSnapshotFilter(frequency=AUDIT_FREQUENCY), tasks=["train"])
+    recipe.add_client_output_filter(
+        MemorizationAuditFilter(
+            auditor=DossierAuditor(assets, evidence_dir=str(output / "evidence")), frequency=AUDIT_FREQUENCY
+        ),
+        tasks=["train"],
+    )
     run = recipe.execute(
         SimEnv(num_clients=2, num_threads=2, gpu_config="0", workspace_root=str(output / "simulation"))
     )
+    if not (output / "training.complete.json").is_file():
+        raise RuntimeError("Simulation did not complete global validation and checkpoint selection")
     print("Artifacts:", run.get_result())
 
 

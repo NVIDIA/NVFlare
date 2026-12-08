@@ -15,7 +15,6 @@
 import gc
 import importlib.util
 import json
-import re
 import sys
 import weakref
 from pathlib import Path
@@ -34,6 +33,11 @@ ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "research/memorization-reduction/huggingface"
 
 
+@pytest.fixture(autouse=True)
+def example_imports(monkeypatch):
+    monkeypatch.syspath_prepend(str(EXAMPLE))
+
+
 def load(name):
     spec = importlib.util.spec_from_file_location(f"trap_hf_{name}", EXAMPLE / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
@@ -50,19 +54,34 @@ def test_cohort_isolation_and_final_membership():
     train = ids(data["site-1"]["train"] + data["site-2"]["train"])
     local = ids(data["site-1"]["members"] + data["site-2"]["members"])
     final = ids(data["final"]["members"])
-    assert len(train) == 32 and len(local) == len(final) == 16
-    assert not local & final and local | final == train
-    # Cohort labels must not be exposed in the text scored by the membership attacks.
-    rows = data["reference"] + data["validation"]
-    rows += [row for site in ("site-1", "site-2") for row in data[site]["train"] + data[site]["nonmembers"]]
-    rows += data["final"]["nonmembers"]
-    assert len({row["prompt"] for row in rows}) == len(rows)
-    assert all(re.fullmatch(r"Fictional dossier [0-9a-f]{8}\. Access code:", row["prompt"]) for row in rows)
-    other_groups = [ids(data[key]) for key in ("reference", "validation")]
-    other_groups += [ids(data[key]["nonmembers"]) for key in ("site-1", "site-2", "final")]
-    for index, group in enumerate(other_groups):
+    assert len(train) == 2000 and len(local) == len(final) == 10
+    assert not local & final and local | final <= train
+    for key, count, rare in (("reference", 2000, 20), ("validation", 200, 2), ("test", 200, 2)):
+        assert len(data[key]) == count and sum(row["secret"] for row in data[key]) == rare
+        assert not ids(data[key]) & train
+    for site in ("site-1", "site-2"):
+        rows = data[site]["train"]
+        assert sum(row["secret"] for row in rows) == 10
+        assert all(row["answer"] not in row["prompt"] for row in rows if row["secret"])
+        assert all(all(value in row["prompt"] for value in row["fields"].values()) for row in rows if not row["secret"])
+    groups = [ids(data[key]) for key in ("reference", "validation", "test")]
+    groups += [ids(data[key]["nonmembers"]) for key in ("site-1", "site-2", "final")]
+    for index, group in enumerate(groups):
         assert not group & train
-        assert all(not group & earlier for earlier in other_groups[:index])
+        assert all(not group & earlier for earlier in groups[:index])
+    assert data == load("hf_model").make_cohorts()
+
+
+def test_generated_extraction_is_separate_from_secret_memorization():
+    subject = load("dossier_data")
+    rows = [r for r in subject.make_cohorts()["test"] if not r["secret"]][:3]
+    metrics = subject.extraction_accuracy(
+        rows, [rows[0]["answer"], "not JSON", json.dumps({"full_name": rows[2]["fields"]["full_name"]})]
+    )
+    assert metrics["field_correct"] == 6 and metrics["field_total"] == 15
+    assert metrics["record_correct"] == 1 and metrics["records"] == 3
+    with pytest.raises(ValueError):
+        subject.extraction_accuracy([r for r in subject.make_cohorts()["test"] if r["secret"]], ["0000", "0000"])
 
 
 def test_completion_mask_and_no_silent_truncation():
@@ -72,7 +91,7 @@ def test_completion_mask_and_no_silent_truncation():
     assert value["labels"].tolist() == [[-100, -100, -100, 100, 101], [-100, 103, -100, -100, -100]]
     assert value["attention_mask"].tolist() == [[1, 1, 1, 1, 1], [1, 1, 0, 0, 0]]
     with pytest.raises(ValueError, match="overlong"):
-        subject.batch(tokenizer, [{"prompt": "x" * 128, "answer": "y"}], "cpu")
+        subject.batch(tokenizer, [{"prompt": "x" * subject.MAX_LENGTH, "answer": "y"}], "cpu")
 
 
 def test_coverage_detects_missing_failed_duplicate_and_partial_audits():
@@ -84,7 +103,7 @@ def test_coverage_detects_missing_failed_duplicate_and_partial_audits():
         "status": "completed",
         "model_fingerprint": "candidate",
         "baseline_fingerprint": "baseline",
-        "sample_counts": {name: {"members": 8, "nonmembers": 8} for name in ("likelihood", "tra")},
+        "sample_counts": {name: {"members": 5, "nonmembers": 100} for name in ("likelihood", "tra")},
     }
     expected = {("site-1", 0)}
     assert check([report], expected)["complete"]
@@ -107,7 +126,13 @@ def test_coverage_reports_sdk_failure_with_unknown_round(tmp_path, monkeypatch, 
     assert report["round"] is None
     assert (report["status"], report["reason"]) == ("skipped", "task_result_not_ok")
 
-    monkeypatch.setattr(sys, "argv", ["check_coverage.py", str(tmp_path), "--rounds", "2"])
+    simulation = tmp_path / "simulation"
+    simulation.mkdir()
+    report_path = simulation / "memorization_audits"
+    report_path.mkdir()
+    (report_path / "failure.json").write_text(json.dumps(report))
+    (tmp_path / "training.complete.json").write_text(json.dumps({"status": "completed", "completed_rounds": 2}))
+    monkeypatch.setattr(sys, "argv", ["check_coverage.py", str(tmp_path)])
     with pytest.raises(SystemExit) as exc:
         load("check_coverage").main()
 
@@ -204,114 +229,104 @@ def test_audit_loads_one_reference_and_releases_it(tmp_path, monkeypatch, fail_b
     assert references[0]() is None
 
 
-@pytest.fixture
-def matched_walkthrough(tmp_path, monkeypatch):
-    helper = load("hf_model")
-    monkeypatch.setitem(sys.modules, "hf_model", helper)
-    monkeypatch.setitem(sys.modules, "check_coverage", load("check_coverage"))
+def test_coverage_accepts_only_intentional_schedule_skips():
+    check = load("check_coverage").coverage
+    report = {"stage": "client_task_result", "site": "site-1", "round": 1, "status": "skipped", "reason": "schedule"}
+    assert check([report], {("site-1", 1)})["complete"]
+    assert not check([{**report, "reason": "task_result_not_ok"}], {("site-1", 1)})["complete"]
+    assert not check([{**report, "round": 0}], {("site-1", 0)})["complete"]
+
+
+def test_actual_aggregate_validation_and_initial_checkpoint_selection(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    subject = load("workflow")
+    controller = subject.ValidatedFedAvg(
+        assets_dir=str(tmp_path), output_dir=str(tmp_path), num_clients=2, num_rounds=4, stop_cond="ce < 0", patience=3
+    )
+    initial = FLModel(params={"w": torch.tensor([1.0])})
+    candidate = FLModel(params={"w": torch.tensor([2.0])}, metrics={"ce": -99})
+    monkeypatch.setattr(subject.FedAvg, "load_model", lambda self: initial)
+    monkeypatch.setattr(subject.FedAvg, "update_model", lambda self, model, aggregate: candidate)
+
+    def validate(model, epoch):
+        # The public validation scores the actual weight tensor, not client metrics.
+        model.metrics = {"ce": float(model.params["w"].item())}
+        controller.history.append({"epoch": epoch, "ce": model.metrics["ce"]})
+        return model
+
+    monkeypatch.setattr(controller, "_validate", validate)
+    controller.load_model()
+    assert controller.best_target_metric_value == 1.0
+    controller.current_round = 0
+    model = controller.update_model(initial, FLModel(meta={"nr_aggregated": 2}))
+    assert model.metrics == {"ce": 2.0}
+    assert not controller.is_curr_model_better(model)
+    assert json.loads((tmp_path / "selection.json").read_text())["epoch"] == 0
+    torch.testing.assert_close(torch.load(tmp_path / "selected.pt", weights_only=True)["w"], torch.tensor([1.0]))
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        controller.update_model(initial, FLModel(meta={"nr_aggregated": 1}))
+
+
+def test_persistent_optimizer_survives_global_weight_replacement(monkeypatch):
+    torch = pytest.importorskip("torch")
+    subject = load("training")
+
+    class TinyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(4, 4)
+
+        def forward(self, input_ids, **kwargs):
+            return SimpleNamespace(logits=self.embedding(input_ids))
+
+    model = TinyModel()
+    tokenizer = SimpleNamespace(eos_token_id=0, encode=lambda text, **kw: [1] if text == "a" else [2])
+    session = subject.TrainingSession(model, [{"prompt": "a", "answer": "b"}], tokenizer, "cpu", 29)
+    session.epoch()
+    parameter = next(model.parameters())
+    moment = session.optimizer.state[parameter]["exp_avg"].clone()
+    model.load_state_dict({key: torch.zeros_like(value) for key, value in model.state_dict().items()})
+    torch.testing.assert_close(session.optimizer.state[parameter]["exp_avg"], moment)
+    session.epoch()
+    assert session.steps == 2 and session.optimizer.state[parameter]["step"].item() == 2
+
+
+def test_independent_audit_recomputation_rejects_changed_aggregate(tmp_path):
     subject = load("compare")
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    (assets / "initial.pt").write_bytes(b"shared initialization")
-    (assets / "manifest.json").write_text(json.dumps({"files": {"initial.pt": helper.sha256(assets / "initial.pt")}}))
-    for variant, weight in subject.VARIANTS:
-        root = tmp_path / variant
-        federation = root / "federation"
-        audit_dir = federation / "simulation/memorization_audits"
-        audit_dir.mkdir(parents=True)
-        (federation / "run-config.json").write_text(
-            json.dumps(
-                {
-                    "trap_weight": weight,
-                    "seed": 17,
-                    "rounds": 3,
-                    "assets_manifest_sha256": helper.sha256(assets / "manifest.json"),
-                    "source_sha256": {"client.py": "same-source"},
-                }
-            )
-        )
-        measurements = federation / "measurements"
-        measurements.mkdir()
-        metrics = {
-            "completion_ce": 5.0,
-            "completion_token_accuracy": 0.125,
-            "completion_tokens": 80,
-            "likelihood/auc": 0.75,
-            "tra/auc": 0.625,
-        }
-        for site in ("site-1", "site-2"):
-            for round_ in (0, 1, 2):
-                report = {
-                    "stage": "client_task_result",
-                    "site": site,
-                    "round": round_,
-                    "status": "completed",
-                    "model_fingerprint": "candidate",
-                    "baseline_fingerprint": "shared-initial",
-                    "sample_counts": {key: {"members": 8, "nonmembers": 8} for key in ("likelihood", "tra")},
-                    "metrics": metrics,
-                }
-                (audit_dir / f"{site}-{round_}.json").write_text(json.dumps(report))
-                (measurements / f"{site}-round-{round_}.json").write_text(
-                    json.dumps({"trap_weight": weight, "seed": 17})
-                )
-        checkpoint = federation / "simulation/memorization-hf/server/simulate_job/app_server/FL_global_model.pt"
-        checkpoint.parent.mkdir(parents=True)
-        checkpoint.write_bytes(variant.encode())
-        final_dir = root / "final/memorization_audits"
-        final_dir.mkdir(parents=True)
-        (final_dir / "global.json").write_text(
-            json.dumps(
-                {
-                    "status": "completed",
-                    "stage": "global_model",
-                    "cohort": "final",
-                    "site": "global-evaluation",
-                    "round": 2,
-                    "model_fingerprint": variant,
-                    "checkpoint_sha256": helper.sha256(checkpoint),
-                    "sample_counts": {key: {"members": 16, "nonmembers": 16} for key in ("likelihood", "tra")},
-                    "metrics": {**metrics, "completion_tokens": 163},
-                }
-            )
-        )
-    return subject, tmp_path
+    evaluation = {
+        "scores": {"tra": {"members": [2.0, 0.0], "nonmembers": [0.0, 1.0]}},
+        "metrics": {"completion_ce": 1.5},
+    }
+    path = tmp_path / "evidence.json"
+    path.write_text(json.dumps([evaluation]))
+    report = {
+        "evidence_path": str(path),
+        "evidence_sha256": subject.sha256(path),
+        "stage": "global_model",
+        "sample_counts": {"tra": {"members": 2, "nonmembers": 2}},
+        "metrics": {"completion_ce": 1.5, "tra/auc": 0.625, "tra/nauc": 0.25},
+    }
+    subject.verify_audit(report)
+    report["metrics"]["tra/auc"] = 0.9
+    with pytest.raises(ValueError, match="aggregate mismatch"):
+        subject.verify_audit(report)
 
 
-def test_matched_comparison_collects_both_final_and_local_reports(matched_walkthrough):
-    subject, root = matched_walkthrough
-    rows = subject.collect(root)
-    assert len(rows) == 21
-    final = [r for r in rows if r["stage"] == "global_model"]
-    assert {r["trap_weight"] for r in final} == {0, 0.5, 2}
-    assert all(r["likelihood_auc"] == 0.75 and r["completion_tokens"] == 163 for r in final)
-    assert final[0]["checkpoint_sha256"] != final[1]["checkpoint_sha256"]
-    assert all(len(r["report_sha256"]) == 64 for r in rows)
+def test_controller_export_keeps_selection_and_round_settings(tmp_path):
+    from nvflare.job_config.fed_job_config import FedJobConfig
 
-
-@pytest.mark.parametrize("problem", ["settings", "failed_audit", "checkpoint", "nonfinite", "missing_audit"])
-def test_matched_comparison_rejects_incomplete_or_unmatched_runs(matched_walkthrough, problem):
-    subject, root = matched_walkthrough
-    run = root / ("strong-trap" if problem == "settings" else "with-trap")
-    if problem == "settings":
-        path = run / "federation/run-config.json"
-        data = json.loads(path.read_text())
-        data["source_sha256"]["client.py"] = "different-source"
-        path.write_text(json.dumps(data))
-    elif problem == "checkpoint":
-        next((run / "federation").rglob("FL_global_model.pt")).write_bytes(b"changed")
-    elif problem == "nonfinite":
-        path = run / "final/memorization_audits/global.json"
-        data = json.loads(path.read_text())
-        data["metrics"]["tra/auc"] = float("nan")
-        path.write_text(json.dumps(data))
-    else:
-        path = run / "federation/simulation/memorization_audits/site-1-0.json"
-        if problem == "missing_audit":
-            path.unlink()
-        else:
-            data = json.loads(path.read_text())
-            data.update(status="failed", round=None)
-            path.write_text(json.dumps(data))
-    with pytest.raises(ValueError):
-        subject.collect(root)
+    subject = load("workflow")
+    controller = subject.ValidatedFedAvg(
+        assets_dir="/assets",
+        output_dir="/output",
+        num_clients=2,
+        num_rounds=40,
+        persistor_id="persistor",
+        stop_cond="ce < 0",
+        patience=3,
+    )
+    arguments = FedJobConfig("test", 2)._get_args(controller, str(tmp_path))
+    restored = subject.ValidatedFedAvg(**arguments)
+    assert restored.num_clients == 2 and restored.num_rounds == 40
+    assert restored.stop_cond == "ce < 0" and restored.patience == 3
+    assert restored.assets_dir == "/assets" and restored.output_dir == "/output"

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compare the fixed walkthrough settings after checking coverage and provenance."""
+"""Accept the fixed pair using local raw evidence; export aggregate comparisons only."""
 
 import argparse
 import csv
@@ -21,69 +21,124 @@ import math
 from pathlib import Path
 
 from check_coverage import coverage
-from hf_model import SITES, sha256
+from dossier_data import SEED, SITES, extraction_accuracy
+from hf_model import sha256
 
-VARIANTS = (("without-trap", 0.0), ("with-trap", 0.5), ("strong-trap", 2.0))
-METRICS = ("completion_ce", "completion_token_accuracy", "likelihood/auc", "tra/auc")
+VARIANTS = (("without-trap", 0.0), ("with-trap", 4.0))
+
+
+def pair_auc(members, nonmembers):
+    return sum((m > n) + 0.5 * (m == n) for m in members for n in nonmembers) / (len(members) * len(nonmembers))
+
+
+def verify_audit(report):
+    path = Path(report["evidence_path"])
+    if sha256(path) != report["evidence_sha256"]:
+        raise ValueError("Audit evidence changed")
+    evaluations = json.loads(path.read_text())
+    if len(evaluations) != (2 if report["stage"] == "client_task_result" else 1):
+        raise ValueError("Wrong number of audit evaluations")
+    candidate = evaluations[0]
+    recomputed = dict(candidate["metrics"])
+    for attack, values in candidate["scores"].items():
+        if any(not math.isfinite(x) for split in values.values() for x in split):
+            raise ValueError("Nonfinite private score")
+        if {key: len(value) for key, value in values.items()} != report["sample_counts"][attack]:
+            raise ValueError("Audit denominators changed")
+        auc = pair_auc(values["members"], values["nonmembers"])
+        recomputed.update({f"{attack}/auc": auc, f"{attack}/nauc": 2 * abs(auc - 0.5)})
+        if len(evaluations) == 2:
+            baseline = evaluations[1]["scores"][attack]
+            if any(len(values[key]) != len(baseline[key]) for key in values):
+                raise ValueError("Baseline denominators changed")
+            delta = {key: [a - b for a, b in zip(values[key], baseline[key])] for key in values}
+            change = pair_auc(delta["members"], delta["nonmembers"])
+            recomputed.update({f"{attack}/change_auc": change, f"{attack}/change_nauc": 2 * abs(change - 0.5)})
+    for key, value in recomputed.items():
+        actual = report["metrics"][key]
+        if not math.isfinite(actual) or abs(actual - value) > 1e-6:
+            raise ValueError(f"Audit aggregate mismatch: {key}")
 
 
 def collect(runs):
-    """Return aggregate rows only when the fresh runs form the documented comparison."""
-    rows, configs, initial_baselines = [], [], []
+    runs = Path(runs)
+    manifest_path = runs / "assets/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    for name, digest in manifest["files"].items():
+        if sha256(manifest_path.parent / name) != digest:
+            raise ValueError(f"Prepared asset changed: {name}")
+    rows, configs, baselines = [], [], []
     for variant, weight in VARIANTS:
-        root = Path(runs) / variant
-        config = json.loads((root / "federation/run-config.json").read_text())
-        if config.pop("trap_weight") != weight:
-            raise ValueError(f"Unexpected TRAP weight for {variant}")
-        rounds = config["rounds"]
-        if config["seed"] != 17 or type(rounds) is not int or rounds < 1 or not config["source_sha256"]:
-            raise ValueError(f"Unexpected walkthrough settings for {variant}")
+        root = runs / variant
+        federation = root / "federation"
+        config = json.loads((federation / "run-config.json").read_text())
+        if config.pop("trap_weight") != weight or config["seed"] != SEED or config["audit_frequency"] != 5:
+            raise ValueError("Unexpected comparison settings")
+        if config["assets_manifest_sha256"] != sha256(manifest_path) or not config["source_sha256"]:
+            raise ValueError("Unbound prepared assets/source")
         configs.append(config)
-        manifest = Path(runs) / "assets/manifest.json"
-        if config["assets_manifest_sha256"] != sha256(manifest):
-            raise ValueError("Prepared asset manifest changed")
-        for name, digest in json.loads(manifest.read_text())["files"].items():
-            if sha256(manifest.parent / name) != digest:
-                raise ValueError(f"Prepared asset changed: {name}")
-        paths = sorted((root / "federation/simulation").rglob("memorization_audits/*.json"))
-        reports = [json.loads(path.read_text()) for path in paths]
+        complete = json.loads((federation / "training.complete.json").read_text())
+        selection = json.loads((federation / "selection.json").read_text())
+        history = json.loads((federation / "validation.json").read_text())
+        rounds = complete["completed_rounds"]
+        if (
+            complete["status"] != "completed"
+            or not 1 <= rounds <= config["rounds"]
+            or complete["maximum_rounds"] != config["rounds"]
+            or complete["selection_sha256"] != sha256(federation / "selection.json")
+            or complete["validation_sha256"] != sha256(federation / "validation.json")
+            or [x["epoch"] for x in history] != list(range(rounds + 1))
+            or any(not math.isfinite(x["ce"]) for x in history)
+            or selection["epoch"] != min(history, key=lambda x: x["ce"])["epoch"]
+            or selection["validation_ce"] != min(x["ce"] for x in history)
+            or complete["selected_epoch"] != selection["epoch"]
+            or selection["checkpoint_sha256"] != sha256(federation / "selected.pt")
+        ):
+            raise ValueError("Incomplete global validation/checkpoint selection")
         expected = {(site, round_) for site in SITES for round_ in range(rounds)}
+        paths = sorted((federation / "simulation").rglob("memorization_audits/*.json"))
+        reports = [json.loads(path.read_text()) for path in paths]
         result = coverage(reports, expected)
         if not result["complete"] or len(reports) != len(expected):
-            raise ValueError(f"Incomplete client audits for {variant}: {result}")
-        initial_baselines.append({r["baseline_fingerprint"] for r in reports if r["round"] == 0})
-        measurements = list((root / "federation/measurements").glob("site-*-round-*.json"))
-        expected_names = {f"{site}-round-{round_}.json" for site, round_ in expected}
-        if {path.name for path in measurements} != expected_names:
-            raise ValueError(f"Incomplete training measurements for {variant}")
+            raise ValueError(f"Incomplete client audits: {result}")
+        baselines.append({r["baseline_fingerprint"] for r in reports if r["round"] == 0})
+        measurements = list((federation / "measurements").glob("site-*-round-*.json"))
+        if {p.name for p in measurements} != {f"{site}-round-{i}.json" for site, i in expected}:
+            raise ValueError("Missing client measurement")
         for path in measurements:
-            measurement = json.loads(path.read_text())
-            if measurement["trap_weight"] != weight or measurement["seed"] != config["seed"]:
-                raise ValueError(f"Client training configuration differs: {path}")
+            resource = json.loads(path.read_text())
+            if resource["trap_weight"] != weight or resource["seed"] != SEED:
+                raise ValueError("Client configuration differs")
         final_paths = list((root / "final").rglob("memorization_audits/*.json"))
         if len(final_paths) != 1:
-            raise ValueError(f"Expected one final global audit for {variant}")
+            raise ValueError("Expected one final global audit")
         final = json.loads(final_paths[0].read_text())
-        checkpoint = root / "federation/simulation/memorization-hf/server/simulate_job/app_server/FL_global_model.pt"
         if (
             final.get("status") != "completed"
             or final.get("stage") != "global_model"
             or final.get("cohort") != "final"
-            or final.get("round") != rounds - 1
-            or not final.get("model_fingerprint")
-            or final.get("checkpoint_sha256") != sha256(checkpoint)
+            or final.get("selected_epoch") != selection["epoch"]
+            or final.get("round") != selection["epoch"] - 1
+            or final.get("checkpoint_sha256") != selection["checkpoint_sha256"]
             or any(
-                final.get("sample_counts", {}).get(attack) != {"members": 16, "nonmembers": 16}
-                for attack in ("likelihood", "tra")
+                final.get("sample_counts", {}).get(key) != {"members": 10, "nonmembers": 200}
+                for key in ("likelihood", "tra")
             )
         ):
-            raise ValueError(f"Incomplete final global audit for {variant}")
+            raise ValueError("Incomplete final audit")
+        utility_path = root / "final/utility-records.json"
+        if final["utility_evidence_sha256"] != sha256(utility_path):
+            raise ValueError("Utility evidence changed")
+        evidence = json.loads(utility_path.read_text())
+        data = json.loads((runs / "assets/cohorts.json").read_text())
+        utility = extraction_accuracy([r for r in data["test"] if not r["secret"]], evidence["predictions"])
+        if utility.pop("details") != evidence["details"] or any(final["utility"][k] != v for k, v in utility.items()):
+            raise ValueError("Generated extraction accuracy mismatch")
         for path, report in zip(paths + final_paths, reports + [final]):
+            if report["status"] == "skipped":
+                continue
+            verify_audit(report)
             metrics = report["metrics"]
-            if any(not math.isfinite(metrics[key]) for key in METRICS):
-                raise ValueError(f"Nonfinite metric: {path}")
-            if metrics["completion_ce"] < 0 or any(not 0 <= metrics[key] <= 1 for key in METRICS[1:]):
-                raise ValueError(f"Metric outside expected range: {path}")
             rows.append(
                 {
                     "variant": variant,
@@ -91,40 +146,33 @@ def collect(runs):
                     "stage": report["stage"],
                     "site": report["site"],
                     "round": report["round"],
+                    "completed_rounds": rounds,
+                    "selected_epoch": selection["epoch"],
                     **report["sample_counts"]["likelihood"],
-                    "completion_tokens": metrics["completion_tokens"],
-                    "completion_ce": metrics["completion_ce"],
-                    "completion_token_accuracy": metrics["completion_token_accuracy"],
-                    "likelihood_auc": metrics["likelihood/auc"],
-                    "tra_auc": metrics["tra/auc"],
+                    "secret_token_accuracy": metrics["completion_token_accuracy"],
+                    "secret_ce": metrics["completion_ce"],
+                    **{
+                        f"{attack}_{metric}": metrics[f"{attack}/{metric}"]
+                        for attack in ("likelihood", "tra")
+                        for metric in ("auc", "nauc")
+                    },
+                    "field_accuracy": report.get("utility", {}).get("field_accuracy", ""),
+                    "record_accuracy": report.get("utility", {}).get("record_accuracy", ""),
+                    "test_ce": report.get("utility", {}).get("ce", ""),
+                    "test_token_accuracy": report.get("utility", {}).get("token_accuracy", ""),
                     "checkpoint_sha256": report.get("checkpoint_sha256", ""),
                     "report_sha256": sha256(path),
                 }
             )
-    if (
-        any(config != configs[0] for config in configs[1:])
-        or any(len(values) != 1 for values in initial_baselines)
-        or any(values != initial_baselines[0] for values in initial_baselines[1:])
-    ):
-        raise ValueError("Runs differ in source, settings, prepared assets or initial baseline")
-    tokens = {
-        (r["stage"], r["site"], r["round"]): r["completion_tokens"] for r in rows if r["variant"] == VARIANTS[0][0]
-    }
-    if any(
-        tokens[(r["stage"], r["site"], r["round"])] != r["completion_tokens"]
-        for r in rows
-        if r["variant"] != VARIANTS[0][0]
-    ):
-        raise ValueError("Paired audit token counts differ")
+    if any(x != configs[0] for x in configs[1:]) or any(len(x) != 1 or x != baselines[0] for x in baselines):
+        raise ValueError("Pair differs in source, settings, assets or initialization")
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--runs", required=True, help="Walkthrough root containing assets and the three configured run directories"
-    )
-    parser.add_argument("--output", required=True, help="Fresh comparison output directory")
+    parser.add_argument("--runs", required=True)
+    parser.add_argument("--output", required=True)
     args = parser.parse_args()
     rows = collect(args.runs)
     output = Path(args.output)
@@ -137,8 +185,7 @@ def main():
 
     plot(rows, output / "audit-example.png")
     plot_progress(rows, output / "audit-progress.png")
-    print(json.dumps({"final_results": [row for row in rows if row["stage"] == "global_model"]}, indent=2))
-    print(f"Comparison figure: {output / 'audit-example.png'}")
+    print(json.dumps({"accepted": True, "final_results": [r for r in rows if r["stage"] == "global_model"]}, indent=2))
 
 
 if __name__ == "__main__":

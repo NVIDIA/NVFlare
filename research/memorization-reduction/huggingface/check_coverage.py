@@ -19,8 +19,9 @@ import json
 from pathlib import Path
 
 
-def coverage(reports, expected):
+def coverage(reports, expected, frequency=5, counts=None):
     """Require one complete measurement per expected (site, round), not just a report count."""
+    counts = counts or {"members": 5, "nonmembers": 100}
     groups = {}
     problems = []
     report_count = 0
@@ -47,15 +48,15 @@ def coverage(reports, expected):
         values = groups.get(key, [])
         if key not in expected or len(values) != 1:
             problems.append({"site": key[0], "round": key[1], "reason": "unexpected, missing or duplicate report"})
+        elif key[1] % frequency:
+            if values[0].get("status") != "skipped" or values[0].get("reason") != "schedule":
+                problems.append({"site": key[0], "round": key[1], "reason": "expected schedule skip"})
         elif values[0].get("status") != "completed":
             problems.append({"site": key[0], "round": key[1], "reason": values[0].get("status", "unknown")})
         elif (
             not values[0].get("baseline_fingerprint")
             or not values[0].get("model_fingerprint")
-            or any(
-                values[0].get("sample_counts", {}).get(score) != {"members": 8, "nonmembers": 8}
-                for score in ("likelihood", "tra")
-            )
+            or any(values[0].get("sample_counts", {}).get(score) != counts for score in ("likelihood", "tra"))
         ):
             problems.append({"site": key[0], "round": key[1], "reason": "incomplete evidence"})
     return {
@@ -68,13 +69,16 @@ def coverage(reports, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("workspace")
-    parser.add_argument("--rounds", type=int, default=20, help="Expected rounds, matching job.py --rounds")
+    parser.add_argument("federation", help="job.py output with terminal receipt and simulation directory")
     args = parser.parse_args()
-    if args.rounds < 1:
-        parser.error("--rounds must be positive")
-    reports = [json.loads(p.read_text()) for p in Path(args.workspace).rglob("memorization_audits/*.json")]
-    result = coverage(reports, {(site, round_) for site in ("site-1", "site-2") for round_ in range(args.rounds)})
+    root = Path(args.federation)
+    complete = json.loads((root / "training.complete.json").read_text())
+    if complete["status"] != "completed":
+        raise ValueError("Training did not complete")
+    reports = [json.loads(p.read_text()) for p in (root / "simulation").rglob("memorization_audits/*.json")]
+    result = coverage(
+        reports, {(site, round_) for site in ("site-1", "site-2") for round_ in range(complete["completed_rounds"])}
+    )
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["complete"] else 1)
 

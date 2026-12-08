@@ -12,29 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Full-state Client API training; the local reference never participates in aggregation."""
+"""Persistent client training; reference scoring is identical for the fixed comparison."""
 
 import argparse
+import inspect
 import json
-import math
 from pathlib import Path
 
-import torch
-from hf_model import (
-    BATCH_SIZE,
-    LOCAL_STEPS,
-    CausalLM,
-    batch,
-    configure,
-    logits,
-    measurement,
-    reference_for,
-    tokenizer_for,
-    write_json,
-)
+from dossier_data import SEED, SITES
+from hf_model import CausalLM, configure, measurement, reference_for, sha256, tokenizer_for, write_json
+from training import TrainingSession
 
 import nvflare.client as flare
-from nvflare.app_opt.pt.trap_loss import PTTRAPLoss, causal_token_log_probs
+from nvflare.app_opt.pt.reference_scorer import FrozenReferenceScorer
+from nvflare.app_opt.pt.trap_loss import PTTRAPLoss
 
 
 def main():
@@ -42,56 +33,50 @@ def main():
     parser.add_argument("--assets", required=True)
     parser.add_argument("--measurements", required=True)
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--trap-weight", type=float, default=0.5, help="TRAP penalty weight; 0 uses CE only")
+    parser.add_argument("--trap-weight", type=float, choices=(0.0, 4.0), default=4.0)
     args = parser.parse_args()
-    if not math.isfinite(args.trap_weight) or args.trap_weight < 0:
-        parser.error("--trap-weight must be finite and nonnegative")
     configure()
     flare.init()
     site = flare.get_site_name()
-    data = json.loads((Path(args.assets) / "cohorts.json").read_text())
-    tokenizer = tokenizer_for(args.assets)
+    rows = json.loads((Path(args.assets) / "cohorts.json").read_text())[site]["train"]
     module = CausalLM(args.assets).to(args.device)
     reference = reference_for(args.assets, args.device)
-    trap = PTTRAPLoss(weight=args.trap_weight, threshold=0.0)
+    session = TrainingSession(
+        module,
+        rows,
+        tokenizer_for(args.assets),
+        args.device,
+        SEED + SITES.index(site),
+        weight=args.trap_weight,
+        reference=reference,
+    )
+    write_json(
+        Path(args.measurements) / f"{site}-imports.json",
+        {
+            cls.__name__: {"path": inspect.getfile(cls), "sha256": sha256(inspect.getfile(cls))}
+            for cls in (FrozenReferenceScorer, PTTRAPLoss)
+        },
+    )
     while flare.is_running():
         incoming = flare.receive()
         if incoming is None:
             break
-        module.load_state_dict(incoming.params, strict=True)
-        module.eval()
-        with torch.no_grad():
-            tokens = batch(tokenizer, data["validation"], args.device)
-            scores, mask = causal_token_log_probs(logits(module, tokens), tokens["labels"])
-            validation_ce = -scores[mask].mean().item()
         resources = {}
         with measurement(resources, args.device):
-            module.train()
-            optimizer = torch.optim.AdamW(module.parameters(), lr=5e-5)
-            for step in range(LOCAL_STEPS):
-                rows = data[site]["train"][step * BATCH_SIZE : (step + 1) * BATCH_SIZE]
-                tokens = batch(tokenizer, rows, args.device)
-                ref, ref_mask = reference.score(
-                    tokens["input_ids"], tokens["labels"], attention_mask=tokens["attention_mask"], use_cache=False
-                )
-                optimizer.zero_grad(set_to_none=True)
-                target, mask = causal_token_log_probs(logits(module, tokens), tokens["labels"])
-                if not torch.equal(mask, ref_mask):
-                    raise ValueError("Target and reference masking differ")
-                loss = -target[mask].mean() + trap(target, ref, mask)
-                loss.backward()
-                torch.nn.utils.clip_grad_norm_(module.parameters(), 1.0)
-                optimizer.step()
+            module.load_state_dict(incoming.params, strict=True)
+            steps = session.epoch()
             state = {k: v.detach().cpu().clone() for k, v in module.state_dict().items()}
-        resources.update(trap_weight=args.trap_weight, seed=17)
+        resources.update(
+            trap_weight=args.trap_weight,
+            seed=SEED,
+            steps=steps,
+            cumulative_steps=session.steps,
+            reference_seconds=session.reference_seconds,
+            reference_fingerprint=reference.reference_fingerprint,
+        )
         write_json(Path(args.measurements) / f"{site}-round-{incoming.current_round}.json", resources)
         flare.send(
-            flare.FLModel(
-                params=state,
-                metrics={"ce": validation_ce},
-                current_round=incoming.current_round,
-                meta={"NUM_STEPS_CURRENT_ROUND": LOCAL_STEPS},
-            )
+            flare.FLModel(params=state, current_round=incoming.current_round, meta={"NUM_STEPS_CURRENT_ROUND": steps})
         )
 
 

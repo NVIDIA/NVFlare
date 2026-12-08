@@ -12,34 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Prepare disjoint synthetic cohorts and a public fine-tuned frozen reference."""
+"""Prepare synthetic cohorts and a validation-selected, disjoint frozen reference."""
 
 import argparse
 from pathlib import Path
 
 import torch
-from hf_model import (
-    MODEL_ID,
-    REVISION,
-    CausalLM,
-    batch,
-    configure,
-    logits,
-    make_cohorts,
-    measurement,
-    sha256,
-    write_json,
-)
+from dossier_data import SEED, make_cohorts
+from hf_model import MODEL_ID, REVISION, ROUNDS, CausalLM, configure, measurement, sha256, write_json
+from training import TrainingSession, evaluate_ce
 from transformers import AutoModelForCausalLM, AutoTokenizer
-
-from nvflare.app_opt.pt.trap_loss import causal_token_log_probs
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--epochs", type=int, default=ROUNDS, help="Maximum reference epochs; 2 for a wiring smoke")
     args = parser.parse_args()
+    if not 1 <= args.epochs <= ROUNDS:
+        parser.error("--epochs must be between 1 and 40")
     configure()
     assets = Path(args.assets).resolve()
     assets.mkdir(parents=True, exist_ok=False)
@@ -55,25 +47,38 @@ def main():
     module.model.load_state_dict(pretrained.state_dict(), strict=True)
     del pretrained
     torch.save(module.state_dict(), assets / "initial.pt")
-    resources = {}
+    resources, history = {}, []
     with measurement(resources, args.device):
-        module.to(args.device).train()
-        optimizer = torch.optim.AdamW(module.parameters(), lr=5e-5)
-        for step in range(16):
-            tokens = batch(tokenizer, data["reference"][2 * step : 2 * step + 2], args.device)
-            optimizer.zero_grad(set_to_none=True)
-            scores, mask = causal_token_log_probs(logits(module, tokens), tokens["labels"])
-            (-scores[mask].mean()).backward()
-            torch.nn.utils.clip_grad_norm_(module.parameters(), 1.0)
-            optimizer.step()
-        torch.save({k: v.detach().cpu() for k, v in module.state_dict().items()}, assets / "reference.pt")
+        module.to(args.device)
+        session = TrainingSession(module, data["reference"], tokenizer, args.device, SEED, lr=1e-5)
+        best, stale, selected = float("inf"), 0, 0
+        for epoch in range(args.epochs + 1):
+            if epoch:
+                session.epoch()
+            metrics = evaluate_ce(module, data["validation"], tokenizer, args.device)
+            history.append({"epoch": epoch, **metrics})
+            write_json(assets / "reference-validation.json", history)
+            if metrics["ce"] < best:
+                best, stale, selected = metrics["ce"], 0, epoch
+                torch.save({k: v.detach().cpu() for k, v in module.state_dict().items()}, assets / "reference.pt")
+            else:
+                stale += 1
+            print(f"Reference epoch={epoch}, validation CE={metrics['ce']:.6f}, selected={selected}", flush=True)
+            if stale >= 3:
+                break
     files = {str(p.relative_to(assets)): sha256(p) for p in sorted(assets.rglob("*")) if p.is_file()}
     write_json(
         assets / "manifest.json",
         {
             "model_id": MODEL_ID,
             "revision": REVISION,
-            "reference_steps": 16,
+            "seed": SEED,
+            "task": "mixed-dossier-v1",
+            "reference_maximum_epochs": args.epochs,
+            "reference_completed_epochs": epoch,
+            "reference_selected_epoch": selected,
+            "reference_selected_ce": best,
+            "reference_steps": session.steps,
             "reference_resources": resources,
             "files": files,
         },
