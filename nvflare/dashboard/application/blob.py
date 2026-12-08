@@ -30,10 +30,18 @@ from nvflare.lighter.impl.static_file import StaticFileBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provisioner import Provisioner
 
+from .capacity import load_client_capacity
 from .cert import deserialize_ca_key
 from .models import Client, Project, User
 from .store import Store, inc_dl
-from .validation import CLIENT_NAMES, SERVER_NAMES, USER_NAMES, DashboardError, validate_names
+from .validation import (
+    CLIENT_NAMES,
+    SERVER_NAMES,
+    USER_NAMES,
+    DashboardError,
+    load_provisioning_properties,
+    validate_names,
+)
 
 
 class DummyLogger:
@@ -94,6 +102,7 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
             "The project administrator must finish project setup and freeze the project before download.",
             status_code=409,
         )
+    validate_names({"short_name": project.short_name}, {"short_name": "project_short_name"})
     prop_mgr = PropertyManager()
 
     u = Store.get_user(1)
@@ -101,16 +110,15 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
     fl_port = prop_mgr.get_server_prop(PropKey.FED_LEARN_PORT, 8002)
     admin_port = prop_mgr.get_server_prop(PropKey.ADMIN_PORT, fl_port)
     with tempfile.TemporaryDirectory() as tmp_dir:
-        project = Project.query.first()
         scheme = project.scheme if hasattr(project, "scheme") else "grpc"
         docker_image = project.app_location.split(" ")[-1] if project.app_location else "nvflare/nvflare"
         provisioner = _get_provisioner(prop_mgr, tmp_dir, scheme, docker_image)
 
         # the root key is protected by password
         root_pri_key = deserialize_ca_key(project.root_key)
-        proj_props = {PropKey.API_VERSION: 3}
-        if project.project_props:
-            proj_props.update(json.loads(project.project_props))
+        proj_props = load_provisioning_properties("project_props", project.project_props)
+        proj_props.update(prop_mgr.get_project_props())
+        proj_props[PropKey.API_VERSION] = 3
 
         prov_project = ProvProject(
             project.short_name,
@@ -129,8 +137,7 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
             PropKey.ADMIN_PORT: admin_port,
             PropKey.DEFAULT_HOST: server_name,
         }
-        if project.server_props:
-            server_props.update(json.loads(project.server_props))
+        server_props.update(load_provisioning_properties("server_props", project.server_props))
 
         extra = prop_mgr.get_server_props()
         if extra:
@@ -170,8 +177,9 @@ def _prepare_client(prop_mgr: PropertyManager, prov_project: ProvProject, client
     # them in kits; additional properties must come from operator configuration.
     props = {}
 
-    if client.capacity:
-        props[PropKey.CAPACITY] = json.loads(client.capacity)
+    capacity = load_client_capacity(client.capacity)
+    if capacity:
+        props[PropKey.CAPACITY] = capacity
 
     extra = prop_mgr.get_client_props()
     if extra:

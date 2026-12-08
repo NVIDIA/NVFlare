@@ -175,6 +175,45 @@ def test_server_name_error_keeps_form_editable(page):
     expect(server).to_be_enabled()
 
 
+def test_project_short_name_error_keeps_form_editable(page, live_dashboard):
+    app, _ = live_dashboard
+    with app.app_context():
+        original_name = Project.query.first().short_name
+    try:
+        login(page, TEST_USER, TEST_PW, 4)
+        page.goto(NS + "/project-configuration")
+        short_name = page.locator('input[name="short_name"]')
+        short_name.fill("invalid name")
+        short_name.press("Tab")
+        expect(page.get_by_text("Use 1 to 16 letters, digits, hyphens, or underscores.", exact=True)).to_be_visible()
+        expect(short_name).to_have_value("invalid name")
+
+        short_name.fill("Test-Project_123")
+        server_error = "Project short name must be 1 to 16 ASCII letters, digits, hyphens, or underscores."
+        page.route(
+            "**/api/v1/project",
+            lambda route: route.fulfill(status=400, json={"errors": {"short_name": server_error}}),
+            times=1,
+        )
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.get_by_text(server_error, exact=True)).to_be_visible()
+        expect(short_name).to_be_enabled()
+        expect(short_name).to_have_value("Test-Project_123")
+
+        short_name.fill("Fixed-Project_12")
+        with page.expect_response(
+            lambda response: response.request.method == "PATCH" and response.url.endswith("/project")
+        ) as saved:
+            page.get_by_role("button", name="Save", exact=True).click()
+        assert saved.value.status == 200
+        assert saved.value.json()["project"]["short_name"] == "Fixed-Project_12"
+    finally:
+        with app.app_context():
+            project = Project.query.first()
+            project.short_name = original_name
+            db.session.commit()
+
+
 @pytest.mark.parametrize("resource", ["users", "clients", "servers"])
 def test_invalid_legacy_download_shows_error_and_allows_retry(page, live_dashboard, resource):
     app, _ = live_dashboard

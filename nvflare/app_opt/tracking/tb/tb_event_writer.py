@@ -18,14 +18,24 @@ import time
 from typing import Optional
 
 import numpy as np
+from tensorboard.compat.proto import tensor_pb2, types_pb2
 from tensorboard.compat.proto.event_pb2 import Event
-from tensorboard.compat.proto.summary_pb2 import Summary
+from tensorboard.compat.proto.summary_pb2 import Summary, SummaryMetadata
 from tensorboard.plugins.text.summary_v2 import text_pb
 from tensorboard.summary.writer.event_file_writer import EventFileWriter
 
 
-def _create_scalar_summary(tag: str, value: float) -> Summary:
-    return Summary(value=[Summary.Value(tag=tag, simple_value=float(value))])
+def _create_scalar_summary(tag: str, value: float, new_style: bool = False, double_precision: bool = False) -> Summary:
+    value = float(value)
+    if not new_style:
+        return Summary(value=[Summary.Value(tag=tag, simple_value=value)])
+    tensor = (
+        tensor_pb2.TensorProto(dtype=types_pb2.DT_DOUBLE, double_val=[value])
+        if double_precision
+        else tensor_pb2.TensorProto(dtype=types_pb2.DT_FLOAT, float_val=[value])
+    )
+    metadata = SummaryMetadata(plugin_data=SummaryMetadata.PluginData(plugin_name="scalars"))
+    return Summary(value=[Summary.Value(tag=tag, tensor=tensor, metadata=metadata)])
 
 
 def _convert_image_to_hwc(value) -> np.ndarray:
@@ -94,8 +104,18 @@ class TensorBoardEventWriter:
         self.writer = EventFileWriter(log_dir)
         self.scalar_writers = {}
 
-    def add_scalar(self, tag: str, scalar_value: float, global_step: Optional[int] = None):
-        self._add_summary(self.writer, _create_scalar_summary(tag, scalar_value), global_step)
+    def add_scalar(
+        self,
+        tag: str,
+        scalar_value: float,
+        global_step: Optional[int] = None,
+        walltime: Optional[float] = None,
+        new_style: bool = False,
+        double_precision: bool = False,
+    ):
+        self._add_summary(
+            self.writer, _create_scalar_summary(tag, scalar_value, new_style, double_precision), global_step, walltime
+        )
 
     def add_text(self, tag: str, text_string: str, global_step: Optional[int] = None):
         self._add_summary(self.writer, text_pb(tag, text_string), global_step)
@@ -103,7 +123,10 @@ class TensorBoardEventWriter:
     def add_image(self, tag: str, img_tensor, global_step: Optional[int] = None):
         self._add_summary(self.writer, _create_image_summary(tag, img_tensor), global_step)
 
-    def add_scalars(self, main_tag: str, tag_scalar_dict: dict, global_step: Optional[int] = None):
+    def add_scalars(
+        self, main_tag: str, tag_scalar_dict: dict, global_step: Optional[int] = None, walltime: Optional[float] = None
+    ):
+        walltime = time.time() if walltime is None else walltime
         for tag, scalar_value in tag_scalar_dict.items():
             # Match torch.utils.tensorboard.SummaryWriter.add_scalars: keep the
             # sub-series tag as-is in the per-run path, so "/" continues to create
@@ -113,7 +136,7 @@ class TensorBoardEventWriter:
             if writer is None:
                 writer = EventFileWriter(os.path.join(self.log_dir, writer_key))
                 self.scalar_writers[writer_key] = writer
-            self._add_summary(writer, _create_scalar_summary(main_tag, scalar_value), global_step)
+            self._add_summary(writer, _create_scalar_summary(main_tag, scalar_value), global_step, walltime)
 
     def flush(self):
         self.writer.flush()
@@ -126,8 +149,10 @@ class TensorBoardEventWriter:
             writer.close()
 
     @staticmethod
-    def _add_summary(writer: EventFileWriter, summary: Summary, global_step: Optional[int] = None):
-        event = Event(wall_time=time.time(), summary=summary)
+    def _add_summary(
+        writer: EventFileWriter, summary: Summary, global_step: Optional[int] = None, walltime: Optional[float] = None
+    ):
+        event = Event(wall_time=time.time() if walltime is None else walltime, summary=summary)
         if global_step is not None:
             event.step = global_step
         writer.add_event(event)

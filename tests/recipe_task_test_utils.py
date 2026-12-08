@@ -65,7 +65,8 @@ def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch
         app = job / apps[0]
         config = json.loads((app / "config" / "config_fed_client.json").read_text())
         assert config["execution_lifetime"] == "task"
-        [plan] = prepare_task_execution(config).executors
+        task_config = prepare_task_execution(config)
+        [plan] = task_config.executors
         args = task_constructor_args(plan.executor)
         files = sorted(p for p in baseline.rglob("recipe_task_records/*.input") if site in p.parts)
         assert files, (baseline, site)
@@ -84,7 +85,11 @@ def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch
                 environment_variables=("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"),
             )
             adapter = TaskWorkerExecutor(
-                plan.executor, plan.components, policy, result_wait_timeout=plan.result_wait_timeout
+                plan.executor,
+                plan.components,
+                policy,
+                result_wait_timeout=plan.result_wait_timeout,
+                enable_task_result_disk_offload=task_config.enable_task_result_disk_offload,
             )
             try:
                 adapter.handle_event(EventType.START_RUN, ctx)
@@ -97,6 +102,9 @@ def replay_exported_recipe_tasks(recipe, baseline, root, compare, *, monkeypatch
                     ctx.set_prop(FLContextKey.TASK_ATTEMPT_ID, f"attempt-{index}", private=True, sticky=True)
                     result = adapter.execute(name, data, ctx, Signal())
                     assert result.get_return_code() == ReturnCode.OK, (site, name, index, result)
+                    # Compare received values, like the recorded baseline: the executor may
+                    # return local tensor-file references that become tensors on the wire.
+                    result = fobs.loads(fobs.dumps(result, fobs_ctx={"native": True}))
                     actual_model = FLModelUtils.from_shareable(result)
                     expected_model = FLModelUtils.from_shareable(expected)
                     assert actual_model.params_type == expected_model.params_type

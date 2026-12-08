@@ -43,11 +43,9 @@ class AZCVMAuthorizer(CCAuthorizer):
 
     def verify(self, token):
         try:
-            header = jwt.get_unverified_header(token)
-            alg = header.get("alg")
             jwks_client = jwt.PyJWKClient(f"https://{self.maa_endpoint}/certs")
             signing_key = jwks_client.get_signing_key_from_jwt(token)
-            claims = jwt.decode(token, signing_key.key, algorithms=[alg])
+            claims = jwt.decode(token, signing_key.key, algorithms=["RS256"])
             if claims:
                 return True
         except (jwt.PyJWTError, Exception):

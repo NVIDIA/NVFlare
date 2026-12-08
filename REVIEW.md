@@ -15,6 +15,8 @@ and [AGENTS.md](AGENTS.md) for agent rules. PR requirements and human approvals 
 - For test changes, apply the [test placement and authoring rules](tests/README.md#choosing-the-test-layer)
   and their review checklist. Verify the asserted regression would fail promptly, that failure paths
   release owned workers, and that moved tests retain actual CI execution and coverage.
+  Flag any change that adds an integration suite, a test-file list, or a test job
+  to the pre-merge workflow; pre-merge runs unit tests only.
   Trace subprocess calls through helpers and fixtures: real shell/CLI execution
   belongs in integration even when its external tools are fake. Check release-only
   tests on the actual target branch and distinguish completion watchdogs from

@@ -64,17 +64,17 @@ paths:
       security:
       - bearerAuth: []
       summary: "Set the project"
-      description: ""
+      description: Update project metadata and supported provisioning settings before freezing. Host file paths and advanced provisioning settings are configured by the Dashboard operator.
       operationId: "patch_project"
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Project'
+              $ref: '#/components/schemas/ProjectUpdate'
       responses:
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidProjectSettings'
         "200":
           description: Project patched
           content:
@@ -201,7 +201,7 @@ paths:
         "409":
           $ref: '#/components/responses/RequestRejected'
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidClientSettings'
         "201":
           description: Resource created
           content:
@@ -260,10 +260,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/BaseClient"
+              $ref: "#/components/schemas/ClientUpdate"
       responses:
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidClientSettings'
         "200":
           description: API accepted
           content:
@@ -592,6 +592,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/NameValidationError'
+    InvalidClientSettings:
+      description: A client name, organization, or GPU capacity value is invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NameValidationError'
     InvalidName:
       description: A supplied or stored name does not satisfy provisioning rules. Correct the indicated field before saving or downloading a startup kit.
       content:
@@ -603,6 +609,12 @@ components:
             message: Organization must contain only letters, digits, and underscores.
             errors:
               organization: Organization must contain only letters, digits, and underscores.
+    InvalidProjectSettings:
+      description: A project field is invalid or a provisioning property is unsupported.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NameValidationError'
   securitySchemes:
     bearerAuth:            # arbitrary name for the security scheme
       type: http
@@ -622,6 +634,17 @@ components:
           type: object
           additionalProperties:
             type: string
+    ProjectUpdate:
+      allOf:
+        - $ref: '#/components/schemas/Project'
+        - type: object
+          properties:
+            short_name:
+              type: string
+              minLength: 1
+              maxLength: 16
+              pattern: '^[A-Za-z0-9_-]+$'
+              description: Project identifier used for provisioning. Required before freezing the project.
     Project:
       type: "object"
       properties:
@@ -642,6 +665,48 @@ components:
         server1:
           type: "string"
           description: A hostname or IPv4 address without a scheme or port. May be empty while configuring the project, but is required before freezing.
+        project_props:
+          type: object
+          additionalProperties: false
+          description: Replaces the saved project provisioning settings when supplied.
+          properties:
+            connection_security:
+              type: string
+              enum: [mtls, tls, clear]
+            allow_log_streaming:
+              type: boolean
+        server_props:
+          type: object
+          additionalProperties: false
+          description: Replaces the saved server provisioning settings when supplied.
+          properties:
+            connection_security:
+              type: string
+              enum: [mtls, tls, clear]
+            fed_learn_port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+              description: Federated learning port. Set admin_port separately to customize the admin port.
+            admin_port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+            use_aio:
+              type: boolean
+            default_host:
+              type: string
+              maxLength: 253
+              description: Hostname or IPv4 address without a scheme or port.
+            host_names:
+              description: A hostname or IPv4 address, or a list of them, without a scheme or port.
+              oneOf:
+                - type: string
+                  maxLength: 253
+                - type: array
+                  items:
+                    type: string
+                    maxLength: 253
         starting_date:
           type: "string"
         end_date:
@@ -690,11 +755,8 @@ components:
               type: "integer"
               format: "int64"
 
-    BaseClient:
+    ClientUpdate:
       type: "object"
-      required:
-      - name
-      - organization
       properties:
         name:
           type: "string"
@@ -706,16 +768,33 @@ components:
           example: "nvidia"
         capacity:
           type: "object"
+          additionalProperties: false
+          description: GPU capacity. An empty object clears saved capacity. Invalid legacy capacity is returned as an empty object.
           properties:
+            num_of_gpus:
+              type: "integer"
+              minimum: 0
+              maximum: 255
             num_gpus:
               type: "integer"
-              format: "uint8"
+              minimum: 0
+              maximum: 255
+              writeOnly: true
+              description: Legacy alias for num_of_gpus. The two fields must agree if both are provided.
             mem_per_gpu_in_GiB:
               type: "integer"
-              format: "uint8"
+              format: "int32"
+              minimum: 0
+              maximum: 2147483647
         approval_state:
           type: "integer"
           format: "int64"
+
+    BaseClient:
+      allOf:
+        - $ref: '#/components/schemas/ClientUpdate'
+        - type: object
+          required: [name, organization]
 
     RspClient:
       allOf:
