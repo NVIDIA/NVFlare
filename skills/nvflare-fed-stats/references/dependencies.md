@@ -1,5 +1,23 @@
 # FedStats Dependency Requirements
 
+## NVFLARE setup
+
+Check for the `nvflare` executable on `PATH` in the host-selected environment
+before invoking the CLI. Use a command lookup such as `command -v nvflare`.
+If the executable is already available, proceed to dataset inspection.
+If the executable is absent, use the [shared install workflow](../../nvflare-shared/references/dependency-install.md)
+before running the inspector. Include `nvflare` in the audited plan unless an
+applicable requirements file supplies it. Include any other missing inputs
+already established by the request and project requirements. Review additional
+dependencies identified by the inspector before running the job.
+
+When installation is needed, start inspection only after the approved install
+succeeds and `nvflare` is available in that same environment. If installation
+is blocked, report the blocker before attempting a CLI command. If a present
+executable fails, report the actual launch, dataset, or capability error.
+
+## Job requirements
+
 Use the detected data modality, the loader the generated client will use, and
 the statistics requested by the user or selected from designated settings.
 Use the project's applicable requirements and constraints first. For a required
