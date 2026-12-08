@@ -14,13 +14,13 @@ The currently available modes for **job lifetime** are:
 | `external_process` | Cell | Trainer process/group launched by the CJ | Available |
 | `attach` | Cell | Independently started and externally owned trainer | Available |
 
-Execution mode describes how Client API code connects to its executor;
-`execution_lifetime` describes how long compute stays alive. They are separate
-settings, but not every combination is supported. With task lifetime, the
-supported in-process Client API script runs in the **task worker's main thread**,
-not a thread in resident CJ. The worker uses the shared InProcessClientAPI adapter
-and durable file handoff; `external_process` and `attach` task sessions are rejected.
-See [direct task-worker computation](task_worker_lifecycle.md#direct-computation-without-a-nested-trainer).
+Execution mode describes how Client API code connects to its executor.
+`execution_lifetime` describes how long compute stays alive. With task lifetime,
+`in_process` runs the script on the task worker's main thread. In
+`external_process` with `launch_once=False`, the task worker launches a Python
+script or a single-node `torchrun` group. Both task paths stage results on disk.
+Attach and job-long trainer sessions use job lifetime.
+See [Client API task workers](task_worker_lifecycle.md#client-api-task-workers).
 
 Job-mode external-process/Attach sessions currently use the transport paths
 described below. Whether to retain, simplify or remove pass-through, including

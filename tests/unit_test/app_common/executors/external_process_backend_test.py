@@ -1495,7 +1495,7 @@ class TestInitializeAndFinalize:
         backend._latch_abort("job aborted")
         monkeypatch.setattr(env.harness, "killpg", lambda pgid, sig: env.harness.killpg_calls.append((pgid, sig)))
         monkeypatch.setattr(ebp.os, "killpg", env.harness.killpg, raising=False)
-        monkeypatch.setattr(ebp, "_LOG_THREAD_JOIN_TIMEOUT", 0.0)
+        monkeypatch.setattr("nvflare.app_common.executors.client_api.trainer_process._KILL_WAIT", 0.0)
         await_timeouts = []
 
         def record_await_timeout(trainer, timeout):
@@ -1567,7 +1567,7 @@ class TestInitializeAndFinalize:
             raise RuntimeError("killpg unavailable")
 
         monkeypatch.setattr(ebp.os, "killpg", no_killpg, raising=False)
-        monkeypatch.setattr(ebp, "_LOG_THREAD_JOIN_TIMEOUT", 0.2)  # unprobeable group: bound the waits
+        monkeypatch.setattr("nvflare.app_common.executors.client_api.trainer_process._KILL_WAIT", 0.2)
         # a wedged trainer: terminate() is delivered but the process does not die
         process.terminate = lambda: process.term_calls.append("terminate")
 

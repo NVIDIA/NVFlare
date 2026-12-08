@@ -104,10 +104,51 @@ def test_disk_result_opt_in_requires_task_lifetime():
         prepare_task_execution({"enable_task_result_disk_offload": True})
 
 
-@pytest.mark.parametrize("mode", ["external_process", "attach"])
-def test_task_script_rejects_other_modes(mode):
-    with pytest.raises(ValueError, match="in_process"):
+@pytest.mark.parametrize(
+    "mode, message", [("external_process", "launch_once=False"), ("attach", "attach uses job lifetime")]
+)
+def test_task_script_rejects_live_external_modes(mode, message):
+    with pytest.raises(ValueError, match=message):
         prepare_task_execution(_config(execution_mode=mode))
+
+
+def test_task_torchrun_keeps_script_arguments_and_owns_rendezvous():
+    from nvflare.private.fed.app.client import task_trainer_process
+    from nvflare.private.fed.client.client_api_task_runner import _task_trainer_command
+
+    command = [
+        "/site/venv/bin/python3.12",
+        "-u",
+        "-m",
+        "torch.distributed.run",
+        "--nproc_per_node",
+        "2",
+        "custom/client.py",
+        "--nnodes",
+        "literal arg",
+    ]
+    assert _task_trainer_command(command, "/job/app") == [
+        *command[:4],
+        "--standalone",
+        "--local-addr=127.0.0.1",
+        "--nnodes=1",
+        "--max-restarts=0",
+        "--start-method=spawn",
+        "--run-path",
+        "--nproc-per-node=2",
+        task_trainer_process.__file__,
+        "/job/app/custom/client.py",
+        "--nnodes",
+        "literal arg",
+    ]
+
+
+@pytest.mark.parametrize("option", ["--nnodes=2", "--max-restarts=1", "--no-python", "--rdzv-endpoint=localhost:1234"])
+def test_task_torchrun_rejects_launch_options_that_break_group_ownership(option):
+    from nvflare.private.fed.client.client_api_task_runner import _task_trainer_command
+
+    with pytest.raises(ValueError, match="unsupported torchrun command"):
+        _task_trainer_command(["torchrun", option, "custom/client.py"], "/job/app")
 
 
 @pytest.mark.parametrize("field", ["task_execution", "task_launcher", "task_state"])
@@ -299,8 +340,11 @@ def test_result_deadline_pauses_only_during_framework_staging(tmp_path, monkeypa
     store.create_attempt(identity)
     clock = [worker_origin]
     observed = {}
+    from nvflare.client import task_api
+
     isolate_time(monkeypatch, runner)
     monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(task_api, "time", runner.time)
     runner._mark_progress(store, identity, "result_wait_started.json")
     clock[0] = cj_origin
     assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) == cj_origin + 10
@@ -329,8 +373,11 @@ def test_result_finalization_uses_observer_clock_and_does_not_reset_on_poll(
     store = FileTaskArtifactStore(str(tmp_path / "artifacts"))
     store.create_attempt(identity)
     clock = [worker_clock]
+    from nvflare.client import task_api
+
     isolate_time(monkeypatch, runner)
     monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(task_api, "time", runner.time)
     runner._mark_progress(store, identity, "script_result_sent.json")
     clock[0] = cj_clock
     observed = {}

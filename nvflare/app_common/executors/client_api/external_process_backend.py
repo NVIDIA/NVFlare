@@ -23,9 +23,7 @@ Client Job (CJ) Cell. Task and result Shareables use Cell/F3 directly, including
 import ipaddress
 import os
 import secrets
-import signal
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -46,6 +44,7 @@ from nvflare.apis.signal import Signal
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext
 from nvflare.app_common.executors.client_api.cell_backend import CellBackendBase, CellSession, CellTask
+from nvflare.app_common.executors.client_api.trainer_process import TrainerProcess, TrainerProcessGroup
 from nvflare.client.api_spec import CLIENT_API_TYPE_KEY
 from nvflare.client.cell.bootstrap import (
     BOOTSTRAP_FILE_ENV_VAR,
@@ -142,7 +141,7 @@ class _TaskReadyCancelSignal(Signal):
             return super().triggered
 
 
-class _TrainerSession(CellSession):
+class _TrainerSession(CellSession, TrainerProcess):
     """One launched trainer process and its (at most one) authenticated protocol session."""
 
     def __init__(self, token: str, trainer_fqcn: str):
@@ -152,12 +151,7 @@ class _TrainerSession(CellSession):
         # fast instead of waiting out launch_timeout.
         self.reject_reason: Optional[str] = None
         self.bootstrap_path: Optional[str] = None
-        self.process: Optional[subprocess.Popen] = None
-        # POSIX process-group id, retained independently of the Popen leader handle so the
-        # group can be probed/terminated even after the launcher itself exited
-        self.pgid: Optional[int] = None
-        self._zombie_group_warning_lock = threading.Lock()
-        self._zombie_group_warning_logged = False
+        TrainerProcess.__init__(self)
         self.log_thread: Optional[threading.Thread] = None
         # Conservative CJ-side latch: an accepted result may still be inside the
         # trainer's send() acknowledgement/payload barrier. SHUTDOWN reply truth clears
@@ -184,7 +178,7 @@ class _TrainerSession(CellSession):
 _TaskContext = CellTask
 
 
-class ExternalProcessBackend(CellBackendBase):
+class ExternalProcessBackend(CellBackendBase, TrainerProcessGroup):
     """Launches and owns the external trainer process/group, bridged over the CJ cell."""
 
     def __init__(self):
@@ -852,120 +846,6 @@ class ExternalProcessBackend(CellBackendBase):
     def _disable_task_pass_through(self) -> None:
         self._disable_pass_through()
 
-    def _process_group_alive(self, trainer: _TrainerSession) -> bool:
-        """Return group liveness even when a launcher exits before its workers."""
-        process = trainer.process
-        if os.name != "posix" or trainer.pgid is None:
-            return process is not None and process.poll() is None
-        if process is not None:
-            process.poll()
-        try:
-            os.killpg(trainer.pgid, 0)
-        except ProcessLookupError:
-            return False
-        except Exception as e:
-            # Probe failure must not let teardown abandon an owned group.
-            self.logger.debug(f"cannot probe trainer process group {trainer.pgid}: {e}")
-            return True
-        if sys.platform == "linux" and process is not None and process.returncode is not None:
-            # Linux retains a process group containing only unreaped zombies.
-            # Such a group passes killpg(0), but cannot serve tasks/results and
-            # cannot be removed by TERM/KILL. On unavailable/incomplete procfs,
-            # keep the conservative killpg result.
-            live = self._linux_group_has_live_members(trainer.pgid)
-            if live is False:
-                # A worker may fork while the first /proc snapshot is read.
-                live = self._linux_group_has_live_members(trainer.pgid)
-                if live is False:
-                    with trainer._zombie_group_warning_lock:
-                        if not trainer._zombie_group_warning_logged:
-                            trainer._zombie_group_warning_logged = True
-                            self.logger.warning(
-                                f"trainer process group {trainer.pgid} contains only unreaped zombies; "
-                                "treating it as exited. Ensure child processes are reaped "
-                                "(in containers, use --init or tini); zombies occupy PIDs until reaped."
-                            )
-            if live is not None:
-                return live
-        return True
-
-    def _linux_group_has_live_members(self, pgid: int) -> Optional[bool]:
-        """Return None when procfs cannot establish the group's state."""
-        found_zombie = False
-        try:
-            with os.scandir("/proc") as entries:
-                for entry in entries:
-                    if not entry.name.isdecimal():
-                        continue
-                    try:
-                        fields = self._read_linux_proc_stat_fields(f"/proc/{entry.name}/stat")
-                        if len(fields) < 4:
-                            raise ValueError("incomplete procfs stat")
-                        state, _, group, session = fields[:4]
-                        group, session = int(group), int(session)
-                    except (OSError, ValueError):
-                        # An unrelated process may disappear or have an unreadable
-                        # stat file. Preserve the conservative result if it might
-                        # belong to the trainer group.
-                        try:
-                            if os.getpgid(int(entry.name)) == pgid:
-                                return None
-                        except ProcessLookupError:
-                            pass
-                        except OSError:
-                            return None
-                        continue
-                    if group != pgid or session != pgid:
-                        continue
-                    if state not in (b"Z", b"X", b"x"):
-                        return True
-                    # A process leader can be a zombie after pthread_exit()
-                    # while other threads in that process keep running.
-                    threads_live = self._linux_process_has_live_threads(entry.name)
-                    if threads_live is None:
-                        return None
-                    if threads_live:
-                        return True
-                    found_zombie = True
-        except (OSError, ValueError) as e:
-            self.logger.debug(f"cannot inspect trainer process group {pgid} in procfs: {e}")
-            return None
-        return False if found_zombie else None
-
-    @staticmethod
-    def _read_linux_proc_stat_fields(path: str) -> list[bytes]:
-        with open(path, "rb") as stat_file:
-            stat = stat_file.read()
-        # comm can contain arbitrary bytes and ')'; only the suffix has fields.
-        end_of_comm = stat.rfind(b")")
-        if end_of_comm < 0:
-            raise ValueError("missing comm delimiter in procfs stat")
-        return stat[end_of_comm + 1 :].split()
-
-    @staticmethod
-    def _linux_process_has_live_threads(pid: str) -> Optional[bool]:
-        """Return None unless procfs exposes at least one thread state."""
-        found_dead = False
-        try:
-            with os.scandir(f"/proc/{pid}/task") as threads:
-                for thread in threads:
-                    if not thread.name.isdecimal():
-                        continue
-                    try:
-                        fields = ExternalProcessBackend._read_linux_proc_stat_fields(
-                            f"/proc/{pid}/task/{thread.name}/stat"
-                        )
-                    except FileNotFoundError:
-                        continue
-                    if not fields:
-                        return None
-                    if fields[0] not in (b"Z", b"X", b"x"):
-                        return True
-                    found_dead = True
-        except (OSError, ValueError):
-            return None
-        return False if found_dead else None
-
     def _trainer_liveness_error(self, trainer: _TrainerSession) -> Optional[str]:
         """Returns why an established trainer is unavailable, or None while it is live."""
         if not self._process_group_alive(trainer):
@@ -982,56 +862,6 @@ class ExternalProcessBackend(CellBackendBase):
     def _trainer_exit_reason(trainer: _TrainerSession) -> str:
         rc = trainer.process.poll() if trainer.process else None
         return f"accepted external result source died before transfer completion (rc={rc})"
-
-    def _await_group_exit(self, trainer: _TrainerSession, timeout: float) -> bool:
-        """Waits (bounded) for the whole process group to exit; reaps the leader."""
-        deadline = time.monotonic() + timeout
-        process = trainer.process
-        while True:
-            if process is not None and process.poll() is None:
-                try:
-                    process.wait(timeout=0.1)
-                except subprocess.TimeoutExpired:
-                    pass
-            if not self._process_group_alive(trainer):
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.1)
-
-    def _terminate_process_tree(self, trainer: _TrainerSession, grace: float) -> None:
-        """Apply SIGTERM, bounded grace, then SIGKILL to the owned process group."""
-        if not self._process_group_alive(trainer):
-            return
-        self.logger.info(f"terminating trainer process group (pgid={trainer.pgid}, grace={grace}s)")
-        self._signal_process_tree(trainer, hard=False)
-        if self._await_group_exit(trainer, grace):
-            return
-        self.logger.warning(f"trainer process group (pgid={trainer.pgid}) survived SIGTERM grace; killing")
-        self._signal_process_tree(trainer, hard=True)
-        if not self._await_group_exit(trainer, _LOG_THREAD_JOIN_TIMEOUT):
-            self.logger.error(f"trainer process group (pgid={trainer.pgid}) did not die after SIGKILL")
-
-    def _signal_process_tree(self, trainer: _TrainerSession, hard: bool) -> None:
-        """Soft (SIGTERM/terminate) or hard (SIGKILL/kill) signal to the trainer process/group."""
-        if os.name == "posix" and trainer.pgid is not None:
-            try:
-                os.killpg(trainer.pgid, signal.SIGKILL if hard else signal.SIGTERM)
-                return
-            except ProcessLookupError:
-                return
-            except Exception as e:
-                self.logger.debug(f"failed to signal trainer process group: {e}")
-        process = trainer.process
-        if process is None or process.poll() is not None:
-            return
-        try:
-            if hard:
-                process.kill()
-            else:
-                process.terminate()
-        except Exception as e:
-            self.logger.debug(f"failed to signal trainer process: {e}")
 
     @staticmethod
     def _split_command(command: Union[str, Sequence[str]]) -> list[str]:

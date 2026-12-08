@@ -189,9 +189,14 @@ def prepare_task_execution(client_config):
         result_timeout = None
         worker_components = serialization_components
         if path == CLIENT_API_EXECUTOR_PATH:
-            if args.get("execution_mode") != "in_process":
+            mode = args.get("execution_mode")
+            if mode not in ("in_process", "external_process"):
                 raise ValueError(
-                    "task lifetime requires in_process Client API; external_process/attach use job lifetime"
+                    "task lifetime requires in_process or external_process Client API; attach uses job lifetime"
+                )
+            if mode == "external_process" and args.get("launch_once", True) is not False:
+                raise ValueError(
+                    "external_process task lifetime requires launch_once=False; live sessions use job lifetime"
                 )
             result_timeout = _timeout("result_wait_timeout", args.get("result_wait_timeout"))
         elif path == STATISTICS_EXECUTOR_PATH:

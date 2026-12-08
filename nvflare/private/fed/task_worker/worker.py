@@ -22,6 +22,7 @@ import time
 from collections.abc import Mapping
 from functools import partial
 
+from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.executor import Executor
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
@@ -131,12 +132,17 @@ def _authorize_bootstrap(bootstrap, workspace, fl_ctx):
     authorizer = ComponentPathAuthorizer()
     config = bootstrap.to_dict()
     executor = config["executor"]
+    executor_path = _class_path(executor)
+    if (
+        executor_path == CLIENT_API_EXECUTOR_PATH
+        and task_constructor_args(executor).get("execution_mode") == "external_process"
+        and not fl_ctx.get_prop(FLContextKey.JOB_META, {}).get(AppValidationKey.BYOC)
+    ):
+        raise ComponentNotAuthorized("external_process task trainers require BYOC authorization")
     generator_id = (
-        task_constructor_args(executor).get("generator_id")
-        if _class_path(executor) == STATISTICS_EXECUTOR_PATH
-        else None
+        task_constructor_args(executor).get("generator_id") if executor_path == STATISTICS_EXECUTOR_PATH else None
     )
-    if _class_path(executor) == STATISTICS_EXECUTOR_PATH and (
+    if executor_path == STATISTICS_EXECUTOR_PATH and (
         not isinstance(generator_id, str) or generator_id not in {spec["id"] for spec in config["components"]}
     ):
         raise ValueError("StatisticsExecutor requires a configured statistics generator_id")
@@ -286,6 +292,14 @@ def _resource_diagnostics(snapshot, transport):
     return {}
 
 
+def register_task_codecs(workspace, job_id, codecs, exchange_format, server_format):
+    fobs_initialize(workspace=workspace, job_id=job_id)
+    if exchange_format is not None:
+        register_framework_decomposers(exchange_format, server_format)
+    for spec in codecs:
+        instantiate_class(DECOMPOSER_REGISTER_PATH, task_constructor_args(spec))
+
+
 def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_keys=()) -> TaskCompletion:
     """Run one bootstrap and commit its result after successful finalization."""
 
@@ -326,26 +340,24 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
         else:
             logging.basicConfig(level=logging.INFO)
         refresh_custom_dir_import_path(workspace.get_app_custom_dir(identity.job_id))
-        fobs_initialize(workspace=workspace, job_id=identity.job_id)
+        exchange_format = server_format = None
         if _class_path(bootstrap.executor) == CLIENT_API_EXECUTOR_PATH:
             args = task_constructor_args(_thaw_json(bootstrap.executor))
-            register_framework_decomposers(
-                args.get("params_exchange_format", ExchangeFormat.RAW),
-                args.get("server_expected_format", ExchangeFormat.NUMPY),
-            )
-        # The same serialization registrations are needed on both sides of
-        # the payload handoff, before decoding input or building the trainer.
-        for original in bootstrap.components:
-            spec = _thaw_json(original)
-            if _class_path(spec) == DECOMPOSER_REGISTER_PATH and spec.get("disabled") is not True:
-                instantiate_class(_class_path(spec), task_constructor_args(spec))
+            exchange_format = args.get("params_exchange_format", ExchangeFormat.RAW)
+            server_format = args.get("server_expected_format", ExchangeFormat.NUMPY)
+        codecs = [
+            _thaw_json(spec)
+            for spec in bootstrap.components
+            if _class_path(spec) == DECOMPOSER_REGISTER_PATH and spec.get("disabled") is not True
+        ]
+        register_task_codecs(workspace, identity.job_id, codecs, exchange_format, server_format)
         # Records travel FOBS-encoded, so the session opens only once every codec is registered.
         if bootstrap.cell_session is not None:
             transport = CellWorkerTransport(bootstrap.cell_session)
             transport.open()
         if context_binding is not None:
             log = None if transport is None else transport.log
-            context_binding = partial(context_binding, identity=identity, store=store, log=log)
+            context_binding = partial(context_binding, identity=identity, store=store, log=log, codecs=codecs)
         data = store.read_input(identity)
         result, runtime = _execute(
             bootstrap, data, workspace, context_binding=context_binding, protected_context_keys=protected_context_keys

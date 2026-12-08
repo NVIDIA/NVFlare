@@ -207,8 +207,8 @@ of silently running resident compute. Job lifetime keeps version 2. Authors use
 recipe/client configuration. Named apps can have different lifetimes at different
 sites; an `@ALL` app cannot also have a site-specific lifetime override.
 
-The supported compute profiles are in-process ClientAPIExecutor, StatisticsExecutor
-and NPTrainer. Executors requiring resident federation engine services use job
+The supported compute profiles are ClientAPIExecutor, StatisticsExecutor and
+NPTrainer. Executors requiring resident federation engine services use job
 lifetime. Statistics workers construct only the generator named by `generator_id`,
 which must initialize from local data on every assignment. Filters, widgets,
 receivers and privacy processing remain in CJ. Custom decomposers are registered
@@ -223,43 +223,56 @@ the existing `args.class_attributes` wrapper and ordinary `config_type: "dict"`
 constructor data remain supported. Authorization precedes application logging,
 custom imports, decomposer setup and input decoding.
 
-A Client API task script runs on the worker's main thread, receives one input and
-sends one result through the shared InProcessClientAPI, then exits. Script arguments,
-FULL/DIFF exchange, metadata and rank semantics are preserved. Sending durably
-stages output; script/finalizer failure before completion still fails the attempt.
-Metrics travel live over a worker-to-CJ Cell session. CJ fires each metric into
-its active attempt's context before replying; unsupported/rejected metric data
-fails the worker, while tracking-receiver exceptions are logged as in job mode.
-A metric request waits up to 30 seconds for CJ's reply. The session closes after
-physical settlement and rejects later metrics. Analytics are not stored in an
-attempt spool or replayed on resubmission. Worker logs are replayed through CJ
-logging after settlement, bounded to 1 MiB and 4,096 lines;
-the complete file remains available for diagnosis. The first failure retains its
-type, message and diagnostic path; a later cleanup failure cannot replace it.
-
 SCAFFOLD clients do not restore their control variates between workers and are
-rejected. Local-model submission, external/attach Client API sessions and the
-resident Collab RPC service use job lifetime. Global-only cross-site evaluation
-is supported. Lightning's in-memory `restore_state=True` cache cannot restore a
-fresh task worker; use explicit native checkpoints or job lifetime.
+rejected. Local-model submission, Attach, and the resident Collab RPC service
+use job lifetime. Global-only cross-site evaluation is supported. Lightning's
+in-memory `restore_state=True` cache cannot restore a fresh task worker. Use
+explicit native checkpoints or job lifetime.
 
-### Direct computation without a nested trainer
+### Client API task workers
 
-For the supported Client API task path, the task worker is already the isolated
-compute runtime: it runs the script in its main thread through InProcessClientAPI.
-There is no second `external_process` trainer to launch solely for model handoff.
-CJ stages input files, the worker writes immutable output files, and CJ reads and
-submits that output after physical settlement. The native Pod/allocation still
-contains a worker process; removing a redundant trainer hop does not remove
-`task_worker_process.py`, TaskLauncher or the supervisor.
+In `in_process` mode the script runs on the worker's main thread. In
+`external_process` mode the worker starts a trainer inside its Slurm allocation
+or Kubernetes Pod. The job must be authorized to run custom code and set
+`launch_once=False`. The command can invoke a Python script directly or use
+single-node `torchrun` (`python -m torch.distributed.run`). For example, a
+`ScriptRunner` configured with the following command starts two local ranks.
 
-Disk handoff replaces neither all transport nor live communication. CJ still
-owns federation downloads/uploads and filters; the [worker Cell session](task_worker_cellnet_session.md)
-delivers metrics while the worker is alive. Existing job-mode
-[external-process and Attach sessions](client_api_execution_modes.md), including
-their pass-through/download paths, are currently separate mechanisms. Task
-mode currently rejects those session modes rather than silently nesting them.
-This describes current behavior, not a decision to retain job-mode pass-through.
+```python
+ScriptRunner(
+    script="client.py",
+    launch_external_process=True,
+    launch_once=False,
+    command=["python3", "-m", "torch.distributed.run", "--nproc-per-node=2"],
+)
+```
+
+Request two GPUs for each task in the job's compute requirements. Slurm or
+Kubernetes provides device visibility. The worker configures an isolated
+loopback rendezvous with an ephemeral port and disables automatic rank
+restarts. Global rank 0 receives and sends through the Client API. The training
+script uses its own collectives to share the assignment and synchronize work.
+
+Rank 0 reads the staged assignment and writes one durable result. Metadata,
+FULL/DIFF exchange, and application arguments are preserved. The worker waits
+for the trainer group to finish before committing completion. Cancellation or a
+rank failure suppresses task completion even after rank 0 sends. The native
+launcher retains ownership of Pod or allocation cleanup, and the CJ handles
+result upload and receipt.
+
+In both modes the server supplies each round's global weights. Rank 0 can use
+`flare.system_info().get("task_checkpoint")` to read the previous attempt's
+promoted native checkpoint and write local state to the pending output path.
+Save optimizer and scheduler state before sending the result. The existing CJ
+checkpoint commit policy promotes state after successful completion and
+settlement steps. Job-long trainers can keep the same state in memory.
+
+Metrics flow to the CJ over the [worker Cell session](task_worker_cellnet_session.md).
+An external trainer writes metrics to individual attempt-local files that the
+worker forwards and removes during the run. The worker waits up to 30 seconds for
+the CJ to acknowledge a metric request. Worker logs are replayed through CJ
+logging after settlement, bounded to 1 MiB and 4,096 lines. The complete file
+remains available for diagnosis.
 
 ### Site policy
 

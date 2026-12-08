@@ -25,6 +25,7 @@ import tempfile
 BOOTSTRAP_FILE_ENV_VAR = "NVFLARE_CLIENT_API_BOOTSTRAP"
 
 CELL_API_TYPE = "CELL_API"
+TASK_API_TYPE = "TASK_API"
 
 # Bootstrap schema version is independent of the post-connection Cell protocol version.
 BOOTSTRAP_SCHEMA_VERSION = 1
@@ -32,6 +33,7 @@ BOOTSTRAP_SCHEMA_VERSION = 1
 # Supported typed Cell Client API profile modes.
 EXTERNAL_PROCESS_EXECUTION_MODE = "external_process"
 ATTACH_EXECUTION_MODE = "attach"
+TASK_EXECUTION_MODE = "external_task"
 
 # Limit exposure of the launch token to the file owner.
 BOOTSTRAP_FILE_PERMISSION = 0o600
@@ -94,7 +96,7 @@ _ATTACH_REQUIRED_STRING_FIELDS = (
 
 
 def get_bootstrap_client_api_type(config: dict, path: str = "<bootstrap config>") -> str | None:
-    """Return ``CELL_API_TYPE`` for a typed config or ``None`` for a legacy config.
+    """Return the API type for a typed config or ``None`` for a legacy config.
 
     If either envelope marker exists, require both and reject unsupported values rather
     than silently selecting the legacy engine.
@@ -115,10 +117,13 @@ def get_bootstrap_client_api_type(config: dict, path: str = "<bootstrap config>"
         )
 
     execution_mode = config[BootstrapKey.EXECUTION_MODE]
+    if execution_mode == TASK_EXECUTION_MODE:
+        return TASK_API_TYPE
     if execution_mode not in (EXTERNAL_PROCESS_EXECUTION_MODE, ATTACH_EXECUTION_MODE):
         raise ValueError(
             f"unsupported Client API bootstrap execution_mode {execution_mode!r} in {path}; "
-            f"supported modes are {EXTERNAL_PROCESS_EXECUTION_MODE!r} and {ATTACH_EXECUTION_MODE!r}"
+            f"supported modes are {EXTERNAL_PROCESS_EXECUTION_MODE!r}, {ATTACH_EXECUTION_MODE!r}, "
+            f"and {TASK_EXECUTION_MODE!r}"
         )
 
     required_fields = (

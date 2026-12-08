@@ -14,10 +14,13 @@
 
 """Run one Client API task with progress reporting and analytics capture."""
 
-import json
+import argparse
 import logging
-import math
 import os
+import re
+import signal
+import subprocess
+import threading
 import time
 from functools import partial
 
@@ -25,38 +28,33 @@ from nvflare.apis.dxo import DataKind, from_shareable
 from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
 from nvflare.app_common.app_constant import AlgorithmConstants
+from nvflare.app_common.executors.client_api.trainer_process import TrainerProcess, TrainerProcessGroup
 from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor, ExecutionMode
 from nvflare.app_common.executors.task_script_runner import TaskScriptRunner
-from nvflare.client.api_spec import CLIENT_API_KEY
+from nvflare.client.api_spec import CLIENT_API_KEY, CLIENT_API_TYPE_KEY
+from nvflare.client.cell.bootstrap import (
+    BOOTSTRAP_FILE_ENV_VAR,
+    BOOTSTRAP_SCHEMA_VERSION,
+    TASK_API_TYPE,
+    TASK_EXECUTION_MODE,
+    BootstrapKey,
+    write_bootstrap_config,
+)
 from nvflare.client.in_process.adapters import TaskInProcessAdapter
 from nvflare.client.in_process.api import InProcessClientAPI
+from nvflare.client.task_api import (
+    TRAINER_BOOTSTRAP,
+    _mark_progress,
+    _read_progress,
+    drain_trainer_analytics,
+    read_trainer_result,
+)
 from nvflare.fuel.data_event.data_bus import DataBus
-from nvflare.private.fed.task_worker.protocol import _atomic_publish, _open_regular
+from nvflare.private.fed.app.client import task_trainer_process
+from nvflare.utils.job_launcher_utils import add_custom_dir_to_path
+from nvflare.utils.process_utils import log_subprocess_output, popen_in_new_session, prepare_subprocess_command
 
 CLIENT_TASK_CONTEXT_KEYS = {FLContextKey.CLIENT_NAME, FLContextKey.PROCESS_TYPE}
-
-
-def _mark_progress(store, identity, name):
-    path = os.path.join(store.attempt_dir(identity), name)
-    record = {"identity": identity.to_dict(), "monotonic": time.monotonic()}
-    _atomic_publish(path, json.dumps(record, sort_keys=True).encode("utf-8"))
-
-
-def _read_progress(store, identity, name):
-    try:
-        with _open_regular(os.path.join(store.attempt_dir(identity), name)) as stream:
-            data = stream.read(65537)
-    except FileNotFoundError:
-        return None
-    if len(data) > 65536:
-        raise ValueError("Client API progress marker is too large")
-    record = json.loads(data)
-    if set(record) != {"identity", "monotonic"} or record["identity"] != identity.to_dict():
-        raise ValueError("Client API progress marker has an invalid identity")
-    value = record["monotonic"]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-        raise ValueError("Client API progress marker has an invalid timestamp")
-    return value
 
 
 def result_wait_deadline(store, identity, timeout, finalization_timeout=30.0, *, observed_progress):
@@ -85,6 +83,14 @@ def result_wait_deadline(store, identity, timeout, finalization_timeout=30.0, *,
     if sent is not None:
         deadlines.append(sent_here + finalization_timeout)
     return min(deadlines) if deadlines else None
+
+
+def _check_task_input(shareable):
+    dxo = from_shareable(shareable)
+    if AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL in dxo.meta or (
+        dxo.data_kind == DataKind.COLLECTION and AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL in dxo.data
+    ):
+        raise ValueError("task lifetime does not restore SCAFFOLD client control variates; use job lifetime")
 
 
 class _ClientAPITaskRunner:
@@ -147,12 +153,7 @@ class _ClientAPITaskRunner:
         self._executed = True
         shareable.set_header(FLMetaKey.JOB_ID, fl_ctx.get_job_id())
         shareable.set_header(FLMetaKey.SITE_NAME, fl_ctx.get_identity_name())
-        dxo = from_shareable(shareable)
-        if AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL in dxo.meta or (
-            dxo.data_kind == DataKind.COLLECTION and AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL in dxo.data
-        ):
-            raise ValueError("task lifetime does not restore SCAFFOLD client control variates; use job lifetime")
-        del dxo
+        _check_task_input(shareable)
         self._adapter.stage_input(shareable)
         # The API owns the decoded model now. Worker stack frames retain this
         # Shareable until the script exits, so release its payload references.
@@ -195,13 +196,17 @@ class _ClientAPITaskRunner:
             on_finished()
 
 
-def bind_client_task_context(fl_ctx, identity, store, log):
+def bind_client_task_context(fl_ctx, identity, store, log, codecs=()):
     fl_ctx.set_prop(FLContextKey.CLIENT_NAME, identity.site_name, private=True, sticky=True)
     fl_ctx.set_prop(FLContextKey.PROCESS_TYPE, "client_task_worker", private=True, sticky=True)
 
     def capture_analytics(dxo):
         with fl_ctx.get_engine().operation():
             log(dxo.to_shareable())
+
+    def on_log(message):
+        message["tag"] = message.pop("key")
+        capture_analytics(create_analytic_dxo(**message))
 
     def save_result(shareable):
         with fl_ctx.get_engine().operation():
@@ -215,6 +220,8 @@ def bind_client_task_context(fl_ctx, identity, store, log):
             return executor
         if log is None:
             raise RuntimeError("a Client API task worker requires a cell session to its Client Job")
+        if executor.execution_mode == ExecutionMode.EXTERNAL_PROCESS:
+            return _ExternalClientAPITaskRunner(executor, store, identity, codecs, on_log)
         return _ClientAPITaskRunner(
             executor,
             on_started=partial(_mark_progress, store, identity, "result_wait_started.json"),
@@ -225,3 +232,166 @@ def bind_client_task_context(fl_ctx, identity, store, log):
         )
 
     return adapt_executor
+
+
+class _TorchrunOptions(argparse.ArgumentParser):
+    def error(self, message):
+        # Command arguments can contain site-resolved secrets.
+        raise ValueError(
+            "unsupported torchrun command for task lifetime; use one node, zero restarts, and a .py script"
+        )
+
+
+def _task_trainer_command(command, app_dir):
+    argv = prepare_subprocess_command(command)
+    executable = os.path.basename(argv[0])
+    if executable == "torchrun":
+        prefix, args = argv[:1], argv[1:]
+    elif re.fullmatch(r"python(?:\d+(?:\.\d+)?)?", executable):
+        start = 2 if argv[1:2] == ["-u"] else 1
+        if argv[start : start + 2] == ["-m", "torch.distributed.run"]:
+            prefix, args = argv[: start + 2], argv[start + 2 :]
+        elif len(argv) > start and argv[start].endswith(".py") and not argv[start].startswith("-"):
+            return argv
+        else:
+            raise ValueError("external_process task lifetime requires a direct Python script or torchrun command")
+    else:
+        raise ValueError("external_process task lifetime requires a direct Python script or torchrun command")
+
+    parser = _TorchrunOptions(add_help=False, allow_abbrev=False)
+    parser.add_argument("--standalone", "--run-path", "--run_path", action="store_true")
+    parser.add_argument("--nnodes", choices=("1", "1:1"), default="1")
+    parser.add_argument("--max-restarts", "--max_restarts", choices=("0",), default="0")
+    parser.add_argument("--nproc-per-node", "--nproc_per_node", default="1")
+    parser.add_argument("script")
+    parser.add_argument("script_args", nargs=argparse.REMAINDER)
+    options = parser.parse_args(args)
+    if not options.script.endswith(".py"):
+        parser.error("script must be a .py file")
+    # torchrun's default subprocess entry creates a new session for each rank.
+    # --run-path uses spawned Python workers that stay in the group we supervise.
+    return [
+        *prefix,
+        "--standalone",
+        "--local-addr=127.0.0.1",
+        "--nnodes=1",
+        "--max-restarts=0",
+        "--start-method=spawn",
+        "--run-path",
+        f"--nproc-per-node={options.nproc_per_node}",
+        task_trainer_process.__file__,
+        os.path.join(app_dir, options.script),
+        *options.script_args,
+    ]
+
+
+class _ExternalClientAPITaskRunner(TrainerProcessGroup):
+    logger = logging.getLogger(__name__)
+
+    def __init__(self, executor, store, identity, codecs, on_log):
+        self._context = executor._build_backend_context()
+        self._store = store
+        self._identity = identity
+        self._codecs = codecs
+        self._on_log = on_log
+
+    def execute(self, task_name, shareable, fl_ctx, abort_signal):
+        context = self._context
+        identity = self._identity
+        if context.launch_once or task_name == context.submit_model_task_name:
+            raise ValueError("task workers require per-task external launch and do not support local-model submission")
+        if abort_signal.triggered:
+            raise RuntimeError("task Client API assignment was aborted")
+        _check_task_input(shareable)
+        # Rank 0 reads the immutable input itself. Drop the worker's decoded copy
+        # before starting the ranks.
+        shareable.clear()
+
+        workspace = fl_ctx.get_workspace()
+        app_dir = workspace.get_app_dir(identity.job_id)
+        cmd = _task_trainer_command(context.command, app_dir)
+        path = os.path.join(self._store.attempt_dir(identity), TRAINER_BOOTSTRAP)
+        write_bootstrap_config(
+            path,
+            {
+                BootstrapKey.SCHEMA_VERSION: BOOTSTRAP_SCHEMA_VERSION,
+                BootstrapKey.EXECUTION_MODE: TASK_EXECUTION_MODE,
+                BootstrapKey.MEMORY_GC_ROUNDS: context.memory_gc_rounds,
+                BootstrapKey.CUDA_EMPTY_CACHE: context.cuda_empty_cache,
+                "identity": identity.to_dict(),
+                "metadata": context.build_task_metadata(identity.site_name, identity.job_id, task_name),
+                "workspace_root": workspace.get_root_dir(),
+                "max_payload_bytes": self._store.max_payload_bytes,
+                "codecs": self._codecs,
+            },
+        )
+        env = os.environ.copy()
+        env[BOOTSTRAP_FILE_ENV_VAR] = path
+        env[CLIENT_API_TYPE_KEY] = TASK_API_TYPE
+        add_custom_dir_to_path(workspace.get_app_custom_dir(identity.job_id), env)
+        self._run_trainer(cmd, app_dir, env, abort_signal)
+        result = read_trainer_result(self._store, identity)
+        _mark_progress(self._store, identity, "script_finalized.json")
+        return result
+
+    def _run_trainer(self, cmd, app_dir, env, abort_signal):
+        # Native launchers own cancellation of the enclosing allocation/Pod.
+        # When the worker receives TERM, also unwind its local trainer group.
+        cancelled = False
+
+        def cancel(_signum, _frame):
+            nonlocal cancelled
+            cancelled = True
+
+        handlers = {}
+        trainer = TrainerProcess()
+        log_thread = None
+        try:
+            if threading.current_thread() is threading.main_thread():
+                for signum in (signal.SIGTERM, signal.SIGINT):
+                    handlers[signum] = signal.signal(signum, cancel)
+            process = popen_in_new_session(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=app_dir, env=env)
+            trainer.process, trainer.pgid = process, process.pid
+            log_thread = threading.Thread(target=log_subprocess_output, args=(process, self.logger), daemon=True)
+            log_thread.start()
+            deadline = None
+            if self._context.launch_timeout is not None:
+                deadline = time.monotonic() + self._context.launch_timeout
+            exit_deadline = None
+            while True:
+                if cancelled or abort_signal.triggered:
+                    raise RuntimeError("external task trainer was cancelled")
+                return_code = process.poll()
+                if return_code is not None:
+                    if return_code:
+                        raise RuntimeError(f"external task trainer group failed (exit code {return_code})")
+                    if not self._process_group_alive(trainer):
+                        drain_trainer_analytics(self._store, self._identity, self._on_log)
+                        break
+                    # The multiprocessing resource tracker may exit just after
+                    # torchrun reaps the ranks and returns.
+                    now = time.monotonic()
+                    if exit_deadline is None:
+                        exit_deadline = now + 5.0
+                    if now >= exit_deadline:
+                        raise RuntimeError("external task trainer exited with live group members")
+                elif deadline is not None:
+                    if _read_progress(self._store, self._identity, "result_wait_started.json") is not None:
+                        deadline = None
+                    elif time.monotonic() >= deadline:
+                        raise TimeoutError("external task trainer did not initialize before launch_timeout")
+                drain_trainer_analytics(self._store, self._identity, self._on_log)
+                time.sleep(0.1)
+        finally:
+            try:
+                if trainer.process is not None:
+                    self._terminate_process_tree(trainer, self._context.stop_grace_period)
+                if log_thread is not None:
+                    log_thread.join(timeout=2.0)
+                    if not log_thread.is_alive():
+                        trainer.process.stdout.close()
+            finally:
+                for signum, handler in handlers.items():
+                    signal.signal(signum, handler)
+        if cancelled or abort_signal.triggered:
+            raise RuntimeError("external task trainer was cancelled")
