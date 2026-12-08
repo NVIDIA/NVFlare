@@ -53,6 +53,7 @@ def main():
             "seed": SEED,
             "rounds": args.rounds,
             "audit_frequency": AUDIT_FREQUENCY,
+            "task_check_timeout": 60.0,
             "assets_manifest_sha256": sha256(Path(assets) / "manifest.json"),
             "source_sha256": {
                 name: sha256(Path(__file__).with_name(name))
@@ -73,6 +74,9 @@ def main():
         key_metric="ce",
         key_metric_mode="min",
     )
+    # Full-state transfer/global validation can outlast the default five-second
+    # status probe. Keep this bound local to the exported research job.
+    recipe.job.to_clients({"task_check_timeout": 60.0})
     recipe.add_client_input_filter(AuditSnapshotFilter(frequency=AUDIT_FREQUENCY), tasks=["train"])
     recipe.add_client_output_filter(
         MemorizationAuditFilter(

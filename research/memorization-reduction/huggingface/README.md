@@ -4,7 +4,9 @@ Train a useful extraction model and measure rare-secret memorization separately.
 This research walkthrough uses the actual NVFlare SDK with Pythia-70M, two clients
 and one CUDA GPU. It compares CE-only training with **one fixed TRAP setting
 (weight 4)**, then evaluates each validation-selected global checkpoint.
-TRAP has no differential-privacy guarantee.
+TRAP has no differential-privacy guarantee. See the
+[TRAP preprint](https://arxiv.org/abs/2609.32293) and the
+[research overview](../README.md) for the method and original benchmark.
 
 ## Task and model roles
 
@@ -89,7 +91,8 @@ most 40 epochs and stop after three validation epochs without improvement.
 **Initialization is eligible for selection.** A research-only FedAvg subclass in
 [workflow.py](workflow.py) evaluates the actual aggregated global weights on the
 public validation cohort and saves `selected.pt`. It never selects a checkpoint
-using a final audit or a client's pre-training metrics. The SDK remains unchanged.
+using a final audit or a client's pre-training metrics. The SDK remains unchanged. The exported job gives client task-status probes a
+bounded 60-second timeout to accommodate full-state transfers and global validation.
 With `EPOCHS=2`, the same data and 40-epoch learning-rate schedule are used, but
 reference and target execution stop after two epochs.
 
@@ -186,3 +189,7 @@ walkthrough leaves that cache disabled.
 Start with the fixed walkthrough before replacing these pieces. A successful run
 shows that the integration works; a useful operating point must be evaluated for
 your own task, reference, cohorts and deployment constraints.
+
+The walkthrough code uses the repository’s Apache-2.0 license. See the
+[Pythia model card](https://huggingface.co/EleutherAI/pythia-70m-deduped) for
+model licensing and pretraining provenance. The generated dossiers are fictional.
