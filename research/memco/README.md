@@ -44,10 +44,10 @@ Qwen3-32B server's OpenAI-compatible API (including `/v1`) and `MEMCO_LLM_API_KE
 Use the model name served by your endpoint; the illustrative run used `qwen32b-api`.
 
 ```bash
-python -m pip install -e .
-python -m pip install -r research/memco/requirements.txt
+cd research/memco
+python -m pip install -r requirements.txt
 workspace=$(mktemp -d)
-PYTHONPATH=. python research/memco/job.py --workspace "$workspace" --model qwen32b-api --seed 41
+python job.py --workspace "$workspace" --model qwen32b-api --seed 41
 ```
 
 For hosted OpenAI instead, unset `MEMCO_LLM_BASE_URL`, use an OpenAI key and pass `--model gpt-4o-mini`.
@@ -89,8 +89,8 @@ through these files. Paths are relative to `$workspace/memco-pddl/`.
 | Why was that hint available? | `server/simulate_job/report.json` | Find the key in `decisions` to see the counts of supporting and contradicting episodes and the Wilson bound. Accepted records appear in `shared`. |
 | Which experiences supported it? | `site-1/simulate_job/training.json` | Find the key in `ledger` to see which episodes supported or contradicted the record. Inspect their action traces in `episodes`. |
 
-To run the four unit tests and the two-client simulator test explicitly, install the example
-dependencies and use the command below. The simulator uses a loopback model fixture, not live credentials.
+To run the four unit tests and the two-client simulator test explicitly, use the commands below
+from the NVFlare repository root. The simulator uses a loopback model fixture, not live credentials.
 
 ```bash
 python -m pip install pytest -r research/memco/requirements.txt
