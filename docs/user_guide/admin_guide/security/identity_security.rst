@@ -95,6 +95,82 @@ preserving the existing server and client trust model. Server and FL client
 startup kits still use their normal PKI credentials.
 
 
+Verify sign-in and study access
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run ``nvflare auth login`` to verify your identity and study access with the
+server. For provider-backed kits, NVFlare reuses a suitable cached
+certificate or starts the configured sign-in flow when it needs a new one.
+
+.. code-block:: shell
+
+    nvflare auth login --kit-id research-admin --study research
+
+This command checks access using a short-lived server session and closes its
+local connection before exiting. It can report the server deadlines at
+sign-in. Each later one-shot command opens its own session. Current IdP
+grants are evaluated by the provider at certificate issuance. A successful
+server sign-in may use a certificate issued under earlier grants.
+
+.. _admin_credential_status:
+
+Inspect administrator credential status
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run ``nvflare auth status`` to inspect the active admin kit. You can also
+select a registered kit or pass a kit directory for one invocation.
+
+.. code-block:: shell
+
+    nvflare auth status --kit-id research-admin --study research
+    nvflare auth status --startup-kit /path/to/admin_kit --format json
+
+For a usable certificate, status reports its identity, organization, role, and
+study entitlements. It also reports the certificate serial number and expiry,
+the provider's renewal time, and the local cache state. Study entitlements come
+from the certificate. The server decides whether that identity may access the
+requested study.
+
+Status reads local files without signing in, renewing credentials, or
+creating a session. A standalone invocation has no session attached and
+cannot inspect a session in another process. A running session is limited by
+its own login certificate and the server's idle timeout. A newer certificate
+in the cache does not extend that session. In a connected admin console, run
+``session_status`` to see the certificate deadline, idle deadline, and earlier
+server expiry for that session. The query leaves the server idle deadline
+intact. An older server reports session details as unavailable.
+
+If the identity provider removes a study grant, its issuance policy can
+block a new certificate for that study. A previously issued certificate
+can still be used until expiry while accepted by server policy. An existing
+session follows its own expiry rules. Running jobs use separate credentials
+and continue independently. Use ``nvflare job abort JOB_ID`` to stop a
+running job when you are authorized to do so.
+
+Clear locally cached credentials
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Run ``nvflare auth logout`` to clear cached provider-issued certificates and
+keys for the selected kit. Kits with the same provider settings and root CA
+share a cache. A later sign-in can populate that cache again. A console
+using a removed credential may need to sign in again before signing a job
+or reconnecting.
+
+.. code-block:: shell
+
+    nvflare auth logout --kit-id research-admin
+
+To check an updated IdP grant, clear the cache and run
+``nvflare auth login --study STUDY`` again so the provider evaluates the grant
+during issuance.
+
+Logout is a local cache operation. Server sessions expire on their own
+deadlines, and the IdP handles organizational sign-out. File-based
+administrators use the credentials installed in their startup kit.
+
+For endpoint and job CA material, run :ref:`PKI Doctor <pki_doctor>` on
+the server or client package. An admin kit does not carry the server's job CA.
+
 .. _federated_authorization:
 
 Authorization: Federated Authorization

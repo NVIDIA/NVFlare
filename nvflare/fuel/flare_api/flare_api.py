@@ -205,6 +205,14 @@ class Session(SessionSpec):
         """Close the session."""
         self.api.logout()
 
+    def get_session_status(self) -> dict:
+        """Get the current server session state without reconnecting or extending it.
+
+        Deadlines are UTC Unix seconds, or None when unavailable. The session expires
+        at the earlier of its login certificate expiry and its server idle deadline.
+        """
+        return self.api.get_session_status()
+
     def _raise_if_session_expired(self):
         session_expired_reason = getattr(self.api, "session_expired_reason", None)
         if isinstance(session_expired_reason, str) and session_expired_reason:

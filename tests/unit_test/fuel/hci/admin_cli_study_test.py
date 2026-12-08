@@ -87,6 +87,29 @@ def test_list_jobs_preserves_existing_cmd_props():
     assert captured["props"] == {"foo": "bar"}
 
 
+def test_session_status_displays_login_certificate_and_server_idle_deadlines():
+    client, _ = _make_admin_client_for_study("cancer-research")
+    client.api.get_session_status = lambda: {
+        "state": "active",
+        "certificate_expires_at": 1735689660,
+        "idle_expires_at": 1735689720,
+        "expires_at": 1735689660,
+    }
+    tables = []
+    client.write_table = tables.append
+
+    client.do_session_status("")
+
+    assert tables[0].rows == [
+        ["SERVER SESSION", "VALUE"],
+        ["State", "active"],
+        ["Study", "cancer-research"],
+        ["Login certificate expires", "2025-01-01 00:01:00 UTC"],
+        ["Server idle deadline", "2025-01-01 00:02:00 UTC"],
+        ["Session expires", "2025-01-01 00:01:00 UTC"],
+    ]
+
+
 def test_clone_job_does_not_send_session_study_cmd_props():
     client, captured = _make_admin_client_for_study("multiple-sclerosis")
 

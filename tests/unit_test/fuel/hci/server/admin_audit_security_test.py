@@ -386,25 +386,25 @@ def test_permission_processing_exception_is_a_single_decision(audit_log, monkeyp
     assert "private" not in json.dumps(entries)
 
 
-def test_malformed_certificate_records_processing_error_without_changing_exception(
-    audit_log, session_manager, monkeypatch
-):
-    import nvflare.fuel.hci.server.login as login_module
-
+def test_malformed_certificate_returns_safe_rejection_and_records_audit(audit_log, session_manager, monkeypatch):
     _, records = audit_log
     conn = _login_conn(monkeypatch)
 
     def parse_error(_):
         raise ValueError("private malformed certificate")
 
-    monkeypatch.setattr(login_module, "load_crt_chain_bytes", parse_error)
-    with pytest.raises(ValueError, match="private malformed certificate"):
-        LoginModule(session_manager).handle_cert_login(conn, [InternalCommands.CERT_LOGIN, "attacker@example.com"])
-    assert len(records()) == 1
-    assert records()[0]["action"] == "admin.login.error"
-    assert records()[0]["user"] == "unknown"
-    assert "private" not in json.dumps(records())
-    assert "attacker@example.com" not in json.dumps(records())
+    monkeypatch.setattr("nvflare.fuel.hci.server.login.load_crt_chain_bytes", parse_error)
+    LoginModule(session_manager).handle_cert_login(conn, [InternalCommands.CERT_LOGIN, "attacker@example.com"])
+    reply = conn.close()
+    assert "REJECT: AUTH_ADMIN_IDENTITY_REJECTED: Admin certificate is missing or malformed." in reply
+    assert "private" not in reply
+    entries = records()
+    assert len(entries) == 1
+    assert entries[0]["action"] == "admin.login.rejected"
+    assert entries[0]["user"] == "unknown"
+    assert "reason=invalid_admin_certificate" in entries[0]["message"]
+    assert "private" not in json.dumps(entries)
+    assert "attacker@example.com" not in json.dumps(entries)
 
 
 @pytest.mark.parametrize("certificate_expired", [False, True])

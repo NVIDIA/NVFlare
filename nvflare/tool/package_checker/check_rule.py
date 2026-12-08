@@ -19,12 +19,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID
 from cryptography.x509.verification import VerificationError
 
 from nvflare.apis.fl_constant import SecureTrainConst
+from nvflare.fuel.sec.admin_cert import AdminCertValidationError, get_admin_study_entitlements, validate_admin_leaf_cert
+from nvflare.fuel.sec.cert_uri import CertURIValidationError
 from nvflare.lighter.utils import load_crt, load_crt_chain, load_private_key_file, verify_cert_chain
 from nvflare.private.fed.utils.identity_utils import validate_identity_cert_usage
+from nvflare.private.fed.utils.job_cert_utils import JobCertError, load_job_cert_issuer
 from nvflare.tool.package_checker.utils import (
     SUPPORTED_SCHEMES,
     NVFlareConfig,
@@ -40,22 +44,25 @@ CHECK_PASSED = "PASSED"
 
 
 class CheckResult:
-    def __init__(self, problem="", solution="", data=None):
+    def __init__(self, problem="", solution="", data=None, code=None):
         self.problem = problem
         self.solution = solution
         self.data = data
+        self.code = code
 
 
 class CheckRule(ABC):
-    def __init__(self, name: str, required: bool = True):
+    def __init__(self, name: str, required: bool = True, credential_check: bool = False):
         """Creates a CheckRule.
 
         Args:
             name (str): name of the rule
             required (bool): whether this rule is required to pass.
+            credential_check (bool): whether this is a local check for PKI doctor.
         """
         self.name = name
         self.required = required
+        self.credential_check = credential_check
 
     @abstractmethod
     def __call__(self, package_path: str, data) -> CheckResult:
@@ -67,9 +74,83 @@ class CheckRule(ABC):
         pass
 
 
+def check_credential_file(kit, path, loader, solution):
+    try:
+        return CheckResult(CHECK_PASSED, "N/A", data=loader(kit / path))
+    except FileNotFoundError:
+        return CheckResult(f"{path}: No such file", solution, code="CREDENTIAL_FILE_MISSING")
+    except OSError as e:
+        return CheckResult(f"{path}: {e.strerror}", solution, code="CREDENTIAL_FILE_UNREADABLE")
+    except (TypeError, ValueError, UnsupportedAlgorithm):
+        return CheckResult(f"{path}: cannot load PEM material", solution, code="CREDENTIAL_FILE_INVALID")
+
+
+def check_identity_files(kit, config_file, config, fields, role, solution):
+    material = []
+    for field, loader in zip(fields, (load_crt, load_crt_chain, load_private_key_file)):
+        filename = config.get(field)
+        if not isinstance(filename, str) or not filename:
+            return CheckResult(f"{config_file} needs a path for {field}", solution, code="PKI_CONFIG_INVALID")
+        path = config_file.parent / filename
+        result = check_credential_file(kit, path, loader, solution)
+        if result.code:
+            return result
+        material.append((path, result.data))
+    (ca_path, root), (cert_path, chain), (key_path, key) = material
+    leaf, *intermediates = chain
+    public_key = leaf.public_key()
+    # Startup-kit identities use RSA-PSS challenges independently of transport security.
+    if not (isinstance(key, rsa.RSAPrivateKey) and isinstance(public_key, rsa.RSAPublicKey)):
+        return CheckResult(
+            f"{cert_path} and {key_path} must use RSA for {role} authentication",
+            "Install an RSA identity certificate and its matching private key.",
+            code="CREDENTIAL_KEY_TYPE_UNSUPPORTED",
+        )
+    if key.public_key() != public_key:
+        return CheckResult(
+            f"{key_path} does not match the public key in {cert_path}", solution, code="CREDENTIAL_KEY_MISMATCH"
+        )
+
+    now = datetime.now(timezone.utc)
+    if now > leaf.not_valid_after_utc:
+        return CheckResult(f"{cert_path} expired at {leaf.not_valid_after_utc}", solution, code="CERTIFICATE_EXPIRED")
+    if now < leaf.not_valid_before_utc:
+        return CheckResult(
+            f"{cert_path} is not valid until {leaf.not_valid_before_utc}", solution, code="CERTIFICATE_NOT_YET_VALID"
+        )
+    try:
+        verify_cert_chain(leaf, intermediates, root, now)
+    except (VerificationError, ValueError):
+        return CheckResult(
+            f"{cert_path} failed chain validation against {ca_path}", solution, code="CERTIFICATE_CHAIN_INVALID"
+        )
+
+    if role == NVFlareRole.ADMIN:
+        try:
+            validate_admin_leaf_cert(leaf)
+        except AdminCertValidationError as e:
+            return CheckResult(f"{cert_path}: {e}", solution, code="ADMIN_CERTIFICATE_IDENTITY_INVALID")
+        try:
+            get_admin_study_entitlements(leaf)
+        except AdminCertValidationError as e:
+            return CheckResult(
+                f"{cert_path}: {e}", "Correct the study URI SANs and reissue the certificate.", code="INVALID_SAN"
+            )
+
+    usage = "serverAuth" if role == NVFlareRole.SERVER else "clientAuth"
+    purpose = ExtendedKeyUsageOID.SERVER_AUTH if role == NVFlareRole.SERVER else ExtendedKeyUsageOID.CLIENT_AUTH
+    try:
+        validate_identity_cert_usage(leaf, purpose, intermediates)
+    except CertURIValidationError as e:
+        return CheckResult(f"{cert_path}: {e}", solution, code="INVALID_SAN")
+    except ValueError as e:
+        return CheckResult(f"{cert_path} cannot be used for {usage}: {e}", solution, code="CERTIFICATE_USAGE_INVALID")
+    return CheckResult(CHECK_PASSED, "N/A")
+
+
 class CheckEndpointCredentials(CheckRule):
     def __init__(self, role: str):
-        super().__init__("Check endpoint credentials")
+        super().__init__("Check endpoint credentials", credential_check=True)
         self.role = role
 
     def __call__(self, package_path, data=None):
@@ -77,46 +158,39 @@ class CheckEndpointCredentials(CheckRule):
         kit = Path(package_path)
         is_server = self.role == NVFlareRole.SERVER
         config_file = startup / (NVFlareConfig.SERVER if is_server else NVFlareConfig.CLIENT)
-        config = json.loads((kit / config_file).read_text())
-        config = config["servers"][0] if is_server else config["client"]
         solution = "Install the configured endpoint certificate chain, matching key, and project root CA."
 
-        def load(field, loader):
-            path = startup / config[field]
-            try:
-                return path, loader(kit / path)
-            except (OSError, ValueError, TypeError, UnsupportedAlgorithm) as e:
-                reason = e.strerror if isinstance(e, OSError) else str(e)
-                raise ValueError(f"{path}: {reason}") from e
-
         try:
-            ca_path, root = load(SecureTrainConst.SSL_ROOT_CERT, load_crt)
-            cert_path, chain = load(SecureTrainConst.SSL_CERT, load_crt_chain)
-            key_path, key = load(SecureTrainConst.PRIVATE_KEY, load_private_key_file)
-            leaf, *intermediates = chain
-            if key.public_key() != leaf.public_key():
-                return CheckResult(f"{key_path} does not match the public key in {cert_path}", solution)
+            config = json.loads((kit / config_file).read_text())
+            config = config["servers"][0] if is_server else config["client"]
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            config = None
+        if not isinstance(config, dict):
+            return CheckResult(
+                f"{config_file}: cannot read {self.role} configuration",
+                "Correct the startup configuration or re-provision the package.",
+                code="PKI_CONFIG_INVALID",
+            )
 
-            now = datetime.now(timezone.utc)
-            if now > leaf.not_valid_after_utc:
-                return CheckResult(f"{cert_path} expired at {leaf.not_valid_after_utc}", solution)
-            if now < leaf.not_valid_before_utc:
-                return CheckResult(f"{cert_path} is not valid until {leaf.not_valid_before_utc}", solution)
-            try:
-                verify_cert_chain(leaf, intermediates, root, now)
-            except VerificationError as e:
-                return CheckResult(f"{cert_path} failed chain validation against {ca_path}: {e}", solution)
+        fields = (SecureTrainConst.SSL_ROOT_CERT, SecureTrainConst.SSL_CERT, SecureTrainConst.PRIVATE_KEY)
+        return check_identity_files(kit, config_file, config, fields, self.role, solution)
 
-            purpose = ExtendedKeyUsageOID.SERVER_AUTH if is_server else ExtendedKeyUsageOID.CLIENT_AUTH
-            try:
-                validate_identity_cert_usage(leaf, purpose, intermediates)
-            except ValueError as e:
-                return CheckResult(f"{cert_path} cannot be used for {self.role}Auth: {e}", solution)
-        except KeyError as e:
-            return CheckResult(f"{config_file} is missing {e.args[0]}", solution)
-        except (TypeError, ValueError) as e:
-            return CheckResult(str(e), solution)
-        return CheckResult(CHECK_PASSED, "N/A")
+
+class CheckJobCA(CheckRule):
+    def __init__(self):
+        super().__init__("Check job CA for secure job signing", required=False, credential_check=True)
+
+    def __call__(self, package_path, data=None):
+        startup = Path(package_path) / "startup"
+        try:
+            load_job_cert_issuer(str(startup))
+        except JobCertError as e:
+            return CheckResult(
+                f"{startup}: {e}",
+                "Install an approved job CA and matching key before deploying secure jobs.",
+                code="JOB_CA_UNAVAILABLE",
+            )
+        return CheckResult(CHECK_PASSED, "N/A", code="JOB_CA_READY")
 
 
 class CheckAddressBinding(CheckRule):

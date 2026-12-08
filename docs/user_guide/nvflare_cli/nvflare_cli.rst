@@ -34,6 +34,8 @@ Command groups
 - ``poc``: manage a local proof-of-concept deployment
 - ``provision``: centralized provisioning workflow
 - ``cert`` / ``package``: distributed (manual) provisioning workflow
+- :ref:`auth <admin_credential_status>` verifies sign-in, shows credential status, and clears cached provider credentials.
+- :ref:`pki doctor <pki_doctor>` diagnoses startup-kit credentials before deployment.
 - ``deploy``: prepare existing server or client startup kits for deployment
   runtimes such as Docker or Kubernetes
 - ``job``: submit and manage jobs

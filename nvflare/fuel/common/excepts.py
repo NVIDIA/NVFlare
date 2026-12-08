@@ -19,6 +19,14 @@ class ConfigError(Exception):
     pass
 
 
+class AdminCertAcquisitionError(ConfigError):
+    """Raised when the admin certificate provider fails to supply a usable credential."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 class ComponentNotAuthorized(Exception):
     """Raised when component building is not authorized"""
 

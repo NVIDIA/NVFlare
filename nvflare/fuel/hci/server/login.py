@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import datetime
-import traceback
 from typing import List
 
 from nvflare.apis.job_def import DEFAULT_STUDY
@@ -25,14 +24,19 @@ from nvflare.fuel.hci.reg import CommandModule, CommandModuleSpec, CommandSpec
 from nvflare.fuel.hci.security import IdentityKey, get_identity_info
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.sec.admin_audit import audit_context, record, reject, update_context
-from nvflare.fuel.sec.admin_cert import get_admin_study_entitlements, validate_admin_leaf_cert
+from nvflare.fuel.sec.admin_cert import AdminCertValidationError, get_admin_study_entitlements, validate_admin_leaf_cert
+from nvflare.fuel.sec.cert_uri import CertURIValidationError
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.lighter.utils import cert_to_dict, load_crt_chain_bytes
+from nvflare.private.fed.utils.identity_utils import CNMismatch, InvalidAsserterCert, InvalidCNSignature, MissingCN
 from nvflare.security.logging import secure_format_exception
 from nvflare.security.study_registry import StudyRegistryService
 
 from .reg import CommandFilter
 from .sess import Session, SessionManager
+
+_IDENTITY_REJECTED = "AUTH_ADMIN_IDENTITY_REJECTED"
+_INVALID_SAN = "AUTH_ADMIN_INVALID_SAN"
 
 
 class LoginModule(CommandModule, CommandFilter):
@@ -81,8 +85,10 @@ class LoginModule(CommandModule, CommandFilter):
                 raise
 
     def _handle_cert_login(self, conn: Connection, args: List[str]):
-        def _reject(reason: str = "", code: str = "", audit_reason: str = "verification_failed"):
-            record("admin.login.rejected", reason=audit_reason)
+        def _reject(
+            reason: str = "", code: str = "", audit_reason: str = "verification_failed", audit_action: str = "rejected"
+        ):
+            record(f"admin.login.{audit_action}", reason=audit_reason)
             if code:
                 conn.append_string(f"REJECT: {code}: {reason}" if reason else f"REJECT: {code}")
             else:
@@ -93,12 +99,11 @@ class LoginModule(CommandModule, CommandFilter):
             return
 
         user_name = args[1]
-        headers = conn.get_prop(ConnProps.CMD_HEADERS)
+        headers = conn.get_prop(ConnProps.CMD_HEADERS) or {}
         cert_data = headers.get("cert")
         signature = headers.get("signature")
         study = headers.get("study", DEFAULT_STUDY)
 
-        self.logger.debug(f"got cert login headers: {headers=}")
         hci = conn.get_prop(ConnProps.HCI_SERVER)
         identity_verifier = hci.get_id_verifier()
         id_asserter = hci.get_id_asserter()
@@ -111,7 +116,16 @@ class LoginModule(CommandModule, CommandFilter):
             )
             return
 
-        cert_chain = load_crt_chain_bytes(cert_data)
+        try:
+            cert_chain = load_crt_chain_bytes(cert_data)
+        except (TypeError, ValueError):
+            _reject(
+                "Admin certificate is missing or malformed.",
+                code=_IDENTITY_REJECTED,
+                audit_reason="invalid_admin_certificate",
+            )
+            return
+
         cert = cert_chain[0]
         try:
             ok = identity_verifier.verify_common_name(
@@ -122,28 +136,58 @@ class LoginModule(CommandModule, CommandFilter):
                 intermediate_certs=cert_chain[1:],
             )
             self.logger.debug(f"verify common name: {ok=}")
+        except InvalidAsserterCert as ex:
+            cause = ex.__cause__
+            if isinstance(cause, CertURIValidationError):
+                _reject(str(cause), code=_INVALID_SAN, audit_reason="invalid_admin_certificate")
+            else:
+                self.logger.warning("Admin certificate identity rejected: %s", secure_format_exception(ex))
+                _reject(
+                    "Admin certificate chain, validity, or permitted usage could not be verified.",
+                    code=_IDENTITY_REJECTED,
+                    audit_reason="invalid_admin_certificate",
+                )
+            return
+        except (CNMismatch, MissingCN):
+            _reject("Login identity must match the admin certificate common name.", code=_IDENTITY_REJECTED)
+            return
+        except InvalidCNSignature:
+            _reject(
+                "Admin certificate proof of possession failed. Check that the private key matches the certificate.",
+                code="AUTH_ADMIN_CERT_CHALLENGE_FAILED",
+            )
+            return
         except Exception as ex:
-            self.logger.error(f"identity_verifier.verify_common_name got exception: {ex}")
-            traceback.print_exc()
-            record("admin.login.error", reason="verification_error")
-            verification_error = True
-            ok = False
-        else:
-            verification_error = False
+            self.logger.error("Admin certificate verification failed: %s", secure_format_exception(ex))
+            _reject(
+                "Admin certificate identity verification failed.",
+                code=_IDENTITY_REJECTED,
+                audit_reason="verification_error",
+                audit_action="error",
+            )
+            return
 
         if not ok:
-            if verification_error:
-                conn.append_string("REJECT")
-            else:
-                _reject()
+            _reject("Admin certificate identity verification failed.", code=_IDENTITY_REJECTED)
             return
 
         try:
             validate_admin_leaf_cert(cert)
+        except Exception as ex:
+            self.logger.error("Admin certificate profile validation failed: %s", secure_format_exception(ex))
+            _reject(
+                "Admin certificate does not meet the FLARE admin profile.",
+                code=_IDENTITY_REJECTED,
+                audit_reason="invalid_admin_certificate",
+            )
+            return
+
+        try:
             cert_studies = get_admin_study_entitlements(cert)
         except Exception as ex:
-            self.logger.error(f"admin certificate validation failed: {secure_format_exception(ex)}")
-            _reject(audit_reason="invalid_admin_certificate")
+            self.logger.error("Admin study entitlement validation failed: %s", secure_format_exception(ex))
+            reason = str(ex) if isinstance(ex, AdminCertValidationError) else "Admin certificate SAN could not be read."
+            _reject(reason, code=_INVALID_SAN, audit_reason="invalid_admin_certificate")
             return
 
         update_context(user=user_name, identity_source="locally_verified")
@@ -211,7 +255,10 @@ class LoginModule(CommandModule, CommandFilter):
 
     def pre_command(self, conn: Connection, args: List[str]):
         if args[0] in [InternalCommands.CERT_LOGIN, InternalCommands.CHECK_SESSION]:
-            # skip login and check session commands
+            return True
+        entry = conn.get_prop(ConnProps.CMD_ENTRY)
+        if entry and entry.handler == self.session_mgr.handle_session_status:
+            # The status handler verifies the token without recreating or refreshing a session.
             return True
 
         # validate token

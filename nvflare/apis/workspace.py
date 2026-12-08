@@ -20,7 +20,7 @@ from nvflare.apis.utils.format_check import check_job_id
 
 
 class Workspace:
-    def __init__(self, root_dir: str, site_name: str = "", config_folder: str = "config"):
+    def __init__(self, root_dir: str, site_name: str = "", config_folder: str = "config", *, read_only: bool = False):
         """Define a workspace.
 
         NOTE::
@@ -52,6 +52,7 @@ class Workspace:
             root_dir: root directory of the workspace
             site_name: site name of the workspace
             config_folder: where to find required config inside an app
+            read_only: Inspect startup files without requiring a local config folder or creating output roots.
         """
         self.root_dir = root_dir
         self.site_name = site_name
@@ -66,6 +67,10 @@ class Workspace:
             raise RuntimeError(
                 f"invalid workspace {root_dir}: missing startup folder '{startup_dir}' or not a valid dir"
             )
+
+        if read_only:
+            self.result_root = self.audit_root = self.log_root = None
+            return
 
         site_dir = self.get_site_config_dir()
         if not os.path.isdir(site_dir):

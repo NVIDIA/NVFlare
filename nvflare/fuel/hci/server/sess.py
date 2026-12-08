@@ -18,7 +18,7 @@ import uuid
 from typing import Callable, List
 
 from nvflare.apis.job_def import DEFAULT_STUDY
-from nvflare.fuel.f3.cellnet.defs import CellChannel
+from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey
 from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.hci.base64_utils import b64str_to_str, str_to_b64str
 from nvflare.fuel.hci.conn import Connection
@@ -326,6 +326,13 @@ class SessionManager(CommandModule):
                     handler_func=self.handle_check_session,
                     visible=False,
                 ),
+                CommandSpec(
+                    name=InternalCommands.SESSION_STATUS,
+                    description="inspect the current session's expiry",
+                    usage=InternalCommands.SESSION_STATUS,
+                    handler_func=self.handle_session_status,
+                    visible=False,
+                ),
             ],
         )
 
@@ -369,3 +376,44 @@ class SessionManager(CommandModule):
             conn.append_string(
                 "admin client session timed out after {} seconds of inactivity - logging out".format(self.idle_timeout)
             )
+
+    def handle_session_status(self, conn: Connection, args: List[str]):
+        token = conn.get_token()
+        request = conn.get_prop(ConnProps.REQUEST)
+        origin = request.get_header(MessageHeaderKey.ORIGIN) if isinstance(request, CellMessage) else None
+        hci = conn.get_prop(ConnProps.HCI_SERVER)
+        id_asserter = hci.get_id_asserter() if hci else None
+
+        status = self._session_status(token, origin, id_asserter)
+        if status is None:
+            reject("admin.session.rejected", user="unknown", reason="invalid_or_unbound_token")
+            conn.append_error(ReplyKeyword.SESSION_INACTIVE)
+            return
+        conn.append_dict(status)
+
+    def _session_status(self, token, origin, id_asserter):
+        if not token or not origin:
+            return None
+        try:
+            verified = Session.decode_token(token, id_asserter)
+        except Exception:
+            return None
+        if not verified:
+            return None
+
+        with self.sess_update_lock:
+            session = self.sessions.get(verified.sess_id)
+            if not session or session.origin_fqcn != origin:
+                return None
+            now = time.time()
+            cert_exp = session.cert_exp
+            last_active = session.last_active_time
+            idle_exp = last_active + self.idle_timeout
+            expired = session.is_cert_expired(now) or now - last_active > self.idle_timeout
+
+        return {
+            "state": "expired" if expired else "active",
+            "certificate_expires_at": cert_exp,
+            "idle_expires_at": idle_exp,
+            "expires_at": idle_exp if cert_exp is None else min(cert_exp, idle_exp),
+        }

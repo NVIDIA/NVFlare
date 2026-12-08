@@ -39,7 +39,7 @@ from nvflare.apis.signal import Signal
 from nvflare.apis.streaming import ConsumerFactory, ObjectProducer, StreamableEngine, StreamContext
 from nvflare.apis.utils.decomposers import flare_decomposers
 from nvflare.app_common.streamers.file_streamer import FileStreamer
-from nvflare.fuel.common.excepts import ConfigError
+from nvflare.fuel.common.excepts import AdminCertAcquisitionError, ConfigError
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
@@ -65,6 +65,7 @@ from nvflare.fuel.hci.proto import (
 from nvflare.fuel.hci.reg import CommandEntry, CommandModule, CommandRegister
 from nvflare.fuel.hci.table import Table
 from nvflare.fuel.sec.admin_cert_provider import (
+    AdminCertProviderError,
     get_admin_cert_renewal_window,
     obtain_admin_cert_files,
     validate_admin_cert_provider_config,
@@ -102,6 +103,42 @@ _RESOURCE_QUERY_TIMEOUT = 300.0
 
 MAX_AUTO_LOGIN_TRIES = 300
 AUTO_LOGIN_INTERVAL = 1.5
+_MAX_SESSION_DEADLINE = 253402300799  # Last whole UTC second representable by datetime.
+_SESSION_DEADLINES = ("certificate_expires_at", "idle_expires_at", "expires_at")
+
+
+def _is_session_deadline(value):
+    return type(value) in (int, float) and 0 <= value <= _MAX_SESSION_DEADLINE
+
+
+def _parse_session_status(payload):
+    invalid = {"state": "unavailable", "reason": "invalid_reply"}
+    response = validate_proto(payload)
+    if not response or len(response[ProtoKey.DATA]) != 1:
+        return invalid
+    item = response[ProtoKey.DATA][0]
+    kind = item[ProtoKey.TYPE]
+    data = item.get(ProtoKey.DATA)
+    if kind == ProtoKey.ERROR:
+        if data == ReplyKeyword.SESSION_INACTIVE:
+            return {"state": "inactive"}
+        if data == f'Unknown command "{InternalCommands.SESSION_STATUS}"':
+            return {"state": "unavailable", "reason": "unsupported_server"}
+    if (
+        kind != ProtoKey.DICT
+        or not isinstance(data, dict)
+        or data.get("state") not in ("active", "expired")
+        or any(field not in data for field in _SESSION_DEADLINES)
+    ):
+        return invalid
+    cert_exp, idle_exp, expiry = (data[field] for field in _SESSION_DEADLINES)
+    if not (_is_session_deadline(idle_exp) and _is_session_deadline(expiry)):
+        return invalid
+    if cert_exp is not None and not _is_session_deadline(cert_exp):
+        return invalid
+    if expiry != (idle_exp if cert_exp is None else min(cert_exp, idle_exp)):
+        return invalid
+    return {"state": data["state"], **dict(zip(_SESSION_DEADLINES, (cert_exp, idle_exp, expiry)))}
 
 
 class FileWaiter(threading.Event):
@@ -431,7 +468,10 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
                 root_ca_file=self.ca_cert,
             )
         except Exception as ex:
-            raise ConfigError(f"failed to obtain admin certificate: {secure_format_exception(ex)}") from ex
+            reason = ex.code if isinstance(ex, AdminCertProviderError) else "issuance_failed"
+            raise AdminCertAcquisitionError(
+                f"failed to obtain admin certificate: {secure_format_exception(ex)}", reason
+            ) from ex
 
         self.admin_cert_files = new_files
         self.client_cert = new_files.client_cert
@@ -786,6 +826,33 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
     def is_ready(self) -> bool:
         """Whether the API is ready for executing commands."""
         return self.server_sess_active
+
+    def get_session_status(self) -> dict:
+        """Inspect the current HCI session without reconnecting or renewing it."""
+        empty = dict.fromkeys(_SESSION_DEADLINES)
+        cell, token = self.cell, self.token
+        if self.closed or self.in_logout or not self.server_sess_active or not cell or not token:
+            state = "expired" if self.session_expired_reason else "inactive"
+            return {"state": state, **empty}
+
+        # Take the current cell and token directly. Normal command execution can reauthenticate
+        # and fire configured command events during connection recovery.
+        conn = Connection()
+        conn.append_command(InternalCommands.SESSION_STATUS)
+        conn.append_token(token)
+        try:
+            reply = cell.send_request(
+                channel=CellChannel.HCI,
+                topic="command",
+                target=FQCN.ROOT_SERVER,
+                request=CellMessage(payload=conn.close()),
+                timeout=self.cmd_timeout if self.cmd_timeout is not None else 5.0,
+            )
+        except Exception:
+            reply = None
+        if not isinstance(reply, CellMessage) or not reply.payload:
+            return {"state": "unavailable", "reason": "server_unreachable", **empty}
+        return {**empty, **_parse_session_status(reply.payload)}
 
     def _user_login(self):
         # Explicit login and automatic recovery share the same guard so their

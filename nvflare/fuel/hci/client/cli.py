@@ -19,7 +19,7 @@ import signal
 import threading
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
@@ -59,6 +59,12 @@ class _BuiltInCmdModule(CommandModule):
                 ),
                 CommandSpec(
                     name="timeout", description="set/show command timeout", usage="timeout [value]", handler_func=None
+                ),
+                CommandSpec(
+                    name="session_status",
+                    description="show the current server session expiry",
+                    usage="session_status",
+                    handler_func=None,
                 ),
             ],
         )
@@ -195,6 +201,36 @@ class AdminClient(cmd.Cmd, EventHandler):
     def do_lpwd(self, arg):
         """print local current work dir"""
         self.write_string(os.getcwd())
+
+    def do_session_status(self, arg):
+        if arg.strip():
+            self.write_error("Run session_status without arguments.")
+            return
+
+        status = self.api.get_session_status()
+        table = Table(["Server session", "Value"])
+        table.add_row(["State", status["state"]])
+        table.add_row(["Study", self._study])
+        for label, field in (
+            ("Login certificate expires", "certificate_expires_at"),
+            ("Server idle deadline", "idle_expires_at"),
+            ("Session expires", "expires_at"),
+        ):
+            timestamp = status[field]
+            if timestamp is None:
+                value = "Unavailable"
+            else:
+                value = datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            table.add_row([label, value])
+
+        note = {
+            "unsupported_server": "This server version lacks session expiry reporting.",
+            "server_unreachable": "The current session could not reach the server.",
+            "invalid_reply": "The server returned an invalid session status.",
+        }.get(status.get("reason"))
+        if note:
+            table.add_row(["Detail", note])
+        self.write_table(table)
 
     def do_timeout(self, arg):
         if not arg:

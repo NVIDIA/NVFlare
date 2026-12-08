@@ -590,6 +590,14 @@ def test_admin_cert_provider_uses_twelve_hour_default_renewal_window():
     assert get_admin_cert_renewal_window({}) == 12 * 60 * 60
 
 
+def test_step_ca_invalid_url_diagnostic_omits_configured_value():
+    private_value = "private-host-label"
+    with pytest.raises(AdminCertProviderError, match="provider_config.ca_url is not a valid URL") as exc:
+        validate_step_ca_admin_cert_config({"ca_url": f"https://[{private_value}]/", "provisioner": "oidc"})
+
+    assert private_value not in str(exc.value)
+
+
 @pytest.mark.parametrize("value", [True, float("nan"), float("inf"), float("-inf")])
 def test_step_ca_source_rejects_non_finite_command_timeout(value):
     with pytest.raises(AdminCertProviderError, match="finite number"):

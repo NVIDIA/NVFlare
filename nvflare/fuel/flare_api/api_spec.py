@@ -166,6 +166,10 @@ class SystemInfo:
 
 
 class SessionSpec(ABC):
+    def get_session_status(self) -> dict:
+        """Get the current server session state and expiry deadlines."""
+        raise NotImplementedError
+
     @abstractmethod
     def submit_job(self, job_definition_path: str, submit_token: str = None) -> str:
         """Submit a predefined job to the NVFLARE system

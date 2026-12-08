@@ -21,12 +21,14 @@ import traceback
 from nvflare.cli_exception import CLIException
 from nvflare.cli_unknown_cmd_exception import CLIUnknownCmdException
 from nvflare.dashboard.cli import define_dashboard_parser, handle_dashboard
+from nvflare.fuel.common.excepts import AdminCertAcquisitionError
 from nvflare.fuel.flare_api.api_spec import AuthenticationError, AuthorizationError, NoConnection
 from nvflare.fuel.hci.tools.authz_preview import define_authz_preview_parser, run_command
 from nvflare.lighter.provision import define_provision_parser, handle_provision
 from nvflare.private.fed.app.simulator.simulator import define_simulator_parser, run_simulator
 from nvflare.private.fed.app.utils import version_check
 from nvflare.tool.agent.agent_cli import def_agent_cli_parser, handle_agent_cmd
+from nvflare.tool.auth_cli import CMD_AUTH, def_auth_cli_parser, handle_auth_cli_cmd, output_acquisition_error
 from nvflare.tool.cert.cert_cli import def_cert_cli_parser, handle_cert_cmd
 from nvflare.tool.deploy.deploy_cli import def_deploy_cli_parser, handle_deploy_cmd
 from nvflare.tool.examples.examples_cli import def_examples_parser, handle_examples_cmd
@@ -35,7 +37,12 @@ from nvflare.tool.kit.kit_cli import def_kit_cli_parser, default_startup_kit_id,
 from nvflare.tool.kit.kit_config import StartupKitConfigError, add_startup_kit_entry, set_active_startup_kit
 from nvflare.tool.package.package_cli import def_package_cli_parser, handle_package_cmd
 from nvflare.tool.poc.poc_commands import def_poc_parser, handle_poc_cmd
-from nvflare.tool.preflight_check import check_packages, define_preflight_check_parser
+from nvflare.tool.preflight_check import (
+    check_packages,
+    check_pki_doctor,
+    define_pki_doctor_parser,
+    define_preflight_check_parser,
+)
 from nvflare.tool.recipe.recipe_cli import def_recipe_parser, handle_recipe_cmd
 from nvflare.tool.resources.resources_cli import def_resources_cli_parser, handle_resources_cmd
 from nvflare.tool.study.study_cli import def_study_cli_parser, handle_study_cmd
@@ -60,6 +67,7 @@ CMD_RESOURCES = "resources"
 CMD_RECIPE = "recipe"
 CMD_CONFIG = "config"
 CMD_CERT = "cert"
+CMD_PKI = "pki"
 CMD_PACKAGE = "package"
 CMD_DEPLOY = "deploy"
 CMD_SYSTEM = "system"
@@ -95,6 +103,20 @@ def def_preflight_check_parser(sub_cmd):
     )
     define_preflight_check_parser(checker_parser)
     return {cmd: checker_parser}
+
+
+def def_pki_parser(sub_cmd):
+    parser = sub_cmd.add_parser(CMD_PKI, help="diagnose startup-kit PKI")
+    commands = parser.add_subparsers(dest="pki_sub_cmd", metavar="", required=True)
+    doctor = commands.add_parser("doctor", help="check startup-kit credentials")
+    define_pki_doctor_parser(doctor)
+    return {CMD_PKI: parser}
+
+
+def handle_pki_cmd(args):
+    if args.pki_sub_cmd != "doctor":
+        raise CLIUnknownCmdException("expected 'nvflare pki doctor'")
+    check_pki_doctor(args)
 
 
 def def_simulator_parser(sub_cmd):
@@ -418,6 +440,8 @@ def parse_args(prog_name: str):
     sub_cmd_parsers.update(def_recipe_parser(sub_cmd))
     sub_cmd_parsers.update(def_config_parser(sub_cmd))
     sub_cmd_parsers.update(def_cert_cli_parser(sub_cmd))
+    sub_cmd_parsers.update(def_auth_cli_parser(sub_cmd))
+    sub_cmd_parsers.update(def_pki_parser(sub_cmd))
     sub_cmd_parsers.update(def_package_cli_parser(sub_cmd))
     sub_cmd_parsers.update(def_deploy_cli_parser(sub_cmd))
     sub_cmd_parsers.update(def_study_cli_parser(sub_cmd))
@@ -454,6 +478,8 @@ def parse_args(prog_name: str):
         ns.config_sub_cmd = sub_sub
         ns.kit_sub_cmd = sub_sub
         ns.cert_sub_command = sub_sub
+        ns.auth_sub_cmd = sub_sub
+        ns.pki_sub_cmd = sub_sub
         ns.recipe_sub_cmd = sub_sub or "list"
         ns.deploy_sub_cmd = sub_sub
         ns.deploy_k8_sub_cmd = positionals[2] if len(positionals) > 2 else None
@@ -501,6 +527,8 @@ handlers = {
     CMD_RECIPE: handle_recipe_cmd,
     CMD_CONFIG: handle_config_cmd,
     CMD_CERT: handle_cert_cmd,
+    CMD_AUTH: handle_auth_cli_cmd,
+    CMD_PKI: handle_pki_cmd,
     CMD_PACKAGE: handle_package_cmd,
     CMD_DEPLOY: handle_deploy_cmd,
     CMD_STUDY: handle_study_cmd,
@@ -517,6 +545,13 @@ def _auth_hint_from_detail(detail: str, auth_code: str = None) -> str:
         return "Add this user to the study's admins list with 'nvflare study add-user', then try again."
     if auth_code in {"AUTH_INVALID_STUDY_NAME", "AUTH_INVALID_STUDY"}:
         return "Use a valid study name and try again."
+
+    if auth_code == "AUTH_ADMIN_IDENTITY_REJECTED":
+        return "Check the issuing CA and the administrator identity, organization, and role in the certificate."
+    if auth_code == "AUTH_ADMIN_CERT_CHALLENGE_FAILED":
+        return "Check that the admin certificate and private key belong to the same credential."
+    if auth_code == "AUTH_ADMIN_INVALID_SAN":
+        return "Check the issuing CA template for malformed, duplicate, or excessive study URI SANs and obtain a new certificate."
 
     detail = (detail or "").lower()
     if "unknown study" in detail or "not configured on the server" in detail:
@@ -566,15 +601,19 @@ def run(prog_name):
         from nvflare.tool.cli_output import output_error
 
         output_error("CONNECTION_FAILED", exit_code=2)
+    except AdminCertAcquisitionError as e:
+        output_acquisition_error(e)
     except AuthenticationError as e:
         from nvflare.tool.cli_output import output_error_message
 
+        auth_code = getattr(e, "auth_code", None)
         output_error_message(
             "AUTH_FAILED",
             message="Authentication failed.",
-            hint=_auth_hint_from_detail(str(e), getattr(e, "auth_code", None)),
+            hint=_auth_hint_from_detail(str(e), auth_code),
             exit_code=2,
             detail=str(e),
+            data={"auth_code": auth_code} if auth_code else None,
         )
     except AuthorizationError as e:
         from nvflare.tool.cli_output import output_error_message

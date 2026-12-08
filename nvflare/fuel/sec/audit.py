@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 EXCLUDED_ACTIONS = {
     "scheduler.check_resource",
     "_check_session",
+    "_session_status",
     "_commands",
     "__aux_command__",
 }

@@ -33,17 +33,18 @@ FL_MODULES = []
 class FLAdminClientStarterConfigurator(JsonConfigurator):
     """FL Admin Client startup configurator."""
 
-    def __init__(self, workspace: Workspace):
+    def __init__(self, workspace: Workspace, *, load_handlers: bool = True):
         """Uses the json configuration to start the FL admin client.
 
         Args:
             workspace: the workspace object
+            load_handlers: Instantiate configured admin event handlers.
         """
         base_pkgs = FL_PACKAGES
         module_names = FL_MODULES
 
         custom_dir = workspace.get_client_custom_dir()
-        if os.path.isdir(custom_dir):
+        if load_handlers and os.path.isdir(custom_dir):
             sys.path.append(custom_dir)
 
         admin_config_file_path = workspace.get_admin_startup_file_path()
@@ -62,7 +63,15 @@ class FLAdminClientStarterConfigurator(JsonConfigurator):
 
         self.workspace = workspace
         self.admin_config_file_path = config_files
+        self._load_handlers = load_handlers
         self.handlers = []
+
+    def configure(self):
+        if self._load_handlers:
+            super().configure()
+        else:
+            # Let credential inspection handle configuration errors with safe diagnostics.
+            self._do_configure()
 
     def process_config_element(self, config_ctx: ConfigContext, node: Node):
         """Process config element.
@@ -74,7 +83,7 @@ class FLAdminClientStarterConfigurator(JsonConfigurator):
         element = node.element
         path = node.path()
 
-        if re.search(r"^handlers\.#[0-9]+$", path):
+        if self._load_handlers and re.search(r"^handlers\.#[0-9]+$", path):
             c = self.build_component(element)
             if not isinstance(c, EventHandler):
                 raise ConfigError(f"component must be EventHandler but got {type(c)}")
@@ -136,7 +145,7 @@ class FLAdminClientStarterConfigurator(JsonConfigurator):
         return self.config_data.get(AdminConfigKey.ADMIN)
 
 
-def secure_load_admin_config(workspace: Workspace):
+def secure_load_admin_config(workspace: Workspace, *, load_handlers: bool = True):
     mgr = SecurityContentManager(content_folder=workspace.get_startup_kit_dir())
 
     # Tamper check: only meaningful when signature.json is present (CC or HE mode).
@@ -149,6 +158,6 @@ def secure_load_admin_config(workspace: Workspace):
     # if valid_config=False (no signature.json): skip tamper check
     # mTLS is the trust anchor; no centrally-signed kit exists to verify against
 
-    conf = FLAdminClientStarterConfigurator(workspace=workspace)
+    conf = FLAdminClientStarterConfigurator(workspace=workspace, load_handlers=load_handlers)
     conf.configure()
     return conf

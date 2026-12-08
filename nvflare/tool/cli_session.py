@@ -28,6 +28,7 @@ from nvflare.tool.kit.kit_config import (
     resolve_admin_user_and_dir_from_startup_kit,
     resolve_startup_kit_dir,
     resolve_startup_kit_dir_by_id,
+    validate_admin_startup_kit,
 )
 
 
@@ -70,17 +71,20 @@ def resolve_startup_kit_dir_for_args(args=None) -> str:
     return resolve_startup_kit_dir()
 
 
-def resolve_startup_kit_info_for_args(args=None) -> dict:
+def resolve_startup_kit_info_for_args(args=None, *, for_inspection: bool = False) -> dict:
     """Resolve startup-kit selection metadata for machine-readable command output."""
     kit_id, startup_kit = _startup_kit_selectors_for_args(args)
     if kit_id:
         return {
             "source": "kit_id",
             "id": kit_id,
-            "path": resolve_startup_kit_dir_by_id(kit_id),
+            "path": resolve_startup_kit_dir_by_id(kit_id, for_inspection=for_inspection),
         }
     if startup_kit:
-        _username, admin_user_dir = resolve_admin_user_and_dir_from_startup_kit(startup_kit)
+        if for_inspection:
+            admin_user_dir = validate_admin_startup_kit(startup_kit, for_inspection=True)
+        else:
+            _username, admin_user_dir = resolve_admin_user_and_dir_from_startup_kit(startup_kit)
         return {
             "source": "startup_kit",
             "id": None,
@@ -92,7 +96,7 @@ def resolve_startup_kit_info_for_args(args=None) -> dict:
         return {
             "source": "env",
             "id": None,
-            "path": resolve_startup_kit_dir(),
+            "path": resolve_startup_kit_dir(for_inspection=for_inspection),
         }
 
     config = load_cli_config()
@@ -100,7 +104,7 @@ def resolve_startup_kit_info_for_args(args=None) -> dict:
     return {
         "source": "active",
         "id": active_id,
-        "path": resolve_startup_kit_dir(),
+        "path": resolve_startup_kit_dir(for_inspection=for_inspection),
     }
 
 
@@ -120,14 +124,13 @@ def new_cli_session(
     study: str = "default",
     secure_mode: bool = True,
     debug: bool = False,
+    *,
+    capture_output: bool = True,
 ) -> Session:
     """Compatibility wrapper for CLI callers around the shared secure session factory."""
-    stream_context = (
-        contextlib.redirect_stdout(io.StringIO()) if is_json_mode() or is_jsonl_mode() else contextlib.nullcontext()
-    )
-    error_context = (
-        contextlib.redirect_stderr(io.StringIO()) if is_json_mode() or is_jsonl_mode() else contextlib.nullcontext()
-    )
+    capture_output = capture_output and (is_json_mode() or is_jsonl_mode())
+    stream_context = contextlib.redirect_stdout(io.StringIO()) if capture_output else contextlib.nullcontext()
+    error_context = contextlib.redirect_stderr(io.StringIO()) if capture_output else contextlib.nullcontext()
     with stream_context, error_context:
         return new_secure_session(
             username=username,

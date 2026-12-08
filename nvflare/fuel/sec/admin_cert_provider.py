@@ -19,6 +19,7 @@ import json
 import math
 import os
 import shutil
+import stat
 import tempfile
 import time
 from contextlib import contextmanager
@@ -26,12 +27,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from nvflare.fuel.sec.admin_cert import validate_admin_leaf_cert
+from nvflare.fuel.sec.admin_cert import (
+    AdminCertValidationError,
+    get_admin_study_entitlements,
+    reject_job_credential,
+    validate_admin_leaf_cert,
+)
 from nvflare.lighter.utils import load_crt, load_crt_chain, load_private_key_file, verify_cert_chain
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 PROVIDER_CONFIG_KEY = "provider_config"
 PROVIDER_KEY = "provider"
@@ -47,6 +59,18 @@ BUILTIN_ADMIN_CERT_PROVIDERS = {
 
 class AdminCertProviderError(ValueError):
     """Raised when admin certificate acquisition fails."""
+
+    def __init__(self, message: str, *, code: str = "issuance_failed"):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class AdminCertInspection:
+    state: str
+    cert: Optional[x509.Certificate] = None
+    issue: Optional[str] = None
+    detail: Optional[str] = None
 
 
 @dataclass
@@ -78,9 +102,8 @@ def obtain_admin_cert_files(config: Mapping, root_ca_file: str) -> AdminCertFile
     provider = config[PROVIDER_KEY]
     provider_config = config[PROVIDER_CONFIG_KEY]
     renewal_window = get_admin_cert_renewal_window(config)
-    cache_dir = _cache_base_dir() / _cache_key(
-        provider=provider, provider_config=provider_config, root_ca_file=root_ca_file
-    )
+    cache_dir = _cache_directory(config, root_ca_file)
+    _ensure_private_dir(cache_dir.parent)
     with _cache_lock(cache_dir):
         for staging_dir in cache_dir.glob(".new-*"):
             if staging_dir.is_dir():
@@ -110,38 +133,179 @@ def validate_admin_cert_files(
     cert_path: str,
     key_path: str,
     root_ca_file: str,
-):
-    cert_chain = load_crt_chain(cert_path)
+    *,
+    require_provider_subject: bool = True,
+) -> x509.Certificate:
+    try:
+        cert_chain = load_crt_chain(cert_path)
+    except FileNotFoundError as ex:
+        raise AdminCertProviderError("admin certificate file is missing", code="certificate_missing") from ex
+    except (OSError, ValueError) as ex:
+        raise AdminCertProviderError(
+            "admin certificate must contain a PEM certificate chain", code="certificate_unreadable"
+        ) from ex
+
     cert = cert_chain[0]
-    root_ca_cert = load_crt(root_ca_file)
+    root_ca_cert = _load_admin_root_ca(root_ca_file)
+
     try:
         verify_cert_chain(leaf_cert=cert, intermediate_certs=cert_chain[1:], root_ca_cert=root_ca_cert)
     except Exception as ex:
-        raise AdminCertProviderError(f"admin certificate chain validation failed: {ex}") from ex
+        raise AdminCertProviderError(f"admin certificate chain validation failed: {ex}", code="invalid_chain") from ex
 
     try:
         private_key = load_private_key_file(key_path)
+    except FileNotFoundError as ex:
+        raise AdminCertProviderError("admin private key file is missing", code="key_missing") from ex
     except Exception as ex:
-        raise AdminCertProviderError("admin private key must be an unencrypted PEM private key") from ex
+        raise AdminCertProviderError(
+            "admin private key must be an unencrypted PEM private key", code="key_unreadable"
+        ) from ex
 
     public_key = cert.public_key()
     if not isinstance(private_key, rsa.RSAPrivateKey) or not isinstance(public_key, rsa.RSAPublicKey):
-        raise AdminCertProviderError("admin certificate and private key must use RSA")
+        raise AdminCertProviderError("admin certificate and private key must use RSA", code="unsupported_key_type")
     if _public_key_pem(public_key) != _public_key_pem(private_key.public_key()):
-        raise AdminCertProviderError("admin certificate is for a different private key")
+        raise AdminCertProviderError("admin certificate is for a different private key", code="key_mismatch")
 
     try:
         validate_admin_leaf_cert(cert)
     except Exception as ex:
-        raise AdminCertProviderError(str(ex)) from ex
+        raise AdminCertProviderError(str(ex), code="invalid_identity") from ex
+    try:
+        get_admin_study_entitlements(cert)
+    except AdminCertValidationError as ex:
+        raise AdminCertProviderError(str(ex), code="invalid_san") from ex
+    try:
+        reject_job_credential(cert, cert_chain[1:])
+    except ValueError as ex:
+        raise AdminCertProviderError(
+            "admin certificate chain has invalid credential usage", code="invalid_identity"
+        ) from ex
+
+    if not require_provider_subject:
+        return cert
     for oid, field_name in (
         (NameOID.ORGANIZATION_NAME, "organizationName"),
         (NameOID.UNSTRUCTURED_NAME, "unstructuredName"),
     ):
         attrs = cert.subject.get_attributes_for_oid(oid)
         if not attrs or not attrs[0].value:
-            raise AdminCertProviderError(f"admin certificate missing subject {field_name}")
+            raise AdminCertProviderError(f"admin certificate missing subject {field_name}", code="invalid_identity")
     return cert
+
+
+def inspect_admin_cert_files(
+    cert_path: str,
+    key_path: str,
+    root_ca_file: str,
+    renewal_window: float = 0.0,
+    *,
+    require_provider_subject: bool = True,
+) -> AdminCertInspection:
+    """Inspect local credential material without acquiring or replacing it."""
+    try:
+        cert = validate_admin_cert_files(
+            cert_path, key_path, root_ca_file, require_provider_subject=require_provider_subject
+        )
+    except AdminCertProviderError as ex:
+        if ex.code == "invalid_chain":
+            # The leaf dates remain useful when the chain cannot be verified.
+            # Callers should not present identity claims from an unverified leaf.
+            try:
+                cert = load_crt(cert_path)
+            except (OSError, ValueError):
+                return AdminCertInspection(state="invalid", issue=ex.code)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            if cert_time(cert, "not_valid_after") <= now:
+                return AdminCertInspection(state="expired", cert=cert, issue="certificate_expired")
+            if cert_time(cert, "not_valid_before") > now:
+                return AdminCertInspection(state="not_yet_valid", cert=cert, issue="certificate_not_yet_valid")
+        state = "missing" if ex.code.endswith("_missing") else "invalid"
+        # Entitlement errors describe the rule that failed, with no raw SAN values.
+        detail = str(ex) if ex.code == "invalid_san" else None
+        return AdminCertInspection(state=state, issue=ex.code, detail=detail)
+
+    files = AdminCertFiles(
+        client_key=key_path, client_cert=cert_path, expires_at=cert_time(cert, "not_valid_after").timestamp()
+    )
+    state = "renewal_due" if renewal_window and files.needs_renewal(renewal_window=renewal_window) else "ready"
+    return AdminCertInspection(state=state, cert=cert)
+
+
+def inspect_cached_admin_cert(config: Mapping, root_ca_file: str) -> AdminCertInspection:
+    """Inspect the credential cache using acquisition order, without taking a write lock."""
+    config = validate_admin_cert_provider_config(config)
+    renewal_window = get_admin_cert_renewal_window(config)
+    try:
+        _load_admin_root_ca(root_ca_file)
+        cache_dir = _cache_directory(config, root_ca_file)
+        fallback = AdminCertInspection(state="empty")
+        for issuance_dir in _published_issuance_dirs(cache_dir):
+            result = inspect_admin_cert_files(
+                str(issuance_dir / ADMIN_CERT_CLIENT_CERT),
+                str(issuance_dir / ADMIN_CERT_CLIENT_KEY),
+                root_ca_file,
+                renewal_window,
+            )
+            if result.state == "ready":
+                return result
+            if fallback.state == "empty" or (result.state == "renewal_due" and fallback.state != "renewal_due"):
+                fallback = result
+        return fallback
+    except AdminCertProviderError as ex:
+        state = "missing" if ex.code == "root_ca_missing" else "invalid"
+        return AdminCertInspection(state=state, issue=ex.code)
+    except OSError:
+        return AdminCertInspection(state="invalid", issue="cache_unreadable")
+
+
+def clear_cached_admin_cert_files(config: Mapping, root_ca_file: str) -> int:
+    """Remove the selected provider cache's entries while retaining its lock inode."""
+    try:
+        config = validate_admin_cert_provider_config(config)
+    except ValueError as ex:
+        raise AdminCertProviderError(
+            "invalid admin certificate provider configuration", code="provider_config_invalid"
+        ) from ex
+    try:
+        cache_dir = _cache_directory(config, root_ca_file)
+    except OSError as ex:
+        raise AdminCertProviderError(
+            "cannot read the configured project root certificate", code="root_ca_unreadable"
+        ) from ex
+
+    try:
+        for path in (cache_dir.parent.parent, cache_dir.parent, cache_dir):
+            if path.is_symlink():
+                raise AdminCertProviderError("admin certificate cache path is a symbolic link", code="cache_unsafe")
+        if not cache_dir.exists():
+            return 0
+
+        removed = 0
+        with _cache_lock(cache_dir):
+            for entry in cache_dir.iterdir():
+                if not (_is_published_issuance_name(entry.name) or entry.name.startswith(".new-")):
+                    continue
+                if entry.is_symlink():
+                    entry.unlink()
+                elif entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    continue
+                removed += 1
+        return removed
+    except OSError as ex:
+        raise AdminCertProviderError("could not clear the admin certificate cache", code="cache_clear_failed") from ex
+
+
+def _load_admin_root_ca(root_ca_file: str) -> x509.Certificate:
+    try:
+        return load_crt(root_ca_file)
+    except FileNotFoundError as ex:
+        raise AdminCertProviderError("project root certificate file is missing", code="root_ca_missing") from ex
+    except (OSError, ValueError) as ex:
+        raise AdminCertProviderError("project root certificate must be readable PEM", code="root_ca_unreadable") from ex
 
 
 def cert_time(cert, field_name: str) -> datetime.datetime:
@@ -156,12 +320,7 @@ def _load_cached_admin_cert_files(
     root_ca_file: str,
     renewal_window: float,
 ) -> Optional[AdminCertFiles]:
-    issuance_dirs = sorted(
-        (path for path in cache_dir.iterdir() if path.is_dir() and not path.name.startswith(".")),
-        key=lambda path: path.name,
-        reverse=True,
-    )
-    for issuance_dir in issuance_dirs:
+    for issuance_dir in _published_issuance_dirs(cache_dir):
         cert_path = issuance_dir / ADMIN_CERT_CLIENT_CERT
         key_path = issuance_dir / ADMIN_CERT_CLIENT_KEY
         if not cert_path.is_file() or not key_path.is_file():
@@ -178,6 +337,21 @@ def _load_cached_admin_cert_files(
         except Exception:
             continue
     return None
+
+
+def _published_issuance_dirs(cache_dir: Path) -> list[Path]:
+    try:
+        return sorted(
+            (path for path in cache_dir.iterdir() if _is_published_issuance_name(path.name) and path.is_dir()),
+            reverse=True,
+        )
+    except FileNotFoundError:
+        return []
+
+
+def _is_published_issuance_name(name: str) -> bool:
+    # Published cache directories are named using time.time_ns().
+    return name.isascii() and name.isdecimal()
 
 
 def _store_admin_cert_files(
@@ -211,8 +385,8 @@ def _store_admin_cert_files(
 
 def _remove_stale_cache_entries(cache_dir: Path, root_ca_file: str, keep: Path):
     now = time.time()
-    for issuance_dir in cache_dir.iterdir():
-        if not issuance_dir.is_dir() or issuance_dir == keep or issuance_dir.name.startswith("."):
+    for issuance_dir in _published_issuance_dirs(cache_dir):
+        if issuance_dir == keep:
             continue
         cert_path = issuance_dir / ADMIN_CERT_CLIENT_CERT
         key_path = issuance_dir / ADMIN_CERT_CLIENT_KEY
@@ -227,15 +401,19 @@ def _remove_stale_cache_entries(cache_dir: Path, root_ca_file: str, keep: Path):
 
 @contextmanager
 def _cache_lock(cache_dir: Path):
-    try:
-        import fcntl
-    except ImportError as ex:
-        raise AdminCertProviderError("admin certificate caching requires POSIX file locking") from ex
+    if fcntl is None:
+        raise AdminCertProviderError("admin certificate caching requires POSIX file locking", code="cache_unsupported")
 
     _ensure_private_dir(cache_dir)
     lock_path = cache_dir / ADMIN_CERT_CACHE_LOCK
-    with open(lock_path, "a+b") as lock_file:
-        os.chmod(lock_path, 0o600)
+    if lock_path.is_symlink():
+        raise AdminCertProviderError("admin certificate cache lock is a symbolic link", code="cache_unsafe")
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(lock_fd, "r+b") as lock_file:
+        lock_stat = os.fstat(lock_fd)
+        if not stat.S_ISREG(lock_stat.st_mode) or lock_stat.st_nlink != 1:
+            raise AdminCertProviderError("admin certificate cache lock is not a regular file", code="cache_unsafe")
+        os.fchmod(lock_fd, 0o600)
         fcntl.flock(lock_file, fcntl.LOCK_EX)
         try:
             yield
@@ -243,10 +421,11 @@ def _cache_lock(cache_dir: Path):
             fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
-def _cache_base_dir() -> Path:
-    cache_dir = Path.home() / ".nvflare" / ADMIN_CERT_CACHE_DIR
-    _ensure_private_dir(cache_dir)
-    return cache_dir
+def _cache_directory(config: Mapping, root_ca_file: str) -> Path:
+    cache_key = _cache_key(
+        provider=config[PROVIDER_KEY], provider_config=config[PROVIDER_CONFIG_KEY], root_ca_file=root_ca_file
+    )
+    return Path.home() / ".nvflare" / ADMIN_CERT_CACHE_DIR / cache_key
 
 
 def _ensure_private_dir(path: Path):
