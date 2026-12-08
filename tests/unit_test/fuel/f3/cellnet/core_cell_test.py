@@ -27,9 +27,10 @@ from nvflare.fuel.f3.cellnet.core_cell import (
     TargetMessage,
     _is_failed_cert_exchange,
     _validate_url,
+    _Waiter,
 )
 from nvflare.fuel.f3.cellnet.credential_manager import CredentialManager
-from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessageType, ReturnCode
+from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessagePropKey, MessageType, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN, FqcnInfo
 from nvflare.fuel.f3.cellnet.registry import Registry
 from nvflare.fuel.f3.drivers.connector_info import Mode
@@ -66,6 +67,38 @@ def test_target_message_round_trip_adds_routing_headers():
     assert restored.message.get_header(MessageHeaderKey.DESTINATION) == "site-1"
     assert restored.message.get_header(MessageHeaderKey.CHANNEL) == "channel"
     assert restored.message.get_header(MessageHeaderKey.TOPIC) == "topic"
+
+
+@pytest.mark.parametrize(
+    "header, value",
+    [
+        (MessageHeaderKey.MSG_TYPE, MessageType.REQ),
+        (MessageHeaderKey.DESTINATION, "site-2"),
+        (MessageHeaderKey.REQ_ID, {}),
+        (MessageHeaderKey.ORIGIN, []),
+    ],
+)
+def test_pending_reply_identity_requires_local_reply_with_valid_routing_headers(header, value):
+    cell = _cell("server")
+    identity = ("site-1", "registration")
+    request = Message()
+    request.set_prop(MessagePropKey.EXPECTED_REPLY_IDENTITY, identity)
+    waiter = _Waiter({"site-1": TargetMessage("site-1", "channel", "topic", request)})
+    cell.waiters = {waiter.id: waiter}
+    reply = Message(
+        headers={
+            MessageHeaderKey.MSG_TYPE: MessageType.REPLY,
+            MessageHeaderKey.DESTINATION: "server",
+            MessageHeaderKey.REQ_ID: waiter.id,
+            MessageHeaderKey.ORIGIN: "site-1",
+            MessageHeaderKey.CHANNEL: "channel",
+            MessageHeaderKey.TOPIC: "topic",
+        }
+    )
+    assert cell.matches_pending_reply_identity(reply, identity)
+
+    reply.set_header(header, value)
+    assert not cell.matches_pending_reply_identity(reply, identity)
 
 
 @pytest.mark.parametrize(

@@ -130,9 +130,14 @@ class CellAgent:
 
 
 class _Waiter(threading.Event):
-    def __init__(self, targets: List[str]):
+    def __init__(self, target_msgs: Dict[str, TargetMessage]):
         super().__init__()
-        self.targets = [x for x in targets]
+        self.targets = list(target_msgs)
+        self.reply_identities = {}
+        for target, request in target_msgs.items():
+            identity = request.message.get_prop(MessagePropKey.EXPECTED_REPLY_IDENTITY)
+            if identity is not None:
+                self.reply_identities[target] = (request.channel, request.topic, identity)
         self.reply_time = {}  # target_id => reply recv timestamp
         self.send_time = time.time()
         self.id = str(uuid.uuid4())
@@ -1547,7 +1552,7 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         """
         targets = [t for t in target_msgs]
         self.logger.debug(f"{self.my_info.fqcn}: broadcasting to {targets} ...")
-        waiter = _Waiter(targets)
+        waiter = _Waiter(target_msgs)
         if waiter.id in self.waiters:
             raise RuntimeError("waiter not unique!")
         self.waiters[waiter.id] = waiter
@@ -1614,6 +1619,27 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             rc = reply.get_header(MessageHeaderKey.RETURN_CODE, ReturnCode.OK)
             self.sent_msg_counter_pool.increment(category=self._stats_category(reply), counter_name=rc)
         return result
+
+    def matches_pending_reply_identity(self, message: Message, identity: tuple) -> bool:
+        """Match a locally selected reply identity to a single outstanding request target."""
+        if (
+            message.get_header(MessageHeaderKey.MSG_TYPE) != MessageType.REPLY
+            or message.get_header(MessageHeaderKey.DESTINATION) != self.my_info.fqcn
+        ):
+            return False
+
+        request_id = message.get_header(MessageHeaderKey.REQ_ID)
+        origin = message.get_header(MessageHeaderKey.ORIGIN)
+        if not isinstance(request_id, str) or not isinstance(origin, str):
+            return False
+
+        waiter = self.waiters.get(request_id)
+        return (
+            waiter is not None
+            and origin not in waiter.reply_time
+            and waiter.reply_identities.get(origin)
+            == (message.get_header(MessageHeaderKey.CHANNEL), message.get_header(MessageHeaderKey.TOPIC), identity)
+        )
 
     def broadcast_request(
         self,

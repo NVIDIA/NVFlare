@@ -40,9 +40,13 @@ from nvflare.apis.utils.event import fire_event_to_components
 from nvflare.app_opt.confidential_computing.cc_manager import CC_INFO, CC_NAMESPACE, CC_TOKEN, CCManager
 from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.common.exit_codes import ProcessExitCode
+from nvflare.fuel.f3.cellnet.core_cell import CoreCell
 from nvflare.fuel.f3.cellnet.defs import CellChannelTopic, MessageHeaderKey, MessagePropKey, MessageType
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
+from nvflare.fuel.f3.cellnet.fqcn import FqcnInfo
 from nvflare.fuel.f3.cellnet.identity import ADMIN_LISTENER_KEY
+from nvflare.fuel.f3.cellnet.registry import Registry
+from nvflare.fuel.f3.cellnet.utils import encode_payload
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.streaming.blob_streamer import BlobStream
@@ -63,6 +67,8 @@ from nvflare.fuel.hci.server.sess import SessionManager
 from nvflare.fuel.sec.authn import add_authentication_headers
 from nvflare.fuel.utils.admin_name_utils import new_admin_client_name
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
+from nvflare.private.admin_defs import Message as AdminMessage
+from nvflare.private.admin_defs import ok_reply
 from nvflare.private.defs import (
     ADMIN_TRANSPORT_TOKEN_PREFIX,
     CellChannel,
@@ -70,6 +76,7 @@ from nvflare.private.defs import (
     ClientRegMsgKey,
     ClientType,
     JobOutcomeMsgKey,
+    TrainingTopic,
     new_cell_message,
 )
 from nvflare.private.fed.authenticator import MISSING_CLIENT_FQCN
@@ -77,6 +84,7 @@ from nvflare.private.fed.server.auth_registry import NonRegularAuthRegistry
 from nvflare.private.fed.server.client_manager import ClientManager
 from nvflare.private.fed.server.fed_server import BaseServer, FederatedServer
 from nvflare.private.fed.server.job_runner import JobRunner
+from nvflare.private.fed.server.message_send import send_requests
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
 from nvflare.private.fed.server.server_engine import ServerEngine
 from nvflare.private.fed.server.server_state import DEFAULT_SERVICE_SESSION_ID, HotState, ServerState
@@ -1993,6 +2001,61 @@ def test_unmapped_signed_token_cannot_authorize_application_traffic(auth_server,
     request.set_prop(MessagePropKey.ENDPOINT, Endpoint(origin))
     reply = server._validate_auth_headers(request)
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
+def test_shutdown_acknowledgement_can_arrive_after_client_logout(auth_server, monkeypatch):
+    server, private_key = auth_server
+    client = Client("site-a", "site-token")
+    fqcn = "relay.site-a"
+    client.set_fqcn(fqcn)
+    server.client_manager.clients[client.token] = client
+    target = SimpleNamespace(name=client.name, token=client.token, fqcn=fqcn)
+    cell = CoreCell.__new__(CoreCell)
+    cell.logger = MagicMock()
+    cell.my_info = FqcnInfo("server")
+    cell.communicator = server.cell.core_cell.communicator
+    cell.waiters = {}
+    cell.in_reply_filter_reg = Registry()
+    cell.msg_stats_pool = MagicMock()
+    cell.sent_msg_counter_pool = MagicMock()
+    cell.num_sar_reqs = cell.req_hw = 0
+    server.cell.core_cell = cell
+    signature = sign_content(client.name + client.token, private_key)
+
+    ack = None
+
+    def deliver_requests(targets):
+        nonlocal ack
+        request = targets[fqcn].message
+        server.client_manager.clients.pop(client.token)
+        ack = new_cell_message(
+            {
+                MessageHeaderKey.ORIGIN: fqcn,
+                MessageHeaderKey.DESTINATION: "server",
+                MessageHeaderKey.CHANNEL: request.get_header(MessageHeaderKey.CHANNEL),
+                MessageHeaderKey.TOPIC: request.get_header(MessageHeaderKey.TOPIC),
+                MessageHeaderKey.REQ_ID: request.get_header(MessageHeaderKey.REQ_ID),
+                MessageHeaderKey.MSG_TYPE: MessageType.REPLY,
+                CellMessageHeaderKeys.CLIENT_NAME: client.name,
+                CellMessageHeaderKeys.TOKEN: client.token,
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: signature,
+            },
+            ok_reply(body="Shutting down"),
+        )
+        ack.set_prop(MessagePropKey.ENDPOINT, Endpoint("relay"))
+        assert server._validate_auth_headers(ack) is None
+        encode_payload(ack)
+        cell._process_reply(fqcn, ack, MessageType.REPLY)
+        return {fqcn: ""}
+
+    monkeypatch.setattr(cell, "_send_target_messages", deliver_requests)
+    requests = {client.token: AdminMessage(topic=TrainingTopic.SHUTDOWN, body="")}
+    replies = send_requests(cell, "admin", requests, {client.token: target})
+    assert [result.reply.body for result in replies] == ["Shutting down"]
+    assert not server.client_manager.clients
+    assert not cell.waiters
+    expired = server._validate_auth_headers(ack)
+    assert expired.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
 
 
 @pytest.mark.parametrize("disconnected", [False, True])
