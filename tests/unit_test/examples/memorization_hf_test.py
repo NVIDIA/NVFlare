@@ -332,7 +332,8 @@ def test_controller_export_keeps_selection_and_round_settings(tmp_path):
     assert restored.assets_dir == "/assets" and restored.output_dir == "/output"
 
 
-def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypatch):
+@pytest.mark.parametrize("weight", [0.5, 1.0, 2.0, 4.0])
+def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypatch, weight):
     from nvflare.recipe import _args
 
     subject = load("job")
@@ -342,11 +343,16 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
     (assets / "manifest.json").write_text(json.dumps({"files": {"initial.pt": subject.sha256(assets / "initial.pt")}}))
     output, exported = tmp_path / "output", tmp_path / "exported"
     monkeypatch.chdir(EXAMPLE)
-    monkeypatch.setattr(sys, "argv", [str(EXAMPLE / "job.py"), "--assets", str(assets), "--output", str(output)])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [str(EXAMPLE / "job.py"), "--assets", str(assets), "--output", str(output), "--trap-weight", str(weight)],
+    )
     monkeypatch.setattr(_args, "_peek_recipe_args", lambda: (True, str(exported)))
     with pytest.raises(SystemExit) as result:
         subject.main()
     assert result.value.code == 0
+    assert json.loads((output / "run-config.json").read_text())["trap_weight"] == weight
     configs = list(exported.rglob("config_fed_client.json"))
     assert configs
     for path in configs:
@@ -355,6 +361,16 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
         for key in ("task_data_filters", "task_result_filters"):
             assert config[key][0]["filters"][0]["args"]["frequency"] == 5
     assert not (output / "training.complete.json").exists()
+
+
+def test_comparison_rejects_duplicate_strengths_before_reading_runs(monkeypatch, tmp_path):
+    subject = load("compare")
+    monkeypatch.setattr(
+        sys, "argv", ["compare.py", "--runs", "missing", "--output", str(tmp_path), "--weights", "1", "1"]
+    )
+    with pytest.raises(SystemExit) as error:
+        subject.main()
+    assert error.value.code == 2
 
 
 def test_final_evaluation_represents_selected_initialization_without_negative_round():

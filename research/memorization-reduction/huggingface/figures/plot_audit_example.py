@@ -14,6 +14,7 @@
 
 """Regenerate the mixed-task walkthrough's aggregate PNG and PDF figures."""
 
+import argparse
 import csv
 from pathlib import Path
 
@@ -22,7 +23,21 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VARIANTS = (("without-trap", "CE only", "#65727c"), ("with-trap", "TRAP (weight 4)", "#268875"))
+VARIANTS = (
+    ("without-trap", "CE only", "#65727c"),
+    ("trap-0p5", "TRAP 0.5", "#64a4c9"),
+    ("trap-1", "TRAP 1", "#366fa0"),
+    ("trap-2", "TRAP 2", "#8e6bb0"),
+    ("with-trap", "TRAP 4", "#268875"),
+)
+
+
+def variants_for(rows):
+    names = {row["variant"] for row in rows}
+    variants = [variant for variant in VARIANTS if variant[0] in names]
+    if {variant[0] for variant in variants} != names:
+        raise ValueError("Unknown comparison variant")
+    return variants
 
 
 def save(fig, output):
@@ -33,6 +48,7 @@ def save(fig, output):
 
 def plot(rows, output):
     final = {r["variant"]: r for r in rows if r["stage"] == "global_model"}
+    variants = variants_for(rows)
     fig, axes = plt.subplots(1, 3, figsize=(12, 4.8))
     fig.subplots_adjust(left=0.07, right=0.98, bottom=0.27, top=0.70, wspace=0.35)
     panels = (
@@ -41,13 +57,13 @@ def plot(rows, output):
         ("tra_nauc", "Secret membership leakage (TRA)", False),
     )
     for ax, (metric, title, percent) in zip(axes, panels):
-        for i, (variant, label, color) in enumerate(VARIANTS):
+        for i, (variant, label, color) in enumerate(variants):
             value = float(final[variant][metric]) * (100 if percent else 1)
             ax.bar(i, value, color=color, width=0.55)
             ax.text(
-                i, value + (2 if percent else 0.02), f"{value:.2f}" + ("%" if percent else ""), ha="center", fontsize=11
+                i, value + (2 if percent else 0.02), f"{value:.2f}" + ("%" if percent else ""), ha="center", fontsize=9
             )
-        ax.set_xticks([0, 1], [v[1] for v in VARIANTS])
+        ax.set_xticks(range(len(variants)), [v[1] for v in variants], fontsize=9)
         ax.set_ylim(0, 110 if percent else 1.1)
         ax.set_title(
             title + "\n" + ("Higher is better" if percent else "nAUC: 0 = chance, 1 = separation"), fontsize=11
@@ -55,13 +71,13 @@ def plot(rows, output):
         ax.spines[["top", "right"]].set_visible(False)
         ax.grid(axis="y", alpha=0.15)
         ax.set_axisbelow(True)
-    fig.suptitle("Useful extraction and rare-secret leakage", fontsize=18, fontweight="bold", y=0.98)
+    title = "Exploratory TRAP strength comparison" if len(variants) > 2 else "Useful extraction and rare-secret leakage"
+    fig.suptitle(title, fontsize=18, fontweight="bold", y=0.98)
     fig.text(0.5, 0.86, "Pythia-70M · two clients · seed 29 · validation-selected checkpoints", ha="center")
     epochs = "; ".join(
-        f"{label}: epoch {final[name]['selected_epoch']} of {final[name]['completed_rounds']}"
-        for name, label, _ in VARIANTS
+        f"{label}: {final[name]['selected_epoch']}/{final[name]['completed_rounds']}" for name, label, _ in variants
     )
-    fig.text(0.5, 0.79, epochs, ha="center", fontsize=10)
+    fig.text(0.5, 0.79, "Selected/completed epochs — " + epochs, ha="center", fontsize=9)
     fig.text(
         0.07, 0.13, "Utility: 198 unseen extraction dossiers. Leakage: 10 secret members / 200 nonmembers.", fontsize=10
     )
@@ -75,10 +91,11 @@ def plot(rows, output):
 
 
 def plot_progress(rows, output):
+    variants = variants_for(rows)
     fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), sharey=True)
-    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.23, top=0.74, wspace=0.15)
+    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.23, top=0.68 if len(variants) > 2 else 0.74, wspace=0.15)
     for ax, attack in zip(axes, ("likelihood", "tra")):
-        for variant, label, color in VARIANTS:
+        for variant, label, color in variants:
             for site, style in (("site-1", "-"), ("site-2", "--")):
                 selected = sorted(
                     (
@@ -121,8 +138,11 @@ def plot_progress(rows, output):
 
 
 def main():
-    directory = Path(__file__).resolve().parent
-    with (directory / "audit-example.csv").open(newline="") as stream:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--csv", type=Path, default=Path(__file__).resolve().parent / "audit-example.csv")
+    args = parser.parse_args()
+    directory = args.csv.parent
+    with args.csv.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     plot(rows, directory / "audit-example.png")
     plot_progress(rows, directory / "audit-progress.png")

@@ -31,7 +31,11 @@ def main():
     parser.add_argument("--assets", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument(
-        "--trap-weight", type=float, choices=(0.0, 4.0), default=4.0, help="TRAP penalty weight; 0 uses CE only"
+        "--trap-weight",
+        type=float,
+        choices=(0.0, 0.5, 1.0, 2.0, 4.0),
+        default=4.0,
+        help="TRAP penalty weight; 0 uses CE only",
     )
     parser.add_argument("--rounds", type=int, default=ROUNDS, help="FedAvg rounds; use 2 for a short smoke run")
     args = parser.parse_args()

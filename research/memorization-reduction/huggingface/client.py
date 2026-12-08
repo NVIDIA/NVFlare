@@ -33,7 +33,7 @@ def main():
     parser.add_argument("--assets", required=True)
     parser.add_argument("--measurements", required=True)
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--trap-weight", type=float, choices=(0.0, 4.0), default=4.0)
+    parser.add_argument("--trap-weight", type=float, choices=(0.0, 0.5, 1.0, 2.0, 4.0), default=4.0)
     args = parser.parse_args()
     configure()
     flare.init()
