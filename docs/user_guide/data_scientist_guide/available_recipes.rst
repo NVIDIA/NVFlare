@@ -1296,7 +1296,7 @@ Add experiment tracking (MLflow, TensorBoard, W&B) to any recipe.
 Add Cross-Site Evaluation
 -------------------------
 
-Add cross-site evaluation to any training recipe.
+Add cross-site evaluation to supported training recipes.
 
 .. code-block:: python
 
@@ -1305,3 +1305,10 @@ Add cross-site evaluation to any training recipe.
     add_cross_site_evaluation(recipe)
     # or limit evaluation to selected clients
     add_cross_site_evaluation(recipe, participating_clients=["site-1", "site-3"])
+
+.. note::
+
+    Disk-backed aggregation does not support model locators or model inventory.
+    Both ``add_cross_site_evaluation()`` and ``add_final_global_evaluation()``
+    raise ``ValueError`` when PyTorch ``FedAvgRecipe`` or ``FedProxRecipe`` is
+    configured with ``enable_disk_aggregation=True``.
