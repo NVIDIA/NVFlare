@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import fnmatch
 import importlib.util
 import runpy
 from pathlib import Path
@@ -82,3 +83,42 @@ def test_legacy_release_flag_does_not_change_package_identity(setup_metadata, mo
     runpy.run_path(str(ROOT_DIR / "setup.py"))
 
     assert setup.call_args.kwargs["name"] == "nvflare"
+
+
+@pytest.mark.parametrize("platform", ("linux", "win32"))
+@pytest.mark.parametrize("source", ("versioneer.py", "nvflare/_version.py", "generated"))
+@pytest.mark.parametrize("tag_prefix", ("", "v"))
+@pytest.mark.parametrize("tag", ("2.10.0dev0", "2.9.1rc9", "2.9.0"))
+def test_versioneer_ignores_nearer_archive_tags(platform, source, tag_prefix, tag):
+    module = runpy.run_path(str(ROOT_DIR / ("versioneer.py" if source == "generated" else source)))
+    if source == "generated":
+        generated = module["LONG_VERSION_PY"]["git"] % {
+            "DOLLAR": "$",
+            "STYLE": "pep440",
+            "TAG_PREFIX": tag_prefix,
+            "PARENTDIR_PREFIX": "",
+            "VERSIONFILE_SOURCE": "nvflare/_version.py",
+        }
+        module = {}
+        exec(generated, module)
+
+    module["git_pieces_from_vcs"].__globals__["sys"] = SimpleNamespace(platform=platform)
+
+    def runner(commands, args, **kwargs):
+        if args[0] == "describe":
+            # Versioneer escapes the wildcard for Git on Windows.
+            pattern = args[args.index("--match") + 1].replace(r"\*", "*")
+            for candidate in (tag_prefix + "archive/pr5714/catalog-six-review", tag_prefix + tag):
+                if fnmatch.fnmatchcase(candidate, pattern):
+                    return f"{candidate}-156-gf914ea98f", 0
+            pytest.fail("Versioneer excluded the release tag")
+        if "--abbrev-ref" in args:
+            return "main", 0
+        if args[0] == "show":
+            return "2026-12-05 00:00:00 +0000", 0
+        return "f914ea98f", 0
+
+    pieces = module["git_pieces_from_vcs"](tag_prefix, str(ROOT_DIR), False, runner=runner)
+    assert pieces["error"] is None
+    assert pieces["closest-tag"] == tag
+    assert pieces["distance"] == 156

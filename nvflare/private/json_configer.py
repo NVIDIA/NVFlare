@@ -78,9 +78,11 @@ class JsonConfigurator(JsonObjectProcessor, ComponentBuilder):
         for f in config_files:
             data = ConfigService.load_config_dict(f)
             try:
-                augment(to_dict=config_data, from_dict=data, from_override_to=False)
+                err = augment(to_dict=config_data, from_dict=data, from_override_to=False)
             except Exception as e:
                 raise RuntimeError("Error processing config file {}: {}".format(f, secure_format_exception(e)))
+            if err:
+                raise RuntimeError(f"Error processing config file {f}: {err}")
 
         self.config_data = config_data
         self.config_ctx = self._make_config_ctx()
