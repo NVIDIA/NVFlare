@@ -33,9 +33,13 @@ class _Waiter(threading.Event):
     def __init__(self):
         super().__init__()
         self.result = None
+        self._result_lock = threading.Lock()
 
-    def set_result(self, rc: str, data: Any):
-        self.result = (rc, data)
+    def set_result(self, result):
+        with self._result_lock:
+            if self.result is None:
+                self.result = result
+                self.set()
 
 
 class ObjectRetriever(FLComponent, ABC):
@@ -209,9 +213,9 @@ class ObjectRetriever(FLComponent, ABC):
         except Exception as ex:
             self.log_error(fl_ctx, f"exception occurred during retrieval: {secure_format_exception(ex)}")
             rc = ReturnCode.EXECUTION_EXCEPTION
-
-        self.tx_table.pop(tx_id, None)
-        self.log_debug(fl_ctx, f"popped waiter for RTR {tx_id}")
+        finally:
+            self.tx_table.pop(tx_id, None)
+            self.log_debug(fl_ctx, f"popped waiter for RTR {tx_id}")
 
         if waiter.result:
             # If the waiter already got result, we return it.
@@ -235,8 +239,7 @@ class ObjectRetriever(FLComponent, ABC):
             self.log_error(fl_ctx, f"Exception when get_result: {secure_format_exception(ex)}")
             result = (ReturnCode.EXECUTION_EXCEPTION, None)
 
-        waiter.result = result
-        waiter.set()
+        waiter.set_result(result)
         self.log_info(fl_ctx, f"got result for RTR {tx_id}: {type(waiter.result)}")
 
     def _handle_request(self, topic, request: Shareable, fl_ctx: FLContext) -> Shareable:
