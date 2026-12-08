@@ -14,6 +14,7 @@
 
 import hashlib
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -26,6 +27,7 @@ from nvflare.fuel.f3.streaming.transfer_progress import TransferProgressState
 from nvflare.fuel.hci.client.api import AdminAPI
 from nvflare.fuel.hci.client.api_status import APIStatus
 from nvflare.fuel.hci.client.file_transfer import FileTransferModule
+from nvflare.fuel.hci.cmd_arg_utils import split_to_args
 from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import MetaKey, ProtoKey
 from nvflare.fuel.hci.server.binary_transfer import BinaryTransfer
@@ -473,11 +475,11 @@ def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
     assert not partial_file.exists()
 
 
-def test_pull_folder_failure_removes_transaction_directory(tmp_path):
+def test_pull_folder_failure_removes_only_its_own_transaction_directory(tmp_path):
     module = FileTransferModule(str(tmp_path), str(tmp_path))
-    tx_path = tmp_path / "job-1__tx-1"
-    tx_path.mkdir()
-    (tx_path / "previous-result").write_bytes(b"complete")
+    existing = tmp_path / "job-1__tx-1"
+    existing.mkdir()
+    (existing / "previous-result").write_bytes(b"complete")
     failure = {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "download failed"}
     api = MagicMock()
     api.server_execute.return_value = {
@@ -488,7 +490,16 @@ def test_pull_folder_failure_removes_transaction_directory(tmp_path):
             MetaKey.SOURCE_FQCN: "server",
         },
     }
-    api.do_command.return_value = failure
+
+    def fail_transfer(command):
+        _, _, local_tx_id, _, folder_name, _, _ = split_to_args(command)
+        tx_path = tmp_path / f"{folder_name}__{local_tx_id}"
+        assert tx_path.is_dir()
+        assert tx_path != existing
+        (tx_path / "partial-result").write_bytes(b"incomplete")
+        return failure
+
+    api.do_command.side_effect = fail_transfer
     command_entry = MagicMock()
     command_entry.full_command_name.return_value = "download_job"
     ctx = MagicMock()
@@ -496,7 +507,8 @@ def test_pull_folder_failure_removes_transaction_directory(tmp_path):
     ctx.get_api.return_value = api
 
     assert module.pull_folder(["pull_folder", "job-1"], ctx) == failure
-    assert not tx_path.exists()
+    assert list(tmp_path.iterdir()) == [existing]
+    assert (existing / "previous-result").read_bytes() == b"complete"
 
 
 @pytest.mark.parametrize("props", [None, {"outputs_only": True}])
@@ -557,7 +569,6 @@ def test_download_folder_adds_reply_meta_beside_the_file_list(monkeypatch, tmp_p
 
 def test_pull_folder_passes_the_servers_outputs_only_report_to_the_caller(tmp_path):
     module = FileTransferModule(str(tmp_path), str(tmp_path))
-    (tmp_path / "job-1__tx-1").mkdir()
     api = MagicMock()
     api.server_execute.return_value = {
         ProtoKey.STATUS: APIStatus.SUCCESS,
@@ -590,17 +601,11 @@ def test_pull_folder_unzips_a_mapped_archive_into_the_named_folder(tmp_path):
     import zipfile
 
     module = FileTransferModule(str(tmp_path), str(tmp_path))
-    tx_folder = tmp_path / "job-1__tx-1"
-    tx_folder.mkdir()
     archives = {
         "workspace.zip": {"log.txt": b"current log"},
         # a declared log is in both archives; the outputs archive's copy is from when the outputs were stored
         "outputs.zip": {"app_server/FL_global_model.pt": b"model", "log.txt": b"older log"},
     }
-    for name, members in archives.items():
-        with zipfile.ZipFile(tx_folder / name, "w") as z:
-            for member, data in members.items():
-                z.writestr(member, data)
     api = MagicMock()
     api.server_execute.return_value = {
         ProtoKey.STATUS: APIStatus.SUCCESS,
@@ -611,10 +616,16 @@ def test_pull_folder_unzips_a_mapped_archive_into_the_named_folder(tmp_path):
             MetaKey.UNZIP_INTO: {"outputs.zip": "workspace", "bad.zip": "../escape"},
         },
     }
-    api.do_command.side_effect = [
-        {ProtoKey.STATUS: APIStatus.SUCCESS, ProtoKey.APP_DATA: str(tx_folder / "outputs.zip")},
-        {ProtoKey.STATUS: APIStatus.SUCCESS, ProtoKey.APP_DATA: str(tx_folder / "workspace.zip")},
-    ]
+
+    def download(command):
+        _, _, local_tx_id, _, folder_name, name, *_ = split_to_args(command)
+        file_path = Path(module.download_dir).resolve() / f"{folder_name}__{local_tx_id}" / name
+        with zipfile.ZipFile(file_path, "w") as z:
+            for member, data in archives[name].items():
+                z.writestr(member, data)
+        return {ProtoKey.STATUS: APIStatus.SUCCESS, ProtoKey.APP_DATA: str(file_path)}
+
+    api.do_command.side_effect = download
     command_entry = MagicMock()
     command_entry.full_command_name.return_value = "download_job"
     ctx = MagicMock()
