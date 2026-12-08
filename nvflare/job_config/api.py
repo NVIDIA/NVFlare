@@ -739,7 +739,6 @@ class FedJob:
         threads: Optional[int] = None,
         gpu: Optional[str] = None,
         log_config: Optional[str] = None,
-        simulation_plan: Optional[str] = None,
     ):
         """Run the job with the simulator with the `workspace` using `clients` and `threads`.
         For end users.
@@ -751,35 +750,34 @@ class FedJob:
             threads: number of threads.
             gpu: gpu assignments for simulating clients, comma separated
             log_config: log config mode ('concise', 'progress', 'msg_only', 'full', 'verbose'), filepath, or level
-            simulation_plan: optional JSON execution plan for the simulator only.
 
         Returns:
         """
-        if clients:
-            self.clients = clients
         self._set_all_apps()
+        run_clients = clients or self.clients
 
-        if ALL_SITES in self.clients and not n_clients:
-            raise ValueError("Clients were not specified using to(). Please provide the number of clients to simulate.")
-        elif ALL_SITES in self.clients and n_clients:
+        if ALL_SITES in run_clients:
+            if not n_clients:
+                raise ValueError(
+                    "Clients were not specified using to(). Please provide the number of clients to simulate."
+                )
             check_positive_int("n_clients", n_clients)
-            self.clients = [f"site-{i}" for i in range(1, n_clients + 1)]
-        elif self.clients and n_clients:
+            run_clients = [f"site-{i}" for i in range(1, n_clients + 1)]
+        elif run_clients and n_clients:
             raise ValueError("You already specified clients using `to()`. Don't use `n_clients` in simulator_run.")
 
-        n_clients = len(self.clients)
+        n_clients = len(run_clients)
 
         if threads is None:
             threads = n_clients
 
         return self.job.simulator_run(
             workspace,
-            clients=",".join(self.clients),
+            clients=",".join(run_clients),
             n_clients=n_clients,
             threads=threads,
             gpu=gpu,
             log_config=log_config,
-            simulation_plan=simulation_plan,
         )
 
     def as_id(self, obj: Any) -> str:

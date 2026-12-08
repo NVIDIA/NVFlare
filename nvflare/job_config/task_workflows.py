@@ -17,7 +17,6 @@
 from nvflare.app_common.workflows.cross_site_eval import CrossSiteEval
 from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.app_common.workflows.scaffold import Scaffold
-from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
 from nvflare.app_common.workflows.scatter_and_gather_scaffold import ScatterAndGatherScaffold
 from nvflare.job_config.fed_app_config import ServerAppConfig
 
@@ -26,21 +25,9 @@ def validate_task_workflows(server_app: ServerAppConfig):
     """Reject the workflow configurations not yet integrated with task workers."""
     for workflow in server_app.workflows:
         controller = workflow.controller
-        aggregators = [getattr(controller, "aggregator", None)]
-        if isinstance(controller, ScatterAndGather):
-            # ScatterAndGather resolves its aggregator from the server components at startup.
-            aggregators.append(server_app.components.get(controller.aggregator_id))
-
         reason = None
         if isinstance(controller, (Scaffold, ScatterAndGatherScaffold)):
             reason = "client SCAFFOLD control variates are not restored between workers"
-        elif any(
-            base.__module__ == "nvflare.app_opt.pt.fedce" and base.__name__ == "FedCEModelAggregator"
-            for aggregator in aggregators
-            for base in type(aggregator).__mro__
-        ):
-            # Inspect class ancestry without importing the optional PyTorch dependency.
-            reason = "client FedCE previous-model and score-history state is not restored between workers"
         elif isinstance(controller, CrossSiteEval) or (
             isinstance(controller, CrossSiteModelEval) and controller._submit_model_task_name
         ):

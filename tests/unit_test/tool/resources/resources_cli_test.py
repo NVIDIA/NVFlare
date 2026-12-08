@@ -21,7 +21,7 @@ from unittest.mock import Mock
 import pytest
 
 from nvflare import cli
-from nvflare.fuel.flare_api.api_spec import AuthorizationError, JobNotDone
+from nvflare.fuel.flare_api.api_spec import AuthorizationError, InternalError, JobNotDone
 from nvflare.tool import cli_output, cli_schema, cli_session
 from nvflare.tool.resources import resources_cli, resources_output
 
@@ -106,11 +106,30 @@ def test_top_level_schema_needs_no_session(monkeypatch, capsys, prefix):
     assert schema["idempotent"] is True
     assert schema["streaming"] is False
     assert schema["output_modes"] == ["json"]
-    assert {"--job", "--study", "--site", "--kit-id", "--startup-kit"} <= {a["name"] for a in schema["args"]}
+    assert {"--job", "--study", "--site", "--since", "--until", "--kit-id", "--startup-kit"} <= {
+        a["name"] for a in schema["args"]
+    }
 
 
-@pytest.mark.parametrize("selection", [[], ["--site", "site-1"], ["--study", "s", "--site", "site-1"]])
-def test_top_level_json_selection_errors_are_envelopes(monkeypatch, capsys, selection):
+@pytest.mark.parametrize(
+    "selection,detail",
+    [
+        ([], "Select --job or --study."),
+        (["--site", "site-1"], "--site requires --job"),
+        (["--study", "s", "--site", "site-1"], "--site requires --job"),
+        (
+            ["--job", "job-1", "--study", "s", "--since", "2026-01-01"],
+            "Use --study STUDY_NAME without --job",
+        ),
+        (["--until", "2026-01-01"], "Use --study STUDY_NAME without --job"),
+        (["--study", "s", "--until", "2026-02-30"], "--until requires YYYY-MM-DD or a valid ISO timestamp"),
+        (
+            ["--study", "s", "--since", "2026-11-01", "--until", "2026-10-01"],
+            "--since must be earlier than --until",
+        ),
+    ],
+)
+def test_top_level_json_selection_errors_are_envelopes(monkeypatch, capsys, selection, detail):
 
     monkeypatch.setenv("NVFLARE_DEV", "1")
     monkeypatch.setattr(cli_output, "_output_format", "txt")
@@ -121,7 +140,9 @@ def test_top_level_json_selection_errors_are_envelopes(monkeypatch, capsys, sele
     with pytest.raises(SystemExit) as result:
         cli.run("nvflare")
     assert result.value.code == 4
-    assert json.loads(capsys.readouterr().out)["error_code"] == "INVALID_ARGS"
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["error_code"] == "INVALID_ARGS"
+    assert detail in envelope["message"]
 
 
 @pytest.mark.parametrize("selection", [["--job", "job-1", "--site", "site-1"], ["--study", "study-1"]])
@@ -152,6 +173,20 @@ def test_top_level_json_result_keeps_precision_and_selection(monkeypatch, capsys
         assert result["data"]["selection"] == {"study": "study-1"}
 
 
+def test_filtered_study_cli_forwards_bounds_and_labels_selection(monkeypatch, capsys):
+    start = "2026-10-01T00:00:00+00:00"
+    session = Mock()
+    selection = {"since": start, "time_scope": "whole_jobs_by_start_time"}
+    session.get_study_resources.return_value = {"selection": {"study_name": "s", **selection}}
+    monkeypatch.setattr(resources_cli, "_resources_session", lambda *a, **kw: nullcontext(session))
+    monkeypatch.setattr(
+        sys, "argv", ["nvflare", "resources", "--study", "s", "--since", "2026-10-01", "--format", "json"]
+    )
+    cli.run("nvflare")
+    session.get_study_resources.assert_called_once_with(since=start)
+    assert json.loads(capsys.readouterr().out)["data"]["selection"] == {"study": "s", **selection}
+
+
 def test_session_uses_shared_kit_timeout_study_and_closes(monkeypatch):
 
     args = argparse.Namespace(kit_id="admin", startup_kit=None)
@@ -171,8 +206,11 @@ def test_bare_human_command_shows_help_and_old_job_path_is_removed(monkeypatch, 
     monkeypatch.setattr(cli_output, "_output_format", "txt")
     monkeypatch.setattr(sys, "argv", ["nvflare", "resources"])
     cli.run("nvflare")
-    help_text = capsys.readouterr().out
+    help_text = " ".join(capsys.readouterr().out.split())
     assert "--job" in help_text
+    assert "Read finalized resource reports" in help_text
+    assert "nvflare job stats for running-job diagnostics" in help_text
+    assert "nvflare system resources for resources reported by site resource managers" in help_text
     assert "GPU counts use NVIDIA inventory" in help_text
     assert "CUDA_VISIBLE_DEVICES" in help_text
     monkeypatch.setattr(sys, "argv", ["nvflare", "job", "resources"])
@@ -187,9 +225,9 @@ def test_bare_human_command_shows_help_and_old_job_path_is_removed(monkeypatch, 
         (["--job", "job-1"], JobNotDone(), "JOB_NOT_FINALIZED", "has not been finalized", "Wait for job completion"),
         (
             ["--job", "job-1", "--study", "study-1", "--site", "site-2"],
-            RuntimeError("participant has no accepted resource report: site-2"),
+            InternalError("error: The selected site is not a participant in this job."),
             "RESOURCE_DATA_UNAVAILABLE",
-            "participant has no accepted resource report: site-2",
+            "The selected site is not a participant in this job.",
             "without --site to see which participants reported",
         ),
         (

@@ -26,7 +26,7 @@ import pytest
 from tests.process_test_utils import run_owned_process
 
 ROOT = Path(__file__).resolve().parents[3]
-EXAMPLES = ROOT / "examples/advanced/collab"
+EXAMPLE = ROOT / "examples/advanced/collab/fedbuff/numpy_async_reproducible"
 JOB = "collab_numpy_async_reproducible"
 
 
@@ -44,10 +44,14 @@ def _run_replay(tmp_path, workers):
     env["FL_LOG_LEVEL"] = "concise"
     env.pop("NVFLARE_HOME", None)
     env.pop("NVFLARE_SIMULATOR_WORKSPACE_ROOT", None)
+    # Launch from a folder with its own job.py and model.py, which must not shadow the example's components.
+    launch_dir = tmp_path / f"launch-{workers}"
+    launch_dir.mkdir()
+    for name in ("job.py", "model.py"):
+        (launch_dir / name).write_text("raise ImportError('shadowing module from the launch folder')\n")
     command = [
         sys.executable,
-        "-m",
-        "numpy_async_reproducible.job",
+        str(EXAMPLE / "job.py"),
         "--num-clients",
         str(workers),
         "--run-seed",
@@ -56,7 +60,7 @@ def _run_replay(tmp_path, workers):
         str(workspace),
     ]
     try:
-        result = run_owned_process(command, cwd=EXAMPLES, env=env, timeout=180)
+        result = run_owned_process(command, cwd=launch_dir, env=env, timeout=180)
     except subprocess.TimeoutExpired as exc:
         pytest.fail(f"Replay with {workers} workers timed out:\n{exc.output[-12000:]}\n{exc.stderr[-12000:]}")
     output = result.stdout + result.stderr

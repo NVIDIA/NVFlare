@@ -24,10 +24,11 @@ from nvflare.private.fed.resource_stats.measurements import sum_job_totals
 _GIB = 2**30
 _HOUR = 3600
 _MISSING = "—"
+_CAPACITY_EXPLANATION = "Each execution contributes its visible capacity multiplied by its duration."
 
 _MEASUREMENT_LABELS = {
     "resource_time": "capacity-time",
-    "cpu_consumed": "CPU time used",
+    "cpu_consumed": "CPU work",
     "message_traffic": "message traffic",
 }
 
@@ -52,7 +53,7 @@ def _terminal_label(value: str) -> str:
     return "".join(escaped)
 
 
-def _number(value, divisor=1) -> str:
+def _number(value, divisor=1, *, decimals=2) -> str:
     if value is None:
         return _MISSING
     try:
@@ -61,14 +62,19 @@ def _number(value, divisor=1) -> str:
         return _MISSING
     if not math.isfinite(amount):
         return _MISSING
-    if value > 0 and amount < 0.01:
-        return "<0.01"
-    return f"{amount:.2f}".rstrip("0").rstrip(".")
+    minimum = 10**-decimals
+    if value > 0 and amount < minimum:
+        return f"<{minimum:g}"
+    formatted = f"{amount:.{decimals}f}"
+    return formatted.rstrip("0").rstrip(".") if decimals else formatted
 
 
 def _duration(value) -> str:
     if value is None:
         return _MISSING
+    if 0 < value < 1:
+        milliseconds = _milliseconds(value)
+        return "1s" if milliseconds == "1000" else _with_unit(milliseconds, "ms")
     seconds = int(value)
     hours, seconds = divmod(seconds, 3600)
     minutes, seconds = divmod(seconds, 60)
@@ -107,19 +113,49 @@ def _capacity_row(value: dict) -> list[str]:
     ]
 
 
-def _cpu_used(value: dict) -> str:
-    consumed = value.get("resource_utilization", {}).get("cpu_consumed", {})
-    return _marked(_average(consumed.get("cpu_seconds"), value.get("duration_seconds")), consumed.get("status"))
+def _with_unit(value: str, unit: str) -> str:
+    return value if value == _MISSING else f"{value} {unit}"
 
 
-def _quantity(label: str, value: str, unit: str) -> str:
-    return f"{label} {value}" if value == _MISSING else f"{label} {value} {unit}"
+def _milliseconds(seconds) -> str:
+    return _number(seconds, 0.001, decimals=0 if seconds >= 0.001 else 2)
+
+
+def _cpu_work(seconds) -> str:
+    if seconds is None:
+        return _MISSING
+    if 0 < seconds < 1:
+        milliseconds = _milliseconds(seconds)
+        return "1 core-s" if milliseconds == "1000" else _with_unit(milliseconds, "core-ms")
+    if round(seconds, 2) >= _HOUR:
+        return _with_unit(_number(seconds, _HOUR), "core-h")
+    return _with_unit(_number(seconds), "core-s")
+
+
+def _payload_size(size) -> str:
+    if size is None:
+        return _MISSING
+    if size < 1024:
+        return f"{size} B"
+    for divisor, unit in ((2**10, "KiB"), (2**20, "MiB")):
+        if size < divisor * 1024 and round(size / divisor, 1) < 1024:
+            return _with_unit(_number(size, divisor, decimals=1), unit)
+    return _with_unit(_number(size, _GIB, decimals=1), "GiB")
 
 
 def _table(headers: list[str], rows: list[list[str]]) -> list[str]:
     values = [headers] + [[str(value) for value in row] for row in rows]
     widths = [max(len(row[index]) for row in values) for index in range(len(headers))]
     return ["  ".join(value.ljust(widths[index]) for index, value in enumerate(row)).rstrip() for row in values]
+
+
+def _measurement_gaps(value: dict) -> list[str]:
+    gaps = []
+    for field, label in _MEASUREMENT_LABELS.items():
+        status = _measurement(value, field).get("status", "reported")
+        if status != "reported":
+            gaps.append(f"{label} {'incomplete' if status == 'partial' else 'unavailable'}")
+    return gaps
 
 
 def _data_gaps(participants: list[dict]) -> list[str]:
@@ -129,28 +165,22 @@ def _data_gaps(participants: list[dict]) -> list[str]:
         if "status" in entry:
             lines.append(f"  {name}: {entry['status']} report")
             continue
-        gaps = []
+        gaps = _measurement_gaps(entry)
         if "duration_seconds" not in entry:
-            gaps.append("measurement duration unavailable")
-        for field, label in _MEASUREMENT_LABELS.items():
-            value = _measurement(entry, field)
-            status = value.get("status", "reported")
-            if status == "reported":
-                continue
-            gaps.append(f"{label} {'incomplete' if status == 'partial' else 'unavailable'}")
+            gaps.insert(0, "measurement duration unavailable")
         if gaps:
             lines.append(f"  {name}: " + "; ".join(gaps))
     return lines
 
 
-def _total_resource_quantities(totals: dict) -> list[str]:
+def _capacity_quantities(totals: dict) -> list[str]:
     status = totals["resource_time"].get("status", "reported")
     return [
-        _quantity(label, _marked(_capacity_time(totals, resource), status), unit)
+        f"{label} {_with_unit(_marked(_capacity_time(totals, resource), status), unit)}"
         for label, resource, unit in (
-            ("CPU visible", "cpu", "core-h"),
-            ("Memory visible", "memory", "GiB-h"),
-            ("GPUs available", "gpu", "GPU-h"),
+            ("CPU", "cpu", "core-h"),
+            ("RAM", "memory", "GiB-h"),
+            ("GPU", "gpu", "GPU-h"),
         )
     ]
 
@@ -158,49 +188,42 @@ def _total_resource_quantities(totals: dict) -> list[str]:
 def _utilization_row(value: dict, show_message_traffic: bool, *, average_cpu=False) -> list[str]:
     utilization = value.get("resource_utilization", {})
     consumed = utilization.get("cpu_consumed", {})
-    row = [
-        (
-            _cpu_used(value)
-            if average_cpu
-            else _marked(_number(consumed.get("cpu_seconds"), _HOUR), consumed.get("status"))
-        )
-    ]
+    seconds = consumed.get("cpu_seconds")
+    status = consumed.get("status")
+    row = [_marked(_cpu_work(seconds), status)]
+    if average_cpu:
+        row.append(_marked(_average(seconds, value.get("duration_seconds")), status))
     if show_message_traffic:
         traffic = utilization.get("message_traffic", {})
         row.extend(
-            _marked(_number(traffic.get(field), _GIB), traffic.get("status"))
+            _marked(_payload_size(traffic.get(field)), traffic.get("status"))
             for field in ("sent_bytes", "received_bytes")
         )
     return row
 
 
-def _total_other_quantities(totals: dict, show_message_traffic: bool) -> list[str]:
-    labels = [("CPU time used", "core-h")]
-    if show_message_traffic:
-        labels.extend([("Payload sent", "GiB"), ("Payload received", "GiB")])
-    return [
-        _quantity(label, value, unit)
-        for (label, unit), value in zip(labels, _utilization_row(totals, show_message_traffic))
-    ]
+def _work_and_traffic_quantities(totals: dict, show_message_traffic: bool) -> list[str]:
+    labels = ("CPU work", "Payload sent", "Payload received")
+    return [f"{label} {value}" for label, value in zip(labels, _utilization_row(totals, show_message_traffic))]
 
 
 def _totals_lines(totals, show_message_traffic):
     return [
         "",
-        "Recorded capacity-time totals",
-        "  " + " | ".join(_total_resource_quantities(totals)),
+        "Visible capacity over time totals",
+        "  " + " | ".join(_capacity_quantities(totals)),
         "",
-        "Recorded resource utilization totals",
-        "  " + " | ".join(_total_other_quantities(totals, show_message_traffic)),
+        "Recorded CPU work and payload traffic totals",
+        "  " + " | ".join(_work_and_traffic_quantities(totals, show_message_traffic)),
     ]
 
 
 def _startup_capacity(participant: dict) -> list[str]:
     capacity = participant.get("resource_capacity", {})
     return [
-        _quantity("CPU:", _number(capacity.get("cpu", {}).get("units")), "visible units"),
-        _quantity("RAM:", _number(capacity.get("memory", {}).get("bytes"), _GIB), "GiB"),
-        _quantity("GPU:", str(capacity.get("gpu", {}).get("count", _MISSING)), "GPUs"),
+        f"CPU: {_with_unit(_number(capacity.get('cpu', {}).get('units')), 'visible units')}",
+        f"RAM: {_with_unit(_number(capacity.get('memory', {}).get('bytes'), _GIB), 'GiB')}",
+        f"GPU: {_with_unit(str(capacity.get('gpu', {}).get('count', _MISSING)), 'GPUs')}",
     ]
 
 
@@ -216,8 +239,8 @@ def render_job_resources(summary: dict, participant: dict | None = None, *, job_
     lines = [f"Recorded resources for {title}."]
     coverage = f"Participants with data: {accepted}/{len(participants)}"
     if selected:
-        coverage += f" | showing {selected}"
-    lines.extend([coverage, "", "Recorded capacity-time per participant"])
+        coverage = f"Job coverage: {accepted}/{len(participants)} participants reported | showing {selected}"
+    lines.extend([coverage, "", "Visible capacity over time per participant", _CAPACITY_EXPLANATION])
 
     rows = []
     for entry in visible_entries:
@@ -225,16 +248,16 @@ def render_job_resources(summary: dict, participant: dict | None = None, *, job_
         rows.append([entry["participant_name"], *metrics])
     metric_headers = ["TIME", "CPU VISIBLE core-h", "MEM VISIBLE GiB-h", "GPU-h"]
     lines.extend(_table(["SITE", *metric_headers], rows))
-    other_headers = ["SITE", "AVG CPU USED (cores)"]
+    other_headers = ["SITE", "CPU WORK", "AVG CORES"]
     if show_message_traffic:
-        other_headers.extend(["PAYLOAD SENT GiB", "PAYLOAD RECEIVED GiB"])
+        other_headers.extend(["PAYLOAD SENT", "PAYLOAD RECEIVED"])
     other_rows = []
     for entry in visible_entries:
         values = _utilization_row(entry if ("status" not in entry) else {}, show_message_traffic, average_cpu=True)
         other_rows.append([entry["participant_name"], *values])
-    lines.extend(["", "Recorded resource utilization per participant", *_table(other_headers, other_rows)])
-    job_totals = sum_job_totals(visible_entries)
-    lines.extend(_totals_lines(job_totals, show_message_traffic))
+    lines.extend(["", "Recorded CPU work and payload traffic per participant", *_table(other_headers, other_rows)])
+    if not selected:
+        lines.extend(_totals_lines(sum_job_totals(participants), show_message_traffic))
     gaps = _data_gaps(visible_entries)
     if gaps:
         lines.extend(["", "Data gaps:", *gaps])
@@ -251,61 +274,46 @@ def render_study_resources(summary: dict) -> str:
     coverage = summary["coverage"]
     lines = [
         f"Resources recorded for finalized jobs in study {summary['selection']['study_name']}.",
-        f"Jobs: {coverage['selected_jobs']} found | {coverage['included_jobs']} with resource data | "
-        f"{coverage['unavailable_jobs']} without | {coverage['nonterminal_jobs']} not finalized (excluded)",
+        f"Jobs: {coverage['selected_jobs']} found | {coverage['included_jobs']} with data | "
+        f"{coverage['unavailable_jobs']} without data | {coverage['nonterminal_jobs']} not finalized",
+        "",
+        "Visible capacity over time",
+        _CAPACITY_EXPLANATION,
         "",
     ]
+    jobs = summary["jobs"]
     show_message_traffic = any(
         job["resource_data"] == "included" and "sent_bytes" in _measurement(job["totals"], "message_traffic")
-        for job in summary["jobs"]
+        for job in jobs
     )
-    capacity_rows, utilization_rows = [], []
-    gaps = []
-    for job in sorted(summary["jobs"], key=lambda job: job["job_id"]):
-        if job["resource_data"] == "included":
-            totals = job["totals"]
-            resource_time = totals["resource_time"]
-            status = resource_time.get("status", "reported")
-            capacity = [_marked(_capacity_time(totals, resource), status) for resource in ("gpu", "cpu", "memory")]
-            utilization = _utilization_row(totals, show_message_traffic)
-            incomplete = [
-                f"{label} {'incomplete' if _measurement(totals, field).get('status', 'reported') == 'partial' else 'unavailable'}"
-                for field, label in _MEASUREMENT_LABELS.items()
-                if _measurement(totals, field).get("status", "reported") != "reported"
-            ]
-            if incomplete:
-                gaps.append(f"  {job['job_id']}: " + ", ".join(incomplete))
-        else:
-            capacity = [_MISSING] * 3
-            utilization = [_MISSING] * (1 + 2 * int(show_message_traffic))
+    for job in sorted(jobs, key=lambda job: job["job_id"]):
+        lines.append(f"{job['job_id']}  {_terminal_label(job['job_name'])}  [{job['job_status']}]")
+        if job["resource_data"] != "included":
             reason = (
                 "no valid resource summary" if job["resource_data"] == "unavailable" else "not finalized (excluded)"
             )
-            gaps.append(f"  {job['job_id']}: {reason}")
-        identity = [job["job_id"], _terminal_label(job["job_name"]), job["job_status"]]
-        capacity_rows.append([*identity, *capacity])
-        utilization_rows.append([*identity, *utilization])
-    identity_headers = ["JOB ID", "NAME", "JOB STATUS"]
-    usage_headers = ["CPU USED core-h"]
-    if show_message_traffic:
-        usage_headers.extend(["PAYLOAD SENT GiB", "PAYLOAD RECEIVED GiB"])
-    lines.extend(
-        [
-            "Recorded resource capacity-time per job",
-            *_table([*identity_headers, "GPU-h", "CPU VISIBLE core-h", "MEM VISIBLE GiB-h"], capacity_rows),
-            "",
-            "Recorded resource utilization per job",
-            *_table([*identity_headers, *usage_headers], utilization_rows),
-        ]
-    )
-    if any(job["resource_data"] == "included" for job in summary["jobs"]):
+            lines.append(f"  {_MISSING} {reason}")
+            continue
+        totals = job["totals"]
+        lines.append("  Visible: " + " | ".join(_capacity_quantities(totals)))
+        lines.append("  " + " | ".join(_work_and_traffic_quantities(totals, show_message_traffic)))
+        gaps = _measurement_gaps(totals)
+        if gaps:
+            lines.append("  Data gaps: " + ", ".join(gaps))
+    if coverage["included_jobs"]:
         totals = summary["totals"]
         lines.extend(_totals_lines(totals, "sent_bytes" in _measurement(totals, "message_traffic")))
     else:
-        lines.extend(["", "Recorded capacity-time totals", "  No jobs with resource data"])
-    if gaps:
-        lines.extend(["", "Data gaps:", *gaps])
+        lines.extend(["", "Visible capacity over time totals", "  No jobs with resource data"])
     show_legend = any("*" in line or _MISSING in line for line in lines)
     if show_legend:
         lines.extend(["", "* = incomplete; — = unavailable."])
+    selection = summary["selection"]
+    if "since" in selection or "until" in selection:
+        period = []
+        if "since" in selection:
+            period.append(f"at or after {selection['since']}")
+        if "until" in selection:
+            period.append(f"before {selection['until']}")
+        lines.insert(1, f"Whole-job totals for jobs started {' and '.join(period)}.")
     return "\n".join(lines)

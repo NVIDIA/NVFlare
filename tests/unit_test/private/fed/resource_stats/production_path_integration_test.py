@@ -29,6 +29,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
@@ -146,7 +147,11 @@ def test_authenticated_report_to_workspace_query_and_human_output(tmp_path):
     registered_client = MagicMock()
     registered_client.name = participant_name
     server.client_manager.clients = {"token-1": registered_client}
-    server.engine = SimpleNamespace(job_runner=job_runner)
+    server.engine = SimpleNamespace(
+        job_runner=job_runner, lock=threading.Lock(), run_processes={}, exception_run_processes={}
+    )
+    context_manager = FLContextManager(engine=server.engine)
+    server.engine.new_context = context_manager.new_context
     request = new_cell_message(
         {
             CellMessageHeaderKeys.TOKEN: "token-1",

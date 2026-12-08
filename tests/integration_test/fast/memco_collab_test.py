@@ -19,6 +19,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
+import pytest
+
 from tests.process_test_utils import run_owned_process
 
 
@@ -57,6 +59,8 @@ class ModelFixture(BaseHTTPRequestHandler):
 
 
 def test_sequential_handoff_and_frozen_cross_site_evaluation(tmp_path):
+    pytest.importorskip("pyperplan", reason="MemCo simulator requires research/memco/requirements.txt")
+    pytest.importorskip("openai", reason="MemCo simulator requires research/memco/requirements.txt")
     root = Path(__file__).resolve().parents[3]
     env = os.environ.copy()
     env.pop("NVFLARE_SIMULATOR_WORKSPACE_ROOT", None)

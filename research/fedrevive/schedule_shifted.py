@@ -20,7 +20,7 @@ from pathlib import Path
 
 from schedule_standard import plan_parser, sample_paper_delay, write_plan
 
-from nvflare.apis.simulation_plan import PHASES
+from nvflare.collab.fedbuff.simulation_plan import PHASES
 
 
 def lognormal_training_sampler(sigma):

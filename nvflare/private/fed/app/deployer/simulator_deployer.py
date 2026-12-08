@@ -143,9 +143,11 @@ class SimulatorDeployer(ServerDeployer):
             with open(resources) as file:
                 try:
                     data = json.load(file)
-                    augment(to_dict=client_config, from_dict=data, from_override_to=False)
+                    err = augment(to_dict=client_config, from_dict=data, from_override_to=False)
                 except Exception as e:
                     raise RuntimeError(f"Error processing config file {resources}: {secure_format_exception(e)}")
+                if err:
+                    raise RuntimeError(f"Error processing config file {resources}: {err}")
 
         client_block = client_config["client"]
         # Mirror FLClientStarterConfiger: project a site_config from merged

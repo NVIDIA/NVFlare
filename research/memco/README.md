@@ -92,13 +92,14 @@ through these files. Paths are relative to `$workspace/memco-pddl/`.
 | Why was that hint available? | `server/simulate_job/report.json` | Find the key in `decisions` to see the counts of supporting and contradicting episodes and the Wilson bound. Accepted records appear in `shared`. |
 | Which experiences supported it? | `site-1/simulate_job/training.json` | Find the key in `ledger` to see which episodes supported or contradicted the record. Inspect their action traces in `episodes`. |
 
-Offline integration tests use a loopback model fixture and a real NVFlare simulator, not live credentials:
+To run the four unit tests and the two-client simulator test explicitly, install the example
+dependencies and use the command below. The simulator uses a loopback model fixture, not live credentials.
 
 ```bash
-python -m pip install pytest
+python -m pip install pytest -r research/memco/requirements.txt
 python -m pytest -q tests/unit_test/research/memco_memory_test.py tests/integration_test/fast/memco_collab_test.py
 ```
 
 **Citation:** Xinting Liao, Siyan Liu, Rabab K. Ward, Holger R. Roth and Xiaoxiao Li.
 [MemCo: Memory-Centric Collaboration for Generalizing LLM Agents to Unseen Environments](https://arxiv.org/abs/2610.07376),
-arXiv:2610.07376 (2026). Code: [Apache 2.0](../../LICENSE). Bundled PDDLGym assets: [MIT notice](./pddl/LICENSE.pddlgym).
+arXiv:2610.07376 (2026). Code: [Apache 2.0](../../LICENSE). Bundled Gripper and Blockworld PDDL assets: [PDDLGym MIT notice](../../3rdParty/pddlgym.LICENSE.txt).

@@ -27,8 +27,9 @@ and communication outside CellNet are also outside this measurement.
 Read the output
 ===============
 
-``PAYLOAD SENT GiB`` and ``PAYLOAD RECEIVED GiB`` show the two directions
-independently. Inspect them with:
+``PAYLOAD SENT`` and ``PAYLOAD RECEIVED`` show the two directions independently.
+Each value uses B, KiB, MiB, or GiB according to its size. If rounding reaches
+the next unit, the CLI uses that unit. JSON reports keep the exact byte counts.
 
 .. code-block:: shell
 
@@ -49,9 +50,8 @@ A participant stores both counters:
      "issues": []
    }
 
-This participant sent 1 GiB and received 0.5 GiB during collection.
-A successful zero counter is written as ``0``. Missing observations are
-not assumed to be zero.
+The CLI shows this participant's payload as ``1 GiB`` sent and ``512 MiB`` received.
+In the payload columns, ``0 B`` means a measured zero and ``—`` means unavailable.
 
 Job and study views sum each direction separately. Do not add sent and
 received totals to estimate unique transferred data: a transfer can appear

@@ -116,6 +116,8 @@ class CollabExecutor(Executor, CollabAdaptor):
             self._shutdown_call_executors()
 
     def _shutdown_call_executors(self):
+        if self.client_app is not None:
+            self.client_app._close_delivery()
         try:
             self.inbound_executor.shutdown(wait=True, cancel_futures=True)
         finally:

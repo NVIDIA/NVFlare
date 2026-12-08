@@ -303,7 +303,7 @@ def test_secure_relay_startup_connects_reconnect_monitor_and_auth_filters(tmp_pa
     monkeypatch.setattr(relay_module, "CellnetMonitor", stopped_monitor)
     monkeypatch.setattr(relay_module, "configure_logging", lambda workspace: None)
     monkeypatch.setattr(relay_module.ConfigService, "initialize", lambda **kwargs: None)
-    monkeypatch.setattr(relay_module, "search_file", lambda *args: "rootCA.pem")
+    (startup / "rootCA.pem").write_text("inert")
     monkeypatch.setattr(relay_module, "enhance_credential_info", lambda credentials: None)
     monkeypatch.setattr(relay_module, "Cell", lambda **kwargs: cell)
     monkeypatch.setattr(relay_module, "NetAgent", lambda *args, **kwargs: None)

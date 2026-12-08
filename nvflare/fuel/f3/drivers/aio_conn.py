@@ -13,6 +13,7 @@
 # limitations under the License.
 import logging
 from asyncio import CancelledError, IncompleteReadError, StreamReader, StreamWriter
+from concurrent.futures import Future
 
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.connection import BytesAlike, Connection
@@ -49,13 +50,35 @@ class AioConnection(Connection):
     def close(self):
         self.aio_ctx.get_event_loop().call_soon_threadsafe(self._close)
 
+    def force_close(self):
+        """Return a future reporting the abort outcome from the transport loop."""
+        completion = Future()
+
+        def abort():
+            if not completion.set_running_or_notify_cancel():
+                return
+            try:
+                self._force_close()
+            except Exception as ex:
+                completion.set_exception(ex)
+            else:
+                completion.set_result(None)
+
+        self.aio_ctx.get_event_loop().call_soon_threadsafe(abort)
+        return completion
+
+    def _force_close(self):
+        if not self.writer:
+            return
+        self.writer.transport.abort()
+        self.closing = True
+
     def _close(self):
         # A graceful close can wait forever for a peer that stopped reading.
         # During driver shutdown, discard queued writes so its connection
         # handlers and listener can finish without depending on that peer.
         if self.writer and self.connector.driver.is_stopping():
-            self.closing = True
-            self.writer.transport.abort()
+            self._force_close()
             return
 
         if self.closing:
@@ -100,7 +123,7 @@ class AioConnection(Connection):
 
     async def _async_read_frame(self):
 
-        prefix_buf = await self.reader.readexactly(PREFIX_LEN)
+        prefix_buf = await self._read_with_progress(PREFIX_LEN)
         prefix = Prefix.from_bytes(prefix_buf)
 
         # Prefix only message
@@ -113,9 +136,18 @@ class AioConnection(Connection):
         if prefix.length > MAX_FRAME_SIZE:
             raise CommError(CommError.BAD_DATA, f"Frame exceeds limit ({prefix.length} > {MAX_FRAME_SIZE}")
 
-        remaining = await self.reader.readexactly(prefix.length - PREFIX_LEN)
-
+        remaining = await self._read_with_progress(prefix.length - PREFIX_LEN)
         return prefix_buf + remaining
+
+    async def _read_with_progress(self, length: int) -> bytes:
+        data = bytearray()
+        while len(data) < length:
+            chunk = await self.reader.read(length - len(data))
+            if not chunk:
+                raise IncompleteReadError(bytes(data), length)
+            data.extend(chunk)
+            self.report_receive_progress()
+        return bytes(data)
 
     def _get_aio_properties(self) -> dict:
 

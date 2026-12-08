@@ -33,7 +33,7 @@ from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 from nvflare.private.fed.client import fed_client_base, upgrade
 from nvflare.private.fed.client.fed_client_base import FederatedClientBase
-from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup
+from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, wait_for
 
 _SITE_ARGS = {
     SecureTrainConst.SSL_ROOT_CERT: "rootCA.pem",
@@ -302,7 +302,11 @@ def test_upgrade_probe_through_relay(monkeypatch, probe_credentials, security, u
                 executor.submit(upgrade.wait_for_server, **probe_args, timeout=1).result(timeout=5)
             finally:
                 signal.trigger(True)
-        assert relay.find_endpoint("relay-a.site-1.upgrade-probe") is not None
+        wait_for(
+            lambda: relay.find_endpoint("relay-a.site-1.upgrade-probe"),
+            timeout=5,
+            message="relay did not see the probe",
+        )
         assert relay.find_endpoint("relay-a.site-1") is None
     finally:
         # Async listener teardown also needs writers already removed from the connection registry.
