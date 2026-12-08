@@ -25,7 +25,7 @@ _GPU_COUNT_ALIAS = "num_gpus"
 _CAPACITY_MAX_VALUES = {PropKey.NUM_GPUS: 255, PropKey.GPU_MEM: 2**31 - 1}
 
 
-def _normalize_client_capacity(capacity):
+def _normalize_client_capacity(capacity, *, ignore_unknown=False):
     if not isinstance(capacity, dict):
         raise ValueError("Capacity must be a JSON object.")
 
@@ -34,6 +34,8 @@ def _normalize_client_capacity(capacity):
         key = PropKey.NUM_GPUS if name == _GPU_COUNT_ALIAS else name
         maximum = _CAPACITY_MAX_VALUES.get(key)
         if maximum is None:
+            if ignore_unknown:
+                continue
             raise ValueError("Capacity supports only num_of_gpus (or num_gpus) and mem_per_gpu_in_GiB.")
         if type(value) is not int or not 0 <= value <= maximum:
             raise ValueError(f"{key} must be an integer from 0 to {maximum}.")
@@ -64,6 +66,6 @@ def load_client_capacity(stored):
     try:
         if len(stored.encode("utf-8")) > MAX_CAPACITY_BYTES:
             return {}
-        return _normalize_client_capacity(json.loads(stored))
+        return _normalize_client_capacity(json.loads(stored), ignore_unknown=True)
     except (ValueError, RecursionError):
         return {}

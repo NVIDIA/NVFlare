@@ -211,7 +211,9 @@ class TestClientPropsRejection:
             legacy_client = db.session.get(Client, client_id)
             legacy_client.props = legacy_props
             legacy_client.capacity = (
-                "invalid capacity" if malformed_capacity else json.dumps({"num_gpus": 2, "mem_per_gpu_in_GiB": 16})
+                "invalid capacity"
+                if malformed_capacity
+                else json.dumps({"num_gpus": 2, "mem_per_gpu_in_GiB": 16, "legacy_label": "GPU node"})
             )
             legacy_client.approval_state = 200
             db.session.commit()
