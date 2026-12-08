@@ -361,6 +361,7 @@ class K8sJobHandle(JobHandleSpec):
         self._pod_cleanup_complete = False
         self._credential_delete_sent = False
         self._credential_pending_logged = False
+        self._missing_pod_logged = False
         self._create_absence_deadline = None
         self._resources_released = False
         self._delete_sent = False
@@ -375,8 +376,13 @@ class K8sJobHandle(JobHandleSpec):
         self.python_path = python_path
         self.pod_manifest = build_pod_manifest(job_config, python_path, pod_manifest_template)
         self._launch_id = uuid.uuid4().hex
-        self.pod_manifest["metadata"].setdefault("annotations", {})[_CJ_LAUNCH_ANNOTATION] = self._launch_id
-        finalizers = self.pod_manifest["metadata"].setdefault("finalizers", [])
+        metadata = self.pod_manifest["metadata"]
+        if metadata.get("annotations") is None:
+            metadata["annotations"] = {}
+        metadata["annotations"][_CJ_LAUNCH_ANNOTATION] = self._launch_id
+        if metadata.get("finalizers") is None:
+            metadata["finalizers"] = []
+        finalizers = metadata["finalizers"]
         if CJ_SETTLEMENT_FINALIZER not in finalizers:
             finalizers.append(CJ_SETTLEMENT_FINALIZER)
         self._job_container_name = job_config.get("container_name", "nvflare_job")
@@ -696,6 +702,8 @@ class K8sJobHandle(JobHandleSpec):
                     self.task_owner.attach_cj(self.pod_name, uid)
                 self.pod_uid = uid
                 self._create_absence_deadline = None
+                if CJ_SETTLEMENT_FINALIZER not in (getattr(metadata, "finalizers", None) or []):
+                    self._terminate_for_exception("admission removed the CJ settlement finalizer", deadline)
             elif (
                 isinstance(uid, str)
                 and uid
@@ -737,6 +745,13 @@ class K8sJobHandle(JobHandleSpec):
                 self._launch_id,
             )
         if not self._shutdown_confirmed:
+            if self.pod_uid is not None and not self._missing_pod_logged:
+                self.logger.warning(
+                    "job %s: Pod record is missing before shutdown was observed; "
+                    "cleanup remains pending; operator runtime inspection is required",
+                    self.job_id,
+                )
+                self._missing_pod_logged = True
             return
         if self.terminal_state is None:
             self.terminal_state = JobState.TERMINATED
@@ -1446,6 +1461,9 @@ class K8sJobLauncher(JobLauncherSpec):
                 job_handle.task_owner.attach_cj(pod_name, created_pod.metadata.uid)
             if credential_secret_name:
                 self._own_credential_secret(credential_secret_name, pod_name, created_pod)
+            if CJ_SETTLEMENT_FINALIZER not in (getattr(created_pod.metadata, "finalizers", None) or []):
+                self.logger.error("job %s: admission removed the CJ settlement finalizer", job_id)
+                raise RuntimeError("admission removed the CJ settlement finalizer")
         except Exception as e:
             # A transport/5xx error can hide a successful create. Retain its
             # owner while observing within a bounded create reconciliation window.
@@ -1461,7 +1479,10 @@ class K8sJobLauncher(JobLauncherSpec):
                     job_handle._create_absence_deadline = time.monotonic() + CREATE_RECONCILIATION_TIMEOUT
                 publish_job_handle(job_handle, fl_ctx)
                 job_handle.terminate()
-                self.logger.warning("job %s: Pod creation outcome uncertain; cleanup remains owned", job_id)
+                if created_pod is None:
+                    self.logger.warning("job %s: Pod creation outcome uncertain; cleanup remains owned", job_id)
+                else:
+                    self.logger.warning("job %s: Pod launch failed after admission; cleanup remains owned", job_id)
                 return job_handle
             if "job_handle" in locals():
                 if creating_credentials and rejected:

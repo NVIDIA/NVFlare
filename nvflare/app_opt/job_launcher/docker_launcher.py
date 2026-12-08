@@ -109,6 +109,7 @@ class DockerStatus:
 
 TERMINAL_STATUSES = {DockerStatus.EXITED, DockerStatus.DEAD}
 _CONTAINER_REMOVAL_TIMEOUT = 30
+_COMPLETION_OBSERVATION_TIMEOUT = 60.0
 # Docker tmpfs mounts are commonly owned by root; use sticky world-writable mode so the
 # non-root job-container user can initialize ephemeral top-level workspace directories.
 _WORKSPACE_TMPFS_MODE = 0o1777
@@ -498,22 +499,37 @@ class DockerJobHandle(JobHandleSpec):
         return JobReturnCode.UNKNOWN
 
     def wait(self):
-        """Block until the container reaches a terminal state."""
+        """Observe completion, yielding to parent reconciliation during uncertainty.
+
+        Each attempt is bounded by the observation window plus an in-flight
+        Docker request's configured timeout. Healthy execution renews the window.
+        """
+        deadline = time.monotonic() + _COMPLETION_OBSERVATION_TIMEOUT
         while True:
             if self._get_terminal_state() is not None:
                 return
-            if self._exit_watcher is not None and not self._exit_watch_done.is_set():
-                self._exit_watch_done.wait(timeout=1)
-                continue
             container = self._get_container()
-            if container is None:
-                time.sleep(1)
-                continue
-            if container.status in TERMINAL_STATUSES:
+            if self._get_terminal_state() is not None:
+                return
+            if container is not None and container.status in TERMINAL_STATUSES:
                 self._set_terminal_state(self._resolve_terminal_return_code(container))
                 self._remove_container()
                 return
-            time.sleep(1)
+            if (
+                container is not None
+                and container.status
+                in (DockerStatus.CREATED, DockerStatus.RESTARTING, DockerStatus.RUNNING, DockerStatus.PAUSED)
+                and not self._is_terminating()
+            ):
+                deadline = time.monotonic() + _COMPLETION_OBSERVATION_TIMEOUT
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Docker job {self.container_name}: completion unconfirmed; retaining ownership")
+            interval = min(1.0, remaining)
+            if self._exit_watcher is not None and not self._exit_watch_done.is_set():
+                self._exit_watch_done.wait(timeout=interval)
+            else:
+                time.sleep(interval)
 
     def terminate(self):
         """Stop and remove the container; retain ownership until its exit is confirmed."""

@@ -547,6 +547,15 @@ unavailable. A later scheduler or accounting outage leaves affected jobs
 non-terminal and retries; it never assumes that a missing observation means a
 job has stopped.
 
+Each job-handle completion wait yields ``TimeoutError`` after 60 seconds of
+unconfirmed observation or cancellation, plus any in-flight scheduler RPC's
+configured query/cancel timeout. Confirmed live allocations renew the observation
+window during ordinary execution; cancellation does not renew it. The parent
+completion monitor retains registration and artifacts, reports pending cleanup
+and retries the same handle. When scheduler access returns, normal reconciliation
+can finish automatically. Expiring the observation window never releases an
+unconfirmed allocation, deletes its artifacts or changes its application outcome.
+
 NVFlare stores transient launch artifacts under ``<prepare-output>/.nvflare_slurm``.
 The live parent removes a job's artifacts after launch failure or terminal
 completion. User abort and pending timeout verify ownership before ``scancel``;

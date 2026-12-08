@@ -1830,6 +1830,7 @@ class TestK8sJobLauncherLaunchJob:
         self.mock_open = mock_open
         mock_api = MagicMock()
         mock_api.create_namespaced_pod.return_value.metadata.uid = "cj-uid"
+        mock_api.create_namespaced_pod.return_value.metadata.finalizers = [CJ_SETTLEMENT_FINALIZER]
         mock_api.create_namespaced_secret.return_value.metadata.uid = "cred-uid"
         mock_api.replace_namespaced_secret.return_value.metadata.uid = "cred-uid"
         mock_core_cls.return_value = mock_api
@@ -3554,6 +3555,7 @@ class TestK8sCredentialTransport:
         TestK8sJobLauncherLaunchJob._prime_running(self, mock_api)
         created_pod = Mock()
         created_pod.metadata.uid = "pod-uid-123"
+        created_pod.metadata.finalizers = [CJ_SETTLEMENT_FINALIZER]
         mock_api.read_namespaced_pod.return_value.metadata.uid = "pod-uid-123"
         mock_api.create_namespaced_pod.return_value = created_pod
         _model_secret_deletion(
@@ -4002,6 +4004,7 @@ def _setup_cp_submission(tmp_path, monkeypatch, lifetime, extension="json"):
     api = launcher.core_v1 = Mock()
     _model_secret_deletion(api, SimpleNamespace(metadata=SimpleNamespace(uid="cred-uid")))
     api.create_namespaced_pod.return_value.metadata.uid = "cj-uid-1"
+    api.create_namespaced_pod.return_value.metadata.finalizers = [CJ_SETTLEMENT_FINALIZER]
     api.read_namespaced_pod.return_value = SimpleNamespace(
         metadata=SimpleNamespace(uid="cj-uid-1"), status=SimpleNamespace(phase="Running")
     )
@@ -5364,6 +5367,61 @@ def test_cj_manifest_retains_existing_finalizers():
     handle = _make_handle(pod_manifest_template=template)
     assert handle.get_manifest()["metadata"]["finalizers"] == ["site.example/retain", CJ_SETTLEMENT_FINALIZER]
     assert template["metadata"]["finalizers"] == ["site.example/retain"]
+
+
+@pytest.mark.parametrize(
+    "metadata", [{"annotations": None}, {"finalizers": None}, {"annotations": None, "finalizers": None}]
+)
+def test_cj_manifest_accepts_null_ownership_metadata(metadata):
+    template = {"metadata": metadata, "spec": {"containers": [{}]}}
+    handle = _make_handle(pod_manifest_template=template)
+    manifest = handle.get_manifest()
+    assert manifest["metadata"]["annotations"]["nvflare.nvidia.com/cj-launch"] == handle._launch_id
+    assert manifest["metadata"]["finalizers"] == [CJ_SETTLEMENT_FINALIZER]
+    assert all(value is None for value in metadata.values())
+
+
+@pytest.mark.parametrize("finalizers", [None, []])
+def test_cj_admission_stripped_finalizer_cancels_and_retains_owner(tmp_path, monkeypatch, caplog, finalizers):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.return_value.metadata.finalizers = finalizers
+    handle, service, transfer = _launch_cp_job(launcher, meta, context)
+    owner = service.get_or_create.return_value.add_job.return_value
+    assert handle._termination_requested
+    assert handle.terminal_return_code == JobReturnCode.EXCEPTION
+    assert "admission removed the CJ settlement finalizer" in caplog.text
+    api.delete_namespaced_pod.assert_called_once_with(
+        name=handle.pod_name, namespace="site", body={"preconditions": {"uid": handle.pod_uid}}, _request_timeout=10.0
+    )
+    api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    with _launcher_clock(), pytest.raises(TimeoutError):
+        handle.wait()
+    owner.release.assert_not_called()
+    transfer.get_or_create.return_value.remove_job.assert_not_called()
+    api.delete_namespaced_secret.assert_not_called()
+    assert "Pod record is missing before shutdown was observed" in caplog.text
+    assert caplog.text.count("Pod record is missing before shutdown was observed") == 1
+    api.read_namespaced_pod.side_effect = None
+    api.read_namespaced_pod.return_value = _exited_cj(handle)
+    handle.wait()
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    owner.release.assert_called_once()
+    transfer.get_or_create.return_value.remove_job.assert_called_once_with(_TASK_JOB_ID)
+
+
+def test_cj_lost_create_reply_checks_finalizer_when_its_uid_is_found(tmp_path, monkeypatch, caplog):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = ConnectionError()
+    handle, service, _ = _launch_cp_job(launcher, meta, context)
+    pod = _make_pod_response(phase="Running")
+    pod.metadata.annotations = handle.get_manifest()["metadata"]["annotations"]
+    api.read_namespaced_pod.return_value = pod
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle.pod_uid == pod.metadata.uid
+    assert "admission removed the CJ settlement finalizer" in caplog.text
+    service.get_or_create.return_value.add_job.return_value.release.assert_not_called()
 
 
 def test_cj_unbound_deleting_pod_settles_without_starting_containers():

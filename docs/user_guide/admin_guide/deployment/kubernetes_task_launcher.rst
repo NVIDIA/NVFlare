@@ -71,6 +71,13 @@ retains the inert Pod for diagnostics after removing only the CJ settlement fina
 server deployments must grant the parent service account ``patch`` on Pods; the
 shipped server Helm Role includes it.
 
+Admission must preserve the CJ settlement finalizer. The launcher checks the
+created Pod response, including a Pod recovered after a lost create reply. If
+admission stripped the finalizer, the launcher reports a launch failure, closes
+task admission and requests UID-preconditioned cancellation. It retains the
+handle, credentials and resources until shutdown and cleanup can be observed;
+the admitted Pod may already have started before its create response arrived.
+
 A Secret DELETE acknowledgement also does not finish credential cleanup: a
 follow-up GET must show that the captured Secret UID is gone. A Secret finalizer
 can keep cleanup pending. After observing the original Pod's shutdown and
@@ -756,13 +763,22 @@ unrelated launches still reject an existing job/site directory. The shutdown
 upload remains in place for CP's result archive. Abrupt CJ loss preserves the
 jobs-PVC files without depending on that upload running.
 
-Stop a job with the FLARE abort command. External CJ deletion, node drain,
-eviction or preemption is treated as lost infrastructure rather than a user
-abort. The CJ finalizer preserves the record while the parent observes shutdown;
-a replacement still requires confirmed shutdown and the existing durable-workspace
+Stop a job with the FLARE abort command. When the owned Pod's shutdown evidence
+is available, external CJ deletion, node drain, eviction or preemption is treated
+as lost infrastructure rather than a user abort. The CJ finalizer preserves the
+record while the parent observes shutdown; a replacement still requires confirmed
+shutdown and the existing durable-workspace
 and task-settlement checks. Missing records without previously observed shutdown
 remain unresolved and retain ownership. Automatic adoption after parent restart
 and ambiguous node-loss recovery are unsupported.
+
+Stripping the finalizer and deleting or force-deleting a Pod before its shutdown
+is observed can remove the only API evidence needed for automatic reconciliation.
+A 404 for that captured UID keeps the parent registration, admission resources
+and credential cleanup pending; it does not establish infrastructure completion
+or physical process release. The parent logs this condition once. Force-deletion
+alone does not normally bypass Kubernetes finalizers; removing the settlement
+finalizer is what defeats this evidence fence.
 
 After parent loss, preserve the namespace, Pod name and UID, launch annotation,
 credential Secret name/UID, task owners and workspace evidence. Restore API/node
@@ -774,6 +790,16 @@ UIDs before each mutation and use UID-preconditioned deletion for its credential
 Secret after shutdown. A same-name replacement grants no authority over that Pod
 or its credentials. Keep workspaces and outstanding result/checkpoint readers
 under the retention policy above.
+
+If the Pod record is already gone, there is no finalizer left to remove. Preserve
+the captured Pod UID and inspect the node's container runtime for every container
+and sandbox belonging to it. After proving they have stopped, reconcile that
+launch's credential Secret with UID-preconditioned deletion and preserve its
+workspace until readers and writers are settled. Manual Secret deletion does
+not make the existing handle infer shutdown: the parent still retains its
+in-memory ownership. Drain the parent's other jobs before a controlled restart
+to clear that unsupported missing-record state; do not restart it blindly while
+other external runtimes are unresolved.
 
 Local reproduction and deployment qualification
 --------------------------------------------------

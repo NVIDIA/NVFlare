@@ -730,6 +730,118 @@ class TestDockerJobHandleNaturalRemovalRace:
 
 
 class TestDockerJobHandleWait:
+    @pytest.fixture
+    def policy_clock(self, monkeypatch):
+        timing = isolate_time(monkeypatch, docker_module)
+        clock = SimpleNamespace(value=0.0, waits=0)
+        timing.monotonic = lambda: clock.value
+
+        def advance(timeout):
+            clock.waits += 1
+            assert clock.waits < 250, "Docker completion observation never yielded"
+            clock.value += timeout
+
+        timing.sleep = advance
+        clock.advance = advance
+        return clock
+
+    @pytest.mark.parametrize("cancelled", [False, True])
+    @pytest.mark.parametrize("watcher_pending", [False, True])
+    def test_wait_yields_during_outage_then_recovers(self, policy_clock, cancelled, watcher_pending):
+        dc = _make_docker_client()
+        dc.containers.get.side_effect = _APIError("daemon unavailable")
+        handle = _make_handle(docker_client=dc)
+        if cancelled:
+            handle.terminate()
+        if watcher_pending:
+            handle._exit_watcher = MagicMock()
+            handle._exit_watch_done = MagicMock()
+            handle._exit_watch_done.is_set.return_value = False
+            handle._exit_watch_done.wait.side_effect = policy_clock.advance
+        with pytest.raises(TimeoutError):
+            handle.wait()
+        assert policy_clock.value == 60.0
+        assert handle.container_id == "cid-1"
+        assert handle.terminal_state is None
+        dc.containers.get.side_effect = None
+        dc.containers.get.return_value = _make_container("exited", exit_code=0)
+        handle.wait()
+        assert handle.poll() == (JobReturnCode.ABORTED if cancelled else JobReturnCode.SUCCESS)
+
+    @pytest.mark.parametrize("outage_after_live", [False, True])
+    def test_wait_keeps_observing_confirmed_live_jobs(self, policy_clock, outage_after_live):
+        dc = _make_docker_client()
+
+        def observe(_identity):
+            if policy_clock.value < 180:
+                return _make_container("running")
+            if outage_after_live:
+                raise _APIError("daemon unavailable")
+            return _make_container("exited", exit_code=0)
+
+        dc.containers.get.side_effect = observe
+        handle = _make_handle(docker_client=dc)
+        if outage_after_live:
+            with pytest.raises(TimeoutError):
+                handle.wait()
+            assert policy_clock.value == 239.0
+            assert handle.terminal_state is None
+        else:
+            handle.wait()
+            assert policy_clock.value == 180.0
+            assert handle.poll() == JobReturnCode.SUCCESS
+
+    def test_cancellation_does_not_renew_window_for_a_surviving_container(self, policy_clock):
+        dc = _make_docker_client()
+        container = _make_container("running")
+        container.stop.side_effect = _APIError("stop not confirmed")
+        dc.containers.get.return_value = container
+        handle = _make_handle(docker_client=dc)
+        handle.terminate()
+        with pytest.raises(TimeoutError):
+            handle.wait()
+        assert policy_clock.value == 60.0
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        container.remove.assert_not_called()
+
+    @pytest.mark.parametrize("status", ["removing", "unknown"])
+    def test_unconfirmed_container_state_does_not_renew_window(self, policy_clock, status):
+        dc = _make_docker_client()
+        dc.containers.get.return_value = _make_container(status)
+        handle = _make_handle(docker_client=dc)
+        with pytest.raises(TimeoutError):
+            handle.wait()
+        assert policy_clock.value == 60.0
+        assert handle.poll() == JobReturnCode.UNKNOWN
+
+    def test_server_monitor_reports_pending_docker_cleanup_then_retires(self, policy_clock, monkeypatch, tmp_path):
+        from nvflare.apis.fl_constant import RunProcessKey
+        from nvflare.private.fed.server.server_engine import ServerEngine
+
+        timing = isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+        dc = _make_docker_client()
+        dc.containers.get.side_effect = _APIError("daemon unavailable")
+        handle = _make_handle(docker_client=dc)
+        info = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}
+        engine = ServerEngine.__new__(ServerEngine)
+        engine.lock, engine.logger, engine.engine_info = threading.Lock(), MagicMock(), MagicMock()
+        engine.run_processes, engine.exception_run_processes = {"job-1": info}, {}
+        engine._remove_run_processes("job-1", max_wait=0)
+
+        def recover(_interval):
+            assert engine.run_processes["job-1"] is info
+            assert not info.get(RunProcessKey.PROCESS_EXITED, False)
+            dc.containers.get.side_effect = None
+            dc.containers.get.return_value = _make_container("exited", exit_code=137)
+
+        timing.sleep = MagicMock(side_effect=recover)
+        with patch("nvflare.private.fed.server.server_engine.get_return_code", side_effect=lambda *args: handle.poll()):
+            engine.wait_for_complete(str(tmp_path), "job-1", handle)
+        timing.sleep.assert_called_once_with(1.0)
+        assert "job-1" not in engine.run_processes
+        assert handle.poll() == JobReturnCode.ABORTED
+        engine.logger.warning.assert_called_once()
+
     def test_wait_returns_immediately_if_terminal(self):
         h = _make_handle()
         h.terminal_state = JobReturnCode.SUCCESS

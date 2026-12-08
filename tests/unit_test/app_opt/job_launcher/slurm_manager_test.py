@@ -797,6 +797,110 @@ def test_wait_polls_until_accounting_reports_terminal(tmp_path):
     assert handle.terminal_result == JobReturnCode.SUCCESS
 
 
+@pytest.fixture
+def bounded_slurm_wait(tmp_path):
+    clock, adapter = Clock(), Adapter()
+    manager = _manager(tmp_path, adapter, monotonic=clock)
+    manager.config = replace(manager.config, poll_interval=10.0)
+    handle = manager.launch(_plan(tmp_path))
+    waits = []
+
+    def advance(timeout):
+        waits.append(timeout)
+        assert len(waits) < 50, "Slurm completion observation never yielded"
+        clock.value += timeout
+
+    with patch.object(handle.condition, "wait", side_effect=advance):
+        yield clock, adapter, manager, handle
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+@pytest.mark.parametrize("outage", ["scheduler", "accounting"])
+def test_wait_yields_during_slurm_outage_then_recovers(bounded_slurm_wait, cancelled, outage):
+    clock, adapter, manager, handle = bounded_slurm_wait
+    adapter.live = _query(LookupStatus.UNAVAILABLE if outage == "scheduler" else LookupStatus.NOT_FOUND)
+    adapter.accounting_id = _query(LookupStatus.UNAVAILABLE)
+    if cancelled:
+        handle.terminate()
+    with pytest.raises(TimeoutError):
+        handle.wait()
+    assert clock.value == 60.0
+    assert manager._handles["job-1"] is handle
+    assert Path(handle.job_dir).is_dir()
+    assert handle.terminal_result is None
+    assert handle.accounting_misses == 0
+    adapter.live = _query(LookupStatus.NOT_FOUND)
+    adapter.accounting_id = _query(LookupStatus.FOUND, _record(state="CANCELLED" if cancelled else "COMPLETED"))
+    handle.wait()
+    assert handle.poll() == (JobReturnCode.ABORTED if cancelled else JobReturnCode.SUCCESS)
+    assert not manager._handles
+
+
+@pytest.mark.parametrize("outage_after_live", [False, True])
+def test_wait_keeps_observing_confirmed_live_slurm_jobs(bounded_slurm_wait, outage_after_live):
+    clock, adapter, _manager, handle = bounded_slurm_wait
+
+    def observe(*_args, **_kwargs):
+        if clock.value < 180:
+            return _query(LookupStatus.FOUND, _record())
+        return _query(LookupStatus.UNAVAILABLE if outage_after_live else LookupStatus.NOT_FOUND)
+
+    adapter.active_by_id = observe
+    adapter.accounting_id = _query(LookupStatus.FOUND, _record(state="COMPLETED"))
+    if outage_after_live:
+        with pytest.raises(TimeoutError):
+            handle.wait()
+        assert clock.value == 230.0
+        assert handle.terminal_result is None
+    else:
+        handle.wait()
+        assert clock.value == 180.0
+        assert handle.poll() == JobReturnCode.SUCCESS
+
+
+def test_slurm_cancellation_does_not_renew_window_for_a_surviving_allocation(bounded_slurm_wait):
+    clock, adapter, manager, handle = bounded_slurm_wait
+    adapter.live = _query(LookupStatus.FOUND, _record())
+    handle.terminate()
+    with pytest.raises(TimeoutError):
+        handle.wait()
+    assert clock.value == 60.0
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert manager._handles["job-1"] is handle
+    assert sum(call[0] == "cancel" for call in adapter.calls) == 1
+
+
+def test_server_monitor_reports_pending_slurm_cleanup_then_retires(bounded_slurm_wait, monkeypatch, tmp_path):
+    import threading
+
+    from nvflare.apis.fl_constant import RunProcessKey
+    from nvflare.private.fed.server.server_engine import ServerEngine
+
+    _clock, adapter, manager, handle = bounded_slurm_wait
+    adapter.live = _query(LookupStatus.UNAVAILABLE)
+    timing = isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+    info = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}
+    engine = ServerEngine.__new__(ServerEngine)
+    engine.lock, engine.logger, engine.engine_info = threading.Lock(), MagicMock(), MagicMock()
+    engine.run_processes, engine.exception_run_processes = {"job-1": info}, {}
+    engine._remove_run_processes("job-1", max_wait=0)
+
+    def recover(_interval):
+        assert engine.run_processes["job-1"] is info
+        assert manager._handles["job-1"] is handle
+        assert not info.get(RunProcessKey.PROCESS_EXITED, False)
+        adapter.live = _query(LookupStatus.NOT_FOUND)
+        adapter.accounting_id = _query(LookupStatus.FOUND, _record(state="CANCELLED"))
+
+    timing.sleep = MagicMock(side_effect=recover)
+    with patch("nvflare.private.fed.server.server_engine.get_return_code", side_effect=lambda *args: handle.poll()):
+        engine.wait_for_complete(str(tmp_path), "job-1", handle)
+    timing.sleep.assert_called_once_with(1.0)
+    assert "job-1" not in engine.run_processes
+    assert handle.poll() == JobReturnCode.ABORTED
+    engine.logger.warning.assert_called_once()
+
+
 def test_five_spaced_healthy_accounting_misses_are_infrastructure_failure(tmp_path):
     clock = Clock()
     adapter = Adapter()
