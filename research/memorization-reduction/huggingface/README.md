@@ -5,7 +5,7 @@ Pythia-70M, complete model exchange, two clients, and 20 FedAvg rounds on one CU
 GPU. The default walkthrough prepares one public reference and compares CE-only
 training (TRAP weight 0), a soft penalty (weight 0.5), and a stronger penalty
 (weight 2). It audits every client result and each final global checkpoint, then
-plots membership scores, task utility and the audit progression over training.
+plots membership scores, task fit and the audit progression over training.
 Use two rounds for a quick wiring smoke. This is an illustrative development
 example, not a privacy guarantee or production certification. TRAP has no DP guarantee.
 
@@ -66,8 +66,9 @@ Subsequent steps load local assets.
 `manifest.json` records file hashes and reference training resources. The example
 uses fp32, eager attention, no KV cache, no TF32, batch size 2, a 128-token limit,
 AdamW at 5e-5 with gradient-norm clipping at 1.0, and TRAP weights 0, 0.5 and 2 with
-threshold 0. Reference training uses 16 steps; each client uses eight steps per round. These fixed choices demonstrate the API;
-they are not tuned recommendations. Validation uses predeclared numerical tolerances.
+threshold 0. Reference training uses 16 steps; each client uses eight steps per
+round. These fixed choices demonstrate the API; they are not tuned recommendations.
+Validation uses predeclared numerical tolerances.
 
 All three runs start from the same initial weights with seed 17, share the reference
 and cohorts, and use identical training and audit schedules. Reference scoring
@@ -81,8 +82,9 @@ the loop above runs all three. `--rounds` must agree across training, coverage a
 final evaluation. `compare.py` reads the recorded settings and rejects unmatched runs.
 
 Why compare these weights? For a token whose log probability exceeds the reference,
-CE plus TRAP has slope `weight - 1` with respect to that log probability. Weight
-0.5 still rewards increasing it, at a reduced rate; weight 2 penalizes further
+its contribution before averaging is `-logp + weight * (logp - reference_logp)`,
+with slope `weight - 1`. Weight 0.5 still rewards increasing it, at a reduced rate;
+weight 2 penalizes further
 increases. The three fixed settings distinguish longer training from a stronger
 penalty. They are a teaching demonstration, not optimized recommendations.
 
@@ -114,8 +116,16 @@ and parity results, three independent run directories (`without-trap/`, `with-tr
 The default comparison produces **120 client reports and three final global
 reports**. The comparison step writes `$RUN/comparison/audit-example.csv` (all 123
 reports), `audit-example.png` (the final global audits) and `audit-progress.png`
-(the mean of the two client audits each round), and prints all three final rows.
+(both clients’ individual audits each round), and prints all three final rows.
 With `ROUNDS=2`, expect four client reports per configuration and 15 CSV rows total.
+
+The measured 20-round walkthrough took **25.8 minutes** on one H100,
+including environment setup, tests, shared preparation, parity checks, all three
+runs, final audits, comparison and exports, with cached downloads. The three
+simulations took 428.9 s, 488.8 s, 457.4 s,
+respectively. Sampled whole-device memory peaked at **6,264 MiB**;
+see the [resource measurements](SDK_VALIDATION.md#twenty-round-readme-walkthrough-on-h100-december-7-2026)
+for scope and phase details. Other hardware and cold downloads can take longer.
 
 The coverage command prints this summary and exits with code 0 for a complete
 client-audit run, once per configuration:
@@ -137,17 +147,45 @@ that measurements completed, not that leakage is acceptably low.
 
 ### Reading the matched comparison
 
+Measured on one H100 NVL at [`9020b72f8`](https://github.com/holgerroth/NVFlare/commit/9020b72f8b230294bbc630cd495c1ec3ac4a8432),
+with all 120 client audits and three final audits completed. See the
+[validation receipt](figures/audit-example-validation.json) and
+[all 123 aggregate rows](figures/audit-example.csv).
+
+| Final global audit | Without TRAP (0) | TRAP 0.5 | TRAP 2 |
+| --- | ---: | ---: | ---: |
+| Likelihood AUROC | 0.996094 | 1.000000 | 0.523438 |
+| TRA AUROC | 0.996094 | 1.000000 | 0.546875 |
+| Completion CE | 9.6080 | 9.1165 | 6.4495 |
+| Completion token accuracy | 40.49% (66/163) | 38.04% (62/163) | 9.20% (15/163) |
+
+Longer training makes the contrast clear: CE-only and weight 0.5 produce almost
+perfect final membership separation. Weight 2 brings both final attacks close to
+chance, but sharply reduces code-prediction accuracy. CE improves on the combined
+member/nonmember cohort, so CE and token accuracy tell different parts of the story.
+This demonstrates the penalty's effect and its cost, not a utility-preserving win.
+
+![Final global membership and task-fit comparison for three TRAP weights](figures/audit-example.png)
+
 The final figure compares all three global models on the same final cohort:
 16 training members and 16 nonmembers. It shows likelihood and
 target-minus-reference advantage (TRA) membership AUROC alongside completion CE
-and token accuracy. An AUROC of 0.5 is chance; values toward 1 indicate stronger
-separation of members from nonmembers. Lower CE and higher token accuracy indicate
+and token accuracy. An AUROC of 0.5 is chance; either extreme indicates stronger
+separation. Values below 0.5 can be exploited by reversing the attack direction, so a lower directional
+AUROC alone need not mean less leakage. Lower CE and higher token accuracy indicate
 better performance on this synthetic completion task.
 
-The progression figure uses the arithmetic mean of the two local client audits
-at each round. It does not pool attack scores or show confidence intervals.
+![Individual client audits over 20 rounds for three TRAP weights](figures/audit-progress.png)
+
+The progression figure shows each client separately at every round. It does not
+pool attack scores or show confidence intervals.
 Local and final audit records differ, so they are shown separately. The individual
 client results remain in the CSV.
+
+The weight-2 client TRA curves often fall **below** 0.5, sometimes near zero.
+Reversing that attack direction still separates members from nonmembers. The
+near-chance final global result therefore does not establish that intermediate
+client updates are safe to disclose; both audit stages matter.
 
 These fictional random access codes deliberately expose memorization: predicting
 a training code better can itself mean memorizing it. This starter does not model
@@ -197,7 +235,7 @@ choose attacks and cohort sizes for their threat model. Tiny-sample nAUC is nois
 and is not an approval threshold.
 
 `evaluate.py` uses the same adapter/reporter on the explicit final global checkpoint,
-with `stage="global_model"`, its file SHA-256 and the independent final cohorts.
+with `stage="global_model"`, its file SHA-256 and the separate final cohorts.
 It fails if evaluation/report persistence fails. Local client audits alone cannot
 establish final global-model coverage.
 

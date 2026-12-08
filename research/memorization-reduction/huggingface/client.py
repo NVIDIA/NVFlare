@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Two-round full-state Client API training; the local reference never participates in aggregation."""
+"""Full-state Client API training; the local reference never participates in aggregation."""
 
 import argparse
 import json

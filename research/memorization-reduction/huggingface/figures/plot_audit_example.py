@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Plot matched final audits; run directly to regenerate the README figure from its CSV."""
+"""Plot matched final and client audits; run directly to regenerate the README figures from their CSV."""
 
 import csv
 from collections import defaultdict
@@ -41,7 +41,7 @@ def plot(rows, output):
             ("likelihood_auc", "tra_auc"),
             ("Likelihood", "TRA"),
             "Membership AUROC",
-            "Chance 0.5; toward 1 = stronger attack",
+            "Chance 0.5; either extreme separates records",
             1,
         ),
         (("completion_ce",), ("",), "Completion CE", "Lower is better", 1),
@@ -84,7 +84,7 @@ def plot(rows, output):
     fig.text(
         0.09,
         0.07,
-        "One small synthetic comparison; no tuning or uncertainty estimate. TRAP has no DP guarantee.",
+        "One seed; tiny synthetic cohorts; no uncertainty estimate. TRAP has no DP guarantee.",
         fontsize=10,
     )
     fig.savefig(output, dpi=180, facecolor="white")
@@ -92,7 +92,7 @@ def plot(rows, output):
 
 
 def plot_progress(rows, output):
-    """Show descriptive site means; these are not pooled AUROCs or uncertainty estimates."""
+    """Keep individual client trajectories visible; opposite attack directions must not cancel."""
     groups = defaultdict(list)
     for row in rows:
         if row["stage"] == "client_task_result":
@@ -113,12 +113,20 @@ def plot_progress(rows, output):
     for ax, (metric, title) in zip(axes.flat, metrics):
         for variant, label, color in variants:
             rounds = sorted(round_ for name, round_ in groups if name == variant)
-            values = []
-            for round_ in rounds:
-                reports = groups[(variant, round_)]
-                assert len(reports) == 2
-                values.append(sum(float(row[metric]) for row in reports) / 2)
-            ax.plot([r + 1 for r in rounds], values, color=color, label=label, marker=".", linewidth=2)
+            for site, style in (("site-1", "-"), ("site-2", "--")):
+                values = []
+                for round_ in rounds:
+                    reports = [row for row in groups[(variant, round_)] if row["site"] == site]
+                    assert len(reports) == 1
+                    values.append(float(reports[0][metric]))
+                ax.plot(
+                    [r + 1 for r in rounds],
+                    values,
+                    color=color,
+                    label=label if site == "site-1" else None,
+                    linestyle=style,
+                    linewidth=1.8,
+                )
         ax.set_title(title, fontsize=12)
         ax.grid(alpha=0.2)
         ax.spines[["top", "right"]].set_visible(False)
@@ -130,12 +138,14 @@ def plot_progress(rows, output):
     for ax in axes[-1]:
         ax.set_xlabel("Completed FedAvg rounds")
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.53, 0.91), ncol=3, frameon=False)
+    handles.extend([Line2D([], [], color="#444444", linestyle=style) for style in ("-", "--")])
+    labels.extend(["site-1", "site-2"])
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.53, 0.91), ncol=5, frameon=False)
     fig.suptitle("What the client audits show during training", y=0.99, fontsize=18, fontweight="bold")
     fig.text(
         0.53,
         0.925,
-        "Arithmetic mean of the two client audits each round; no pooling of attack scores",
+        "Individual client audits each round; chance AUROC is 0.5, either extreme separates records",
         ha="center",
         fontsize=10,
     )

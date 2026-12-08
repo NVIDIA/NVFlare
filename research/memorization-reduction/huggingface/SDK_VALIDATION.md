@@ -10,13 +10,14 @@ Both GPU probes reran fresh reference preparation, numerical parity, real two-cl
 training, expected audit coverage, job export and final global-checkpoint auditing.
 The 24-workflow matrix was not replayed or relabeled as the later revision.
 
-**The H100 measurements below remain historical**, validated November 6, 2026 at
+**The November H100 measurements remain historical**, validated November 6, 2026 at
 [`778d632e35bd46c8b40a928837d43a55d0931373`](https://github.com/holgerroth/NVFlare/commit/778d632e35bd46c8b40a928837d43a55d0931373).
 Their [machine-readable results, source hashes and artifact hashes](validation-h100.json)
 are unchanged. That run used the former snapshot store and direct auditor calls;
 its timings and memory figures do not measure the later API. Current `validate.py`
 uses the public input/output filters and includes reporting in its full-audit measurement.
-Use the GB300 report for the newer implementation's evidence and resource scope.
+Use the GB300 report and the December walkthrough sections below for the newer
+implementation's evidence and resource scope.
 
 The historical [525-fit efficacy benchmark](../TRAP_DP_RESULTS.md) used the research
 implementation preceding the SDK refactor. The newer fixed subset is a validation
@@ -25,21 +26,80 @@ production readiness. The context serialization regression verifies that the
 snapshot stays on the original task context. The simulator and GPU/Hugging Face
 workflows exercise ClientRunner baseline pairing.
 
-## Matched README walkthrough on H100 (December 7, 2026)
+## Twenty-round README walkthrough on H100 (December 7, 2026)
 
-The default [walkthrough](README.md#run) now runs CE-only training (TRAP weight 0)
+The default [walkthrough](README.md#run) was validated at
+[`9020b72f8`](https://github.com/holgerroth/NVFlare/commit/9020b72f8b230294bbc630cd495c1ec3ac4a8432).
+It compares fixed TRAP weights **0, 0.5 and 2**, each for 20 rounds with two clients,
+seed 17 and the same prepared initialization, reference and synthetic cohorts.
+The horizon and weights were recorded before launch. All three last global
+checkpoints and all round audits are retained. The earlier two-round results
+motivated this development example on the same cohorts; it is not independent
+confirmatory efficacy evidence or a tuned operating-point recommendation.
+
+The [README figures and result table](README.md#reading-the-matched-comparison),
+[123 aggregate rows](figures/audit-example.csv) and
+[validation receipt](figures/audit-example-validation.json) report the outcome.
+The receipt includes exact source/input hashes, final checkpoint/report hashes,
+package versions, all final metrics, phase resources and published artifact hashes.
+
+- **71 focused tests passed, zero skips**, including both CUDA tests.
+- Reference scores, loss and all **76** gradient tensors matched independent
+  calculations with maximum error **zero**; full/difference audit parity passed.
+- **120/120 client audits and 3/3 final global audits completed**. Expected site/round
+  identities, shared baselines within each round, matching initial baselines across
+  configurations, prepared assets, source identities, client weights and final
+  checkpoints were checked. All **nine simulator error logs were empty**.
+- All **three job exports** contained the expected input/output filters, nested
+  auditor and configuration-specific weight. All **263 collected file hashes** and
+  every published CSV row were verified against retained evidence/source reports.
+
+One H100 NVL hosted both clients. The container had eight CPUs, 24 GiB host memory
+and 4 GiB shared memory. A fresh Python 3.12.3 venv used PyTorch 2.15.0,
+Transformers 5.12.1, NumPy 2.5.5 and Matplotlib 3.11.2. The exact source checkout
+was installed editable; the requirements-only released-package installation was
+not tested. Download caches were reused. The complete successful attempt took
+**1547.1 s (25.8 minutes)**; the simulator portions took
+**428.9 s / 488.8 s / 457.4 s**
+for weights 0 / 0.5 / 2. Both reference scoring and auditing stayed enabled for all
+settings, so these timings do not measure removing their overhead.
+
+| Phase | Wall-time range | CUDA allocated peak range | CUDA reserved peak range |
+| --- | ---: | ---: | ---: |
+| Client training (120 observations) | 0.364–0.642 s | 1.580–1.580 GiB | 1.615–1.959 GiB |
+| Paired client audit (120 observations) | 2.462–2.878 s | 1.889–1.892 GiB | 1.957–1.959 GiB |
+| Final global audit (3 observations) | 4.210–4.335 s | 0.575–0.575 GiB | 0.625–0.625 GiB |
+
+These are synchronized phase measurements and process allocator peaks, including
+other live tensors; they are not incremental costs of the named phase. The receipt
+also retains process-lifetime host RSS ranges. Sampled whole-device memory peaked
+at **6,264 MiB**; sampling can miss short peaks.
+The 30-minute watchdog did not fire. The container exited with code 0, was removed,
+and released the GPU. These measurements describe this tiny task, not a general
+minimum resource requirement.
+
+After GPU validation, documentation and a stale client module docstring were
+updated, and figures were regenerated from the verified CSV to show individual
+client trajectories and clarify AUROC direction. Training, evaluation and comparison
+validation logic are unchanged from the tested commit. The older two-round,
+November H100 and GB300 evidence below remains separately identified.
+
+## Earlier two-round comparison on H100 (December 7, 2026)
+
+The earlier two-round [walkthrough](README.md#run) compared CE-only training (TRAP weight 0)
 and CE + TRAP (weight 0.5), starting both from the same prepared initialization,
 reference and cohorts with seed 17. Both keep reference scoring and all audits
 enabled; this isolates the penalty-weight change and does not measure the savings
 of removing the reference scorer. The shared final cohort has 16 members and
 16 nonmembers. Settings were fixed before execution and were not tuned on outcomes.
 
-The new workflow was validated at
+That workflow was validated at
 [`1d3b7bfe7`](https://github.com/holgerroth/NVFlare/commit/1d3b7bfe72403f885049dd40e8919f7c68cba6a2).
-The [receipt](figures/audit-example-validation.json) records source/input hashes and
-runtime versions; [all ten aggregate rows](figures/audit-example.csv) retain source
-report hashes and both final checkpoint hashes. The README contains the
-[paired figure and interpretation](README.md#reading-the-matched-comparison).
+The [receipt](figures/smoke-2round/audit-example-validation.json) records source/input hashes and
+runtime versions; [all ten aggregate rows](figures/smoke-2round/audit-example.csv) retain source
+report hashes and both final checkpoint hashes. The
+[two-round figure](figures/smoke-2round/audit-example.png) is preserved separately
+from the longer default demonstration.
 
 - **71 focused tests passed, zero skips**, including both CUDA tests.
 - Reference scores, loss and all 76 gradient tensors matched independent

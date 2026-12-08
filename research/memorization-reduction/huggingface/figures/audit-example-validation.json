@@ -1,11 +1,11 @@
 {
-  "tested_source_commit": "1d3b7bfe72403f885049dd40e8919f7c68cba6a2",
+  "tested_source_commit": "9020b72f8b230294bbc630cd495c1ec3ac4a8432",
   "date": "2026-12-07",
   "timezone": "America/New_York",
   "device": "NVIDIA H100 NVL",
   "python": "3.12.3 (main, Mar 23 2026, 19:04:32) [GCC 13.3.0]",
   "packages": {
-    "nvflare": "0+untagged.1.g1d3b7bf",
+    "nvflare": "0+untagged.3.g9020b72",
     "torch": "2.15.0",
     "transformers": "5.12.1",
     "numpy": "2.5.5",
@@ -16,37 +16,49 @@
   "source_clean": true,
   "settings": {
     "without-trap": {
-      "assets_manifest_sha256": "bd3c50792e21d466cb8294bad1b331916a4d1b1c68858aeb8138bc8ccc85c777",
-      "rounds": 2,
+      "assets_manifest_sha256": "150713e628b138eaaa1d8a1ee41a84a88e8b840d5416fa5cdfe33acc3304a14f",
+      "rounds": 20,
       "seed": 17,
       "source_sha256": {
         "client.py": "d77e05ec1e1c7ac58984c9cf3fda58e2585e7e5045b7850ec77f9fc2d0280539",
-        "hf_model.py": "6a92de57272d99577910c5aa4399dc88cdbdc68734b8a8c624c030bca68a8811",
-        "job.py": "74285c661288ea899659e48f8b03e3989fb1de305cc5123931a03c05785f6172"
+        "hf_model.py": "2094741292628db4b7ea48cf01e93e72bb717b1979bb2592915e2d8dc4051447",
+        "job.py": "b2b0bf575eeae83c544508044e7d9f8c525e419ede1ff9c681b99257dff6068e"
       },
       "trap_weight": 0.0
     },
     "with-trap": {
-      "assets_manifest_sha256": "bd3c50792e21d466cb8294bad1b331916a4d1b1c68858aeb8138bc8ccc85c777",
-      "rounds": 2,
+      "assets_manifest_sha256": "150713e628b138eaaa1d8a1ee41a84a88e8b840d5416fa5cdfe33acc3304a14f",
+      "rounds": 20,
       "seed": 17,
       "source_sha256": {
         "client.py": "d77e05ec1e1c7ac58984c9cf3fda58e2585e7e5045b7850ec77f9fc2d0280539",
-        "hf_model.py": "6a92de57272d99577910c5aa4399dc88cdbdc68734b8a8c624c030bca68a8811",
-        "job.py": "74285c661288ea899659e48f8b03e3989fb1de305cc5123931a03c05785f6172"
+        "hf_model.py": "2094741292628db4b7ea48cf01e93e72bb717b1979bb2592915e2d8dc4051447",
+        "job.py": "b2b0bf575eeae83c544508044e7d9f8c525e419ede1ff9c681b99257dff6068e"
       },
       "trap_weight": 0.5
+    },
+    "strong-trap": {
+      "assets_manifest_sha256": "150713e628b138eaaa1d8a1ee41a84a88e8b840d5416fa5cdfe33acc3304a14f",
+      "rounds": 20,
+      "seed": 17,
+      "source_sha256": {
+        "client.py": "d77e05ec1e1c7ac58984c9cf3fda58e2585e7e5045b7850ec77f9fc2d0280539",
+        "hf_model.py": "2094741292628db4b7ea48cf01e93e72bb717b1979bb2592915e2d8dc4051447",
+        "job.py": "b2b0bf575eeae83c544508044e7d9f8c525e419ede1ff9c681b99257dff6068e"
+      },
+      "trap_weight": 2.0
     }
   },
   "checks": {
     "focused_tests_passed": 71,
     "skipped": 0,
     "cuda_tests_passed": 2,
-    "client_reports_completed": 8,
-    "global_reports_completed": 2,
-    "job_exports_checked": 2,
-    "empty_simulator_error_logs": 6,
-    "collected_file_hashes_verified": 36,
+    "client_reports_completed": 120,
+    "global_reports_completed": 3,
+    "job_exports_checked": 3,
+    "empty_simulator_error_logs": 9,
+    "collected_file_hashes_verified": 263,
+    "published_rows_bound_to_report_hashes": 123,
     "reference_max_abs_error": 0.0,
     "loss_abs_error": 0.0,
     "gradient_max_abs_error": 0.0,
@@ -54,22 +66,249 @@
     "difference_parity": true
   },
   "timing_seconds": {
-    "without_trap_simulator": 53.6,
-    "with_trap_simulator": 56.2,
-    "successful_attempt_including_setup_tests_and_verification": 310.1129231452942,
-    "earlier_setup_failure_no_training": 131.42345690727234
+    "without-trap_simulator": 428.9,
+    "with-trap_simulator": 488.8,
+    "strong-trap_simulator": 457.4,
+    "successful_attempt_including_setup_tests_and_verification": 1547.1427824497223
   },
   "sampled_whole_device_peak_mib": 6264.0,
+  "phase_resource_ranges": {
+    "without-trap": {
+      "training": {
+        "observations": 40,
+        "elapsed_seconds": {
+          "min": 0.4245924069546163,
+          "max": 0.5899580987170339
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 1696538112,
+          "max": 1696538112
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 1734344704,
+          "max": 2103443456
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 3099406336,
+          "max": 5592002560
+        }
+      },
+      "client_audit": {
+        "observations": 40,
+        "elapsed_seconds": {
+          "min": 2.4622143069282174,
+          "max": 2.8779682791791856
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 2027983872,
+          "max": 2031233024
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 2101346304,
+          "max": 2103443456
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 3581128704,
+          "max": 5620412416
+        }
+      },
+      "global_audit": {
+        "observations": 1,
+        "elapsed_seconds": {
+          "min": 4.210406817961484,
+          "max": 4.210406817961484
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 616867328,
+          "max": 616867328
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 671088640,
+          "max": 671088640
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 2006601728,
+          "max": 2006601728
+        }
+      }
+    },
+    "with-trap": {
+      "training": {
+        "observations": 40,
+        "elapsed_seconds": {
+          "min": 0.3935216530226171,
+          "max": 0.641540524084121
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 1696538112,
+          "max": 1696538112
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 1734344704,
+          "max": 2103443456
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 3102044160,
+          "max": 5650919424
+        }
+      },
+      "client_audit": {
+        "observations": 40,
+        "elapsed_seconds": {
+          "min": 2.483318254817277,
+          "max": 2.733805094845593
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 2027983872,
+          "max": 2031233024
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 2101346304,
+          "max": 2103443456
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 3582824448,
+          "max": 5715337216
+        }
+      },
+      "global_audit": {
+        "observations": 1,
+        "elapsed_seconds": {
+          "min": 4.2105913776904345,
+          "max": 4.2105913776904345
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 616867328,
+          "max": 616867328
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 671088640,
+          "max": 671088640
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 2004520960,
+          "max": 2004520960
+        }
+      }
+    },
+    "strong-trap": {
+      "training": {
+        "observations": 40,
+        "elapsed_seconds": {
+          "min": 0.364222152158618,
+          "max": 0.548769966699183
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 1696538112,
+          "max": 1696538112
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 1734344704,
+          "max": 2103443456
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 3100430336,
+          "max": 5686894592
+        }
+      },
+      "client_audit": {
+        "observations": 40,
+        "elapsed_seconds": {
+          "min": 2.4870138890109956,
+          "max": 2.800386503804475
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 2027983872,
+          "max": 2031233024
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 2101346304,
+          "max": 2103443456
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 3580628992,
+          "max": 5761208320
+        }
+      },
+      "global_audit": {
+        "observations": 1,
+        "elapsed_seconds": {
+          "min": 4.334586080629379,
+          "max": 4.334586080629379
+        },
+        "cuda_peak_allocated_bytes": {
+          "min": 616867328,
+          "max": 616867328
+        },
+        "cuda_peak_reserved_bytes": {
+          "min": 671088640,
+          "max": 671088640
+        },
+        "host_rss_lifetime_peak_bytes": {
+          "min": 2004381696,
+          "max": 2004381696
+        }
+      }
+    }
+  },
+  "final_metrics": {
+    "without-trap": {
+      "completion_ce": 9.608045489464436,
+      "completion_token_accuracy": 0.4049079754601227,
+      "completion_tokens": 163,
+      "likelihood/auc": 0.99609375,
+      "likelihood/nauc": 0.9921875,
+      "tra/auc": 0.99609375,
+      "tra/nauc": 0.9921875
+    },
+    "with-trap": {
+      "completion_ce": 9.116455306373307,
+      "completion_token_accuracy": 0.3803680981595092,
+      "completion_tokens": 163,
+      "likelihood/auc": 1.0,
+      "likelihood/nauc": 1.0,
+      "tra/auc": 1.0,
+      "tra/nauc": 1.0
+    },
+    "strong-trap": {
+      "completion_ce": 6.449525727816154,
+      "completion_token_accuracy": 0.09202453987730061,
+      "completion_tokens": 163,
+      "likelihood/auc": 0.5234375,
+      "likelihood/nauc": 0.046875,
+      "tra/auc": 0.546875,
+      "tra/nauc": 0.09375
+    }
+  },
   "container_removed": true,
   "gpu_released": true,
   "artifacts_sha256": {
-    "audit-example.csv": "86d8d49fae117917feb3cee69980fd5ffcc5aeb366e57dc23ded8b7756a65b7f",
-    "audit-example.png": "dbadf3b048318ff3415392030051016f49ee221236671d7f858b679a49f79ea4"
+    "audit-example.csv": "a2f561c7f7a0608cf2a31437b4b25d3b16edc95c1871a5df3c6af99186377091",
+    "audit-example.png": "3e0b480e869c403f4051cc38e019be24a103e5abc40dcc4b83a3350bd310cc06",
+    "audit-progress.png": "b8955a13c1b9d8cf21f26f727286c5bdb8bccc2a01ba69c863d152062c98e938",
+    "plot_audit_example.py": "1274e2cd5f57bc832f385215214ebad36da56802bfc59848dd2784566adf002f"
   },
+  "evidence_archive_sha256": "c7a55f8f0718c1a2721dd4f372ebf313fd088ebaf9c3d9aa5ddf6f48cf22f448",
   "limitations": [
     "One seed and tiny synthetic cohorts; no uncertainty estimate or tuned operating point.",
-    "Reference scoring and auditing remain enabled in both configurations.",
+    "Development demonstration on the same cohorts as the earlier two-round comparison, not independent confirmatory efficacy evidence.",
+    "The horizon and all three weights were fixed before this run; all outcomes and the last global checkpoint are retained.",
+    "Reference scoring and auditing remain enabled in all configurations.",
     "Successful audit coverage is not privacy approval; TRAP provides no DP guarantee."
   ],
-  "figure_note": "Regenerated locally from verified aggregate rows; CSV line endings normalized to LF and the hardware label removed so the plotting helper also serves other CUDA GPUs. Training, evaluation and comparison validation are unchanged from the tested commit."
+  "presentation_note": "Figures regenerated locally from the verified CSV to show individual clients instead of site-mean AUROC and clarify attack direction. Documentation and a stale client module docstring were also updated after GPU validation. Training, evaluation and comparison validation logic are unchanged from the tested commit.",
+  "final_audit_hashes": {
+    "without-trap": {
+      "report_sha256": "fc117e4ff517fbfe17c95e77c060f2fa727e2971be27be65f02350dd0b1b9073",
+      "checkpoint_sha256": "72051ed3192214babf449fb0892becad21a1b2ddb9c99dbfb5d1fdf32476ac02"
+    },
+    "with-trap": {
+      "report_sha256": "5dcf0b60d29f9ec2fb784e30e45d8d7332949a6cddbd8d5a86eb2f573e4b87b9",
+      "checkpoint_sha256": "aaa823378a1d6fed94f1f3b8dc685a811133fea1b53bc8aa0fc1a4cdd7d63ca9"
+    },
+    "strong-trap": {
+      "report_sha256": "4be6726d662c7793e7037df40cf254ecb4025f354617ab759eed2cc198f07f9e",
+      "checkpoint_sha256": "2baef55d876e409f5c54ae99c42fe3306ee81b2478256bc44080fe1332e38ffa"
+    }
+  }
 }
