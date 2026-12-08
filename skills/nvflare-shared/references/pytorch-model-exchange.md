@@ -10,22 +10,14 @@ For PyTorch Client API training, outbound `FLModel(params=...)` must contain
 `torch.Tensor` values from the trained model state. Do not convert outbound
 weights to NumPy before sending.
 
-The manual `flare.send` snippet below applies only to plain PyTorch, where
-client code builds the payload itself:
-
-```python
-# Plain PyTorch client payload for one federated round.
-# The job recipe configures server-side aggregation. This send supplies the round weight.
-params = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-assert all(isinstance(v, torch.Tensor) for v in params.values())
-flare.send(
-    flare.FLModel(
-        params=params,
-        metrics=metrics,
-        meta={**meta, MetaKey.NUM_STEPS_CURRENT_ROUND: round_num_steps},
-    )
-)
-```
+Follow the [maintained plain PyTorch client](../../nvflare-convert-pytorch/assets/client_with_eval.py)
+for the existing Client API send path. Build
+`params = {k: v.detach().cpu() for k, v in model.state_dict().items()}`
+and verify the values with `assert all(isinstance(v, torch.Tensor) for v in params.values())`.
+Use `flare.send(...)` to send the `FLModel` with those parameters, metrics,
+and `MetaKey.NUM_STEPS_CURRENT_ROUND` set to `round_num_steps` in `meta`.
+Preserve any other existing metadata. The job recipe configures server-side
+aggregation.
 
 `round_num_steps` is the positive number of optimizer steps completed during
 the current round. For a manually generated plain-PyTorch client, count it in
@@ -34,11 +26,9 @@ the source-backed training loop and never omit it: FedAvg uses
 Hugging Face integrations populate this metadata themselves; do not add a
 second manual payload there.
 
-For PyTorch Lightning and Hugging Face Trainer, the patched trainer builds and
-sends the payload, so do not write this snippet in patched client code. The
-tensor-not-NumPy rule still applies to the PyTorch family, but patched Trainer
-integrations enforce it through recipe/job configuration rather than manual
-client payload construction.
+For PyTorch Lightning and Hugging Face Trainer, use the recipe configuration
+to select tensor-native transport. The patched trainer builds and sends the
+payload.
 
 ## Related Recipe Construction
 
