@@ -371,11 +371,23 @@ client integration:
   tracking is enabled. Otherwise it uses the Trainer step delta scaled by batch
   size, gradient accumulation, and world size. Client metadata can override it.
 
-Use the metadata sent by the patched Trainers as the aggregation weight. Check
-that each received update carries a finite positive weight. The
-[runnable aggregator](../assets/aggregator.py) falls back to weight 1 for
-missing or invalid values. Report step weighting as unverified if the received
-weights are missing, invalid, or unavailable for inspection.
+Use one weight unit across all sites and rounds, matching the requested
+weighting. Check each site's counting logic, settings, and fallback behavior
+before running the job. The metadata key carries a number without its unit.
+Hugging Face can fall back from tokens to a batch-scaled step count even with
+token tracking enabled.
+
+For optimizer-step weighting, use the actual completed optimizer updates in
+each local round. Exclude skipped updates and gradient-accumulation microsteps.
+Carry the count through the existing Client API payload, using a supported
+metadata override for a patched trainer when needed.
+
+Verify the unit and check that the received weights are finite and positive.
+The [runnable aggregator](../assets/aggregator.py) falls back to weight 1 for
+missing or invalid values. This fallback also applies to zero-step updates.
+Fail weighted validation and report the reason if the units differ, the weights
+are unverifiable, or the template would substitute weight 1 for the requested
+count.
 
 Adapt the runnable aggregator to the requested method. Weighted, robust,
 FedOpt-style, or adapter-aware variants are acceptable when they fit this

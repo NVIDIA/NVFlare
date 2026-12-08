@@ -98,8 +98,10 @@ For custom step weighting, adapt the [shared aggregator template](assets/aggrega
 In `job.py`, pass a `WeightedAggregator` instance through the recipe's
 `aggregator=` parameter. The existing plain PyTorch Client API `flare.send(...)`
 path sends the parameters, metrics, and the round weight in
-`FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`. Patched trainers supply the
-weight as described in [Custom Aggregation](references/conversion-workflow.md#custom-aggregation).
+`FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`. Verify that every site uses
+the same weight unit. For step weighting, use completed optimizer updates.
+See [Custom Aggregation](references/conversion-workflow.md#custom-aggregation)
+for patched trainer metadata and validation.
 For a read-only review, explain the weighted result, per-key metric handling,
 and both sides of the wiring without launching a job or writing files.
 
