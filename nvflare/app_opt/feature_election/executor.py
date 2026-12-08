@@ -471,7 +471,14 @@ class FeatureElectionExecutor(Executor):
             model.fit(pd.DataFrame(self.X_train, columns=columns), self.y_train)
             selected_features = [int(c) for c in (model.MB or [])]
             # ``feat_imp_scores`` is aligned with ``MB``: log(1 / p-value).
-            importances = np.asarray(model.feat_imp_scores[: len(selected_features)], dtype=float)
+            # Some PyImpetus versions report fewer scores than features (3.0 returns none
+            # when a single feature is left); the missing ones are treated as NaN so the
+            # site still votes for every feature in ``MB``.
+            reported = getattr(model, "feat_imp_scores", None)
+            reported = np.asarray([] if reported is None else reported, dtype=float).ravel()
+            importances = np.full(len(selected_features), np.nan)
+            n_reported = min(reported.size, importances.size)
+            importances[:n_reported] = reported[:n_reported]
             # A p-value of 0 gives an infinite importance; map it just above the largest
             # finite one so the feature keeps its rank and the scores stay finite.
             finite = np.isfinite(importances)

@@ -379,6 +379,31 @@ class TestPyImpetusVoting:
         assert scores.tolist() == [0.0, 0.0, 31.19]
         assert np.flatnonzero(mask).tolist() == [2]
 
+    @pytest.mark.parametrize(
+        "mb, reported, expected_scores",
+        [
+            (["0"], [], [0.0, 0.0, 0.0]),  # PyImpetus 3.0 with a single feature left
+            (["0"], None, [0.0, 0.0, 0.0]),
+            (["2", "0"], [5.0], [0.0, 0.0, 5.0]),
+        ],
+    )
+    def test_missing_importance_scores_keep_the_vote(self, mb, reported, expected_scores):
+        """A feature PyImpetus selects without reporting a score is still voted for."""
+        ppimbc = mock.Mock()
+        ppimbc.return_value.MB = mb
+        ppimbc.return_value.feat_imp_scores = reported
+        executor = FeatureElectionExecutor(fs_method="pyimpetus")
+        executor.set_data(np.random.default_rng(0).normal(size=(20, 3)), np.arange(20) % 2)
+
+        with (
+            mock.patch(f"{self.EXECUTOR}.PYIMPETUS_AVAILABLE", True),
+            mock.patch(f"{self.EXECUTOR}.PPIMBC", ppimbc, create=True),
+        ):
+            mask, scores = executor.perform_feature_selection()
+
+        assert scores.tolist() == expected_scores
+        assert np.flatnonzero(mask).tolist() == sorted(int(c) for c in mb)
+
 
 @pytest.mark.skipif(not PYIMPETUS_AVAILABLE, reason="PyImpetus not installed")
 class TestAdvancedFeatures:
