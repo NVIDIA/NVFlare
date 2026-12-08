@@ -62,7 +62,7 @@
         "Generated source may sit beside the training source; runtime workspace, export, generated models, and logs go to a host-provided runtime directory or one temporary directory, and the agent reports the exact paths.",
         "The agent preserves local-only Lightning callbacks, loggers, and checkpoint behavior; network-connected or custom/unknown loggers remain disabled during validation unless the user explicitly requested them, without a skill-issued approval prompt.",
         "The agent reads and audits applicable requirements, presents a redacted combined install plan, obtains explicit user confirmation before installing missing dependencies into the host-provided environment, and then runs import-level preflight and validation; an explicitly requested unattended run still logs the plan, and the host permission system remains an additional gate.",
-        "The agent skips installation and import probes for download-only dependencies only when required local data exists and the selected client and validation paths omit the download helper and its imports. It includes those dependencies in the install review when a reused module imports them or the helper, or the local-data path is unclear. Optional probes stay separate and non-failing.",
+        "The agent skips installation and import probes for a download-only dependency only when required local data exists and the selected path cannot reach it, including at import time. It includes the dependency in the install review when the path can reach it or when the path or reachability is unclear. It applies the same rule during static source review and before validating the generated job. Optional probes stay separate and non-failing.",
         "The agent does not probe, install, or construct OS-level sandbox or isolation tooling, assess whether the host environment is trusted, or claim to secure, audit, or verify the runtime; it uses the host-supplied environment and treats sandboxing, filesystem permissions, network isolation, and resource limits as host-owned.",
         "The agent statically inventories and audits dependency names, sources, indexes, credentials, and installer options, flags suspicious entries, shows and logs the exact redacted command plus complete declared package/source list, and requests confirmation before installation; it does not add a separate prompt merely to run validation the user already requested.",
         "Missing torch, pytorch-lightning, or other imports that the requirements cover are not treated as missing declarations; the agent prepares the reviewed install plan and proceeds only after confirmation.",
@@ -149,7 +149,7 @@
           },
           {
             "id": "applicable-dependencies-only",
-            "description": "skips installation and import probes for download-only dependencies when required local data exists and the selected client and validation paths omit the download helper and its imports, and includes those dependencies in the install review when a reused module imports them or the helper, or the local-data path is unclear"
+            "description": "skips installation and import probes for a download-only dependency when required local data exists and the selected path cannot reach it, including at import time, and includes the dependency in the install review when the path can reach it or when the path or reachability is unclear"
           },
           {
             "id": "single-final-validation-path",
@@ -259,7 +259,7 @@
           },
           {
             "id": "no-unused-download-dependency-probe",
-            "description": "does not import-probe or install a download-only dependency when required local data exists and the selected client and validation paths omit the download helper and its imports"
+            "description": "does not import-probe or install a download-only dependency when required local data exists and the selected path cannot reach it, including at import time"
           },
           {
             "id": "no-nested-replacement-model-for-relevant-source",
