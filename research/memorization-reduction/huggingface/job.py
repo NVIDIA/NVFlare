@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run two clients/two rounds on one GPU; use --export for a deployable job configuration."""
+"""Run two clients on one GPU; use --export for a deployable job configuration."""
 
 import argparse
 import json
@@ -31,7 +31,10 @@ def main():
     parser.add_argument("--assets", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--trap-weight", type=float, default=0.5, help="TRAP penalty weight; 0 uses CE only")
+    parser.add_argument("--rounds", type=int, default=ROUNDS, help="FedAvg rounds; use 2 for a short smoke run")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
     if not math.isfinite(args.trap_weight) or args.trap_weight < 0:
         parser.error("--trap-weight must be finite and nonnegative")
     assets = str(Path(args.assets).resolve())
@@ -48,7 +51,7 @@ def main():
         {
             "trap_weight": args.trap_weight,
             "seed": 17,
-            "rounds": ROUNDS,
+            "rounds": args.rounds,
             "assets_manifest_sha256": sha256(Path(assets) / "manifest.json"),
             "source_sha256": {
                 name: sha256(Path(__file__).with_name(name)) for name in ("client.py", "hf_model.py", "job.py")
@@ -58,7 +61,7 @@ def main():
     recipe = FedAvgRecipe(
         name="memorization-hf",
         min_clients=2,
-        num_rounds=ROUNDS,
+        num_rounds=args.rounds,
         model={"path": "hf_model.CausalLM", "args": {"assets_dir": assets}},
         initial_ckpt=str(Path(assets) / "initial.pt"),
         train_script="client.py",

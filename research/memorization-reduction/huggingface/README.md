@@ -1,12 +1,13 @@
 # Hugging Face TRAP and audit workflow
 
 This bounded research example uses the **NVFlare SDK classes** with
-Pythia-70M, complete model exchange, two clients, and two FedAvg rounds on one CUDA
-GPU. The default walkthrough prepares one public reference and runs a matched pair:
-CE-only training (TRAP weight 0) and CE + TRAP (weight 0.5). It audits every client
-result and both final global checkpoints, then plots membership scores and task
-utility. It is an adoption example and implementation validation, not a new privacy/utility benchmark or a
-production certification. TRAP has no differential privacy guarantee.
+Pythia-70M, complete model exchange, two clients, and 20 FedAvg rounds on one CUDA
+GPU. The default walkthrough prepares one public reference and compares CE-only
+training (TRAP weight 0), a soft penalty (weight 0.5), and a stronger penalty
+(weight 2). It audits every client result and each final global checkpoint, then
+plots membership scores, task utility and the audit progression over training.
+Use two rounds for a quick wiring smoke. This is an illustrative development
+example, not a privacy guarantee or production certification. TRAP has no DP guarantee.
 
 ## Models and reference preparation
 
@@ -40,17 +41,21 @@ export CUBLAS_WORKSPACE_CONFIG=:4096:8
 export TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0
 # Choose a new absolute directory for every run. Commands reject existing outputs.
 RUN=/tmp/trap-hf-run-1
+ROUNDS=20  # Set to 2 for a short smoke run of all three configurations.
 python prepare.py --assets "$RUN/assets"
 python validate.py --assets "$RUN/assets" --output "$RUN/parity"
-for variant in without-trap with-trap; do
-  weight=0
-  if [ "$variant" = with-trap ]; then weight=0.5; fi
+for variant in without-trap with-trap strong-trap; do
+  case "$variant" in
+    without-trap) weight=0 ;;
+    with-trap) weight=0.5 ;;
+    strong-trap) weight=2 ;;
+  esac
   CASE="$RUN/$variant"
-  python job.py --assets "$RUN/assets" --output "$CASE/federation" --trap-weight "$weight" || exit 1
-  python check_coverage.py "$CASE/federation/simulation" || exit 1
+  python job.py --assets "$RUN/assets" --output "$CASE/federation" --trap-weight "$weight" --rounds "$ROUNDS" || exit 1
+  python check_coverage.py "$CASE/federation/simulation" --rounds "$ROUNDS" || exit 1
   # Use the last global checkpoint, not a model selected using final audit scores.
   CHECKPOINT="$CASE/federation/simulation/memorization-hf/server/simulate_job/app_server/FL_global_model.pt"
-  python evaluate.py --assets "$RUN/assets" --checkpoint "$CHECKPOINT" --output "$CASE/final" || exit 1
+  python evaluate.py --assets "$RUN/assets" --checkpoint "$CHECKPOINT" --output "$CASE/final" --rounds "$ROUNDS" || exit 1
 done
 python compare.py --runs "$RUN" --output "$RUN/comparison"
 ```
@@ -60,19 +65,26 @@ using the revision pinned in [hf_model.py](hf_model.py) for reproducibility.
 Subsequent steps load local assets.
 `manifest.json` records file hashes and reference training resources. The example
 uses fp32, eager attention, no KV cache, no TF32, batch size 2, a 128-token limit,
-AdamW at 5e-5 with gradient-norm clipping at 1.0, and TRAP weights 0 and 0.5 with
+AdamW at 5e-5 with gradient-norm clipping at 1.0, and TRAP weights 0, 0.5 and 2 with
 threshold 0. Reference training uses 16 steps; each client uses eight steps per round. These fixed choices demonstrate the API;
 they are not tuned recommendations. Validation uses predeclared numerical tolerances.
 
-Both runs start from the same initial weights with seed 17, share the reference
+All three runs start from the same initial weights with seed 17, share the reference
 and cohorts, and use identical training and audit schedules. Reference scoring
-stays enabled in both training runs to isolate the penalty-weight change; this
+stays enabled in all training runs to isolate the penalty-weight change; this
 comparison does not measure the runtime savings of removing reference scoring.
 Each run records its settings and input/source hashes in `federation/run-config.json`.
 The comparison step checks these identities, client coverage and final checkpoint
 hashes before producing the CSV and figure. Only aggregate results are exported.
-`job.py` still runs one configuration at a time (default weight 0.5); the loop above
-makes the pair the default walkthrough.
+`job.py` runs one configuration at a time (default weight 0.5 and 20 rounds);
+the loop above runs all three. `--rounds` must agree across training, coverage and
+final evaluation. `compare.py` reads the recorded settings and rejects unmatched runs.
+
+Why compare these weights? For a token whose log probability exceeds the reference,
+CE plus TRAP has slope `weight - 1` with respect to that log probability. Weight
+0.5 still rewards increasing it, at a reduced rate; weight 2 penalizes further
+increases. The three fixed settings distinguish longer training from a stronger
+penalty. They are a teaching demonstration, not optimized recommendations.
 
 `job.py --assets ... --output <fresh-path> --export --export-dir <job-directory>`
 exports the same recipe; add `--trap-weight 0` to export the CE-only configuration.
@@ -86,22 +98,24 @@ pattern for collecting private patient/user data centrally.
 ## Expected outputs
 
 After all commands succeed, the fresh `$RUN` directory contains the shared assets
-and parity results, two independent run directories (`without-trap/` and
-`with-trap/`), and `comparison/`. In the table, `$CASE` refers to either run directory.
+and parity results, three independent run directories (`without-trap/`, `with-trap/` and
+`strong-trap/`), and `comparison/`. In the table, `$CASE` refers to one run directory.
 
 | Step | Artifact | What to check |
 | --- | --- | --- |
 | Reference preparation | `$RUN/assets/manifest.json`, `initial.pt`, `reference.pt`, `cohorts.json` and `base/` | The manifest records the pinned model revision, asset hashes and reference-training resources. |
 | Numerical validation | `$RUN/parity/parity.json` | `passed` and `difference_parity` are `true`; errors, tolerances and phase resources are recorded. |
-| Federated training and client audits | `$CASE/federation/simulation/memorization-hf/site-*/simulate_job/memorization_audits/*.json` | Four `completed` reports: sites `site-1` and `site-2`, rounds `0` and `1`. Each has model/baseline fingerprints and 8 members/8 nonmembers for both `likelihood` and `tra`. |
-| Training measurements | `$CASE/federation/measurements/site-*-round-*.json` | Four files record training-phase elapsed time, CUDA allocator peaks and process-lifetime host RSS. Audit resources are in the audit reports. |
+| Federated training and client audits | `$CASE/federation/simulation/memorization-hf/site-*/simulate_job/memorization_audits/*.json` | 40 `completed` reports: sites `site-1` and `site-2`, rounds `0` through `19`. Each has model/baseline fingerprints and 8 members/8 nonmembers for both `likelihood` and `tra`. |
+| Training measurements | `$CASE/federation/measurements/site-*-round-*.json` | 40 files record training-phase elapsed time, CUDA allocator peaks and process-lifetime host RSS. Audit resources are in the audit reports. |
 | Per-run configuration | `$CASE/federation/run-config.json` | TRAP weight, seed, round count and shared asset/source hashes. |
 | Last global checkpoint | `$CASE/federation/simulation/memorization-hf/server/simulate_job/app_server/FL_global_model.pt` | `FL_global_model.pt` is the checkpoint passed to final evaluation. |
 | Final global audit | `$CASE/final/final-evaluation/memorization_audits/*.json` | One `completed` report with `stage="global_model"`, `cohort="final"`, the checkpoint SHA-256, and 16 members/16 nonmembers for both attacks. `evaluate.py` prints its path. |
 
-The pair produces **eight client reports and two final global reports**. The
-comparison step writes `$RUN/comparison/audit-example.csv` (all ten reports) and
-`audit-example.png` (the two final global audits), and prints both final result rows.
+The default comparison produces **120 client reports and three final global
+reports**. The comparison step writes `$RUN/comparison/audit-example.csv` (all 123
+reports), `audit-example.png` (the final global audits) and `audit-progress.png`
+(the mean of the two client audits each round), and prints all three final rows.
+With `ROUNDS=2`, expect four client reports per configuration and 15 CSV rows total.
 
 The coverage command prints this summary and exits with code 0 for a complete
 client-audit run, once per configuration:
@@ -109,8 +123,8 @@ client-audit run, once per configuration:
 ```json
 {
   "complete": true,
-  "expected": 4,
-  "reports": 4,
+  "expected": 40,
+  "reports": 40,
   "problems": []
 }
 ```
@@ -123,49 +137,35 @@ that measurements completed, not that leakage is acceptably low.
 
 ### Reading the matched comparison
 
-Measured on December 7, 2026 on an H100 at
-[`1d3b7bfe7`](https://github.com/holgerroth/NVFlare/commit/1d3b7bfe72403f885049dd40e8919f7c68cba6a2),
-using the tested checkout in a fresh Python 3.12 environment with PyTorch 2.15.0
-and Transformers 5.12.1. All eight client audits and both final global audits
-completed. The [validation receipt](figures/audit-example-validation.json) records
-the source/input identities, checks and environment.
+The final figure compares all three global models on the same final cohort:
+16 training members and 16 nonmembers. It shows likelihood and
+target-minus-reference advantage (TRA) membership AUROC alongside completion CE
+and token accuracy. An AUROC of 0.5 is chance; values toward 1 indicate stronger
+separation of members from nonmembers. Lower CE and higher token accuracy indicate
+better performance on this synthetic completion task.
 
-| Final global metric | Without TRAP (weight 0) | With TRAP (weight 0.5) |
-| --- | ---: | ---: |
-| Completion CE | 4.969848 | 5.014536 |
-| Completion token accuracy | 13.50% (22/163) | 12.88% (21/163) |
-| Likelihood membership AUROC | 0.695312 | 0.703125 |
-| TRA membership AUROC | 0.746094 | 0.742188 |
+The progression figure uses the arithmetic mean of the two local client audits
+at each round. It does not pool attack scores or show confidence intervals.
+Local and final audit records differ, so they are shown separately. The individual
+client results remain in the CSV.
 
-![Matched final global audits with and without TRAP: membership AUROC, completion CE and token accuracy.](figures/audit-example.png)
+These fictional random access codes deliberately expose memorization: predicting
+a training code better can itself mean memorizing it. This starter does not model
+a useful generalizable task with a separate sensitive identifier. Read any reduction
+in membership signals alongside the task-fit cost. Larger utility-preserving
+comparisons are in the [benchmark report](../TRAP_DP_RESULTS.md).
 
-In this small pair, TRAP slightly increased likelihood AUROC and slightly decreased
-TRA AUROC, while CE increased and token accuracy fell by one correct token.
-**This run does not show a clear privacy/utility benefit.** The walkthrough retains
-that result rather than choosing a weight or checkpoint to improve the figure.
+The earlier [two-round figure](figures/smoke-2round/audit-example.png),
+[aggregate rows](figures/smoke-2round/audit-example.csv) and
+[receipt](figures/smoke-2round/audit-example-validation.json) remain available.
+That comparison of weights 0 and 0.5 showed no clear privacy/utility benefit.
+The longer demonstration uses the same synthetic cohorts, so it is a development
+example, not an independent confirmation on fresh data. Its horizon and all three
+weights were fixed before running; no favorable checkpoint is selected afterward.
 
-The simulator portions took **53.6 seconds without TRAP and 56.2 seconds with
-TRAP**. The successful validation attempt took **310 seconds** including fresh
-environment setup, tests, reference preparation, parity, both workflows, comparison,
-exports and verification. These are observations from one run, not a runtime
-benchmark or exact-value acceptance criteria.
-
-The generated figure compares both final global models on **the same** final
-cohort: 16 training members and 16 nonmembers, with 163 completion tokens in this
-synthetic task. It shows likelihood and target-minus-reference advantage (TRA)
-membership AUROC alongside completion CE and token accuracy. An AUROC of 0.5 is
-chance; values toward 1 indicate stronger separation of members from nonmembers.
-Lower CE and higher token accuracy indicate better task performance.
-
-The settings are fixed before running. Keep unfavorable or unchanged results;
-do not tune the weight on the final audit cohort. One seed and tiny synthetic
-cohorts demonstrate the comparison workflow, not general leakage reduction or
-adequate privacy protection. The local audits use separate records, so they are
-retained in the CSV but are not mixed into the final-model comparison.
-
-The [plotting script](figures/plot_audit_example.py) regenerates the README figure
-from the [aggregate CSV](figures/audit-example.csv). Each row retains the source
-report's SHA-256, and final rows also retain the evaluated checkpoint hash.
+The [plotting script](figures/plot_audit_example.py) regenerates the figures from
+the aggregate CSV. Each row retains the source report's SHA-256, and final rows
+also retain the evaluated checkpoint hash.
 
 ## Task, cohorts, and attack adapter
 
@@ -238,7 +238,7 @@ synthetic task. The application-specific pieces are:
 | Model and tokenizer | `MODEL_ID`, `REVISION`, `CausalLM`, `tokenizer_for()` and `batch()` in [hf_model.py](hf_model.py), plus model loading in [prepare.py](prepare.py). Keep target/reference tokenization and completion masking aligned. |
 | Reference data and training | The reference cohort in `make_cohorts()` in [hf_model.py](hf_model.py) and the CE training loop in [prepare.py](prepare.py). Use suitable same-task data disjoint from protected training records and retain its provenance. |
 | Training, validation and audit cohorts | `make_cohorts()` in [hf_model.py](hf_model.py). Define members from training data, disjoint nonmembers, and reserved final cohorts that do not select checkpoints or settings. |
-| Local training and TRAP strength | [client.py](client.py): optimizer, local updates and `PTTRAPLoss`; `job.py --trap-weight` selects the weight. Client count and rounds also affect [job.py](job.py) and the constants in [hf_model.py](hf_model.py). |
+| Local training and TRAP strength | [client.py](client.py): optimizer, local updates and `PTTRAPLoss`; `job.py --trap-weight` selects the weight and `--rounds` selects the horizon. Client count also affects [job.py](job.py) and the constants in [hf_model.py](hf_model.py). |
 | Attack definitions and audit metrics | `DossierAuditor.evaluate()` in [hf_model.py](hf_model.py). Return task-appropriate member/nonmember scores and metrics; the SDK handles reconstruction and paired aggregates. |
 | Audit cadence and coverage | Set matching `start_round`/`frequency` on both filters in [job.py](job.py), and update the expected sites, rounds and cohort counts in [check_coverage.py](check_coverage.py). |
 | Final checkpoint evaluation | [evaluate.py](evaluate.py): pass the explicit checkpoint and adapt the final cohort and round metadata to the workflow. Keep this evaluation separate from local client audits and checkpoint selection. |

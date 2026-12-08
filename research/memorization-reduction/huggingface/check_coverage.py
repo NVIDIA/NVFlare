@@ -69,9 +69,12 @@ def coverage(reports, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspace")
+    parser.add_argument("--rounds", type=int, default=20, help="Expected rounds, matching job.py --rounds")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
     reports = [json.loads(p.read_text()) for p in Path(args.workspace).rglob("memorization_audits/*.json")]
-    result = coverage(reports, {(site, round_) for site in ("site-1", "site-2") for round_ in (0, 1)})
+    result = coverage(reports, {(site, round_) for site in ("site-1", "site-2") for round_ in range(args.rounds)})
     print(json.dumps(result, indent=2))
     raise SystemExit(0 if result["complete"] else 1)
 

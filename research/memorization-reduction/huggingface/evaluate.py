@@ -12,13 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Audit the explicitly chosen final global checkpoint on previously unused final cohorts."""
+"""Audit the explicitly chosen final global checkpoint on the cohort reserved from local audits."""
 
 import argparse
 from pathlib import Path
 
 import torch
-from hf_model import DossierAuditor, configure, sha256
+from hf_model import ROUNDS, DossierAuditor, configure, sha256
 
 from nvflare.apis.fl_constant import FLContextKey, WorkspaceConstants
 from nvflare.apis.fl_context import FLContextManager
@@ -46,7 +46,10 @@ def main():
         "--checkpoint", required=True, help="Use the last FL_global_model.pt, not a model selected on final audits"
     )
     parser.add_argument("--output", required=True)
+    parser.add_argument("--rounds", type=int, default=ROUNDS, help="Training rounds, matching job.py --rounds")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
     configure()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -57,8 +60,8 @@ def main():
     ).new_context()
     context.set_prop(FLContextKey.TASK_ID, "final-checkpoint", private=True, sticky=False)
     auditor = DossierAuditor(args.assets, cohort="final")
-    report = auditor.audit(FLModel(params=state, current_round=1), None, context)
-    report.update(status="completed", round=1, checkpoint_sha256=sha256(args.checkpoint), cohort="final")
+    report = auditor.audit(FLModel(params=state, current_round=args.rounds - 1), None, context)
+    report.update(status="completed", round=args.rounds - 1, checkpoint_sha256=sha256(args.checkpoint), cohort="final")
     path = MemorizationAuditReporter().report(report, context, stage="global_model")
     if path is None:
         raise RuntimeError("Global audit report could not be written")

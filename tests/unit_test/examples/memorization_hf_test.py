@@ -107,7 +107,7 @@ def test_coverage_reports_sdk_failure_with_unknown_round(tmp_path, monkeypatch, 
     assert report["round"] is None
     assert (report["status"], report["reason"]) == ("skipped", "task_result_not_ok")
 
-    monkeypatch.setattr(sys, "argv", ["check_coverage.py", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["check_coverage.py", str(tmp_path), "--rounds", "2"])
     with pytest.raises(SystemExit) as exc:
         load("check_coverage").main()
 
@@ -224,7 +224,7 @@ def matched_walkthrough(tmp_path, monkeypatch):
                 {
                     "trap_weight": weight,
                     "seed": 17,
-                    "rounds": 2,
+                    "rounds": 3,
                     "assets_manifest_sha256": helper.sha256(assets / "manifest.json"),
                     "source_sha256": {"client.py": "same-source"},
                 }
@@ -240,7 +240,7 @@ def matched_walkthrough(tmp_path, monkeypatch):
             "tra/auc": 0.625,
         }
         for site in ("site-1", "site-2"):
-            for round_ in (0, 1):
+            for round_ in (0, 1, 2):
                 report = {
                     "stage": "client_task_result",
                     "site": site,
@@ -267,7 +267,7 @@ def matched_walkthrough(tmp_path, monkeypatch):
                     "stage": "global_model",
                     "cohort": "final",
                     "site": "global-evaluation",
-                    "round": 1,
+                    "round": 2,
                     "model_fingerprint": variant,
                     "checkpoint_sha256": helper.sha256(checkpoint),
                     "sample_counts": {key: {"members": 16, "nonmembers": 16} for key in ("likelihood", "tra")},
@@ -281,9 +281,9 @@ def matched_walkthrough(tmp_path, monkeypatch):
 def test_matched_comparison_collects_both_final_and_local_reports(matched_walkthrough):
     subject, root = matched_walkthrough
     rows = subject.collect(root)
-    assert len(rows) == 10
+    assert len(rows) == 21
     final = [r for r in rows if r["stage"] == "global_model"]
-    assert {r["trap_weight"] for r in final} == {0, 0.5}
+    assert {r["trap_weight"] for r in final} == {0, 0.5, 2}
     assert all(r["likelihood_auc"] == 0.75 and r["completion_tokens"] == 163 for r in final)
     assert final[0]["checkpoint_sha256"] != final[1]["checkpoint_sha256"]
     assert all(len(r["report_sha256"]) == 64 for r in rows)
@@ -292,7 +292,7 @@ def test_matched_comparison_collects_both_final_and_local_reports(matched_walkth
 @pytest.mark.parametrize("problem", ["settings", "failed_audit", "checkpoint", "nonfinite", "missing_audit"])
 def test_matched_comparison_rejects_incomplete_or_unmatched_runs(matched_walkthrough, problem):
     subject, root = matched_walkthrough
-    run = root / "with-trap"
+    run = root / ("strong-trap" if problem == "settings" else "with-trap")
     if problem == "settings":
         path = run / "federation/run-config.json"
         data = json.loads(path.read_text())

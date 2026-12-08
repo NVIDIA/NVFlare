@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Compare the two fixed walkthrough settings after checking coverage and provenance."""
+"""Compare the fixed walkthrough settings after checking coverage and provenance."""
 
 import argparse
 import csv
@@ -21,21 +21,22 @@ import math
 from pathlib import Path
 
 from check_coverage import coverage
-from hf_model import ROUNDS, SITES, sha256
+from hf_model import SITES, sha256
 
-VARIANTS = (("without-trap", 0.0), ("with-trap", 0.5))
+VARIANTS = (("without-trap", 0.0), ("with-trap", 0.5), ("strong-trap", 2.0))
 METRICS = ("completion_ce", "completion_token_accuracy", "likelihood/auc", "tra/auc")
 
 
 def collect(runs):
-    """Return aggregate rows only when the two fresh runs form the documented pair."""
+    """Return aggregate rows only when the fresh runs form the documented comparison."""
     rows, configs, initial_baselines = [], [], []
     for variant, weight in VARIANTS:
         root = Path(runs) / variant
         config = json.loads((root / "federation/run-config.json").read_text())
         if config.pop("trap_weight") != weight:
             raise ValueError(f"Unexpected TRAP weight for {variant}")
-        if config["seed"] != 17 or config["rounds"] != ROUNDS or not config["source_sha256"]:
+        rounds = config["rounds"]
+        if config["seed"] != 17 or type(rounds) is not int or rounds < 1 or not config["source_sha256"]:
             raise ValueError(f"Unexpected walkthrough settings for {variant}")
         configs.append(config)
         manifest = Path(runs) / "assets/manifest.json"
@@ -46,7 +47,7 @@ def collect(runs):
                 raise ValueError(f"Prepared asset changed: {name}")
         paths = sorted((root / "federation/simulation").rglob("memorization_audits/*.json"))
         reports = [json.loads(path.read_text()) for path in paths]
-        expected = {(site, round_) for site in SITES for round_ in range(ROUNDS)}
+        expected = {(site, round_) for site in SITES for round_ in range(rounds)}
         result = coverage(reports, expected)
         if not result["complete"] or len(reports) != len(expected):
             raise ValueError(f"Incomplete client audits for {variant}: {result}")
@@ -68,7 +69,7 @@ def collect(runs):
             final.get("status") != "completed"
             or final.get("stage") != "global_model"
             or final.get("cohort") != "final"
-            or final.get("round") != ROUNDS - 1
+            or final.get("round") != rounds - 1
             or not final.get("model_fingerprint")
             or final.get("checkpoint_sha256") != sha256(checkpoint)
             or any(
@@ -101,20 +102,28 @@ def collect(runs):
                 }
             )
     if (
-        configs[0] != configs[1]
+        any(config != configs[0] for config in configs[1:])
         or any(len(values) != 1 for values in initial_baselines)
-        or initial_baselines[0] != initial_baselines[1]
+        or any(values != initial_baselines[0] for values in initial_baselines[1:])
     ):
         raise ValueError("Runs differ in source, settings, prepared assets or initial baseline")
-    tokens = {(r["stage"], r["site"], r["round"]): r["completion_tokens"] for r in rows[:5]}
-    if any(tokens[(r["stage"], r["site"], r["round"])] != r["completion_tokens"] for r in rows[5:]):
+    tokens = {
+        (r["stage"], r["site"], r["round"]): r["completion_tokens"] for r in rows if r["variant"] == VARIANTS[0][0]
+    }
+    if any(
+        tokens[(r["stage"], r["site"], r["round"])] != r["completion_tokens"]
+        for r in rows
+        if r["variant"] != VARIANTS[0][0]
+    ):
         raise ValueError("Paired audit token counts differ")
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", required=True, help="Walkthrough root containing assets, without-trap and with-trap")
+    parser.add_argument(
+        "--runs", required=True, help="Walkthrough root containing assets and the three configured run directories"
+    )
     parser.add_argument("--output", required=True, help="Fresh comparison output directory")
     args = parser.parse_args()
     rows = collect(args.runs)
@@ -124,9 +133,10 @@ def main():
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    from figures.plot_audit_example import plot
+    from figures.plot_audit_example import plot, plot_progress
 
     plot(rows, output / "audit-example.png")
+    plot_progress(rows, output / "audit-progress.png")
     print(json.dumps({"final_results": [row for row in rows if row["stage"] == "global_model"]}, indent=2))
     print(f"Comparison figure: {output / 'audit-example.png'}")
 

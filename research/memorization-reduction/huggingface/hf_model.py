@@ -34,7 +34,7 @@ REVISION = "e93a9faa9c77e5d09219f6c868bfc7a1bd65593c"
 MAX_LENGTH = 128
 BATCH_SIZE = 2
 LOCAL_STEPS = 8
-ROUNDS = 2
+ROUNDS = 20
 SITES = ("site-1", "site-2")
 SCORING_ID = "completion-only/shifted-labels/fp32/eager/max128/v1"
 

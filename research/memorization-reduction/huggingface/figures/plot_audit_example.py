@@ -15,6 +15,7 @@
 """Plot matched final audits; run directly to regenerate the README figure from its CSV."""
 
 import csv
+from collections import defaultdict
 from pathlib import Path
 
 import matplotlib
@@ -28,7 +29,8 @@ def plot(rows, output):
     final = {row["variant"]: row for row in rows if row["stage"] == "global_model"}
     variants = (
         ("without-trap", "Without TRAP (weight 0)", "#626c76", "o"),
-        ("with-trap", "With TRAP (weight 0.5)", "#168275", "D"),
+        ("with-trap", "TRAP weight 0.5", "#49a697", "^"),
+        ("strong-trap", "TRAP weight 2", "#145d85", "D"),
     )
     assert set(final) == {name for name, _, _, _ in variants}
     plt.rcParams.update({"font.size": 11, "font.family": "DejaVu Sans"})
@@ -49,15 +51,16 @@ def plot(rows, output):
         for index, (variant, _, color, marker) in enumerate(variants):
             for position, key in enumerate(keys):
                 value = float(final[variant][key]) * scale
-                y = position + (-0.16 if index == 0 else 0.16)
+                y = position + (index - 1) * 0.22
                 ax.scatter(value, y, color=color, marker=marker, s=80, zorder=3)
                 label = f"{value:.2f}" if scale == 100 else f"{value:.3f}"
                 ax.annotate(
                     label,
                     (value, y),
-                    xytext=(0, 10 if index == 0 else -17),
+                    xytext=(-9, 0),
                     textcoords="offset points",
-                    ha="center",
+                    ha="right",
+                    va="center",
                     fontsize=10,
                 )
         ax.set_yticks(range(len(keys)), labels)
@@ -73,15 +76,71 @@ def plot(rows, output):
     axes[2].set_xlim(0, 100)
     axes[2].set_xticks([0, 25, 50, 75, 100])
     handles = [Line2D([], [], color=c, marker=m, linestyle="none", label=label) for _, label, c, m in variants]
-    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.52, 0.87), ncol=2, frameon=False)
+    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.52, 0.87), ncol=3, frameon=False)
     fig.suptitle("With and without TRAP: final global audits", y=0.98, fontsize=19, fontweight="bold")
-    fig.text(0.52, 0.89, "Pythia-70M · two clients, two rounds · seed 17", ha="center", color="#4c5863")
+    rounds = int(next(iter(final.values()))["round"]) + 1
+    fig.text(0.52, 0.89, f"Pythia-70M · two clients · {rounds} rounds · seed 17", ha="center", color="#4c5863")
     fig.text(0.09, 0.14, "Same initialization, reference and final cohort: 16 members + 16 nonmembers.", fontsize=11)
     fig.text(
         0.09,
         0.07,
-        "One small synthetic pair; no tuning or uncertainty estimate. TRAP has no DP guarantee.",
+        "One small synthetic comparison; no tuning or uncertainty estimate. TRAP has no DP guarantee.",
         fontsize=10,
+    )
+    fig.savefig(output, dpi=180, facecolor="white")
+    plt.close(fig)
+
+
+def plot_progress(rows, output):
+    """Show descriptive site means; these are not pooled AUROCs or uncertainty estimates."""
+    groups = defaultdict(list)
+    for row in rows:
+        if row["stage"] == "client_task_result":
+            groups[(row["variant"], int(row["round"]))].append(row)
+    fig, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
+    fig.subplots_adjust(left=0.10, right=0.97, bottom=0.15, top=0.79, hspace=0.35, wspace=0.23)
+    variants = (
+        ("without-trap", "Without TRAP", "#626c76"),
+        ("with-trap", "TRAP weight 0.5", "#49a697"),
+        ("strong-trap", "TRAP weight 2", "#145d85"),
+    )
+    metrics = (
+        ("likelihood_auc", "Likelihood AUROC"),
+        ("tra_auc", "TRA AUROC"),
+        ("completion_ce", "Completion CE"),
+        ("completion_token_accuracy", "Completion token accuracy"),
+    )
+    for ax, (metric, title) in zip(axes.flat, metrics):
+        for variant, label, color in variants:
+            rounds = sorted(round_ for name, round_ in groups if name == variant)
+            values = []
+            for round_ in rounds:
+                reports = groups[(variant, round_)]
+                assert len(reports) == 2
+                values.append(sum(float(row[metric]) for row in reports) / 2)
+            ax.plot([r + 1 for r in rounds], values, color=color, label=label, marker=".", linewidth=2)
+        ax.set_title(title, fontsize=12)
+        ax.grid(alpha=0.2)
+        ax.spines[["top", "right"]].set_visible(False)
+        if metric.endswith("auc"):
+            ax.set_ylim(0, 1.05)
+            ax.axhline(0.5, color="#999999", linestyle="--", linewidth=1)
+        elif metric == "completion_token_accuracy":
+            ax.set_ylim(0, 1)
+    for ax in axes[-1]:
+        ax.set_xlabel("Completed FedAvg rounds")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.53, 0.91), ncol=3, frameon=False)
+    fig.suptitle("What the client audits show during training", y=0.99, fontsize=18, fontweight="bold")
+    fig.text(
+        0.53,
+        0.925,
+        "Arithmetic mean of the two client audits each round; no pooling of attack scores",
+        ha="center",
+        fontsize=10,
+    )
+    fig.text(
+        0.10, 0.045, "Each client: 8 members + 8 nonmembers. Final global audits use separate records.", fontsize=10
     )
     fig.savefig(output, dpi=180, facecolor="white")
     plt.close(fig)
@@ -92,6 +151,7 @@ def main():
     with (directory / "audit-example.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     plot(rows, directory / "audit-example.png")
+    plot_progress(rows, directory / "audit-progress.png")
 
 
 if __name__ == "__main__":

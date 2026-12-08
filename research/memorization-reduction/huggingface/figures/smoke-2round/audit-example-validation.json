@@ -1,0 +1,75 @@
+{
+  "tested_source_commit": "1d3b7bfe72403f885049dd40e8919f7c68cba6a2",
+  "date": "2026-12-07",
+  "timezone": "America/New_York",
+  "device": "NVIDIA H100 NVL",
+  "python": "3.12.3 (main, Mar 23 2026, 19:04:32) [GCC 13.3.0]",
+  "packages": {
+    "nvflare": "0+untagged.1.g1d3b7bf",
+    "torch": "2.15.0",
+    "transformers": "5.12.1",
+    "numpy": "2.5.5",
+    "matplotlib": "3.11.2"
+  },
+  "container_image_id": "sha256:c7bfb81f7a650eebb90f848b42a02da2acbd73fbf8088326eda8d641e3eb7c67",
+  "installation": "Editable tested checkout in a fresh venv; the released-package requirements-only installation was not tested.",
+  "source_clean": true,
+  "settings": {
+    "without-trap": {
+      "assets_manifest_sha256": "bd3c50792e21d466cb8294bad1b331916a4d1b1c68858aeb8138bc8ccc85c777",
+      "rounds": 2,
+      "seed": 17,
+      "source_sha256": {
+        "client.py": "d77e05ec1e1c7ac58984c9cf3fda58e2585e7e5045b7850ec77f9fc2d0280539",
+        "hf_model.py": "6a92de57272d99577910c5aa4399dc88cdbdc68734b8a8c624c030bca68a8811",
+        "job.py": "74285c661288ea899659e48f8b03e3989fb1de305cc5123931a03c05785f6172"
+      },
+      "trap_weight": 0.0
+    },
+    "with-trap": {
+      "assets_manifest_sha256": "bd3c50792e21d466cb8294bad1b331916a4d1b1c68858aeb8138bc8ccc85c777",
+      "rounds": 2,
+      "seed": 17,
+      "source_sha256": {
+        "client.py": "d77e05ec1e1c7ac58984c9cf3fda58e2585e7e5045b7850ec77f9fc2d0280539",
+        "hf_model.py": "6a92de57272d99577910c5aa4399dc88cdbdc68734b8a8c624c030bca68a8811",
+        "job.py": "74285c661288ea899659e48f8b03e3989fb1de305cc5123931a03c05785f6172"
+      },
+      "trap_weight": 0.5
+    }
+  },
+  "checks": {
+    "focused_tests_passed": 71,
+    "skipped": 0,
+    "cuda_tests_passed": 2,
+    "client_reports_completed": 8,
+    "global_reports_completed": 2,
+    "job_exports_checked": 2,
+    "empty_simulator_error_logs": 6,
+    "collected_file_hashes_verified": 36,
+    "reference_max_abs_error": 0.0,
+    "loss_abs_error": 0.0,
+    "gradient_max_abs_error": 0.0,
+    "gradient_tensors": 76,
+    "difference_parity": true
+  },
+  "timing_seconds": {
+    "without_trap_simulator": 53.6,
+    "with_trap_simulator": 56.2,
+    "successful_attempt_including_setup_tests_and_verification": 310.1129231452942,
+    "earlier_setup_failure_no_training": 131.42345690727234
+  },
+  "sampled_whole_device_peak_mib": 6264.0,
+  "container_removed": true,
+  "gpu_released": true,
+  "artifacts_sha256": {
+    "audit-example.csv": "86d8d49fae117917feb3cee69980fd5ffcc5aeb366e57dc23ded8b7756a65b7f",
+    "audit-example.png": "dbadf3b048318ff3415392030051016f49ee221236671d7f858b679a49f79ea4"
+  },
+  "limitations": [
+    "One seed and tiny synthetic cohorts; no uncertainty estimate or tuned operating point.",
+    "Reference scoring and auditing remain enabled in both configurations.",
+    "Successful audit coverage is not privacy approval; TRAP provides no DP guarantee."
+  ],
+  "figure_note": "Regenerated locally from verified aggregate rows; CSV line endings normalized to LF and the hardware label removed so the plotting helper also serves other CUDA GPUs. Training, evaluation and comparison validation are unchanged from the tested commit."
+}
