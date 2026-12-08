@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import json
+from pathlib import Path
+from subprocess import CompletedProcess
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +60,7 @@ def unfrozen_project(app):
         ("project_props", []),
         ("server_props", None),
         ("server_props", {"admin_port": True}),
+        ("server_props", {"admin_port": "8511"}),
         ("server_props", {"fed_learn_port": 65536}),
         ("server_props", {"default_host": "https://server.example.com"}),
         ("server_props", {"default_host": "x" * 64 + ".example.com"}),
@@ -111,6 +114,29 @@ def test_project_patch_persists_and_clears_supported_settings(client, auth_heade
 def test_legacy_non_object_settings_are_ignored(stored):
     assert load_provisioning_properties("project_props", stored) == {}
     assert load_provisioning_properties("server_props", stored) == {}
+
+
+def test_reissued_server_kit_preserves_legacy_string_ports(app, unfrozen_project, monkeypatch, tmp_path):
+    generated = []
+
+    def capture_kit(command, *, cwd):
+        kit = Path(cwd)
+        generated.append(json.loads((kit / "startup" / ProvFileName.FED_SERVER_JSON).read_text()))
+        (kit / "tmp.zip").write_bytes(b"test kit")
+        return CompletedProcess(command, 0)
+
+    monkeypatch.setattr(blob, "subprocess", SimpleNamespace(run=capture_kit))
+    monkeypatch.setenv("NVFL_WEB_ROOT", str(tmp_path))
+    with app.app_context():
+        Store.set_project({"short_name": "legacy_ports", "server1": "localhost", "frozen": True})
+        project = Project.query.first()
+        project.server_props = json.dumps({"fed_learn_port": "8510", "admin_port": "8511"})
+        db.session.commit()
+        blob.gen_server_blob("0" * 32)
+
+    (config,) = generated
+    assert config["servers"][0]["service"]["target"] == "localhost:8510"
+    assert config["servers"][0]["admin_port"] == 8511
 
 
 @pytest.mark.parametrize("config_name", ["properties.yml", "properties.json"])

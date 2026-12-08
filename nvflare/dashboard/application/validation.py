@@ -127,7 +127,17 @@ def load_provisioning_properties(field, stored):
         props = json.loads(stored)
     except (TypeError, ValueError, RecursionError):
         return {}
-    return _filter_provisioning_properties(field, props) if isinstance(props, dict) else {}
+    if not isinstance(props, dict):
+        return {}
+    if field == "server_props":
+        for key in (PropKey.FED_LEARN_PORT, PropKey.ADMIN_PORT):
+            port = props.get(key)
+            if isinstance(port, str) and port.isdecimal():
+                try:
+                    props[key] = int(port)
+                except ValueError:
+                    pass
+    return _filter_provisioning_properties(field, props)
 
 
 def validate_names(values, fields, required=(), allow_empty=()):
