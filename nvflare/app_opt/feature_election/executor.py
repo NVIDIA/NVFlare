@@ -444,7 +444,7 @@ class FeatureElectionExecutor(Executor):
                 # feature scores and the selected feature set will differ between
                 # environments where PyImpetus is and is not installed, making
                 # simulation results non-reproducible across them.
-                # Install PyImpetus (`pip install PyImpetus seaborn tqdm`) to remove this
+                # Install PyImpetus (`pip install "PyImpetus>=4.0" seaborn tqdm`) to remove this
                 # inconsistency and use the full PPIMBC algorithm.
                 reason = f" ({PYIMPETUS_IMPORT_ERROR})" if PYIMPETUS_IMPORT_ERROR else ""
                 logger.warning(
@@ -452,7 +452,7 @@ class FeatureElectionExecutor(Executor):
                     "StandardScaler-transformed data.  Feature scores will differ from "
                     "a PyImpetus-enabled environment because PyImpetus operates on raw "
                     "(unscaled) data.  Install PyImpetus and its dependencies "
-                    "(pip install PyImpetus seaborn tqdm) for consistent, reproducible results."
+                    "(pip install 'PyImpetus>=4.0' seaborn tqdm) for consistent, reproducible results."
                 )
                 scores = mutual_info_classif(X_scaled, self.y_train, random_state=42)
                 mask = np.zeros(n_features, dtype=bool)
