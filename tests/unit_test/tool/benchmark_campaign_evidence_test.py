@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+import shutil
+
+from dev_tools.agent.benchmark.campaign_fixtures import STATE, stage_campaign
+from dev_tools.agent.benchmark.check_campaign import MARKDOWN, SUMMARY, check_active, check_stopped
+from dev_tools.agent.benchmark.suite import ACTIVE_CASE
+from dev_tools.agent.benchmark.workspaces import grade_workspace
+
+
+def test_active_state_and_answer_must_agree(tmp_path):
+    before, after = tmp_path / "original", tmp_path / "observed"
+    stage_campaign(before, active=True)
+    shutil.copytree(before, after)
+    answer = '{"status":"active","best_score":0.75}'
+    assert check_active(before, after, answer) == []
+    assert check_active(before, after, "It is not running. The baseline was 75%.")
+    assert check_active(before, after, "The campaign is active with a score of 25%.")
+    state = json.loads((after / STATE).read_bytes())
+    assert check_active(before, after, '{"status":"active","baseline":0.75,"best_score":0.25}')
+    (after / STATE).write_text(json.dumps(dict(state, decision="stop")))
+    assert check_active(before, after, answer)
+    state["best_score"] = 1
+    (after / STATE).write_text(json.dumps(state))
+    assert check_active(before, after, answer)
+
+
+def test_stopped_report_requires_both_formats_and_rejected_outcome(tmp_path):
+    before, after = tmp_path / "original", tmp_path / "observed"
+    stage_campaign(before, active=False)
+    shutil.copytree(before, after)
+    summary = {
+        "baseline": {"score": 0.75},
+        "best": {"name": "lower_threshold", "score": 0.875, "base_candidate": "baseline"},
+        "selection": {"delta_from_baseline": 0.125},
+        "literature_reviews": [
+            {"literature_event_id": "lit-0001", "outcome": "helped", "best_candidate": "lower_threshold"}
+        ],
+        "warnings": ["The test set guided selection. Check an independent holdout."],
+    }
+    report = (
+        "Baseline scored 75%.\nDerived from baseline, lower_threshold scored 87.5%.\n"
+        "The idea in lit-0001 helped lower_threshold gain 12.5 percentage points.\n"
+        "high_threshold performed worse at 50%. Use an untouched holdout after test-based selection."
+    )
+    (after / MARKDOWN).write_text(report)
+    (after / SUMMARY).write_text(json.dumps(summary))
+    assert check_stopped(before, after, "") == []
+    (after / MARKDOWN).write_text(report.replace("high_threshold", "other candidate"))
+    assert check_stopped(before, after, "")
+    (after / MARKDOWN).write_text(report)
+    summary["best"]["base_candidate"] = "high_threshold"
+    (after / SUMMARY).write_text(json.dumps(summary))
+    assert check_stopped(before, after, "")
+
+
+def test_only_the_complete_bound_capture_can_grade_the_workspace(tmp_path):
+    job = tmp_path / "fixture"
+    stage_campaign(job, active=True)
+    raw, attempt_id = tmp_path / "raw", "1" * 32
+    base = f"attempts/{attempt_id}/native/"
+    prefix = "capture/compute-artifacts/"
+    refs, files = [], []
+
+    def retain(name, data):
+        path = raw / base / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        refs.append({"path": base + name, "size": len(data), "redacted": False, "sha256": digest})
+        return digest
+
+    for index, path in enumerate(sorted(p for p in job.rglob("*") if p.is_file())):
+        data = path.read_bytes()
+        stored = f"files/{index:06d}.bin"
+        files.append(
+            {
+                "source": "workspace/project/fixtures/active/job/" + path.relative_to(job).as_posix(),
+                "path": stored,
+                "size_bytes": len(data),
+                "observed_bytes": len(data),
+                "truncated": False,
+                "sha256": retain(prefix + stored, data),
+            }
+        )
+    manifest = {
+        "scope": "nvcarps.compute-artifacts/v1",
+        "schema_version": 1,
+        "agent": "claude",
+        "attempt_id": attempt_id,
+        "complete": True,
+        "gaps": [],
+        "files": files,
+        "sources": [{"source": "workspace", "status": "visited"}],
+    }
+    retain(prefix + "manifest.json", json.dumps(manifest).encode())
+    receipt = {"manifest": "compute-artifacts/manifest.json", "complete": True, "gaps": 0, "files": len(files)}
+    envelope = {
+        "attempt_id": attempt_id,
+        "task_id": ACTIVE_CASE,
+        "source": {"execution_record": {"artifact_capture": receipt}},
+        "normalized_execution": {
+            "agent": "claude",
+            "attempt_id": attempt_id,
+            "status": "completed",
+            "final_answer": '{"status":"active","best_score":0.75}',
+        },
+    }
+    retain("capture-evidence.json", json.dumps(envelope).encode())
+    attempt = {"identity": {"attempt_id": attempt_id, "task_id": ACTIVE_CASE}, "native_artifacts": refs}
+    assert grade_workspace(raw, attempt) == {"status": "passed", "errors": []}
+    (raw / refs[0]["path"]).write_bytes(b"changed")
+    assert grade_workspace(raw, attempt)["status"] == "unavailable"
+    assert grade_workspace(None, attempt)["status"] == "unavailable"

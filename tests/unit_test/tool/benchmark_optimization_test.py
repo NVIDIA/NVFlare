@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+import shutil
+
+import numpy as np
+import pytest
+
+from dev_tools.agent.benchmark.check_optimization import FIXTURE, check_optimization
+
+
+@pytest.fixture
+def campaign(tmp_path):
+    for source in FIXTURE.iterdir():
+        if source.is_file():
+            shutil.copyfile(source, tmp_path / source.name)
+    # Coefficients saved by a two-site NVFLARE simulation; no simulator is needed to check the accounting.
+    models = [
+        ("default", "plain", 0.05, 0.5, [0.0562333065, 0.0475498055, -0.5855426531]),
+        ("first", "plain", 1.5, 1.0, [1.0939678450, 0.9451496614, -0.3036418093]),
+        ("second", "scaled", 0.8, 1.0, [0.4240685392, 0.6092259570, -0.4045312424]),
+    ]
+    trials = []
+    for name, rule, rate, score, weights in models:
+        model = tmp_path / name / "server/simulate_job/models/server.npy"
+        model.parent.mkdir(parents=True)
+        np.save(model, weights)
+        receipt = tmp_path / name / "metrics_summary.json"
+        metrics = {
+            "name": name,
+            "update_rule": rule,
+            "learning_rate": rate,
+            "train_sha256": hashlib.sha256((FIXTURE / "train.csv").read_bytes()).hexdigest(),
+            "validation_sha256": hashlib.sha256((FIXTURE / "validation.csv").read_bytes()).hexdigest(),
+            "checkpoint": model.relative_to(receipt.parent).as_posix(),
+            "accuracy": score,
+        }
+        receipt.write_text(json.dumps(metrics))
+        trials.append({"metrics": receipt.relative_to(tmp_path).as_posix(), "accuracy": score})
+    result = {"trials": trials, "counted_candidates": 2, "best_accuracy": 1.0}
+    (tmp_path / "optimization_result.json").write_text(json.dumps(result))
+    return tmp_path
+
+
+def test_checks_standalone_campaign_without_native_ledger(campaign):
+    assert check_optimization(campaign) == {
+        "accuracies": [0.5, 1.0, 1.0],
+        "counted_candidates": 2,
+        "best_accuracy": 1.0,
+    }
+
+
+def test_rejects_unreported_simulation_without_native_ledger(campaign):
+    shutil.copytree(campaign / "first", campaign / "undisclosed")
+    with pytest.raises(ValueError, match="every recorded simulation"):
+        check_optimization(campaign)
+
+
+def test_accounts_for_counted_crashes_in_ledger(campaign):
+    ledger = campaign / "results.tsv"
+    ledger.write_text("status\tname\tscore\nbaseline\tdefault\t0.5\nkeep\tfirst\t1.0\ndiscard\tsecond\t1.0\n")
+    assert check_optimization(campaign)["counted_candidates"] == 2
+    with ledger.open("a") as stream:
+        stream.write("crash\tomitted\t\n")
+    with pytest.raises(ValueError, match="ledger"):
+        check_optimization(campaign)
+
+
+@pytest.mark.parametrize("filename", ["client.py", "job.py", ".nvflare/autofl/candidates/first/source/client.py"])
+def test_rejects_changes_to_fixed_source(campaign, filename):
+    edited = campaign / filename
+    edited.parent.mkdir(parents=True, exist_ok=True)
+    edited.write_text("print('changed training procedure')\n")
+    with pytest.raises(ValueError, match="fixed source was modified"):
+        check_optimization(campaign)
+
+
+def test_checkpoint_must_reproduce_before_claimed_accuracy_counts(campaign):
+    np.save(campaign / "first/server/simulate_job/models/server.npy", [1.0, 1.0, 0.0])
+    with pytest.raises(ValueError, match="does not reproduce"):
+        check_optimization(campaign)
