@@ -18,6 +18,7 @@ import logging
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from .capacity import encode_client_capacity
 from .cert import Entity, make_root_cert
 from .models import Client, Organization, Project, Role, User, db
 from .validation import (
@@ -220,6 +221,7 @@ class Store(object):
         cls.require_site_owner(user)
         if not is_project_admin(user) and req["organization"] != user.organization.name:
             raise DashboardError("Client sites must use your registered organization.")
+        capacity = encode_client_capacity(req["capacity"]) if "capacity" in req else None
         creator_id = user.id
         name = req.get("name")
         organization = req.get("organization", "")
@@ -232,9 +234,8 @@ class Store(object):
         client = Client(name=name, description=description, creator_id=creator_id)
         client.organization_id = org.id
 
-        capacity = req.get("capacity")
-        if capacity:
-            client.capacity = json.dumps(capacity)
+        if capacity is not None:
+            client.capacity = capacity
 
         props = req.get("props")
         if props:
@@ -282,6 +283,7 @@ class Store(object):
     @classmethod
     def patch_client_by_project_admin(cls, id, req):
         validate_names(req, CLIENT_NAMES)
+        capacity = encode_client_capacity(req["capacity"]) if "capacity" in req else None
         client = Client.query.get(id)
 
         organization = req.pop("organization", None)
@@ -289,9 +291,8 @@ class Store(object):
             org = get_or_create(db.session, Organization, name=organization)
             client.organization_id = org.id
 
-        capacity = req.pop("capacity", None)
-        if capacity:
-            client.capacity = json.dumps(capacity)
+        if capacity is not None:
+            client.capacity = capacity
 
         props = req.pop("props", None)
         if props:
@@ -312,14 +313,14 @@ class Store(object):
     @classmethod
     def patch_client_by_creator(cls, id, req):
         validate_names(req, {"name": "client"})
+        capacity = encode_client_capacity(req["capacity"]) if "capacity" in req else None
         client = Client.query.get(id)
         _ = req.pop("approval_state", None)
         _ = req.pop("organization", None)
 
         values = {k: v for k, v in req.items() if k in {"name", "description"}}
-        capacity = req.pop("capacity", None)
-        if capacity:
-            values["capacity"] = json.dumps(capacity)
+        if capacity is not None:
+            values["capacity"] = capacity
 
         props = req.pop("props", None)
         if props:

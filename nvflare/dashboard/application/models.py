@@ -15,6 +15,8 @@
 import json
 from datetime import datetime
 
+from nvflare.dashboard.application.capacity import MAX_CAPACITY_BYTES, load_client_capacity
+
 from . import db
 from .validation import load_provisioning_properties
 
@@ -89,7 +91,7 @@ class Client(CommonMixin, db.Model):
     creator_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     approval_state = db.Column(db.Integer, default=0)
     download_count = db.Column(db.Integer, default=0)
-    capacity = db.Column(db.String(2048), default="")  # JSON string
+    capacity = db.Column(db.String(MAX_CAPACITY_BYTES), default="")  # JSON string
     props = db.Column(db.String(2048), default="")  # additional properties - JSON string
 
     def asdict(self):
@@ -100,7 +102,7 @@ class Client(CommonMixin, db.Model):
             }
         )
         _fix_props(self, table_dict, "props")
-        _fix_props(self, table_dict, "capacity")
+        table_dict["capacity"] = load_client_capacity(self.capacity)
         return table_dict
 
 
