@@ -233,6 +233,16 @@ def get_datum_dir():
     return dir_name
 
 
+def _cleanup_staged_files(paths):
+    for path in paths:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Could not remove a staged LOBS file")
+
+
 def load_from_stream(stream: BinaryIO, fobs_ctx: Optional[dict] = None):
     """Load/deserialize data from the specified stream into an object.
 
@@ -254,7 +264,7 @@ def load_from_stream(stream: BinaryIO, fobs_ctx: Optional[dict] = None):
     if not header:
         raise RuntimeError("invalid lobs content: missing main body")
 
-    staged_paths = []
+    staged_paths = {}
     try:
         # try to get datums
         while True:
@@ -275,7 +285,7 @@ def load_from_stream(stream: BinaryIO, fobs_ctx: Optional[dict] = None):
             else:
                 # put the value in a file
                 with tempfile.NamedTemporaryFile(dir=get_datum_dir(), suffix=".dat", delete=False) as f:
-                    staged_paths.append(f.name)
+                    staged_paths[datum_id] = f.name
                     f.write(body)
                 datum = Datum.file_datum(f.name, header.dot)
 
@@ -296,15 +306,11 @@ def load_from_stream(stream: BinaryIO, fobs_ctx: Optional[dict] = None):
                 handler.process_datum(datum, mgr)
         internalizer = Internalizer(mgr)
         obj = deserialize(main_body, mgr)
-        return internalizer.internalize(obj)
+        result = internalizer.internalize(obj)
+        _cleanup_staged_files(path for datum_id, path in staged_paths.items() if not mgr.is_datum_referenced(datum_id))
+        return result
     except BaseException:
-        for path in staged_paths:
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logger.warning("Could not remove a staged LOBS file after decoding failed")
+        _cleanup_staged_files(staged_paths.values())
         raise
 
 
