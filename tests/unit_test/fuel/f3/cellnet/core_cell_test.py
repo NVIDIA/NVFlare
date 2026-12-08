@@ -31,6 +31,7 @@ from nvflare.fuel.f3.cellnet.core_cell import (
 from nvflare.fuel.f3.cellnet.credential_manager import CredentialManager
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessageType, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN, FqcnInfo
+from nvflare.fuel.f3.cellnet.identity import CellIdentityResolver
 from nvflare.fuel.f3.cellnet.registry import Registry
 from nvflare.fuel.f3.communicator import Communicator
 from nvflare.fuel.f3.drivers.connector_info import Mode
@@ -299,7 +300,8 @@ def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(
 
 
 @pytest.mark.parametrize("replacement", [None, "before-route", "before-send"])
-def test_server_job_sends_backbone_requests_only_on_the_configured_connector(replacement):
+@pytest.mark.parametrize("route", ["backbone", "direct"])
+def test_server_job_sends_requests_only_on_trusted_connections(replacement, route):
     cell = _cell("server.job-a")
     cell.max_msg_size = 4096
     cell.out_req_filter_reg = Registry()
@@ -314,53 +316,61 @@ def test_server_job_sends_backbone_requests_only_on_the_configured_connector(rep
     manager.local_endpoint = Endpoint(cell.get_fqcn())
     manager.sfm_endpoints = {}
     manager.monitors = []
+    manager.identity_resolver = CellIdentityResolver(
+        local_fqcn=cell.get_fqcn(), prefix_identity_map={"site-1": "site-1"}
+    )
     manager.send_frame_stats = MagicMock()
     cell.communicator = Communicator.__new__(Communicator)
     cell.communicator.conn_manager = manager
 
-    def link(handle, mode):
+    def link(handle, mode, security="tls"):
         connector = SimpleNamespace(
-            handle=handle, mode=mode, params={"scheme": "stcp", "connection_security": "tls"}, driver=MagicMock()
+            handle=handle, mode=mode, params={"scheme": "stcp", "connection_security": security}, driver=MagicMock()
         )
         connection = MagicMock(connector=connector)
-        connection.get_conn_properties.return_value = {}
+        connection.get_conn_properties.return_value = {DriverParams.PEER_CN: "site-1"}
         return MagicMock(conn=connection)
 
     backbone = link("configured-backbone", Mode.ACTIVE)
     unverified = link("external-listener", Mode.PASSIVE)
-    direct = link("external-listener", Mode.PASSIVE)
+    direct = link("external-listener", Mode.PASSIVE, "mtls" if route == "direct" else "tls")
     target = "site-1.job-a"
     root = FQCN.ROOT_SERVER
     manager.update_endpoint(backbone, {HandshakeKeys.ENDPOINT_NAME: root})
     manager.update_endpoint(direct, {HandshakeKeys.ENDPOINT_NAME: target})
     cell.agents = {name: SimpleNamespace(endpoint=manager.find_endpoint(name)) for name in (root, target)}
 
-    def replace_backbone():
-        manager.update_endpoint(unverified, {HandshakeKeys.ENDPOINT_NAME: root})
-        assert manager.find_endpoint(root).state == EndpointState.READY
+    def replace_connection():
+        name = target if route == "direct" else root
+        manager.update_endpoint(unverified, {HandshakeKeys.ENDPOINT_NAME: name})
+        assert manager.find_endpoint(name).state == EndpointState.READY
 
     def add_job_credentials(message):
         message.set_header(CellMessageHeaderKeys.TOKEN, "test-token")
         message.set_header(CellMessageHeaderKeys.TOKEN_SIGNATURE, "test-signature")
         if replacement == "before-send":
-            replace_backbone()
+            replace_connection()
 
     if replacement == "before-route":
-        replace_backbone()
+        replace_connection()
     cell.add_outgoing_request_filter("*", "*", add_job_credentials)
     result = cell._send_to_targets("job-channel", "end-workflow", [target], Message({}, b"request"))
 
-    if replacement:
-        assert result == {target: ReturnCode.TARGET_UNREACHABLE}
-        backbone.send_data.assert_not_called()
-    else:
+    if not replacement or (route == "direct" and replacement == "before-route"):
         assert result == {target: ""}
-        backbone.send_data.assert_called_once()
-        headers = backbone.send_data.call_args.args[2]
+        use_direct = route == "direct" and not replacement
+        used, unused = (direct, backbone) if use_direct else (backbone, direct)
+        used.send_data.assert_called_once()
+        unused.send_data.assert_not_called()
+        headers = used.send_data.call_args.args[2]
+        assert headers[MessageHeaderKey.TO_CELL] == (target if use_direct else root)
         assert headers[CellMessageHeaderKeys.TOKEN] == "test-token"
         assert headers[CellMessageHeaderKeys.TOKEN_SIGNATURE] == "test-signature"
+    else:
+        assert result == {target: ReturnCode.TARGET_UNREACHABLE}
+        backbone.send_data.assert_not_called()
+        direct.send_data.assert_not_called()
     unverified.send_data.assert_not_called()
-    direct.send_data.assert_not_called()
 
 
 @pytest.mark.parametrize(

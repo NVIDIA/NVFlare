@@ -24,7 +24,13 @@ import msgpack
 from cryptography import x509
 
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
-from nvflare.fuel.f3.cellnet.identity import CellIdentityResolver, get_param, is_admin_listener, is_mtls_connection
+from nvflare.fuel.f3.cellnet.identity import (
+    CellIdentityResolver,
+    get_param,
+    is_admin_listener,
+    is_mtls_connection,
+    is_passive_mtls_connection,
+)
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.connection import BytesAlike, Connection, ConnState, FrameReceiver
 from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
@@ -245,6 +251,7 @@ class ConnManager(ConnMonitor):
         *,
         connector_handle: Optional[str] = None,
         target_peer=None,
+        require_passive_mtls: bool = False,
     ):
         """Send a message to endpoint for app
 
@@ -256,6 +263,7 @@ class ConnManager(ConnMonitor):
             headers: headers, optional
             payload: message payload, optional
             connector_handle: restrict delivery to this connector, when provided
+            require_passive_mtls: require a connection accepted by an mTLS listener
 
         Raises:
             CommError: If any error happens while sending the data
@@ -291,6 +299,8 @@ class ConnManager(ConnMonitor):
                 raise CommError(CommError.CLOSED, f"Configured connector to {endpoint.name} is unavailable")
         else:
             sfm_conn = sfm_endpoint.get_connection(stream_id)
+        if require_passive_mtls and (not sfm_conn or not is_passive_mtls_connection(sfm_conn.conn)):
+            raise CommError(CommError.CLOSED, f"No passive mTLS connection to {endpoint.name} is available")
         if not sfm_conn:
             log.error("Logic error, ready endpoint has no connections")
             raise CommError(CommError.ERROR, f"Endpoint {endpoint.name} has no connection")

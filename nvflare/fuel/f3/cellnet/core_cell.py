@@ -48,6 +48,7 @@ from nvflare.fuel.f3.cellnet.identity import (
     get_param,
     is_mtls_config,
     is_mtls_connection,
+    is_passive_mtls_connection,
     is_unverified_inbound_connection,
     load_job_ca_cert,
 )
@@ -57,7 +58,6 @@ from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.communicator import Communicator, MessageReceiver
 from nvflare.fuel.f3.connection import Connection
-from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import enhance_credential_info
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointMonitor, EndpointState
@@ -1240,17 +1240,17 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         return None
 
     def _server_job_needs_backbone(self, endpoint: Endpoint) -> bool:
-        if FQCN.is_ancestor(FQCN.ROOT_SERVER, endpoint.name) or endpoint.name in self.ALL_CELLS:
+        if not self._is_server_job_external_hop(endpoint.name) or endpoint.name in self.ALL_CELLS:
             return False
 
         # In the direct server-job path the client connects to the job's ad
         # hoc listener. Keep requests on the backbone when that link does not
         # authenticate both peers.
         connections = self.communicator.conn_manager.get_connections(endpoint.name) or ()
-        return not any(
-            link.conn.connector.mode == Mode.PASSIVE and is_mtls_connection(link.conn.connector.params)
-            for link in connections
-        )
+        return not any(is_passive_mtls_connection(link.conn) for link in connections)
+
+    def _is_server_job_external_hop(self, name: str) -> bool:
+        return self._is_server_job and name != FQCN.ROOT_SERVER and not FQCN.is_ancestor(FQCN.ROOT_SERVER, name)
 
     @staticmethod
     def _already_visited(fqcn: str, msg: Union[None, Message]) -> bool:
@@ -1398,6 +1398,7 @@ class CoreCell(MessageReceiver, EndpointMonitor):
     def _send_to_endpoint(self, to_endpoint: Endpoint, message: Message) -> str:
         err = ""
         backbone_send = self._is_server_job and to_endpoint.name == FQCN.ROOT_SERVER
+        direct_mtls = self._is_server_job_external_hop(to_endpoint.name)
         try:
             encode_payload(message, fobs_ctx=self.get_fobs_context())
             self.encrypt_payload(message)
@@ -1426,6 +1427,8 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                         if connector is None:
                             return ReturnCode.TARGET_UNREACHABLE
                         self.communicator.send(to_endpoint, CoreCell.APP_ID, message, connector_handle=connector.handle)
+                    elif direct_mtls:
+                        self.communicator.send(to_endpoint, CoreCell.APP_ID, message, require_passive_mtls=True)
                     else:
                         self.communicator.send(to_endpoint, CoreCell.APP_ID, message)
                     self._record_traffic(to_endpoint.name, message, sent=True)
@@ -1434,7 +1437,11 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             err_text = f"Failed to send message to {to_endpoint.name}: {secure_format_exception(ex)}"
             self.log_error(err_text, message)
             self.logger.debug(secure_format_traceback())
-            if backbone_send and isinstance(ex, CommError) and ex.code in (CommError.CLOSED, CommError.NOT_READY):
+            if (
+                (backbone_send or direct_mtls)
+                and isinstance(ex, CommError)
+                and ex.code in (CommError.CLOSED, CommError.NOT_READY)
+            ):
                 return ReturnCode.TARGET_UNREACHABLE
             err = ReturnCode.COMM_ERROR
         return err
