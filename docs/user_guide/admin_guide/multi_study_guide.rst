@@ -117,8 +117,10 @@ the active study and memberships in session state and issues an opaque session
 token. After a server restart, administrators must log in again to establish
 their study context.
 
-Removing IdP entitlements or registry membership does not revoke existing
-certificate-derived access; it lasts until certificate expiry. There is no
+Removing a user's registry membership closes their active sessions for that
+study. While the study exists, a valid certificate that authorizes it can
+still be used for a fresh login. Removing IdP entitlements does not change
+the entitlements in a certificate that has already been issued. There is no
 local denylist. Do not reuse a study name for a different study.
 
 Certificate-authorized administrators can make role-permitted registry changes,

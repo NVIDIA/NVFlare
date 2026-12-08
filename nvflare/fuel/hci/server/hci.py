@@ -14,7 +14,6 @@
 
 import logging
 import os
-from contextlib import suppress
 from typing import Optional, Union
 
 from nvflare.apis.fl_constant import ReturnCode
@@ -177,8 +176,12 @@ class AdminServer:
         file_location = FileStreamer.get_file_location(stream_ctx)
         try:
             grant = fl_ctx.get_prop(InternalFLContextKey.ADMIN_TRANSPORT_GRANT)
-            if not grant or stream_ctx.get(StreamContextKey.RC) != ReturnCode.OK:
+            if not grant:
                 return self._inactive_session_reply()
+            if stream_ctx.get(StreamContextKey.RC) != ReturnCode.OK:
+                conn = Connection()
+                conn.append_error("Upload failed", meta=make_meta(MetaStatusValue.INTERNAL_ERROR, "Upload failed"))
+                return conn.close()
             conn_data = stream_ctx.get("conn_data")
             self.logger.debug("received admin upload")
             ok, command, conn = self._create_conn(conn_data)
@@ -189,8 +192,12 @@ class AdminServer:
             return conn.close()
         finally:
             if file_location:
-                with suppress(FileNotFoundError):
+                try:
                     os.unlink(file_location)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    self.logger.warning("Could not remove the temporary admin upload file")
 
     @staticmethod
     def _inactive_session_reply():
