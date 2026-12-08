@@ -110,6 +110,10 @@ success response's ``user`` or ``client`` object and retain entered values when 
 Project Freezing
 ----------------
 
+The ``short_name`` field is the project identifier. Use 1 to 16 ASCII letters, digits, hyphens, or
+underscores. The Dashboard returns HTTP 400 for an invalid identifier when you save it, freeze
+the project, or request a startup kit for a frozen project with an invalid saved identifier.
+
 Making the project public enables the Sign Up flow in the Dashboard web interface. After finalizing the project and server configuration,
 the project_admin freezes the project to enable startup kit downloads and make the configuration immutable. Once frozen, the project cannot
 be unfrozen through the Dashboard web interface.

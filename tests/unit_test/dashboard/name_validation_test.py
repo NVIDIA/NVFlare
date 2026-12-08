@@ -18,7 +18,7 @@
 import pytest
 from flask_jwt_extended import create_access_token
 
-from nvflare.dashboard.application import db
+from nvflare.dashboard.application import blob, db
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE as NS
 from nvflare.dashboard.application.models import Client, Organization, Project, Role, User
 from nvflare.dashboard.application.store import Store
@@ -172,6 +172,65 @@ def test_project_rejects_invalid_server_before_saving(app, client, auth_header, 
     response = client.patch(API + "/project", json={"server1": name, "title": "Unsaved"}, headers=auth_header)
     assert_invalid(response, "server1")
     assert client.get(API + "/project").json == before
+
+
+@pytest.fixture
+def editable_project(app):
+    with app.app_context():
+        project = Project.query.first()
+        original = {column.name: getattr(project, column.name) for column in Project.__table__.columns}
+        project.frozen = False
+        project.short_name = ""
+        db.session.commit()
+    try:
+        yield
+    finally:
+        with app.app_context():
+            project = Project.query.first()
+            for name, value in original.items():
+                setattr(project, name, value)
+            db.session.commit()
+
+
+@pytest.mark.parametrize(
+    "name", ["", "a" * 17, "bad name", "two/parts", "two\\parts", ".", "..", "/absolute", None, 123]
+)
+def test_project_short_name_rejects_invalid_identifiers(client, auth_header, editable_project, name):
+    before = client.get(API + "/project").json
+    response = client.patch(
+        API + "/project", headers=auth_header, json={"short_name": name, "title": "Uncommitted title"}
+    )
+    assert_invalid(response, "short_name")
+    assert client.get(API + "/project").json == before
+
+
+def test_project_cannot_freeze_without_short_name(client, auth_header, editable_project):
+    response = client.patch(API + "/project", headers=auth_header, json={"server1": "localhost", "frozen": True})
+    assert_invalid(response, "short_name")
+    assert not client.get(API + "/project").json["project"]["frozen"]
+
+
+@pytest.mark.parametrize("name", ["a", "Test-Project_123"])
+def test_project_accepts_valid_short_name_when_saving_and_freezing(client, auth_header, editable_project, name):
+    response = client.patch(API + "/project", headers=auth_header, json={"short_name": name})
+    assert response.status_code == 200
+    response = client.patch(API + "/project", headers=auth_header, json={"server1": "localhost", "frozen": True})
+    assert response.status_code == 200
+    assert response.json["project"]["short_name"] == name
+    assert response.json["project"]["frozen"] is True
+
+
+def test_server_download_rejects_invalid_saved_project_name(app, client, auth_header, configured_project, monkeypatch):
+    with app.app_context():
+        Project.query.first().short_name = "invalid name"
+        db.session.commit()
+
+    def reject_provisioner(*_args):
+        pytest.fail("Invalid project name reached the provisioning boundary")
+
+    monkeypatch.setattr(blob, "_get_provisioner", reject_provisioner)
+    response = client.post(API + "/servers/1/blob", json={"pin": "0" * 32}, headers=auth_header)
+    assert_invalid(response, "short_name")
 
 
 @pytest.mark.parametrize(
