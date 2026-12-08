@@ -64,7 +64,7 @@ paths:
       security:
       - bearerAuth: []
       summary: "Set the project"
-      description: ""
+      description: Update project metadata and supported provisioning settings before freezing. Host file paths and advanced provisioning settings are configured by the Dashboard operator.
       operationId: "patch_project"
       requestBody:
         required: true
@@ -74,7 +74,7 @@ paths:
               $ref: '#/components/schemas/ProjectUpdate'
       responses:
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidProjectSettings'
         "200":
           description: Project patched
           content:
@@ -603,6 +603,12 @@ components:
             message: Organization must contain only letters, digits, and underscores.
             errors:
               organization: Organization must contain only letters, digits, and underscores.
+    InvalidProjectSettings:
+      description: A project field is invalid or a provisioning property is unsupported.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NameValidationError'
   securitySchemes:
     bearerAuth:            # arbitrary name for the security scheme
       type: http
@@ -653,6 +659,48 @@ components:
         server1:
           type: "string"
           description: A hostname or IPv4 address without a scheme or port. May be empty while configuring the project, but is required before freezing.
+        project_props:
+          type: object
+          additionalProperties: false
+          description: Replaces the saved project provisioning settings when supplied.
+          properties:
+            connection_security:
+              type: string
+              enum: [mtls, tls, clear]
+            allow_log_streaming:
+              type: boolean
+        server_props:
+          type: object
+          additionalProperties: false
+          description: Replaces the saved server provisioning settings when supplied.
+          properties:
+            connection_security:
+              type: string
+              enum: [mtls, tls, clear]
+            fed_learn_port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+              description: Federated learning port. Set admin_port separately to customize the admin port.
+            admin_port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+            use_aio:
+              type: boolean
+            default_host:
+              type: string
+              maxLength: 253
+              description: Hostname or IPv4 address without a scheme or port.
+            host_names:
+              description: A hostname or IPv4 address, or a list of them, without a scheme or port.
+              oneOf:
+                - type: string
+                  maxLength: 253
+                - type: array
+                  items:
+                    type: string
+                    maxLength: 253
         starting_date:
           type: "string"
         end_date:

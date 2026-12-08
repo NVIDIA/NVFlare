@@ -33,7 +33,14 @@ from nvflare.lighter.provisioner import Provisioner
 from .cert import deserialize_ca_key
 from .models import Client, Project, User
 from .store import Store, inc_dl
-from .validation import CLIENT_NAMES, SERVER_NAMES, USER_NAMES, DashboardError, validate_names
+from .validation import (
+    CLIENT_NAMES,
+    SERVER_NAMES,
+    USER_NAMES,
+    DashboardError,
+    load_provisioning_properties,
+    validate_names,
+)
 
 
 class DummyLogger:
@@ -108,9 +115,9 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
 
         # the root key is protected by password
         root_pri_key = deserialize_ca_key(project.root_key)
-        proj_props = {PropKey.API_VERSION: 3}
-        if project.project_props:
-            proj_props.update(json.loads(project.project_props))
+        proj_props = load_provisioning_properties("project_props", project.project_props)
+        proj_props.update(prop_mgr.get_project_props())
+        proj_props[PropKey.API_VERSION] = 3
 
         prov_project = ProvProject(
             project.short_name,
@@ -129,8 +136,7 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
             PropKey.ADMIN_PORT: admin_port,
             PropKey.DEFAULT_HOST: server_name,
         }
-        if project.server_props:
-            server_props.update(json.loads(project.server_props))
+        server_props.update(load_provisioning_properties("server_props", project.server_props))
 
         extra = prop_mgr.get_server_props()
         if extra:

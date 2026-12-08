@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Validate Dashboard identities using the same rules as provisioning."""
+"""Validate Dashboard input before saving it or handing it to provisioning."""
+
+import json
 
 from nvflare.apis.utils.format_check import name_check
+from nvflare.lighter.constants import ConnSecurity, PropKey
 
 
 class DashboardError(ValueError):
@@ -43,6 +46,88 @@ _NAME_MESSAGES = {
     "server": "Server name must be a valid hostname or IPv4 address, without a scheme or port.",
     "project_short_name": "Project short name must be 1 to 16 ASCII letters, digits, hyphens, or underscores.",
 }
+
+
+def _is_connection_security(value):
+    return isinstance(value, str) and value.lower() in (ConnSecurity.MTLS, ConnSecurity.TLS, ConnSecurity.CLEAR)
+
+
+def _is_port(value):
+    return type(value) is int and 1 <= value <= 65535
+
+
+def _is_host(value):
+    return (
+        isinstance(value, str)
+        and len(value) <= 253
+        and all(len(label) <= 63 for label in value.split("."))
+        and not name_check(value, "host_name")[0]
+    )
+
+
+def _are_hosts(value):
+    return _is_host(value) or (isinstance(value, list) and all(_is_host(host) for host in value))
+
+
+# Only settings with a safe, explicitly validated value can come from the web
+# or from old Dashboard records. Operator-managed properties use a separate path.
+_WEB_PROVISIONING_PROPERTIES = {
+    "project_props": {
+        PropKey.CONN_SECURITY: _is_connection_security,
+        PropKey.ALLOW_LOG_STREAMING: lambda value: isinstance(value, bool),
+    },
+    "server_props": {
+        PropKey.CONN_SECURITY: _is_connection_security,
+        PropKey.FED_LEARN_PORT: _is_port,
+        PropKey.ADMIN_PORT: _is_port,
+        PropKey.USE_AIO: lambda value: isinstance(value, bool),
+        PropKey.DEFAULT_HOST: _is_host,
+        PropKey.HOST_NAMES: _are_hosts,
+    },
+}
+
+
+def _filter_provisioning_properties(field, props):
+    validators = _WEB_PROVISIONING_PROPERTIES[field]
+    filtered = {key: value for key, value in props.items() if key in validators and validators[key](value)}
+    if PropKey.CONN_SECURITY in filtered:
+        filtered[PropKey.CONN_SECURITY] = filtered[PropKey.CONN_SECURITY].lower()
+    return filtered
+
+
+def validate_provisioning_properties(request):
+    """Reject unsupported settings in a project update before assigning any fields."""
+    errors = {}
+    validated = {}
+    for field in _WEB_PROVISIONING_PROPERTIES:
+        if field not in request:
+            continue
+        props = request[field]
+        if not isinstance(props, dict):
+            errors[field] = f"{field} must be a JSON object."
+            continue
+        filtered = _filter_provisioning_properties(field, props)
+        if len(filtered) != len(props):
+            errors[field] = (
+                f"{field} contains unsupported properties or invalid values. "
+                "Use properties.yml or properties.json for operator-managed settings."
+            )
+        else:
+            validated[field] = filtered
+    if errors:
+        raise DashboardError(" ".join(errors.values()), status_code=400, errors=errors)
+    return validated
+
+
+def load_provisioning_properties(field, stored):
+    """Keep supported settings from legacy Dashboard records, even when others are invalid."""
+    if not stored:
+        return {}
+    try:
+        props = json.loads(stored)
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    return _filter_provisioning_properties(field, props) if isinstance(props, dict) else {}
 
 
 def validate_names(values, fields, required=(), allow_empty=()):

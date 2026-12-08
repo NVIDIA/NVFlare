@@ -107,6 +107,20 @@ return HTTP 400. These responses include ``status: error``, an actionable ``mess
 where applicable. HTTP 401 indicates an authentication failure. Frontends must handle errors before accessing a
 success response's ``user`` or ``client`` object and retain entered values when a correction is needed.
 
+Provisioning properties
+-----------------------
+
+``PATCH /project`` accepts the project and server provisioning settings listed in the OpenAPI schema.
+Providing ``project_props`` or ``server_props`` replaces the corresponding saved settings. An empty
+object clears those settings. Unsupported fields or invalid values cause HTTP 400 before any part
+of the update is saved. When creating a kit, the Dashboard uses only supported values from older
+records.
+
+Dashboard operators configure host paths and advanced settings in ``properties.yml`` or
+``properties.json`` under ``NVFL_WEB_ROOT``. Define ``custom_ca_cert`` in ``project`` for
+server and client kit defaults, or in ``server`` or ``client`` for the corresponding kit type.
+Operator configuration takes precedence over saved Dashboard settings in the same section.
+
 Project Freezing
 ----------------
 
