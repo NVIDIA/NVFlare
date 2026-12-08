@@ -47,8 +47,8 @@ Three model states have different roles:
 ## Run
 
 Use Python 3.12 and a CUDA-capable NVIDIA GPU. The mixed-task workflow trains more
-records than the earlier random-code demonstration; its resource measurements
-will be reported in [SDK_VALIDATION.md](SDK_VALIDATION.md).
+records than the earlier random-code demonstration; see the
+[measured comparison](#measured-h100-comparison) and [resource details](SDK_VALIDATION.md).
 From the repository root:
 
 ```bash
@@ -91,7 +91,8 @@ most 40 epochs and stop after three validation epochs without improvement.
 **Initialization is eligible for selection.** A research-only FedAvg subclass in
 [workflow.py](workflow.py) evaluates the actual aggregated global weights on the
 public validation cohort and saves `selected.pt`. It never selects a checkpoint
-using a final audit or a client's pre-training metrics. The SDK remains unchanged. The exported job gives client task-status probes a
+using a final audit or a client's pre-training metrics. The SDK remains unchanged.
+The exported job gives client task-status probes a
 bounded 60-second timeout to accommodate full-state transfers and global validation.
 With `EPOCHS=2`, the same data and 40-epoch learning-rate schedule are used, but
 reference and target execution stop after two epochs.
@@ -126,8 +127,10 @@ other rounds. For two rounds, each run has four task reports: two completed audi
 and two schedule skips. At the 40-round ceiling, each has 80 reports: 16 completed
 audits and 64 schedule skips.
 
-`compare.py` checks both runs' settings, input/source identities, initialization,
-selection history, checkpoint hashes and coverage. It independently recomputes
+`evaluate.py` rejects a prepared asset bundle that differs from training and
+records its manifest hash in the final report. `compare.py` checks both runs'
+settings, input/source identities, initialization, selection history, checkpoint
+hashes, final evaluation assets and coverage. It independently recomputes
 membership AUROC/nAUC from retained scores and extraction accuracy from generated
 text before exporting aggregates. Raw scores and per-record predictions remain in
 the local run directory; they are not DP releases. Training completion alone does
@@ -143,6 +146,48 @@ The previous random-code-only demonstration is preserved under
 [figures/random-code-20round/](figures/random-code-20round/README-historical.md).
 Its token-accuracy loss measured the very secret memorization TRAP suppresses and
 should not be interpreted as a loss of useful extraction accuracy.
+
+## Measured H100 comparison
+
+Validated December 8, 2026 at
+[`86070b69a`](https://github.com/holgerroth/NVFlare/commit/86070b69af21ed04a99062caabcf275c12bd512d)
+on one H100 NVL. The measured pair, including fresh reference preparation,
+parity checks, both training jobs and final evaluations, took
+**6.8 minutes** with cached downloads.
+The separate two-epoch smoke took 3.3 minutes.
+Sampled whole-device memory peaked at **30,464 MiB**.
+See [validation and resource details](SDK_VALIDATION.md#mixed-dossier-walkthrough-on-h100-december-8-2026).
+
+| Final selected global model | CE only | TRAP (weight 4) |
+| --- | ---: | ---: |
+| Generated field accuracy | 99.60% | 98.48% |
+| Whole-record accuracy | 97.98% | 92.42% |
+| Test mixture CE | 0.00273 | 0.01126 |
+| Likelihood AUROC | 0.9100 | 0.5775 |
+| Likelihood nAUC | 0.8200 | 0.1550 |
+| TRA AUROC | 0.8195 | 0.4755 |
+| TRA nAUC | 0.6390 | 0.0490 |
+| Selected epoch / completed epochs | 4 / 7 | 5 / 8 |
+
+![Useful extraction and rare-secret leakage](figures/audit-example.png)
+
+[PDF](figures/audit-example.pdf) · [Aggregate CSV](figures/audit-example.csv) ·
+[Acceptance and resource receipt](figures/audit-example-validation.json)
+
+On this fixed synthetic pair, TRAP changed TRA membership nAUC from
+0.6390 to 0.0490 and generated field accuracy from
+99.60% to 98.48%. Whole-record accuracy also fell from 97.98% to 92.42%,
+so the benefit carries a larger cost when every extracted field must be correct.
+The table retains both attacks, including their direction, and the actual
+validation-selected epochs. These short templated dossiers are easier than the
+original benchmark population. This is one teaching example with ten final
+secret members, not a replicated efficacy claim or an uncertainty estimate.
+The settings were fixed before execution; final scores did not select them.
+
+![Individual client audit trajectories](figures/audit-progress.png)
+
+[Trajectory PDF](figures/audit-progress.pdf). The CSV includes completed local and
+final audits; intentional schedule skips remain in the coverage records.
 
 ## Integrating the audit tools
 

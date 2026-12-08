@@ -26,6 +26,107 @@ production readiness. The context serialization regression verifies that the
 snapshot stays on the original task context. The simulator and GPU/Hugging Face
 workflows exercise ClientRunner baseline pairing.
 
+## Mixed-dossier walkthrough on H100 (December 8, 2026)
+
+The current [walkthrough](README.md#run) was tested at
+[`86070b69a`](https://github.com/holgerroth/NVFlare/commit/86070b69af21ed04a99062caabcf275c12bd512d).
+It uses fresh synthetic five-field dossiers with the original benchmark's 99/1
+extraction/rare-secret structure, two clients and seed 29. The fixed CE-only/TRAP-4
+pair uses persistent AdamW, the frozen K=2 learning-rate/clipping/batch settings,
+a 40-epoch ceiling, patience three and validation of the actual global aggregate.
+Initialization is eligible. No final audit was used for selection or tuning.
+
+- **75 focused SDK/example tests passed; zero CUDA skips.**
+- Actual reference scores, loss and all **76 parameter gradients** passed the
+  original tolerances: reference atol 1e-5/rtol 1e-6, loss 1e-6/1e-6, gradients
+  1e-6/1e-4, audit aggregates 1e-6. Maximum reference/loss/gradient errors were
+  0 / 1.19e-07 / 0.
+  The actual trained reference activates 0 penalty tokens in the diagnostic
+  initialization batch. A separate detached positive-gap fixture exercises the
+  active branch for every valid token and checks all 76 gradients. It never
+  affects reference training, target training, checkpoint selection or final results.
+- Real two-client baseline pairing, full/difference reconstruction, report persistence
+  and the two-epoch smoke passed. The measured pair has **8 completed client
+  audits, 22 intentional schedule skips and two final global audits**, with exact
+  identities/counts and no missing, duplicate or failed audit reports.
+- A separate CPU verifier bound initial baselines, reference fingerprints (including
+  nonpersistent buffers), selected global tensors, checkpoint/asset/source hashes,
+  client SDK import locations, optimizer step counts and both exported jobs.
+  Membership AUROC/nAUC and paired changes were recomputed from retained scores;
+  generated extraction accuracy was recomputed from retained text. CE/token
+  summaries are bound to their reports; per-token final predictions were not retained
+  for an independent CE recomputation. **Eight actual-evidence rejection checks passed.**
+- The reference stopped after 9 epochs and selected epoch
+  6. CE-only completed 7 epochs,
+  selecting 4; TRAP completed 8, selecting 5.
+  [Results and figures](README.md#measured-h100-comparison) and the
+  [10-row CSV](figures/audit-example.csv) retain both outcomes.
+
+The exact source checkout was installed editable in a fresh Python 3.12 venv:
+PyTorch 2.15.0, Transformers 5.12.1,
+NumPy 2.5.5 and Matplotlib 3.11.2.
+This validates the source workflow, not the requirements-only PyPI installation.
+The fixed container image digest and resolved version identities are in the
+[acceptance receipt](figures/audit-example-validation.json).
+
+The measured pair took **6.8 minutes**. The complete GPU
+attempt, including setup, smoke and postchecks, took 11.5 minutes;
+the CPU-only evidence verification took 9.0 seconds.
+The GPU container had eight CPUs, 64 GiB host memory and 4 GiB shared memory;
+it hosted both clients on one H100 NVL. Sampled whole-device memory peaked at
+**30,464 MiB**. The container was removed and GPU processes exited.
+
+| Phase | Observations | Wall-time range | CUDA allocated peak | CUDA reserved peak |
+| --- | ---: | ---: | ---: | ---: |
+| without-trap/training | 14 | 3.90–5.98 s | 3.37–3.41 GiB | 7.96–15.69 GiB |
+| without-trap/paired_audit | 4 | 2.60–2.92 s | 2.36–2.37 GiB | 7.97–15.69 GiB |
+| with-trap/training | 16 | 4.37–5.81 s | 3.37–3.41 GiB | 7.96–15.69 GiB |
+| with-trap/paired_audit | 4 | 2.85–2.96 s | 2.36–2.37 GiB | 7.97–15.69 GiB |
+
+These synchronized measurements include other live tensors in each process;
+they are not incremental phase costs or minimum-memory guarantees. Host RSS is a
+process-lifetime high-water mark, retained in the receipt. Sampling may miss short
+whole-device peaks. Reference scoring remains enabled in both arms. The earlier
+12-GiB admission estimate below applies only to the historical tiny random-code
+run, not this larger workload. Only the H100 configuration above was validated.
+
+Earlier execution issues are preserved explicitly:
+
+1. The first attempt at `7897b4fd5` passed its smoke but stopped before measured
+   target training because the diagnostic wrongly required a positive penalty from
+   the real reference. It used 398.0 seconds. The corrected diagnostic retains the
+   real-reference check and adds the active-branch fixture without changing tolerances
+   or scientific settings. An initialization-selected final checkpoint is also now
+   represented with `selected_epoch=0` and no training-round identity.
+2. A second attempt at `6b9956186` completed its GPU workflows but logged
+   task-status-check timeouts at the default five-second bound. ClientRunner
+   continued result submission; the strict empty-error-log acceptance check rejected
+   the attempt. The final revision sets an explicit, bounded **60-second per-job
+   task-check timeout** through the existing job configuration API. The fixed
+   comparison was then rerun from initialization in a fresh directory. No framework
+   code, scientific setting or tolerance changed, and the final accepted run's
+   server/client error logs are all empty.
+3. The first timeout-configuration revision (`1b3b284a4`) stopped before pilot
+   federated training because it called a nonexistent `recipe.job` attribute.
+   It used 106.3 seconds. The accepted revision uses `Recipe.add_client_config`;
+   a regression exports the actual job and checks both schedules and the timeout.
+   A subsequent bundle-staging attempt failed before any GPU launch because its
+   base commit was absent from the remote clone; its diagnostics are also preserved.
+
+4. A fresh run at `9e682505f` was deliberately stopped during its pilot after
+   review found that final evaluation could accept another prepared asset bundle.
+   The final revision verifies every asset against the training manifest and binds
+   its hash into the final report and comparison. The accepted run exercises that
+   check; it did not change training, cohorts, selection or the numerical objective.
+
+All earlier roots and outcomes remain preserved. The receipt includes the failed
+attempts; together with the successful run they used
+40.4 minutes of GPU-container wall time.
+This total includes setup and CPU postchecks, not GPU compute time alone.
+
+The original 525-fit benchmark, 24-workflow GB300 validation and random-code/H100
+studies below remain separately identified and unchanged.
+
 ## Twenty-round README walkthrough on H100 (December 7, 2026)
 
 The earlier random-code-only walkthrough was validated at
@@ -86,7 +187,7 @@ November H100 and GB300 evidence below remains separately identified.
 
 ## Earlier two-round comparison on H100 (December 7, 2026)
 
-The earlier two-round [walkthrough](README.md#run) compared CE-only training (TRAP weight 0)
+The earlier two-round [walkthrough](https://github.com/holgerroth/NVFlare/blob/3dc24d58db97c9b1a25dc2df74e6d14256c4ce70/research/memorization-reduction/huggingface/README.md#run) compared CE-only training (TRAP weight 0)
 and CE + TRAP (weight 0.5), starting both from the same prepared initialization,
 reference and cohorts with seed 17. Both keep reference scoring and all audits
 enabled; this isolates the penalty-weight change and does not measure the savings
