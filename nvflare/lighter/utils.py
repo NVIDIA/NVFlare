@@ -12,19 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import ctypes
 import datetime
-import errno
 import ipaddress
 import json
 import os
 import secrets
 import shutil
-import stat
 import string
-import sys
 from base64 import b64decode, b64encode
-from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 
 import yaml
@@ -171,92 +166,6 @@ def serialize_pri_key(pri_key, passphrase=None):
 
 def serialize_cert(cert):
     return cert.public_bytes(serialization.Encoding.PEM)
-
-
-def _check_state_owner(info: os.stat_result, path: str):
-    if info.st_uid != os.geteuid():
-        raise PermissionError(errno.EPERM, "Run provisioning as the owner of the certificate state", path)
-
-
-def _restrict_to_owner(fd: int, mode: int, path: str):
-    _check_state_owner(os.fstat(fd), path)
-    try:
-        os.fchmod(fd, mode)
-    except PermissionError as exc:
-        raise PermissionError(exc.errno, "Could not set owner-only certificate state permissions", path) from exc
-    if sys.platform == "darwin":
-        # macOS can grant access through inherited ACL entries regardless of the mode bits.
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.acl_init.restype = ctypes.c_void_p
-        empty_acl = ctypes.c_void_p(libc.acl_init(0))
-        if not empty_acl:
-            raise MemoryError("Could not allocate an empty macOS ACL")
-        try:
-            if libc.acl_set_fd(fd, empty_acl) != 0:
-                err = ctypes.get_errno()
-                raise PermissionError(
-                    err,
-                    f"Could not clear the macOS ACL ({os.strerror(err)}). "
-                    "Use a filesystem that supports macOS ACLs and owner-only permissions",
-                    path,
-                )
-        finally:
-            libc.acl_free(empty_acl)
-    if os.fstat(fd).st_mode & 0o077:
-        raise PermissionError(errno.EACCES, "Filesystem did not enforce owner-only certificate state permissions", path)
-
-
-@contextmanager
-def open_cert_state_file(state_dir: str, *, write: bool = False, secure_empty_dir: bool = True):
-    """Yield the existing file or None for a read. A successful write atomically replaces the saved state."""
-    dir_fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        filename = "cert.json"
-        cert_path = os.path.join(state_dir, filename)
-        # Check existing state before changing its directory. Recheck the descriptor after opening it.
-        try:
-            info = os.stat(filename, dir_fd=dir_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            if not write and not secure_empty_dir:
-                yield None
-                return
-        else:
-            _check_state_owner(info, cert_path)
-        _restrict_to_owner(dir_fd, 0o700, state_dir)
-
-        def opener(name, flags):
-            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=dir_fd)
-
-        try:
-            saved = open(filename, opener=opener)
-        except FileNotFoundError:
-            saved = nullcontext()
-        with saved as state:
-            if state is not None:
-                info = os.fstat(state.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    raise OSError("certificate state must be a regular file with a single link")
-                _restrict_to_owner(state.fileno(), 0o600, cert_path)
-            if not write:
-                yield state
-                return
-
-        # An open descriptor to legacy state must never receive newly issued keys.
-        temporary = f".{filename}.{secrets.token_hex(8)}"
-        new_state = open(temporary, "x", opener=opener)
-        try:
-            with new_state:
-                _restrict_to_owner(new_state.fileno(), 0o600, os.path.join(state_dir, temporary))
-                yield new_state
-                new_state.flush()
-                os.fsync(new_state.fileno())
-            os.replace(temporary, filename, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            os.fsync(dir_fd)
-        finally:
-            with suppress(FileNotFoundError):
-                os.unlink(temporary, dir_fd=dir_fd)
-    finally:
-        os.close(dir_fd)
 
 
 def write_pri_key_file(path: str, pri_key_pem: bytes):

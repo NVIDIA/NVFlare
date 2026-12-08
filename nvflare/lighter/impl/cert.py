@@ -36,7 +36,6 @@ from nvflare.lighter.utils import (
     generate_cert,
     generate_keys,
     load_crt_bytes,
-    open_cert_state_file,
     serialize_cert,
     serialize_pri_key,
     write_pri_key_file,
@@ -49,6 +48,8 @@ DEFAULT_CERT_VALID_DAYS = 360
 
 class _CertState:
 
+    CERT_STATE_FILE = "cert.json"
+
     PROP_ROOT_CERT = CtxKey.ROOT_CERT
     PROP_ROOT_PRI_KEY = CtxKey.ROOT_PRI_KEY
     PROP_CERT = "cert"
@@ -58,13 +59,11 @@ class _CertState:
         self.is_available = False
         self.state_dir = state_dir
         self.content = {}
-        try:
-            with open_cert_state_file(state_dir) as f:
-                if f is not None:
-                    self.content.update(json.load(f))
-                    self.is_available = True
-        except FileNotFoundError:
-            pass
+        cert_file = os.path.join(state_dir, self.CERT_STATE_FILE)
+        if os.path.exists(cert_file):
+            self.is_available = True
+            with open(cert_file, "rt") as f:
+                self.content.update(json.load(f))
 
     def get_root_cert(self):
         return self.content.get(self.PROP_ROOT_CERT)
@@ -107,8 +106,10 @@ class _CertState:
         return self._get_subject_prop(subject, self.PROP_PRI_KEY)
 
     def persist(self):
-        with open_cert_state_file(self.state_dir, write=True) as f:
-            json.dump(self.content, f)
+        cert_file = os.path.join(self.state_dir, self.CERT_STATE_FILE)
+        tmp_file = cert_file + ".tmp"
+        write_pri_key_file(tmp_file, json.dumps(self.content).encode())
+        os.replace(tmp_file, cert_file)
 
 
 class CertBuilder(Builder):

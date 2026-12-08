@@ -14,7 +14,6 @@
 import json
 import os
 import sys
-from contextlib import suppress
 from typing import List, Optional, Union
 
 import yaml
@@ -35,11 +34,8 @@ class ProvisionContext(dict):
         wip_dir = os.path.join(workspace_root_dir, "wip")
         state_dir = os.path.join(workspace_root_dir, "state")
         self.update({CtxKey.WIP: wip_dir, CtxKey.STATE: state_dir})
-        os.makedirs(wip_dir, exist_ok=True)
-        self.state_dir_created = False
-        with suppress(FileExistsError):
-            os.mkdir(state_dir, mode=0o700)
-            self.state_dir_created = True
+        dirs = [workspace_root_dir, wip_dir, state_dir]
+        utils.make_dirs(dirs)
 
         # set commonly used data into ctx
         self[CtxKey.PROJECT] = project
