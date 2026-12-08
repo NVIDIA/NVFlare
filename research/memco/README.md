@@ -94,7 +94,7 @@ from the NVFlare repository root. The simulator uses a loopback model fixture, n
 
 ```bash
 python -m pip install pytest -r research/memco/requirements.txt
-python -m pytest -q tests/unit_test/research/memco_memory_test.py tests/integration_test/fast/memco_collab_test.py
+python -m pytest -q research/memco/tests/
 ```
 
 ## Illustrative case: four balls in room B

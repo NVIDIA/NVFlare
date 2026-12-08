@@ -49,7 +49,7 @@ def test_repeated_actions_do_not_erase_an_episode_contradiction():
 def test_retrieval_matches_progress_and_the_current_legal_action(monkeypatch):
     pytest.importorskip("pyperplan")
     pytest.importorskip("openai")
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "research" / "memco"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from pddl_task import learn, play, retrieve
 
     actions = iter(
