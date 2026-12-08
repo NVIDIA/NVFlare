@@ -588,9 +588,10 @@ class FederatedServer(BaseServer):
 
         recovery_heartbeat = False
         registered_relay = False
+        pending_shutdown_reply = False
 
         def resolve_origin(name, token):
-            nonlocal recovery_heartbeat, registered_relay
+            nonlocal recovery_heartbeat, registered_relay, pending_shutdown_reply
             result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
             if result and admin_origin and not admin_token:
                 registry = getattr(self, "_non_regular_auth_clients", None)
@@ -606,6 +607,16 @@ class FederatedServer(BaseServer):
                 # A signed parent-site heartbeat can restore a lost registration.
                 # It cannot authorize job traffic or any other application channel.
                 recovery_heartbeat = is_local
+                return origin
+            if (
+                not result
+                and not admin_token
+                and is_local
+                and channel == CellChannel.CLIENT_MAIN
+                and token not in self.client_manager.clients
+                and self.cell.core_cell.matches_pending_reply_identity(message, (name, token))
+            ):
+                pending_shutdown_reply = True
                 return origin
             return result
 
@@ -625,8 +636,13 @@ class FederatedServer(BaseServer):
         non_admin_origin = (
             recovery_heartbeat
             or registered_relay
+            or pending_shutdown_reply
             or (registered_client is not None and registered_client.name == client_name)
         )
+        if pending_shutdown_reply:
+            # A retired registration can complete its own shutdown response.
+            # It has no authority to advertise a new connection.
+            message.remove_header(MessageHeaderKey.CONN_URL)
         if is_goodbye and admin_origin:
             sess_mgr = getattr(self.admin_server, "sess_mgr", None)
             if sess_mgr:

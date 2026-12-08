@@ -148,6 +148,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
 
         self.executor = ThreadPoolExecutor(max_workers=workers)
         self.lock = Lock()
+        self._server_stop = None
         self.resource_query_lock = Lock()
         self.logger = get_obj_logger(self)
 
@@ -478,41 +479,40 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         return ""
 
     def shutdown_server(self) -> str:
-        status = self.server.status
-        if status == ServerStatus.STARTING:
-            _record_admin_control("server.shutdown.rejected", reason="starting")
-            return "Server app is starting, please wait for started before shutdown."
-
-        self.logger.info("FL server shutdown.")
-
-        touch_file = os.path.join(self.args.workspace, "shutdown.fl")
-        try:
-            _ = self.executor.submit(lambda p: server_shutdown(*p), [self.server, touch_file])
-        except Exception:
-            _record_admin_control("server.shutdown.error", reason="scheduling_failed")
-            raise
-        _record_admin_control("server.shutdown.scheduled", reason="submitted")
-        # while self.server.status != ServerStatus.SHUTDOWN:
-        #     time.sleep(1.0)
-        return ""
+        return self._schedule_server_stop("shutdown", "Server app")
 
     def restart_server(self) -> str:
-        status = self.server.status
-        if status == ServerStatus.STARTING:
-            _record_admin_control("server.restart.rejected", reason="starting")
-            return "Server is starting, please wait for started before restart."
+        return self._schedule_server_stop("restart", "Server")
 
-        self.logger.info("FL server restart.")
+    def _schedule_server_stop(self, action: str, server_label: str) -> str:
+        with self.lock:
+            if self._server_stop:
+                scheduled_action, future = self._server_stop
+                failed = future.done() and (future.cancelled() or future.exception() is not None)
+                if not failed or self.server.status == ServerStatus.SHUTDOWN:
+                    if scheduled_action == action:
+                        return ""
+                    _record_admin_control(f"server.{action}.rejected", reason="stop_already_scheduled")
+                    return f"Server {scheduled_action} has already been scheduled."
+            if self.server.status == ServerStatus.SHUTDOWN:
+                if action == "shutdown":
+                    return ""
+                _record_admin_control("server.restart.rejected", reason="already_shut_down")
+                return "Server has already shut down."
+            if self.server.status == ServerStatus.STARTING:
+                _record_admin_control(f"server.{action}.rejected", reason="starting")
+                return f"{server_label} is starting, please wait for started before {action}."
 
-        touch_file = os.path.join(self.args.workspace, "restart.fl")
-        try:
-            _ = self.executor.submit(lambda p: server_shutdown(*p), [self.server, touch_file])
-        except Exception:
-            _record_admin_control("server.restart.error", reason="scheduling_failed")
-            raise
-        _record_admin_control("server.restart.scheduled", reason="submitted")
-        # while self.server.status != ServerStatus.SHUTDOWN:
-        #     time.sleep(1.0)
+            self.logger.info(f"FL server {action}.")
+            touch_file = os.path.join(self.args.workspace, f"{action}.fl")
+            try:
+                future = self.executor.submit(server_shutdown, self.server, touch_file)
+            except Exception:
+                _record_admin_control(f"server.{action}.error", reason="scheduling_failed")
+                raise
+            self._server_stop = (action, future)
+
+        _record_admin_control(f"server.{action}.scheduled", reason="submitted")
         return ""
 
     def get_widget(self, widget_id: str) -> Widget:

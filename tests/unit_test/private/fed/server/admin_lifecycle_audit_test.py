@@ -14,7 +14,7 @@
 
 import json
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -225,15 +225,11 @@ def test_remove_command_preserves_validated_names_after_disconnect(tmp_path, aud
 @pytest.mark.parametrize("state", ["starting", "scheduled", "submit_error"])
 def test_server_control_records_submission_not_process_exit(operation, state, audit_records):
     _, read = audit_records
-    engine = ServerEngine.__new__(ServerEngine)
-    engine.server = SimpleNamespace(status=ServerStatus.STARTING if state == "starting" else ServerStatus.STARTED)
-    engine.logger = MagicMock()
-    engine.args = SimpleNamespace(workspace="/private-path")
-    engine.executor = MagicMock()
-    if state == "submit_error":
-        engine.executor.submit.side_effect = RuntimeError("private-path")
-    with _context(operation):
+    server = SimpleNamespace(status=ServerStatus.STARTING if state == "starting" else ServerStatus.STARTED)
+    engine = ServerEngine(server, SimpleNamespace(workspace="/private-path", set=[]), None, None)
+    with engine.executor, patch.object(engine.executor, "submit") as submit, _context(operation):
         if state == "submit_error":
+            submit.side_effect = RuntimeError("private-path")
             with pytest.raises(RuntimeError):
                 getattr(engine, operation + "_server")()
         else:
@@ -242,7 +238,7 @@ def test_server_control_records_submission_not_process_exit(operation, state, au
     records = read()
     expected = {"starting": "rejected", "scheduled": "scheduled", "submit_error": "error"}[state]
     assert [item["action"] for item in records] == [f"server.{operation}.{expected}"]
-    assert engine.executor.submit.call_count == (0 if state == "starting" else 1)
+    assert submit.call_count == (0 if state == "starting" else 1)
 
 
 @pytest.mark.parametrize("operation", ["shutdown", "restart"])
@@ -325,14 +321,12 @@ def test_record_write_failure_preserves_applied_policy_and_control_submission(tm
     with _context("disable_client"):
         assert manager.disable_client("site-1") == []
     assert manager.is_client_disabled("site-1")
-    engine = ServerEngine.__new__(ServerEngine)
-    engine.server = SimpleNamespace(status=ServerStatus.STARTED)
-    engine.logger = MagicMock()
-    engine.args = SimpleNamespace(workspace="/private-path")
-    engine.executor = MagicMock()
-    with _context("shutdown"):
+    engine = ServerEngine(
+        SimpleNamespace(status=ServerStatus.STARTED), SimpleNamespace(workspace="/private-path", set=[]), None, None
+    )
+    with engine.executor, patch.object(engine.executor, "submit") as submit, _context("shutdown"):
         assert engine.shutdown_server() == ""
-    engine.executor.submit.assert_called_once()
+    submit.assert_called_once()
     assert read() == []
 
 
