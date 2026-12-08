@@ -1,5 +1,5 @@
 ## Description: <br>
-Compute federated statistics over tabular data (count, sum, mean, stddev, var, histogram, quantile, noise-protected min/max) and image data (count, failure_count, pixel-intensity histogram) across NVFLARE sites via FedStatsRecipe — automatic and non-interactive from the dataset, feature names (header or supplied), and optionally a README or notes declaring which statistics to compute. <br>
+Guide creation and validation of NVFLARE FedStatsRecipe jobs. Includes separate CSV data-loading and image histogram client templates. Examples show statistics configuration and local simulation that reads per-site data and writes aggregate statistics, workspaces, and logs. Use the request or designated settings to select statistics. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
