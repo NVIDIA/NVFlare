@@ -1,10 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Server-side step-weighted ``ModelAggregator`` template for NVFLARE jobs.
-
-This template supplies aggregation for conversions that use the Shared guides
-for site data, recipe setup, and client model exchange.
+"""Packaged custom-aggregation template: a step-weighted ``ModelAggregator``.
 
 Copy and adapt this into a generated ``aggregators.py`` when the conversion
 needs custom aggregation. Wire it through the recipe ``aggregator=`` parameter
@@ -13,14 +10,9 @@ settings. This uses the product extension point rather than a skill-owned
 algorithm table, and it fits the standard ``FLModel`` exchange contract by
 carrying both params and finite numeric or boolean metrics into the aggregated
 ``FLModel``. If any client omits ``FLModel.metrics`` entirely, the round returns
-no metrics. When every client provides a metrics dictionary, each metric key is
-averaged over only the clients that reported that key.
-
-During validation, check that every client update received for aggregation has
-its actual completed local optimizer-step count as a finite positive value in
-``FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]``. The template uses unit weight
-when the count is missing or invalid. Report step weighting as unverified when
-the counts are missing, invalid, or unavailable for inspection.
+no metrics; when every client provides a metrics dictionary, each metric key is
+averaged over only the clients that reported that key. It needs no client-side
+change beyond sending step-count metadata.
 """
 
 import math
