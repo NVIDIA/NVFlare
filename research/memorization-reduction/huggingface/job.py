@@ -76,7 +76,7 @@ def main():
     )
     # Full-state transfer/global validation can outlast the default five-second
     # status probe. Keep this bound local to the exported research job.
-    recipe.job.to_clients({"task_check_timeout": 60.0})
+    recipe.add_client_config({"task_check_timeout": 60.0})
     recipe.add_client_input_filter(AuditSnapshotFilter(frequency=AUDIT_FREQUENCY), tasks=["train"])
     recipe.add_client_output_filter(
         MemorizationAuditFilter(

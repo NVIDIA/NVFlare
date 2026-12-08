@@ -332,6 +332,31 @@ def test_controller_export_keeps_selection_and_round_settings(tmp_path):
     assert restored.assets_dir == "/assets" and restored.output_dir == "/output"
 
 
+def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypatch):
+    from nvflare.recipe import _args
+
+    subject = load("job")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "initial.pt").write_bytes(b"export-only checkpoint fixture")
+    (assets / "manifest.json").write_text(json.dumps({"files": {"initial.pt": subject.sha256(assets / "initial.pt")}}))
+    output, exported = tmp_path / "output", tmp_path / "exported"
+    monkeypatch.chdir(EXAMPLE)
+    monkeypatch.setattr(sys, "argv", [str(EXAMPLE / "job.py"), "--assets", str(assets), "--output", str(output)])
+    monkeypatch.setattr(_args, "_peek_recipe_args", lambda: (True, str(exported)))
+    with pytest.raises(SystemExit) as result:
+        subject.main()
+    assert result.value.code == 0
+    configs = list(exported.rglob("config_fed_client.json"))
+    assert configs
+    for path in configs:
+        config = json.loads(path.read_text())
+        assert config["task_check_timeout"] == 60.0
+        for key in ("task_data_filters", "task_result_filters"):
+            assert config[key][0]["filters"][0]["args"]["frequency"] == 5
+    assert not (output / "training.complete.json").exists()
+
+
 def test_final_evaluation_represents_selected_initialization_without_negative_round():
     subject = load("evaluate")
     assert subject.checkpoint_model({"weight": 1}, 0).current_round is None
