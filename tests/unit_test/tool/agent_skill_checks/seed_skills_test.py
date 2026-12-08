@@ -512,14 +512,12 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     assert "rerun that same target" in normalized_skill
     assert "Change targets only when evidence shows the original target" in normalized_skill
     assert "Keep cleanup, export, and simulation as separate tool calls" in normalized_skill
+    assert "Skip installing or probing a download-only package only after both checks" in normalized_skill
+    assert "Verify the required local files exist at the configured paths" in normalized_skill
     assert (
-        "only when the required local data exists and the selected path cannot "
-        "import or use the package, including at module load" in normalized_skill
+        "Trace imports and calls at module load and in branches selected by the local-data settings" in normalized_skill
     )
-    assert (
-        "Include the package in the install review if it can be reached or if the path "
-        "or reachability is unclear" in normalized_skill
-    )
+    assert "Include the package in the install review if either check fails or is inconclusive" in normalized_skill
     assert (
         "reapply step 3's dependency review to the generated client and selected validation target" in normalized_skill
     )
@@ -1029,7 +1027,8 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "check NVFLARE separately, inventory non-product packages separately" in normalized_hf_skill
     assert "do not append Hugging Face cache or filesystem discovery" in normalized_hf_skill
     assert "Defer model and dataset availability checks to the maintained resolver" in normalized_hf_skill
-    assert "report a missing directory with exit code zero" in normalized_hf_skill
+    assert "Block validation if a required artifact cannot be resolved" in normalized_hf_skill
+    assert "report `optional_path_missing` and exit zero when the directory is absent" in normalized_hf_skill
     assert "rerun its resolver once with the matching canonical invocation" in normalized_hf_validation
     assert "`../scripts/resolve_model_snapshot.py`" in hf_validation
     assert "`--source local`" in hf_validation
