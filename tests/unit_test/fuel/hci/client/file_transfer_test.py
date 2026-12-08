@@ -140,12 +140,18 @@ def test_pull_folder_rejects_invalid_file_metadata_before_dispatch(transfer, fil
     assert list(download_dir.iterdir()) == []
 
 
-@pytest.mark.parametrize("move_succeeds", [True, False])
-def test_pull_folder_keeps_downloaded_files_when_publishing(transfer, tmp_path, monkeypatch, move_succeeds):
+@pytest.mark.parametrize(
+    "use_absolute_path,move_succeeds",
+    [(False, True), (True, True), (False, False)],
+    ids=["relative-destination", "absolute-destination", "failed-move"],
+)
+def test_pull_folder_keeps_downloaded_files_when_publishing(transfer, monkeypatch, use_absolute_path, move_succeeds):
     module, download_dir = transfer
     name = "team's-result's.txt"
     ctx = _folder_context(files=((name, "ref-1"),))
-    destination = tmp_path / "chosen destination"
+    (download_dir / "results").mkdir()
+    destination = download_dir.resolve() / "results" / "chosen destination"
+    destination_arg = str(destination if use_absolute_path else destination.relative_to(download_dir.resolve()))
     if not move_succeeds:
         monkeypatch.setattr(module, "_rename_folder", Mock(return_value=None))
 
@@ -155,14 +161,78 @@ def test_pull_folder_keeps_downloaded_files_when_publishing(transfer, tmp_path, 
         return {ProtoKey.STATUS: APIStatus.SUCCESS}
 
     ctx.get_api.return_value.do_command.side_effect = download
-    result = module.pull_folder(["download_job", "job-1", str(destination)], ctx)
+    result = module.pull_folder(["download_job", "job-1", destination_arg], ctx)
 
     if move_succeeds:
         assert result[ProtoKey.META][MetaKey.LOCATION] == str(destination)
         assert (destination / name).read_text() == "complete"
-        assert list(download_dir.iterdir()) == []
+        assert list(download_dir.iterdir()) == [download_dir / "results"]
     else:
         assert result[ProtoKey.STATUS] == APIStatus.ERROR_RUNTIME
-        (staging_dir,) = download_dir.iterdir()
+        (staging_dir,) = download_dir.glob("job-1__*")
         assert (staging_dir / name).read_text() == "complete"
         assert str(staging_dir.resolve()) in result[ProtoKey.DETAILS]
+
+
+@pytest.mark.parametrize("destination", ["", ".", "results/..", "C:results", "missing/result"])
+def test_pull_folder_rejects_invalid_destination_before_request(transfer, destination):
+    module, download_dir = transfer
+    ctx = _folder_context(files=(("result.txt", "ref-1"),))
+
+    result = module.pull_folder(["download_job", "job-1", destination], ctx)
+
+    assert result[ProtoKey.STATUS] == APIStatus.ERROR_SYNTAX
+    ctx.get_api.assert_not_called()
+    assert list(download_dir.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a native POSIX directory containing a backslash")
+def test_absolute_destination_respects_native_download_root(tmp_path):
+    download_dir = tmp_path / "local\\downloads"
+    download_dir.mkdir()
+    module = FileTransferModule(str(tmp_path), str(download_dir))
+    destination = download_dir / "result"
+
+    assert module._folder_destination(download_dir.resolve(), str(destination)) == download_dir.resolve() / "result"
+
+
+@pytest.mark.parametrize("use_link", [False, True], ids=["sibling-directory", "linked-parent"])
+def test_pull_folder_rejects_outside_destination_before_request(transfer, tmp_path, use_link):
+    module, download_dir = transfer
+    sibling = tmp_path / "downloads-sibling"
+    sibling.mkdir()
+    if use_link:
+        _link_directory(download_dir / "linked", sibling)
+        destination = "linked/result"
+    else:
+        destination = str(sibling / "result")
+    ctx = _folder_context(files=(("result.txt", "ref-1"),))
+
+    result = module.pull_folder(["download_job", "job-1", destination], ctx)
+
+    assert result[ProtoKey.STATUS] == APIStatus.ERROR_SYNTAX
+    ctx.get_api.assert_not_called()
+    assert list(sibling.iterdir()) == []
+
+
+def test_publish_skips_linked_collision_candidate(transfer, tmp_path):
+    module, download_dir = transfer
+    root = download_dir.resolve()
+    source = root / "staging"
+    source.mkdir()
+    (source / "result.txt").write_text("complete")
+    existing = root / "result"
+    existing.mkdir()
+    (existing / "result.txt").write_text("previous")
+    other = tmp_path / "other"
+    other.mkdir()
+    linked = root / "result__1"
+    _link_directory(linked, other)
+
+    location = module._rename_folder(source, root, existing)
+
+    assert location == str(root / "result__2")
+    assert (root / "result__2" / "result.txt").read_text() == "complete"
+    assert (existing / "result.txt").read_text() == "previous"
+    assert linked.is_symlink()
+    assert list(other.iterdir()) == []

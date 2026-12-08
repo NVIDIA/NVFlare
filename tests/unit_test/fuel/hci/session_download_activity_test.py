@@ -457,13 +457,21 @@ def test_session_expiry_aborts_active_download():
     api.close.assert_called_once_with()
 
 
-def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
-    partial_file = tmp_path / "partial"
-    partial_file.write_bytes(b"incomplete")
-    monkeypatch.setattr(
-        "nvflare.fuel.hci.client.api.downloader.download_file",
-        lambda **_kwargs: ("aborted", str(partial_file)),
-    )
+@pytest.mark.parametrize("error", [None, "aborted"], ids=["success", "failure"])
+def test_download_receives_in_private_staging_and_removes_it(monkeypatch, tmp_path, error):
+    destination = tmp_path / "results" / "result"
+    data = b"downloaded bytes"
+
+    def receive(location, **_kwargs):
+        staging = Path(location)
+        assert staging.parent == destination.parent
+        if os.name == "posix":
+            assert staging.stat().st_mode & 0o077 == 0
+        incoming = staging / "incoming"
+        incoming.write_bytes(data)
+        return error, str(incoming)
+
+    monkeypatch.setattr("nvflare.fuel.hci.client.api.downloader.download_file", receive)
     api = AdminAPI.__new__(AdminAPI)
     api.cell = MagicMock()
     api.file_download_progress_timeout = 1
@@ -471,8 +479,15 @@ def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
     api.logger = MagicMock()
     api._print_hci = MagicMock()
 
-    assert api.download_file("server", "ref-1", str(tmp_path / "result")) is None
-    assert not partial_file.exists()
+    size = api.download_file("server", "ref-1", str(destination))
+
+    if error:
+        assert size is None
+        assert list(destination.parent.iterdir()) == []
+    else:
+        assert size == len(data)
+        assert destination.read_bytes() == data
+        assert list(destination.parent.iterdir()) == [destination]
 
 
 def test_pull_folder_failure_removes_only_its_own_transaction_directory(tmp_path):

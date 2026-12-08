@@ -177,6 +177,19 @@ class FileTransferModule(CommandModule):
             raise ValueError("invalid download folder name or transaction ID")
         return _checked_download_path(Path(self.download_dir).resolve(strict=True), f"{folder_name}__{tx_id}")
 
+    def _folder_destination(self, root: Path, name: str) -> Path:
+        if not isinstance(name, str) or not name:
+            raise ValueError("invalid download destination")
+        destination = Path(name)
+        if destination.is_absolute():
+            # Both the configured path and its resolved path can refer to the download root.
+            configured_root = Path(os.path.abspath(self.download_dir))
+            base = configured_root if destination.is_relative_to(configured_root) else root
+            destination = destination.relative_to(base)
+        if not destination.parts:
+            raise ValueError("download destination must be beneath the download root")
+        return _checked_download_path(root, *destination.parts)
+
     @staticmethod
     def _file_path(tx_path: Path, name: str) -> Path:
         if not isinstance(name, str):
@@ -265,6 +278,16 @@ class FileTransferModule(CommandModule):
         destination_name = folder_name
         if len(args) > 2:
             destination_name = args[2]
+        try:
+            download_root = Path(self.download_dir).resolve(strict=True)
+            destination = self._folder_destination(download_root, destination_name)
+            if not destination.parent.is_dir():
+                raise ValueError("download destination parent does not exist")
+        except (OSError, RuntimeError, ValueError):
+            return {
+                ProtoKey.STATUS: APIStatus.ERROR_SYNTAX,
+                ProtoKey.DETAILS: "download destination must have an existing parent in the configured download directory",
+            }
 
         parts = [cmd_entry.full_command_name(), folder_name]
         command = join_args(parts)
@@ -289,7 +312,7 @@ class FileTransferModule(CommandModule):
         # Each download owns its staging directory. The server transaction ID is only informational here.
         prefix = f"{folder_name}__"
         try:
-            tx_path = Path(tempfile.mkdtemp(prefix=prefix, dir=Path(self.download_dir).resolve(strict=True)))
+            tx_path = Path(tempfile.mkdtemp(prefix=prefix, dir=download_root))
         except (OSError, RuntimeError, ValueError):
             return {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "could not stage the local download"}
 
@@ -333,8 +356,7 @@ class FileTransferModule(CommandModule):
                     }
 
             download_complete = True
-            destination_path = os.path.join(self.download_dir, destination_name)
-            location = self._rename_folder(tx_path, destination_path)
+            location = self._rename_folder(tx_path, download_root, destination)
             if location is None:
                 return {
                     ProtoKey.STATUS: APIStatus.ERROR_RUNTIME,
@@ -355,18 +377,16 @@ class FileTransferModule(CommandModule):
                 shutil.rmtree(tx_path, ignore_errors=True)
 
     @staticmethod
-    def _rename_folder(src: Path, destination: str):
+    def _rename_folder(src: Path, root: Path, destination: Path):
+        relative = destination.relative_to(root)
         max_tries = 1000
         for i in range(max_tries):
-            if i == 0:
-                d = destination
-            else:
-                d = f"{destination}__{i}"
+            name = relative.name if i == 0 else f"{relative.name}__{i}"
             try:
-                os.rename(src, d)
-                return d
-            except OSError:
-                # try next
+                target = _checked_download_path(root, *relative.parts[:-1], name)
+                os.rename(src, target)
+                return str(target)
+            except (OSError, ValueError):
                 pass
         return None
 
