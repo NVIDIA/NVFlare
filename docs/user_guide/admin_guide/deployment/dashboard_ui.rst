@@ -190,7 +190,7 @@ made public, the Project Admin will be directed to the Users Dashboard).
 
 On the Project Configuration page, the Project Admin can set:
 
-  - Short Name: a short name with a maximum of 16 characters that is shown at the top left of the website and also used in certificates
+  - Short Name: 1 to 16 ASCII letters, digits, hyphens, or underscores. It is shown at the top left of the website and used in certificates.
   - Title: the title of the project displayed on the Project Home Page
   - Description: the description for the project displayed on the Project Home Page
   - Docker Download Link: the application image location displayed on the Downloads page for ``Org Admin`` and ``Project Admin`` users when configured
@@ -198,6 +198,9 @@ On the Project Configuration page, the Project Admin can set:
   - End date: the end date for the project
 
 The page also provides a ``Make Project Public`` action. Making the project public enables the Sign Up flow in the Dashboard web interface.
+
+If an older frozen project has an invalid short name, work with the Dashboard operator to
+provision a project with a valid identifier before distributing new kits.
 
 .. tip::
 

@@ -71,7 +71,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/Project'
+              $ref: '#/components/schemas/ProjectUpdate'
       responses:
         "400":
           $ref: '#/components/responses/InvalidName'
@@ -622,6 +622,17 @@ components:
           type: object
           additionalProperties:
             type: string
+    ProjectUpdate:
+      allOf:
+        - $ref: '#/components/schemas/Project'
+        - type: object
+          properties:
+            short_name:
+              type: string
+              minLength: 1
+              maxLength: 16
+              pattern: '^[A-Za-z0-9_-]+$'
+              description: Project identifier used for provisioning. Required before freezing the project.
     Project:
       type: "object"
       properties:

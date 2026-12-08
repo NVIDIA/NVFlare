@@ -41,6 +41,7 @@ _NAME_MESSAGES = {
     "admin": "Email must be a valid email address for the admin startup kit.",
     "simple_name": "Role must contain only letters, digits, and underscores.",
     "server": "Server name must be a valid hostname or IPv4 address, without a scheme or port.",
+    "project_short_name": "Project short name must be 1 to 16 ASCII letters, digits, hyphens, or underscores.",
 }
 
 

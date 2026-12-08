@@ -12,12 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import warnings
+from nvflare.app_opt.xgboost._federated_deprecation import warn_federated_deprecated
 
-warnings.warn(
-    "The 'nvflare.app_opt.xgboost.histogram_based' module (V1) is deprecated and will be removed in "
-    "version 2.8.0. Please use 'nvflare.app_opt.xgboost.histogram_based_v2' instead, or set "
-    "algorithm='histogram_v2' in XGBHistogramRecipe.",
-    DeprecationWarning,
-    stacklevel=2,
-)
+warn_federated_deprecated()
