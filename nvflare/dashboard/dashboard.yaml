@@ -128,17 +128,14 @@ paths:
         content:
           application/json:
             schema:
-              type: "object"
-              properties:
-                pin:
-                  type: string
+              $ref: '#/components/schemas/StartupKitRequest'
       responses:
         "409":
           $ref: '#/components/responses/RequestRejected'
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidStartupKitRequest'
         "200":
-          description: API accepted
+          description: AES-256 encrypted startup kit ZIP archive
           content:
             application/zip:
               schema:
@@ -357,17 +354,14 @@ paths:
         content:
           application/json:
             schema:
-              type: "object"
-              properties:
-                pin:
-                  type: string
+              $ref: '#/components/schemas/StartupKitRequest'
       responses:
         "409":
           $ref: '#/components/responses/RequestRejected'
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidStartupKitRequest'
         "200":
-          description: API accepted
+          description: AES-256 encrypted startup kit ZIP archive
           content:
             application/zip:
               schema:
@@ -558,17 +552,14 @@ paths:
         content:
           application/json:
             schema:
-              type: "object"
-              properties:
-                pin:
-                  type: string
+              $ref: '#/components/schemas/StartupKitRequest'
       responses:
         "409":
           $ref: '#/components/responses/RequestRejected'
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidStartupKitRequest'
         "200":
-          description: API accepted
+          description: AES-256 encrypted startup kit ZIP archive
           content:
             application/zip:
               schema:
@@ -586,6 +577,12 @@ paths:
 
 components:
   responses:
+    InvalidStartupKitRequest:
+      description: The PIN is missing or invalid, or a stored name does not satisfy provisioning rules.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NameValidationError'
     RequestRejected:
       description: A role or ownership policy rejects the request (403), or the reviewed registration/project setup changed or is incomplete (409). Correct the request or reload and review the current registration.
       content:
@@ -609,6 +606,16 @@ components:
       scheme: bearer
       bearerFormat: JWT    # optional, arbitrary value for documentation purposes
   schemas:
+    StartupKitRequest:
+      type: object
+      required: [pin]
+      properties:
+        pin:
+          type: string
+          minLength: 32
+          maxLength: 128
+          pattern: '^[A-Za-z0-9]+$'
+          description: Generate a fresh PIN with a cryptographically secure random generator for each download.
     NameValidationError:
       type: object
       required: [status, message, errors]

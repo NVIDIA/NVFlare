@@ -118,6 +118,17 @@ Making the project public enables the Sign Up flow in the Dashboard web interfac
 the project_admin freezes the project to enable startup kit downloads and make the configuration immutable. Once frozen, the project cannot
 be unfrozen through the Dashboard web interface.
 
+Startup Kit Downloads
+---------------------
+
+The Dashboard's ``POST /servers/{id}/blob``, ``POST /clients/{id}/blob``, and ``POST /users/{id}/blob``
+endpoints return AES-256 encrypted ZIP archives to authorized callers. Generate a fresh PIN
+with a cryptographically secure random generator for each download, and send it in the
+JSON ``pin`` field. A hexadecimal encoding of 16 random bytes meets the API requirement of
+32 to 128 ASCII letters or digits. An invalid PIN is rejected with HTTP 400.
+Open the archive with an AES-capable extractor such as 7-Zip or WinZip, and supply the PIN
+when prompted. Python API clients can use an AES-capable library such as ``pyzipper``.
+
 Database Schema
 ---------------
 

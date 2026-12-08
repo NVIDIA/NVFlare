@@ -100,7 +100,13 @@ was previously called the Admin Client before NVIDIA FLARE 2.2.
 .. figure:: ../../../resources/dashboard_download_pin.png
     :height: 200px
 
-    PIN for unzipping the download.
+    PIN for opening the encrypted download.
+
+All Dashboard downloads (server, site, and FLARE Console kits) use AES-256 encrypted ZIP files.
+Copy the 32-character PIN from the download dialog, then open the ZIP with an AES-capable
+extractor such as 7-Zip or WinZip and enter the PIN when prompted. The standard Info-ZIP
+command-line ``unzip`` tool and Python's ``zipfile`` module cannot extract these files.
+Keep the PIN separate from the archive when sharing a kit with its intended recipient.
 
 Org Admin User Experience
 ===============================
