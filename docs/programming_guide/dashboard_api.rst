@@ -54,6 +54,18 @@ The following operations do not require a bearer JWT:
 Approved users with the ``project_admin`` role have full access to all resources. Authorization reads the current
 account state from the database; role and approval claims in an older JWT do not preserve revoked permissions.
 
+Client capacity
+---------------
+
+The optional ``capacity`` object accepts ``num_of_gpus`` (an integer from 0 to 255) and
+``mem_per_gpu_in_GiB`` (a nonnegative 32-bit integer). The legacy ``num_gpus`` alias is accepted
+and returned as ``num_of_gpus``. Both spellings must agree when supplied together.
+
+On a client-site update, omit ``capacity`` to keep the current value or send ``{}`` to clear it.
+The Dashboard returns HTTP 400 for invalid capacity and limits the stored JSON to 2,048 bytes.
+If a legacy record contains invalid capacity, the Dashboard returns an empty capacity object
+for that site and still lists the other sites.
+
 User registration and role approval
 -----------------------------------
 

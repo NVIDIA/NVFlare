@@ -30,6 +30,7 @@ from nvflare.lighter.impl.static_file import StaticFileBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provisioner import Provisioner
 
+from .capacity import load_client_capacity
 from .cert import deserialize_ca_key
 from .models import Client, Project, User
 from .store import Store, inc_dl
@@ -170,8 +171,9 @@ def _prepare_client(prop_mgr: PropertyManager, prov_project: ProvProject, client
     # them in kits; additional properties must come from operator configuration.
     props = {}
 
-    if client.capacity:
-        props[PropKey.CAPACITY] = json.loads(client.capacity)
+    capacity = load_client_capacity(client.capacity)
+    if capacity:
+        props[PropKey.CAPACITY] = capacity
 
     extra = prop_mgr.get_client_props()
     if extra:

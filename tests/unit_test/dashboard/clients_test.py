@@ -161,8 +161,9 @@ class TestClientPropsRejection:
             assert response.status_code == 200
 
     @pytest.mark.parametrize("malformed_props", [False, True])
-    def test_blob_ignores_legacy_props(
-        self, app, client, auth_header, creator_header, tmp_path, monkeypatch, malformed_props
+    @pytest.mark.parametrize("malformed_capacity", [False, True])
+    def test_blob_handles_legacy_capacity_and_ignores_legacy_props(
+        self, app, client, auth_header, creator_header, tmp_path, monkeypatch, malformed_props, malformed_capacity
     ):
         def package_kit(command, *, cwd):
             assert command == ["zip", "-rq", "-P", "1234", "tmp.zip", "."]
@@ -209,6 +210,9 @@ class TestClientPropsRejection:
             Store.build_project(project)
             legacy_client = db.session.get(Client, client_id)
             legacy_client.props = legacy_props
+            legacy_client.capacity = (
+                "invalid capacity" if malformed_capacity else json.dumps({"num_gpus": 2, "mem_per_gpu_in_GiB": 16})
+            )
             legacy_client.approval_state = 200
             db.session.commit()
 
@@ -224,7 +228,7 @@ class TestClientPropsRejection:
                 resources = json.loads(kit.read("local/resources.json.default"))
                 resource_manager = next(c for c in resources["components"] if c["id"] == "resource_manager")
                 for key, value in capacity.items():
-                    assert resource_manager["args"][key] == value
+                    assert resource_manager["args"][key] == (0 if malformed_capacity else value)
                 config = json.loads(kit.read("startup/fed_client.json"))
                 assert config["client"]["connection_security"] == "mtls"
                 assert config["servers"][0]["service"]["scheme"] == "agrpc"

@@ -201,7 +201,7 @@ paths:
         "409":
           $ref: '#/components/responses/RequestRejected'
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidClientSettings'
         "201":
           description: Resource created
           content:
@@ -260,10 +260,10 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/BaseClient"
+              $ref: "#/components/schemas/ClientUpdate"
       responses:
         "400":
-          $ref: '#/components/responses/InvalidName'
+          $ref: '#/components/responses/InvalidClientSettings'
         "200":
           description: API accepted
           content:
@@ -592,6 +592,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/NameValidationError'
+    InvalidClientSettings:
+      description: A client name, organization, or GPU capacity value is invalid.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/NameValidationError'
     InvalidName:
       description: A supplied or stored name does not satisfy provisioning rules. Correct the indicated field before saving or downloading a startup kit.
       content:
@@ -701,11 +707,8 @@ components:
               type: "integer"
               format: "int64"
 
-    BaseClient:
+    ClientUpdate:
       type: "object"
-      required:
-      - name
-      - organization
       properties:
         name:
           type: "string"
@@ -717,16 +720,33 @@ components:
           example: "nvidia"
         capacity:
           type: "object"
+          additionalProperties: false
+          description: GPU capacity. An empty object clears saved capacity. Invalid legacy capacity is returned as an empty object.
           properties:
+            num_of_gpus:
+              type: "integer"
+              minimum: 0
+              maximum: 255
             num_gpus:
               type: "integer"
-              format: "uint8"
+              minimum: 0
+              maximum: 255
+              writeOnly: true
+              description: Legacy alias for num_of_gpus. The two fields must agree if both are provided.
             mem_per_gpu_in_GiB:
               type: "integer"
-              format: "uint8"
+              format: "int32"
+              minimum: 0
+              maximum: 2147483647
         approval_state:
           type: "integer"
           format: "int64"
+
+    BaseClient:
+      allOf:
+        - $ref: '#/components/schemas/ClientUpdate'
+        - type: object
+          required: [name, organization]
 
     RspClient:
       allOf:
