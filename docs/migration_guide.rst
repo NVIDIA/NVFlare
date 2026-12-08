@@ -138,6 +138,14 @@ Update any code that uses the removed rank context keys or message protocol.
   ``MULTI_PROCESS_EXECUTOR``.
 - ``CellChannelTopic`` loses ``EXECUTE_RESULT`` and ``FIRE_EVENT``.
 
+Client API External-Process Shutdown
+------------------------------------
+
+Launched external-process ``CellClientAPI`` sessions now shut down when the
+main thread returns, before Python joins non-daemon worker threads. Scripts
+that call ``flare`` from worker threads should join those threads before main
+returns.
+
 Upgrading from 2.7.2 to 2.8.0
 =============================
 

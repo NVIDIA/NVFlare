@@ -207,5 +207,7 @@ def test_fork_worker_exits_without_touching_parent_api_or_deadlocking():
         "assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status\n"
         "assert marker == b'child_shutdown\\n', marker\n"
     )
-    proc = subprocess.run([sys.executable, "-c", script], timeout=10, capture_output=True, text=True)
+    proc = subprocess.run(
+        [sys.executable, "-c", script], timeout=PROCESS_STARTUP_TIMEOUT, capture_output=True, text=True
+    )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
