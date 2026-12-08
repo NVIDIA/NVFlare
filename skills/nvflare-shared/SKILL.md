@@ -111,6 +111,10 @@ aggregation:
 ## Limitations
 
 - Do not trigger this skill directly or use it as a conversion entry point.
+- When asked which skill owns a conversion and the framework is known, name
+  its converter. For a plain PyTorch training loop, name
+  `nvflare-convert-pytorch`. Shared supplies the references and assets the
+  converter names for the current phase.
 - Do not use its references as substitutes for framework-specific converter
   instructions or public CLI capability checks.
 
