@@ -82,23 +82,28 @@ def augment(to_dict: dict, from_dict: dict, from_override_to=False, append_list=
     elif not isinstance(append_list, list):
         return f"append_list must be str or list but got {type(append_list)}"
 
+    return _augment(to_dict, from_dict, from_override_to, append_list, "")
+
+
+def _augment(to_dict: dict, from_dict: dict, from_override_to, append_list: list, path: str) -> str:
     for k, fv in from_dict.items():
         if k not in to_dict:
             to_dict[k] = fv
             continue
 
+        key_path = f"{path}.{k}" if path else str(k)
         tv = to_dict[k]
         if isinstance(fv, dict):
             if not isinstance(tv, dict):
-                return f"type conflict in element '{k}': dict in from_dict but {type(tv)} in to_dict"
-            err = augment(tv, fv)
+                return f"type conflict in element '{key_path}': dict in from_dict but {type(tv)} in to_dict"
+            err = _augment(tv, fv, False, ["components"], key_path)
             if err:
                 return err
             continue
 
         if isinstance(fv, list):
             if not isinstance(tv, list):
-                return f"type conflict in element '{k}': list in from_dict but {type(tv)} in to_dict"
+                return f"type conflict in element '{key_path}': list in from_dict but {type(tv)} in to_dict"
 
             if k in append_list:
                 # items in "from_dict" are appended to "to_dict"
@@ -106,25 +111,27 @@ def augment(to_dict: dict, from_dict: dict, from_override_to=False, append_list=
                 continue
 
             if len(fv) != len(tv):
-                return f"list length conflict in element '{k}': {len(fv)} in from_dict but {len(tv)} in to_dict"
+                return f"list length conflict in element '{key_path}': {len(fv)} in from_dict but {len(tv)} in to_dict"
 
             for i in range(len(fv)):
                 # we only support list of dicts!
                 fvi = fv[i]
                 tvi = tv[i]
                 if not isinstance(fvi, dict):
-                    return f"invalid list item {i} in element '{k}' in from_dict: must be dict but got {type(fvi)}"
+                    return (
+                        f"invalid list item {i} in element '{key_path}' in from_dict: must be dict but got {type(fvi)}"
+                    )
 
                 if not isinstance(tvi, dict):
-                    return f"invalid list item {i} in element '{k}' in to_dict: must be dict but got {type(tvi)}"
+                    return f"invalid list item {i} in element '{key_path}' in to_dict: must be dict but got {type(tvi)}"
 
-                err = augment(tv[i], fv[i])
+                err = _augment(tvi, fvi, False, ["components"], f"{key_path}[{i}]")
                 if err:
                     return err
             continue
 
         if type(fv) != type(tv):
-            return f"type conflict in element '{k}': {type(fv)} in from_dict but {type(tv)} in to_dict"
+            return f"type conflict in element '{key_path}': {type(fv)} in from_dict but {type(tv)} in to_dict"
 
         if from_override_to:
             to_dict[k] = fv

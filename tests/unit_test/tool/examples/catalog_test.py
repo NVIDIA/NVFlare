@@ -84,6 +84,12 @@ def test_catalog_covers_every_maintained_example_collection():
                 continue
             if relative in split_collections:
                 expected_source_paths.update(path for path in tracked_readme_dirs if path.parent == relative)
+                # Example groups without their own README, such as collab/fedbuff, hold examples one level deeper.
+                expected_source_paths.update(
+                    path
+                    for path in tracked_readme_dirs
+                    if path.parent.parent == relative and path.parent not in tracked_readme_dirs
+                )
             else:
                 expected_source_paths.add(relative)
 
@@ -97,6 +103,8 @@ def test_catalog_covers_every_maintained_example_collection():
         elif collection in tracked_readme_dirs:
             expected_source_paths.add(collection)
     expected_source_paths.add(Path("examples/docker"))
+    # README-only folders that redirect published links to a moved example are not examples.
+    expected_source_paths -= {Path("examples/advanced/collab/pt_async_cifar10")}
 
     # This exact comparison checks both membership and count. A new maintained
     # example must be cataloged, and a stale catalog entry cannot linger after

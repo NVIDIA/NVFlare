@@ -490,6 +490,7 @@ launcher. Its ``args`` control CJ placement and the default coordinator budget
     {
       "task_execution": {
         "settlement_timeout": 60,
+        "poll_read_retry_timeout": 30,
         "launcher": {
           "path": "nvflare.app_opt.job_launcher.slurm.task_launcher.SlurmTaskLauncher",
           "args": {
@@ -511,6 +512,15 @@ launcher. Its ``args`` control CJ placement and the default coordinator budget
 Keep the rest of the generated ``resources.json`` content. The task launcher
 must use the same ``workspace_path`` as the generated client job launcher;
 its ``sbatch_directives`` can route workers to a different partition.
+
+``task_execution.poll_read_retry_timeout`` controls how long the supervisor
+tolerates consecutive ``EAGAIN``/``EWOULDBLOCK`` failures while polling task
+progress and completion files. The default is 30 seconds; use a finite,
+nonnegative value suited to the shared filesystem, or zero to disable retries
+across polls. Each file open retains a fixed 250 ms retry-wait budget so the
+supervisor can regain control for cancellation and task deadline checks.
+A fully successful polling pass resets the grace period. Existing execution
+deadlines continue to apply, and other file errors fail immediately.
 
 The CP reads these trusted site settings, submits the CJ allocation, and owns
 submission and cleanup of each task allocation. CJ uses a job-scoped proxy to

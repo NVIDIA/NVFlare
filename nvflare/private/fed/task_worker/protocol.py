@@ -14,11 +14,13 @@
 
 """JSON bootstrap types shared by the job-based supervisor and task worker."""
 
+import errno
 import json
 import logging
 import math
 import os
 import stat
+import time
 import uuid
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -28,6 +30,8 @@ from typing import Any, Mapping, Sequence
 SCHEMA_VERSION = 1
 _MAX_BOOTSTRAP_BYTES = 4 * 1024 * 1024
 _MAX_IDENTITY_VALUE_LENGTH = 4096
+_OPEN_RETRY_TIMEOUT = 0.25
+_OPEN_RETRY_INTERVAL = 0.01
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -135,10 +139,31 @@ def _open_directory(path, create=False):
 
 
 def _open_regular(path: str):
+    """Open a regular artifact, briefly retrying transient nonblocking opens.
+
+    Filesystems can return EAGAIN while coordinating access to a regular file
+    (for example, recalling a remote write delegation). Keep O_NONBLOCK so a
+    substituted FIFO cannot hang the reader, and bound retries so callers regain
+    control for cancellation and deadline checks. Other errors remain immediate.
+    """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     directory_fd = _open_directory(os.path.dirname(os.path.abspath(path)))
     try:
-        fd = os.open(os.path.basename(path), flags, dir_fd=directory_fd)
+        retry_deadline = None
+        while True:
+            try:
+                fd = os.open(os.path.basename(path), flags, dir_fd=directory_fd)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                now = time.monotonic()
+                if retry_deadline is None:
+                    retry_deadline = now + _OPEN_RETRY_TIMEOUT
+                remaining = retry_deadline - now
+                if remaining <= 0:
+                    raise
+                time.sleep(min(_OPEN_RETRY_INTERVAL, remaining))
     finally:
         os.close(directory_fd)
     if not stat.S_ISREG(os.fstat(fd).st_mode):

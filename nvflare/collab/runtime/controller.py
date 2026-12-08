@@ -315,6 +315,8 @@ class CollabController(Controller, CollabAdaptor):
         pass
 
     def stop_controller(self, fl_ctx: FLContext):
+        if self.server_app is not None:
+            self.server_app._close_delivery()
         try:
             self.inbound_executor.shutdown(wait=True, cancel_futures=True)
         finally:

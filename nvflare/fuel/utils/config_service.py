@@ -24,7 +24,7 @@ ENV_VAR_PREFIX = "NVFLARE_"
 
 def find_file_in_dir(file_basename, path) -> Union[None, str]:
     """
-    Find a file from a directory and return the full path of the file, if found
+    Find a file root-first, then depth-first through lexically ordered child directories.
 
     Args:
         file_basename: base name of the file to be found
@@ -33,6 +33,7 @@ def find_file_in_dir(file_basename, path) -> Union[None, str]:
     Returns: the full path of the file, if found; None if not found
     """
     for root, dirs, files in os.walk(path):
+        dirs.sort()
         if file_basename in files:
             return os.path.join(root, file_basename)
     return None
@@ -40,7 +41,7 @@ def find_file_in_dir(file_basename, path) -> Union[None, str]:
 
 def search_file(file_basename: str, dirs: List[str]) -> Union[None, str]:
     """
-    Find a file by searching a list of dirs and return the one in the last dir.
+    Find a file by searching a list of dirs and return the first match.
 
     Args:
         file_basename: base name of the file to be found
@@ -67,6 +68,10 @@ class ConfigService:
 
     Only JSON file loading is supported. A config named "x" may exist as x.json or the lower-priority
     fallback x.json.default (CONFIG_EXTENSIONS).
+
+    Variable getters resolve startup arguments, variable overrides, the requested config sources,
+    environment variables, and defaults in that order on every call. Recorded values are diagnostic
+    information, not a source for subsequent lookups.
     """
 
     CONFIG_EXTENSIONS = (".json", ".json.default")
@@ -133,7 +138,7 @@ class ConfigService:
 
     @classmethod
     def reset(cls):
-        """Reset the ConfigServer to its initial state. All registered sections and cached var values
+        """Reset the ConfigServer to its initial state. All registered sections and recorded var values
         are cleared.  This method is mainly used for test purpose.
 
         Returns:
@@ -147,7 +152,7 @@ class ConfigService:
 
     @classmethod
     def refresh_config_path(cls, config_path: List[str]):
-        """Prioritize new config paths and invalidate cached scalar values.
+        """Prioritize new config paths and clear recorded scalar values.
 
         Keep registered sections, command arguments, and variable overrides.
         This is useful when config files become available after initialization.
@@ -226,12 +231,15 @@ class ConfigService:
             for example: file_basename = config_fed_server.json
             what the function does is to search for config file that matches
             config_fed_server.[json|json.default]
-            search_dirs: which directories to search; defaults to the parent dir of file_basename.
-                Pass cls._config_path to search the config path.
+            search_dirs: which directories to search. When omitted, an existing file_basename is loaded
+                as named; otherwise its parent dir is searched. Pass cls._config_path to search the config path.
 
         Returns: Dictionary from the configuration, or None if not found and raise_exception is False.
         """
-        path = cls._find_config_file(file_basename, search_dirs)
+        if not search_dirs and os.path.isfile(file_basename):
+            path = file_basename
+        else:
+            path = cls._find_config_file(file_basename, search_dirs)
         if path is None:
             if raise_exception:
                 raise FileNotFoundError(cls.config_not_found_msg(file_basename, search_dirs))
@@ -284,8 +292,6 @@ class ConfigService:
 
     @classmethod
     def _any_var(cls, func, name, conf, default):
-        if name in cls._var_values:
-            return cls._var_values.get(name)
         v = cls._get_from_config(func, name, conf, default)
         if v is not None:
             cls._var_values[name] = v
@@ -470,7 +476,9 @@ class ConfigService:
 
     @classmethod
     def get_var_values(cls):
-        """Get cached var values.
+        """Get the most recently resolved non-None values for diagnostics.
+
+        This record does not participate in variable resolution.
 
         Returns:
 

@@ -33,6 +33,7 @@ from nvflare.app_opt.job_launcher.workspace_cell_transfer import (
     _bootstrap_credentials,
     _create_bootstrap_cell,
     _hash_file,
+    _initialize_workspace_config,
     _install_job_cert,
     _wait_for_bootstrap_ready,
     _zip_results_to_file,
@@ -1144,3 +1145,27 @@ def test_download_discards_bootstrap_scalar_reads_during_comm_reload(tmp_path, m
     job_config = CommConfigurator()
     assert job_config.get_max_message_size() == site_config["max_message_size"]
     assert job_config.get_streaming_chunk_size(1234) == site_config["streaming_chunk_size"]
+
+
+@pytest.mark.parametrize("startup_present", [False, True])
+@pytest.mark.parametrize("local_present", [False, True])
+def test_workspace_config_keeps_job_files_out_of_site_lookup(tmp_path, startup_present, local_present):
+    job_app = tmp_path / JOB_ID / "app" / "custom"
+    job_app.mkdir(parents=True)
+    (job_app / "resources.json").write_text('{"origin": "job"}')
+    (job_app / "comm_config.json").write_text('{"max_message_size": 3000}')
+    startup = tmp_path / "startup"
+    if startup_present:
+        startup.mkdir()
+        (startup / "comm_config.json.default").write_text('{"max_message_size": 1000}')
+    local = tmp_path / "local"
+    if local_present:
+        local.mkdir()
+        (local / "resources.json.default").write_text('{"origin": "site"}')
+        (local / "comm_config.json").write_text('{"max_message_size": 2000}')
+
+    _initialize_workspace_config(str(tmp_path))
+
+    assert ConfigService.load_configuration("resources.json") == ({"origin": "site"} if local_present else None)
+    assert str(tmp_path) not in ConfigService._config_path
+    assert CommConfigurator().get_config() == ({"max_message_size": 2000} if local_present else None)

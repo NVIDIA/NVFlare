@@ -938,6 +938,7 @@ def test_cj_end_run_waits_for_native_settlement_after_cleanup_or_readiness_timeo
     runner.task_lock = threading.Lock()
     runner.running_tasks = {}
     runner._run_abort_requested = True
+    runner._end_run_state = threading.local()
     clock = NS(now=0.0, recovered=False)
     recovery_time = 10 if pending_launch else 240
 

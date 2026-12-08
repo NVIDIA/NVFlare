@@ -95,6 +95,7 @@ def test_fedopt_job_task_model_and_optimizer_continuity(tmp_path, monkeypatch, e
                     recipe.add_client_file(str(HELLO_PT_DIR / name))
                 add_final_global_evaluation(recipe)
                 if lifetime == "task":
+                    recipe.add_client_config({"enable_task_result_disk_offload": True})
                     results[lifetime] = replay_recipe_tasks(recipe, results["job"], tmp_path / lifetime, _equal)
                     continue
                 recipe._add_to_client_apps(RecipeTaskRecorder())

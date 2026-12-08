@@ -23,9 +23,11 @@ from nvflare.apis.fl_constant import ConfigVarName
 from nvflare.app_common.abstract.model_learner import _MODEL_LEARNER_DEPRECATION_MSG, ModelLearner
 from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor
 from nvflare.app_common.executors.model_learner_executor import ModelLearnerExecutor
+from nvflare.app_common.filters.exclude_vars import ExcludeVars
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.fuel.utils.deprecated import _WARNED_DEPRECATION_MESSAGES
 from nvflare.job_config.api import FedApp, FedJob
+from nvflare.job_config.defs import FilterType
 from nvflare.job_config.fed_app_config import ClientAppConfig
 
 
@@ -119,12 +121,36 @@ class TestFedJob:
                 assert key in client_config
                 assert client_config[key] == value
 
-    def test_same_executor_instance_exports_combined_task_routes(self, tmp_path):
+    @pytest.mark.parametrize("tasks, error", [("", ValueError), (["train", ""], ValueError), (["train", 1], TypeError)])
+    def test_rejects_invalid_filter_tasks_at_registration(self, tasks, error):
+        with pytest.raises(error, match="tasks"):
+            FedJob().to_clients(ExcludeVars(["private"]), tasks=tasks, filter_type=FilterType.TASK_RESULT)
+
+    @pytest.mark.parametrize("tasks, error", [("", ValueError), (["train", ""], ValueError), (["train", 1], TypeError)])
+    def test_rejects_invalid_executor_tasks_at_registration(self, tasks, error):
+        executor = ClientAPIExecutor(execution_mode="external_process", command="python train.py")
+        with pytest.raises(error, match="tasks"):
+            FedJob().to_clients(executor, tasks=tasks)
+
+    def test_rejects_empty_filter_tasks_at_registration(self):
+        with pytest.raises(ValueError, match="tasks must not be empty"):
+            FedJob().to_clients(ExcludeVars(["private"]), tasks=[], filter_type=FilterType.TASK_RESULT)
+
+    def test_empty_executor_task_list_still_exports_wildcard(self, tmp_path):
+        job = FedJob()
+        job.to_server(FedAvg())
+        job.to_clients(ClientAPIExecutor(execution_mode="external_process", command="python train.py"), tasks=[])
+        job.export_job(str(tmp_path))
+        client_config = json.loads((tmp_path / job.name / "app/config/config_fed_client.json").read_text())
+        assert client_config["executors"][0]["tasks"] == ["*"]
+
+    @pytest.mark.parametrize("train_task", ["train", ["train"]])
+    def test_same_executor_instance_exports_combined_task_routes(self, tmp_path, train_task):
         job = FedJob(name="same_executor_multiple_tasks")
         job.to_server(FedAvg())
         executor = ClientAPIExecutor(execution_mode="external_process", command="python train.py")
 
-        job.to_clients(executor, tasks=["train"])
+        job.to_clients(executor, tasks=train_task)
         job.to_clients(executor, tasks=["evaluate", "submit_model"])
         job.export_job(str(tmp_path))
 
@@ -356,6 +382,19 @@ class TestSimulatorRunClientValidation:
         job = self._make_job()
         with patch.object(job.job, "simulator_run", return_value=0):
             job.simulator_run(str(tmp_path), clients=["site-1", "site-2"])
+
+    def test_simulator_client_override_preserves_configured_clients(self, tmp_path):
+        job = self._make_job()
+        job.clients = ["site-1", "site-2"]
+        with patch.object(job.job, "simulator_run") as simulator:
+            job.simulator_run(str(tmp_path), clients=["site-2"])
+            job.simulator_run(str(tmp_path))
+
+        assert [(call.kwargs["clients"], call.kwargs["threads"]) for call in simulator.call_args_list] == [
+            ("site-2", 1),
+            ("site-1,site-2", 2),
+        ]
+        assert job.clients == ["site-1", "site-2"]
 
     def test_simulator_run_returns_process_status(self, tmp_path):
         """FedJob.simulator_run() should surface the lower simulator status."""
