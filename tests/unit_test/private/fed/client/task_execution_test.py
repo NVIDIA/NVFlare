@@ -78,6 +78,32 @@ def test_alias_timeout_and_specs_are_inert_snapshots():
     assert plan.executors[0].result_wait_timeout == 12
 
 
+@pytest.mark.parametrize("enabled", [None, False, True])
+def test_disk_result_opt_in_reaches_the_managed_executor(tmp_path, enabled):
+    config = _config()
+    if enabled is not None:
+        config["enable_task_result_disk_offload"] = enabled
+    plan = prepare_task_execution(config)
+    assert plan.enable_task_result_disk_offload is (enabled is True)
+    configurator = _configure(tmp_path, config)
+    assert configurator.executors[0].executor.enable_task_result_disk_offload is (enabled is True)
+
+
+@pytest.mark.parametrize("enabled", [None, 0, 1, "true", [], {}])
+def test_disk_result_opt_in_rejects_non_boolean_values(enabled):
+    config = _config()
+    config["enable_task_result_disk_offload"] = enabled
+    with pytest.raises(ValueError, match="enable_task_result_disk_offload must be bool"):
+        prepare_task_execution(config)
+    with pytest.raises(TypeError, match="enable_task_result_disk_offload must be bool"):
+        TaskWorkerExecutor({}, (), local_policy(), enable_task_result_disk_offload=enabled)
+
+
+def test_disk_result_opt_in_requires_task_lifetime():
+    with pytest.raises(ValueError, match="requires execution_lifetime='task'"):
+        prepare_task_execution({"enable_task_result_disk_offload": True})
+
+
 @pytest.mark.parametrize("mode", ["external_process", "attach"])
 def test_task_script_rejects_other_modes(mode):
     with pytest.raises(ValueError, match="in_process"):
