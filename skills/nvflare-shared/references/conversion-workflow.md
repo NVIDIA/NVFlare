@@ -359,39 +359,27 @@ the custom aggregator drops `FLModel.metrics`, server-side metrics artifacts
 such as `metrics_summary.json` can silently disappear even though training
 finished successfully.
 
-When the aggregator weights by client contribution, the client must send that
-metadata; the plain Client API does not populate it automatically. Include it
-in the sent model's meta, for example:
+The step-weighted aggregator reads the contribution weight from
+`FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`. Its source depends on the
+client integration:
 
-```python
-from nvflare.apis.dxo import MetaKey
+- Plain PyTorch clients count completed optimizer steps in the local training
+  loop and send that count using the [model-exchange example](pytorch-model-exchange.md#tensor-payload-rule).
+- The patched Lightning Trainer sends the round's optimizer-step delta by
+  default. Algorithm-specific or client-supplied metadata can provide the value.
+- The patched Hugging Face Trainer uses a positive token-count delta when token
+  tracking is enabled. Otherwise it uses the Trainer step delta scaled by batch
+  size, gradient accumulation, and world size. Client metadata can override it.
 
-flare.send(flare.FLModel(params=params, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: num_steps}))
-```
+Use the metadata sent by the patched Trainers as the aggregation weight. Check
+that each received update carries a finite positive weight. The
+[runnable aggregator](../assets/aggregator.py) falls back to weight 1 for
+missing or invalid values. Report step weighting as unverified if the received
+weights are missing, invalid, or unavailable for inspection.
 
-Without this send, a step-weighted aggregator silently degrades to an unweighted
-mean (missing metadata defaults to weight 1).
-
-```python
-from nvflare.app_common.abstract.fl_model import FLModel
-from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
-
-
-class WeightedAggregator(ModelAggregator):
-    def accept_model(self, model: FLModel):
-        ...  # accumulate model.params and supported model.metrics using model.meta weights
-
-    def aggregate_model(self) -> FLModel:
-        ...  # return params and aggregated metrics; keep params_type consistent
-
-    def reset_stats(self):
-        ...  # clear accumulators between rounds
-```
-
-A runnable step-weighted example ships alongside this reference at
-`../assets/aggregator.py`; adapt it rather than inventing a new structure. Weighted, robust, FedOpt-style, or
-adapter-aware variants are acceptable when they fit this `FLModel` exchange
-contract. An algorithm that needs new
+Adapt the runnable aggregator to the requested method. Weighted, robust,
+FedOpt-style, or adapter-aware variants are acceptable when they fit this
+`FLModel` exchange contract. An algorithm that needs new
 client/server exchange semantics also needs the matching client transformation
 and validation evidence; otherwise ask in interactive mode or fail closed in
 unattended mode. Generated server-side aggregation code is still custom code:
