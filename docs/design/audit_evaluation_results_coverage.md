@@ -10,10 +10,12 @@ that performed it.
 
 The existing eight string-valued fields and Coordinated Universal Time
 timestamps apply. The actor is `unknown`. Each operation copies the locally
-established job and scope before application code runs. It carries an approved
-local parent record identifier when the active task or workflow context has
-the same job and scope. Unavailable optional fields are omitted. There is no
-new identifier linking operations across sites.
+established job and scope before application code runs. For the same job, the
+server runner supplies the approved pre-filter scope and local receipt reference
+to result handling, and the approved workflow scope and initialization reference
+to summary writes. Other evaluation operations inherit an active task or
+workflow reference when both job and scope match. Unavailable optional fields
+are omitted. References identify records within the same site.
 
 The records exclude model names, model values, evaluation measurements and
 their names, site names, payloads, paths, application-defined return codes,

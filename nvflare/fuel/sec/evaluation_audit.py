@@ -15,8 +15,35 @@
 """Record bounded evaluation observations without retaining input or result data."""
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from nvflare.fuel.sec import task_audit
+
+_operation_contexts = {
+    "result": ContextVar("evaluation_result_context", default=None),
+    "output": ContextVar("evaluation_output_context", default=None),
+}
+
+
+@contextmanager
+def use_context(name, context):
+    """Use the runner's approved snapshot for the selected evaluation operation."""
+    scoped_context = _operation_contexts[name]
+    token = scoped_context.set(context)
+    try:
+        yield
+    finally:
+        scoped_context.reset(token)
+
+
+def _operation_context(name, fl_ctx):
+    scoped_context = _operation_contexts.get(name)
+    approved = scoped_context.get() if scoped_context is not None else None
+    if approved and approved.job_id and fl_ctx is not None and fl_ctx.get_job_id() == approved.job_id:
+        return task_audit.TaskAuditContext(
+            job_id=approved.job_id, scope_name=approved.scope_name, reference=approved.reference
+        )
+    return task_audit.capture_operation_context(fl_ctx)
 
 
 class _Evaluation:
@@ -55,7 +82,7 @@ class _Evaluation:
 def operation(name, fl_ctx):
     """Collect observations for one selected evaluation operation."""
     with task_audit.collect():
-        audit = _Evaluation(name, task_audit.capture_operation_context(fl_ctx))
+        audit = _Evaluation(name, task_audit.prepare(lambda: _operation_context(name, fl_ctx)))
         audit.record("started")
         try:
             yield audit

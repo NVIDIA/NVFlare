@@ -107,6 +107,34 @@ def test_evaluation_preserves_the_original_exception_after_a_completed_stage(wri
     assert "private" not in path.read_text()
 
 
+@pytest.mark.parametrize("name, other", [("result", "output"), ("output", "result")])
+def test_approved_context_is_operation_and_job_local_and_resets_on_error(writer, name, other):
+    _, path = writer
+    approved = task_audit.TaskAuditContext(job_id="job", scope_name="approved", reference="local-receipt")
+    context = _context(scope="filtered")
+
+    with pytest.raises(RuntimeError, match="callback failed"):
+        with evaluation_audit.use_context(name, approved):
+            with evaluation_audit.operation(name, _context(job="other", scope="other-scope")):
+                pass
+            with evaluation_audit.operation(other, context):
+                pass
+            with evaluation_audit.operation(name, context):
+                raise RuntimeError("callback failed")
+    with evaluation_audit.operation(name, context):
+        pass
+
+    assert [
+        (record["action"], record["job"], record["scope"], record.get("reference")) for record in _records(path)
+    ] == [
+        (f"evaluation.{name}.started", "other", "other-scope", None),
+        (f"evaluation.{other}.started", "job", "filtered", None),
+        (f"evaluation.{name}.started", "job", "approved", "local-receipt"),
+        (f"evaluation.{name}.error", "job", "approved", "local-receipt"),
+        (f"evaluation.{name}.started", "job", "filtered", None),
+    ]
+
+
 @pytest.mark.parametrize("state", ["missing", "closed", "empty", "failing", "simulator", "invalid_context"])
 def test_evaluation_recording_failure_cannot_change_or_repeat_operation(writer, monkeypatch, capfd, state):
     auditor, path = writer
