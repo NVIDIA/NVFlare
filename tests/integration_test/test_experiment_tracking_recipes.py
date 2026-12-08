@@ -18,9 +18,10 @@ These are smoke tests to verify that add_experiment_tracking() works with recipe
 Tests verify:
 - add_experiment_tracking() can be called successfully
 - The job completes and produces a workspace
+- The MLflow job creates its job-local SQLite database
 
 Tests do NOT verify:
-- Tracking files are actually created (TensorBoard events, MLflow runs, etc.)
+- TensorBoard event files are created
 - Metrics are logged correctly
 - Tracking output content or format
 
@@ -36,6 +37,7 @@ or run in a separate recipe test suite (takes ~1-2 minutes).
 """
 
 import os
+from textwrap import dedent
 
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe import SimEnv
@@ -46,7 +48,7 @@ class TestExperimentTrackingRecipes:
     """Smoke tests for experiment tracking integration with Recipe API.
 
     These tests verify that experiment tracking can be added to recipes without errors
-    and that jobs complete successfully. They do not verify tracking output.
+    and that jobs complete successfully. The MLflow test also checks for its database.
     """
 
     @property
@@ -78,32 +80,39 @@ class TestExperimentTrackingRecipes:
             assert run.get_result() is not None
             assert os.path.exists(run.get_result())
 
-    def test_mlflow_tracking_integration(self):
-        """Test MLflow tracking can be added and job completes."""
-        import tempfile
+    def test_mlflow_tracking_integration(self, tmp_path):
+        """Test MLflow tracking creates a job-local SQLite database."""
+        script = tmp_path / "train.py"
+        script.write_text(
+            dedent(
+                """\
+                import nvflare.client as flare
+                from nvflare.client.tracking import MLflowWriter
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            mlflow_dir = os.path.join(tmpdir, "test_mlflow")
-            env = SimEnv(num_clients=2, workspace_root=mlflow_dir)
-            recipe = FedAvgRecipe(
-                name="test_mlflow",
-                min_clients=2,
-                num_rounds=1,
-                train_script=self.client_script_path,
+
+                def main():
+                    flare.init()
+                    model = flare.receive()
+                    MLflowWriter().log_metric("accuracy", 1.0, step=0)
+                    flare.send(flare.FLModel(params=model.params, metrics={"accuracy": 1.0}))
+
+
+                if __name__ == "__main__":
+                    main()
+                """
             )
+        )
+        env = SimEnv(clients=["site-1", "site-2"], workspace_root=str(tmp_path / "sim"))
+        recipe = FedAvgRecipe(
+            name="test_mlflow",
+            min_clients=2,
+            num_rounds=1,
+            model={"class_path": "torch.nn.Linear", "args": {"in_features": 1, "out_features": 1}},
+            train_script=str(script),
+        )
+        add_experiment_tracking(recipe, "mlflow")
 
-            # Add MLflow tracking
-            mlflow_uri = os.path.join(mlflow_dir, "mlruns")
-            add_experiment_tracking(
-                recipe,
-                "mlflow",
-                tracking_config={
-                    "tracking_uri": f"file:///{mlflow_uri}",
-                    "kw_args": {"experiment_name": "test", "run_name": "test"},
-                },
-            )
-
-            # Run and verify completion
-            run = recipe.execute(env)
-            assert run.get_result() is not None
-            assert os.path.exists(run.get_result())
+        run = recipe.execute(env)
+        result = run.get_result()
+        assert result is not None
+        assert os.path.isfile(os.path.join(result, "server", "simulate_job", "mlflow.db"))

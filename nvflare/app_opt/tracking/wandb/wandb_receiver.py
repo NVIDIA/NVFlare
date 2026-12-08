@@ -108,26 +108,38 @@ def _get_netrc_key(base_url):
     return entry[2] if entry else None
 
 
+class _BackendVerificationError(ValueError):
+    """Preflight error with a diagnostic that is safe to include in logs."""
+
+
 def _verify_backend(base_url):
     if os.environ.get("WANDB_IDENTITY_TOKEN_FILE"):
-        raise ValueError("W&B identity-token credentials cannot be verified by this preflight")
+        raise _BackendVerificationError("W&B identity-token credentials cannot be verified by this preflight")
     # Use the same port-sensitive netrc lookup as the W&B SDK. Requests strips
     # nondefault ports when looking up netrc and can select a different key.
     key = os.environ.get("WANDB_API_KEY") or _get_netrc_key(base_url)
     if not key:
-        raise ValueError("No W&B API key available for the selected backend")
+        raise _BackendVerificationError("No W&B API key available for the selected backend")
     # Match the SDK's default read timeout, allowing a site operator to tune it.
     # Cap the preflight so a stalled approved backend cannot block initialization indefinitely.
-    read_timeout = min(120, max(1, int(os.environ.get("WANDB_HTTP_TIMEOUT", "20"))))
-    response = requests.post(
-        f"{base_url}/graphql",
-        json={"query": "query { viewer { id } }"},
-        auth=("api", key),
-        timeout=(5.0, read_timeout),
-        allow_redirects=False,
-    )
+    try:
+        read_timeout = min(120, max(1, int(os.environ.get("WANDB_HTTP_TIMEOUT", "20"))))
+    except ValueError as e:
+        raise _BackendVerificationError("WANDB_HTTP_TIMEOUT must be an integer") from e
+    try:
+        response = requests.post(
+            f"{base_url}/graphql",
+            json={"query": "query { viewer { id } }"},
+            auth=("api", key),
+            timeout=(5.0, read_timeout),
+            allow_redirects=False,
+        )
+    except requests.Timeout as e:
+        raise _BackendVerificationError("The selected W&B backend timed out") from e
+    except requests.RequestException as e:
+        raise _BackendVerificationError("Could not connect to the selected W&B backend") from e
     if response.status_code != 200 or not (response.json().get("data") or {}).get("viewer"):
-        raise ValueError("The selected W&B backend did not verify the API key")
+        raise _BackendVerificationError("The selected W&B backend did not verify the API key")
 
 
 def _get_job_id_tag(fl_ctx: FLContext) -> str:
@@ -285,8 +297,9 @@ class WandBReceiver(AnalyticsReceiver):
         if self.mode == "online":
             try:
                 _verify_backend(_get_base_url(wandb_args["settings"]))
-            except Exception:
-                self.log_warning(fl_ctx, "Could not verify the selected W&B backend. Using offline mode.")
+            except Exception as e:
+                reason = str(e) if isinstance(e, _BackendVerificationError) else type(e).__name__
+                self.log_warning(fl_ctx, f"Could not verify the selected W&B backend ({reason}). Using offline mode.")
                 self.mode = "offline"
 
         for site_name in site_names:

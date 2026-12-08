@@ -34,9 +34,10 @@ The job author enables tracking with
 ``add_experiment_tracking(recipe, "mlflow")``. An older job with the exact configured URI remains
 valid; a different URI fails during receiver initialization. Without a site
 endpoint, omit ``tracking_uri`` to use job-local SQLite; the database and
-artifacts stay inside the job results. Every FileStore backend, including one
-under the job results, requires site approval. If your MLflow version requires
-FileStore opt-in, set
+artifacts stay inside the job results. The default store moves from the
+``mlflow/`` directory to ``mlflow.db`` in the same job result directory.
+Every FileStore backend, including one under the job results, requires site
+approval. If your MLflow version requires FileStore opt-in, set
 ``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process.
 
 A job-local run using MLflow's built-in ``Default`` experiment may point to

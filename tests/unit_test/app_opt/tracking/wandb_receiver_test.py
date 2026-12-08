@@ -276,6 +276,41 @@ def test_approved_online_login_and_worker_init_use_same_destination(context, mon
     assert first["settings"]["base_url"] == "https://approved.example"
 
 
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        ("identity-token", "identity-token credentials cannot be verified"),
+        ("timeout-setting", "WANDB_HTTP_TIMEOUT must be an integer"),
+        ("timeout", "backend timed out"),
+        ("rejected", "backend did not verify the API key"),
+    ],
+)
+def test_preflight_logs_a_safe_offline_reason(context, monkeypatch, failure, expected):
+    key = "a" * 40
+    monkeypatch.setenv("WANDB_API_KEY", key)
+    monkeypatch.setenv("WANDB_HTTP_TIMEOUT", "20")
+    post = MagicMock(return_value=MagicMock(status_code=401))
+    monkeypatch.setattr(subject.requests, "post", post)
+    if failure == "identity-token":
+        monkeypatch.setenv("WANDB_IDENTITY_TOKEN_FILE", "/tmp/unused-token")
+    elif failure == "timeout-setting":
+        monkeypatch.setenv("WANDB_HTTP_TIMEOUT", key)
+    elif failure == "timeout":
+        post.side_effect = subject.requests.Timeout(key)
+
+    queues, _ = capture_workers(monkeypatch)
+    receiver = subject.WandBReceiver(args(), mode="online")
+    warning = MagicMock()
+    monkeypatch.setattr(receiver, "log_warning", warning)
+    receiver.initialize(context)
+
+    warning.assert_called_once()
+    message = warning.call_args.args[1]
+    assert expected in message
+    assert key not in message
+    assert queues[0].put.call_args.args[0].task_data["mode"] == "offline"
+
+
 def test_offline_mode_preserves_no_login_behavior(context, monkeypatch):
     login = MagicMock()
     monkeypatch.setattr(subject, "_verify_backend", login)
