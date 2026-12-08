@@ -14,10 +14,11 @@ no metrics; when every client provides a metrics dictionary, each metric key is
 averaged over only the clients that reported that key.
 
 The aggregator reads each contribution weight from
-``FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`` and uses weight 1 when it is
-missing or invalid. See Custom Aggregation in
-``../references/conversion-workflow.md`` for the weights supplied by plain
-PyTorch and the patched Lightning and Hugging Face integrations.
+``FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]``. Supply weights in one unit
+across all sites, using completed optimizer updates for step weighting. The
+template uses weight 1 for missing or invalid values, including zero.
+See Custom Aggregation in ``../references/conversion-workflow.md`` for the
+weight sources and validation checks for each client integration.
 """
 
 import math

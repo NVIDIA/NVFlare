@@ -24,7 +24,8 @@ the current round. For a manually generated plain-PyTorch client, count it in
 the source-backed training loop and never omit it: FedAvg uses
 `NUM_STEPS_CURRENT_ROUND` as its aggregation weight. The patched Lightning and
 Hugging Face integrations populate this metadata themselves; do not add a
-second manual payload there.
+second manual payload there. For custom weighting, verify the common weight
+unit across sites as described in [Custom Aggregation](conversion-workflow.md#custom-aggregation).
 
 For PyTorch Lightning and Hugging Face Trainer, use the recipe configuration
 to select tensor-native transport. The patched trainer builds and sends the
