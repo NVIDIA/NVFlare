@@ -98,6 +98,42 @@ the final global audit is a separate step. A successful training run or a saved
 checkpoint alone does not establish audit coverage. These success checks establish
 that measurements completed, not that leakage is acceptably low.
 
+### Results from one completed run
+
+The following results come from the December 7, 2026 H100 walkthrough at
+[`462d4293`](https://github.com/NVIDIA/NVFlare/commit/462d4293480c082de3cfd7ea2284d7b5727f168a),
+with the tested source installed in a fresh Python 3.12 environment, PyTorch 2.15.0
+and Transformers 5.12.1. Both clients completed both rounds, all four client audits
+passed the coverage check, and the final global audit completed. Numerical validation
+reported zero maximum error for reference scores, loss and all 76 gradient tensors.
+
+The final global report contained:
+
+| Metric | Observed value |
+| --- | ---: |
+| Completion CE | 5.014536 |
+| Completion token accuracy | 12.88% (163 completion tokens) |
+| Likelihood membership AUROC | 0.703125 |
+| TRA membership AUROC | 0.742188 |
+| Audit cohort, for each attack | 16 members and 16 nonmembers |
+
+The scripts save JSON reports. This figure visualizes the likelihood and
+target-minus-reference advantage (TRA) membership AUROCs for the four local audits
+and the separate final global audit:
+
+![Local client and final global membership AUROCs, with a dashed chance line at 0.5.](figures/audit-example.png)
+
+An AUROC of 0.5 is chance; values toward 1 indicate stronger separation of training
+members from nonmembers. All four local likelihood AUROCs were 1.0 on these tiny
+cohorts. Local and final audits use different records, so their values are not a
+before/after comparison. This run has no matched control without TRAP and does not
+establish leakage reduction or adequate privacy protection.
+
+The [aggregate results](figures/audit-example.csv) retain full precision and the
+SHA-256 of each source JSON report. The [plotting script](figures/plot_audit_example.py)
+regenerates the figure from that CSV with Matplotlib. These are illustrative
+measurements from one run, not exact-value acceptance criteria for other environments.
+
 ## Task, cohorts, and attack adapter
 
 The task completes the access code in a fictional dossier. All records are generated
@@ -199,8 +235,9 @@ This example audits every round. For sparse audits, set matching `start_round` a
 filter then skips the baseline copy on unaudited rounds. The HF adapter loads its
 reference once inside the auditor's RNG-isolated evaluation and reuses it for the
 candidate and baseline phases. It releases the reference at audit exit, including
-failures; budget its residency across both phases. These later changes have local
-regression coverage, not new H100 runtime or memory measurements.
+failures; budget its residency across both phases. The
+[example results](#results-from-one-completed-run) above include a later H100 run
+of this workflow.
 
 The auditor's 120-second deadline is cooperative. The SDK checks between audit
 phases and this adapter checks between batches; model construction, fingerprinting
