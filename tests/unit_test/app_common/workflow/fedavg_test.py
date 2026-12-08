@@ -1063,6 +1063,35 @@ class TestFedAvgAggregation:
         aggr_result = BaseFedAvg.aggregate_fn([result1, result2])
         assert aggr_result.metrics is None
 
+    def test_base_fedavg_aggregate_fn_keeps_single_element_jagged_tensor_metric(self):
+        """A one-element jagged tensor (no .item() support) must not abort aggregation of other metrics."""
+        torch = pytest.importorskip("torch")
+        try:
+            jagged = torch.nested.nested_tensor([torch.tensor([0.5])], layout=torch.jagged)
+        except (AttributeError, TypeError, RuntimeError) as e:
+            pytest.skip(f"this torch build cannot create a jagged nested tensor: {e}")
+        result1 = FLModel(
+            params={"w": 1.0},
+            params_type=ParamsType.FULL,
+            metrics={"accuracy": 0.8, "jagged": jagged},
+            meta={"client_name": "site-1", FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+        )
+        result2 = FLModel(
+            params={"w": 3.0},
+            params_type=ParamsType.FULL,
+            metrics={"accuracy": 0.9},
+            meta={"client_name": "site-2", FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+        )
+        result1.current_round = 0
+        result2.current_round = 0
+
+        aggr_result = BaseFedAvg.aggregate_fn([result1, result2])
+
+        assert aggr_result.metrics["accuracy"] == pytest.approx(0.85)
+        aggr_jagged = aggr_result.metrics["jagged"]
+        assert aggr_jagged.is_nested
+        assert torch.equal(aggr_jagged.values(), torch.tensor([0.5]))
+
     def test_aggregate_with_custom_aggregator(self):
         """Test custom aggregator is used when provided."""
         aggregator = MockModelAggregator()

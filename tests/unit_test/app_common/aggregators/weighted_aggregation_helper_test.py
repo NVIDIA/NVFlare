@@ -117,6 +117,15 @@ class TestIsAggregatableMetricValue:
         assert is_non_finite_number(value) is False
         assert _is_aggregatable_metric_value(value) is True
 
+    def test_single_element_jagged_tensor_keeps_arithmetic_path(self):
+        """A one-element jagged tensor supports arithmetic but raises on .item(); it must stay aggregatable."""
+        try:
+            value = torch.nested.nested_tensor([torch.tensor([0.5])], layout=torch.jagged)
+        except (AttributeError, TypeError, RuntimeError) as e:
+            pytest.skip(f"this torch build cannot create a jagged nested tensor: {e}")
+        assert is_non_finite_number(value) is False
+        assert _is_aggregatable_metric_value(value) is True
+
     @requires_extended_longdouble
     def test_finite_0d_longdouble_array_beyond_float64_range_is_finite(self):
         assert is_non_finite_number(np.array(np.longdouble("1e400"))) is False
