@@ -94,6 +94,7 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
             "The project administrator must finish project setup and freeze the project before download.",
             status_code=409,
         )
+    validate_names({"short_name": project.short_name}, {"short_name": "project_short_name"})
     prop_mgr = PropertyManager()
 
     u = Store.get_user(1)
@@ -101,7 +102,6 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
     fl_port = prop_mgr.get_server_prop(PropKey.FED_LEARN_PORT, 8002)
     admin_port = prop_mgr.get_server_prop(PropKey.ADMIN_PORT, fl_port)
     with tempfile.TemporaryDirectory() as tmp_dir:
-        project = Project.query.first()
         scheme = project.scheme if hasattr(project, "scheme") else "grpc"
         docker_image = project.app_location.split(" ")[-1] if project.app_location else "nvflare/nvflare"
         provisioner = _get_provisioner(prop_mgr, tmp_dir, scheme, docker_image)

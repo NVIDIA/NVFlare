@@ -135,13 +135,14 @@ class Store(object):
         validate_names(req, SERVER_NAMES, allow_empty=("server1",))
         if req.get("frozen"):
             validate_names({"server1": req.get("server1", project.server1)}, SERVER_NAMES)
+        if "short_name" in req or req.get("frozen"):
+            validate_names(
+                {"short_name": req.get("short_name", project.short_name)}, {"short_name": "project_short_name"}
+            )
         req.pop("id", None)
 
-        short_name = req.pop("short_name", "")
-        if short_name:
-            if len(short_name) > 16:
-                short_name = short_name[:16]
-            project.short_name = short_name
+        if "short_name" in req:
+            project.short_name = req.pop("short_name")
 
         proj_props = req.pop("project_props", None)
         if proj_props:
