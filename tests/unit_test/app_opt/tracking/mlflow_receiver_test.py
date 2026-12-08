@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 import pytest
+import requests
 
 import nvflare.app_opt.tracking.mlflow.mlflow_receiver as receiver_module
 from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
@@ -413,18 +414,54 @@ def test_text_upload_uses_the_artifact_writers_file_uri_rules(tracking_context, 
     assert expected.read_text() == "test text"
 
 
-def test_site_approved_text_upload_avoids_the_artifact_lookup(tracking_context):
+def test_site_approved_text_upload_preserves_backend_managed_storage(tracking_context):
     receiver = MLflowReceiver()
     receiver._site_approved_tracking_uri = True
     client = MagicMock()
+    client.get_run.return_value.info.artifact_uri = "s3://approved-artifacts/run"
     receiver.mlflow_clients["site-1"] = client
     receiver.run_ids["site-1"] = "run"
     data = AnalyticsData("note", "test text", AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="note.txt")
 
     receiver.save(tracking_context, data.to_dxo().to_shareable(), "site-1")
 
-    client.get_run.assert_not_called()
+    client.get_run.assert_called_once_with("run")
     client.log_text.assert_called_once_with(run_id="run", text="test text", artifact_file="note.txt")
+
+
+def test_proxied_text_upload_uses_only_the_approved_tracking_endpoint(tracking_context, monkeypatch):
+    approved = "https://approved.example.invalid/tracking"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "https://other.example.invalid")
+    monkeypatch.setenv("MLFLOW_TRACKING_TOKEN", "local-test-token")
+    monkeypatch.setenv("MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD", "false")
+    receiver = MLflowReceiver()
+    receiver._site_approved_tracking_uri = True
+    client = MagicMock(tracking_uri=approved)
+    client.get_run.return_value.info.artifact_uri = "mlflow-artifacts:/experiments/run"
+    receiver.mlflow_clients["site-1"] = client
+    receiver.run_ids["site-1"] = "run"
+    data = AnalyticsData("note", "test text", AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="logs/note.txt")
+
+    def accept_approved_upload(request, **_kwargs):
+        response = requests.Response()
+        if request.method == "GET":
+            # Current SDK versions also probe artifact server capabilities.
+            response.status_code = 404
+            return response
+        assert request.method == "PUT"
+        assert request.url == f"{approved}/api/2.0/mlflow-artifacts/artifacts/experiments/run/logs/note.txt"
+        assert request.headers["Authorization"] == "Bearer local-test-token"
+        assert request.body.read() == b"test text"
+        response.status_code = 200
+        return response
+
+    with patch("requests.sessions.Session.send", side_effect=accept_approved_upload) as send:
+        receiver.save(tracking_context, data.to_dxo().to_shareable(), "site-1")
+
+    requests_sent = [call.args[0] for call in send.call_args_list]
+    assert sum(request.method == "PUT" for request in requests_sent) == 1
+    assert all(request.url.startswith(approved + "/") for request in requests_sent)
+    client.log_text.assert_not_called()
 
 
 def test_site_resource_override_does_not_inherit_default_approvals(tracking_context):

@@ -71,7 +71,7 @@ add_experiment_tracking(recipe, "mlflow")
 
 ```bash
 cd examples/advanced/experiment-tracking/mlflow
-python -m pip install -r ../requirements.txt
+python -m pip install -r requirements.txt
 ```
 
 ### 2. Download Data

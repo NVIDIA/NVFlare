@@ -15,12 +15,17 @@
 import json
 import os
 import pathlib
+import posixpath
+import tempfile
 import time
 import timeit
 from typing import Dict, List, Optional
 from urllib.parse import unquote, urlsplit
 
 from mlflow.entities import Metric, Param, RunTag
+from mlflow.store.artifact.artifact_repo import verify_artifact_path
+from mlflow.store.artifact.http_artifact_repo import HttpArtifactRepository
+from mlflow.store.artifact.mlflow_artifacts_repo import MlflowArtifactsRepository
 from mlflow.tracking.client import MlflowClient
 from mlflow.utils.file_utils import local_file_uri_to_path
 
@@ -348,6 +353,24 @@ class MLflowReceiver(AnalyticsReceiver):
         self.logger.info(f"Experiment={experiment}")
         return experiment_id
 
+    @staticmethod
+    def _log_proxied_text(tracking_uri, artifact_uri, text, artifact_file):
+        # Resolve against the client's URI explicitly. Older MLflow clients
+        # resolve this artifact scheme against process-global tracking settings.
+        approved = urlsplit(tracking_uri)
+        if approved.scheme not in ("http", "https") or not approved.netloc:
+            raise ValueError("MLflow artifact proxy requires an approved HTTP(S) tracking endpoint")
+        resolved = MlflowArtifactsRepository.resolve_uri(artifact_uri, tracking_uri)
+        if urlsplit(resolved).netloc != approved.netloc:
+            raise ValueError("MLflow artifact proxy must use the approved tracking endpoint")
+
+        verify_artifact_path(artifact_file)
+        directory, filename = posixpath.split(artifact_file)
+        with tempfile.TemporaryDirectory() as staging:
+            path = resolve_path_under_root(staging, filename, "MLflow artifact filename")
+            pathlib.Path(path).write_text(text, encoding="utf-8")
+            HttpArtifactRepository(resolved).log_artifact(path, directory or None)
+
     def save(self, fl_ctx: FLContext, shareable: Shareable, record_origin: str):
         if self.time_start == 0:
             self.time_start = timeit.default_timer()
@@ -367,10 +390,14 @@ class MLflowReceiver(AnalyticsReceiver):
 
             if data.kwargs.get("path", None):
                 artifact_file = data.kwargs["path"]
+                artifact_uri = mlflow_client.get_run(run_id).info.artifact_uri
                 if not self._site_approved_tracking_uri:
-                    artifact_root = self._validate_artifact_uri(mlflow_client.get_run(run_id).info.artifact_uri, fl_ctx)
+                    artifact_root = self._validate_artifact_uri(artifact_uri, fl_ctx)
                     resolve_path_under_root(artifact_root, artifact_file, "MLflow artifact file")
-                mlflow_client.log_text(run_id=run_id, text=data.value, artifact_file=artifact_file)
+                if urlsplit(artifact_uri).scheme == "mlflow-artifacts":
+                    self._log_proxied_text(mlflow_client.tracking_uri, artifact_uri, data.value, artifact_file)
+                else:
+                    mlflow_client.log_text(run_id=run_id, text=data.value, artifact_file=artifact_file)
         elif data.data_type == AnalyticsDataType.MODEL:
             # not currently supported
             pass
