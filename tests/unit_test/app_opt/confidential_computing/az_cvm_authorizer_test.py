@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import time
 from unittest.mock import Mock
 
 import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 
 from nvflare.app_opt.confidential_computing import az_cvm_authorizer
 from nvflare.app_opt.confidential_computing.az_cvm_authorizer import AZCVMAuthorizer
@@ -45,32 +47,36 @@ def jwks_client(monkeypatch):
     return client
 
 
+@pytest.fixture(scope="module")
+def signing_keys():
+    return [rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2)]
+
+
 @pytest.mark.parametrize(
-    "endpoint, header_algorithm, decode_error, expected",
+    "endpoint, algorithm, expiry, trusted_key, expected",
     [
-        pytest.param(ENDPOINT, "RS256", None, True, id="approved-algorithm"),
-        pytest.param(ENDPOINT, "RS384", jwt.InvalidAlgorithmError, False, id="unapproved-algorithm"),
-        pytest.param(f"{ENDPOINT.upper()}:443", "RS256", None, True, id="explicit-default-port"),
+        pytest.param(ENDPOINT, "RS256", 300, True, True, id="approved-token"),
+        pytest.param(f"{ENDPOINT.upper()}:443", "RS256", 300, True, True, id="explicit-default-port"),
+        pytest.param(ENDPOINT, "RS256", 300, False, False, id="wrong-signing-key"),
+        pytest.param(ENDPOINT, "RS256", -300, True, False, id="expired-token"),
+        pytest.param(ENDPOINT, "RS256", None, True, False, id="missing-expiry"),
+        pytest.param(ENDPOINT, "RS384", 300, True, False, id="unapproved-algorithm"),
     ],
 )
-def test_verify_uses_fixed_issuer_algorithm(
-    monkeypatch, jwks_client, cvm_claims, endpoint, header_algorithm, decode_error, expected
+def test_verify_checks_signed_token(
+    jwks_client, signing_keys, cvm_claims, endpoint, algorithm, expiry, trusted_key, expected
 ):
     authorizer = AZCVMAuthorizer(maa_endpoint=endpoint, expected_host_data=HOST_DATA)
-    token = "test-attestation-token"
-    signing_key = object()
-    jwks_client.get_signing_key_from_jwt.return_value = Mock(key=signing_key)
-    get_header = Mock(return_value={"alg": header_algorithm})
-    decode = Mock(return_value=cvm_claims, side_effect=decode_error)
-    monkeypatch.setattr(jwt, "get_unverified_header", get_header)
-    monkeypatch.setattr(jwt, "decode", decode)
+    trusted, other = signing_keys
+    jwks_client.get_signing_key_from_jwt.return_value = Mock(key=trusted.public_key())
+    if expiry is not None:
+        cvm_claims["exp"] = int(time.time()) + expiry
+    token = jwt.encode(cvm_claims, trusted if trusted_key else other, algorithm=algorithm)
 
     assert authorizer.verify(token) is expected
 
     jwt.PyJWKClient.assert_called_once_with(f"https://{ENDPOINT}/certs")
     jwks_client.get_signing_key_from_jwt.assert_called_once_with(token)
-    decode.assert_called_once_with(token, signing_key, algorithms=["RS256"], options={"require": ["exp"]})
-    get_header.assert_not_called()
 
 
 @pytest.mark.parametrize(
