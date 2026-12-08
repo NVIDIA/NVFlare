@@ -81,13 +81,13 @@ distribution; handle conversion later as a separate request.
    Hugging Face Trainer owners, stop and hand off before editing.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md`
    before any Python command imports user, Lightning, NVFLARE, or declared dependencies.
-   Statically trace the source execution path through the entry point and reused modules using
-   the data location and settings known from the request and inspection. Skip installing or probing
-   a download-only package only when the required local data exists and the selected path cannot
-   import or use the package, including at module load. An import confined to a skipped download
-   branch qualifies. Include the package in the install review if it can be reached or if the path
-   or reachability is unclear. Probe only modules used by the reviewed paths.
-   Keep optional probes separate and exit-zero when unavailable.
+   Skip installing or probing a download-only package only after both checks:
+   - Verify the required local files exist at the configured paths.
+   - Read the entry point and reused modules statically. Trace imports and calls at module load
+     and in branches selected by the local-data settings. Verify those paths neither import nor use
+     the package. For `if download:`, skip that branch only when `download` is known to be false.
+   Include the package in the install review if either check fails or is inconclusive.
+   Probe only modules used by the reviewed paths. Keep optional probes separate and exit-zero when unavailable.
 4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
    construction, callbacks, checkpointing, `validation_step`/`test_step` and
    dataloaders, metrics, logger usage, source partition evidence, distributed
