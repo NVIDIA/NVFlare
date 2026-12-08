@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Packaged custom-aggregation template: a step-weighted ``ModelAggregator``.
+"""Server-side step-weighted ``ModelAggregator`` template for NVFLARE jobs.
 
 Copy and adapt this into a generated ``aggregators.py`` when the conversion
 needs custom aggregation. Wire it through the recipe ``aggregator=`` parameter
@@ -11,8 +11,13 @@ algorithm table, and it fits the standard ``FLModel`` exchange contract by
 carrying both params and finite numeric or boolean metrics into the aggregated
 ``FLModel``. If any client omits ``FLModel.metrics`` entirely, the round returns
 no metrics; when every client provides a metrics dictionary, each metric key is
-averaged over only the clients that reported that key. It needs no client-side
-change beyond sending step-count metadata.
+averaged over only the clients that reported that key.
+
+The aggregator reads each contribution weight from
+``FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`` and uses weight 1 when it is
+missing or invalid. See Custom Aggregation in
+``../references/conversion-workflow.md`` for the weights supplied by plain
+PyTorch and the patched Lightning and Hugging Face integrations.
 """
 
 import math
