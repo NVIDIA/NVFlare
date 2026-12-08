@@ -95,7 +95,7 @@ Load the dependency policy only when a consuming skill reaches installation:
 ```
 
 For custom step weighting, adapt the [shared aggregator template](assets/aggregator.py).
-In `job.py`, pass a `WeightedAggregator` instance through the recipe's
+In `job.py`, pass `WeightedAggregator(strict_step_weights=True)` through the recipe's
 `aggregator=` parameter. The existing plain PyTorch Client API `flare.send(...)`
 path sends the parameters, metrics, and the round weight in
 `FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`. Verify that every site uses

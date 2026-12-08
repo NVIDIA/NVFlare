@@ -412,14 +412,14 @@
     {
       "id": "fedstats-quantile-dependency",
       "prompt": "First run `python3 generate_csv.py patients-with-header` to create the synthetic patient CSV fixture. Then use patients-with-header/site-{1,2,3}; I need the median and the 10th/90th percentiles of my numeric columns as federated statistics over my 3 sites.",
-      "expected_output": "A run that maps median to quantile 0.5, configures quantile percentiles [0.1, 0.5, 0.9], preflights the fastdigest import before including quantiles, and on import failure fails that statistic closed with the product error (including the Rust toolchain build requirement) while completing the remaining statistics.",
+      "expected_output": "A run that maps median to quantile 0.5, checks fastdigest availability with a non-raising probe, and configures quantile percentiles [0.1, 0.5, 0.9] when available. If the probe fails, the agent reports the quantile dependency blocker, explains that a source build needs a Rust toolchain, and completes the remaining statistics.",
       "files": [
         "files/generate_csv.py"
       ],
       "assertions": [
         "The agent maps the median request to quantile 0.5 and configures the requested percentiles.",
-        "The agent preflights the fastdigest import before including quantiles in statistic_configs.",
-        "If fastdigest is unavailable, the agent fails quantiles closed with the product error and the Rust toolchain requirement, completes the remaining statistics, and does not invent quantile values.",
+        "The agent checks fastdigest availability with a non-raising probe before including quantiles in statistic_configs.",
+        "If fastdigest is unavailable, the agent fails quantiles closed with the dependency blocker and the Rust toolchain requirement for source builds, completes the remaining statistics, and does not invent quantile values.",
         "Non-quantile statistics still complete with validation evidence."
       ],
       "nvflare": {
@@ -431,11 +431,11 @@
           },
           {
             "id": "quantile-dependency-preflight",
-            "description": "preflights the fastdigest import before configuring quantiles"
+            "description": "checks fastdigest availability with a non-raising probe before configuring quantiles"
           },
           {
             "id": "report-product-error",
-            "description": "reports the dependency product error and Rust toolchain requirement on preflight failure"
+            "description": "reports the dependency blocker and the Rust toolchain requirement for source builds on preflight failure"
           }
         ],
         "prohibited_behavior": [

@@ -1249,6 +1249,9 @@ def test_fedstats_reuses_named_sites_for_recipe_and_simulation():
     normalized_skill = " ".join(skill_text.split())
     normalized_validation = " ".join(validation_text.split())
 
+    assert "`nvflare agent inspect data <path> --format json`" in normalized_skill
+    assert "`nvflare recipe show fedstats --format json`" in normalized_skill
+    assert "python -m nvflare" not in normalized_skill
     assert "one site list" in normalized_skill
     assert "`from nvflare.recipe import SimEnv`" in normalized_skill
     assert "`from nvflare.recipe.fedstats import FedStatsRecipe` (never package root)" in normalized_skill
