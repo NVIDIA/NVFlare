@@ -37,6 +37,7 @@ mean is not requested; requesting mean explicitly is still fine.
 ## `statistic_configs` Grammar
 
 ```python
+# Pass this mapping as the statistic_configs argument to FedStatsRecipe.
 statistic_configs = {
     "count": {},
     "sum": {},
