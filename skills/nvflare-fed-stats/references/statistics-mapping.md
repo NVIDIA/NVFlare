@@ -78,8 +78,8 @@ Expand the config automatically and state the expansion in the report.
   rows;
   size the default bin count to the smallest site and report the choice.
 - `quantile`: `"*"` or per-feature keys map to the list of percentiles in
-  `[0, 1]`. Requires the `fastdigest` package (Rust toolchain needed to
-  build); preflight `import fastdigest` before including quantiles.
+  `[0, 1]`. For requested quantiles, check `fastdigest` with the workflow's
+  non-raising dependency probe. Building it from source requires a Rust toolchain.
 - Skewed features: equal-width bins are the only supported histogram shape,
   so heavily skewed variables (long-tailed labs, costs, lengths of stay)
   produce one dominant bin and many near-empty ones. Note visible skew in

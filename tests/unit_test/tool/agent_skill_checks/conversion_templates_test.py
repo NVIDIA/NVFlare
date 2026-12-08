@@ -1362,18 +1362,24 @@ def test_lightning_local_persistent_state_filters_both_directions_across_rounds(
         assert client.site_local.item() == pytest.approx(41.0)
 
 
-def test_custom_aggregator_template_step_weighted_average():
+def test_custom_aggregator_template_strict_weights_use_fedavg_zero_step_handling():
     import numpy as np
 
     from nvflare.apis.dxo import MetaKey
     from nvflare.app_common.abstract.fl_model import FLModel
+    from nvflare.app_common.workflows.fedavg import FedAvg
 
     module = _load_module(SHARED_TEMPLATES / "aggregator.py")
-    aggregator = module.WeightedAggregator()
+    aggregator = module.WeightedAggregator(strict_step_weights=True)
+    controller = FedAvg(num_clients=3, aggregator=aggregator)
 
-    aggregator.accept_model(FLModel(params={"w": np.array([2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
-    aggregator.accept_model(FLModel(params={"w": np.array([4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: "3"}))
-    result = aggregator.aggregate_model()
+    zero_steps = FLModel(params={"w": np.array([100.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+    assert controller._aggregate_one_result(zero_steps) is False
+    controller._aggregate_one_result(FLModel(params={"w": np.array([2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    controller._aggregate_one_result(
+        FLModel(params={"w": np.array([4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: "3"})
+    )
+    result = controller._get_aggregated_result()
 
     # (2*1 + 4*3) / (1 + 3) = 14 / 4 = 3.5
     assert result.params["w"][0] == pytest.approx(3.5)
@@ -1591,7 +1597,7 @@ def test_custom_aggregator_template_averages_per_key_with_mismatched_keys():
         pytest.param(_FloatOverflow(), id="overflow"),
     ],
 )
-def test_custom_aggregator_template_falls_back_to_unit_weight_for_bad_step_counts(bad_steps):
+def test_custom_aggregator_template_handles_bad_step_counts_by_mode(bad_steps):
     # Negative / non-finite / non-numeric / bool / missing / overflowing step
     # metadata must fall back to weight 1.0 (never corrupt or crash the average).
     import numpy as np
@@ -1609,6 +1615,12 @@ def test_custom_aggregator_template_falls_back_to_unit_weight_for_bad_step_count
 
     # Both weights coerced to 1.0 -> plain mean (2 + 4) / 2 = 3.0.
     assert result.params["w"][0] == pytest.approx(3.0)
+
+    strict = module.WeightedAggregator(strict_step_weights=True)
+    strict.accept_model(FLModel(params={"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    with pytest.raises(ValueError, match="finite positive NUM_STEPS_CURRENT_ROUND"):
+        strict.accept_model(FLModel(params={"w": np.array([4.0])}, meta=meta))
+    assert strict.aggregate_model().params["w"][0] == pytest.approx(1.0)
 
 
 def test_custom_aggregator_template_resets_between_rounds():

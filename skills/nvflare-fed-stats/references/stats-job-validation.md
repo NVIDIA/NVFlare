@@ -13,8 +13,10 @@ harnesses, not performed by the skill.
 2. **Import preflight** — use the public paths
    `from nvflare.recipe import SimEnv` and
    `from nvflare.recipe.fedstats import FedStatsRecipe`; never import
-   `FedStatsRecipe` from `nvflare.recipe`. Import pandas, and re-verify
-   `fastdigest` only when quantiles are configured.
+   `FedStatsRecipe` from `nvflare.recipe`. Apply the workflow's non-raising
+   probes for the selected dependencies: pandas for tabular data, the selected
+   loader for images, and `fastdigest` only for configured quantiles. An
+   accepted companion-labels follow-up also needs pandas.
 3. **Recipe construction** — construct `FedStatsRecipe` with the generated
    arguments without executing the job. The constructor returning without
    error IS the pass signal; do not probe attributes of the recipe object

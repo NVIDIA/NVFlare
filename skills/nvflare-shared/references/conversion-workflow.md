@@ -382,12 +382,15 @@ each local round. Exclude skipped updates and gradient-accumulation microsteps.
 Carry the count through the existing Client API payload, using a supported
 metadata override for a patched trainer when needed.
 
-Verify the unit and check that the received weights are finite and positive.
-The [runnable aggregator](../assets/aggregator.py) falls back to weight 1 for
-missing or invalid values. This fallback also applies to zero-step updates.
-Fail weighted validation and report the reason if the units differ, the weights
-are unverifiable, or the template would substitute weight 1 for the requested
-count.
+For requested optimizer-step weighting, pass
+`aggregator=WeightedAggregator(strict_step_weights=True)` using the
+[runnable aggregator](../assets/aggregator.py). Strict mode rejects missing,
+non-finite, or nonpositive weights before adding a contribution. FedAvg skips
+zero-step results before invoking the custom aggregator. The template's
+default mode substitutes weight 1 for missing or invalid weights.
+Verify the weight unit separately and fail weighted validation with the reason
+if the units differ, the weights are unverifiable, or strict mode rejects a
+contribution.
 
 Adapt the runnable aggregator to the requested method. Weighted, robust,
 FedOpt-style, or adapter-aware variants are acceptable when they fit this

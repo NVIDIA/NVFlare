@@ -3,6 +3,9 @@
 
 """Server-side step-weighted ``ModelAggregator`` template for NVFLARE jobs.
 
+The skill's site-data, recipe, and model-exchange guides are separate
+reference files listed in ``../SKILL.md``.
+
 Copy and adapt this into a generated ``aggregators.py`` when the conversion
 needs custom aggregation. Wire it through the recipe ``aggregator=`` parameter
 in ``job.py`` with the matching ``aggregator_data_kind`` and parameter transfer
@@ -16,7 +19,9 @@ averaged over only the clients that reported that key.
 The aggregator reads each contribution weight from
 ``FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]``. Supply weights in one unit
 across all sites, using completed optimizer updates for step weighting. The
-template uses weight 1 for missing or invalid values, including zero.
+template uses weight 1 for missing or invalid values, including zero, by
+default. Enable ``strict_step_weights`` to require a finite positive weight on
+every contribution received by this aggregator.
 See Custom Aggregation in ``../references/conversion-workflow.md`` for the
 weight sources and validation checks for each client integration.
 """
@@ -40,15 +45,13 @@ def _finite_number(value, allow_bool=False, allow_string=True):
     return number if math.isfinite(number) else None
 
 
-def _step_weight(model: FLModel) -> float:
-    # Mirror the product's base_fedavg._get_num_steps_weight: use the client's
-    # step count only when it is a finite positive number; otherwise fall back
-    # to 1.0. Reject bool (a bool is an int in Python) and non-numeric/None, and
-    # never let negative or non-finite metadata corrupt the weighted average.
+def _step_weight(model: FLModel, strict_step_weights: bool) -> float:
     weight = _finite_number((model.meta or {}).get(MetaKey.NUM_STEPS_CURRENT_ROUND))
-    if weight is None:
-        return 1.0
-    return weight if weight > 0 else 1.0
+    if weight is not None and weight > 0:
+        return weight
+    if strict_step_weights:
+        raise ValueError("Step-weighted aggregation requires a finite positive NUM_STEPS_CURRENT_ROUND.")
+    return 1.0
 
 
 def _merge_log_weight(old_log_weight, weight):
@@ -75,8 +78,9 @@ def _materialize(value):
 class WeightedAggregator(ModelAggregator):
     """Average client updates weighted by each client's local step count."""
 
-    def __init__(self):
+    def __init__(self, strict_step_weights: bool = False):
         super().__init__()
+        self.strict_step_weights = strict_step_weights
         self.reset_stats()
 
     def reset_stats(self):
@@ -117,7 +121,7 @@ class WeightedAggregator(ModelAggregator):
         self._metric_log_weight[name] = total_log_weight
 
     def accept_model(self, model: FLModel):
-        weight = _step_weight(model)
+        weight = _step_weight(model, self.strict_step_weights)
         self._params_type = model.params_type
         for key, value in model.params.items():
             value = _materialize(value)
