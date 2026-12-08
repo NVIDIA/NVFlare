@@ -36,6 +36,7 @@ from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.f3.mpm import MainProcessMonitor
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL
 
@@ -590,6 +591,81 @@ def test_encrypt_and_decrypt_secure_payload():
     cell.decrypt_payload(message)
     assert message.payload == b"clear"
     assert not message.get_header(MessageHeaderKey.ENCRYPTED, False)
+
+
+def _key_exchange_request(optional):
+    return Message(
+        headers={
+            MessageHeaderKey.CHANNEL: "credential_manager",
+            MessageHeaderKey.TOPIC: "key_exchange",
+            MessageHeaderKey.MSG_TYPE: MessageType.REQ,
+            MessageHeaderKey.ORIGIN: "site-1.job",
+            MessageHeaderKey.DESTINATION: "site-1.trainer",
+            MessageHeaderKey.OPTIONAL: optional,
+        },
+        payload={},
+    )
+
+
+@pytest.mark.parametrize("optional", [True, False])
+def test_key_exchange_inherits_optional_from_the_secure_message_that_needs_it(optional):
+    # A probe for a peer that has not connected yet is sent optional. Its key
+    # exchange must be optional too, or every relay without a route logs an ERROR.
+    cell = _cell("site-1.job")
+    cell.req_reg = Registry()
+    cell.credential_manager = MagicMock()
+    cell.credential_manager.get_certificate.return_value = None
+    cell.cert_ex = CertificateExchanger(cell, cell.credential_manager)
+    cell.send_request = MagicMock(
+        return_value=Message(headers={MessageHeaderKey.RETURN_CODE: ReturnCode.COMM_ERROR}, payload=None)
+    )
+    message = Message(
+        headers={
+            MessageHeaderKey.SECURE: True,
+            MessageHeaderKey.OPTIONAL: optional,
+            MessageHeaderKey.DESTINATION: "site-1.trainer",
+        },
+        payload=b"clear",
+    )
+
+    with pytest.raises(RuntimeError, match="Cert exchanged to site-1.trainer failed"):
+        cell.encrypt_payload(message)
+
+    cell.send_request.assert_called_once()
+    assert cell.send_request.call_args.args[:3] == ("credential_manager", "key_exchange", "site-1.trainer")
+    assert cell.send_request.call_args.kwargs["optional"] is optional
+
+
+@pytest.mark.parametrize("optional,expected_level", [(True, logging.DEBUG), (False, logging.ERROR)])
+def test_relay_without_route_logs_key_exchange_by_its_optional_flag(optional, expected_level, caplog, monkeypatch):
+    monkeypatch.setattr(MainProcessMonitor, "_stopping", False)
+    cell = _cell("site-1")
+    cell._find_endpoint = MagicMock(return_value=(ReturnCode.TARGET_UNREACHABLE, None))
+    cell.error_handler_reg = Registry()
+
+    with caplog.at_level(logging.DEBUG, logger=cell.logger.name):
+        cell._forward(
+            Endpoint("site-1.job"), "site-1.job", "site-1.trainer", MessageType.REQ, _key_exchange_request(optional)
+        )
+
+    levels = [r.levelno for r in caplog.records if "cannot forward req: no path" in r.getMessage()]
+    assert levels == [expected_level]
+
+
+def test_rejected_key_exchange_is_logged_as_error_even_when_request_is_optional(caplog, monkeypatch):
+    monkeypatch.setattr(MainProcessMonitor, "_stopping", False)
+    cell = _cell("site-1.trainer")
+    cell.req_reg = Registry()
+    manager = MagicMock()
+    manager.process_request.side_effect = RuntimeError("identity mismatch")
+    exchanger = CertificateExchanger(cell, manager)
+
+    with caplog.at_level(logging.DEBUG, logger=cell.logger.name):
+        reply = cell._try_cb(_key_exchange_request(optional=True), exchanger._handle_cert_request)
+
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.PROCESS_EXCEPTION
+    levels = [r.levelno for r in caplog.records if "exception from CB _handle_cert_request" in r.getMessage()]
+    assert levels == [logging.ERROR]
 
 
 @pytest.mark.parametrize("cell_cipher, expected", [(None, False), (MagicMock(), True)])

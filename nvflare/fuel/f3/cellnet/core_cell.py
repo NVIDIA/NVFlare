@@ -259,18 +259,18 @@ class CertificateExchanger:
         self.credential_manager = credential_manager
         self.core_cell.register_request_cb(_SM_CHANNEL, _SM_TOPIC, self._handle_cert_request)
 
-    def get_certificate(self, target: str) -> bytes:
+    def get_certificate(self, target: str, optional=False) -> bytes:
 
         cert = self.credential_manager.get_certificate(target)
         if cert:
             return cert
 
-        cert = self.exchange_certificate(target)
+        cert = self.exchange_certificate(target, optional)
         return cert
 
-    def exchange_certificate(self, target: str) -> bytes:
+    def exchange_certificate(self, target: str, optional=False) -> bytes:
         req = self.credential_manager.create_request()
-        response = self.core_cell.send_request(_SM_CHANNEL, _SM_TOPIC, target, Message(None, req))
+        response = self.core_cell.send_request(_SM_CHANNEL, _SM_TOPIC, target, Message(None, req), optional=optional)
         reply = response.payload
 
         if not reply:
@@ -280,6 +280,8 @@ class CertificateExchanger:
         return self.credential_manager.process_response(response)
 
     def _handle_cert_request(self, request: Message):
+        # Only delivery of the exchange is optional: a rejection by this cell is always reported.
+        request.set_header(MessageHeaderKey.OPTIONAL, False)
         reply = self.credential_manager.process_request(request)
         return Message(None, reply)
 
@@ -1082,7 +1084,8 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             }
         )
 
-        target_cert = self.cert_ex.get_certificate(target)
+        optional = message.get_header(MessageHeaderKey.OPTIONAL, False)
+        target_cert = self.cert_ex.get_certificate(target, optional)
         message.payload = self.credential_manager.encrypt(target_cert, message.payload)
         self.logger.debug(f"Payload ({payload_len} bytes) is encrypted ({len(message.payload)} bytes)")
 
