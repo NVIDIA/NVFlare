@@ -135,3 +135,12 @@ def test_fedopt_empty_model_diff_preserves_base_weights_and_skips_step():
     assert generator.lr_scheduler.last_epoch == 0
     for name, value in base_weights.items():
         assert torch.allclose(weights[name], value)
+
+
+def test_fedopt_default_optimizer_args_use_dict_config_type():
+    generator = PTFedOptModelShareableGenerator()
+    assert generator.optimizer_args["path"] == "torch.optim.SGD"
+    assert generator.optimizer_args["args"] == {"lr": 1.0}
+    # config_type "dict" keeps the component builder from instantiating SGD at config-load
+    # time, before the model parameters are available at runtime.
+    assert generator.optimizer_args["config_type"] == "dict"
