@@ -20,7 +20,14 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from .cert import Entity, make_root_cert
 from .models import Client, Organization, Project, Role, User, db
-from .validation import CLIENT_NAMES, SERVER_NAMES, USER_NAMES, DashboardError, validate_names
+from .validation import (
+    CLIENT_NAMES,
+    SERVER_NAMES,
+    USER_NAMES,
+    DashboardError,
+    validate_names,
+    validate_provisioning_properties,
+)
 
 log = logging.getLogger(__name__)
 
@@ -133,6 +140,7 @@ class Store(object):
         if project.frozen:
             return {"status": "Project is frozen"}
         validate_names(req, SERVER_NAMES, allow_empty=("server1",))
+        provisioning_props = validate_provisioning_properties(req)
         if req.get("frozen"):
             validate_names({"server1": req.get("server1", project.server1)}, SERVER_NAMES)
         if "short_name" in req or req.get("frozen"):
@@ -144,13 +152,9 @@ class Store(object):
         if "short_name" in req:
             project.short_name = req.pop("short_name")
 
-        proj_props = req.pop("project_props", None)
-        if proj_props:
-            project.project_props = json.dumps(proj_props)
-
-        server_props = req.pop("server_props", None)
-        if server_props:
-            project.server_props = json.dumps(server_props)
+        for field, props in provisioning_props.items():
+            req.pop(field)
+            setattr(project, field, json.dumps(props))
 
         for k, v in req.items():
             if k in _PROJECT_WRITABLE:
