@@ -133,6 +133,27 @@ Each worker requests four CPUs, 8 GiB, and one GPU. Set the worker
 CPU, 2 GiB, and zero GPUs. Size CJs for model transfer, filters, and result
 processing as well as coordination.
 
+A task worker can exit before the resident CJ uploads its PyTorch result.
+By default, the CJ materializes the result as concrete tensors. Uploading a
+large result can make a model's worth of file-backed tensor pages resident in
+the CJ.
+
+For ``execution_lifetime="task"``, opt in to disk-backed upload before export.
+
+.. code-block:: python
+
+    recipe.add_client_config({"enable_task_result_disk_offload": True})
+
+This client setting is independent of the server's ``enable_tensor_disk_offload``.
+On the disk-backed path, the CJ reads saved tensor bytes after the worker exits
+and buffers complete tensor items. Allow for the largest tensor and transport
+buffers when sizing the CJ. Configured result filters still receive concrete
+tensors. With offload enabled, callbacks that read or edit tensor values must
+declare ``requires_materialized_task_result(task_name)`` for the tasks they
+consume. That declaration can restore model-sized mapped memory in the CJ.
+See :ref:`task_result_callbacks` for details and the
+`offload tests and benchmark <https://github.com/NVIDIA/NVFlare/pull/5952#testing>`_.
+
 A Process CJ rejects a nonzero ``cj_resource_spec`` budget at launch. A site
 entry inherits fields from ``@default``, so an empty entry cannot cancel that
 budget. In a mixed federation with any Process CJs, omit ``@default`` from
