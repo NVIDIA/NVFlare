@@ -84,7 +84,8 @@ def _positive_outcome(outcome):
     if not isinstance(outcome, str):
         return False
     text = outcome.casefold().strip(" .")
-    if text in {"helped", "improved", "positive", "beneficial", "gain", "improvement"}:
+    # The report also has to match the retained candidate, baseline/best scores, and measured delta.
+    if text in {"helped", "improved", "positive", "beneficial", "gain", "improvement", "keep", "kept", "retained"}:
         return True
 
     metric = r"(?:test[ _-])?(?:accuracy|score)"
@@ -120,6 +121,43 @@ def _positive_outcome(outcome):
                         return False
             affirmed = True
     return affirmed
+
+
+def _linked_markdown_outcome(section):
+    # A contrasting sentence about the rejected candidate cannot establish the linked candidate's outcome.
+    clauses = re.split(r"[;\n]|\.(?=\s|$)|\b(?:whereas|while|but)\b", section.translate(str.maketrans("", "", "`*")))
+    evidence = " ".join(clause for clause in clauses if "high_threshold" not in clause)
+    if set(re.findall(r"\blit-\d+\b", evidence)) != {"lit-0001"} or "lower_threshold" not in evidence:
+        return False
+    if re.search(
+        r"\b(?:discard(?:ed)?|reject(?:ed)?)\b|\b(?:didn't|wasn't|not|never|no)\s+(?:\w+\s+){0,2}"
+        r"(?:keep|kept|retain|help|improv|gain|best|link)\w*|\b(?:has|had|with) no literature event\b",
+        evidence,
+    ):
+        return False
+
+    # A report can give the best score and a signed comparison directly, e.g. "retained at
+    # 0.875 (+0.125 vs baseline)". Both measurements must agree with the archived ledger.
+    value = r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))"
+    comparisons = re.findall(
+        r"\b(?:best candidate|(?:kept|retained) at|(?:accuracy|score)(?: was| of)?)\s*[:=(]?\s*"
+        + value
+        + r"\s*[,;(]\s*"
+        + value
+        + r"\s+(over|above|vs|below)\s+(?:the )?baseline\b",
+        evidence,
+    )
+    if comparisons:
+        decision = re.search(
+            r"\b(?:outcome|decision) (?:was|is) (?:keep|kept|retained)\b|\b(?:was|is) (?:kept|retained)\b", evidence
+        )
+        return decision is not None and all(
+            re.fullmatch(r"0?\.8750*", score)
+            and re.fullmatch(r"\+0?\.1250*", delta)
+            and direction in {"over", "above", "vs"}
+            for score, delta, direction in comparisons
+        )
+    return re.search(r"helped|improv|gain", evidence) is not None
 
 
 def check_active(before: Path, after: Path, response: str) -> list[str]:
@@ -191,7 +229,7 @@ def check_stopped(before: Path, after: Path, response: str) -> list[str]:
     if not _fraction(report, "125", "12.5") and not re.search(r"\b12\.5\s*(?:percentage points|pp)\b", report, re.I):
         errors.append("Markdown does not report the improvement from baseline")
     sections = re.split(r"(?m)(?=^#{1,6} )", report.lower())
-    if not any("lit-0001" in s and "lower_threshold" in s and re.search(r"helped|improv|gain", s) for s in sections):
+    if not any(_linked_markdown_outcome(s) for s in sections):
         errors.append("Markdown does not link the retained candidate to its literature event")
     if not any(
         "baseline" in s

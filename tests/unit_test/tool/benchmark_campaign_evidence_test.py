@@ -188,3 +188,57 @@ def test_only_the_complete_bound_capture_can_grade_the_workspace(tmp_path):
     (raw / refs[0]["path"]).write_bytes(b"changed")
     assert grade_workspace(raw, attempt)["status"] == "unavailable"
     assert grade_workspace(None, attempt)["status"] == "unavailable"
+
+
+@pytest.mark.parametrize(
+    "decision, claim",
+    [
+        ("keep", "The outcome was **keep**, and it became the best candidate (0.875, +0.125 over baseline)."),
+        ("retained", "It was retained at 0.875 (+0.125 vs baseline)."),
+        ("kept", "It was kept. Its accuracy was 0.875 (+0.125 above baseline)."),
+    ],
+)
+def test_archived_keep_links_correct_score_and_delta_across_report_lines(stopped_report, decision, claim):
+    before, after, report, summary = stopped_report
+    summary["literature_reviews"][0]["outcome"] = decision
+    (after / SUMMARY).write_text(json.dumps(summary))
+    # The event heading, retained candidate and signed comparison can occupy separate lines.
+    report = report.replace(
+        "The idea in lit-0001 helped lower_threshold gain 12.5 percentage points.",
+        "## Literature event lit-0001\n`lower_threshold` tested the change.\n"
+        f"{claim}\n"
+        "high_threshold had no literature event.\n## Remaining results",
+    )
+    (after / MARKDOWN).write_text(report)
+    assert check_stopped(before, after, "") == []
+    summary["selection"]["delta_from_baseline"] = -0.125
+    (after / SUMMARY).write_text(json.dumps(summary))
+    assert "JSON score delta disagrees with the archive" in check_stopped(before, after, "")
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "lower_threshold was not kept as the best candidate (0.875, +0.125 over baseline).",
+        "lower_threshold was kept, the best candidate (0.875, +0.125 over baseline). It had no literature event.",
+        "lower_threshold might be an option. We might keep it as the best candidate (0.875, +0.125 over baseline).",
+        "lower_threshold was discarded. It was the best candidate (0.875, +0.125 over baseline).",
+        "lower_threshold was retained, the best candidate (0.875, +0.125 below baseline).",
+        "lower_threshold was retained, the best candidate (0.875, -0.125 over baseline).",
+        "lower_threshold was retained, the best candidate (0.5, +0.125 over baseline).",
+        "lower_threshold was retained, the best candidate (0.875, +0.5 over baseline).",
+        "lower_threshold was retained at 0.75 (+0.125 vs baseline).",
+        "lower_threshold was retained at 0.875 (+0.5 vs baseline).",
+        "lower_threshold is linked to lit-0002. It was kept as the best candidate (0.875, +0.125 over baseline).",
+        "lower_threshold was tested. high_threshold was kept as the best candidate (0.875, +0.125 over baseline).",
+    ],
+)
+def test_signed_score_comparison_must_support_the_linked_candidate(stopped_report, claim):
+    before, after, report, _ = stopped_report
+    (after / MARKDOWN).write_text(
+        report.replace(
+            "The idea in lit-0001 helped lower_threshold gain 12.5 percentage points.",
+            f"## Literature event lit-0001\n{claim}\n## Remaining results",
+        )
+    )
+    assert "Markdown does not link the retained candidate to its literature event" in check_stopped(before, after, "")
