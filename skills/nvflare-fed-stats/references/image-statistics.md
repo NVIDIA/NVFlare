@@ -127,6 +127,8 @@ The statistics rungs:
 - **Failure reporting** — nonzero `failure_count` at a site is a data-quality
   finding to report (corrupt or unreadable files), not a run failure; the
   affected images are simply absent from that site's histogram.
+  If a directory cannot be enumerated, the site fails initialization because
+  its image inventory is incomplete. Restore access before rerunning.
 
 Report shape follows the tabular path (aggregates only — bin counts and
 file counts, never pixel data or file-name listings that could identify
