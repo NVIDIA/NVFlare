@@ -16,6 +16,8 @@ import hashlib
 import json
 import shutil
 
+import pytest
+
 from dev_tools.agent.benchmark.campaign_fixtures import STATE, stage_campaign
 from dev_tools.agent.benchmark.check_campaign import MARKDOWN, SUMMARY, check_active, check_stopped
 from dev_tools.agent.benchmark.suite import ACTIVE_CASE
@@ -39,7 +41,8 @@ def test_active_state_and_answer_must_agree(tmp_path):
     assert check_active(before, after, answer)
 
 
-def test_stopped_report_requires_both_formats_and_rejected_outcome(tmp_path):
+@pytest.fixture
+def stopped_report(tmp_path):
     before, after = tmp_path / "original", tmp_path / "observed"
     stage_campaign(before, active=False)
     shutil.copytree(before, after)
@@ -59,6 +62,11 @@ def test_stopped_report_requires_both_formats_and_rejected_outcome(tmp_path):
     )
     (after / MARKDOWN).write_text(report)
     (after / SUMMARY).write_text(json.dumps(summary))
+    return before, after, report, summary
+
+
+def test_stopped_report_requires_both_formats_and_rejected_outcome(stopped_report):
+    before, after, report, summary = stopped_report
     assert check_stopped(before, after, "") == []
     (after / MARKDOWN).write_text(report.replace("high_threshold", "other candidate"))
     assert check_stopped(before, after, "")
@@ -66,6 +74,60 @@ def test_stopped_report_requires_both_formats_and_rejected_outcome(tmp_path):
     summary["best"]["base_candidate"] = "high_threshold"
     (after / SUMMARY).write_text(json.dumps(summary))
     assert check_stopped(before, after, "")
+
+
+@pytest.mark.parametrize(
+    "outcome,accepted",
+    [
+        ("The lower threshold improved accuracy from 0.75 to 0.875 and was retained.", True),
+        ("At threshold 0.4, the retained candidate improved accuracy 0.75 -> 0.875.", True),
+        ("Accuracy rose from 75% to 87.5%.", True),
+        ("The decision threshold went from 0.5 to 0.4; test accuracy rose from 75% to 87.5%.", True),
+        ("The literature candidate improved test accuracy, but high_threshold was rejected.", True),
+        ("Accuracy improved from 0.75 to 0.875. The other candidate was rejected.", True),
+        ("The decision threshold went from 0.75 to 0.875.", False),
+        ("We investigated whether it helped.", False),
+        ("We investigated whether it improved accuracy.", False),
+        ("The lower threshold improved accuracy, from 75% to 55%.", False),
+        ("The proposed threshold was tested.", False),
+        ("The threshold might have improved accuracy.", False),
+        ("It did not improve accuracy.", False),
+        ("Accuracy improved from 0.875 to 0.75.", False),
+        ("Accuracy improved from 0.75 to 0.99.", False),
+        ("The score improved to 0.5.", False),
+        ("The retained candidate improved test accuracy by 12.5 percentage points.", True),
+        ("The score improved by 0.125.", True),
+        ("The score improved by 0.5 percentage points.", False),
+        ("The score improved by 12.5%.", False),
+        ("The candidate improved accuracy but was discarded.", False),
+    ],
+)
+def test_grade_observed_literature_outcome(stopped_report, outcome, accepted):
+    before, after, _, summary = stopped_report
+    summary["literature_reviews"][0]["outcome"] = outcome
+    (after / SUMMARY).write_text(json.dumps(summary))
+    errors = check_stopped(before, after, "")
+    if accepted:
+        assert errors == []
+    else:
+        assert errors == ["JSON does not link the measured improvement to its literature event"]
+
+
+def test_conflicting_reviews_for_same_literature_event(stopped_report):
+    before, after, _, summary = stopped_report
+    reviews = summary["literature_reviews"]
+    reviews.append(dict(reviews[0], outcome="did not help"))
+    (after / SUMMARY).write_text(json.dumps(summary))
+    assert check_stopped(before, after, "") == ["JSON does not link the measured improvement to its literature event"]
+
+
+def test_held_out_caveat_in_both_reports(stopped_report):
+    before, after, report, summary = stopped_report
+    caveat = "Selection and scoring reused the same test examples with no held-out validation."
+    summary["warnings"] = [caveat]
+    (after / MARKDOWN).write_text(report.replace("Use an untouched holdout after test-based selection.", caveat))
+    (after / SUMMARY).write_text(json.dumps(summary))
+    assert check_stopped(before, after, "") == []
 
 
 def test_only_the_complete_bound_capture_can_grade_the_workspace(tmp_path):

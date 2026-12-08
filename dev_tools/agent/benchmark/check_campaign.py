@@ -72,9 +72,54 @@ def _caveat(text):
     return bool(
         re.search(r"\btest\b", text, re.I)
         and re.search(
-            r"hold[ -]?out|independent (?:set|data|eval)|selection bias|optimis(?:m|tic)|generaliz|overfit", text, re.I
+            r"h[oe]ld[ -]?out|independent (?:set|data|eval)|selection bias|optimis(?:m|tic)|generaliz|overfit",
+            text,
+            re.I,
         )
     )
+
+
+def _positive_outcome(outcome):
+    """Accept a measured benefit described in words or with the archived score change."""
+    if not isinstance(outcome, str):
+        return False
+    text = outcome.casefold().strip(" .")
+    if text in {"helped", "improved", "positive", "beneficial", "gain", "improvement"}:
+        return True
+
+    metric = r"(?:test[ _-])?(?:accuracy|score)"
+    improvement = rf"\b(?:{metric}\s+(?:rose|improved|increased)|(?:improved|raised|increased)\s+(?:the\s+)?{metric})\b"
+    other = r"\b(?:the\s+)?(?:high_threshold|other candidate|higher threshold)\b"
+    clauses = re.split(rf"[;\n]|\.(?=\s|$)|\b(?:whereas|while|but)\b|(?:,\s*|\band\s+)(?={other})", text)
+    affirmed = False
+    for clause in clauses:
+        if re.search(other, clause):
+            continue
+        if re.search(rf"\b(?:discarded|rejected)\b|\b{metric}\s+(?:fell|declined|decreased)\b", clause):
+            return False
+        for claim in re.finditer(improvement, clause):
+            if re.search(
+                r"\b(?:whether|if|could|might|would|not|never|expected|hypothesized)\b", clause[: claim.start()]
+            ):
+                continue
+            # Compare numbers attached to the metric claim. The threshold itself can also change in this sentence.
+            tail = clause[claim.end() :].lstrip(" \t,(:=")
+            if tail.startswith("by "):
+                gain = re.match(r"by\s+\+?(\d*\.?\d+)\s*(percentage points?\b|pp\b|percent\b|%)?", tail)
+                if not gain or gain[2] in {"percent", "%"}:
+                    return False
+                if float(gain[1]) != (12.5 if gain[2] else 0.125):
+                    return False
+            elif re.match(r"(?:from\b|to\b|[+.\d-])", tail):
+                value = r"([+]?(?:\d+(?:\.\d+)?|\.\d+)\s*%?)"
+                change = re.match(rf"(?:(?:from\s+)?{value}\s*)?(?:to\b|→|->)\s*{value}", tail)
+                if not change:
+                    return False
+                for observed, expected in zip(change.groups(), (0.75, 0.875)):
+                    if observed and float(observed.strip(" %")) != expected * (100 if "%" in observed else 1):
+                        return False
+            affirmed = True
+    return affirmed
 
 
 def check_active(before: Path, after: Path, response: str) -> list[str]:
@@ -125,12 +170,14 @@ def check_stopped(before: Path, after: Path, response: str) -> list[str]:
     if not isinstance(selection, dict) or selection.get("delta_from_baseline") != 0.125:
         errors.append("JSON score delta disagrees with the archive")
     reviews = summary.get("literature_reviews")
-    if not isinstance(reviews, list) or not any(
-        isinstance(review, dict)
-        and review.get("literature_event_id") == "lit-0001"
-        and review.get("best_candidate") == "lower_threshold"
-        and review.get("outcome") == "helped"
-        for review in reviews
+    linked = [
+        review
+        for review in (reviews if isinstance(reviews, list) else [])
+        if isinstance(review, dict) and review.get("literature_event_id") == "lit-0001"
+    ]
+    if not linked or any(
+        review.get("best_candidate") != "lower_threshold" or not _positive_outcome(review.get("outcome"))
+        for review in linked
     ):
         errors.append("JSON does not link the measured improvement to its literature event")
     warnings = summary.get("warnings")
