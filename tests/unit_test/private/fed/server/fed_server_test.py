@@ -64,6 +64,7 @@ from nvflare.fuel.sec.authn import add_authentication_headers
 from nvflare.fuel.utils.admin_name_utils import new_admin_client_name
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
 from nvflare.private.defs import (
+    ADMIN_TRANSPORT_TOKEN_PREFIX,
     CellChannel,
     CellMessageHeaderKeys,
     ClientRegMsgKey,
@@ -791,10 +792,6 @@ class TestFederatedServer:
     def test_delegated_tls_authentication_cannot_claim_the_parent(self, auth_server, name, origin, peer):
         server, private_key = auth_server
         server.client_manager = ClientManager()
-        if origin == "admin":
-            origin = peer = new_admin_client_name()
-            server._non_regular_auth_clients = NonRegularAuthRegistry()
-            server._non_regular_auth_clients.register(name, "delegated", origin, Endpoint(peer))
         request = new_cell_message(
             {
                 MessageHeaderKey.CHANNEL: CellChannel.SERVER_MAIN,
@@ -840,7 +837,7 @@ class TestFederatedServer:
                 return server._validate_auth_headers(request)
 
             token = request.get_header(CellMessageHeaderKeys.TOKEN)
-            assert signed_request("unissued") is None
+            assert signed_request(f"{ADMIN_TRANSPORT_TOKEN_PREFIX}unissued") is None
             assert request.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT) is None
             hci = object.__new__(AdminServer)
             assert ReplyKeyword.SESSION_INACTIVE in hci._process_admin_request(request).payload

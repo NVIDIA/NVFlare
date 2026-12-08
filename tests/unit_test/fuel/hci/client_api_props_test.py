@@ -238,6 +238,7 @@ def test_ordinary_command_retries_failed_recovery_with_a_new_unset_monitor(monke
     initial_registry.finalize()
     api.client_cmd_reg = CommandRegister(app_ctx=api)
     api.cmd_modules = []
+    api.all_cmds = []
     attempts, commands = [], []
 
     def reset():

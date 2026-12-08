@@ -563,7 +563,7 @@ class FederatedServer(BaseServer):
         origin = message.get_header(MessageHeaderKey.ORIGIN)
         peer = message.get_prop(MessagePropKey.ENDPOINT)
         destination = message.get_header(MessageHeaderKey.DESTINATION)
-        is_local = local_fqcn is not None and destination == local_fqcn
+        is_local = destination == local_fqcn
         is_stream_data = channel == STREAM_CHANNEL and topic == STREAM_DATA_TOPIC
         application_channel = message.get_header(StreamHeaderKey.CHANNEL) if is_stream_data else channel
         is_registration = channel == CellChannel.SERVER_MAIN and topic in (
@@ -991,7 +991,7 @@ class FederatedServer(BaseServer):
 
                 client = self.client_manager.authenticate(request, fl_ctx)
                 if client and client.token:
-                    if client_type != ClientType.REGULAR:
+                    if client_type not in (ClientType.REGULAR, ClientType.ADMIN):
                         client.token = self._non_regular_auth_clients.register(
                             client.name, client.token, client.get_fqcn(), request.get_prop(MessagePropKey.ENDPOINT)
                         )

@@ -278,6 +278,8 @@ def test_user_login_reconnects_when_cell_is_missing_or_registration_was_lost(mon
 
 def test_explicit_login_registers_again_after_confirmed_session_loss(monkeypatch):
     api = object.__new__(AdminAPI)
+    api._cell_reconnect_lock = RLock()
+    api._cell_recovery_in_progress = False
     old_cell = object()
     new_cell = object()
     api.cell = old_cell
