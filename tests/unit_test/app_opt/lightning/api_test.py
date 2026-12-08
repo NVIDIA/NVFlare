@@ -19,6 +19,7 @@ import random
 import threading
 import weakref
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -3491,3 +3492,107 @@ def test_step_sync_global_model_validation_raises_on_all_ranks_when_rank_zero_ha
             trainer.fit(_ConditionalValNet(), train_dataloaders=_loader(4), val_dataloaders=_loader(2))
 
     assert broadcast_calls == [(local_logs_metric, 0)]
+
+
+def test_step_sync_empty_validate_before_fit_raises_missing_epoch_metrics():
+    class _StepOnlyValNet(RecordingNet):
+        def validation_step(self, batch, batch_idx):
+            self.log("val_step_loss", F.mse_loss(self.fc(batch[0]), batch[1]), on_step=True, on_epoch=False)
+
+    fake = _FakeFlare(_train_tasks(1))
+
+    with _flare(fake, config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(max_epochs=1, check_val_every_n_epoch=None, val_check_interval=100)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        net = _StepOnlyValNet()
+        assert trainer.validate(net, dataloaders=_loader(2)) == [{}]
+        with pytest.raises(RuntimeError, match="produced no epoch-level validation metrics"):
+            trainer.fit(net, train_dataloaders=_loader(4), val_dataloaders=_loader(2))
+
+
+@pytest.mark.parametrize(
+    ("local_logs_metric", "rank_zero_has_metrics"),
+    [
+        (True, False),
+        (False, True),
+    ],
+    ids=["rank-zero-empty-cache-revalidates", "non-root-empty-cache-reuses-rank-zero"],
+)
+def test_step_sync_cached_metrics_reuse_follows_rank_zero_broadcast(local_logs_metric, rank_zero_has_metrics):
+    from unittest.mock import PropertyMock
+
+    class _ConditionalValNet(RecordingNet):
+        def __init__(self):
+            super().__init__()
+            self.val_calls = 0
+
+        def validation_step(self, batch, batch_idx):
+            self.val_calls += 1
+            if local_logs_metric:
+                super().validation_step(batch, batch_idx)
+
+    fake = _FakeFlare(_train_tasks(1))
+    cache_broadcasts = []
+
+    with _flare(fake, config=_TRAIN_WITH_EVAL):
+        trainer = _pl_trainer(max_epochs=1, check_val_every_n_epoch=None, val_check_interval=100)
+        lightning_patch(trainer, sync_every_n_steps=2)
+        net = _ConditionalValNet()
+        trainer.validate(net, dataloaders=_loader(2))
+        orig_broadcast = trainer.strategy.broadcast
+
+        def _broadcast(obj, src=0):
+            if isinstance(obj, bool) and not trainer.validating:
+                cache_broadcasts.append((obj, src))
+                return rank_zero_has_metrics
+            if trainer.validating:
+                return rank_zero_has_metrics
+            return orig_broadcast(obj, src=src)
+
+        with (
+            patch.object(type(trainer), "world_size", new_callable=PropertyMock, return_value=2),
+            patch.object(trainer.strategy, "broadcast", side_effect=_broadcast),
+        ):
+            if not rank_zero_has_metrics:
+                with pytest.raises(RuntimeError, match="produced no epoch-level validation metrics"):
+                    trainer.fit(net, train_dataloaders=_loader(4), val_dataloaders=_loader(2))
+            else:
+                trainer.fit(net, train_dataloaders=_loader(4), val_dataloaders=_loader(2))
+
+    assert cache_broadcasts[0] == (local_logs_metric, 0)
+    if rank_zero_has_metrics:
+        assert fake.steps() == [2]
+        assert net.val_calls == 2
+    else:
+        assert net.val_calls == 4
+
+
+def test_step_sync_global_model_validation_excludes_duration_from_time_based_val_check():
+    clock = [0.0]
+
+    class _TimedNet(RecordingNet):
+        def training_step(self, batch, batch_idx):
+            clock[0] += 2.0
+            return super().training_step(batch, batch_idx)
+
+        def validation_step(self, batch, batch_idx):
+            clock[0] += 6.0
+            self.log("val_loss", torch.tensor(1.0), on_step=False, on_epoch=True)
+
+    fake = _FakeFlare(_train_tasks(4))
+
+    with (
+        patch("time.monotonic", side_effect=lambda: clock[0]),
+        _flare(fake, config=_TRAIN_WITH_EVAL),
+    ):
+        trainer = _pl_trainer(
+            max_epochs=1,
+            check_val_every_n_epoch=None,
+            val_check_interval=timedelta(seconds=10),
+            callbacks=[EarlyStopping(monitor="val_loss", patience=1, mode="min", check_on_train_epoch_end=False)],
+        )
+        lightning_patch(trainer, sync_every_n_steps=2)
+        trainer.fit(_TimedNet(), train_dataloaders=_loader(10), val_dataloaders=_loader(2))
+
+    assert fake.steps() == [2, 2, 2, 2]
+    assert trainer.global_step == 8

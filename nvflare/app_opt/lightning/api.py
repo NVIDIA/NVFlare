@@ -17,6 +17,7 @@ import dataclasses
 import logging
 import random
 import sys
+import time
 from collections import defaultdict
 from typing import Dict, Optional
 
@@ -572,8 +573,14 @@ class _StepSyncFLCallback(_FLCallbackBase):
                 _skip_rest_of_epoch(pl_module)
                 return
             input_model = self._load_received_model(trainer, pl_module, received)
-        if self.train_with_evaluation and self.metrics is None:
-            self.metrics = _extract_metrics(_validate_in_fit(trainer))
+        if self.train_with_evaluation:
+            has_cached_metrics = bool(self.metrics)
+            world_size = getattr(trainer, "world_size", 1)
+            if isinstance(world_size, int) and world_size > 1:
+                has_cached_metrics = bool(trainer.strategy.broadcast(has_cached_metrics, src=0))
+            if not has_cached_metrics:
+                self.metrics = None
+                self.metrics = _extract_metrics(_validate_in_fit(trainer))
         self._start_round(trainer, pl_module, input_model)
 
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
@@ -686,6 +693,7 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
     logged_metrics, progress_bar_metrics = dict(connector._logged_metrics), dict(connector._progress_bar_metrics)
     first_loop_iter, current_fx = connector._first_loop_iter, connector._current_fx
     last_val_time = vars(trainer).get("_last_val_time")
+    val_start_time = time.monotonic()
     batch_progress = loop.batch_progress.state_dict()
     has_run, seen_batches = loop._has_run, defaultdict(int, loop._seen_batches_per_dataloader)
     combined_loader = loop._combined_loader
@@ -757,7 +765,7 @@ def _validate_in_fit(trainer) -> Dict[str, Tensor]:
         if last_val_time is None:
             vars(trainer).pop("_last_val_time", None)
         else:
-            trainer._last_val_time = last_val_time
+            trainer._last_val_time = last_val_time + (time.monotonic() - val_start_time)
         loop.batch_progress.load_state_dict(batch_progress)
         loop._has_run, loop._seen_batches_per_dataloader = has_run, seen_batches
         loop._combined_loader = combined_loader

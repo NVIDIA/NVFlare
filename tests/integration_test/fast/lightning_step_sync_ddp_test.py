@@ -119,12 +119,13 @@ def _worker(rank, port, result_queue, accelerator, num_samples, train_with_evalu
 
         def validation_step(self, batch, batch_idx):
             inputs, labels = batch
-            self.log(
-                "val_loss",
-                F.cross_entropy(self.fc(inputs), labels),
-                rank_zero_only=rank_zero_only,
-                sync_dist=not rank_zero_only,
-            )
+            if not rank_zero_only or self.trainer.is_global_zero:
+                self.log(
+                    "val_loss",
+                    F.cross_entropy(self.fc(inputs), labels),
+                    rank_zero_only=rank_zero_only,
+                    sync_dist=not rank_zero_only,
+                )
 
         def on_validation_end(self):
             self.validated += 1
