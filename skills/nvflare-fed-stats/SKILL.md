@@ -116,17 +116,17 @@ silently dropped or approximated.
    Use `statistic_configs` and one site list: `FedStatsRecipe(..., sites=sites, ...)`; `SimEnv(clients=sites, ...)`.
    The recipe already assigns those clients; never use
    `SimEnv(num_clients=...)` or both forms. Let `SimEnv` derive thread
-   count, or set `num_threads=len(sites)`. Histograms default to 20 bins,
-   no `range`; use a user-supplied range or settings designated for that purpose
-   (images: bit depth), else use protected min/max estimation. Reduce bins
-   when small sites demand it (20 bins needs 206+ rows per site); report
-   it. Keep and state `StatsJob` defaults: `min_count=10`, noise
-   `0.1`–`0.3`, and `max_bins_percent=10`.
+   count, or set `num_threads=len(sites)`. Histograms default to 20 bins.
+   Use a user-supplied or designated range (images: bit depth), else use
+   protected min/max estimation. Apply
+   [small-site histogram sizing](references/statistics-mapping.md#small-site-histogram-sizing)
+   and report the bin count and any withholding. Keep and state `StatsJob`
+   defaults: `min_count=10`, noise `0.1`–`0.3`, and `max_bins_percent=10`.
 7. Validate in a ladder per the shared `validation-evidence.md`: compile
-   checks, recipe construction, one simulator run, then output
-   completeness — the output JSON exists, parses, and covers every
-   configured statistic per feature, site, and Global — using ephemeral
-   commands only. Generate NO validation scripts or helper files: beyond
+   checks, recipe construction, one simulator run, then verify output
+   completeness and any privacy withholding per
+   `references/stats-job-validation.md`. Use ephemeral commands only.
+   Generate NO validation scripts or helper files: beyond
    `client.py`, `job.py`, and user-requested data preparation (seeded
    partitions for flat data), the skill leaves nothing behind. Numeric
    parity is harness-owned (`references/stats-job-validation.md`); stop
