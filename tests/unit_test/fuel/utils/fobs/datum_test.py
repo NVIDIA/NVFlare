@@ -48,11 +48,10 @@ class TestDatum:
         assert isinstance(data["data"]["blob1"], bytes)
 
     @pytest.mark.parametrize("registered", [False, True])
-    def test_inline_file_datum_requires_file_section(self, monkeypatch, registered):
+    def test_inline_file_datum_requires_file_section(self, isolated_fobs, monkeypatch, registered):
         fobs.register_data_classes(Datum)
         body = fobs.serialize(Datum(DatumType.FILE, None), DatumManager())
         if not registered:
-            monkeypatch.setattr(fobs_impl, "_decomposers", fobs_impl._decomposers.copy())
             monkeypatch.delitem(fobs_impl._decomposers, get_class_name(Datum))
 
         with pytest.raises(ValueError, match="File datum must come from a LOBS file section"):
@@ -82,3 +81,24 @@ class TestDatum:
         assert forwarded["file"].datum_type is DatumType.FILE
         assert Path(forwarded["file"].value).parent == second_receiver
         assert Path(forwarded["file"].value).read_bytes() == contents
+
+    def test_lobs_removes_only_files_staged_by_the_failed_decode(self, isolated_fobs, tmp_path, monkeypatch):
+        source = tmp_path / "source.dat"
+        source.write_bytes(b"file datum content")
+        receiver = tmp_path / "receiver"
+        receiver.mkdir()
+        monkeypatch.setattr(lobs, "get_datum_dir", lambda: receiver)
+
+        payload = fobs.dumps({"file": Datum.file_datum(str(source))})
+        first_path = Path(fobs.loads(payload)["file"].value)
+
+        def fail_deserialize(*_args):
+            assert len(list(receiver.iterdir())) == 2
+            raise ValueError("simulated decode failure")
+
+        monkeypatch.setattr(lobs, "deserialize", fail_deserialize)
+        with pytest.raises(ValueError, match="simulated decode failure"):
+            fobs.loads(payload)
+
+        assert list(receiver.iterdir()) == [first_path]
+        assert first_path.read_bytes() == source.read_bytes()
