@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import os
 import stat
 import threading
@@ -111,6 +112,32 @@ def test_staging_syncs_published_entry_before_acknowledging(monkeypatch, tmp_pat
     assert sender.put("job-1", _GENERATION, b"duplicate")
     assert path.read_bytes() == b"report"
     assert synced == [path.stat().st_ino, spool.stat().st_ino, tmp_path.stat().st_ino]
+
+
+def test_directory_sync_failure_still_starts_delivery(monkeypatch, tmp_path):
+    sync = os.fsync
+    delivered = threading.Event()
+
+    def sync_report(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "directory sync unsupported")
+        sync(fd)
+
+    def deliver(job_id, generation, report):
+        assert (job_id, generation, report) == ("job-1", _GENERATION, b"report")
+        delivered.set()
+        return True
+
+    monkeypatch.setattr(outbox.os, "fsync", sync_report)
+    sender = ReportOutbox(tmp_path / "spool", deliver)
+    try:
+        with pytest.raises(OSError, match="directory sync unsupported"):
+            sender.put("job-1", _GENERATION, b"report")
+        assert delivered.wait(5)
+    finally:
+        sender.stop()
+        if worker := sender._worker:
+            join_thread(worker)
 
 
 def test_staging_stays_in_open_directory_when_path_is_replaced(monkeypatch, tmp_path):

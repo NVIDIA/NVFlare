@@ -179,6 +179,13 @@ upload failure makes an otherwise successful child fail; if another error is
 already being handled, that primary error is preserved and the upload failure
 is logged as a secondary error.
 
+A server job upload failure fails the federated job. A client job upload
+failure affects the federated verdict only if the server parent receives and
+applies the outcome before the server job reports completion or is observed
+to exit. A later client failure is logged and can leave client results missing
+even when the federated job is `FINISHED:COMPLETED`. Workflows that require
+client artifacts must confirm them before the server job completes.
+
 ## Security Model
 
 The implementation relies on the existing NVFlare secure communication stack and

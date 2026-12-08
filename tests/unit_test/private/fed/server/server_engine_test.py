@@ -401,8 +401,10 @@ def test_wait_for_complete_records_nonzero_return_code_for_first_failure():
     assert "job-1" not in engine.run_processes
 
 
-@pytest.mark.parametrize("staged", [True, False])
-def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, monkeypatch, staged):
+@pytest.mark.parametrize(
+    "staged,delivered", [(True, True), (False, True), (False, False), (OSError("write failed"), True)]
+)
+def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, monkeypatch, staged, delivered):
     process = MagicMock()
     info = {RunProcessKey.JOB_HANDLE: process, RunProcessKey.PROCESS_FINISHED: True}
     engine = _make_wait_engine(info, {})
@@ -426,16 +428,22 @@ def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, m
         engine.lock.release()
         assert received_generation == generation
         assert json.loads(report)["participant_name"] == SiteType.SERVER
+        if isinstance(staged, OSError):
+            raise staged
         return staged
 
     engine._resource_reports = MagicMock()
     engine._resource_reports.put.side_effect = put
+    engine._deliver_server_resource_report = MagicMock(return_value=delivered)
     engine.wait_for_complete(str(tmp_path), "job-1", process, (generation, launch_id))
 
     engine._resource_reports.put.assert_called_once()
+    assert engine._deliver_server_resource_report.call_count == int(staged is not True)
+    if staged is not True:
+        assert engine._deliver_server_resource_report.call_args == engine._resource_reports.put.call_args
     assert not handoff.parent.exists()
     assert unrelated.is_file()
-    assert engine.logger.warning.called is not staged
+    assert engine.logger.warning.called is (isinstance(staged, OSError) or not delivered)
 
 
 @pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])

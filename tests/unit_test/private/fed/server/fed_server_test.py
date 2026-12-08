@@ -1672,9 +1672,9 @@ def test_registration_reply_retains_live_token_or_rejects_disconnected_transport
     ],
 )
 @pytest.mark.parametrize("server_state", ["running", "reported-success", "exited", "finalized"])
-@pytest.mark.parametrize("with_resource_report", [False, True])
+@pytest.mark.parametrize("report_format", ["none", "combined", "detached"])
 def test_client_failure_cannot_override_finished_server_outcome(
-    client_code, expected_status, server_state, with_resource_report
+    client_code, expected_status, server_state, report_format
 ):
     runner = JobRunner("/tmp")
     runner.log_info = MagicMock()
@@ -1702,10 +1702,14 @@ def test_client_failure_cannot_override_finished_server_outcome(
     server.client_manager.clients = {"token-1": client}
     payload = {JobOutcomeMsgKey.JOB_ID: "job-1", JobOutcomeMsgKey.CODE: client_code}
     engine.run_processes["job-1"][RunProcessKey.PARTICIPANTS] = {"token-1": client}
-    if with_resource_report:
-        engine.get_component.return_value.accept_resource_report.return_value = "accepted"
+    report = json.dumps(_participant_summary()).encode()
+    store_report = engine.get_component.return_value.accept_resource_report
+    store_report.return_value = "accepted"
+    if report_format == "detached":
         payload[JobOutcomeMsgKey.RESOURCE_GENERATION] = "run-1"
-        payload[JobOutcomeMsgKey.RESOURCE_REPORT] = json.dumps(_participant_summary()).encode()
+        payload[JobOutcomeMsgKey.RESOURCE_REPORT] = report
+    elif report_format == "combined":
+        payload[JobOutcomeMsgKey.RESOURCE_REPORT] = {"participant_summary": report}
 
     if server_state != "running":
         # Exercise the real SJ status handler, including the window before process exit.
@@ -1730,15 +1734,20 @@ def test_client_failure_cannot_override_finished_server_outcome(
     )
 
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
-    assert reply.payload == ({JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: "accepted"} if with_resource_report else None)
-    if with_resource_report and server_state == "running":
-        assert runner.is_client_outcome_pending("job-1", "site-1")
+    if report_format == "detached":
+        assert reply.payload == {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: "accepted"}
+        store_report.assert_called_once_with("job-1", "run-1", "site-1", report, fl_ctx)
+        if server_state == "running":
+            assert runner.is_client_outcome_pending("job-1", "site-1")
+    else:
+        assert reply.payload is None
+        store_report.assert_not_called()
     status = (
         RunStatus.FINISHED_ABORTED
         if job.run_aborted
         else runner._classify_finished_job_status(engine.exception_run_processes.get("job-1"))
     )
-    if server_state == "running" and not with_resource_report:
+    if server_state == "running" and report_format != "detached":
         assert status == expected_status
         runner._stop_run.assert_called_once_with("job-1", fl_ctx)
     else:

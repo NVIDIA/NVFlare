@@ -1009,7 +1009,12 @@ class FederatedServer(BaseServer):
         if registered_client is None:
             return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
         client_name = registered_client.name
-        if JobOutcomeMsgKey.RESOURCE_REPORT in payload:
+        report = payload.get(JobOutcomeMsgKey.RESOURCE_REPORT)
+        # Older clients include an optional report dictionary in their live outcome.
+        combined_outcome = JobOutcomeMsgKey.CODE in payload and isinstance(report, dict)
+        if JobOutcomeMsgKey.RESOURCE_GENERATION in payload or (
+            JobOutcomeMsgKey.RESOURCE_REPORT in payload and not combined_outcome
+        ):
             if client_name == SiteType.SERVER:
                 return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
             if not isinstance(self.server_state, HotState):
@@ -1017,7 +1022,6 @@ class FederatedServer(BaseServer):
             # Report receipt is independent of the running-job registry. A
             # telemetry retry can never apply a client exit code.
             generation = payload.get(JobOutcomeMsgKey.RESOURCE_GENERATION)
-            report = payload[JobOutcomeMsgKey.RESOURCE_REPORT]
             try:
                 with self.engine.new_context() as fl_ctx:
                     manager = self.engine.get_component(SystemComponents.JOB_MANAGER)

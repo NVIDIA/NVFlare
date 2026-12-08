@@ -137,12 +137,16 @@ capacity-time values may still be useful without an average.
 
 The parent reads the bounded handoff for the terminal local launch and assembles
 the participant report. It saves the report in a bounded local outbox for retry
-across parent restarts. Client parents release compute resources before reading
-the handoff. The outbox uses the existing authenticated `REPORT_JOB_OUTCOME`
-transport with a separate telemetry request carrying `resource_generation`
-and `resource_report`. This request does not apply a job outcome. It retries
+across parent restarts. Client parents release compute resources and send the
+terminal outcome, capture the report before `JOB_COMPLETED` hooks can move the
+workspace, then stage it after those hooks. The
+outbox uses the existing authenticated `REPORT_JOB_OUTCOME` transport with a
+separate telemetry request carrying `resource_generation` and `resource_report`.
+This request does not apply a job outcome. The outbox retries
 temporary delivery failures and retires records after a definitive response or
-expiry. A crash before the parent stages the report may leave a gap.
+expiry. A crash before durable staging may leave a gap. If the server parent
+cannot stage its own report, it tries the job store directly before cleaning up
+the handoff. Failure of both can leave a gap.
 
 The job manager initializes a private manifest for the server-issued logical
 execution generation before dispatch. It records expected and disabled sites.

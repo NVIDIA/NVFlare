@@ -483,27 +483,15 @@ class JobExecutor(ClientExecutor):
             _log_resource_warning(self.logger, f"resource statistics for job {job_id} were not accepted: {status}")
         return status in _FINAL_REPORT_STATUSES
 
-    def _queue_resource_report(self, job_id, participant_name, workspace, restart, prior_attempt_incomplete):
-        if not restart:
-            return
+    def _queue_resource_report(self, job_id, workspace, launch_id, generation, report):
         try:
-            generation = restart.meta.get(JobMetaKey.RESOURCE_GENERATION)
-            if generation:
-                report = _build_participant_resource_report(
-                    job_id=job_id,
-                    participant_name=participant_name,
-                    workspace=workspace,
-                    logger=self.logger,
-                    expected_generation=restart.launch_id,
-                    prior_attempt_incomplete=prior_attempt_incomplete,
-                )
-                if report is None or not self._resource_reports.put(job_id, generation, report):
-                    _log_resource_warning(self.logger, f"could not retain resource statistics for job {job_id}")
-                    return
+            if generation and (report is None or not self._resource_reports.put(job_id, generation, report)):
+                _log_resource_warning(self.logger, f"could not retain resource statistics for job {job_id}")
+                return
             if _remove_cpu_attempt_marker(workspace, job_id):
                 with self.lock:
                     self._cpu_seen_job_launches.discard(job_id)
-            remove_terminal_handoff(Workspace.run_dir_path(workspace, job_id), expected_generation=restart.launch_id)
+            remove_terminal_handoff(Workspace.run_dir_path(workspace, job_id), expected_generation=launch_id)
         except Exception as e:
             _log_resource_warning(
                 self.logger, f"could not queue resource statistics for job {job_id}: {secure_format_exception(e)}"
@@ -1375,12 +1363,31 @@ class JobExecutor(ClientExecutor):
             engine = fl_ctx.get_engine()
             fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job_id, private=True, sticky=False)
             fl_ctx.set_prop(FLContextKey.CLIENT_NAME, client.client_name, private=True, sticky=False)
+            # A completion hook may move the run directory. Capture before the
+            # hook, but leave outbox writes and syncs until after it.
+            restart = process.get(_RESTART_KEY)
+            generation = restart.meta.get(JobMetaKey.RESOURCE_GENERATION) if restart else None
+            report = None
+            if generation:
+                try:
+                    report = _build_participant_resource_report(
+                        job_id=job_id,
+                        participant_name=client.client_name,
+                        workspace=workspace,
+                        logger=self.logger,
+                        expected_generation=restart.launch_id,
+                        prior_attempt_incomplete=state.prior_attempt_incomplete,
+                    )
+                except Exception as e:
+                    _log_resource_warning(
+                        self.logger,
+                        f"could not capture resource statistics for job {job_id}: {secure_format_exception(e)}",
+                    )
             try:
                 engine.fire_event(EventType.JOB_COMPLETED, fl_ctx)
             finally:
-                self._queue_resource_report(
-                    job_id, client.client_name, workspace, process.get(_RESTART_KEY), state.prior_attempt_incomplete
-                )
+                if restart:
+                    self._queue_resource_report(job_id, workspace, restart.launch_id, generation, report)
             self.logger.debug(f"Fired event JOB_COMPLETED {EventType.JOB_COMPLETED}")
         finally:
             with self.lock:

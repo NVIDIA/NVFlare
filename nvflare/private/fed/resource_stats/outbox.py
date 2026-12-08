@@ -78,6 +78,8 @@ class ReportOutbox:
                     ):
                         return False
                     _publish_report(directory_fd, filename, report, f".pending-{secrets.token_hex(16)}", sync_file=True)
+                # A published report can still be delivered if local directory sync fails.
+                self._start_locked()
                 os.fsync(directory_fd)
                 if not self._directory_synced:
                     # The first stage may also have created the spool directory.
@@ -89,7 +91,6 @@ class ReportOutbox:
                     self._directory_synced = True
             finally:
                 os.close(directory_fd)
-            self._start_locked()
         return True
 
     def _pending(self, directory_fd):

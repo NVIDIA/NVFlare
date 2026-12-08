@@ -256,11 +256,19 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     report = assemble_participant_summary(
                         job_id=job_id, participant_name=SiteType.SERVER, child_handoff=handoff
                     )
-                    if not self._resource_reports.put(job_id, generation, canonical_json_bytes(report)):
-                        self.logger.warning(f"Job {job_id}: could not stage server resource report")
+                    encoded = canonical_json_bytes(report)
+                    try:
+                        staged = self._resource_reports.put(job_id, generation, encoded)
+                    except Exception as e:
+                        self.logger.warning(
+                            f"Job {job_id}: could not stage server resource report: {secure_format_exception(e)}"
+                        )
+                        staged = False
+                    if not staged and not self._deliver_server_resource_report(job_id, generation, encoded):
+                        self.logger.warning(f"Job {job_id}: could not retain server resource report")
             except Exception as e:
                 self.logger.warning(
-                    f"Job {job_id}: could not stage server resource report: {secure_format_exception(e)}"
+                    f"Job {job_id}: could not prepare or store server resource report: {secure_format_exception(e)}"
                 )
             finally:
                 shutil.rmtree(directory, ignore_errors=True)

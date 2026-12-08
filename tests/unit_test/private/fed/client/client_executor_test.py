@@ -1489,6 +1489,28 @@ def test_wait_child_process_retires_attempt_marker_after_durable_stage(tmp_path,
     assert ("job-1" in job_executor._cpu_seen_job_launches) is keep_history
 
 
+def test_completion_hook_can_move_workspace_without_losing_resource_report(tmp_path):
+    client = MagicMock(client_name="site-1")
+    executor = JobExecutor(client, tmp_path / "startup")
+    executor.stop_resource_delivery()
+    process = MagicMock()
+    process.poll.return_value = JobReturnCode.SUCCESS
+    executor.run_processes = {"job-1": {RunProcessKey.JOB_HANDLE: process, _RESTART_KEY: _resource_restart()}}
+    run_dir = tmp_path / "job-1"
+    run_dir.mkdir()
+    handoff = _participant_summary()
+    handoff["resource_utilization"]["cpu_consumed"] = {"cpu_seconds": 4}
+    write_terminal_handoff(run_dir, handoff, launch_generation="test-launch")
+    fl_ctx = MagicMock()
+    archived_run = tmp_path / "archived"
+    fl_ctx.get_engine.return_value.fire_event.side_effect = lambda *_: run_dir.rename(archived_run)
+
+    executor._wait_child_process_finish(client, "job-1", None, None, MagicMock(), str(tmp_path), fl_ctx)
+
+    assert archived_run.is_dir()
+    assert _queued_report(tmp_path)["resource_utilization"]["cpu_consumed"] == {"cpu_seconds": 4}
+
+
 @pytest.mark.parametrize("status,retired", [("server_error", False), ("duplicate", True), ("too_large", True)])
 def test_retry_upload_has_no_client_outcome(status, retired):
     client = MagicMock()
@@ -1789,7 +1811,7 @@ def test_wait_child_process_releases_before_handoff_and_terminal_request(return_
             fl_ctx=fl_ctx,
         )
 
-    assert order == ["wait", "free", "send", "completed", "handoff", "stage", "retire"]
+    assert order == ["wait", "free", "send", "handoff", "completed", "stage", "retire"]
     resource_manager.free_resources.assert_called_once_with(
         resources={"gpu": [0]}, token="token-1", fl_ctx=client.engine.new_context.return_value
     )
