@@ -760,16 +760,39 @@ def test_send_reply_reports_comm_error_when_server_transit_path_is_unreachable()
 
 
 @pytest.mark.parametrize(
-    "security,backbone_ready,next_hop",
-    [("tls", True, "server"), ("tls", False, None), ("mtls", True, "site-1.job-a")],
+    "security,backbone_ready,apply_filters,next_hop",
+    [
+        ("tls", True, True, "server"),
+        ("tls", True, False, "server"),
+        ("tls", False, True, None),
+        ("mtls", True, True, "site-1.job-a"),
+    ],
 )
-def test_server_job_routes_certificate_replies_on_trusted_connections(security, backbone_ready, next_hop):
+def test_server_job_routes_certificate_replies_on_trusted_connections(
+    security, backbone_ready, apply_filters, next_hop
+):
     cell = _cell("server.job-a")
     cell.received_msg_counter_pool = MagicMock()
     cell.communicator = MagicMock()
     cell._send_to_endpoint = MagicMock(return_value="")
     cell.bb_int_connector = SimpleNamespace(handle="configured-backbone")
     cell.agents["server"] = SimpleNamespace(endpoint=Endpoint("server"))
+    cell.out_reply_filter_reg = Registry()
+    credentials = {
+        CellMessageHeaderKeys.CLIENT_NAME: AUTH_CLIENT_NAME_FOR_SJ,
+        CellMessageHeaderKeys.TOKEN: "test-job-token",
+        CellMessageHeaderKeys.TOKEN_SIGNATURE: "test-job-signature",
+        CellMessageHeaderKeys.SSID: "test-session",
+    }
+    cell.add_outgoing_reply_filter(
+        "*",
+        "*",
+        add_server_path_reply_authentication_headers,
+        client_name=credentials[CellMessageHeaderKeys.CLIENT_NAME],
+        auth_token=credentials[CellMessageHeaderKeys.TOKEN],
+        token_signature=credentials[CellMessageHeaderKeys.TOKEN_SIGNATURE],
+        ssid=credentials[CellMessageHeaderKeys.SSID],
+    )
     connector = SimpleNamespace(mode=Mode.PASSIVE, params={"scheme": "stcp", "connection_security": security})
     cell.communicator.conn_manager.get_connections.return_value = [
         SimpleNamespace(conn=SimpleNamespace(connector=connector))
@@ -778,19 +801,24 @@ def test_server_job_routes_certificate_replies_on_trusted_connections(security, 
     peer = Endpoint("site-1.job-a")
     reply = Message(
         headers={
+            MessageHeaderKey.ORIGIN: cell.get_fqcn(),
             MessageHeaderKey.DESTINATION: peer.name,
             MessageHeaderKey.TO_CELL: peer.name,
             MessageHeaderKey.MSG_TYPE: MessageType.REPLY,
         }
     )
 
-    result = cell._send_reply(reply, peer, apply_filters=False)
+    result = cell._send_reply(reply, peer, apply_filters=apply_filters)
 
     if next_hop:
         assert result == ""
         assert cell._send_to_endpoint.call_args.args[0].name == next_hop
         assert reply.get_header(MessageHeaderKey.TO_CELL) == next_hop
         assert reply.get_header(MessageHeaderKey.DESTINATION) == peer.name
+        if next_hop == "server" and apply_filters:
+            assert {key: reply.get_header(key) for key in credentials} == credentials
+        else:
+            assert all(reply.get_header(key) is None for key in credentials)
     else:
         assert result == ReturnCode.COMM_ERROR
         cell._send_to_endpoint.assert_not_called()

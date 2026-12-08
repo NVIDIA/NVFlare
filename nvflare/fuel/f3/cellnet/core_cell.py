@@ -2382,26 +2382,35 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             self._process_reply(origin, message, msg_type)
 
     def _send_reply(self, reply: Message, endpoint: Endpoint, *, apply_filters=True) -> str:
-        if apply_filters:
-            reply = self._filter_outgoing_reply(reply)
-        server_transit = reply.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False)
-        if server_transit or self._server_job_needs_backbone(endpoint):
-            destination = reply.get_header(MessageHeaderKey.DESTINATION)
-            if server_transit:
-                err, transit_ep = self._find_endpoint(destination, reply)
-            else:
-                transit_ep = self._find_server_job_backbone()
-                err = ReturnCode.TARGET_UNREACHABLE
-            if not transit_ep:
-                self.log_error(f"cannot route reply to '{destination}': {err}", reply)
-                self.received_msg_counter_pool.increment(
-                    category=self._stats_category(reply), counter_name=ReturnCode.COMM_ERROR
+        # Authentication filters need the actual next hop. Server-job
+        # credentials are attached for the root server, never for a direct peer.
+        if self._server_job_needs_backbone(endpoint):
+            endpoint = self._find_server_job_backbone()
+            if endpoint:
+                reply.add_headers(
+                    {MessageHeaderKey.FROM_CELL: self.my_info.fqcn, MessageHeaderKey.TO_CELL: endpoint.name}
                 )
-                return ReturnCode.COMM_ERROR
-            endpoint = transit_ep
-            reply.add_headers({MessageHeaderKey.FROM_CELL: self.my_info.fqcn, MessageHeaderKey.TO_CELL: endpoint.name})
+        if apply_filters and endpoint:
+            reply = self._filter_outgoing_reply(reply)
+
+        err = ReturnCode.TARGET_UNREACHABLE
+        backbone_selected = endpoint and self._is_server_job and endpoint.name == FQCN.ROOT_SERVER
+        if endpoint and not backbone_selected and reply.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False):
+            destination = reply.get_header(MessageHeaderKey.DESTINATION)
+            err, endpoint = self._find_endpoint(destination, reply)
+            if endpoint:
+                reply.add_headers(
+                    {MessageHeaderKey.FROM_CELL: self.my_info.fqcn, MessageHeaderKey.TO_CELL: endpoint.name}
+                )
+        if not endpoint:
+            destination = reply.get_header(MessageHeaderKey.DESTINATION)
+            self.log_error(f"cannot route reply to '{destination}': {err}", reply)
+            self.received_msg_counter_pool.increment(
+                category=self._stats_category(reply), counter_name=ReturnCode.COMM_ERROR
+            )
+            return ReturnCode.COMM_ERROR
+
         self.logger.debug(f"{self.my_info.fqcn}: sending reply back to {endpoint.name}")
-        self.logger.debug(f"Reply message: {reply.headers}")
         err = self._send_to_endpoint(endpoint, reply)
         if err:
             self.log_error(f"error sending reply back to {endpoint.name}: {err}", reply)
