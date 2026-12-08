@@ -60,29 +60,21 @@ argument name and semantics:
 - When the source has no file or directory argument, generate no path-specific
   option, helper call, or Recipe argument.
 
-For example, if source inspection finds a local `dataset_path` argument, adapt
-the maintained Hugging Face `job.py` asset without renaming it:
-
-```python
-parser.add_argument("--dataset_path", type=Path, default=DEFAULT_DATASET_PATH)
-source_root = SOURCE_DIR  # Only when generated job.py is colocated with the source.
-dataset_path = resolve_source_local_path(args.dataset_path, source_root=source_root)
-
-recipe = build_recipe(
-    ...,
-    dataset_path=dataset_path,
-)
-```
+If source inspection finds a local `dataset_path` argument, add
+`--dataset_path` to the generated job, preserving whether it is required and
+any source default. Resolve the parsed value with `resolve_source_local_path()`
+from the [Hugging Face job template](../../nvflare-convert-huggingface/assets/job.py).
 
 For a read-only source root and a separate generated directory, expose or
 otherwise preserve the inspected absolute source root in `job.py` and pass it as
 `source_root`. Do not silently default it to the directory containing the
 generated `job.py`.
 
-Pass the resolved value through `train_args`; the client must consume it
-unchanged. Do not reinterpret it relative to packaged `client.py`, the export
-directory, or the simulator process working directory. Validate relative-path
-conversions from a fresh caller working directory outside the source project.
+Pass the resolved path in `train_args` under the source's argument name, such
+as `--dataset_path`. The client must consume it unchanged. Do not reinterpret
+it relative to packaged `client.py`, the export directory, or the simulator
+process working directory. Validate relative-path conversions from a fresh
+caller working directory outside the source project.
 
 When `per_site_config` supplies `train_args`, each site value completely
 replaces recipe-level `train_args`; it is not a fragment to merge. Compose the

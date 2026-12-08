@@ -14,6 +14,8 @@ The manual `flare.send` snippet below applies only to plain PyTorch, where
 client code builds the payload itself:
 
 ```python
+# Plain PyTorch client payload for one federated round.
+# The job recipe configures server-side aggregation. This send supplies the round weight.
 params = {k: v.detach().cpu() for k, v in model.state_dict().items()}
 assert all(isinstance(v, torch.Tensor) for v in params.values())
 flare.send(
