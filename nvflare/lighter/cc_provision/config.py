@@ -25,6 +25,7 @@ from types import MappingProxyType
 from typing import Any, Dict, Iterable, Mapping
 from urllib.parse import urlsplit
 
+from nvflare.app_opt.confidential_computing.az_cvm_authorizer import validate_expected_host_data
 from nvflare.app_opt.confidential_computing.coco_authorizer import CoCoAuthorizer
 from nvflare.app_opt.confidential_computing.trustee_claims import normalize_cpu_tee
 from nvflare.lighter import utils
@@ -608,7 +609,7 @@ def _validate_mode(mode, value, cpu, gpu, config_path, project_config):
         return settings
     settings = _exact(
         value,
-        {"deployment_target", "cce_policy_file", "startup_kit_signing_key_file"},
+        {"deployment_target", "cce_policy_file", "startup_kit_signing_key_file", "expected_host_data"},
         "azure_cc",
         required=("deployment_target",),
     )
@@ -617,10 +618,16 @@ def _validate_mode(mode, value, cpu, gpu, config_path, project_config):
     if cpu is not CPUTEE.AMD_SEV_SNP or gpu is not GPUTEE.NONE:
         raise ValueError("azure_cc currently supports only cpu_tee: amd_sev_snp with gpu_tee: none")
     if settings["deployment_target"] == "confidential_container":
+        if "expected_host_data" in settings:
+            raise ValueError("azure_cc.expected_host_data is only valid for confidential_vm")
         for field in ("cce_policy_file", "startup_kit_signing_key_file"):
             if field not in settings:
                 raise ValueError(f"azure_cc.{field} is required for confidential_container")
             settings[field] = _path(config_path, settings[field], f"azure_cc.{field}")
-    elif set(settings) != {"deployment_target"}:
-        raise ValueError("azure_cc policy and startup-kit signing files are only valid for confidential_container")
+    else:
+        if {"cce_policy_file", "startup_kit_signing_key_file"} & settings.keys():
+            raise ValueError("azure_cc policy and startup-kit signing files are only valid for confidential_container")
+        if "expected_host_data" not in settings:
+            raise ValueError("azure_cc.expected_host_data is required for confidential_vm")
+        validate_expected_host_data(settings["expected_host_data"])
     return settings
