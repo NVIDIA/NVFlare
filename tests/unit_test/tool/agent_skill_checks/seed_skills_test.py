@@ -512,7 +512,14 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     assert "rerun that same target" in normalized_skill
     assert "Change targets only when evidence shows the original target" in normalized_skill
     assert "Keep cleanup, export, and simulation as separate tool calls" in normalized_skill
-    assert "will not reach a download helper or its imports" in normalized_skill
+    assert (
+        "required local data exists and the selected client and validation paths omit the download helper "
+        "and its imports" in normalized_skill
+    )
+    assert (
+        "If reused code imports the helper or a download-only dependency, or the local-data path is unclear, "
+        "include those dependencies in the install review" in normalized_skill
+    )
     for reference_text in (normalized_conversion, normalized_lightning_validation):
         assert "select exactly one final" in reference_text.lower()
         assert "`python job.py`" in reference_text
