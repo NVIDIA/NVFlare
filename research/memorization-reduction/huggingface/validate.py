@@ -82,6 +82,48 @@ def independent_audit(module, reference, tokenizer, cohorts, device):
     }
 
 
+def gradient_parity(module, tokens, reference, independent_reference, resources):
+    """Check all gradients, including when the real reference activates no penalty."""
+    device = tokens["input_ids"].device
+    trap = PTTRAPLoss(weight=4.0, threshold=0.0)
+    with measurement(resources.setdefault("sdk_loss_backward", {}), device):
+        module.zero_grad(set_to_none=True)
+        target, mask = causal_token_log_probs(logits(module, tokens), tokens["labels"])
+        active = ((target > reference) & mask).sum().item()
+        sdk_penalty = trap(target, reference, mask)
+        sdk_loss = -target[mask].mean() + sdk_penalty
+        sdk_loss.backward()
+    gradients = {k: p.grad.detach().cpu().clone() for k, p in module.named_parameters() if p.grad is not None}
+    with measurement(resources.setdefault("independent_loss_backward", {}), device):
+        module.zero_grad(set_to_none=True)
+        manual, manual_mask = independent_tokens(logits(module, tokens), tokens["labels"])
+        manual_penalty = (
+            4.0
+            * torch.maximum(
+                manual[manual_mask] - independent_reference[manual_mask], torch.zeros_like(manual[manual_mask])
+            ).mean()
+        )
+        manual_loss = -manual[manual_mask].mean() + manual_penalty
+        manual_loss.backward()
+    torch.testing.assert_close(sdk_loss, manual_loss, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(sdk_penalty, manual_penalty, atol=1e-6, rtol=1e-6)
+    error = 0.0
+    for name, parameter in module.named_parameters():
+        if parameter.requires_grad:
+            assert parameter.grad is not None and name in gradients, name
+            actual = parameter.grad.detach().cpu()
+            torch.testing.assert_close(gradients[name], actual, atol=1e-6, rtol=1e-4)
+            error = max(error, (gradients[name] - actual).abs().max().item())
+    return {
+        "loss_abs_error": abs(sdk_loss.item() - manual_loss.item()),
+        "gradient_max_abs_error": error,
+        "gradient_tensors": len(gradients),
+        "active_trap_tokens": active,
+        "valid_tokens": mask.sum().item(),
+        "trap_penalty": sdk_penalty.item(),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
@@ -110,37 +152,24 @@ def main():
         ref_manual, manual_mask = independent_tokens(logits(reference.model, tokens), tokens["labels"])
     torch.testing.assert_close(ref, ref_manual, atol=1e-5, rtol=1e-6)
     assert torch.equal(mask, manual_mask)
-    trap = PTTRAPLoss(weight=4.0, threshold=0.0)
-    with measurement(resources.setdefault("sdk_loss_backward", {}), device):
-        module.zero_grad(set_to_none=True)
-        target, mask = causal_token_log_probs(logits(module, tokens), tokens["labels"])
-        active = ((target > ref) & mask).sum().item()
-        assert active > 0, "Parity must exercise a nonzero TRAP penalty"
-        sdk_penalty = trap(target, ref, mask)
-        sdk_loss = -target[mask].mean() + sdk_penalty
-        sdk_loss.backward()
-    gradients = {k: p.grad.detach().cpu().clone() for k, p in module.named_parameters() if p.grad is not None}
-    with measurement(resources.setdefault("independent_loss_backward", {}), device):
-        module.zero_grad(set_to_none=True)
-        manual, manual_mask = independent_tokens(logits(module, tokens), tokens["labels"])
-        manual_penalty = (
-            4.0
-            * torch.maximum(manual[manual_mask] - ref_manual[manual_mask], torch.zeros_like(manual[manual_mask])).mean()
+    cases = {
+        "frozen_reference": gradient_parity(
+            module, tokens, ref, ref_manual, resources.setdefault("frozen_reference", {})
         )
-        manual_loss = -manual[manual_mask].mean() + manual_penalty
-        manual_loss.backward()
-    torch.testing.assert_close(sdk_loss, manual_loss, atol=1e-6, rtol=1e-6)
-    torch.testing.assert_close(sdk_penalty, manual_penalty, atol=1e-6, rtol=1e-6)
-    gradient_error = 0.0
-    for name, parameter in module.named_parameters():
-        if parameter.grad is not None:
-            actual = parameter.grad.detach().cpu()
-            torch.testing.assert_close(gradients[name], actual, atol=1e-6, rtol=1e-4)
-            gradient_error = max(gradient_error, (gradients[name] - actual).abs().max().item())
+    }
+    # The real reference may outperform initialization on every token. Still test
+    # the active branch using detached diagnostic scores exactly 0.25 below the
+    # target. This fixture never changes reference checkpoints or training runs.
+    with torch.no_grad():
+        target, _ = causal_token_log_probs(logits(module, tokens), tokens["labels"])
+        diagnostic_reference = target - 0.25
+    cases["positive_gap_fixture"] = gradient_parity(
+        module, tokens, diagnostic_reference, diagnostic_reference, resources.setdefault("positive_gap_fixture", {})
+    )
+    assert cases["positive_gap_fixture"]["active_trap_tokens"] == cases["positive_gap_fixture"]["valid_tokens"]
     # A single bounded update creates a nontrivial candidate for the audit comparisons.
     torch.optim.SGD(module.parameters(), lr=0.001).step()
     module.zero_grad(set_to_none=True)
-    del gradients
     candidate = {k: v.detach().cpu().clone() for k, v in module.state_dict().items()}
     context = FLContextManager(
         engine=EvaluationWorkspace(str(output)), identity_name="site-1", job_id="sdk-parity"
@@ -221,14 +250,15 @@ def main():
                 "audit_atol": 1e-6,
             },
             "reference_max_abs_error": (ref - ref_manual).abs().max().item(),
-            "loss_abs_error": abs(sdk_loss.item() - manual_loss.item()),
-            "gradient_max_abs_error": gradient_error,
+            "loss_abs_error": max(case["loss_abs_error"] for case in cases.values()),
+            "gradient_max_abs_error": max(case["gradient_max_abs_error"] for case in cases.values()),
             "gradient_tensors": sum(p.requires_grad for p in module.parameters()),
-            "active_trap_tokens": active,
+            "active_trap_tokens": cases["frozen_reference"]["active_trap_tokens"],
             "valid_tokens": mask.sum().item(),
             "input_shape": list(tokens["input_ids"].shape),
             "tf32_matmul": torch.backends.cuda.matmul.allow_tf32,
-            "trap_penalty": sdk_penalty.item(),
+            "trap_penalty": cases["frozen_reference"]["trap_penalty"],
+            "gradient_cases": cases,
             "full_state_bytes": sum(v.numel() * v.element_size() for v in baseline.values()),
             "audit_metrics": report["metrics"],
             "audit_sample_counts": report["sample_counts"],

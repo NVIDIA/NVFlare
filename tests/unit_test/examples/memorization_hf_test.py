@@ -330,3 +330,40 @@ def test_controller_export_keeps_selection_and_round_settings(tmp_path):
     assert restored.num_clients == 2 and restored.num_rounds == 40
     assert restored.stop_cond == "ce < 0" and restored.patience == 3
     assert restored.assets_dir == "/assets" and restored.output_dir == "/output"
+
+
+def test_final_evaluation_represents_selected_initialization_without_negative_round():
+    subject = load("evaluate")
+    assert subject.checkpoint_model({"weight": 1}, 0).current_round is None
+    assert subject.checkpoint_model({"weight": 1}, 1).current_round == 0
+    with pytest.raises(ValueError):
+        subject.checkpoint_model({"weight": 1}, -1)
+
+
+def test_gradient_parity_checks_inactive_real_reference_and_positive_fixture():
+    torch = pytest.importorskip("torch")
+    subject = load("validate")
+
+    class TinyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(4, 4)
+
+        def forward(self, input_ids, **kwargs):
+            return SimpleNamespace(logits=self.embedding(input_ids))
+
+    module = TinyModel()
+    tokens = {
+        "input_ids": torch.tensor([[1, 2, 3]]),
+        "labels": torch.tensor([[-100, 2, 3]]),
+        "attention_mask": torch.ones((1, 3), dtype=torch.long),
+    }
+    inactive = torch.zeros((1, 2))
+    result = subject.gradient_parity(module, tokens, inactive, inactive, {})
+    assert result["active_trap_tokens"] == 0 and result["trap_penalty"] == 0
+    with torch.no_grad():
+        values, _ = subject.independent_tokens(module(**tokens).logits, tokens["labels"])
+    fixture = values - 0.25
+    result = subject.gradient_parity(module, tokens, fixture, fixture, {})
+    assert result["active_trap_tokens"] == result["valid_tokens"] == 2
+    assert result["gradient_tensors"] == 1 and result["trap_penalty"] == pytest.approx(1.0)

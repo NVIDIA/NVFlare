@@ -28,7 +28,7 @@ workflows exercise ClientRunner baseline pairing.
 
 ## Twenty-round README walkthrough on H100 (December 7, 2026)
 
-The default [walkthrough](README.md#run) was validated at
+The earlier random-code-only walkthrough was validated at
 [`9020b72f8`](https://github.com/holgerroth/NVFlare/commit/9020b72f8b230294bbc630cd495c1ec3ac4a8432).
 It compares fixed TRAP weights **0, 0.5 and 2**, each for 20 rounds with two clients,
 seed 17 and the same prepared initialization, reference and synthetic cohorts.
@@ -37,9 +37,9 @@ checkpoints and all round audits are retained. The earlier two-round results
 motivated this development example on the same cohorts; it is not independent
 confirmatory efficacy evidence or a tuned operating-point recommendation.
 
-The [README figures and result table](README.md#reading-the-matched-comparison),
-[123 aggregate rows](figures/audit-example.csv) and
-[validation receipt](figures/audit-example-validation.json) report the outcome.
+The [historical figures and result table](figures/random-code-20round/README-historical.md#reading-the-matched-comparison),
+[123 aggregate rows](figures/random-code-20round/audit-example.csv) and
+[validation receipt](figures/random-code-20round/audit-example-validation.json) report the outcome.
 The receipt includes exact source/input hashes, final checkpoint/report hashes,
 package versions, all final metrics, phase resources and published artifact hashes.
 
@@ -99,7 +99,7 @@ The [receipt](figures/smoke-2round/audit-example-validation.json) records source
 runtime versions; [all ten aggregate rows](figures/smoke-2round/audit-example.csv) retain source
 report hashes and both final checkpoint hashes. The
 [two-round figure](figures/smoke-2round/audit-example.png) is preserved separately
-from the longer default demonstration.
+from the later 20-round random-code demonstration.
 
 - **71 focused tests passed, zero skips**, including both CUDA tests.
 - Reference scores, loss and all 76 gradient tensors matched independent
@@ -251,7 +251,7 @@ audit and export are outside that number. First-call initialization, warmed kern
 and concurrent client work differ across phases: these times do not support a
 causal percentage-slowdown claim against CE-only training.
 
-For this exact starter, an initial admission budget to **re-test** is a dedicated
+For the historical two-round random-code starter, an initial admission budget to **re-test** is a dedicated
 GPU slot with at least 12 GiB available and 24 GiB host memory for the container.
 That provides headroom over the observed workload; a smaller GPU was not validated.
 Do not extrapolate it to longer contexts, larger vocabularies/models, mixed
@@ -262,13 +262,13 @@ copies, allocator reservations and runtime contexts in the budget.
 
 A requested **one-microsecond** audit deadline took **2.019 s** to raise
 `TimeoutError`, because construction/reference setup is cooperative and not
-preemptible. The normal 120-second deadline is not a hard wall-time or memory bound.
+preemptible. That revision’s normal 120-second deadline is not a hard wall-time or memory bound.
 Hard limits require a supervised worker/process and cleanup policy. Audit failures
 still permit normal model transmission; release approval needs separate enforcement.
 
 ## Coverage and deployment acceptance
 
-Use the [coverage and complete-state contract](README.md#complete-state-and-adapter-only-updates)
+Use the [coverage and complete-state contract](README.md#integrating-the-audit-tools)
 before adapting this example. In particular:
 
 1. Provision the exact reference, tokenizer and task cohorts at each site, and bind

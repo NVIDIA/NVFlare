@@ -118,7 +118,7 @@ def collect(runs):
             or final.get("stage") != "global_model"
             or final.get("cohort") != "final"
             or final.get("selected_epoch") != selection["epoch"]
-            or final.get("round") != selection["epoch"] - 1
+            or final.get("round") != (selection["epoch"] - 1 if selection["epoch"] else None)
             or final.get("checkpoint_sha256") != selection["checkpoint_sha256"]
             or any(
                 final.get("sample_counts", {}).get(key) != {"members": 10, "nonmembers": 200}
@@ -145,7 +145,7 @@ def collect(runs):
                     "trap_weight": weight,
                     "stage": report["stage"],
                     "site": report["site"],
-                    "round": report["round"],
+                    "round": report["round"] if report["round"] is not None else "",
                     "completed_rounds": rounds,
                     "selected_epoch": selection["epoch"],
                     **report["sample_counts"]["likelihood"],

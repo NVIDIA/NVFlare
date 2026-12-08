@@ -170,3 +170,19 @@ cooperative, checked between batches, and do not interrupt an in-flight CUDA cal
 Budget for snapshots, reconstructed models and the frozen reference in addition to
 training. The scorer's optional cache is keyed by batch and is unbounded; this
 walkthrough leaves that cache disabled.
+
+## Adapt to your task
+
+| Replace | Entry point | Keep explicit |
+| --- | --- | --- |
+| Synthetic records and cohorts | `dossier_data.py` | Disjoint reference, validation and final cohorts; which members local audits may use |
+| Tokenization and architecture | `hf_model.py` | Completion masking, complete state and tokenizer/scoring identity |
+| Reference preparation | `prepare.py` | Training data authorization, checkpoint selection and immutable file hashes |
+| Local objective and optimizer | `training.py`, `client.py` | Persistent optimizer semantics, TRAP weight and training budget |
+| Global selection | `workflow.py` | Validation of the actual aggregate; keep final audit data out of selection |
+| Utility and membership evaluation | `evaluate.py`, `DossierAuditor` | Task-appropriate generated outputs, attacks, denominators and resource budgets |
+| Coverage and result acceptance | `check_coverage.py`, `compare.py` | Expected site/round schedule, unsupported outcomes and evidence bindings |
+
+Start with the fixed walkthrough before replacing these pieces. A successful run
+shows that the integration works; a useful operating point must be evaluated for
+your own task, reference, cohorts and deployment constraints.

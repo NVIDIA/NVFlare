@@ -72,6 +72,13 @@ def generate(module, rows, tokenizer, device):
     return predictions
 
 
+def checkpoint_model(state, selected_epoch):
+    """Initialization has no training-round identity; selected_epoch remains explicit in the report."""
+    if type(selected_epoch) is not int or selected_epoch < 0:
+        raise ValueError("Selected epoch must be a nonnegative integer")
+    return FLModel(params=state, current_round=selected_epoch - 1 if selected_epoch else None)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
@@ -98,10 +105,10 @@ def main():
     ).new_context()
     context.set_prop(FLContextKey.TASK_ID, "final-checkpoint", private=True, sticky=False)
     auditor = DossierAuditor(args.assets, cohort="final", evidence_dir=str(output / "evidence"))
-    report = auditor.audit(FLModel(params=state, current_round=selection["epoch"] - 1), None, context)
+    report = auditor.audit(checkpoint_model(state, selection["epoch"]), None, context)
     report.update(
         status="completed",
-        round=selection["epoch"] - 1,
+        round=selection["epoch"] - 1 if selection["epoch"] else None,
         checkpoint_sha256=sha256(checkpoint_path),
         selected_epoch=selection["epoch"],
         cohort="final",
