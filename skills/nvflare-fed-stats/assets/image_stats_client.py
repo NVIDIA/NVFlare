@@ -71,7 +71,10 @@ class ImageIntensityStatistics(Statistics):
         def raise_walk_error(error: OSError) -> None:
             raise error
 
-        # Match the inspector's recursive discovery without following links.
+        # ADAPTATION POINT: use the recursive walk for folder layouts.
+        # For a datalist designated by the user for layout, replace discovery
+        # with the selected regular files within the site's directory and
+        # exclude symlink files and directories, as in the folder walk.
         # An enumeration error means the site inventory is incomplete.
         image_paths = []
         for directory, _, file_names in os.walk(site_dir, onerror=raise_walk_error, followlinks=False):
