@@ -81,10 +81,12 @@ distribution; handle conversion later as a separate request.
    Hugging Face Trainer owners, stop and hand off before editing.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md`
    before any Python command imports user, Lightning, NVFLARE, or declared dependencies.
-   Statically review the source entry point and reused modules. Exclude download-only dependencies
-   only if the required local data exists and those files omit the download helper and its imports.
-   If reused code imports the helper or a download-only dependency, or the local-data path is unclear,
-   include those dependencies in the install review. Probe only modules used by the reviewed paths.
+   Statically trace the source execution path through the entry point and reused modules using
+   the data location and settings known from the request and inspection. Skip installing or probing
+   a download-only package only when the required local data exists and the selected path cannot
+   import or use the package, including at module load. An import confined to a skipped download
+   branch qualifies. Include the package in the install review if it can be reached or if the path
+   or reachability is unclear. Probe only modules used by the reviewed paths.
    Keep optional probes separate and exit-zero when unavailable.
 4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
    construction, callbacks, checkpointing, `validation_step`/`test_step` and
@@ -128,10 +130,9 @@ distribution; handle conversion later as a separate request.
    - for a requested exported/deployable artifact, export first and run only the exported folder with
      the simulator CLI; do not first run `python job.py`.
 
-   Before preflight or execution, statically recheck dependencies for the generated client and target.
-   Skip installing or probing download-only dependencies only if the required local data exists and
-   the selected client and validation paths omit the download helper and its imports. If either changes,
-   recheck it and apply step 3's ordering to newly applicable requirements before execution.
+   Before preflight or execution, reapply step 3's dependency review to the generated client and
+   selected validation target. Repeat the review if either changes, and follow the same install
+   ordering and approval rules for newly applicable requirements before executing the affected path.
    If the selected full-run target fails, diagnose it, apply a scoped fix, and rerun that same target.
    Change targets only when evidence shows the original target does not represent the requested artifact,
    and record that reason. Export inspection belongs only to the exported path. Keep cleanup, export, and
