@@ -2384,11 +2384,16 @@ class CoreCell(MessageReceiver, EndpointMonitor):
     def _send_reply(self, reply: Message, endpoint: Endpoint, *, apply_filters=True) -> str:
         if apply_filters:
             reply = self._filter_outgoing_reply(reply)
-        if reply.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False):
+        server_transit = reply.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False)
+        if server_transit or self._server_job_needs_backbone(endpoint):
             destination = reply.get_header(MessageHeaderKey.DESTINATION)
-            err, transit_ep = self._find_endpoint(destination, reply)
+            if server_transit:
+                err, transit_ep = self._find_endpoint(destination, reply)
+            else:
+                transit_ep = self._find_server_job_backbone()
+                err = ReturnCode.TARGET_UNREACHABLE
             if not transit_ep:
-                self.log_error(f"cannot send server-transit reply to '{destination}': {err}", reply)
+                self.log_error(f"cannot route reply to '{destination}': {err}", reply)
                 self.received_msg_counter_pool.increment(
                     category=self._stats_category(reply), counter_name=ReturnCode.COMM_ERROR
                 )

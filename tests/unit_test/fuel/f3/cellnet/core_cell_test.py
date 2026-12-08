@@ -759,6 +759,43 @@ def test_send_reply_reports_comm_error_when_server_transit_path_is_unreachable()
     cell._send_to_endpoint.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "security,backbone_ready,next_hop",
+    [("tls", True, "server"), ("tls", False, None), ("mtls", True, "site-1.job-a")],
+)
+def test_server_job_routes_certificate_replies_on_trusted_connections(security, backbone_ready, next_hop):
+    cell = _cell("server.job-a")
+    cell.received_msg_counter_pool = MagicMock()
+    cell.communicator = MagicMock()
+    cell._send_to_endpoint = MagicMock(return_value="")
+    cell.bb_int_connector = SimpleNamespace(handle="configured-backbone")
+    cell.agents["server"] = SimpleNamespace(endpoint=Endpoint("server"))
+    connector = SimpleNamespace(mode=Mode.PASSIVE, params={"scheme": "stcp", "connection_security": security})
+    cell.communicator.conn_manager.get_connections.return_value = [
+        SimpleNamespace(conn=SimpleNamespace(connector=connector))
+    ]
+    cell.communicator.conn_manager.has_connection_on_connector.return_value = backbone_ready
+    peer = Endpoint("site-1.job-a")
+    reply = Message(
+        headers={
+            MessageHeaderKey.DESTINATION: peer.name,
+            MessageHeaderKey.TO_CELL: peer.name,
+            MessageHeaderKey.MSG_TYPE: MessageType.REPLY,
+        }
+    )
+
+    result = cell._send_reply(reply, peer, apply_filters=False)
+
+    if next_hop:
+        assert result == ""
+        assert cell._send_to_endpoint.call_args.args[0].name == next_hop
+        assert reply.get_header(MessageHeaderKey.TO_CELL) == next_hop
+        assert reply.get_header(MessageHeaderKey.DESTINATION) == peer.name
+    else:
+        assert result == ReturnCode.COMM_ERROR
+        cell._send_to_endpoint.assert_not_called()
+
+
 def test_server_transit_request_does_not_advertise_ad_hoc_connector():
     cell = _cell("site-1")
     cell.out_req_filter_reg = Registry()
