@@ -298,6 +298,7 @@ class WorkerBootstrap:
     max_payload_bytes: int | None = None
     cell_session: Mapping[str, Any] | None = None
     resource_reporting: bool = False
+    enable_task_input_disk_offload: bool = False
 
     def __post_init__(self):
         if not isinstance(self.identity, TaskAttemptIdentity):
@@ -309,6 +310,8 @@ class WorkerBootstrap:
         _require_payload_limit(self.max_payload_bytes)
         if type(self.resource_reporting) is not bool:
             raise TypeError("resource_reporting must be bool")
+        if type(self.enable_task_input_disk_offload) is not bool:
+            raise TypeError("enable_task_input_disk_offload must be bool")
         if self.cell_session is not None:
             _require_cell_session(self.cell_session)
         if not isinstance(self.executor, Mapping):
@@ -348,6 +351,7 @@ class WorkerBootstrap:
             "max_payload_bytes": self.max_payload_bytes,
             "cell_session": _thaw_json(self.cell_session),
             "resource_reporting": self.resource_reporting,
+            **({"enable_task_input_disk_offload": True} if self.enable_task_input_disk_offload else {}),
         }
 
     @classmethod
@@ -355,7 +359,14 @@ class WorkerBootstrap:
         if not isinstance(value, Mapping):
             raise TypeError("worker bootstrap must be a mapping")
         required = {"schema_version", "identity", "artifact_root", "workspace_root", "executor"}
-        optional = {"components", "context_properties", "max_payload_bytes", "cell_session", "resource_reporting"}
+        optional = {
+            "components",
+            "context_properties",
+            "max_payload_bytes",
+            "cell_session",
+            "resource_reporting",
+            "enable_task_input_disk_offload",
+        }
         if not required.issubset(value) or set(value) - required - optional:
             raise ValueError("worker bootstrap has missing or unknown fields")
         context = value.get("context_properties", {})
@@ -372,6 +383,7 @@ class WorkerBootstrap:
             max_payload_bytes=value.get("max_payload_bytes"),
             cell_session=value.get("cell_session"),
             resource_reporting=value.get("resource_reporting", False),
+            enable_task_input_disk_offload=value.get("enable_task_input_disk_offload", False),
         )
 
 

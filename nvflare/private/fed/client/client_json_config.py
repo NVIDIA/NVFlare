@@ -218,6 +218,7 @@ class ClientJsonConfigurator(FedJsonConfigurator):
                     worker_timeout=plan.worker_timeout,
                     result_wait_timeout=plan.result_wait_timeout,
                     enable_task_result_disk_offload=self.task_execution.enable_task_result_disk_offload,
+                    enable_task_input_disk_offload=self.task_execution.enable_task_input_disk_offload,
                 )
                 self.current_exe.executor = adapter
                 self.handlers.append(adapter)

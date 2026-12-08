@@ -144,6 +144,50 @@ handle evaluation-only tasks. Cross-site evaluation that asks clients to submit
 their previous local models is unsupported with task lifetime; use job lifetime
 for that workflow. See :ref:`recipe_api` for evaluation helpers.
 
+.. _task_worker_input_offload:
+
+Disk-backed Task Worker Inputs
+------------------------------
+
+Workers receive ordinary PyTorch tensors by default. A script that processes
+one tensor at a time can keep the worker's inputs on disk. This option requires
+a task-lifetime Client API executor with native PyTorch exchange on both ends
+and full-weight results. For PyTorch FedAvg, select
+``server_expected_format=ExchangeFormat.PYTORCH`` and keep
+``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
+
+.. code-block:: python
+
+    recipe.add_client_config({"enable_task_input_disk_offload": True})
+
+The equivalent top-level client JSON field is
+``"enable_task_input_disk_offload": true``. It defaults to ``false`` and requires
+task lifetime. Upgrade the Client Parent, Client Job, and workers to a release
+with this option before enabling it. Format conversion and automatic parameter
+differences require concrete tensors. With this option enabled,
+``flare.receive().params`` contains verified references for PyTorch tensors.
+Read each tensor with ``materialize()`` when the script needs its values:
+
+.. code-block:: python
+
+    import nvflare.client as flare
+
+    flare.init()
+    model = flare.receive()
+    if model is not None:
+        for name, reference in model.params.items():
+            weight = reference.materialize()
+            # Process this weight before loading the next one.
+            del weight
+
+The reference borrows a file owned by the current task attempt. Use it within
+that task and retain concrete values if the application needs to persist them.
+Existing scripts that call tensor methods directly on ``model.params`` should
+leave this option disabled unless they are adapted to load references. The
+memory trade-off depends on how many tensors the script materializes and keeps
+at once. Client Job input filters and result uploads have separate settings
+and behavior. See :ref:`task_result_callbacks` for disk-backed result uploads.
+
 .. _task_result_callbacks:
 
 Task Result Callbacks
@@ -163,8 +207,9 @@ The equivalent top-level client JSON field is
 ``"enable_task_result_disk_offload": true``. It defaults to ``false`` and is
 independent of server-side ``enable_tensor_disk_offload``. On the optimized path,
 the resident Client Job (CJ) uploads saved tensor bytes and its result callbacks
-receive local file references. Training scripts still use ordinary tensors, and
-the receiver gets the same tensor values, shapes and dtypes.
+receive local file references. The receiver gets the same tensor values, shapes
+and dtypes. Training inputs are configured independently as described in
+:ref:`task_worker_input_offload`.
 
 **Before opting in with custom client components:** if a resident callback reads
 or edits tensor values, add ``requires_materialized_task_result(task_name)`` to

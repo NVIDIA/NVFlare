@@ -975,6 +975,56 @@ def test_task_tensor_result_upload_preserves_local_consumers_and_worker_independ
         adapter.handle_event(EventType.END_RUN, context)
 
 
+def test_lazy_worker_inputs_can_round_trip_through_disk_backed_result_upload(native_task):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load
+
+    from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
+    from nvflare.app_opt.pt.tensor_file_ref import _TensorFileRef
+
+    _, custom, context, policy = native_task
+    register_framework_decomposers("pytorch", "pytorch")
+    script = """
+import nvflare.client as flare
+from nvflare.app_opt.pt.lazy_tensor_dict import _LazyRef
+
+flare.init()
+model = flare.receive()
+weight = model.params["w"]
+assert isinstance(weight, _LazyRef)
+assert weight.get_metadata().shape == (5,)
+flare.send(flare.FLModel(params={"w": weight, "updated": weight.materialize() + 1}))
+"""
+    adapter, _ = _adapter(
+        custom,
+        context,
+        policy,
+        script=script,
+        enable_task_input_disk_offload=True,
+        enable_task_result_disk_offload=True,
+        params_exchange_format="pytorch",
+        server_expected_format="pytorch",
+    )
+    tensor = torch.arange(5.0)
+    data = DXO(DataKind.WEIGHTS, {"w": tensor}).to_shareable()
+    data.set_header(AppConstants.CURRENT_ROUND, 0)
+    try:
+        result = adapter.execute("train", data, context, Signal())
+        output = from_shareable(result).data
+        assert all(isinstance(output[name], _TensorFileRef) for name in ("w", "updated"))
+        sender = TensorDownloadable(output, 1024)
+        try:
+            context.set_prop(FLContextKey.TASK_RESULT, result, private=True, sticky=False)
+            context.set_prop(FLContextKey.TASK_RESULT_RECEIPT, TaskResultReceipt.RECEIVED, private=True, sticky=False)
+            adapter.handle_event(EventType.AFTER_SEND_TASK_RESULT, context)
+            assert torch.equal(load(sender.produce_item(sender.keys.index("w")))["w"], tensor)
+            assert torch.equal(load(sender.produce_item(sender.keys.index("updated")))["updated"], tensor + 1)
+        finally:
+            sender.release()
+    finally:
+        adapter.handle_event(EventType.END_RUN, context)
+
+
 def test_lazy_result_file_count_does_not_exhaust_descriptors(tmp_path):
     pytest.importorskip("resource")
     script = textwrap.dedent(

@@ -345,8 +345,14 @@ lightweight launch identities remain until job shutdown.
 Workers and CJ exchange small FOBS serialization records and checksum-bound files
 on a shared job filesystem. PyTorch tensors use adjacent per-tensor safetensors
 files. Unfiltered CJ input hooks receive local lazy references with metadata and
-byte sizes, rather than tensors supporting arithmetic; workers receive mapped
-tensors. If input filters apply, CJ resolves inputs eagerly before task-data events.
+byte sizes, rather than tensors supporting arithmetic. If input filters apply,
+CJ resolves inputs eagerly before task-data events. Workers receive mapped
+tensors by default. A task-lifetime application that reads its PyTorch inputs
+one tensor at a time can set `enable_task_input_disk_offload: true` in the client
+config for Client API with native PyTorch exchange and full-weight results. The
+worker then receives verified references and can materialize individual
+tensors on demand. These references borrow the attempt's files through worker
+settlement. This option does not alter CJ input filters or result handling.
 CJ returns concrete result tensors by default, preserving existing event callbacks.
 The client application can explicitly set `enable_task_result_disk_offload: true`
 to keep verified local references for result upload. Active result filters still
