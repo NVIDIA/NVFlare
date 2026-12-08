@@ -79,15 +79,13 @@ distribution; handle conversion later as a separate request.
    PyTorch and hand off to `nvflare-convert-pytorch` when no Lightning evidence
    exists. If inspection recommends `nvflare-orient` for active Lightning and
    Hugging Face Trainer owners, stop and hand off before editing.
-3. Apply the dependency-install ordering rule in
-   `../nvflare-shared/references/conversion-common.md` before any Python command
-   imports user, Lightning, NVFLARE, or declared dependencies. Skip installing
-   or probing download-only dependencies only if the required local data exists
-   and the selected client and validation paths omit the download helper and
-   its imports. If reused code imports the helper or a download-only dependency,
-   or the local-data path is unclear, include those dependencies in the install
-   review. Probe only modules used by the selected paths. Keep optional probes
-   separate and exit-zero when unavailable.
+3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md`
+   before any Python command imports user, Lightning, NVFLARE, or declared dependencies.
+   Statically review the source entry point and reused modules. Exclude download-only dependencies
+   only if the required local data exists and those files omit the download helper and its imports.
+   If reused code imports the helper or a download-only dependency, or the local-data path is unclear,
+   include those dependencies in the install review. Probe only modules used by the reviewed paths.
+   Keep optional probes separate and exit-zero when unavailable.
 4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
    construction, callbacks, checkpointing, `validation_step`/`test_step` and
    dataloaders, metrics, logger usage, source partition evidence, distributed
@@ -123,22 +121,23 @@ distribution; handle conversion later as a separate request.
    site-specific data path across recipe-level and per-site values expecting a
    merge.
 8. Immediately after generated files exist and before any preflight, smoke test,
-   cleanup, validation, or execution command, load the two validation references
-   in Standard Path order. Before executing a full run, select and record exactly
-   one final validation target:
-   - for a requested local or first-run simulation without an export claim, run
-     `python job.py` and do not export or run the exported simulator afterward;
-   - for a requested exported/deployable artifact, export first and run only the
-     exported folder with the simulator CLI; do not first run `python job.py`.
-   If the selected full-run target fails, diagnose it, apply a scoped fix, and
-   rerun that same target. Change targets only when evidence shows the original
-   target does not represent the requested artifact, and record that reason.
-   Export inspection belongs only to the exported path. Keep cleanup, export,
-   and simulation as separate tool calls; never combine recursive cleanup with
-   execution. Stop at the first failed validation rung before diagnosing it;
-   do not add speculative recovery probes. Use
-   the environment and permission mechanisms supplied by the agent host; do not
-   inspect or enforce its security boundary.
+   cleanup, validation, or execution command, load the two validation references in Standard Path order.
+   Before preflight, select and record exactly one final validation target:
+   - for a requested local or first-run simulation without an export claim, run `python job.py` and
+     do not export or run the exported simulator afterward;
+   - for a requested exported/deployable artifact, export first and run only the exported folder with
+     the simulator CLI; do not first run `python job.py`.
+
+   Before preflight or execution, statically recheck dependencies for the generated client and target.
+   Skip installing or probing download-only dependencies only if the required local data exists and
+   the selected client and validation paths omit the download helper and its imports. If either changes,
+   recheck it and apply step 3's ordering to newly applicable requirements before execution.
+   If the selected full-run target fails, diagnose it, apply a scoped fix, and rerun that same target.
+   Change targets only when evidence shows the original target does not represent the requested artifact,
+   and record that reason. Export inspection belongs only to the exported path. Keep cleanup, export, and
+   simulation as separate tool calls; never combine recursive cleanup with execution.
+   Stop at the first failed validation rung before diagnosing it; do not add speculative recovery probes.
+   Use the host's environment and permission mechanisms; do not inspect or enforce its security boundary.
 9. Report the recipe, changed files, selected validation target, validation
    status, metrics, and exact artifact paths.
 

@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: "Use only when an NVFLARE skill needs site-data filtering, recipe discovery/setup/run/export, model sends, or a runnable step-weighted aggregator."
+description: "NVFLARE site-data, recipe, and model-exchange guides plus a runnable step-weighted server aggregator template. Use only when a skill directs you."
 license: Apache-2.0
 metadata:
   version: "0.1.0"

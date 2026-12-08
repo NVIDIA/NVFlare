@@ -1,5 +1,5 @@
 ## Description: <br>
-Convert existing Hugging Face Transformers Trainer or TRL SFTTrainer training code into an NVFLARE federated job using flare.patch(trainer), local validation, and job export. <br>
+Guide NVFLARE conversion of Hugging Face Transformers Trainer or TRL SFTTrainer training. Includes a flare.patch(trainer) client template, a server-model template, and a runnable FedAvg job for local simulation and export. A standalone model and dataset snapshot CLI defaults to local paths or cache. With user approval, it can query the Hub anonymously and cache commit-pinned snapshots. Use when the request names Hugging Face or preliminary source inspection identifies one Hugging Face owner. Excludes manual PyTorch, Lightning, inference, deployment, and experiments. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
