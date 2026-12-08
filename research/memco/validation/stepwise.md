@@ -1,6 +1,7 @@
 # A memory from two training traces to one held-out action
 
-Run the [README command](../README.md#run) at seed 41. On November 27, 2026, the two-client NVFlare
+This historical validation used Gripper `prob03` and Blockworld `problem2`, not the current
+single-case `prob12` preset. The command used `--model gpt-4o-mini --seed 41`. On November 27, 2026, the two-client NVFlare
 simulator completed with OpenAI `gpt-4o-mini` (returned `gpt-4o-mini-2024-07-18`), temperature 0,
 on macOS 15.7.7 arm64, CPU; Python 3.11.4, OpenAI SDK 1.109.1, Pyperplan 2.1.
 Live-run NVFlare core: `e17c1edf608744a27e57bb073fc911f2a24e283c` (source checkout).

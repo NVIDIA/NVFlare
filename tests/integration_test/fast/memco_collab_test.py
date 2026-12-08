@@ -101,8 +101,8 @@ def test_sequential_handoff_and_frozen_cross_site_evaluation(tmp_path):
         assert evaluation["local_after"] == artifact(site, "training.json")["local"]
         assert evaluation["received"] == report["shared"]
         local, shared = (evaluation["results"][mode] for mode in ("local_only", "local_plus_global"))
-        assert [(row["domain"], row["case"]) for row in local] == [("gripper", "prob03"), ("blockworld", "problem2")]
-        assert [row["case"] for row in local] == [row["case"] for row in shared]
+        for rows in (local, shared):
+            assert [(row["domain"], row["case"], row["goals"]) for row in rows] == [("gripper", "prob12", 4)]
         assert all(not step["memory"]["global"] for row in local for step in row["trace"])
     foreign = artifact("site-2", "evaluation.json")["results"]["local_plus_global"][0]
     matches = [

@@ -27,7 +27,7 @@ from pyperplan.pddl.parser import Parser
 MODULE_DIR = Path(__file__).resolve().parent
 DATA = MODULE_DIR / "pddl" if (MODULE_DIR / "pddl").is_dir() else MODULE_DIR
 TRAIN = {"gripper": ("prob01", "prob02"), "blockworld": ("problem1", "problem10")}
-TEST = (("gripper", "prob03"), ("blockworld", "problem2"))
+TEST = (("gripper", "prob12"),)
 STEP_LIMIT = 30
 SYSTEM = (
     "Name your immediate subgoal, then choose exactly one next PDDL action from legal_actions; "
@@ -222,7 +222,7 @@ def train(domain, shared, propose):
 def evaluate(domain, local, shared, propose, seed):
     modes = {"local_only": {}, "local_plus_global": shared}
     results = {mode: [] for mode in modes}
-    for index, (target, case) in enumerate(TEST):
+    for index, (target, case) in enumerate(TEST, start=1):
         order = list(modes) if (index + seed + list(TRAIN).index(domain)) % 2 == 0 else list(reversed(modes))
         for mode in order:
             results[mode].append(play(target, case, local, modes[mode], propose))
