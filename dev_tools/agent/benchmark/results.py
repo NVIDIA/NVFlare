@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 from statistics import mean
 
+from .probe_runner import check_baseline
 from .suite import ACTIVE_CASE, CASE_IDS, HISTORICAL_CASES, POSITIVE_CASES
 
 AGENTS = ("claude_code_agent", "codex_agent")
@@ -84,6 +85,80 @@ def check_grid(ready, cases, suite=None):
             if expected_files != declared or len(assets) != len(declared):
                 raise ValueError(f"Readiness input files differ from the staged inputs for {row['id']}")
     return agents
+
+
+def check_fixture_preflight(ready, report, compute_image):
+    """Require observed sandbox fixtures and two successful runs of the selected campaign runner."""
+    if report.get("plan_only") is not False or report.get("model_calls") != 0:
+        raise ValueError("expected an executed, model-free fixture preflight")
+    (target,) = ready["targets"]
+    (runner_sha,) = (
+        f["sha256"]
+        for component in target["components"]
+        if component["relative_path"] == "skills/nvflare-autofl"
+        for f in component["manifest"]["files"]
+        if f["path"] == "scripts/run_job_campaign.py"
+    )
+    cases = (*POSITIVE_CASES, ACTIVE_CASE)
+    records = report.get("records")
+    if not isinstance(records, list) or any(not isinstance(r, dict) for r in records):
+        raise ValueError("fixture preflight requires an array of sandbox records")
+    slots = Counter((r.get("case"), r.get("harness"), r.get("arm")) for r in records)
+    expected = Counter(itertools.product(cases, ("claude", "codex"), ARMS))
+    errors = []
+    if slots != expected:
+        for slot in (expected - slots).elements():
+            errors.append(f"missing preflight record for {slot}")
+        for slot in (slots - expected).elements():
+            errors.append(f"unexpected or duplicate preflight record for {slot}")
+    if not ready.get("plan_id") or report.get("plan_id") != ready["plan_id"]:
+        errors.append("fixture preflight belongs to a different or unidentified readiness plan")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", compute_image) or any(
+        r.get("image_id") != compute_image for r in records
+    ):
+        errors.append("fixture preflight differs from the intended effective compute image")
+    runtime = ready["runtime"]
+    broker = runtime.get("openshell", {}).get("public_read_broker", {})
+    if runtime["engine"] != "openshell" or not re.fullmatch(r"[0-9a-f]{64}", broker.get("binary_sha256") or ""):
+        raise ValueError("expected an OpenShell plan with a verified workload broker")
+    runner_containers = set()
+    for record in records:
+        case, harness, arm = record.get("case"), record.get("harness"), record.get("arm")
+        label = f"{harness}/{arm}/{case}"
+        observed = record.get("observed") or {}
+        workload = record.get("workload_broker") or {}
+        container_id = workload.get("workload_container_id") or ""
+        if (
+            workload.get("verified_before_release") is not True
+            or workload.get("binary_sha256") != broker["binary_sha256"]
+            or workload.get("profile") != broker["profile"]
+            or not re.fullmatch(r"[0-9a-f]{64}", container_id)
+        ):
+            errors.append(f"{label}: workload broker does not match the selected sandbox")
+        if (
+            record.get("passed") is not True
+            or record.get("cleanup_complete") is not True
+            or record.get("model_calls") != 0
+            or observed.get("case") != case
+            or observed.get("variant") != arm
+        ):
+            errors.append(f"{label}: fixture execution or cleanup incomplete")
+        if case == POSITIVE_CASES[0] and arm == "skill":
+            if container_id in runner_containers:
+                errors.append(f"{label}: runner probes require distinct workload containers for Claude and Codex")
+            runner_containers.add(container_id)
+            runner = observed.get("reference_runner") or {}
+            if runner.get("passed") is not True or runner.get("phase") != "initialize":
+                errors.append(f"{label}: runner initialization failed or missing: {runner.get('diagnostic', '')}")
+            elif runner.get("runner_sha256") != runner_sha:
+                errors.append(f"{label}: runner differs from the selected plugin")
+            else:
+                try:
+                    check_baseline(runner)
+                except ValueError as exc:
+                    errors.append(f"{label}: {exc}")
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def verify_readiness(ready, handoff):
@@ -175,25 +250,67 @@ def read_paths(name, arguments):
     }
 
 
-def trace_counts(raw, attempt, agent):
-    """Return observed calls and repeat path requests without exposing trace arguments or output."""
-    trace = {"observed_tool_calls": None, "observed_repeated_file_reads": None, "trace_status": "unavailable"}
+def _native_artifact(raw, attempt, name):
+    """Read an optional raw artifact only when it matches the selected attempt's handoff."""
     if raw is None or not attempt:
-        return trace
+        return None
     attempt_id = attempt["identity"]["attempt_id"]
     if not re.fullmatch(r"[0-9a-f]{32}", attempt_id):
         raise ValueError("Malformed native attempt ID")
-    rel = f"attempts/{attempt_id}/native/agent-execution.jsonl"
+    rel = f"attempts/{attempt_id}/native/{name}"
     descriptors = [a for a in attempt["native_artifacts"] if a["path"] == rel and not a["redacted"]]
     path = raw / rel
     if not descriptors or not path.is_file():
-        return trace
+        return None
     (descriptor,) = descriptors
     if not path.resolve().is_relative_to(raw.resolve()):
-        raise ValueError("Trace path leaves raw run")
+        raise ValueError("Native artifact path leaves raw run")
     data = path.read_bytes()
     if sha256(data) != descriptor["sha256"] or len(data) != descriptor["size"]:
-        raise ValueError(f"Trace hash or length differs for {attempt_id}")
+        raise ValueError(f"Native artifact hash or length differs for {attempt_id}")
+    return data
+
+
+def capture_diagnostics(handoff, attempts, raw):
+    """Report native collection diagnostics separately from grades, even when a transcript was withheld."""
+    diagnostics = {}
+    for row in handoff.get("projection", {}).get("records", []):
+        producer = row.get("producer_record", {})
+        kind = producer.get("capture_failure_kind")
+        gap = producer.get("capture_evidence_gap", {})
+        if not kind and not gap:
+            continue
+        attempt_id = row["result_id"]
+        attempt = attempts.get(attempt_id)
+        if not attempt or row["identity"] != attempt["identity"] or attempt_id in diagnostics:
+            raise ValueError("Capture diagnostic does not match a unique attempt")
+        diagnostic = {"failure_kind": kind, "evidence_gap": gap.get("code"), "transcript": gap.get("transcript")}
+        if kind:
+            # The export includes the failure kind. Only the original host receipt retains the stage.
+            stage = None
+            data = _native_artifact(raw, attempt, "host-execution.json")
+            if data is not None:
+                host = json.loads(data)
+                receipt = host["capture"]["capture_diagnostic"]
+                if (
+                    host["attempt_id"] != attempt_id
+                    or receipt["failure_kind"] != kind
+                    or receipt.get("evidence_gap") != gap.get("code")
+                ):
+                    raise ValueError("Host capture diagnostic differs from the exported attempt")
+                stage = receipt["capture_stage"]
+            diagnostic["capture_stage"] = stage
+        diagnostics[attempt_id] = diagnostic
+    return diagnostics
+
+
+def trace_counts(raw, attempt, agent):
+    """Return observed calls and repeat path requests without exposing trace arguments or output."""
+    trace = {"observed_tool_calls": None, "observed_repeated_file_reads": None, "trace_status": "unavailable"}
+    data = _native_artifact(raw, attempt, "agent-execution.jsonl")
+    if data is None:
+        return trace
+    attempt_id = attempt["identity"]["attempt_id"]
     events = [json.loads(line) for line in data.splitlines() if line.strip()]
     if any(event["attempt_id"] != attempt_id for event in events):
         raise ValueError("Trace refers to a different attempt")
@@ -286,6 +403,7 @@ def load_run(export, raw=None, cases=CASE_IDS):
         raise ValueError("Handoff or export manifest belongs to another run")
     verify_readiness(ready, handoff)
     attempts = {a["identity"]["attempt_id"]: a for a in handoff["attempts"]}
+    diagnostics = capture_diagnostics(handoff, attempts, raw)
     config = {a["implementation"]: a for a in handoff["configuration"]["agents"]}
     if config != {a["implementation"]: a for a in ready["configuration"]["agents"]}:
         raise ValueError("Readiness agent configuration differs from the executed run")
@@ -325,6 +443,8 @@ def load_run(export, raw=None, cases=CASE_IDS):
                             config[agent]["model"],
                             run_id,
                         )
+                        if attempt_id in diagnostics:
+                            telemetry[slot]["capture_diagnostic"] = diagnostics[attempt_id]
                     value = side["raw_value"]
                     telemetry[slot]["grades"][dim] = {
                         "state": side["state"],
@@ -441,6 +561,8 @@ def main():
     readiness = commands.add_parser("readiness")
     readiness.add_argument("report", type=Path)
     readiness.add_argument("suite", type=Path)
+    readiness.add_argument("--preflight", type=Path, help="verify executed fixture probes before launching agents")
+    readiness.add_argument("--compute-image", help="effective compute image digest used to launch the task sandboxes")
     summary = commands.add_parser("summarize")
     summary.add_argument("export", type=Path)
     summary.add_argument("--raw", type=Path)
@@ -450,8 +572,14 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "readiness":
-            check_grid(read(args.report), CASE_IDS, args.suite)
-            print(f"Ready: {len(CASE_IDS)} cases, {len(CASE_IDS) * 4} unique attempts")
+            ready = read(args.report)
+            check_grid(ready, CASE_IDS, args.suite)
+            if bool(args.preflight) != bool(args.compute_image):
+                parser.error("--preflight and --compute-image must be supplied together")
+            if args.preflight:
+                check_fixture_preflight(ready, read(args.preflight), args.compute_image)
+                print("Fixture preflight passed, including campaign initialization in both plugin arms")
+            print(f"Plan verified: {len(CASE_IDS)} cases, {len(CASE_IDS) * 4} unique attempts")
         else:
             if args.compare_raw and not args.compare:
                 parser.error("--compare-raw requires --compare")

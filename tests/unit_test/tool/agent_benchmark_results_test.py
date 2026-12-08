@@ -15,10 +15,11 @@
 import itertools
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
-from dev_tools.agent.benchmark import results
+from dev_tools.agent.benchmark import probe_runner, results
 from dev_tools.agent.benchmark.suite import ACTIVE_CASE, CASE_IDS, HISTORICAL_CASES, POSITIVE_CASES
 
 
@@ -82,6 +83,127 @@ def test_readiness_checks_actual_file_identity_and_exact_32_slots(tmp_path):
         results.check_grid(ready, CASE_IDS, suite)
 
 
+def test_runner_probe_uses_a_disposable_project_and_its_python(tmp_path, monkeypatch):
+    project = tmp_path / "job"
+    project.mkdir()
+    inputs = {"job.py", "client.py", "train.csv", "validation.csv"}
+    for name in inputs:
+        (project / name).write_text(name)
+    runner = tmp_path / "run_job_campaign.py"
+    runner.write_text("fixture")
+    digest = results.sha256(runner.read_bytes())
+
+    def initialize(argv, cwd, **options):
+        assert argv[1:] == [
+            str(runner),
+            "initialize",
+            "./job.py",
+            "--env",
+            "sim",
+            "--max-candidates",
+            "2",
+            "--python",
+            argv[0],
+        ]
+        assert cwd.parent == project and {p.name for p in cwd.iterdir()} == inputs
+        (cwd / "results.tsv").write_text("baseline")
+        data = dict(
+            initialized=True,
+            baseline_status="complete",
+            baseline_score=0.5,
+            candidate_attempts=0,
+            next_action="propose_candidate",
+        )
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(probe_runner.subprocess, "run", initialize)
+    proof = probe_runner.probe_runner(runner, project)
+    assert proof["runner_sha256"] == digest and proof["passed"] and proof["baseline_score"] == 0.5
+    assert {p.name for p in project.iterdir()} == inputs
+    monkeypatch.setattr(probe_runner.subprocess, "run", lambda *args, **kw: SimpleNamespace(returncode=2))
+    assert probe_runner.probe_runner(runner, project)["passed"] is False
+    assert {p.name for p in project.iterdir()} == inputs
+
+
+def test_fixture_preflight_checks_the_actual_runner_in_both_harnesses(tmp_path):
+    ready, _ = ready_grid(tmp_path)
+    digest = "1" * 64
+    ready["targets"][0]["components"] = [
+        {
+            "relative_path": "skills/nvflare-autofl",
+            "manifest": {"files": [{"path": "scripts/run_job_campaign.py", "sha256": digest}]},
+        }
+    ]
+    image = "sha256:" + "f" * 64
+    broker = {"profile": "test-profile", "binary_sha256": "2" * 64}
+    ready["runtime"] = {"engine": "openshell", "openshell": {"public_read_broker": broker}}
+    ready["plan_id"] = "3" * 64
+    proof = dict(
+        phase="initialize",
+        passed=True,
+        runner_sha256=digest,
+        initialized=True,
+        baseline_status="complete",
+        baseline_score=0.5,
+        candidate_attempts=0,
+        next_action="propose_candidate",
+    )
+    records = []
+    for case, harness, arm in itertools.product((*POSITIVE_CASES, ACTIVE_CASE), ("claude", "codex"), results.ARMS):
+        observed = dict(case=case, variant=arm)
+        if case == POSITIVE_CASES[0] and arm == "skill":
+            observed["reference_runner"] = dict(proof)
+        records.append(
+            dict(
+                case=case,
+                harness=harness,
+                arm=arm,
+                observed=observed,
+                passed=True,
+                cleanup_complete=True,
+                model_calls=0,
+                image_id=image,
+                workload_broker=dict(
+                    broker, verified_before_release=True, workload_container_id=f"{len(records):064x}"
+                ),
+            )
+        )
+    report = dict(plan_only=False, model_calls=0, plan_id=ready["plan_id"], records=records)
+    results.check_fixture_preflight(ready, report, image)
+    claude_probe = next(r for r in records if r["harness"] == "claude" and "reference_runner" in r["observed"])
+    replay = [
+        dict(claude_probe, harness="codex") if r["harness"] == "codex" and "reference_runner" in r["observed"] else r
+        for r in records
+    ]
+    with pytest.raises(ValueError, match="distinct workload containers"):
+        results.check_fixture_preflight(ready, dict(report, records=replay), image)
+    with pytest.raises(ValueError, match="readiness plan"):
+        results.check_fixture_preflight(ready, dict(report, plan_id="another-plan"), image)
+    with pytest.raises(ValueError, match="compute image"):
+        results.check_fixture_preflight(ready, report, "sha256:" + "0" * 64)
+    with pytest.raises(ValueError, match="broker"):
+        results.check_fixture_preflight(
+            ready, dict(report, records=[dict(records[0], workload_broker={}), *records[1:]]), image
+        )
+    for bad, reason in (
+        ({}, "failed or missing"),
+        (dict(proof, runner_sha256="f" * 64), "differs"),
+        (dict(proof, candidate_attempts=1), "no candidate"),
+    ):
+        records[0]["observed"]["reference_runner"] = bad
+        with pytest.raises(ValueError, match=reason):
+            results.check_fixture_preflight(ready, report, image)
+    for record in records:
+        if "reference_runner" in record["observed"]:
+            record["observed"]["reference_runner"] = {"passed": False, "phase": "initialize", "diagnostic": "ENOSYS"}
+    records[-2]["cleanup_complete"] = False
+    with pytest.raises(ValueError) as error:
+        results.check_fixture_preflight(ready, dict(report, records=records[:-1]), image)
+    assert all(f"{harness}/skill/{POSITIVE_CASES[0]}" in str(error.value) for harness in ("claude", "codex"))
+    assert "ENOSYS" in str(error.value) and "cleanup incomplete" in str(error.value)
+    assert "missing preflight record" in str(error.value)
+
+
 def test_trace_counts_are_bound_to_attempt_and_measure_only_explicit_reads(tmp_path):
     attempt_id = "2" * 32
     trace = tmp_path / "attempts" / attempt_id / "native/agent-execution.jsonl"
@@ -130,9 +252,70 @@ def test_trace_counts_are_bound_to_attempt_and_measure_only_explicit_reads(tmp_p
             "trace_status": "complete",
         }
         trace.write_text("{}")
-        with pytest.raises(ValueError, match="Trace hash"):
+        with pytest.raises(ValueError, match="Native artifact hash"):
             results.trace_counts(tmp_path, attempt, agent)
     assert results.trace_counts(None, None, results.AGENTS[0])["observed_tool_calls"] is None
+
+
+def test_capture_diagnostic_uses_only_the_corresponding_receipt(tmp_path):
+    attempt_id = "a" * 32
+    identity = {"attempt_id": attempt_id, "work_id": "stopped-skill"}
+    receipt_path = tmp_path / "attempts" / attempt_id / "native/host-execution.json"
+    receipt_path.parent.mkdir(parents=True)
+    gap = "process_history_incomplete"
+    receipt = {"failure_kind": "invalid_value", "capture_stage": "protected_codex_finalize", "evidence_gap": gap}
+    receipt_path.write_text(json.dumps({"attempt_id": attempt_id, "capture": {"capture_diagnostic": receipt}}))
+    data = receipt_path.read_bytes()
+    descriptor = {
+        "path": receipt_path.relative_to(tmp_path).as_posix(),
+        "size": len(data),
+        "sha256": results.sha256(data),
+        "redacted": False,
+    }
+    attempts = {attempt_id: {"identity": identity, "native_artifacts": [descriptor]}}
+    producer = {
+        "capture_failure_kind": "invalid_value",
+        "capture_evidence_gap": {"code": gap, "transcript": "withheld"},
+    }
+    row = {"result_id": attempt_id, "identity": identity.copy(), "producer_record": producer}
+    handoff = {"projection": {"records": [row]}}
+    info = results.capture_diagnostics(handoff, attempts, None)[attempt_id]
+    assert info == {
+        "failure_kind": "invalid_value",
+        "evidence_gap": gap,
+        "transcript": "withheld",
+        "capture_stage": None,
+    }
+    assert results.capture_diagnostics(handoff, attempts, tmp_path)[attempt_id] == dict(
+        info, capture_stage="protected_codex_finalize"
+    )
+    producer["capture_failure_kind"] = "os_error"
+    with pytest.raises(ValueError, match="differs from the exported attempt"):
+        results.capture_diagnostics(handoff, attempts, tmp_path)
+    producer["capture_failure_kind"] = "invalid_value"
+    receipt_path.write_text("{}")
+    with pytest.raises(ValueError, match="artifact hash"):
+        results.capture_diagnostics(handoff, attempts, tmp_path)
+    del producer["capture_evidence_gap"]
+    assert results.capture_diagnostics(handoff, attempts, None)[attempt_id]["evidence_gap"] is None
+    row["identity"]["work_id"] = "other"
+    with pytest.raises(ValueError, match="unique attempt"):
+        results.capture_diagnostics(handoff, attempts, None)
+
+
+def test_verified_transcript_with_a_security_gap_does_not_become_a_capture_failure():
+    identity = {"attempt_id": "b" * 32}
+    attempts = {identity["attempt_id"]: {"identity": identity}}
+    producer = {"capture_evidence_gap": {"code": "process_signal_relationship_unverified", "transcript": "verified"}}
+    row = {"result_id": identity["attempt_id"], "identity": identity, "producer_record": producer}
+    handoff = {"projection": {"records": [row]}}
+    assert results.capture_diagnostics(handoff, attempts, None) == {
+        identity["attempt_id"]: {
+            "failure_kind": None,
+            "evidence_gap": "process_signal_relationship_unverified",
+            "transcript": "verified",
+        }
+    }
 
 
 def test_subtotals_and_token_costs_compare_only_common_pairs():
