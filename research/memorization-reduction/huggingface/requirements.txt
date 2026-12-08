@@ -2,3 +2,4 @@ nvflare>=2.10
 torch>=2.6
 transformers==5.12.1
 safetensors>=0.4
+matplotlib>=3.8

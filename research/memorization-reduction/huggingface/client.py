@@ -16,6 +16,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -41,7 +42,10 @@ def main():
     parser.add_argument("--assets", required=True)
     parser.add_argument("--measurements", required=True)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--trap-weight", type=float, default=0.5, help="TRAP penalty weight; 0 uses CE only")
     args = parser.parse_args()
+    if not math.isfinite(args.trap_weight) or args.trap_weight < 0:
+        parser.error("--trap-weight must be finite and nonnegative")
     configure()
     flare.init()
     site = flare.get_site_name()
@@ -49,7 +53,7 @@ def main():
     tokenizer = tokenizer_for(args.assets)
     module = CausalLM(args.assets).to(args.device)
     reference = reference_for(args.assets, args.device)
-    trap = PTTRAPLoss(weight=0.5, threshold=0.0)
+    trap = PTTRAPLoss(weight=args.trap_weight, threshold=0.0)
     while flare.is_running():
         incoming = flare.receive()
         if incoming is None:
@@ -79,6 +83,7 @@ def main():
                 torch.nn.utils.clip_grad_norm_(module.parameters(), 1.0)
                 optimizer.step()
             state = {k: v.detach().cpu().clone() for k, v in module.state_dict().items()}
+        resources.update(trap_weight=args.trap_weight, seed=17)
         write_json(Path(args.measurements) / f"{site}-round-{incoming.current_round}.json", resources)
         flare.send(
             flare.FLModel(

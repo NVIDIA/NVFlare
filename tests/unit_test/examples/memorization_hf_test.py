@@ -202,3 +202,116 @@ def test_audit_loads_one_reference_and_releases_it(tmp_path, monkeypatch, fail_b
     assert len(references) == 1
     gc.collect()
     assert references[0]() is None
+
+
+@pytest.fixture
+def matched_walkthrough(tmp_path, monkeypatch):
+    helper = load("hf_model")
+    monkeypatch.setitem(sys.modules, "hf_model", helper)
+    monkeypatch.setitem(sys.modules, "check_coverage", load("check_coverage"))
+    subject = load("compare")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "initial.pt").write_bytes(b"shared initialization")
+    (assets / "manifest.json").write_text(json.dumps({"files": {"initial.pt": helper.sha256(assets / "initial.pt")}}))
+    for variant, weight in subject.VARIANTS:
+        root = tmp_path / variant
+        federation = root / "federation"
+        audit_dir = federation / "simulation/memorization_audits"
+        audit_dir.mkdir(parents=True)
+        (federation / "run-config.json").write_text(
+            json.dumps(
+                {
+                    "trap_weight": weight,
+                    "seed": 17,
+                    "rounds": 2,
+                    "assets_manifest_sha256": helper.sha256(assets / "manifest.json"),
+                    "source_sha256": {"client.py": "same-source"},
+                }
+            )
+        )
+        measurements = federation / "measurements"
+        measurements.mkdir()
+        metrics = {
+            "completion_ce": 5.0,
+            "completion_token_accuracy": 0.125,
+            "completion_tokens": 80,
+            "likelihood/auc": 0.75,
+            "tra/auc": 0.625,
+        }
+        for site in ("site-1", "site-2"):
+            for round_ in (0, 1):
+                report = {
+                    "stage": "client_task_result",
+                    "site": site,
+                    "round": round_,
+                    "status": "completed",
+                    "model_fingerprint": "candidate",
+                    "baseline_fingerprint": "shared-initial",
+                    "sample_counts": {key: {"members": 8, "nonmembers": 8} for key in ("likelihood", "tra")},
+                    "metrics": metrics,
+                }
+                (audit_dir / f"{site}-{round_}.json").write_text(json.dumps(report))
+                (measurements / f"{site}-round-{round_}.json").write_text(
+                    json.dumps({"trap_weight": weight, "seed": 17})
+                )
+        checkpoint = federation / "simulation/memorization-hf/server/simulate_job/app_server/FL_global_model.pt"
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_bytes(variant.encode())
+        final_dir = root / "final/memorization_audits"
+        final_dir.mkdir(parents=True)
+        (final_dir / "global.json").write_text(
+            json.dumps(
+                {
+                    "status": "completed",
+                    "stage": "global_model",
+                    "cohort": "final",
+                    "site": "global-evaluation",
+                    "round": 1,
+                    "model_fingerprint": variant,
+                    "checkpoint_sha256": helper.sha256(checkpoint),
+                    "sample_counts": {key: {"members": 16, "nonmembers": 16} for key in ("likelihood", "tra")},
+                    "metrics": {**metrics, "completion_tokens": 163},
+                }
+            )
+        )
+    return subject, tmp_path
+
+
+def test_matched_comparison_collects_both_final_and_local_reports(matched_walkthrough):
+    subject, root = matched_walkthrough
+    rows = subject.collect(root)
+    assert len(rows) == 10
+    final = [r for r in rows if r["stage"] == "global_model"]
+    assert {r["trap_weight"] for r in final} == {0, 0.5}
+    assert all(r["likelihood_auc"] == 0.75 and r["completion_tokens"] == 163 for r in final)
+    assert final[0]["checkpoint_sha256"] != final[1]["checkpoint_sha256"]
+    assert all(len(r["report_sha256"]) == 64 for r in rows)
+
+
+@pytest.mark.parametrize("problem", ["settings", "failed_audit", "checkpoint", "nonfinite", "missing_audit"])
+def test_matched_comparison_rejects_incomplete_or_unmatched_runs(matched_walkthrough, problem):
+    subject, root = matched_walkthrough
+    run = root / "with-trap"
+    if problem == "settings":
+        path = run / "federation/run-config.json"
+        data = json.loads(path.read_text())
+        data["source_sha256"]["client.py"] = "different-source"
+        path.write_text(json.dumps(data))
+    elif problem == "checkpoint":
+        next((run / "federation").rglob("FL_global_model.pt")).write_bytes(b"changed")
+    elif problem == "nonfinite":
+        path = run / "final/memorization_audits/global.json"
+        data = json.loads(path.read_text())
+        data["metrics"]["tra/auc"] = float("nan")
+        path.write_text(json.dumps(data))
+    else:
+        path = run / "federation/simulation/memorization_audits/site-1-0.json"
+        if problem == "missing_audit":
+            path.unlink()
+        else:
+            data = json.loads(path.read_text())
+            data.update(status="failed", round=None)
+            path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        subject.collect(root)

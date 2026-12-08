@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Regenerate the README figure from audit-example.csv; requires matplotlib."""
+"""Plot matched final audits; run directly to regenerate the README figure from its CSV."""
 
 import csv
 from pathlib import Path
@@ -24,64 +24,74 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 
 
+def plot(rows, output):
+    final = {row["variant"]: row for row in rows if row["stage"] == "global_model"}
+    variants = (
+        ("without-trap", "Without TRAP (weight 0)", "#626c76", "o"),
+        ("with-trap", "With TRAP (weight 0.5)", "#168275", "D"),
+    )
+    assert set(final) == {name for name, _, _, _ in variants}
+    plt.rcParams.update({"font.size": 11, "font.family": "DejaVu Sans"})
+    fig, axes = plt.subplots(1, 3, figsize=(12, 5), gridspec_kw={"width_ratios": [1.45, 1, 1]})
+    fig.subplots_adjust(left=0.09, right=0.97, bottom=0.29, top=0.68, wspace=0.48)
+    panels = (
+        (
+            ("likelihood_auc", "tra_auc"),
+            ("Likelihood", "TRA"),
+            "Membership AUROC",
+            "Chance 0.5; toward 1 = stronger attack",
+            1,
+        ),
+        (("completion_ce",), ("",), "Completion CE", "Lower is better", 1),
+        (("completion_token_accuracy",), ("",), "Token accuracy (%)", "Higher is better", 100),
+    )
+    for ax, (keys, labels, title, subtitle, scale) in zip(axes, panels):
+        for index, (variant, _, color, marker) in enumerate(variants):
+            for position, key in enumerate(keys):
+                value = float(final[variant][key]) * scale
+                y = position + (-0.16 if index == 0 else 0.16)
+                ax.scatter(value, y, color=color, marker=marker, s=80, zorder=3)
+                label = f"{value:.2f}" if scale == 100 else f"{value:.3f}"
+                ax.annotate(
+                    label,
+                    (value, y),
+                    xytext=(0, 10 if index == 0 else -17),
+                    textcoords="offset points",
+                    ha="center",
+                    fontsize=10,
+                )
+        ax.set_yticks(range(len(keys)), labels)
+        ax.set_ylim(len(keys) - 0.4, -0.6)
+        ax.set_title(f"{title}\n{subtitle}", fontsize=11, pad=15)
+        ax.grid(axis="x", color="#e5e8eb")
+        ax.spines[["top", "left", "right"]].set_visible(False)
+        ax.tick_params(axis="y", length=0)
+    axes[0].set_xlim(0, 1.04)
+    axes[0].set_xticks([0, 0.5, 1])
+    axes[0].axvline(0.5, color="#737b83", linestyle="--", linewidth=1.2)
+    axes[1].set_xlim(0, max(float(r["completion_ce"]) for r in final.values()) * 1.25)
+    axes[2].set_xlim(0, 100)
+    axes[2].set_xticks([0, 25, 50, 75, 100])
+    handles = [Line2D([], [], color=c, marker=m, linestyle="none", label=label) for _, label, c, m in variants]
+    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.52, 0.87), ncol=2, frameon=False)
+    fig.suptitle("With and without TRAP: final global audits", y=0.98, fontsize=19, fontweight="bold")
+    fig.text(0.52, 0.89, "Pythia-70M · two clients, two rounds · seed 17 · H100", ha="center", color="#4c5863")
+    fig.text(0.09, 0.14, "Same initialization, reference and final cohort: 16 members + 16 nonmembers.", fontsize=11)
+    fig.text(
+        0.09,
+        0.07,
+        "One small synthetic pair; no tuning or uncertainty estimate. TRAP has no DP guarantee.",
+        fontsize=10,
+    )
+    fig.savefig(output, dpi=180, facecolor="white")
+    plt.close(fig)
+
+
 def main():
     directory = Path(__file__).resolve().parent
     with (directory / "audit-example.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
-    clients = [row for row in rows if row["stage"] == "client_task_result"]
-    clients.sort(key=lambda row: (int(row["round"]), row["site"]))
-    final = [row for row in rows if row["stage"] == "global_model"]
-    assert len(clients) == 4 and len(final) == 1
-    assert all(row["members"] == row["nonmembers"] == "8" for row in clients)
-    assert final[0]["members"] == final[0]["nonmembers"] == "16"
-    attacks = [("likelihood_auc", "Likelihood", "#245b8e", "o"), ("tra_auc", "TRA", "#bf6315", "D")]
-    plt.rcParams.update({"font.size": 11, "font.family": "DejaVu Sans", "axes.spines.top": False})
-    fig, axes = plt.subplots(1, 2, figsize=(11, 5.5), gridspec_kw={"width_ratios": [1.45, 1]})
-    fig.subplots_adjust(left=0.15, right=0.97, bottom=0.23, top=0.70, wspace=0.37)
-
-    for ax in axes:
-        ax.spines[["right", "left"]].set_visible(False)
-        ax.set_xlim(0, 1.04)
-        ax.set_xticks([0, 0.25, 0.5, 0.75, 1])
-        ax.set_xlabel("Membership AUROC")
-        ax.axvline(0.5, color="#737b83", linestyle="--", linewidth=1.2, zorder=1)
-        ax.grid(axis="x", color="#e5e8eb", linewidth=0.7)
-        ax.tick_params(axis="y", length=0)
-
-    for attack_index, (key, label, color, marker) in enumerate(attacks):
-        for index, row in enumerate(clients):
-            x = float(row[key])
-            y = index + (-0.16 if attack_index == 0 else 0.16)
-            axes[0].scatter(x, y, color=color, marker=marker, s=65, zorder=3)
-            axes[0].annotate(f"{x:.3f}", (x, y), xytext=(-9, 0), textcoords="offset points", ha="right", va="center")
-        x = float(final[0][key])
-        axes[1].scatter(x, attack_index, color=color, marker=marker, s=75, zorder=3)
-        axes[1].annotate(
-            f"{x:.3f}", (x, attack_index), xytext=(10, 0), textcoords="offset points", ha="left", va="center"
-        )
-
-    axes[0].set_yticks(range(4), [f"{row['site']} · round {row['round']}" for row in clients])
-    axes[0].set_ylim(3.55, -0.55)
-    axes[0].set_title("Local client models\n8 members + 8 nonmembers per audit", fontsize=12, pad=16)
-    axes[1].set_yticks(range(2), [label for _, label, _, _ in attacks])
-    axes[1].set_ylim(1.65, -0.65)
-    axes[1].set_title("Final global model\n16 members + 16 nonmembers", fontsize=12, pad=16)
-    handles = [
-        Line2D([], [], color=color, marker=marker, linestyle="none", label=label) for _, label, color, marker in attacks
-    ]
-    fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.56, 0.86), ncol=2, frameon=False)
-    fig.suptitle("What the memorization audits measured", x=0.56, y=0.97, fontsize=19, fontweight="bold")
-    fig.text(
-        0.56, 0.885, "Pythia-70M · two clients, two rounds · H100 · December 7, 2026", ha="center", color="#4c5863"
-    )
-    fig.text(
-        0.15, 0.105, "Dashed line: chance (0.5). Values toward 1 identify training members more strongly.", fontsize=10
-    )
-    fig.text(
-        0.15, 0.055, "Local and final records differ. One synthetic run; no matched run without TRAP.", fontsize=10
-    )
-    fig.savefig(directory / "audit-example.png", dpi=180, facecolor="white")
-    plt.close(fig)
+    plot(rows, directory / "audit-example.png")
 
 
 if __name__ == "__main__":

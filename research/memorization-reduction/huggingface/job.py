@@ -15,9 +15,11 @@
 """Run two clients/two rounds on one GPU; use --export for a deployable job configuration."""
 
 import argparse
+import json
+import math
 from pathlib import Path
 
-from hf_model import ROUNDS, DossierAuditor
+from hf_model import ROUNDS, DossierAuditor, sha256, write_json
 
 from nvflare.app_common.filters.memorization_audit_filter import AuditSnapshotFilter, MemorizationAuditFilter
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
@@ -28,12 +30,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
     parser.add_argument("--output", required=True)
+    parser.add_argument("--trap-weight", type=float, default=0.5, help="TRAP penalty weight; 0 uses CE only")
     args = parser.parse_args()
+    if not math.isfinite(args.trap_weight) or args.trap_weight < 0:
+        parser.error("--trap-weight must be finite and nonnegative")
     assets = str(Path(args.assets).resolve())
+    manifest = json.loads((Path(assets) / "manifest.json").read_text())
+    for name, expected in manifest["files"].items():
+        if sha256(Path(assets) / name) != expected:
+            raise ValueError(f"Prepared asset changed: {name}")
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
     measurements = output / "measurements"
     measurements.mkdir()
+    write_json(
+        output / "run-config.json",
+        {
+            "trap_weight": args.trap_weight,
+            "seed": 17,
+            "rounds": ROUNDS,
+            "assets_manifest_sha256": sha256(Path(assets) / "manifest.json"),
+            "source_sha256": {
+                name: sha256(Path(__file__).with_name(name)) for name in ("client.py", "hf_model.py", "job.py")
+            },
+        },
+    )
     recipe = FedAvgRecipe(
         name="memorization-hf",
         min_clients=2,
@@ -41,7 +62,7 @@ def main():
         model={"path": "hf_model.CausalLM", "args": {"assets_dir": assets}},
         initial_ckpt=str(Path(assets) / "initial.pt"),
         train_script="client.py",
-        train_args=["--assets", assets, "--measurements", str(measurements)],
+        train_args=["--assets", assets, "--measurements", str(measurements), "--trap-weight", str(args.trap_weight)],
         key_metric="ce",
         key_metric_mode="min",
     )
