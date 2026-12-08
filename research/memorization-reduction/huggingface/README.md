@@ -1,6 +1,6 @@
 # Hugging Face TRAP and audit workflow
 
-This bounded research example uses the **SDK classes in this checkout** with
+This bounded research example uses the **NVFlare SDK classes** with
 Pythia-70M, complete model exchange, two clients, and two FedAvg rounds on one CUDA
 GPU. It prepares a public reference, trains with TRAP, audits each client result,
 checks coverage, and audits the saved final global checkpoint. It is an adoption
@@ -24,15 +24,17 @@ and audit/reporting interfaces.
 
 ## Run
 
-Use Python 3.12 and a CUDA PyTorch virtual environment. Check the
+Use Python 3.12 and a CUDA-capable NVIDIA GPU. Check the
 [measured resource budgets](SDK_VALIDATION.md#measured-resource-envelope) before
 running; the historical hardware measurements are not minimum-memory guarantees.
 From the repository root:
 
 ```bash
-python -m pip install -e .
-python -m pip install -r research/memorization-reduction/huggingface/requirements.txt
 cd research/memorization-reduction/huggingface
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 export TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0
 # Choose a new absolute directory for every run. Commands reject existing outputs.
@@ -47,9 +49,9 @@ python evaluate.py --assets "$RUN/assets" \
   --checkpoint "$CHECKPOINT" --output "$RUN/final"
 ```
 
-The model and tokenizer are pinned to
-`EleutherAI/pythia-70m-deduped@e93a9faa9c77e5d09219f6c868bfc7a1bd65593c`.
-Only preparation downloads from Hugging Face. Subsequent steps load local assets.
+Preparation automatically downloads the model and tokenizer from Hugging Face,
+using the revision pinned in [hf_model.py](hf_model.py) for reproducibility.
+Subsequent steps load local assets.
 `manifest.json` records file hashes and reference training resources. The example
 uses fp32, eager attention, no KV cache, no TF32, batch size 2, a 128-token limit,
 AdamW at 5e-5 with gradient-norm clipping at 1.0, and TRAP weight 0.5/threshold 0. Reference training uses 16 steps;
