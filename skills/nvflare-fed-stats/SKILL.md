@@ -73,15 +73,15 @@ silently dropped or approximated.
    if `counts_approximate: true`. On 2.8.x CLIs without a `dataset` block, use
    `references/statistics-mapping.md`. Read designated scripts or notebooks
    statically for authorized settings and preparation within the data scope.
-3. Install missing dependencies for the detected modality only — tabular
-   needs pandas; images need Pillow or the format loader (pandas only for
-   an accepted companion-labels follow-up run) — before any import-level
-   preflight, exploratory data reading, recipe construction, or
-   simulation, preflighting with non-raising `importlib.util.find_spec`,
-   never a raising import. Only requested quantiles require `fastdigest`
-   (Rust toolchain when built from source). Use the same probe and, on
-   failure, report the quantile blocker and complete the other statistics.
-   Load the shared `dependency-install.md` only when an install is needed.
+3. Use [Dependency Requirements](references/dependencies.md) to select
+   applicable project and bundled requirements for the detected modality and
+   requested statistics. Inventory them in the host environment before any
+   import-level preflight, exploratory data reading, recipe construction, or
+   simulation. Proceed when compatible dependencies are installed. Review
+   missing dependencies through the shared install workflow, then use
+   non-raising `importlib.util.find_spec` for the selected packages. If
+   `fastdigest` is unavailable, report the quantile blocker and complete
+   the other statistics with available dependencies.
 4. Select statistics automatically and report the support mapping before
    writing any code. Resolve intent from the explicit request, designated
    settings, then computations in a script designated for statistic selection.
