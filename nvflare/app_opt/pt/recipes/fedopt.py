@@ -331,7 +331,7 @@ class FedOptRecipe(Recipe):
         job.to_clients(executor)
         if os.path.isfile(self.train_script):
             # The shared app already bundles the training script.
-            job.set_app_packages(["torch"])
+            job.job._exclude_imported_package("torch")
 
         Recipe.__init__(self, job)
         job.set_execution_lifetime(execution_lifetime)

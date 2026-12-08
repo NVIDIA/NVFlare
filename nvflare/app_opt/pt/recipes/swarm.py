@@ -448,7 +448,7 @@ class SwarmLearningRecipe(BaseSwarmLearningRecipe):
         )
         if os.path.isfile(train_script):
             # The shared app already bundles the training script.
-            self._job.set_app_packages(["torch"])
+            self._job.job._exclude_imported_package("torch")
         if initial_ckpt is not None and not os.path.isabs(initial_ckpt):
             # FileSource copies the checkpoint basename into custom/, matching
             # the path configured on the client-side PTFileModelPersistor above.

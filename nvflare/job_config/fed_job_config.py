@@ -71,6 +71,7 @@ class FedJobConfig:
         self.mandatory_clients = mandatory_clients
         self.meta_props = meta_props
         self.app_packages = []
+        self._excluded_package_dirs: dict[str, tuple[str, ...]] = {}
 
         self.fed_apps: Dict[str, FedAppConfig] = {}
         self.deploy_map: Dict[str, str] = {}
@@ -103,6 +104,11 @@ class FedJobConfig:
             check_object_type("app_packages", app_packages, list)
 
         self.app_packages = app_packages
+
+    def _exclude_imported_package(self, name: str) -> None:
+        """Exclude an imported dependency's files without excluding local modules of the same name."""
+        package_dirs = getattr(sys.modules.get(name), "__path__", ())
+        self._excluded_package_dirs[name] = tuple(self._resolved_path(path) for path in package_dirs)
 
     def add_fed_app(self, app_name: str, fed_app: FedAppConfig):
         if not isinstance(fed_app, FedAppConfig):
@@ -563,6 +569,8 @@ class FedJobConfig:
 
         package = module_parts[0]
         if package in FL_PACKAGES or package in self.app_packages:
+            return
+        if any(self._is_path_within(source_file, path) for path in self._excluded_package_dirs.get(package, ())):
             return
 
         if os.path.basename(source_file) == "__init__.py":

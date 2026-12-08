@@ -267,7 +267,7 @@ class FedAvgRecipe(UnifiedFedAvgRecipe):
         super()._prepare_client_apps()
         # Only the shared app gets BYOC from the bundled client script.
         if self.per_site_config is None and os.path.isfile(self.train_script):
-            self._job.set_app_packages([*self._job.job.app_packages, "torch"])
+            self._job.job._exclude_imported_package("torch")
 
     def _create_client_runner(self, site_config):
         if self.enable_disk_aggregation:
