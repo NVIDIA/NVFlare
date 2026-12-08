@@ -103,6 +103,17 @@ def test_failed_shutdown_worker_can_be_retried(tmp_path):
         assert submit.call_count == 2
 
 
+def test_stopped_server_does_not_submit_another_shutdown_or_restart(tmp_path):
+    server = SimpleNamespace(status=ServerStatus.SHUTDOWN)
+    args = SimpleNamespace(workspace=str(tmp_path), set=[])
+    engine = ServerEngine(server, args, None, None)
+
+    with engine.executor, patch.object(engine.executor, "submit") as submit:
+        assert engine.shutdown_server() == ""
+        assert engine.restart_server() == "Server has already shut down."
+    submit.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("stored_byoc", "deployed_byoc", "expected_byoc"),
     [(None, True, True), (True, False, False)],
