@@ -158,6 +158,37 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
     assert client.failure_count("data", "intensity") == 1
 
 
+def test_fedstats_image_client_rejects_incomplete_site_traversal(tmp_path, monkeypatch):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve()
+    site = root / "site-1"
+    unreadable = site / "nested"
+    unreadable.mkdir(parents=True)
+    (site / "first.png").touch()
+    (unreadable / "second.png").touch()
+    scandir = module.os.scandir
+
+    def scan_directory(path):
+        if path in (unreadable, str(unreadable)):
+            raise PermissionError("Cannot enumerate nested image directory")
+        return scandir(path)
+
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(root))
+    decoded = []
+    monkeypatch.setattr(client, "_read_image", decoded.append)
+    monkeypatch.setattr(module.os, "scandir", scan_directory)
+
+    with pytest.raises(PermissionError, match="Cannot enumerate nested image directory"):
+        client.initialize(context)
+    assert client.image_paths is None
+    assert not decoded
+
+
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"

@@ -68,9 +68,13 @@ class ImageIntensityStatistics(Statistics):
         if site_dir.is_symlink() or site_dir.resolve() != site_dir or not site_dir.is_dir():
             raise ValueError(f"Image site {site_name!r} must be a non-symlink directory under the data root")
 
+        def raise_walk_error(error: OSError) -> None:
+            raise error
+
         # Match the inspector's recursive discovery without following links.
+        # An enumeration error means the site inventory is incomplete.
         image_paths = []
-        for directory, _, file_names in os.walk(site_dir, followlinks=False):
+        for directory, _, file_names in os.walk(site_dir, onerror=raise_walk_error, followlinks=False):
             for name in file_names:
                 path = Path(directory) / name
                 if name.lower().endswith(IMAGE_EXTENSIONS) and not path.is_symlink() and path.is_file():
