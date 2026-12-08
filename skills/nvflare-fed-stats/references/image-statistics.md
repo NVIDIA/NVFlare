@@ -89,9 +89,9 @@ statistic_configs = {
   grayscale conversion before histogramming — state that policy in the
   report; per-channel statistics are not supported in this version.
 - DICOM requires `pydicom` (or MONAI's ITK reader); NIfTI requires
-  `nibabel`. Preflight the import for the format actually present before
-  generating the job, exactly like the fastdigest rule: on failure, fail
-  closed with the product error, never silently skip files. Any format
+  `nibabel`. Use the workflow's non-raising dependency probe for the
+  loader of the format present before generating the job. If the loader
+  is unavailable, stop and report the product error. Any format
   whose loader yields a pixel array is supported — the loader is the only
   gate.
 - CT DICOM correctness: stored values become Hounsfield Units only after
