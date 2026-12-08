@@ -27,6 +27,7 @@ from data_utils import DEFAULT_MODEL_NAME_OR_PATH, PROMPT, TISSUE_CLASSES, parse
 from model import (
     apply_adapter_state,
     create_peft_medgemma_model,
+    infer_modules_to_save_from_state_dict,
     infer_uniform_lora_rank_from_state_dict,
     load_medgemma_base_model,
 )
@@ -73,12 +74,16 @@ def load_model_and_processor(
         print(f"Loading NVFlare global adapter weights from: {model_path}")
         adapter_state = load_nvflare_global_pt(model_path)
         lora_rank = infer_uniform_lora_rank_from_state_dict(adapter_state)
+        modules_to_save = infer_modules_to_save_from_state_dict(adapter_state)
         print(f"Inferred global LoRA rank from checkpoint: {lora_rank}")
+        if modules_to_save:
+            print(f"Inferred modules_to_save from checkpoint: {', '.join(modules_to_save)}")
         model = create_peft_medgemma_model(
             base_model,
             quantized=quantized,
             device_map=device_map,
             lora_rank=lora_rank,
+            modules_to_save=modules_to_save,
         )
         apply_adapter_state(model, adapter_state)
     elif os.path.isdir(model_path) and os.path.isfile(os.path.join(model_path, "adapter_config.json")):

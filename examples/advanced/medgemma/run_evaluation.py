@@ -21,10 +21,18 @@ https://github.com/google-health/medgemma/blob/main/notebooks/fine_tune_with_hug
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
+from typing import Sequence
 
-from data_utils import DEFAULT_EVAL_DATASET_DIR, DEFAULT_MODEL_NAME_OR_PATH, collect_image_records, sample_records
+from data_utils import (
+    DEFAULT_EVAL_DATASET_DIR,
+    DEFAULT_MODEL_NAME_OR_PATH,
+    TISSUE_CLASSES,
+    collect_image_records,
+    sample_records,
+)
 from inference_utils import load_model_and_processor, predict_labels
 from PIL import Image
 
@@ -42,11 +50,105 @@ def _load_eval_records(dataset_dir: str, max_samples: int | None, seed: int):
     return sample_records(records, max_samples=max_samples, seed=seed)
 
 
-def _compute_accuracy(predictions: list[int], references: list[int]) -> dict:
-    total = len(references)
-    correct = sum(int(pred == ref) for pred, ref in zip(predictions, references))
+def compute_classification_metrics(
+    y_true: Sequence[int],
+    y_pred: Sequence[int],
+    labels: Sequence[str] = TISSUE_CLASSES,
+) -> dict:
+    """Compute overall accuracy, per-class precision/recall/F1, and macro averages.
+
+    Predictions outside ``0..len(labels)-1`` (such as ``-1`` for unparsed outputs)
+    are counted as false negatives for their ground-truth class and tracked in ``unparsed``.
+    """
+    if len(y_true) != len(y_pred):
+        raise ValueError(f"Mismatched prediction and reference lengths: {len(y_pred)} vs {len(y_true)}.")
+
+    num_classes = len(labels)
+    total = len(y_true)
+    correct = 0
+    unparsed = 0
+    tp = [0] * num_classes
+    fp = [0] * num_classes
+    fn = [0] * num_classes
+    support = [0] * num_classes
+
+    for ref, pred in zip(y_true, y_pred):
+        if 0 <= ref < num_classes:
+            support[ref] += 1
+        if pred < 0 or pred >= num_classes:
+            unparsed += 1
+            if 0 <= ref < num_classes:
+                fn[ref] += 1
+            continue
+        if pred == ref:
+            correct += 1
+            tp[ref] += 1
+        else:
+            fp[pred] += 1
+            if 0 <= ref < num_classes:
+                fn[ref] += 1
+
+    per_class = []
+    for class_idx, label_name in enumerate(labels):
+        c_tp = tp[class_idx]
+        c_fp = fp[class_idx]
+        c_fn = fn[class_idx]
+        precision = c_tp / (c_tp + c_fp) if (c_tp + c_fp) > 0 else 0.0
+        recall = c_tp / (c_tp + c_fn) if (c_tp + c_fn) > 0 else 0.0
+        f1 = (2.0 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+        per_class.append(
+            {
+                "index": class_idx,
+                "label": label_name,
+                "support": support[class_idx],
+                "tp": c_tp,
+                "fp": c_fp,
+                "fn": c_fn,
+                "precision": precision,
+                "recall": recall,
+                "f1": f1,
+            }
+        )
+
     accuracy = correct / total if total else 0.0
-    return {"accuracy": accuracy, "correct": correct, "total": total}
+    macro_precision = sum(item["precision"] for item in per_class) / num_classes if num_classes else 0.0
+    macro_recall = sum(item["recall"] for item in per_class) / num_classes if num_classes else 0.0
+    macro_f1 = sum(item["f1"] for item in per_class) / num_classes if num_classes else 0.0
+
+    return {
+        "accuracy": accuracy,
+        "correct": correct,
+        "total": total,
+        "unparsed": unparsed,
+        "macro_precision": macro_precision,
+        "macro_recall": macro_recall,
+        "macro_f1": macro_f1,
+        "per_class": per_class,
+    }
+
+
+def format_classification_report(title: str, metrics: dict) -> str:
+    """Format a readable per-class precision/recall/F1 table for console output."""
+    per_class = metrics["per_class"]
+    label_width = max((len(item["label"]) for item in per_class), default=5)
+    label_width = max(label_width, len("Class"))
+    header = f"{'Class':<{label_width}}  {'Support':>7}  {'Precision':>9}  {'Recall':>8}  {'F1':>8}"
+    lines = [
+        f"\n{title} per-class metrics",
+        header,
+        "-" * len(header),
+    ]
+    for item in per_class:
+        lines.append(
+            f"{item['label']:<{label_width}}  {item['support']:>7d}  "
+            f"{item['precision']:>9.4f}  {item['recall']:>8.4f}  {item['f1']:>8.4f}"
+        )
+    lines.append("-" * len(header))
+    lines.append(
+        f"{'Macro average':<{label_width}}  {metrics['total']:>7d}  "
+        f"{metrics['macro_precision']:>9.4f}  {metrics['macro_recall']:>8.4f}  {metrics['macro_f1']:>8.4f}"
+    )
+    return "\n".join(lines)
 
 
 def _evaluate_model(
@@ -111,13 +213,13 @@ def _evaluate_model(
                     f"correct_so_far={correct} unparsed={unparsed}"
                 )
 
-    metrics = _compute_accuracy(predictions=predictions, references=references)
-    metrics["unparsed"] = unparsed
-    return metrics
+    return compute_classification_metrics(y_true=references, y_pred=predictions)
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Evaluate MedGemma accuracy before and after fine-tuning.")
+def define_parser(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(
+        description="Evaluate MedGemma accuracy, per-class recall, and Macro-F1 before and after fine-tuning."
+    )
     parser.add_argument(
         "--dataset_dir",
         type=str,
@@ -179,7 +281,17 @@ def main():
         action="store_true",
         help="Skip the base-model pass and evaluate only the fine-tuned checkpoint.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--output_json",
+        type=str,
+        default=None,
+        help="Optional path to save evaluation metrics (including per-class precision/recall/F1 and Macro-F1) as JSON.",
+    )
+    return parser.parse_args(argv)
+
+
+def main():
+    args = define_parser()
 
     dataset_dir = _abs_path(args.dataset_dir)
     if not os.path.isdir(dataset_dir):
@@ -223,18 +335,47 @@ def main():
         batch_size=args.batch_size,
     )
 
-    print("\nAccuracy summary")
+    print("\nEvaluation summary")
     if base_metrics is not None:
         print(
             f"Base model:       accuracy={base_metrics['accuracy']:.4f} "
-            f"({base_metrics['correct']}/{base_metrics['total']}), unparsed={base_metrics['unparsed']}"
+            f"({base_metrics['correct']}/{base_metrics['total']}), "
+            f"macro_f1={base_metrics['macro_f1']:.4f}, "
+            f"macro_recall={base_metrics['macro_recall']:.4f}, "
+            f"unparsed={base_metrics['unparsed']}"
         )
     print(
         f"Fine-tuned model: accuracy={tuned_metrics['accuracy']:.4f} "
-        f"({tuned_metrics['correct']}/{tuned_metrics['total']}), unparsed={tuned_metrics['unparsed']}"
+        f"({tuned_metrics['correct']}/{tuned_metrics['total']}), "
+        f"macro_f1={tuned_metrics['macro_f1']:.4f}, "
+        f"macro_recall={tuned_metrics['macro_recall']:.4f}, "
+        f"unparsed={tuned_metrics['unparsed']}"
     )
     if base_metrics is not None:
-        print(f"Delta:            accuracy={tuned_metrics['accuracy'] - base_metrics['accuracy']:+.4f}")
+        print(
+            f"Delta:            accuracy={tuned_metrics['accuracy'] - base_metrics['accuracy']:+.4f}, "
+            f"macro_f1={tuned_metrics['macro_f1'] - base_metrics['macro_f1']:+.4f}, "
+            f"macro_recall={tuned_metrics['macro_recall'] - base_metrics['macro_recall']:+.4f}"
+        )
+
+    if base_metrics is not None:
+        print(format_classification_report("Base model", base_metrics))
+    print(format_classification_report("Fine-tuned model", tuned_metrics))
+
+    if args.output_json:
+        output_path = _abs_path(args.output_json)
+        output_dir = os.path.dirname(output_path)
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+        payload = {
+            "dataset_dir": dataset_dir,
+            "num_samples": len(records),
+            "base_model": base_metrics,
+            "tuned_model": tuned_metrics,
+        }
+        with open(output_path, "w", encoding="utf-8") as output_file:
+            json.dump(payload, output_file, indent=2)
+        print(f"\nSaved evaluation metrics JSON to {output_path}")
     return 0
 
 

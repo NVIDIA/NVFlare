@@ -23,35 +23,44 @@ from __future__ import annotations
 import glob
 import os
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Sequence
 
 import torch
 import torch.nn as nn
 from data_utils import DEFAULT_MODEL_NAME_OR_PATH
+from lora_utils import is_lora_factor_key, normalize_modules_to_save
 from torch.nn.modules.module import _IncompatibleKeys
 from transformers import AutoModelForImageTextToText, BitsAndBytesConfig
 
 DEFAULT_LORA_ALPHA = 16
 DEFAULT_LORA_DROPOUT = 0.05
 DEFAULT_LORA_R = 16
-DEFAULT_MODULES_TO_SAVE = ["lm_head", "embed_tokens"]
+DEFAULT_MODULES_TO_SAVE: list[str] = []
 DEFAULT_TARGET_MODULES = "all-linear"
 MEDGEMMA_IMAGE_TOKEN_ID = 262144
 
 
-def create_lora_config(lora_rank: int = DEFAULT_LORA_R):
+def create_lora_config(
+    lora_rank: int = DEFAULT_LORA_R,
+    modules_to_save: Sequence[str] | str | None = None,
+):
     from peft import LoraConfig
 
-    return LoraConfig(
-        lora_alpha=DEFAULT_LORA_ALPHA,
-        lora_dropout=DEFAULT_LORA_DROPOUT,
-        r=lora_rank,
-        bias="none",
-        ensure_weight_tying=True,
-        target_modules=DEFAULT_TARGET_MODULES,
-        task_type="CAUSAL_LM",
-        modules_to_save=list(DEFAULT_MODULES_TO_SAVE),
+    resolved_modules_to_save = normalize_modules_to_save(
+        DEFAULT_MODULES_TO_SAVE if modules_to_save is None else modules_to_save
     )
+    lora_kwargs: dict[str, Any] = {
+        "lora_alpha": DEFAULT_LORA_ALPHA,
+        "lora_dropout": DEFAULT_LORA_DROPOUT,
+        "r": lora_rank,
+        "bias": "none",
+        "target_modules": DEFAULT_TARGET_MODULES,
+        "task_type": "CAUSAL_LM",
+        "modules_to_save": resolved_modules_to_save,
+    }
+    if resolved_modules_to_save:
+        lora_kwargs["ensure_weight_tying"] = True
+    return LoraConfig(**lora_kwargs)
 
 
 def strip_model_prefix(state_dict: dict[str, Any]) -> dict[str, Any]:
@@ -131,13 +140,17 @@ def create_peft_medgemma_model(
     quantized: bool = False,
     device_map=None,
     lora_rank: int = DEFAULT_LORA_R,
+    modules_to_save: Sequence[str] | str | None = None,
 ):
     from peft import get_peft_model, prepare_model_for_kbit_training
 
     base_model = load_medgemma_base_model(model_name_or_path, quantized=quantized, device_map=device_map)
     if quantized:
         base_model = prepare_model_for_kbit_training(base_model)
-    return get_peft_model(base_model, create_lora_config(lora_rank=lora_rank))
+    return get_peft_model(
+        base_model,
+        create_lora_config(lora_rank=lora_rank, modules_to_save=modules_to_save),
+    )
 
 
 def apply_adapter_state(model, adapter_state: dict[str, Any]) -> None:
@@ -151,6 +164,24 @@ def get_adapter_state_dict(model) -> dict[str, torch.Tensor]:
 
     adapter_state = get_peft_model_state_dict(model)
     return {key: value.detach().cpu().contiguous() for key, value in adapter_state.items()}
+
+
+def infer_modules_to_save_from_state_dict(adapter_state: dict[str, Any]) -> list[str] | None:
+    """Infer non-LoRA ``modules_to_save`` module names from an adapter state dict."""
+    modules: list[str] = []
+    for raw_key in strip_model_prefix(adapter_state):
+        if is_lora_factor_key(raw_key):
+            continue
+        if ".modules_to_save." in raw_key:
+            module_path = raw_key.split(".modules_to_save.", 1)[0]
+        elif "." in raw_key:
+            module_path = raw_key.rsplit(".", 1)[0]
+        else:
+            continue
+        module_name = module_path.rsplit(".", 1)[-1]
+        if module_name and module_name not in modules:
+            modules.append(module_name)
+    return modules or None
 
 
 def infer_uniform_lora_rank_from_state_dict(adapter_state: dict[str, Any]) -> int:
@@ -174,14 +205,21 @@ def infer_uniform_lora_rank_from_state_dict(adapter_state: dict[str, Any]) -> in
 class MedGemmaLoRAModel(nn.Module):
     """Server-side initial model that exposes only LoRA adapter weights."""
 
-    def __init__(self, model_name_or_path: str = DEFAULT_MODEL_NAME_OR_PATH, lora_rank: int = DEFAULT_LORA_R):
+    def __init__(
+        self,
+        model_name_or_path: str = DEFAULT_MODEL_NAME_OR_PATH,
+        lora_rank: int = DEFAULT_LORA_R,
+        modules_to_save: Sequence[str] | str | None = None,
+    ):
         super().__init__()
         self.model_name_or_path = model_name_or_path
         self.lora_rank = lora_rank
+        self.modules_to_save = normalize_modules_to_save(modules_to_save)
         self.model = create_peft_medgemma_model(
             model_name_or_path=model_name_or_path,
             quantized=False,
             lora_rank=lora_rank,
+            modules_to_save=self.modules_to_save,
         )
 
     def forward(self, *args, **kwargs):
