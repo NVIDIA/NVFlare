@@ -36,6 +36,7 @@ from nvflare.fuel.f3.streaming.stream_types import DownloadCancelled
 from nvflare.fuel.f3.streaming.stream_utils import stream_thread_pool
 
 from .lazy_tensor_dict import _MODEL_ID, LazyTensorDict, _cleanup_temp_dir, _LazyRef, read_safetensors_metadata
+from .tensor_file_ref import _TensorFileRef
 
 _TWO_MB = 2 * 1024 * 1024
 _ACTIVE_DISK_TENSOR_CONSUMERS = weakref.WeakSet()
@@ -57,6 +58,10 @@ def cleanup_active_disk_tensor_downloads(reason: str = "download aborted", root_
             consumer.cleanup(cancel_reason=reason)
 
 
+def _serialize_tensor(key: str, tensor: torch.Tensor) -> bytes:
+    return save_tensors({key: tensor.contiguous()})
+
+
 class TensorDownloadable(CacheableObject):
     """Downloadable over a dict of tensors or disk-backed lazy tensor refs."""
 
@@ -68,7 +73,7 @@ class TensorDownloadable(CacheableObject):
         self._readers = {}
         self._released = False
         super().__init__(tensors, max_chunk_size)
-        if any(isinstance(value, _LazyRef) for value in tensors.values()):
+        if any(isinstance(value, (_LazyRef, _TensorFileRef)) for value in tensors.values()):
             # Lazy refs are re-read from disk for each receiver. A shared chunk cache would
             # otherwise grow toward the model size when receivers progress at different speeds.
             self.clear_cache()
@@ -86,10 +91,12 @@ class TensorDownloadable(CacheableObject):
         if base_obj is None:
             raise RuntimeError(f"item {index} requested after tensors were released")
         tensor = base_obj[key]
+        if isinstance(tensor, _TensorFileRef):
+            return tensor.serialize(key)
         if isinstance(tensor, _LazyRef):
             reader = self._get_reader(tensor)
             tensor = reader.get_tensor(tensor.key)
-        return save_tensors({key: tensor})
+        return _serialize_tensor(key, tensor)
 
     def _get_reader(self, ref: _LazyRef):
         # Use pread to reuse the file and header without retaining a full-model memory mapping.
@@ -120,10 +127,10 @@ class TensorDownloadable(CacheableObject):
             if base_obj is None:
                 return
             key = self.keys[index]
-            if isinstance(base_obj[key], _LazyRef):
+            if isinstance(base_obj[key], (_LazyRef, _TensorFileRef)):
                 # Avoid retaining another tensor or serialized payload ahead of the receiver.
                 return
-            future = stream_thread_pool.submit(save_tensors, {key: base_obj[key]})
+            future = stream_thread_pool.submit(_serialize_tensor, key, base_obj[key])
             if future:
                 self._prefetch_futures[index] = future
 
@@ -132,7 +139,7 @@ class TensorDownloadable(CacheableObject):
         if base_obj is None:
             return None
         value = base_obj[self.keys[index]]
-        if isinstance(value, _LazyRef):
+        if isinstance(value, (_LazyRef, _TensorFileRef)):
             return value.get_metadata().nbytes
         return value.numel() * value.element_size()
 

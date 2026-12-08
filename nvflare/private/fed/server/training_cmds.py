@@ -195,20 +195,28 @@ class TrainingCommandModule(CommandModule, CommandUtil):
 
         return result
 
-    def shutdown(self, conn: Connection, args: List[str]):
+    def shutdown(self, conn: Connection, args: List[str], *, skip_job_check: bool = False):
+        """Shut down the targets.
+
+        Args:
+            conn: the admin connection
+            args: command args
+            skip_job_check: shut down even if a job is starting or still running. Only for a
+                fail-closed shutdown that must not be refused; admin commands never set it.
+        """
         target_type = args[1]
         engine = conn.app_ctx
         if not isinstance(engine, ServerEngine):
             raise TypeError("engine must be ServerEngine but got {}".format(type(engine)))
 
-        for _, job in engine.job_runner.running_jobs.items():
-            if not job.run_aborted:
-                record("admin.shutdown.rejected", reason="jobs_running")
-                conn.append_error(
-                    "There are still jobs running. Please let them finish or abort_job before shutdown.",
-                    meta=make_meta(MetaStatusValue.JOB_RUNNING, info=job.job_id),
-                )
-                return
+        blocked_job = None if skip_job_check else engine.job_runner.get_job_blocking_shutdown()
+        if blocked_job:
+            record("admin.shutdown.rejected", reason="jobs_running")
+            conn.append_error(
+                f"Job {blocked_job} is starting or still running. Let it finish or abort_job before shutdown.",
+                meta=make_meta(MetaStatusValue.JOB_RUNNING, info=blocked_job),
+            )
+            return
 
         if target_type == self.TARGET_TYPE_SERVER:
             if engine.get_clients():

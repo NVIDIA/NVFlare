@@ -104,6 +104,16 @@ class ServerJsonConfigurator(FedJsonConfigurator):
         # workflows to be executed
         self.workflows = []
 
+    def start_config(self, config_ctx: ConfigContext):
+        # References have been resolved; constructors must see the effective job settings.
+        ConfigService.initialize(
+            section_files={},
+            config_path=[self.app_root],
+            parsed_args=self.args,
+            var_dict=self.cmd_vars,
+        )
+        ConfigService.add_section(SystemConfigs.APPLICATION_CONF, self.config_data)
+
     def process_config_element(self, config_ctx: ConfigContext, node: Node):
         FedJsonConfigurator.process_config_element(self, config_ctx, node)
 
@@ -182,16 +192,4 @@ class ServerJsonConfigurator(FedJsonConfigurator):
             task_result_filters=self.result_filter_table,
             components=self.components,
             handlers=self.handlers,
-        )
-
-        ConfigService.initialize(
-            section_files={},
-            config_path=[self.app_root],
-            parsed_args=self.args,
-            var_dict=self.cmd_vars,
-        )
-
-        ConfigService.add_section(
-            section_name=SystemConfigs.APPLICATION_CONF,
-            data=self.config_data,
         )

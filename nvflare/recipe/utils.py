@@ -362,8 +362,8 @@ def add_experiment_tracking(
         recipe: Recipe instance to augment with experiment tracking.
         tracking_type: Type of tracking to enable ("mlflow", "tensorboard", or "wandb").
         tracking_config: Optional configuration dict for the tracking receiver. For MLflow,
-            omitting this uses a local file store and derives ``experiment_name`` and
-            ``run_name`` from the recipe name. The configuration becomes part of the
+            omitting this uses the site's study backend or job-local SQLite and derives
+            ``experiment_name`` and ``run_name`` from the recipe name. The configuration becomes part of the
             generated job definition and must never contain actual credentials; configure
             authentication through the executing site's environment or a mounted secret
             instead.
@@ -371,7 +371,7 @@ def add_experiment_tracking(
         server_side: If True, add tracking to server (aggregates metrics from all clients). Default: True.
         clients: Optional list of client names for client-side tracking. If None, the
             client-side receiver is added to all clients. Only valid with client_side=True.
-            To give sites different receiver configs (e.g. per-site tracking_uri), call this
+            To give sites different receiver configs (e.g. per-site experiment names), call this
             function once per site with that site's tracking_config and clients=[site].
             Targeting specific clients requires the recipe's client apps to be per-site
             (call set_per_site_config immediately after constructing a supported recipe), and
@@ -390,11 +390,11 @@ def add_experiment_tracking(
 
         # Per-site client tracking configs (one call per site)
         add_experiment_tracking(
-            recipe, "mlflow", {"tracking_uri": "file:///tmp/site-1/mlruns"},
+            recipe, "mlflow", {"kw_args": {"experiment_name": "site-1-experiment"}},
             client_side=True, server_side=False, clients=["site-1"],
         )
         add_experiment_tracking(
-            recipe, "mlflow", {"tracking_uri": "file:///tmp/site-2/mlruns"},
+            recipe, "mlflow", {"kw_args": {"experiment_name": "site-2-experiment"}},
             client_side=True, server_side=False, clients=["site-2"],
         )
     """

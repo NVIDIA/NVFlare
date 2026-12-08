@@ -35,6 +35,7 @@ from nvflare.apis.fl_exception import UnsafeJobError
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_reply
 from nvflare.apis.signal import Signal
 from nvflare.apis.task_launcher_spec import TaskExecutionInterrupted
+from nvflare.apis.utils.event import fire_event_to_components
 from nvflare.apis.utils.reliable_message import ReliableMessage
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
@@ -67,6 +68,7 @@ def _runner():
     runner.engine = MagicMock()
     runner.run_abort_signal = Signal()
     runner._run_abort_requested = False
+    runner._end_run_state = threading.local()
     runner.task_lock = threading.Lock()
     runner.running_tasks = {}
     runner.task_check_timeout = 5.0
@@ -758,6 +760,22 @@ def test_handle_event_reports_running_tasks_and_aborts_on_fatal_error():
     fl_ctx.set_prop(FLContextKey.EVENT_DATA, "fatal", private=True, sticky=False)
     runner.handle_event(EventType.FATAL_SYSTEM_ERROR, fl_ctx)
     assert runner.run_abort_signal.triggered
+
+
+def test_fatal_error_still_aborts_if_shutdown_bookkeeping_fails():
+    class FailingBookkeeping:
+        def __setattr__(self, name, value):
+            raise RuntimeError("shutdown bookkeeping failed")
+
+    runner = _runner()
+    runner._end_run_state = FailingBookkeeping()
+    fl_ctx = FLContext()
+
+    fire_event_to_components(EventType.FATAL_SYSTEM_ERROR, [runner], fl_ctx)
+
+    assert runner.run_abort_signal.triggered
+    assert runner._run_abort_requested
+    assert fl_ctx.get_prop(FLContextKey.FATAL_SYSTEM_ERROR) is True
 
 
 @pytest.fixture(autouse=True)

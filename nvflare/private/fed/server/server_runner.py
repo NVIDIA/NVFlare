@@ -225,6 +225,9 @@ class ServerRunner(TBI):
             self.log_debug(fl_ctx, "firing event EventType.START_RUN")
             fl_ctx.set_prop(ReservedKey.RUN_ABORT_SIGNAL, self.abort_signal, private=True, sticky=True)
             self.fire_event(EventType.START_RUN, fl_ctx)
+            failed_handlers = fl_ctx.get_prop(FLContextKey.EXCEPTIONS)
+            if failed_handlers:
+                self.system_panic(f"START_RUN failed in: {', '.join(sorted(failed_handlers))}", fl_ctx)
             self.engine.persist_components(fl_ctx, completed=False)
 
             # get children clients
@@ -235,10 +238,12 @@ class ServerRunner(TBI):
 
         self.status = "started"
         try:
-            self._execute_run()
+            if not self.abort_signal.triggered:
+                self._execute_run()
         except Exception as e:
             with self.engine.new_context() as fl_ctx:
                 self.log_exception(fl_ctx, f"Error executing RUN: {secure_format_exception(e)}")
+                fl_ctx.set_prop(key=FLContextKey.FATAL_SYSTEM_ERROR, value=True, private=True, sticky=True)
         finally:
             # Close result submissions atomically with workflow teardown.
             with self.wf_lock:
