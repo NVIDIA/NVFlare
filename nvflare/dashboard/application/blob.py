@@ -154,8 +154,9 @@ def _gen_kit(download_key, prepare_target_cb=None, **cb_kwargs):
             target = prepare_target_cb(prop_mgr, prov_project, **cb_kwargs)
 
         ctx = provisioner.provision(prov_project, logger=DummyLogger())
-        kit_dir = Path(ctx.get_result_location()) / target.name
-        if not kit_dir.is_dir():
+        result_dir = ctx.get_result_location()
+        kit_dir = Path(result_dir) / target.name if result_dir else None
+        if kit_dir is None or not kit_dir.is_dir():
             raise RuntimeError("Provisioning did not create the startup kit directory")
         fileobj = io.BytesIO()
         with AESZipFile(fileobj, "w", compression=ZIP_DEFLATED) as archive:

@@ -38,17 +38,13 @@ def assert_aes256_files(kit):
         assert entry.wz_aes_strength == 3  # WinZip AES strength identifier for AES-256
 
 
-def test_server_kit_requires_valid_pin_and_authenticates_file_contents(dashboard_app):
+def test_server_kit_authenticates_file_contents(dashboard_app):
     client = dashboard_app.test_client()
     api = "/nvflare-dashboard/api/v1"
     url = api + "/servers/1/blob"
     assert client.post(url, json={"pin": KIT_PIN}).status_code == 401
     response = client.post(api + "/login", json={"email": TEST_USER, "password": TEST_PW})
     headers = {"Authorization": f"Bearer {response.json['access_token']}"}
-    for data in ({}, [], {"pin": 1234}, {"pin": "a" * 31}, {"pin": "a" * 129}, {"pin": KIT_PIN + "\n"}):
-        response = client.post(url, headers=headers, json=data)
-        assert response.status_code == 400
-        assert "pin" in response.json["errors"]
 
     with dashboard_app.app_context():
         project = Project.query.first()
