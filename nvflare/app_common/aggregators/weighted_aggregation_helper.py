@@ -27,12 +27,19 @@ def is_non_finite_number(v: Any) -> bool:
     Scalars are Python and NumPy real numbers, and NumPy arrays or PyTorch tensors with exactly one
     element (zero-dimensional or single-element). Integers and bools are always finite. Arrays and
     tensors with any other number of elements, and other types, return False.
+    A tensor whose layout or device cannot report its element count or extract a scalar (for example
+    nested/jagged, sparse CSR or meta tensors, which raise NotImplementedError or RuntimeError) is
+    not treated as a scalar and returns False, so it is left to the existing arithmetic check, as
+    before this change.
     The value is compared in its own type rather than converted to a Python float, so a finite
     extended-precision value (for example np.longdouble beyond the float64 range) stays finite.
     """
-    numel = v.numel() if callable(getattr(v, "numel", None)) else getattr(v, "size", None)
-    if numel == 1 and not isinstance(v, numbers.Number) and callable(getattr(v, "item", None)):
-        v = v.item()
+    try:
+        numel = v.numel() if callable(getattr(v, "numel", None)) else getattr(v, "size", None)
+        if numel == 1 and not isinstance(v, numbers.Number) and callable(getattr(v, "item", None)):
+            v = v.item()
+    except RuntimeError:  # also covers NotImplementedError, a RuntimeError subclass
+        return False
     if not isinstance(v, numbers.Real) or isinstance(v, numbers.Integral):
         return False
     return bool(v != v or v == math.inf or v == -math.inf)
@@ -43,7 +50,9 @@ def _is_aggregatable_metric_value(v: Any) -> bool:
 
     Boolean values are considered aggregatable and treated as binary values
     (`True=1.0`, `False=0.0`) when averaged. Non-finite scalars (NaN, +inf, -inf), including NumPy
-    scalars and single-element NumPy arrays or PyTorch tensors, are not aggregatable.
+    scalars and single-element NumPy arrays or PyTorch tensors, are not aggregatable. Tensors that
+    cannot extract a scalar (see is_non_finite_number) are not treated as scalars and are left to
+    the existing arithmetic check, as before this change.
     """
     if v is None:
         return False
