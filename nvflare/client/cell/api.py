@@ -17,9 +17,14 @@
 Rank 0 exchanges materialized tasks and results with ExternalProcessBackend. ``send()``
 keeps the trainer available until all downstream result transfers settle; other ranks are
 passive and rely on their training framework's collectives.
+
+Launched APIs register an exit hook via ``threading._register_atexit`` so they shut
+down when the main thread returns; scripts should drive ``flare`` from the main thread
+or join any worker threads using ``flare`` before the main thread exits.
 """
 
 import copy
+import logging
 import math
 import os
 import signal as process_signal
@@ -84,6 +89,70 @@ _RESULT_SOURCE_SETTLED_RETRY_BACKOFF = 0.1
 def _shutdown_f3_streaming() -> None:
     """Stop process-global F3 services owned by the standalone trainer."""
     shutdown_f3_streaming()
+
+
+_active_launched_apis_lock = threading.Lock()
+_active_launched_apis: set["CellClientAPI"] = set()
+_atexit_hook_registered = False
+_active_launched_apis_owner_pid = os.getpid()
+
+
+def _reset_launched_api_registry() -> None:
+    global _active_launched_apis_lock, _active_launched_apis, _active_launched_apis_owner_pid
+    _active_launched_apis_lock = threading.Lock()
+    _active_launched_apis = set()
+    _active_launched_apis_owner_pid = os.getpid()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_launched_api_registry)
+
+
+def _call_before_thread_join(fn) -> None:
+    """Call ``fn`` when the main thread returns, before non-daemon and thread-pool threads are joined.
+
+    Because this hook runs when the main thread finishes, scripts should use ``flare`` on
+    the main thread or join worker threads before the main thread returns.
+    """
+    threading._register_atexit(fn)
+
+
+def _shutdown_active_launched_apis() -> None:
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        return
+    with _active_launched_apis_lock:
+        apis = [api for api in _active_launched_apis if getattr(api, "_owner_pid", None) == current_pid]
+        _active_launched_apis.clear()
+    for api in apis:
+        try:
+            api.shutdown()
+        except Exception:
+            logger = getattr(api, "logger", None) or logging.getLogger(__name__)
+            logger.exception("failed to shut down CellClientAPI during interpreter exit")
+
+
+def _register_launched_api(api: "CellClientAPI") -> None:
+    global _atexit_hook_registered
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        _reset_launched_api_registry()
+    api._owner_pid = current_pid
+    with _active_launched_apis_lock:
+        _active_launched_apis.add(api)
+        if not _atexit_hook_registered:
+            _call_before_thread_join(_shutdown_active_launched_apis)
+            _atexit_hook_registered = True
+
+
+def _unregister_launched_api(api: "CellClientAPI") -> None:
+    current_pid = os.getpid()
+    if _active_launched_apis_owner_pid != current_pid:
+        return
+    if getattr(api, "_owner_pid", current_pid) != current_pid:
+        return
+    with _active_launched_apis_lock:
+        _active_launched_apis.discard(api)
 
 
 def _to_python_scalar(v: Any) -> Any:
@@ -261,6 +330,8 @@ class CellClientAPI(APISpec):
             self._initialized = True
             if self._attach:
                 self._attach.register_cleanup()
+            else:
+                _register_launched_api(self)
             self.logger.info(f"trainer session established: fqcn={self._trainer_fqcn} session_id={self._session_id}")
 
     def _register_control_cbs(self, cell: Cell) -> None:
@@ -791,6 +862,7 @@ class CellClientAPI(APISpec):
         if defer_for_result:
             self._abort_signal.trigger("client api shutdown")
             return
+        _unregister_launched_api(self)
         if self._attach:
             # Wake init() if it is waiting for a future job before taking the
             # lifecycle lock that init() holds.
