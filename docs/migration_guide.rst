@@ -62,7 +62,10 @@ global W&B host, with the cloud endpoint as the final default. Add trusted URLs
 to ``wandb_base_urls`` in the receiving site's canonical ``local/resources.json``
 or its default fallback. Apply this at every site running the receiver, including
 client-side tracking. Job settings cannot provide proxy overrides or disable TLS
-verification. See :ref:`experiment_tracking_log_writer` for configuration.
+verification. Online runs using ``WANDB_IDENTITY_TOKEN_FILE`` switch to offline
+mode because the preflight verifies API keys. To use online tracking, configure
+an API key for the approved backend. See :ref:`experiment_tracking_log_writer`
+for configuration.
 
 Upgrading from 2.9.0 to 2.9.1
 =============================

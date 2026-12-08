@@ -173,7 +173,9 @@ configure trusted proxies through the receiving process's environment instead.
 Approval checks apply to every receiver mode, including offline mode. A rejected
 initialization disables that receiver through the existing analytics lifecycle;
 it does not start a W&B worker or attempt login. Offline logging to local files
-continues to work for approved/default destinations.
+continues to work for approved/default destinations. Online runs using
+``WANDB_IDENTITY_TOKEN_FILE`` switch to offline mode. To use online tracking,
+configure an API key for the approved backend.
 
 
 MONAI Integration
