@@ -139,11 +139,13 @@ budget. In a mixed federation with any Process CJs, omit ``@default`` from
 ``cj_resource_spec`` and list budgets only for task-scoped sites whose CJs can
 enforce them.
 
-For Kubernetes, set the approved CJ image in
-``launcher_spec.default.k8s.image`` or ``launcher_spec.<site>.k8s.image``.
-Set ``launcher_spec`` in a recipe with ``set_recipe_meta`` and
-``JobMetaKey.JOB_LAUNCHER_SPEC``. If the job omits the image, the launcher uses
-the selected study's ``container.image`` from ``local/study_runtime.yaml``.
+For each Kubernetes client that needs a CJ image override, set
+``launcher_spec.<site>.k8s.image`` using its client site name. The shared
+``launcher_spec.default.k8s.image`` applies to Kubernetes server jobs too
+and can replace the server's configured study image. Set ``launcher_spec``
+in a recipe with ``set_recipe_meta`` and ``JobMetaKey.JOB_LAUNCHER_SPEC``.
+When a client has no image override, its launcher uses that site's
+``container.image`` for the selected study in ``local/study_runtime.yaml``.
 See :ref:`Kubernetes per-study worker settings <kubernetes_task_study_runtime>`
 for worker image selection.
 
@@ -174,13 +176,32 @@ FedCE checkpoint requirements and the reference example.
 Export, submit, and verify a small job
 --------------------------------------
 
-After Site IT enables both sites, use the
+Ask Site IT for an approved study that contains exactly the two test client
+sites. The example's ``--n_clients 2`` sets the minimum client count. The export
+uses an ``@ALL`` deploy map, so all eligible clients in the selected study can
+receive the job. See :ref:`multi_study_guide` for study enrollment.
+
+Use the
 :github_nvflare_link:`Hello PyTorch example <examples/hello-world/hello-pt>`
 from a checkout matching the deployed version. Install its declared
 dependencies in the export environment and ensure the site runtimes contain
-the application dependencies. If your sites require explicit resource budgets
-or a CJ image, set them in the recipe before exporting. From the example
-directory, export a two-client, three-round job with synthetic data.
+the application dependencies. The synthetic-data example runs on CPU. In
+``job.py``, add the following inside ``create_recipe()`` before ``return recipe``
+to request zero GPUs even at sites that default to GPU workers.
+
+.. code-block:: python
+
+    from nvflare.apis.job_def import JobMetaKey
+    from nvflare.recipe import set_recipe_meta
+
+    set_recipe_meta(recipe, JobMetaKey.RESOURCE_SPEC, {"@default": {"num_of_gpus": 0}})
+
+If you set explicit CPU or memory budgets, include them in that same
+``resource_spec``. Remove native GPU requests for this run, including any
+Slurm ``gpus_per_node`` or Kubernetes ``num_of_gpus`` fields in
+``launcher_spec``. Confirm with Site IT that site-provided launch options
+also produce CPU-only workers. From the example directory, export the
+two-client, three-round job.
 
 .. code-block:: bash
 
@@ -188,20 +209,17 @@ directory, export a two-client, three-round job with synthetic data.
     python job.py --export --export-dir "$JOB_ROOT" \
       --execution_lifetime task --dataset synthetic --n_clients 2 --num_rounds 3
 
-This example uses CPU computation. For CUDA qualification, use the backend
-guide's GPU probe and verify actual CUDA work in each worker.
+Set ``STUDY`` to the approved two-client study name. Use ``default`` only when
+the default study is scoped to those two sites.
 
 .. code-block:: bash
 
     export ADMIN_KIT=/path/to/admin/startup-kit
-    export STUDY=default
+    export STUDY=two-client-study
     nvflare job submit -j "$JOB_ROOT/hello-pt" --study "$STUDY" --startup-kit "$ADMIN_KIT"
     export JOB_ID='job-id-from-submit'
     nvflare job wait "$JOB_ID" --study "$STUDY" --timeout 1800 --startup-kit "$ADMIN_KIT"
     nvflare job download "$JOB_ID" --study "$STUDY" -o "$JOB_ROOT/results" --startup-kit "$ADMIN_KIT"
-
-Set ``STUDY`` to the study approved by Site IT. The value ``default`` selects
-the default study.
 
 Confirm ``FINISHED:COMPLETED``, contributions from both sites, the expected
 round count, and a valid final model. Check restoration of local state on
@@ -209,6 +227,9 @@ successive training tasks. Then have Site IT verify worker release using
 Slurm accounting or Kubernetes shutdown evidence, and run another allocation
 to confirm capacity reuse. A successful training result and confirmed resource
 release are separate observations.
+
+For CUDA qualification, follow the backend guide's GPU probe and verify CUDA
+work in each worker.
 
 If a worker cannot open data, check its resolved path, UID/GID, and mounts.
 If it cannot connect to CJ, check the advertised address, dynamic listener,
