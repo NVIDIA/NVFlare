@@ -79,6 +79,20 @@ def checkpoint_model(state, selected_epoch):
     return FLModel(params=state, current_round=selected_epoch - 1 if selected_epoch else None)
 
 
+def evaluation_assets(assets, federation):
+    """Require the immutable asset bundle used by the completed training job."""
+    assets = Path(assets)
+    manifest_path = assets / "manifest.json"
+    digest = sha256(manifest_path)
+    config = json.loads((Path(federation) / "run-config.json").read_text())
+    if digest != config["assets_manifest_sha256"]:
+        raise ValueError("Evaluation assets differ from the training bundle")
+    for name, expected in json.loads(manifest_path.read_text())["files"].items():
+        if sha256(assets / name) != expected:
+            raise ValueError(f"Prepared asset changed: {name}")
+    return digest
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
@@ -86,6 +100,7 @@ def main():
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     federation = Path(args.federation)
+    assets_manifest_sha256 = evaluation_assets(args.assets, federation)
     complete = json.loads((federation / "training.complete.json").read_text())
     selection = json.loads((federation / "selection.json").read_text())
     checkpoint_path = federation / "selected.pt"
@@ -111,6 +126,7 @@ def main():
         round=selection["epoch"] - 1 if selection["epoch"] else None,
         checkpoint_sha256=sha256(checkpoint_path),
         selected_epoch=selection["epoch"],
+        assets_manifest_sha256=assets_manifest_sha256,
         cohort="final",
     )
     resources = {}

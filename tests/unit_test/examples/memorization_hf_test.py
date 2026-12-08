@@ -365,6 +365,39 @@ def test_final_evaluation_represents_selected_initialization_without_negative_ro
         subject.checkpoint_model({"weight": 1}, -1)
 
 
+def test_final_evaluation_rejects_other_reference_bundle_and_changed_assets(tmp_path, monkeypatch):
+    subject, comparison = load("evaluate"), load("compare")
+    assets, federation = tmp_path / "assets", tmp_path / "federation"
+    assets.mkdir()
+    federation.mkdir()
+    checkpoint = assets / "reference.pt"
+    checkpoint.write_bytes(b"frozen reference")
+    manifest = assets / "manifest.json"
+    manifest.write_text(json.dumps({"files": {"reference.pt": subject.sha256(checkpoint)}}))
+    digest = subject.sha256(manifest)
+    config = federation / "run-config.json"
+    config.write_text(json.dumps({"assets_manifest_sha256": digest}))
+    assert subject.evaluation_assets(assets, federation) == digest
+    comparison.verify_final_assets({"assets_manifest_sha256": digest}, digest)
+    for report in ({}, {"assets_manifest_sha256": "other reference"}):
+        with pytest.raises(ValueError, match="Final audit assets differ"):
+            comparison.verify_final_assets(report, digest)
+    checkpoint.write_bytes(b"changed reference")
+    with pytest.raises(ValueError, match="Prepared asset changed"):
+        subject.evaluation_assets(assets, federation)
+    manifest.write_text(json.dumps({"files": {"reference.pt": subject.sha256(checkpoint)}}))
+    with pytest.raises(ValueError, match="Evaluation assets differ"):
+        subject.evaluation_assets(assets, federation)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["evaluate.py", "--assets", str(assets), "--federation", str(federation), "--output", str(tmp_path / "final")],
+    )
+    with pytest.raises(ValueError, match="Evaluation assets differ"):
+        subject.main()
+    assert not (tmp_path / "final").exists()
+
+
 def test_gradient_parity_checks_inactive_real_reference_and_positive_fixture():
     torch = pytest.importorskip("torch")
     subject = load("validate")

@@ -27,6 +27,11 @@ from hf_model import sha256
 VARIANTS = (("without-trap", 0.0), ("with-trap", 4.0))
 
 
+def verify_final_assets(report, expected):
+    if report.get("assets_manifest_sha256") != expected:
+        raise ValueError("Final audit assets differ from the training bundle")
+
+
 def pair_auc(members, nonmembers):
     return sum((m > n) + 0.5 * (m == n) for m in members for n in nonmembers) / (len(members) * len(nonmembers))
 
@@ -113,6 +118,7 @@ def collect(runs):
         if len(final_paths) != 1:
             raise ValueError("Expected one final global audit")
         final = json.loads(final_paths[0].read_text())
+        verify_final_assets(final, config["assets_manifest_sha256"])
         if (
             final.get("status") != "completed"
             or final.get("stage") != "global_model"
