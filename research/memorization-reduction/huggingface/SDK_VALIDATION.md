@@ -25,6 +25,50 @@ production readiness. The context serialization regression verifies that the
 snapshot stays on the original task context. The simulator and GPU/Hugging Face
 workflows exercise ClientRunner baseline pairing.
 
+## Matched README walkthrough on H100 (December 7, 2026)
+
+The default [walkthrough](README.md#run) now runs CE-only training (TRAP weight 0)
+and CE + TRAP (weight 0.5), starting both from the same prepared initialization,
+reference and cohorts with seed 17. Both keep reference scoring and all audits
+enabled; this isolates the penalty-weight change and does not measure the savings
+of removing the reference scorer. The shared final cohort has 16 members and
+16 nonmembers. Settings were fixed before execution and were not tuned on outcomes.
+
+The new workflow was validated at
+[`1d3b7bfe7`](https://github.com/holgerroth/NVFlare/commit/1d3b7bfe72403f885049dd40e8919f7c68cba6a2).
+The [receipt](figures/audit-example-validation.json) records source/input hashes and
+runtime versions; [all ten aggregate rows](figures/audit-example.csv) retain source
+report hashes and both final checkpoint hashes. The README contains the
+[paired figure and interpretation](README.md#reading-the-matched-comparison).
+
+- **71 focused tests passed, zero skips**, including both CUDA tests.
+- Reference scores, loss and all 76 gradient tensors matched independent
+  calculations with maximum error zero; full/difference audit parity passed.
+- **Eight client audits and two final global audits completed**. Coverage, shared
+  round-zero baselines, changed round-one baselines, per-client weights, prepared
+  asset hashes, final checkpoint hashes and all ten exported aggregate rows were
+  checked. All six simulator error logs were empty. Both configurations exported.
+- The pair showed no clear privacy/utility benefit: the two membership attacks
+  changed slightly in opposite directions, CE worsened and token accuracy fell
+  from 22/163 to 21/163 correct tokens. This small illustrative result is retained.
+
+One H100 NVL hosted both clients, in the same container image as the prior
+walkthrough with eight CPUs, 24 GiB host memory and 4 GiB shared memory. A fresh
+Python 3.12.3 venv used PyTorch 2.15.0, Transformers 5.12.1, NumPy 2.5.5 and
+Matplotlib 3.11.2. The tested checkout was installed editable; this validates the
+workflow, not the released-package requirements-only installation. The isolated
+Git snapshot produced distribution metadata `0+untagged.1.g1d3b7bf`; the exact
+commit above identifies the tested SDK.
+
+The simulators reported **53.6 s without TRAP and 56.2 s with TRAP**; the successful
+attempt took **310.1 s** including setup, tests, preparation, parity, both runs,
+comparison, exports and verification. Sampled whole-device memory peaked at
+**6,264 MiB**. The container exited successfully and was removed; the GPU was
+released. An earlier **131.4 s** setup attempt failed before tests or training
+because an incremental checkout lacked required Git objects. Its evidence remains
+preserved; the successful retry used a verified self-contained source snapshot.
+Both configurations ran once in this comparison.
+
 ## Current API simulator smoke
 
 On November 10, 2026, the unchanged parent `../job.py` passed at SDK revision
@@ -60,10 +104,10 @@ memory. Its 40-minute external watchdog did not fire; cleanup released the GPU.
   rate 5e-5, gradient clipping norm 1.0, TRAP weight 0.5 and threshold 0. Seed 17.
   Pre-training validation uses 16 separate records in one batch.
 
-The exact execution sequence is the [README workflow](README.md#run): preparation,
-parity validation, federation, coverage check, final checkpoint evaluation and job
-export. The container first installed the checkout with `pip install -e /workspace`
-and ran the six focused test modules for the loss, scorer, auditor, filter, reporter
+That historical run followed the single-configuration version of the
+[README workflow](README.md#run): preparation, parity validation, federation,
+coverage check, final checkpoint evaluation and job export. The container first
+installed the checkout with `pip install -e /workspace` and ran the six focused test modules for the loss, scorer, auditor, filter, reporter
 and HF example. Because its shallow checkout lacked usable Versioneer metadata,
 the runner set `NVFL_BASE_VERSION=2.10.0`, producing distribution version
 `2.10.0.dev261106`; this changed packaging metadata only.

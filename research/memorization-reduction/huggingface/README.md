@@ -4,8 +4,8 @@ This bounded research example uses the **NVFlare SDK classes** with
 Pythia-70M, complete model exchange, two clients, and two FedAvg rounds on one CUDA
 GPU. The default walkthrough prepares one public reference and runs a matched pair:
 CE-only training (TRAP weight 0) and CE + TRAP (weight 0.5). It audits every client
-result and both final global checkpoints, then plots membership scores and task utility. It is an adoption
-example and implementation validation, not a new privacy/utility benchmark or a
+result and both final global checkpoints, then plots membership scores and task
+utility. It is an adoption example and implementation validation, not a new privacy/utility benchmark or a
 production certification. TRAP has no differential privacy guarantee.
 
 ## Models and reference preparation
@@ -60,8 +60,8 @@ using the revision pinned in [hf_model.py](hf_model.py) for reproducibility.
 Subsequent steps load local assets.
 `manifest.json` records file hashes and reference training resources. The example
 uses fp32, eager attention, no KV cache, no TF32, batch size 2, a 128-token limit,
-AdamW at 5e-5 with gradient-norm clipping at 1.0, and TRAP weights 0 and 0.5 with threshold 0. Reference training uses 16 steps;
-each client uses eight steps per round. These fixed choices demonstrate the API;
+AdamW at 5e-5 with gradient-norm clipping at 1.0, and TRAP weights 0 and 0.5 with
+threshold 0. Reference training uses 16 steps; each client uses eight steps per round. These fixed choices demonstrate the API;
 they are not tuned recommendations. Validation uses predeclared numerical tolerances.
 
 Both runs start from the same initial weights with seed 17, share the reference
@@ -75,8 +75,8 @@ hashes before producing the CSV and figure. Only aggregate results are exported.
 makes the pair the default walkthrough.
 
 `job.py --assets ... --output <fresh-path> --export --export-dir <job-directory>`
-exports the same recipe; add `--trap-weight 0` to export the CE-only configuration. For a real deployment, provision the reference/tokenizer
-assets and cohort files locally at each site, adjust their configured paths, and
+exports the same recipe; add `--trap-weight 0` to export the CE-only configuration.
+For a real deployment, provision the reference/tokenizer assets and cohort files locally at each site, adjust their configured paths, and
 provide a site-local writable measurements directory. The simulation's common
 filesystem and fictional data are conveniences, not a data-sharing architecture.
 The server needs architecture/initial weights; it need not receive private cohorts
@@ -122,6 +122,33 @@ checkpoint alone does not establish audit coverage. These success checks establi
 that measurements completed, not that leakage is acceptably low.
 
 ### Reading the matched comparison
+
+Measured on December 7, 2026 on an H100 at
+[`1d3b7bfe7`](https://github.com/holgerroth/NVFlare/commit/1d3b7bfe72403f885049dd40e8919f7c68cba6a2),
+using the tested checkout in a fresh Python 3.12 environment with PyTorch 2.15.0
+and Transformers 5.12.1. All eight client audits and both final global audits
+completed. The [validation receipt](figures/audit-example-validation.json) records
+the source/input identities, checks and environment.
+
+| Final global metric | Without TRAP (weight 0) | With TRAP (weight 0.5) |
+| --- | ---: | ---: |
+| Completion CE | 4.969848 | 5.014536 |
+| Completion token accuracy | 13.50% (22/163) | 12.88% (21/163) |
+| Likelihood membership AUROC | 0.695312 | 0.703125 |
+| TRA membership AUROC | 0.746094 | 0.742188 |
+
+![Matched final global audits with and without TRAP: membership AUROC, completion CE and token accuracy.](figures/audit-example.png)
+
+In this small pair, TRAP slightly increased likelihood AUROC and slightly decreased
+TRA AUROC, while CE increased and token accuracy fell by one correct token.
+**This run does not show a clear privacy/utility benefit.** The walkthrough retains
+that result rather than choosing a weight or checkpoint to improve the figure.
+
+The simulator portions took **53.6 seconds without TRAP and 56.2 seconds with
+TRAP**. The successful validation attempt took **310 seconds** including fresh
+environment setup, tests, reference preparation, parity, both workflows, comparison,
+exports and verification. These are observations from one run, not a runtime
+benchmark or exact-value acceptance criteria.
 
 The generated figure compares both final global models on **the same** final
 cohort: 16 training members and 16 nonmembers, with 163 completion tokens in this
@@ -242,7 +269,7 @@ filter then skips the baseline copy on unaudited rounds. The HF adapter loads it
 reference once inside the auditor's RNG-isolated evaluation and reuses it for the
 candidate and baseline phases. It releases the reference at audit exit, including
 failures; budget its residency across both phases. The
-[example results](#results-from-one-completed-run) above include a later H100 run
+[example results](#reading-the-matched-comparison) above include a later H100 run
 of this workflow.
 
 The auditor's 120-second deadline is cooperative. The SDK checks between audit

@@ -75,7 +75,7 @@ def plot(rows, output):
     handles = [Line2D([], [], color=c, marker=m, linestyle="none", label=label) for _, label, c, m in variants]
     fig.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.52, 0.87), ncol=2, frameon=False)
     fig.suptitle("With and without TRAP: final global audits", y=0.98, fontsize=19, fontweight="bold")
-    fig.text(0.52, 0.89, "Pythia-70M · two clients, two rounds · seed 17 · H100", ha="center", color="#4c5863")
+    fig.text(0.52, 0.89, "Pythia-70M · two clients, two rounds · seed 17", ha="center", color="#4c5863")
     fig.text(0.09, 0.14, "Same initialization, reference and final cohort: 16 members + 16 nonmembers.", fontsize=11)
     fig.text(
         0.09,

@@ -121,7 +121,7 @@ def main():
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
     with (output / "audit-example.csv").open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
     from figures.plot_audit_example import plot
