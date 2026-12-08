@@ -367,6 +367,7 @@ def test_failed_site_gets_one_end_run_attempt_after_worker_exit(client_task_boun
 
 def test_failed_worker_end_run_ack_is_not_finalized_again(client_task_boundary):
     runner, clients, lock, client, process, conn = client_task_boundary
+    runner.report_failed_client = Mock()
     client.simulate_running = False
     runner.run_client_index = -1
     conn.recv.side_effect = [True, "site-1", True]
@@ -390,6 +391,7 @@ def test_failed_worker_end_run_ack_is_not_finalized_again(client_task_boundary):
         ("site-3", str(RunnerTask.END_RUN)),
     ]
     assert runner.fatal_clients == {"site-1"}
+    runner.report_failed_client.assert_called_once_with("site-1")
     assert runner.clients_finished_end_run == {"site-1", "site-2", "site-3"}
     assert not runner.clients_failed_end_run
     assert process.wait.call_count == 3
@@ -399,6 +401,7 @@ def test_failed_worker_end_run_ack_is_not_finalized_again(client_task_boundary):
 @pytest.mark.parametrize("reported_client", [None, "site-2", EOFError("truncated outcome")])
 def test_failed_worker_requires_complete_matching_end_run_ack(client_task_boundary, reported_client):
     runner, clients, lock, client, process, conn = client_task_boundary
+    runner.report_failed_client = Mock()
     runner.federated_clients = clients[:1]
     client.simulate_running = False
     runner.run_client_index = -1
@@ -407,6 +410,7 @@ def test_failed_worker_requires_complete_matching_end_run_ack(client_task_bounda
     runner.run_client_thread(2, None, lock, False)
 
     assert runner.fatal_clients == {"site-1"}
+    runner.report_failed_client.assert_called_once_with("site-1")
     assert not runner.clients_finished_end_run
     assert not client.simulate_running
 

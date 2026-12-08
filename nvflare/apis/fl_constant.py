@@ -154,6 +154,7 @@ class FLContextKey:
     WORKSPACE_OBJECT = ReservedKey.WORKSPACE_OBJECT
     SECURE_MODE = ReservedKey.SECURE_MODE
     SIMULATE_MODE = ReservedKey.SIMULATE_MODE
+    FAILED_SIMULATOR_CLIENTS = "__failed_simulator_clients__"
     JOB_INFO = ReservedKey.JOB_INFO
     JOB_META = ReservedKey.JOB_META
     CURRENT_JOB_ID = ReservedKey.CURRENT_JOB_ID
