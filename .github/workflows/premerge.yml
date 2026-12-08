@@ -41,6 +41,16 @@ jobs:
           python3 -m pip install --no-cache-dir --no-deps "flwr>=1.16,<1.26"
       - name: Run unit test
         run: ./runtest.sh
+      - name: Run W&B endpoint policy with SDK 0.31
+        if: ${{ matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/wandb-policy-venv"
+          "$RUNNER_TEMP/wandb-policy-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/wandb-policy-venv/bin/python" -m pip install \
+            -e . "wandb==0.31.0" "pytest<9.2" "pytest-timeout==2.4.0"
+          "$RUNNER_TEMP/wandb-policy-venv/bin/python" -m pytest -q -rs \
+            tests/unit_test/app_opt/tracking/wandb_receiver_test.py \
+            tests/integration_test/fast/wandb_endpoint_policy_test.py
 
   wheel-build:
     runs-on: ${{ matrix.os }}

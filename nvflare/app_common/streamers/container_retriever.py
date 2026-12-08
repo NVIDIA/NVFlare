@@ -17,7 +17,7 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import ReturnCode, Shareable
 from nvflare.apis.streaming import StreamContext
 
-from .container_streamer import ContainerStreamer
+from .container_streamer import ContainerStreamer, _get_container_type
 from .object_retriever import ObjectRetriever
 
 
@@ -40,8 +40,9 @@ class ContainerRetriever(ObjectRetriever):
 
         Args:
             name: name for the container.
-            container: The container to be streamed
+            container: The dict, list, set, or collections.OrderedDict to be streamed
         """
+        _get_container_type(container)
         self.containers[name] = container
 
     def register_stream_processing(
@@ -95,7 +96,9 @@ class ContainerRetriever(ObjectRetriever):
             timeout: how long to wait for the file
             name: name of the container
 
-        Returns: a tuple of (ReturnCode, container)
+        Returns: a tuple of (ReturnCode, container). An unsupported remote container
+        is rejected before construction and retrieval times out because this branch
+        cannot verify the stream's declared origin against the transport peer.
 
         """
         return self.retrieve(from_site=from_site, fl_ctx=fl_ctx, timeout=timeout, name=name)

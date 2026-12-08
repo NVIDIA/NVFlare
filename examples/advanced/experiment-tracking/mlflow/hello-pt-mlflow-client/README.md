@@ -20,8 +20,8 @@ This example shows how to configure per-client MLflow tracking:
 
 ```python
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
-from nvflare.app_opt.tracking.mlflow.mlflow_receiver import MLflowReceiver
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
+from nvflare.recipe.utils import add_experiment_tracking
+from model import SimpleNetwork
 
 # Create recipe WITHOUT default server-side tracking
 recipe = FedAvgRecipe(
@@ -35,26 +35,22 @@ recipe = FedAvgRecipe(
     train_script="client.py",
 )
 
-# Add MLflow receiver to each client
-for i in range(2):
-    site_name = f"site-{i + 1}"
-    tracking_uri = f"file:///tmp/nvflare/jobs/workdir/{site_name}/mlruns"
-
-    receiver = MLflowReceiver(
-        tracking_uri=tracking_uri,
-        events=[ANALYTIC_EVENT_TYPE],  # Listen to LOCAL events (not federated)
-        kw_args={"experiment_name": f"site-{site_name}-experiment"}
-    )
-
-    recipe.job.to(receiver, site_name, id="mlflow_receiver")
+# Add one job-local receiver at each client; no server-side receiver.
+add_experiment_tracking(
+    recipe,
+    "mlflow",
+    tracking_config={"kw_args": {"experiment_name": "client-experiment"}},
+    client_side=True,
+    server_side=False,
+)
 
 recipe.run()
 ```
 
 **Key points**:
-- By default, no server-side tracking is enabled (analytics_receiver defaults to None)
-- `events=[ANALYTIC_EVENT_TYPE]` - Listen to local events (not `fed.` events)
-- Each site gets its own `tracking_uri`
+- `server_side=False` leaves metric handling on the clients.
+- The helper configures receivers for local events (not `fed.` events).
+- Each client writes to its own job-local SQLite database unless its administrator configures a site backend.
 
 ## Setup
 
@@ -83,21 +79,15 @@ python job.py
 
 ## Accessing Results
 
-Since each site has its own MLflow receiver, metrics are stored separately:
+Each client has a separate `mlflow.db` under its job-result directory. On each
+site, locate that database and launch the UI using its absolute path:
 
-### View Site-1 Metrics:
 ```bash
-mlflow ui --backend-store-uri /tmp/nvflare/jobs/workdir/site-1/mlruns
+find /tmp/nvflare/jobs/workdir -type f -name mlflow.db
+mlflow ui --backend-store-uri sqlite:////absolute/path/to/mlflow.db
 ```
 
-Open browser to `http://localhost:5000`
-
-### View Site-2 Metrics:
-```bash
-mlflow ui --backend-store-uri /tmp/nvflare/jobs/workdir/site-2/mlruns --port 5001
-```
-
-Open browser to `http://localhost:5001`
+Open `http://localhost:5000` on that site.
 
 ---
 
@@ -124,8 +114,8 @@ Unlike server-side tracking, there is **no event conversion** to federated event
 
 1. **`MLflowReceiver`** (deployed to each NVFlare Client)
    - Listens for **local event**: `analytix_log_stats` (NOT `fed.analytix_log_stats`)
-   - Writes metrics to **local MLflow directory** on that client
-   - Metrics **never leave the client**
+   - Writes metrics to a job-local SQLite database by default
+   - Sends metrics to a remote backend only when the site approves one
 
 2. **No `ConvertToFedEvent` widget**
    - Local events stay local
@@ -133,7 +123,8 @@ Unlike server-side tracking, there is **no event conversion** to federated event
 
 ### Result
 
-Each client has its own **separate MLflow instance** with only its own metrics. Complete data privacy!
+Each client has a separate MLflow store by default. A configured site backend
+receives that site's metrics.
 
 ### Key Terminology
 
@@ -154,38 +145,39 @@ To avoid confusion:
 | **Event Type** | `fed.analytix_log_stats` | `analytix_log_stats` |
 | **Receiver Location** | Server | Each client |
 | **MLflow UI** | Single instance | One per site |
-| **Privacy** | Server sees all metrics | Sites keep metrics local |
+| **Privacy** | Server sees all metrics | Sites use local stores by default |
 | **Use Case** | Centralized monitoring | Site-specific analysis |
 
 ---
 
 ## Customization
 
-### Change Tracking Location
+### Configure the Tracking Backend
 
-```python
-tracking_uri = f"file:///my/custom/path/{site_name}/mlruns"
-```
+Each site's administrator can configure an external MLflow URL in
+`mlflow_tracking_uri` in the site's `local/resources.json`. Otherwise,
+the receiver creates a job-local SQLite database. A job-supplied URI can only
+select a SQLite database inside that same job-result directory.
 
 ### Add Experiment Tags
 
 ```python
-receiver = MLflowReceiver(
-    tracking_uri=tracking_uri,
-    events=[ANALYTIC_EVENT_TYPE],
-    kw_args={
-        "experiment_name": f"{site_name}-experiment",
-        "run_name": f"{site_name}-run-001",
-        "experiment_tags": {"site": site_name, "privacy": "local"},
-    }
+add_experiment_tracking(
+    recipe,
+    "mlflow",
+    tracking_config={"kw_args": {"experiment_name": "client-experiment", "run_name": "client-run"}},
+    client_side=True,
+    server_side=False,
 )
 ```
 
 ### Remote MLflow Server
 
-```python
-tracking_uri = "http://mlflow-server.site-1.local:5000"
-```
+Set `mlflow_tracking_uri` in each receiving site's
+`local/resources.json`, then enable client-side tracking in the recipe.
+
+The receiver selects that approved endpoint automatically. Configure MLflow
+credentials in the receiving site's environment.
 
 ---
 
