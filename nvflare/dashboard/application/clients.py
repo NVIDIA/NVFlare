@@ -18,7 +18,7 @@ from flask_jwt_extended import get_jwt_identity, jwt_required
 
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE
 
-from .blob import gen_client_blob
+from .blob import gen_client_blob, get_download_pin
 from .models import Client, User
 from .store import Store, is_project_admin
 from .validation import DashboardError
@@ -111,7 +111,7 @@ def client_blob(id):
         raise DashboardError(
             "The project administrator must approve both the site owner and the client site before download."
         )
-    pin = request.json.get("pin")
+    pin = get_download_pin(request.json)
     fileobj, filename = gen_client_blob(pin, id)
     response = make_response(fileobj.read())
     response.headers.set("Content-Type", "zip")

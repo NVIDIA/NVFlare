@@ -25,11 +25,11 @@ import os
 import re
 import threading
 from uuid import uuid4
-from zipfile import ZipFile
 
 import pytest
 from cryptography import x509
 from cryptography.x509.oid import NameOID
+from pyzipper import AESZipFile
 from werkzeug.serving import make_server
 
 from nvflare.dashboard.application import db
@@ -503,15 +503,15 @@ def test_org_admin_signup_sites_approval_and_encrypted_download(
         downloaded.value.save_as(kit_path)
         # The modal displays the PIN alongside the download confirmation.
         body = page.locator("body").inner_text()
-        pin_match = re.search(r"The secure PIN is:\s*([A-Za-z0-9]+)", body)
+        pin_match = re.search(r"The secure PIN is:\s*([0-9a-f]{32})\b", body)
         assert pin_match, body
-        with ZipFile(kit_path) as kit:
+        pin = pin_match.group(1)
+        expect(page.get_by_text("Open the ZIP with an AES-capable extractor", exact=False)).to_be_visible()
+        with AESZipFile(kit_path) as kit:
             assert kit.getinfo("startup/fed_client.json").flag_bits & 1
-            config = json.loads(kit.read("startup/fed_client.json", pwd=pin_match.group(1).encode()))
+            config = json.loads(kit.read("startup/fed_client.json", pwd=pin.encode()))
             assert config["client"]["connection_security"] == "mtls"
-            certificate = x509.load_pem_x509_certificate(
-                kit.read("startup/client.crt", pwd=pin_match.group(1).encode())
-            )
+            certificate = x509.load_pem_x509_certificate(kit.read("startup/client.crt", pwd=pin.encode()))
             assert certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == site_name
         page.get_by_role("button", name="Okay", exact=True).click()
         with page.expect_download() as downloaded:
@@ -519,9 +519,10 @@ def test_org_admin_signup_sites_approval_and_encrypted_download(
         console_path = tmp_path / "console.zip"
         downloaded.value.save_as(console_path)
         body = page.locator("body").inner_text()
-        pin_match = re.search(r"The secure PIN is:\s*([A-Za-z0-9]+)", body)
+        pin_match = re.search(r"The secure PIN is:\s*([0-9a-f]{32})\b", body)
         assert pin_match, body
-        with ZipFile(io.BytesIO(console_path.read_bytes())) as kit:
+        assert pin_match.group(1) != pin
+        with AESZipFile(io.BytesIO(console_path.read_bytes())) as kit:
             certificate = x509.load_pem_x509_certificate(
                 kit.read("startup/client.crt", pwd=pin_match.group(1).encode())
             )
