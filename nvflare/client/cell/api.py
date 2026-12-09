@@ -125,10 +125,17 @@ def _shutdown_active_launched_apis() -> None:
         apis = [api for api in _active_launched_apis if getattr(api, "_owner_pid", None) == current_pid]
         _active_launched_apis.clear()
     for api in apis:
+        logger = getattr(api, "logger", None) or logging.getLogger(__name__)
+        task = getattr(api, "_current_task", None)
+        if task is not None:
+            task_name = task.get(MsgKey.TASK_NAME) if isinstance(task, dict) else getattr(task, "task_name", None)
+            logger.warning(
+                f"shutting down CellClientAPI at exit while task {task_name!r} has not been sent; "
+                "join worker threads using flare before the main thread returns"
+            )
         try:
             api.shutdown()
         except Exception:
-            logger = getattr(api, "logger", None) or logging.getLogger(__name__)
             logger.exception("failed to shut down CellClientAPI during interpreter exit")
 
 
@@ -141,7 +148,13 @@ def _register_launched_api(api: "CellClientAPI") -> None:
     with _active_launched_apis_lock:
         _active_launched_apis.add(api)
         if not _atexit_hook_registered:
-            _call_before_thread_join(_shutdown_active_launched_apis)
+            try:
+                _call_before_thread_join(_shutdown_active_launched_apis)
+            except (RuntimeError, AttributeError) as e:
+                _active_launched_apis.discard(api)
+                logger = getattr(api, "logger", None) or logging.getLogger(__name__)
+                logger.warning(f"failed to register CellClientAPI exit hook: {e}")
+                return
             _atexit_hook_registered = True
 
 

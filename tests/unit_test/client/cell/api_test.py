@@ -2862,6 +2862,39 @@ def test_shutdown_active_launched_apis_logs_exception(caplog, monkeypatch):
     assert "failed to shut down CellClientAPI during interpreter exit" in caplog.text
 
 
+def test_shutdown_active_launched_apis_warns_on_unsent_task(caplog, bootstrap_path, env, monkeypatch):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    hooks = []
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+    api = _init_api(bootstrap_path, env)
+    try:
+        api._current_task = {MsgKey.TASK_ID: "t1", MsgKey.TASK_NAME: "train"}
+        with caplog.at_level("WARNING"):
+            hooks[0]()
+        assert "train" in caplog.text
+        assert "has not been sent" in caplog.text
+        assert api._closed is True
+    finally:
+        api.shutdown()
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("can't register atexit after shutdown"), AttributeError("missing")])
+def test_register_launched_api_handles_exit_hook_registration_error(caplog, bootstrap_path, env, monkeypatch, exc):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", MagicMock(side_effect=exc))
+    with caplog.at_level("WARNING"):
+        api = _init_api(bootstrap_path, env)
+    try:
+        assert api._initialized is True
+        assert api not in cell_api._active_launched_apis
+        assert cell_api._atexit_hook_registered is False
+        assert "failed to register CellClientAPI exit hook" in caplog.text
+    finally:
+        api.shutdown()
+
+
 @pytest.fixture(autouse=True)
 def _isolate_module_clocks(monkeypatch):
     isolate_time(
