@@ -149,10 +149,27 @@ for that workflow. See :ref:`recipe_api` for evaluation helpers.
 Disk-backed Task Worker Inputs
 ------------------------------
 
-Workers receive ordinary PyTorch tensors by default. A script that processes
-one tensor at a time can keep the worker's inputs on disk. This option requires
-a task-lifetime Client API executor with native PyTorch exchange on both ends
-and full-weight results. For PyTorch FedAvg, select
+Workers receive memory-mapped PyTorch tensors by default. For a single pass,
+remove each tensor from the received model as you consume it and release other
+references to its storage. For example, if the script owns the input mapping
+and will consume each parameter once:
+
+.. code-block:: python
+
+    for name in tuple(model.params):
+        weight = model.params.pop(name)
+        # Process this weight before loading the next one.
+        del weight
+
+Enable disk-backed task worker inputs when the script needs to reread a tensor
+later in the same task without keeping a mapped tensor alive, or return an
+unchanged tensor from the input. On shared storage that supports hard links,
+NVFlare can stage the unchanged result by linking its input file, without
+materializing the tensor or writing a second copy. If linking fails, NVFlare
+materializes the tensor and writes the result file.
+
+This option requires a task-lifetime Client API executor with native PyTorch
+exchange on both ends and full-weight results. For PyTorch FedAvg, select
 ``server_expected_format=ExchangeFormat.PYTORCH`` and keep
 ``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
 
@@ -165,28 +182,30 @@ The equivalent top-level client JSON field is
 task lifetime. Upgrade the Client Parent, Client Job, and workers to a release
 with this option before enabling it. Format conversion and automatic parameter
 differences require concrete tensors. With this option enabled,
-``flare.receive().params`` contains verified references for PyTorch tensors.
-Read each tensor with ``materialize()`` when the script needs its values:
+``flare.receive()`` returns verified references in place of PyTorch tensors in
+both ``model.params`` and ``model.meta``. The supported script interface is
+``reference.materialize()`` to read a PyTorch tensor and passing the original
+reference as a result parameter to return its unchanged value. Use these
+operations directly. The reference class and its file details are internal.
+
+For example, after receiving a model with a parameter named ``weight``:
 
 .. code-block:: python
 
-    import nvflare.client as flare
+    reference = model.params["weight"]
+    weight = reference.materialize()
+    # Use the tensor, then release it. The reference can be read again later.
+    del weight
+    flare.send(flare.FLModel(params=model.params))
 
-    flare.init()
-    model = flare.receive()
-    if model is not None:
-        for name, reference in model.params.items():
-            weight = reference.materialize()
-            # Process this weight before loading the next one.
-            del weight
-
-The reference borrows a file owned by the current task attempt. Use it within
-that task and retain concrete values if the application needs to persist them.
-Existing scripts that call tensor methods directly on ``model.params`` should
-leave this option disabled unless they are adapted to load references. The
-memory trade-off depends on how many tensors the script materializes and keeps
-at once. Client Job input filters and result uploads have separate settings
-and behavior. See :ref:`task_result_callbacks` for disk-backed result uploads.
+To return updated values, substitute the updated tensor for its reference in
+the result. References borrow files owned by the current task attempt. Save
+concrete values if the script needs them in a later task. Existing scripts
+that call tensor methods directly on received values should leave the option
+disabled unless adapted to this interface. Client Job input filters and
+result uploads have separate settings and behavior. See
+:ref:`task_result_callbacks` for disk-backed Client Job uploads after the
+worker has finished staging its result.
 
 .. _task_result_callbacks:
 

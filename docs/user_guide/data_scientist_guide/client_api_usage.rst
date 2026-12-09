@@ -101,9 +101,11 @@ That's it! Your training script (with Client API) and job definition work togeth
 See the **Learn More** section at the bottom for detailed guides and resources.
 
 A task-lifetime PyTorch training script can opt into disk-backed model inputs
-with ``enable_task_input_disk_offload=True``. The script reads each tensor from
-its reference as needed. See :ref:`task_worker_input_offload` for the configuration
-and reference lifetime.
+with ``enable_task_input_disk_offload=True``. References in ``model.params`` and
+``model.meta`` let the script reread a tensor during the task or return an
+unchanged parameter by reference. See :ref:`task_worker_input_offload` for
+configuration, supported reference operations, and one-pass reads with the
+default mapped tensors.
 
 PyTorch task results remain concrete tensors by default. The optional client setting
 ``enable_task_result_disk_offload=True`` enables disk-backed PyTorch result

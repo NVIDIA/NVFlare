@@ -986,14 +986,12 @@ def test_lazy_worker_inputs_can_round_trip_through_disk_backed_result_upload(nat
     register_framework_decomposers("pytorch", "pytorch")
     script = """
 import nvflare.client as flare
-from nvflare.app_opt.pt.lazy_tensor_dict import _LazyRef
 
 flare.init()
 model = flare.receive()
 weight = model.params["w"]
-assert isinstance(weight, _LazyRef)
-assert weight.get_metadata().shape == (5,)
-flare.send(flare.FLModel(params={"w": weight, "updated": weight.materialize() + 1}))
+scale = model.meta["scale"].materialize()
+flare.send(flare.FLModel(params={"w": weight, "updated": weight.materialize() + scale}))
 """
     adapter, _ = _adapter(
         custom,
@@ -1006,7 +1004,7 @@ flare.send(flare.FLModel(params={"w": weight, "updated": weight.materialize() + 
         server_expected_format="pytorch",
     )
     tensor = torch.arange(5.0)
-    data = DXO(DataKind.WEIGHTS, {"w": tensor}).to_shareable()
+    data = DXO(DataKind.WEIGHTS, {"w": tensor}, meta={"scale": torch.ones(1)}).to_shareable()
     data.set_header(AppConstants.CURRENT_ROUND, 0)
     try:
         result = adapter.execute("train", data, context, Signal())
