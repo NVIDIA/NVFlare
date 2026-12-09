@@ -285,6 +285,7 @@ aws_start_dsb_sh: |
   REGION=us-west-2
   ADMIN_USERNAME=ubuntu
   DEST_FOLDER=/home/${ADMIN_USERNAME}
+  DASHBOARD_DIR=${DEST_FOLDER}/.nvflare-dashboard
   KEY_PAIR=NVFlareDashboardKeyPair
   KEY_FILE=${KEY_PAIR}.pem
   
@@ -402,11 +403,13 @@ aws_start_dsb_sh: |
 
   echo "Installing nvflare in $VM_NAME, may take a few minutes."
   ssh -i $KEY_FILE -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${DEST_SITE} \
-    "export PATH=/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin && \
-    wget -q https://bootstrap.pypa.io/get-pip.py && python3 get-pip.py && \
-    python3 -m pip install {~~NVFLARE~~} && \
-    mkdir -p ./cert && \
-    exit" > /tmp/nvflare.json
+    "mkdir -p '${DASHBOARD_DIR}' && \
+    curl -fsSL https://astral.sh/uv/0.13.13/install.sh -o '${DASHBOARD_DIR}/install-uv.sh' && \
+    UV_UNMANAGED_INSTALL='${DASHBOARD_DIR}' sh '${DASHBOARD_DIR}/install-uv.sh' && \
+    rm '${DASHBOARD_DIR}/install-uv.sh' && \
+    UV_PYTHON_INSTALL_DIR='${DASHBOARD_DIR}/python' '${DASHBOARD_DIR}/uv' venv --managed-python --python 3.12 '${DASHBOARD_DIR}/venv' && \
+    '${DASHBOARD_DIR}/uv' pip install --python '${DASHBOARD_DIR}/venv/bin/python' '{~~NVFLARE~~}' && \
+    mkdir -p '${DEST_FOLDER}/cert'" > /tmp/nvflare.json
   report_status "$?" "installing nvflare"
 
   echo "Checking if certificate (web.crt) and private key (web.key) are available"
@@ -423,8 +426,7 @@ aws_start_dsb_sh: |
 
   echo "Starting dashboard"
   ssh -i $KEY_FILE -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${DEST_SITE} \
-    "export PATH=/home/ubuntu/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin && \
-    python3 -m nvflare.dashboard.cli --start -f ${DEST_FOLDER} --cred ${credential} {~~START_OPT~~}" > /tmp/dashboard.json
+    "'${DASHBOARD_DIR}/venv/bin/python' -m nvflare.dashboard.cli --start -f ${DEST_FOLDER} --cred ${credential} {~~START_OPT~~}" > /tmp/dashboard.json
 
   echo "Dashboard url is running at IP address ${IP_ADDRESS}, listening to port 443."
   if [ "$secure" == true ]
