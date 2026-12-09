@@ -36,11 +36,13 @@ and cleanup observation apply to both. Normal worker teardown releases its
 allocation before result upload; unconfirmed release is reported separately
 from the successful application result.
 
-Native Slurm GPU admission does not depend on the Process backend's GPU
-allocator. The existing CPU-only Process implementation is a base-revision
-limitation, not the target resource scope for either backend. Process GPU work
-is separate from this Slurm implementation. Supporting a GPU resource request
-does not add multi-machine execution or a torchrun/DDP contract.
+Slurm provides GPU visibility for each allocation. Client API tasks configured
+with ``execution_mode="external_process"`` and ``launch_once=False`` can launch
+a single-node PyTorch DDP trainer with ``torchrun``. Set the number of ranks with
+``--nproc-per-node`` and request enough GPUs for those ranks. The worker chooses
+a local rendezvous and disables automatic restarts. Rank 0 stages the result,
+and the worker verifies trainer-group exit before committing task completion.
+Slurm retains ownership of allocation cleanup.
 
 CP placement
 ~~~~~~~~~~~~

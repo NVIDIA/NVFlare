@@ -106,10 +106,12 @@ the exported job to sites configured for
 :doc:`Kubernetes <../admin_guide/deployment/kubernetes_task_launcher>` or
 :doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>`.
 Local simulation and sites using the local Process or Docker launcher require
-job lifetime. Client API recipes in task mode must use in-process script
-execution (``launch_external_process=False``). Attach execution and custom or
-legacy Learner executors require job lifetime, as do Collab, Flower, PSI, and
-edge recipes.
+job lifetime. Client API recipes can run scripts in process in task mode.
+Recipes that expose ``launch_once`` also support external trainers with
+``launch_external_process=True`` and ``launch_once=False``. You can also configure
+a per-task external trainer with ``ScriptRunner`` in a ``FedJob``. Attach execution,
+job-long external trainers, and custom or legacy Learner executors require job
+lifetime. Collab, Flower, PSI, and edge recipes also require job lifetime.
 
 Application State And Evaluation
 --------------------------------

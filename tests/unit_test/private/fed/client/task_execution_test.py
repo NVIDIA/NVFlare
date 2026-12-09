@@ -143,12 +143,27 @@ def test_task_torchrun_keeps_script_arguments_and_owns_rendezvous():
     ]
 
 
-@pytest.mark.parametrize("option", ["--nnodes=2", "--max-restarts=1", "--no-python", "--rdzv-endpoint=localhost:1234"])
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--nnodes=2",
+        "--max-restarts=1",
+        "--no-python",
+        "--rdzv-endpoint=localhost:1234",
+        "--master_port=7777",
+        "--local-addr=127.0.0.1",
+        "--tee=3",
+    ],
+)
 def test_task_torchrun_rejects_launch_options_that_break_group_ownership(option):
     from nvflare.private.fed.client.client_api_task_runner import _task_trainer_command
 
-    with pytest.raises(ValueError, match="unsupported torchrun command"):
+    with pytest.raises(ValueError, match="unsupported torchrun command") as error:
         _task_trainer_command(["torchrun", option, "custom/client.py"], "/job/app")
+    for accepted in ("--standalone", "--nnodes", "--nproc-per-node", "--max-restarts", "--run-path"):
+        assert accepted in str(error.value)
+    assert "task worker selects the rendezvous address and port" in str(error.value)
+    assert option not in str(error.value)
 
 
 @pytest.mark.parametrize("field", ["task_execution", "task_launcher", "task_state"])

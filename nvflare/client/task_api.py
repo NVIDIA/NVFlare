@@ -26,7 +26,7 @@ from nvflare.apis.workspace import Workspace
 from nvflare.client.cell.bootstrap import BootstrapKey, read_bootstrap_config
 from nvflare.client.in_process.adapters import TaskInProcessAdapter
 from nvflare.client.in_process.api import InProcessClientAPI
-from nvflare.client.rank import normalize_process_rank
+from nvflare.client.rank import normalize_process_rank, resolve_process_rank
 from nvflare.fuel.utils import fobs
 from nvflare.private.fed.task_worker.artifacts import (
     ArtifactReference,
@@ -106,11 +106,12 @@ class ExternalTaskClientAPI(InProcessClientAPI):
         super().__init__(self._profile["metadata"], adapter=self._task_adapter)
 
     def init(self, rank=None, config=None):
-        launch_rank = normalize_process_rank(os.environ.get("RANK", "0"))
-        if rank is not None and rank != launch_rank:
+        rank = resolve_process_rank(rank)
+        launch_rank = os.environ.get("RANK")
+        if launch_rank is not None and rank != normalize_process_rank(launch_rank):
             raise ValueError("Client API rank must match the task trainer's global launch rank")
-        super().init(rank=launch_rank, config=config)
-        if launch_rank != "0":
+        super().init(rank=rank, config=config)
+        if rank != "0":
             return
 
         # The worker checked site authorization before writing this profile.

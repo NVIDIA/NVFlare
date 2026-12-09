@@ -238,7 +238,10 @@ class _TorchrunOptions(argparse.ArgumentParser):
     def error(self, message):
         # Command arguments can contain site-resolved secrets.
         raise ValueError(
-            "unsupported torchrun command for task lifetime; use one node, zero restarts, and a .py script"
+            "unsupported torchrun command for task lifetime. Accepted launcher options are --standalone, "
+            "--nnodes (1 or 1:1), --nproc-per-node (--nproc_per_node), --max-restarts (--max_restarts, 0 only), "
+            "and --run-path (--run_path). Follow them with a .py script and its arguments. "
+            "The task worker selects the rendezvous address and port."
         )
 
 
@@ -366,7 +369,6 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                     if return_code:
                         raise RuntimeError(f"external task trainer group failed (exit code {return_code})")
                     if not self._process_group_alive(trainer):
-                        drain_trainer_analytics(self._store, self._identity, self._on_log)
                         break
                     # The multiprocessing resource tracker may exit just after
                     # torchrun reaps the ranks and returns.
@@ -374,7 +376,8 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                     if exit_deadline is None:
                         exit_deadline = now + 5.0
                     if now >= exit_deadline:
-                        raise RuntimeError("external task trainer exited with live group members")
+                        # The launcher succeeded. The cleanup below settles any remaining helpers.
+                        break
                 elif deadline is not None:
                     if _read_progress(self._store, self._identity, "result_wait_started.json") is not None:
                         deadline = None
@@ -395,3 +398,6 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                     signal.signal(signum, handler)
         if cancelled or abort_signal.triggered:
             raise RuntimeError("external task trainer was cancelled")
+        if self._process_group_alive(trainer):
+            raise RuntimeError("external task trainer group did not exit after cleanup")
+        drain_trainer_analytics(self._store, self._identity, self._on_log)

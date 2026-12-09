@@ -252,13 +252,19 @@ Kubernetes provides device visibility. The worker configures an isolated
 loopback rendezvous with an ephemeral port and disables automatic rank
 restarts. Global rank 0 receives and sends through the Client API. The training
 script uses its own collectives to share the assignment and synchronize work.
+A direct Python script that spawns its own ranks can pass the global rank to
+`flare.init(rank=...)`. When the launcher sets `RANK`, the passed rank must
+match it.
 
 Rank 0 reads the staged assignment and writes one durable result. Metadata,
 FULL/DIFF exchange, and application arguments are preserved. The worker waits
 for the trainer group to finish before committing completion. Cancellation or a
 rank failure suppresses task completion even after rank 0 sends. The native
 launcher retains ownership of Pod or allocation cleanup, and the CJ handles
-result upload and receipt.
+result upload and receipt. The worker supervises the trainer process group
+inside that native scope. Slurm can hand off a completed result while the CP
+continues allocation cleanup, so the worker must confirm trainer-group exit
+before writing completion.
 
 In both modes the server supplies each round's global weights. Rank 0 can use
 `flare.system_info().get("task_checkpoint")` to read the previous attempt's
