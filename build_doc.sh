@@ -73,7 +73,7 @@ if sys.platform == "linux" and platform.machine() == "x86_64":
         pass
     else:
         conflicts.append("the xgboost distribution conflicts with xgboost-cpu")
-    if sys.version_info[:2] == (3, 10):
+    if sys.version_info[:2] == (3, 11):
         for name in ("torch", "torchvision"):
             try:
                 version = importlib.metadata.version(name)
@@ -100,14 +100,14 @@ function skip_api_docs() {
 
 function build_html_docs() {
     if skip_api_docs; then
-        if python -c 'import platform, sys; sys.exit(not (sys.platform == "linux" and platform.machine() == "x86_64" and sys.version_info[:2] == (3, 10)))'; then
+        if python -c 'import platform, sys; sys.exit(not (sys.platform == "linux" and platform.machine() == "x86_64" and sys.version_info[:2] == (3, 11)))'; then
             python -m pip install --no-cache-dir --constraint docs/constraints.txt --requirement docs/requirements-preview.txt
         else
             python -m pip install --requirement docs/requirements-preview.txt
         fi
         echo "${blue}Skipping API reference generation (SKIP_API_DOCS is set)${noColor}"
     else
-        if python -c 'import platform, sys; sys.exit(not (sys.platform == "linux" and platform.machine() == "x86_64" and sys.version_info[:2] == (3, 10)))'; then
+        if python -c 'import platform, sys; sys.exit(not (sys.platform == "linux" and platform.machine() == "x86_64" and sys.version_info[:2] == (3, 11)))'; then
             python -m pip install --no-cache-dir --constraint docs/constraints.txt pip setuptools wheel versioneer PyYAML
             python -m pip install --no-cache-dir --no-build-isolation --requirement docs/requirements-build.txt
         else
