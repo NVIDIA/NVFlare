@@ -91,9 +91,9 @@ def test_fedopt_with_fedce_exports_client_task_lifetime_configuration(tmp_path, 
     assert any(component["path"].endswith("FedCEModelAggregator") for component in server["components"])
 
 
-def test_fedopt_external_task_launch_remains_rejected(tmp_path):
+def test_fedopt_job_long_external_trainer_is_rejected_for_task_lifetime(tmp_path):
     recipe = _recipe(execution_lifetime="task", launch_external_process=True)
-    with pytest.raises(ValueError, match="requires in_process"):
+    with pytest.raises(ValueError, match="requires launch_once=False"):
         recipe.export(str(tmp_path))
 
 
