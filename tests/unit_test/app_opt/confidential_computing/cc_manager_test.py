@@ -376,7 +376,11 @@ def test_provisioned_verifier_is_required_for_site(monkeypatch):
     assert manager._validate_participants_tokens(evidence) == ""
     assert manager.required_site_namespaces == {"site-a": {"authorized-a"}, "site-b": {"authorized-b"}}
     ctx.get_prop.side_effect = {FLContextKey.CLIENT_NAME: "site-a"}.__getitem__
-    ctx.get_peer_context.return_value.get_prop.return_value = {"site-a": evidence["site-a"]}
+    with pytest.raises(NotAuthenticated, match="Missing or invalid CC peer context"):
+        manager._validate_client_tokens(ctx)
+    peer_ctx = Mock(spec=FLContext)
+    peer_ctx.get_prop.return_value = {"site-a": evidence["site-a"]}
+    ctx.get_peer_context.return_value = peer_ctx
     shutdown = Mock()
     monkeypatch.setattr(manager, "_shutdown_system", shutdown)
     manager._validate_client_tokens(ctx)
