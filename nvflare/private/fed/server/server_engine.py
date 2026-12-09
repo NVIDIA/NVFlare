@@ -56,7 +56,7 @@ from nvflare.apis.utils.fl_context_utils import gen_new_peer_ctx
 from nvflare.apis.workspace import Workspace
 from nvflare.app_common.utils.tensor_disk_offload_context import server_root_dir_prefix
 from nvflare.fuel.f3.cellnet.cell import Cell
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellMsgReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.message import Message as CellMessage
@@ -159,6 +159,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
 
         self.executor = ThreadPoolExecutor(max_workers=workers)
         self.lock = Lock()
+        self._server_stop = None
         self.resource_query_lock = Lock()
         self.logger = get_obj_logger(self)
 
@@ -556,41 +557,40 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         return ""
 
     def shutdown_server(self) -> str:
-        status = self.server.status
-        if status == ServerStatus.STARTING:
-            _record_admin_control("server.shutdown.rejected", reason="starting")
-            return "Server app is starting, please wait for started before shutdown."
-
-        self.logger.info("FL server shutdown.")
-
-        touch_file = os.path.join(self.args.workspace, "shutdown.fl")
-        try:
-            _ = self.executor.submit(lambda p: server_shutdown(*p), [self.server, touch_file])
-        except Exception:
-            _record_admin_control("server.shutdown.error", reason="scheduling_failed")
-            raise
-        _record_admin_control("server.shutdown.scheduled", reason="submitted")
-        # while self.server.status != ServerStatus.SHUTDOWN:
-        #     time.sleep(1.0)
-        return ""
+        return self._schedule_server_stop("shutdown", "Server app")
 
     def restart_server(self) -> str:
-        status = self.server.status
-        if status == ServerStatus.STARTING:
-            _record_admin_control("server.restart.rejected", reason="starting")
-            return "Server is starting, please wait for started before restart."
+        return self._schedule_server_stop("restart", "Server")
 
-        self.logger.info("FL server restart.")
+    def _schedule_server_stop(self, action: str, server_label: str) -> str:
+        with self.lock:
+            if self._server_stop:
+                scheduled_action, future = self._server_stop
+                failed = future.done() and (future.cancelled() or future.exception() is not None)
+                if not failed or self.server.status == ServerStatus.SHUTDOWN:
+                    if scheduled_action == action:
+                        return ""
+                    _record_admin_control(f"server.{action}.rejected", reason="stop_already_scheduled")
+                    return f"Server {scheduled_action} has already been scheduled."
+            if self.server.status == ServerStatus.SHUTDOWN:
+                if action == "shutdown":
+                    return ""
+                _record_admin_control("server.restart.rejected", reason="already_shut_down")
+                return "Server has already shut down."
+            if self.server.status == ServerStatus.STARTING:
+                _record_admin_control(f"server.{action}.rejected", reason="starting")
+                return f"{server_label} is starting, please wait for started before {action}."
 
-        touch_file = os.path.join(self.args.workspace, "restart.fl")
-        try:
-            _ = self.executor.submit(lambda p: server_shutdown(*p), [self.server, touch_file])
-        except Exception:
-            _record_admin_control("server.restart.error", reason="scheduling_failed")
-            raise
-        _record_admin_control("server.restart.scheduled", reason="submitted")
-        # while self.server.status != ServerStatus.SHUTDOWN:
-        #     time.sleep(1.0)
+            self.logger.info(f"FL server {action}.")
+            touch_file = os.path.join(self.args.workspace, f"{action}.fl")
+            try:
+                future = self.executor.submit(server_shutdown, self.server, touch_file)
+            except Exception:
+                _record_admin_control(f"server.{action}.error", reason="scheduling_failed")
+                raise
+            self._server_stop = (action, future)
+
+        _record_admin_control(f"server.{action}.scheduled", reason="submitted")
         return ""
 
     def get_widget(self, widget_id: str) -> Widget:
@@ -700,6 +700,14 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 private=True,
                 sticky=False,
             )
+            grant = request.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT)
+            if grant:
+                manager = self.server.admin_server.sess_mgr
+                session = manager.get_transport_session(grant)
+                if not session:
+                    return new_cell_message({MessageHeaderKey.RETURN_CODE: CellMsgReturnCode.INVALID_SESSION}, None)
+                fl_ctx.set_prop(InternalFLContextKey.ADMIN_TRANSPORT_GRANT, grant, private=True, sticky=False)
+                fl_ctx.set_prop(InternalFLContextKey.ADMIN_UPLOAD_OWNER, (manager, session), private=True, sticky=False)
             reply = self.run_manager.aux_runner.dispatch(topic=topic, request=data, fl_ctx=fl_ctx)
             shared_fl_ctx = gen_new_peer_ctx(fl_ctx)
             reply.set_peer_context(shared_fl_ctx)

@@ -307,3 +307,38 @@ def test_expired_job_ca_regenerated_on_reprovision(tmp_path):
     new_cert = load_crt(str(_kit_dir(workspace, "server1") / ProvFileName.JOB_CA_CERT))
     assert new_cert.serial_number != expired_cert.serial_number
     assert new_cert.not_valid_after_utc > now
+
+
+def _cert_state_file(workspace):
+    return workspace / "test-project" / "state" / "cert.json"
+
+
+@pytest.fixture
+def default_umask():
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+def test_certificate_state_is_created_owner_only(tmp_path, default_umask):
+    workspace = tmp_path / "workspace"
+
+    ctx = _provision(workspace, CertBuilder())
+
+    assert not ctx.get(CtxKey.BUILD_ERROR)
+    assert stat.S_IMODE(os.stat(_cert_state_file(workspace)).st_mode) == 0o600
+
+
+def test_reprovision_makes_legacy_certificate_state_owner_only(tmp_path, default_umask):
+    workspace = tmp_path / "workspace"
+    _provision(workspace, CertBuilder())
+    state_file = _cert_state_file(workspace)
+    os.chmod(state_file, 0o644)
+    saved_root_key = json.loads(state_file.read_text())[CtxKey.ROOT_PRI_KEY]
+
+    ctx = _provision(workspace, CertBuilder())
+
+    assert not ctx.get(CtxKey.BUILD_ERROR)
+    assert stat.S_IMODE(os.stat(state_file).st_mode) == 0o600
+    assert json.loads(state_file.read_text())[CtxKey.ROOT_PRI_KEY] == saved_root_key
+    assert not os.path.exists(f"{state_file}.tmp")

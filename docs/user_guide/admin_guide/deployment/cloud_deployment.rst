@@ -51,11 +51,11 @@ NGC, a cloud registry, or another private registry. For example, use
 
 .. note::
 
-    The script also requires sshpass, dig and jq.  All can be installed on Ubuntu, with:
+    The script also requires sshpass, dig, jq, and OpenSSL.  All can be installed on Ubuntu, with:
 
         .. code-block:: shell
 
-           sudo apt install sshpass bind9-dnsutils jq
+           sudo apt install sshpass bind9-dnsutils jq openssl
 
 Users only need to enter an email address and press Enter. This user needs to remember this email and the temporary password that will be provided, as
 this is the login credentials for the NVFLARE Dashboard once the Dashboard is up and running. 
@@ -108,11 +108,11 @@ To run NVFlare dashboard on AWS, run:
 
 .. note::
 
-    The script also requires sshpass, dig and jq.  They can be installed on Ubuntu, with:
+    The script also requires sshpass, dig, jq, and OpenSSL.  They can be installed on Ubuntu, with:
 
         .. code-block:: shell
 
-           sudo apt install sshpass bind9-dnsutils jq
+           sudo apt install sshpass bind9-dnsutils jq openssl
 
 AWS manages authentications via AWS access_key and access_secret, you will need to have these credentials before you can start creating AWS infrastructure.
 

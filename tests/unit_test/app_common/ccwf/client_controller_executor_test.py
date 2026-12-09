@@ -21,7 +21,8 @@ from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.learnable import Learnable
 from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
 from nvflare.app_common.ccwf.client_controller_executor import ClientControllerExecutor
-from nvflare.app_common.ccwf.common import Constant
+from nvflare.app_common.ccwf.common import Constant, topic_for_end_workflow
+from nvflare.private.defs import InternalFLContextKey
 from tests.unit_test.fl_context_helper import make_fl_context
 
 
@@ -245,12 +246,13 @@ def test_end_workflow_and_task_security():
     executor = _executor()
     executor.workflow_id = "wf"
     executor.config = {Constant.PRIVATE_P2P: True}
-    fl_ctx = _context()
+    fl_ctx = make_fl_context(identity_name="site-1", run_num="job-1")
     fl_ctx.set_prop(FLContextKey.SECURE_MODE, True, private=True, sticky=False)
+    fl_ctx.set_prop(InternalFLContextKey.TRUSTED_AUX_ORIGIN, "server.job-1", private=True, sticky=False)
     assert executor.is_task_secure(fl_ctx)
 
     executor.finalize = MagicMock()
-    reply = executor._process_end_workflow("topic", Shareable(), fl_ctx)
+    reply = executor._process_end_workflow(topic_for_end_workflow("wf"), Shareable(), fl_ctx)
     assert reply.get_return_code() == ReturnCode.OK
     assert executor.asked_to_stop
     executor.finalize.assert_called_once()

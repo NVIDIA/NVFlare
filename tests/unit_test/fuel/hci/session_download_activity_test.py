@@ -14,6 +14,7 @@
 
 import hashlib
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -26,11 +27,13 @@ from nvflare.fuel.f3.streaming.transfer_progress import TransferProgressState
 from nvflare.fuel.hci.client.api import AdminAPI
 from nvflare.fuel.hci.client.api_status import APIStatus
 from nvflare.fuel.hci.client.file_transfer import FileTransferModule
+from nvflare.fuel.hci.cmd_arg_utils import split_to_args
 from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import MetaKey, ProtoKey
 from nvflare.fuel.hci.server.binary_transfer import BinaryTransfer
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.hci.server.sess import SessionManager
+from tests.admin_session_test_utils import register_admin_transport
 from tests.timing_utils import isolate_time
 from tests.unit_test.fuel.f3.streaming.download_test_utils import (
     make_service_no_monitor,
@@ -59,18 +62,27 @@ class _Cell:
 
 
 def _new_session(manager, name, cert_exp=None):
-    return manager.create_session(name, "org", "role", f"admin/{name}", cert_exp=cert_exp)
+    _, grant = register_admin_transport(manager, user=name, cert_exp=cert_exp or 9999999999)
+    session, _ = manager.create_session(grant, "org", "role")
+    return session
 
 
-def _new_manager(monkeypatch, cell, clock, idle_timeout=1800):
-    monkeypatch.setattr("nvflare.fuel.hci.server.sess.time.time", clock)
-    monkeypatch.setattr("nvflare.fuel.hci.server.sess.threading.Thread.start", lambda _thread: None)
-    return SessionManager(cell, idle_timeout=idle_timeout)
+@pytest.fixture
+def make_manager(monkeypatch, request):
+    def create(cell, clock, idle_timeout=1800):
+        time_module = isolate_time(monkeypatch, "nvflare.fuel.hci.server.sess")
+        monkeypatch.setattr(time_module, "time", clock)
+        monkeypatch.setattr("nvflare.fuel.hci.server.sess.threading.Thread.start", lambda _: None)
+        manager = SessionManager(cell, idle_timeout=idle_timeout)
+        request.addfinalizer(manager.shutdown)
+        return manager
+
+    return create
 
 
-def test_progress_keeps_only_the_owning_session_alive_past_idle_timeout(monkeypatch):
+def test_progress_keeps_only_the_owning_session_alive_past_idle_timeout(make_manager):
     clock = _Clock()
-    manager = _new_manager(monkeypatch, _Cell(), clock, idle_timeout=10)
+    manager = make_manager(_Cell(), clock, idle_timeout=10)
     progressing = _new_session(manager, "progressing")
     idle = _new_session(manager, "idle")
     progressing_cancel = MagicMock()
@@ -89,16 +101,16 @@ def test_progress_keeps_only_the_owning_session_alive_past_idle_timeout(monkeypa
     progressing_cancel.assert_not_called()
     idle_cancel.assert_called_once_with()
 
-    clock.advance(9)
+    clock.advance(7)
     assert manager.mark_download_active(progressing.sess_id, "tx-progressing")
     manager.check_sessions()
     assert manager.get_sessions() == [progressing]
 
 
-def test_stalled_download_and_certificate_expiry_end_the_activity_scope(monkeypatch):
+def test_stalled_download_and_certificate_expiry_end_the_activity_scope(make_manager):
     clock = _Clock()
     cell = _Cell()
-    manager = _new_manager(monkeypatch, cell, clock, idle_timeout=10)
+    manager = make_manager(cell, clock, idle_timeout=10)
     stalled = _new_session(manager, "stalled")
     expired_cert = _new_session(manager, "expired-cert", cert_exp=5)
     stalled_cancel = MagicMock()
@@ -118,9 +130,9 @@ def test_stalled_download_and_certificate_expiry_end_the_activity_scope(monkeypa
     assert len(cell.events) == 2
 
 
-def test_logout_cancels_bound_download_but_completed_download_is_detached(monkeypatch):
+def test_logout_cancels_bound_download_but_completed_download_is_detached(make_manager):
     cell = _Cell()
-    manager = _new_manager(monkeypatch, cell, _Clock())
+    manager = make_manager(cell, _Clock())
     active = _new_session(manager, "active")
     completed = _new_session(manager, "completed")
     active_cancel = MagicMock()
@@ -137,10 +149,10 @@ def test_logout_cancels_bound_download_but_completed_download_is_detached(monkey
     assert cell.events == []
 
 
-def test_session_teardown_isolates_notification_and_cancel_failures(monkeypatch):
+def test_session_teardown_isolates_notification_and_cancel_failures(make_manager):
     cell = MagicMock()
     cell.fire_and_forget.side_effect = RuntimeError("notification failed")
-    manager = _new_manager(monkeypatch, cell, _Clock())
+    manager = make_manager(cell, _Clock())
     session = _new_session(manager, "admin")
     failing_cancel = MagicMock(side_effect=RuntimeError("cancel failed"))
     successful_cancel = MagicMock()
@@ -279,9 +291,9 @@ def test_binary_transfer_cancels_bound_download_when_setup_fails(monkeypatch, tm
     created["downloader"].delete_transaction.assert_called_once_with()
 
 
-def test_result_download_reference_survives_default_retry_envelope_and_resumes(monkeypatch, tmp_path):
+def test_result_download_reference_survives_default_retry_envelope_and_resumes(make_manager, monkeypatch, tmp_path):
     clock = _Clock()
-    session_mgr = _new_manager(monkeypatch, _Cell(), clock, idle_timeout=1800)
+    session_mgr = make_manager(_Cell(), clock, idle_timeout=1800)
     session = _new_session(session_mgr, "admin")
     service = make_service_no_monitor()
     created = {}
@@ -384,9 +396,9 @@ def test_result_download_reference_survives_default_retry_envelope_and_resumes(m
     assert session_mgr.downloads == {}
 
 
-def test_progressing_download_outlives_idle_timeout_with_matching_size_and_hash(monkeypatch, tmp_path):
+def test_progressing_download_outlives_idle_timeout_with_matching_size_and_hash(make_manager, monkeypatch, tmp_path):
     clock = _Clock()
-    manager = _new_manager(monkeypatch, _Cell(), clock, idle_timeout=5)
+    manager = make_manager(_Cell(), clock, idle_timeout=5)
     session = _new_session(manager, "admin")
     source = tmp_path / "result.bin"
     expected = b"0123456789abcdef"
@@ -445,13 +457,21 @@ def test_session_expiry_aborts_active_download():
     api.close.assert_called_once_with()
 
 
-def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
-    partial_file = tmp_path / "partial"
-    partial_file.write_bytes(b"incomplete")
-    monkeypatch.setattr(
-        "nvflare.fuel.hci.client.api.downloader.download_file",
-        lambda **_kwargs: ("aborted", str(partial_file)),
-    )
+@pytest.mark.parametrize("error", [None, "aborted"], ids=["success", "failure"])
+def test_download_receives_in_private_staging_and_removes_it(monkeypatch, tmp_path, error):
+    destination = tmp_path / "results" / "result"
+    data = b"downloaded bytes"
+
+    def receive(location, **_kwargs):
+        staging = Path(location)
+        assert staging.parent == destination.parent
+        if os.name == "posix":
+            assert staging.stat().st_mode & 0o077 == 0
+        incoming = staging / "incoming"
+        incoming.write_bytes(data)
+        return error, str(incoming)
+
+    monkeypatch.setattr("nvflare.fuel.hci.client.api.downloader.download_file", receive)
     api = AdminAPI.__new__(AdminAPI)
     api.cell = MagicMock()
     api.file_download_progress_timeout = 1
@@ -459,15 +479,22 @@ def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
     api.logger = MagicMock()
     api._print_hci = MagicMock()
 
-    assert api.download_file("server", "ref-1", str(tmp_path / "result")) is None
-    assert not partial_file.exists()
+    size = api.download_file("server", "ref-1", str(destination))
+
+    if error:
+        assert size is None
+        assert list(destination.parent.iterdir()) == []
+    else:
+        assert size == len(data)
+        assert destination.read_bytes() == data
+        assert list(destination.parent.iterdir()) == [destination]
 
 
-def test_pull_folder_failure_removes_transaction_directory(tmp_path):
+def test_pull_folder_failure_removes_only_its_own_transaction_directory(tmp_path):
     module = FileTransferModule(str(tmp_path), str(tmp_path))
-    tx_path = tmp_path / "job-1__tx-1"
-    tx_path.mkdir()
-    (tx_path / "previous-result").write_bytes(b"complete")
+    existing = tmp_path / "job-1__tx-1"
+    existing.mkdir()
+    (existing / "previous-result").write_bytes(b"complete")
     failure = {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "download failed"}
     api = MagicMock()
     api.server_execute.return_value = {
@@ -478,7 +505,16 @@ def test_pull_folder_failure_removes_transaction_directory(tmp_path):
             MetaKey.SOURCE_FQCN: "server",
         },
     }
-    api.do_command.return_value = failure
+
+    def fail_transfer(command):
+        _, _, local_tx_id, _, folder_name, _, _ = split_to_args(command)
+        tx_path = tmp_path / f"{folder_name}__{local_tx_id}"
+        assert tx_path.is_dir()
+        assert tx_path != existing
+        (tx_path / "partial-result").write_bytes(b"incomplete")
+        return failure
+
+    api.do_command.side_effect = fail_transfer
     command_entry = MagicMock()
     command_entry.full_command_name.return_value = "download_job"
     ctx = MagicMock()
@@ -486,7 +522,8 @@ def test_pull_folder_failure_removes_transaction_directory(tmp_path):
     ctx.get_api.return_value = api
 
     assert module.pull_folder(["pull_folder", "job-1"], ctx) == failure
-    assert not tx_path.exists()
+    assert list(tmp_path.iterdir()) == [existing]
+    assert (existing / "previous-result").read_bytes() == b"complete"
 
 
 @pytest.mark.parametrize("props", [None, {"outputs_only": True}])
@@ -547,7 +584,6 @@ def test_download_folder_adds_reply_meta_beside_the_file_list(monkeypatch, tmp_p
 
 def test_pull_folder_passes_the_servers_outputs_only_report_to_the_caller(tmp_path):
     module = FileTransferModule(str(tmp_path), str(tmp_path))
-    (tmp_path / "job-1__tx-1").mkdir()
     api = MagicMock()
     api.server_execute.return_value = {
         ProtoKey.STATUS: APIStatus.SUCCESS,
@@ -580,17 +616,11 @@ def test_pull_folder_unzips_a_mapped_archive_into_the_named_folder(tmp_path):
     import zipfile
 
     module = FileTransferModule(str(tmp_path), str(tmp_path))
-    tx_folder = tmp_path / "job-1__tx-1"
-    tx_folder.mkdir()
     archives = {
         "workspace.zip": {"log.txt": b"current log"},
         # a declared log is in both archives; the outputs archive's copy is from when the outputs were stored
         "outputs.zip": {"app_server/FL_global_model.pt": b"model", "log.txt": b"older log"},
     }
-    for name, members in archives.items():
-        with zipfile.ZipFile(tx_folder / name, "w") as z:
-            for member, data in members.items():
-                z.writestr(member, data)
     api = MagicMock()
     api.server_execute.return_value = {
         ProtoKey.STATUS: APIStatus.SUCCESS,
@@ -601,10 +631,16 @@ def test_pull_folder_unzips_a_mapped_archive_into_the_named_folder(tmp_path):
             MetaKey.UNZIP_INTO: {"outputs.zip": "workspace", "bad.zip": "../escape"},
         },
     }
-    api.do_command.side_effect = [
-        {ProtoKey.STATUS: APIStatus.SUCCESS, ProtoKey.APP_DATA: str(tx_folder / "outputs.zip")},
-        {ProtoKey.STATUS: APIStatus.SUCCESS, ProtoKey.APP_DATA: str(tx_folder / "workspace.zip")},
-    ]
+
+    def download(command):
+        _, _, local_tx_id, _, folder_name, name, *_ = split_to_args(command)
+        file_path = Path(module.download_dir).resolve() / f"{folder_name}__{local_tx_id}" / name
+        with zipfile.ZipFile(file_path, "w") as z:
+            for member, data in archives[name].items():
+                z.writestr(member, data)
+        return {ProtoKey.STATUS: APIStatus.SUCCESS, ProtoKey.APP_DATA: str(file_path)}
+
+    api.do_command.side_effect = download
     command_entry = MagicMock()
     command_entry.full_command_name.return_value = "download_job"
     ctx = MagicMock()
