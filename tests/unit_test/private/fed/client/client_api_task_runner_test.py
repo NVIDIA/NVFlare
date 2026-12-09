@@ -162,6 +162,24 @@ def test_successful_trainer_flushes_remaining_analytics(external_trainer, queued
     assert all(not path.exists() for path in queued_metrics)
 
 
+def test_trainer_sleeps_only_when_no_analytics_are_ready(external_trainer, queued_metrics):
+    trainer = external_trainer
+    trainer.process.poll.side_effect = [None, None, None, None, 0]
+    trainer.group_alive.return_value = False
+    trainer.progress.return_value = trainer.clock.monotonic()
+
+    def check_delivery(metric):
+        assert trainer.process.poll.call_count == metric + 1
+        trainer.clock.sleep.assert_not_called()
+
+    trainer.on_log.side_effect = check_delivery
+
+    trainer.run()
+
+    assert [call.args[0] for call in trainer.on_log.call_args_list] == [0, 1, 2]
+    trainer.clock.sleep.assert_called_once_with(0.1)
+
+
 def test_trainer_nonzero_exit_fails_after_initialization(external_trainer):
     trainer = external_trainer
     trainer.process.poll.side_effect = [None, 3]

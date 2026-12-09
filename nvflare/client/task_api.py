@@ -85,12 +85,14 @@ def read_trainer_result(store, identity):
 
 
 def drain_trainer_analytics(store, identity, on_log, check_cancelled, *, max_records=None):
-    paths = sorted(Path(store.attempt_dir(identity)).glob(_LOG_GLOB))
-    for path in paths[:max_records]:
+    """Forward queued metrics in order and return whether any were sent."""
+    paths = sorted(Path(store.attempt_dir(identity)).glob(_LOG_GLOB))[:max_records]
+    for path in paths:
         check_cancelled()
         with _open_regular(str(path)) as stream:
             on_log(fobs.load(stream))
         path.unlink()
+    return bool(paths)
 
 
 class ExternalTaskClientAPI(InProcessClientAPI):

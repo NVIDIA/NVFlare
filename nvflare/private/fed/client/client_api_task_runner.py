@@ -408,5 +408,5 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                 elif time.monotonic() >= deadline:
                     raise TimeoutError("external task trainer did not initialize before launch_timeout")
             # A metric waits for a Client Job reply. Poll the trainer between requests.
-            drain_trainer_analytics(self._store, self._identity, self._on_log, check_cancelled, max_records=1)
-            time.sleep(0.1)
+            if not drain_trainer_analytics(self._store, self._identity, self._on_log, check_cancelled, max_records=1):
+                time.sleep(0.1)
