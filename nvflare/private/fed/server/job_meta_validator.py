@@ -25,7 +25,6 @@ from nvflare.apis.job_meta_validator_spec import JobMetaValidatorSpec
 from nvflare.apis.utils.format_check import check_job_app_name, check_job_id
 from nvflare.fuel.utils.config import ConfigFormat
 from nvflare.fuel.utils.config_factory import ConfigFactory
-from nvflare.fuel.utils.zip_utils import normpath_for_zip
 from nvflare.private.fed.utils.fed_utils import extract_participants
 from nvflare.security.logging import secure_format_exception
 
@@ -40,7 +39,19 @@ logger = logging.getLogger(__name__)
 class JobMetaValidator(JobMetaValidatorSpec):
     """Job validator"""
 
+    @staticmethod
+    def _validate_archive_member_paths(zf: ZipFile):
+        for entry in zf.infolist():
+            # Validate the stored name before extraction can rewrite its components.
+            parts = entry.orig_filename.removesuffix("/").split("/")
+            if any(
+                part in ("", ".", "..") or part.endswith((".", " ")) or any(char in '\\:*?"<>|\x00' for char in part)
+                for part in parts
+            ):
+                raise ValueError("Job archive has a noncanonical member path")
+
     def _validate_zf(self, job_name, zf):
+        self._validate_archive_member_paths(zf)
         meta = self._validate_meta(job_name, zf)
         site_list = self._validate_deploy_map(job_name, meta)
         self._validate_app(job_name, meta, zf)
@@ -173,11 +184,8 @@ class JobMetaValidator(JobMetaValidatorSpec):
 
         # BYOC is derived from the submitted app contents, not trusted from user-provided meta.
         # ZIP members can imply a directory even when it has no separate entry.
-        custom_folders = tuple(f"{job_name}/{app}{CUSTOM_FOLDER}" for app in deploy_map)
-        has_byoc = any(
-            (normpath_for_zip(entry.filename) + ("/" if entry.is_dir() else "")).startswith(custom_folders)
-            for entry in zip_file.infolist()
-        )
+        custom_folders = tuple(f"{job_name}/{app}{CUSTOM_FOLDER}".casefold() for app in deploy_map)
+        has_byoc = any(entry.filename.casefold().startswith(custom_folders) for entry in zip_file.infolist())
         if has_byoc:
             meta[AppValidationKey.BYOC] = True
         else:
