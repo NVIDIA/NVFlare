@@ -17,10 +17,13 @@ harnesses, not performed by the skill.
    probes for the selected dependencies: pandas for tabular data, the selected
    loader for images, and `fastdigest` only for configured quantiles. An
    accepted companion-labels follow-up also needs pandas.
-3. **Recipe construction** — construct `FedStatsRecipe` with the generated
-   arguments without executing the job. The constructor returning without
-   error IS the pass signal; do not probe attributes of the recipe object
-   (it exposes no `name` and needs no inspection).
+3. **Recipe construction** — check the generated `statistic_configs` passed
+   to `FedStatsRecipe`. If `stddev` or `var` is configured, verify that
+   `count`, `sum`, and `mean` are all present. Report any missing keys and
+   stop validation before simulation. Then construct `FedStatsRecipe` with
+   the generated arguments without executing the job. The constructor
+   returning without error IS the pass signal; do not probe attributes of
+   the recipe object (it exposes no `name` and needs no inspection).
 4. **Site-ownership preflight** — before execution, verify that one
    nonempty canonical `sites` list is passed unchanged to both
    `FedStatsRecipe(sites=sites)` and `SimEnv(clients=sites)`.
