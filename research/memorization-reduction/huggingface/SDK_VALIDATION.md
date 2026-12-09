@@ -35,6 +35,16 @@ limits, resources and figure hashes. The [31-row CSV](figures/audit-example.csv)
 includes source, checkpoint and report identities for each aggregate row.
 Documentation and plotting changes do not imply another GPU validation run.
 
+Subsequent example fixes disable the unused client-metric selector, restore the
+standard persistor checkpoint alongside `selected.pt`, and keep raw membership
+evidence in each site's workspace with report-relative paths. Focused local tests
+cover those behaviors, report/evidence relocation and test-import isolation.
+These fixes have not been rerun on H100; the GPU results and timings above describe
+the listed revisions. The optimizer, zero-start warmup and fixed 40-epoch schedule
+are unchanged. Older reports retain their original absolute evidence paths and
+must be verified with their tested revision; current comparisons require relative
+paths.
+
 ## Numerical and workflow checks
 
 - Reference scores, TRAP loss and all **76 parameter gradients** passed independent

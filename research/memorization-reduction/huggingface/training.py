@@ -50,6 +50,8 @@ class TrainingSession:
         self.optimizer = torch.optim.AdamW(module.parameters(), lr=lr, weight_decay=0)
         self.steps = 0
         self.generator = torch.Generator().manual_seed(seed)
+        # Preserve the benchmark's zero-start warmup and 40-epoch schedule.
+        # Short runs truncate execution; they do not compress this schedule.
         horizon = ROUNDS * math.ceil(len(rows) / BATCH_SIZE)
         warmup = math.ceil(horizon * 0.03)
         self.scheduler = torch.optim.lr_scheduler.LambdaLR(

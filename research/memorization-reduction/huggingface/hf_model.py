@@ -19,8 +19,8 @@ import json
 import os
 import resource
 import sys
+import tempfile
 import time
-import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -143,10 +143,10 @@ def measurement(result, device):
 
 
 class DossierAuditor(PTMemorizationAuditor):
-    def __init__(self, assets_dir, device="cuda:0", max_seconds=300.0, cohort=None, evidence_dir=None):
+    def __init__(self, assets_dir, device="cuda:0", max_seconds=300.0, cohort=None, save_evidence=False):
         super().__init__(device=device, max_seconds=max_seconds)
         self.assets_dir = assets_dir
-        self.evidence_dir = evidence_dir
+        self.save_evidence = save_evidence
         self._evaluations = []
         self.cohort = cohort
         self._audit_assets = None
@@ -163,12 +163,23 @@ class DossierAuditor(PTMemorizationAuditor):
         try:
             with measurement(resources, self.device):
                 report = super().audit(model, baseline, fl_ctx)
-            if self.evidence_dir:
-                directory = Path(self.evidence_dir)
-                directory.mkdir(parents=True, exist_ok=True)
-                path = directory / f"{uuid.uuid4().hex}.json"
-                write_json(path, self._evaluations)
-                report.update(evidence_path=str(path), evidence_sha256=sha256(path))
+            if self.save_evidence:
+                # Match the default reporter directory at the executing site, not
+                # the exporter's filesystem. Evidence paths are report-relative.
+                run_dir = fl_ctx.get_engine().get_workspace().get_run_dir(fl_ctx.get_job_id())
+                report_dir = Path(run_dir) / "memorization_audits"
+                report_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                directory = report_dir / "evidence"
+                directory.mkdir(exist_ok=True, mode=0o700)
+                fd, name = tempfile.mkstemp(dir=directory, suffix=".json")
+                path = Path(name)
+                try:
+                    with os.fdopen(fd, "w") as stream:
+                        json.dump(self._evaluations, stream, indent=2, sort_keys=True, allow_nan=False)
+                    report.update(evidence_path=f"evidence/{path.name}", evidence_sha256=sha256(path))
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
             report["resources"] = resources
             return report
         finally:

@@ -81,20 +81,26 @@ Preparation downloads the model/tokenizer using the revision pinned in
 seed 29, identical initialization, cohorts, reference and optimizer settings.
 The fixed K=2 configuration uses fp32, eager attention, no TF32, batch size 16,
 AdamW with zero weight decay, LR 2e-5 (reference: 1e-5), gradient clipping at 1.0,
-and a 40-epoch linear schedule with 3% warmup. TRAP uses threshold 0. Reference
-scoring stays enabled in the CE-only run to isolate the penalty-weight change;
+and a 40-epoch linear schedule with 3% warmup. The first optimizer step has LR 0:
+it initializes AdamW moments without changing weights, then the LR ramps up.
+This zero-start warmup is part of the fixed benchmark configuration. TRAP uses
+threshold 0. Reference scoring stays enabled in the CE-only run to isolate the penalty-weight change;
 this does not measure the runtime savings of omitting a reference.
 
 Each round trains one local epoch. Both reference and target training allow at
 most 40 epochs and stop after three validation epochs without improvement.
 **Initialization is eligible for selection.** A research-only FedAvg subclass in
 [workflow.py](workflow.py) evaluates the actual aggregated global weights on the
-public validation cohort and saves `selected.pt`. It never selects a checkpoint
-using a final audit or a client's pre-training metrics. The SDK remains unchanged.
+public validation cohort and saves `selected.pt` alongside the configured persistor's
+standard `FL_global_model.pt`. Both contain the validation-selected weights.
+The client-metric selector is disabled because clients send weights only.
+The workflow never selects a checkpoint using a final audit or a client's pre-training
+metrics. The SDK remains unchanged.
 The exported job gives client task-status probes a
 bounded 60-second timeout to accommodate full-state transfers and global validation.
 With `EPOCHS=2`, the same data and 40-epoch learning-rate schedule are used, but
-reference and target execution stop after two epochs.
+reference and target execution stop after two epochs. `--epochs` and `--rounds`
+limit execution; neither rescales the schedule.
 
 `job.py --assets ... --output <fresh-path> --export --export-dir <job-directory>`
 exports the same recipe. Add `--trap-weight 0` for CE-only. For deployment, provision
@@ -112,10 +118,12 @@ bundle-loading paths accordingly.
 | `parity/parity.json` | Independent reference/loss/all-parameter-gradient and audit checks at declared tolerances |
 | `$CASE/federation/validation.json` | CE of initialization and each actual global aggregate |
 | `$CASE/federation/selection.json`, `selected.pt` | Validation-selected epoch, CE and checkpoint hash |
+| `$CASE/federation/simulation/.../FL_global_model.pt` | Same selected weights in the standard persistor format |
 | `$CASE/federation/training.complete.json` | Actual completed rounds and stopping reason |
 | `$CASE/federation/simulation/.../memorization_audits/*.json` | One report per client task: completed audit at round 0/every 5 rounds, or explicit schedule skip |
 | `$CASE/federation/measurements/` | Per-client training runtime, reference-scoring time, memory, steps and SDK import identities |
 | `$CASE/final/.../memorization_audits/*.json` | Final global leakage and separate generated extraction utility, bound to `selected.pt` |
+| `memorization_audits/evidence/*.json` beneath each site's job run directory | Local raw membership scores, referenced by relative path and hash in the adjacent report |
 | `$RUN/comparison/` | Verified aggregate CSV; final utility/leakage and individual-client progression figures (PNG/PDF) |
 
 Coverage uses **actual completed rounds**, so two configurations may stop at
@@ -132,7 +140,15 @@ settings, input/source identities, initialization, selection history, checkpoint
 hashes, final evaluation assets and coverage. It independently recomputes
 membership AUROC/nAUC from retained scores and extraction accuracy from generated
 text before exporting aggregates. Raw scores and per-record predictions remain in
-the local run directory; they are not DP releases. Training completion alone does
+the local run directory; they are not DP releases. The walkthrough enables raw
+membership evidence with `DossierAuditor(save_evidence=True)`; the adapter defaults
+to aggregate reports only. Evidence is written in the executing site's job workspace,
+not an exporter-machine path. New evidence directories use mode `0700` and files
+use `0600` on POSIX. Keep each `memorization_audits` directory and its `evidence`
+subdirectory together when relocating reports for authorized local verification.
+`compare.py` resolves evidence relative to the report and verifies its hash;
+it rejects absolute paths and paths escaping that directory. This layout does not
+transfer private site evidence to the server. Training completion alone does
 not establish audit coverage or acceptable leakage.
 
 The final figure separates generated field/record accuracy on unseen ordinary

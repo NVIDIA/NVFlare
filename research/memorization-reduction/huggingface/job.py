@@ -75,17 +75,15 @@ def main():
         initial_ckpt=str(Path(assets) / "initial.pt"),
         train_script="client.py",
         train_args=["--assets", assets, "--measurements", str(measurements), "--trap-weight", str(args.trap_weight)],
-        key_metric="ce",
-        key_metric_mode="min",
+        # Clients send weights only; ValidatedFedAvg selects by global validation CE.
+        key_metric="",
     )
     # Full-state transfer/global validation can outlast the default five-second
     # status probe. Keep this bound local to the exported research job.
     recipe.add_client_config({"task_check_timeout": 60.0})
     recipe.add_client_input_filter(AuditSnapshotFilter(frequency=AUDIT_FREQUENCY), tasks=["train"])
     recipe.add_client_output_filter(
-        MemorizationAuditFilter(
-            auditor=DossierAuditor(assets, evidence_dir=str(output / "evidence")), frequency=AUDIT_FREQUENCY
-        ),
+        MemorizationAuditFilter(auditor=DossierAuditor(assets, save_evidence=True), frequency=AUDIT_FREQUENCY),
         tasks=["train"],
     )
     run = recipe.execute(

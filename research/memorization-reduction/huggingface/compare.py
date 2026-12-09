@@ -37,8 +37,14 @@ def pair_auc(members, nonmembers):
     return sum((m > n) + 0.5 * (m == n) for m in members for n in nonmembers) / (len(members) * len(nonmembers))
 
 
-def verify_audit(report):
+def verify_audit(report, report_path):
     path = Path(report["evidence_path"])
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError("Audit evidence path must be relative to its report directory")
+    directory = Path(report_path).resolve().parent
+    path = (directory / path).resolve()
+    if not path.is_relative_to(directory):
+        raise ValueError("Audit evidence must stay inside its report directory")
     if sha256(path) != report["evidence_sha256"]:
         raise ValueError("Audit evidence changed")
     evaluations = json.loads(path.read_text())
@@ -144,7 +150,7 @@ def collect(runs, variants=VARIANTS):
         for path, report in zip(paths + final_paths, reports + [final]):
             if report["status"] == "skipped":
                 continue
-            verify_audit(report)
+            verify_audit(report, path)
             metrics = report["metrics"]
             rows.append(
                 {

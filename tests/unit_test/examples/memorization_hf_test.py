@@ -15,15 +15,18 @@
 import gc
 import importlib.util
 import json
+import os
+import shutil
 import sys
 import weakref
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.abstract.fl_model import FLModel
@@ -33,9 +36,24 @@ ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE = ROOT / "research/memorization-reduction/huggingface"
 
 
+@contextmanager
+def isolated_example_imports():
+    names = {path.stem for path in EXAMPLE.glob("*.py")}
+    previous = {name: sys.modules.pop(name) for name in names if name in sys.modules}
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.syspath_prepend(str(EXAMPLE))
+            yield
+    finally:
+        for name in names:
+            sys.modules.pop(name, None)
+        sys.modules.update(previous)
+
+
 @pytest.fixture(autouse=True)
-def example_imports(monkeypatch):
-    monkeypatch.syspath_prepend(str(EXAMPLE))
+def example_imports():
+    with isolated_example_imports():
+        yield
 
 
 def load(name):
@@ -43,6 +61,17 @@ def load(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_example_imports_restore_other_modules(monkeypatch):
+    previous = object()
+    monkeypatch.setitem(sys.modules, "evaluate", previous)
+    with isolated_example_imports():
+        for name in ("evaluate", "workflow", "training", "hf_model"):
+            module = importlib.import_module(name)
+            assert Path(module.__file__).parent == EXAMPLE
+    assert sys.modules["evaluate"] is previous
+    assert all(name not in sys.modules for name in ("workflow", "training", "hf_model"))
 
 
 def test_cohort_isolation_and_final_membership():
@@ -211,19 +240,37 @@ def test_audit_loads_one_reference_and_releases_it(tmp_path, monkeypatch, fail_b
         return original_logits(module, tokens)
 
     monkeypatch.setattr(subject, "logits", evaluate_logits)
-    auditor = subject.DossierAuditor(str(tmp_path), device="cpu")
+    auditor = subject.DossierAuditor(str(tmp_path), device="cpu", save_evidence=True)
     monkeypatch.setattr(auditor, "build_model", TinyModel)
     state = TinyModel().state_dict()
     baseline = FLModel(params=state, current_round=0)
     candidate = FLModel(params={k: v + 0.01 for k, v in state.items()}, current_round=0)
-    context = FLContextManager(identity_name="site-1").new_context()
+    engine = Mock()
+    run_dir = tmp_path / "site-1/job"
+    engine.get_workspace.return_value.get_run_dir.return_value = str(run_dir)
+    context = FLContextManager(engine=engine, identity_name="site-1", job_id="job").new_context()
     if fail_baseline:
         with pytest.raises(RuntimeError, match="baseline evaluation failed"):
             auditor.audit(candidate, baseline, context)
+        assert not run_dir.exists()
     else:
         report = auditor.audit(candidate, baseline, context)
         assert "tra/change_auc" in report["metrics"]
         assert report["sample_counts"]["tra"] == {"members": 1, "nonmembers": 1}
+        from nvflare.app_common.widgets.memorization_audit_reporter import MemorizationAuditReporter
+
+        report.update(status="completed", round=0)
+        report_path = MemorizationAuditReporter().report(report, context)
+        evidence = report_path.parent / report["evidence_path"]
+        assert evidence.is_relative_to(run_dir)
+        if os.name != "nt":
+            assert evidence.stat().st_mode & 0o777 == 0o600
+            assert evidence.parent.stat().st_mode & 0o777 == 0o700
+        # Reports and evidence can move together without the original site path.
+        relocated = tmp_path / "relocated"
+        shutil.move(str(run_dir), relocated)
+        relocated_report = relocated / "memorization_audits" / report_path.name
+        load("compare").verify_audit(json.loads(relocated_report.read_text()), relocated_report)
     assert len(references) == 1
     gc.collect()
     assert references[0]() is None
@@ -239,12 +286,20 @@ def test_coverage_accepts_only_intentional_schedule_skips():
 
 def test_actual_aggregate_validation_and_initial_checkpoint_selection(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
     subject = load("workflow")
     controller = subject.ValidatedFedAvg(
         assets_dir=str(tmp_path), output_dir=str(tmp_path), num_clients=2, num_rounds=4, stop_cond="ce < 0", patience=3
     )
     initial = FLModel(params={"w": torch.tensor([1.0])})
     candidate = FLModel(params={"w": torch.tensor([2.0])}, metrics={"ce": -99})
+    engine = Mock()
+    controller.fl_ctx = FLContextManager(engine=engine, identity_name="server", job_id="job").new_context()
+    controller.fl_ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    controller.persistor = PTFileModelPersistor(load_device="cpu")
+    controller.persistor.handle_event(EventType.START_RUN, controller.fl_ctx)
     monkeypatch.setattr(subject.FedAvg, "load_model", lambda self: initial)
     monkeypatch.setattr(subject.FedAvg, "update_model", lambda self, model, aggregate: candidate)
 
@@ -263,6 +318,9 @@ def test_actual_aggregate_validation_and_initial_checkpoint_selection(tmp_path, 
     assert not controller.is_curr_model_better(model)
     assert json.loads((tmp_path / "selection.json").read_text())["epoch"] == 0
     torch.testing.assert_close(torch.load(tmp_path / "selected.pt", weights_only=True)["w"], torch.tensor([1.0]))
+    torch.testing.assert_close(
+        torch.load(tmp_path / "FL_global_model.pt", weights_only=True)["model"]["w"], torch.tensor([1.0])
+    )
     with pytest.raises(RuntimeError, match="Incomplete"):
         controller.update_model(initial, FLModel(meta={"nr_aggregated": 1}))
 
@@ -282,7 +340,13 @@ def test_persistent_optimizer_survives_global_weight_replacement(monkeypatch):
     model = TinyModel()
     tokenizer = SimpleNamespace(eos_token_id=0, encode=lambda text, **kw: [1] if text == "a" else [2])
     session = subject.TrainingSession(model, [{"prompt": "a", "answer": "b"}], tokenizer, "cpu", 29)
+    initial = {key: value.clone() for key, value in model.state_dict().items()}
+    assert session.optimizer.param_groups[0]["lr"] == 0
     session.epoch()
+    # Frozen zero-start warmup: first step updates moments but not parameters.
+    for key, value in model.state_dict().items():
+        torch.testing.assert_close(value, initial[key])
+    assert session.optimizer.param_groups[0]["lr"] == pytest.approx(1e-5)
     parameter = next(model.parameters())
     moment = session.optimizer.state[parameter]["exp_avg"].clone()
     model.load_state_dict({key: torch.zeros_like(value) for key, value in model.state_dict().items()})
@@ -300,16 +364,24 @@ def test_independent_audit_recomputation_rejects_changed_aggregate(tmp_path):
     path = tmp_path / "evidence.json"
     path.write_text(json.dumps([evaluation]))
     report = {
-        "evidence_path": str(path),
+        "evidence_path": path.name,
         "evidence_sha256": subject.sha256(path),
         "stage": "global_model",
         "sample_counts": {"tra": {"members": 2, "nonmembers": 2}},
         "metrics": {"completion_ce": 1.5, "tra/auc": 0.625, "tra/nauc": 0.25},
     }
-    subject.verify_audit(report)
+    report_path = tmp_path / "report.json"
+    subject.verify_audit(report, report_path)
     report["metrics"]["tra/auc"] = 0.9
     with pytest.raises(ValueError, match="aggregate mismatch"):
-        subject.verify_audit(report)
+        subject.verify_audit(report, report_path)
+    report["metrics"]["tra/auc"] = 0.625
+    path.write_text("[]")
+    with pytest.raises(ValueError, match="evidence changed"):
+        subject.verify_audit(report, report_path)
+    for invalid in (str(path.resolve()), "../evidence.json"):
+        with pytest.raises(ValueError, match="relative"):
+            subject.verify_audit({**report, "evidence_path": invalid}, report_path)
 
 
 def test_controller_export_keeps_selection_and_round_settings(tmp_path):
@@ -360,6 +432,14 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
         assert config["task_check_timeout"] == 60.0
         for key in ("task_data_filters", "task_result_filters"):
             assert config[key][0]["filters"][0]["args"]["frequency"] == 5
+        auditor = config["task_result_filters"][0]["filters"][0]["args"]["auditor"]["args"]
+        assert auditor["save_evidence"] is True and "evidence_dir" not in auditor
+    server_configs = list(exported.rglob("config_fed_server.json"))
+    assert server_configs
+    for path in server_configs:
+        components = json.loads(path.read_text())["components"]
+        assert not any(component["path"].endswith("IntimeModelSelector") for component in components)
+        assert any(component["path"].endswith("PTFileModelPersistor") for component in components)
     assert not (output / "training.complete.json").exists()
 
 

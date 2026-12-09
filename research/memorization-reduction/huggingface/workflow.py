@@ -59,6 +59,7 @@ class ValidatedFedAvg(FedAvg):
         return self._validate(super().update_model(model, aggr_result), self.current_round + 1)
 
     def save_model(self, model):
+        super().save_model(model)
         # Keep a plainly named state dict for offline evaluation, including epoch zero.
         state = {k: torch.as_tensor(v).detach().cpu().clone() for k, v in model.params.items()}
         torch.save(state, Path(self.output_dir) / "selected.pt")

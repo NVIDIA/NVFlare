@@ -119,7 +119,7 @@ def main():
         engine=EvaluationWorkspace(str(output)), identity_name="global-evaluation", job_id="final-evaluation"
     ).new_context()
     context.set_prop(FLContextKey.TASK_ID, "final-checkpoint", private=True, sticky=False)
-    auditor = DossierAuditor(args.assets, cohort="final", evidence_dir=str(output / "evidence"))
+    auditor = DossierAuditor(args.assets, cohort="final", save_evidence=True)
     report = auditor.audit(checkpoint_model(state, selection["epoch"]), None, context)
     report.update(
         status="completed",
