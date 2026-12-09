@@ -814,19 +814,27 @@ class TestDockerJobHandleWait:
         assert policy_clock.value == 60.0
         assert handle.poll() == JobReturnCode.UNKNOWN
 
-    def test_server_monitor_reports_pending_docker_cleanup_then_retires(self, policy_clock, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("failure_kind", ["observation-timeout", "terminal-query-error"])
+    def test_server_monitor_reports_pending_docker_cleanup_then_retires(
+        self, policy_clock, monkeypatch, tmp_path, failure_kind
+    ):
         from nvflare.apis.fl_constant import RunProcessKey
         from nvflare.private.fed.server.server_engine import ServerEngine
 
         timing = isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
         dc = _make_docker_client()
-        dc.containers.get.side_effect = _APIError("daemon unavailable")
+        dc.containers.get.side_effect = (
+            _APIError("daemon unavailable")
+            if failure_kind == "observation-timeout"
+            else [_make_container("exited", exit_code=0), ConnectionError("private-daemon-response")]
+        )
         handle = _make_handle(docker_client=dc)
         info = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}
         engine = ServerEngine.__new__(ServerEngine)
         engine.lock, engine.logger, engine.engine_info = threading.Lock(), MagicMock(), MagicMock()
         engine.run_processes, engine.exception_run_processes = {"job-1": info}, {}
-        engine._remove_run_processes("job-1", max_wait=0)
+        if failure_kind == "observation-timeout":
+            engine._remove_run_processes("job-1", max_wait=0)
 
         def recover(_interval):
             assert engine.run_processes["job-1"] is info
@@ -839,8 +847,29 @@ class TestDockerJobHandleWait:
             engine.wait_for_complete(str(tmp_path), "job-1", handle)
         timing.sleep.assert_called_once_with(1.0)
         assert "job-1" not in engine.run_processes
-        assert handle.poll() == JobReturnCode.ABORTED
+        assert handle.poll() == (
+            JobReturnCode.ABORTED if failure_kind == "observation-timeout" else JobReturnCode.SUCCESS
+        )
         engine.logger.warning.assert_called_once()
+        assert "private-daemon-response" not in str(engine.logger.mock_calls)
+
+    def test_cached_liveness_hint_tracks_errors_and_cancellation(self):
+        dc = _make_docker_client()
+        dc.containers.get.return_value = _make_container("running")
+        handle = _make_handle(docker_client=dc)
+        assert handle.last_observation_is_live() is False
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        reads = dc.containers.get.call_count
+        assert handle.last_observation_is_live() is True
+        assert dc.containers.get.call_count == reads
+        dc.containers.get.side_effect = _APIError("unavailable")
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.last_observation_is_live() is False
+        dc.containers.get.side_effect = None
+        assert handle.poll() == JobReturnCode.UNKNOWN
+        assert handle.last_observation_is_live() is True
+        handle._set_terminating()
+        assert handle.last_observation_is_live() is False
 
     def test_wait_returns_immediately_if_terminal(self):
         h = _make_handle()

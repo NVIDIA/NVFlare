@@ -385,6 +385,7 @@ class SlurmJobManager:
     def _poll_handle(self, handle: "SlurmJobHandle") -> int:
         self._require_initialized()
         with handle.operation_lock:
+            handle.last_observed_live = False
             if handle.terminal_result is not None:
                 return handle.terminal_result
             active = self.adapter.active_by_id(
@@ -402,6 +403,7 @@ class SlurmJobManager:
             if _is_terminal(record.state):
                 return self._poll_accounting(handle)
             handle.last_live_observation = self._monotonic()
+            handle.last_observed_live = True
             if handle.cancel_requested:
                 self._cancel_handle_once(handle)
                 return JobReturnCode.UNKNOWN
@@ -472,6 +474,7 @@ class SlurmJobHandle(JobHandleSpec):
         self.accounting_last_query = float("-inf")
         self.accounting_misses = 0
         self.last_live_observation = None
+        self.last_observed_live = False
 
     def _request_cancel(self, user_abort: bool = False) -> None:
         with self.condition:
@@ -493,6 +496,9 @@ class SlurmJobHandle(JobHandleSpec):
 
     def can_restart(self):
         return self.exit_confirmed and not self.cancel_requested
+
+    def last_observation_is_live(self) -> bool:
+        return self.last_observed_live and not self.cancel_requested and self.terminal_result is None
 
     def _terminate_for_heartbeat_cleanup(self):
         if self.terminal_result is None:

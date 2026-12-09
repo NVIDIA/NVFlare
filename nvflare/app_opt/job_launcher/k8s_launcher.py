@@ -358,9 +358,12 @@ class K8sJobHandle(JobHandleSpec):
         self.workspace_reservation = None
         self._termination_requested = False
         self._shutdown_confirmed = False
+        self._settlement_finalizer_observed = False
+        self._operator_released = False
         self._pod_cleanup_complete = False
         self._credential_delete_sent = False
         self._credential_pending_logged = False
+        self._credential_owner_warning_logged = False
         self._missing_pod_logged = False
         self._create_absence_deadline = None
         self._resources_released = False
@@ -435,7 +438,7 @@ class K8sJobHandle(JobHandleSpec):
 
     def _release_job_resources(self, deadline=None) -> None:
         # Keep the parent monitor responsible for retrying credential cleanup too.
-        if self._resources_released or not self._shutdown_confirmed:
+        if self._resources_released or not (self._shutdown_confirmed or self._operator_released):
             return
         if not self._delete_credential_secret(deadline):
             return
@@ -462,7 +465,15 @@ class K8sJobHandle(JobHandleSpec):
                 if not any(
                     owner.kind == "Pod" and owner.uid == self.pod_uid for owner in (metadata.owner_references or [])
                 ):
-                    self.logger.warning("credential Secret ownership unconfirmed; cleanup remains pending")
+                    if not self._credential_owner_warning_logged:
+                        self.logger.warning(
+                            "job %s Pod %s launch %s: credential Secret ownership unconfirmed; "
+                            "cleanup remains pending; operator reconciliation required",
+                            self.job_id,
+                            self.pod_name,
+                            self._launch_id,
+                        )
+                        self._credential_owner_warning_logged = True
                     return False
                 self.credential_secret_uid = metadata.uid
             if not self.credential_secret_uid:
@@ -539,7 +550,7 @@ class K8sJobHandle(JobHandleSpec):
         return None
 
     def _finish_cleanup(self, pod, deadline=None):
-        if not self._shutdown_confirmed:
+        if not (self._shutdown_confirmed or self._operator_released):
             return
         if self.terminal_state is None:
             # An unbound deleting Pod never starts a container and may stay Pending.
@@ -611,10 +622,18 @@ class K8sJobHandle(JobHandleSpec):
             statuses = getattr(getattr(pod, "status", None), "container_statuses", None)
             if not isinstance(statuses, (list, tuple)):
                 statuses = []
-            # An eviction is lost infrastructure whether or not the container's signal exit
-            # is visible yet. Only an exit code FLARE chose itself says more than that.
-            evicted = (
-                not self._termination_requested and getattr(getattr(pod, "status", None), "reason", None) == "Evicted"
+            # External disruption is lost infrastructure even before a signal exit
+            # is visible. Preserve explicit FLARE failure codes when available.
+            deletion = getattr(getattr(pod, "metadata", None), "deletion_timestamp", None)
+            infrastructure_loss = (
+                getattr(getattr(pod, "status", None), "reason", None) == "Evicted"
+                or isinstance(deletion, datetime)
+                or (isinstance(deletion, str) and bool(deletion))
+                or any(
+                    getattr(condition, "type", None) == "DisruptionTarget"
+                    and getattr(condition, "status", None) == "True"
+                    for condition in self._get_pod_conditions(getattr(pod, "status", None))
+                )
             )
             exit_code = None
             for container_status in statuses:
@@ -632,11 +651,18 @@ class K8sJobHandle(JobHandleSpec):
                     self.terminal_return_code = exit_code
                 elif isinstance(exit_code, int) and exit_code != 0:
                     self.terminal_return_code = (
-                        ProcessExitCode.INFRASTRUCTURE_ERROR if evicted else JobReturnCode.EXECUTION_ERROR
+                        ProcessExitCode.INFRASTRUCTURE_ERROR if infrastructure_loss else JobReturnCode.EXECUTION_ERROR
                     )
                 break
-            if evicted and exit_code is None and self.terminal_return_code is None:
+            if infrastructure_loss and self.terminal_return_code is None:
                 self.terminal_return_code = ProcessExitCode.INFRASTRUCTURE_ERROR
+
+    def last_observation_is_live(self) -> bool:
+        return (
+            getattr(self, "_last_observed_running", False) is True
+            and not self._termination_requested
+            and self.terminal_state is None
+        )
 
     def poll(self):
         return self._poll()
@@ -702,7 +728,10 @@ class K8sJobHandle(JobHandleSpec):
                     self.task_owner.attach_cj(self.pod_name, uid)
                 self.pod_uid = uid
                 self._create_absence_deadline = None
-                if CJ_SETTLEMENT_FINALIZER not in (getattr(metadata, "finalizers", None) or []):
+                self._settlement_finalizer_observed = CJ_SETTLEMENT_FINALIZER in (
+                    getattr(metadata, "finalizers", None) or []
+                )
+                if not self._settlement_finalizer_observed:
                     self._terminate_for_exception("admission removed the CJ settlement finalizer", deadline)
             elif (
                 isinstance(uid, str)
@@ -715,18 +744,12 @@ class K8sJobHandle(JobHandleSpec):
                 self._record_missing_pod(deadline, after_create_window)
                 return None
         if not self.pod_uid or getattr(getattr(pod, "metadata", None), "uid", None) != self.pod_uid:
-            if self._shutdown_confirmed:
-                # The original UID was observed stopped and its record is gone.
-                # A replacement supplies no authority to patch/delete that Pod.
-                self._finish_cleanup(None, deadline)
-                return None
-            self.logger.warning(
-                "job %s pod %s: owned UID %s unavailable; retaining cleanup ownership",
-                self.job_id,
-                self.pod_name,
-                self.pod_uid,
-            )
+            # A replacement proves the original record disappeared, but grants
+            # no authority to patch/delete the replacement.
+            self._record_missing_pod(deadline)
             return None
+        if CJ_SETTLEMENT_FINALIZER in (getattr(pod.metadata, "finalizers", None) or []):
+            self._settlement_finalizer_observed = True
         self._last_observed_running = self._get_pod_phase(pod) in ("Pending", "Running")
         self._record_shutdown_evidence(pod)
         return pod
@@ -744,7 +767,30 @@ class K8sJobHandle(JobHandleSpec):
                 self.pod_name,
                 self._launch_id,
             )
-        if not self._shutdown_confirmed:
+        if (
+            not self._shutdown_confirmed
+            and not self._operator_released
+            and self.pod_uid
+            and self._settlement_finalizer_observed
+        ):
+            self._request_budget(deadline)
+            # A verified finalizer prevents ordinary deletion before settlement.
+            # Trust its external removal as administrative release, NOT physical
+            # shutdown evidence. Operators must first verify shutdown/fence the node.
+            self._operator_released = True
+            if self.task_owner is not None:
+                self.task_owner.close()
+            if self.terminal_return_code is None and self.terminal_state != JobState.SUCCEEDED:
+                self.terminal_return_code = ProcessExitCode.INFRASTRUCTURE_ERROR
+            self.logger.warning(
+                "job %s Pod %s/%s UID %s: protected record disappeared; accepting operator release; "
+                "physical shutdown was not observed; automatic CJ restart is disabled",
+                self.job_id,
+                self.namespace,
+                self.pod_name,
+                self.pod_uid,
+            )
+        if not (self._shutdown_confirmed or self._operator_released):
             if self.pod_uid is not None and not self._missing_pod_logged:
                 self.logger.warning(
                     "job %s: Pod record is missing before shutdown was observed; "
@@ -981,7 +1027,7 @@ class K8sJobHandle(JobHandleSpec):
             time.sleep(min(POLL_INTERVAL, remaining))
 
     def can_restart(self):
-        if self._termination_requested or not self.pod_uid or not self.workspace_reservation:
+        if self._operator_released or self._termination_requested or not self.pod_uid or not self.workspace_reservation:
             return False
         directory, _, _ = self.workspace_reservation
         if not workspace_download_complete(directory):
@@ -1457,11 +1503,14 @@ class K8sJobLauncher(JobLauncherSpec):
                 body=pod_manifest, namespace=self.namespace, _request_timeout=REQUEST_TIMEOUT
             )
             job_handle.pod_uid = created_pod.metadata.uid
+            job_handle._settlement_finalizer_observed = CJ_SETTLEMENT_FINALIZER in (
+                getattr(created_pod.metadata, "finalizers", None) or []
+            )
             if job_handle.task_owner is not None:
                 job_handle.task_owner.attach_cj(pod_name, created_pod.metadata.uid)
             if credential_secret_name:
                 self._own_credential_secret(credential_secret_name, pod_name, created_pod)
-            if CJ_SETTLEMENT_FINALIZER not in (getattr(created_pod.metadata, "finalizers", None) or []):
+            if not job_handle._settlement_finalizer_observed:
                 self.logger.error("job %s: admission removed the CJ settlement finalizer", job_id)
                 raise RuntimeError("admission removed the CJ settlement finalizer")
         except Exception as e:

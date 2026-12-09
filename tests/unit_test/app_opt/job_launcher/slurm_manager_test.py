@@ -870,6 +870,24 @@ def test_slurm_cancellation_does_not_renew_window_for_a_surviving_allocation(bou
     assert sum(call[0] == "cancel" for call in adapter.calls) == 1
 
 
+def test_cached_slurm_liveness_hint_tracks_errors_and_cancellation(bounded_slurm_wait):
+    _clock, adapter, _manager, handle = bounded_slurm_wait
+    assert handle.last_observation_is_live() is False
+    adapter.live = _query(LookupStatus.FOUND, _record())
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    reads = len(adapter.calls)
+    assert handle.last_observation_is_live() is True
+    assert len(adapter.calls) == reads
+    adapter.live = _query(LookupStatus.UNAVAILABLE)
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle.last_observation_is_live() is False
+    adapter.live = _query(LookupStatus.FOUND, _record())
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle.last_observation_is_live() is True
+    handle._request_cancel()
+    assert handle.last_observation_is_live() is False
+
+
 def test_server_monitor_reports_pending_slurm_cleanup_then_retires(bounded_slurm_wait, monkeypatch, tmp_path):
     import threading
 

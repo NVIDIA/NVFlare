@@ -55,8 +55,10 @@ bounded cleanup calls; CP keeps responsibility for unresolved workers.
 
 CJ Pods also carry ``nvflare.nvidia.com/cj-settlement``. Both client and server
 Kubernetes job handles use UID-preconditioned, graceful deletion and require
-shutdown evidence for every admitted container and the sandbox. A DELETE reply,
-404, replaced UID or API outage cannot complete cleanup. Each cleanup observation
+shutdown evidence for every admitted container and the sandbox. A DELETE reply
+or API outage cannot complete cleanup. Disappearance of a Pod whose settlement
+finalizer was verified is an explicit operator-release exception described below;
+it is not shutdown evidence and cannot authorize automatic CJ restart. Each cleanup observation
 wait is bounded to 60 seconds, with API requests bounded to at most 10 seconds;
 the parent retains the handle and retries after that bound. Kubernetes SDK
 transport retries are disabled so a request spends its timeout once. Healthy
@@ -84,7 +86,8 @@ can keep cleanup pending. After observing the original Pod's shutdown and
 releasing its settlement finalizer, the parent continues credential reconciliation
 independently of any same-name replacement Pod, which it does not modify.
 Deletion requests and observed Kubernetes state do not guarantee physical release;
-missing or ambiguous shutdown evidence retains ownership for reconciliation.
+missing or ambiguous shutdown evidence retains ownership for reconciliation
+unless the protected Pod record is administratively released as described below.
 
 CP retains attempt identities to fence delayed requests and lost replies. The
 trusted task launcher ``max_attempts`` setting (positive integer, default 10,000)
@@ -767,39 +770,47 @@ Stop a job with the FLARE abort command. When the owned Pod's shutdown evidence
 is available, external CJ deletion, node drain, eviction or preemption is treated
 as lost infrastructure rather than a user abort. The CJ finalizer preserves the
 record while the parent observes shutdown; a replacement still requires confirmed
-shutdown and the existing durable-workspace
-and task-settlement checks. Missing records without previously observed shutdown
-remain unresolved and retain ownership. Automatic adoption after parent restart
-and ambiguous node-loss recovery are unsupported.
+shutdown and the existing durable-workspace and task-settlement checks. External
+disruption is recognized from a deletion timestamp, ``DisruptionTarget=True`` or
+``Evicted``. Known application outcomes, including success, are preserved.
 
-Stripping the finalizer and deleting or force-deleting a Pod before its shutdown
-is observed can remove the only API evidence needed for automatic reconciliation.
-A 404 for that captured UID keeps the parent registration, admission resources
-and credential cleanup pending; it does not establish infrastructure completion
-or physical process release. The parent logs this condition once. Force-deletion
-alone does not normally bypass Kubernetes finalizers; removing the settlement
-finalizer is what defeats this evidence fence.
+For hard node loss without kubelet shutdown evidence, a Kubernetes/node operator
+can release the existing job without restarting the parent. This is the person
+with cluster and node/runtime access, not a FLARE admin-console role. Preserve
+the namespace, Pod name and exact UID, launch annotation, task owners and workspace
+evidence. Independently verify that every container and sandbox for that UID has
+stopped using the node's container runtime. If the node cannot be inspected, fence
+it through the infrastructure provider (for example power it off) so the old
+execution cannot continue. An unreachable node, timeout, DELETE reply, 404 or
+empty GPU process listing alone does not provide that assurance.
 
-After parent loss, preserve the namespace, Pod name and UID, launch annotation,
-credential Secret name/UID, task owners and workspace evidence. Restore API/node
-access and prove that every container and sandbox belonging to that exact Pod UID
-has stopped before removing only its settlement finalizer. If API evidence is
-missing or node loss is ambiguous, use node/runtime inspection for that UID;
-never infer shutdown from a timeout, DELETE acknowledgement or 404. Revalidate
-UIDs before each mutation and use UID-preconditioned deletion for its credential
-Secret after shutdown. A same-name replacement grants no authority over that Pod
-or its credentials. Keep workspaces and outstanding result/checkpoint readers
-under the retention policy above.
+After that verification, request deletion of the exact Pod UID and remove only
+``nvflare.nvidia.com/cj-settlement`` from its finalizers. Use UID-preconditioned
+deletion and a JSON Patch that tests ``metadata.uid`` and ``metadata.resourceVersion``
+before replacing the finalizer list; retain every other finalizer. Re-read and
+revalidate identity on conflict. Removing the finalizer while the original Pod
+record still exists does not release the NVFlare job. Force-deletion alone does
+not normally bypass finalizers.
 
-If the Pod record is already gone, there is no finalizer left to remove. Preserve
-the captured Pod UID and inspect the node's container runtime for every container
-and sandbox belonging to it. After proving they have stopped, reconcile that
-launch's credential Secret with UID-preconditioned deletion and preserve its
-workspace until readers and writers are settled. Manual Secret deletion does
-not make the existing handle infer shutdown: the parent still retains its
-in-memory ownership. Drain the parent's other jobs before a controlled restart
-to clear that unsupported missing-record state; do not restart it blindly while
-other external runtimes are unresolved.
+If the live parent previously verified that finalizer on the owned UID, a later
+404 or same-name replacement UID is accepted as administrative release. The
+parent closes task admission, retries cleanup of the captured credential Secret
+UID, and releases job ownership only after that Secret UID is gone. Failed
+credential deletion retains ownership for retry. An unknown outcome becomes
+``INFRASTRUCTURE_ERROR``, including after an abort request; an already observed
+application outcome is preserved. Automatic CJ restart is disabled for this path.
+CP continues to own and reconcile unsettled task workers independently. A
+same-name replacement Pod or Secret is never modified. Workspaces and outstanding
+result/checkpoint readers remain subject to the retention policy above.
+
+This trusts finalizer removal as an operator decision; NVFlare cannot distinguish
+deliberate release from accidental removal or prove physical CPU/GPU release.
+Restrict finalizer mutation to trusted cluster administrators. If admission never
+preserved the finalizer and protection was never verified, disappearance remains
+unresolved and retains ownership. Automatic adoption after parent restart is
+unsupported: after parent loss, operators must reconcile exact runtime and
+credential identities themselves. There is no new FLARE release command or
+confirmation API, and no elapsed-time release of a still-present protected Pod.
 
 Local reproduction and deployment qualification
 --------------------------------------------------

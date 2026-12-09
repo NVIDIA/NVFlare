@@ -97,6 +97,14 @@ def publish_job_handle(job_handle, fl_ctx: FLContext):
 
 
 class JobHandleSpec(ABC):
+    def last_observation_is_live(self) -> bool:
+        """Whether the latest backend observation confirms ordinary live execution.
+
+        This is an I/O-free diagnostic hint, never completion or release authority.
+        Unsupported backends retain the default False.
+        """
+        return False
+
     def can_restart(self) -> bool:
         """Confirm termination of this handle's execution (e.g. the CJ process group).
 

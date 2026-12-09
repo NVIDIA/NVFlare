@@ -3598,6 +3598,54 @@ def test_transient_observation_error_preserves_normal_cj_recovery(tmp_path, capl
     assert client.send_request_before_shutdown.call_args.kwargs["request"].payload[JobOutcomeMsgKey.CODE] == 0
 
 
+@pytest.fixture
+def observation_pending_run(tmp_path):
+    _meta, workspace, client, _ctx = _make_start_app_inputs(tmp_path)
+    executor = JobExecutor(client, workspace.get_startup_kit_dir())
+    backend = MagicMock(spec=JobHandleSpec)
+    backend.last_observation_is_live = Mock(return_value=True)
+    handle = _PendingJobHandle()
+    handle.attach(backend)
+    state = _RunState(phase=_RunPhase.OBSERVATION_PENDING, cleanup_since=0.0)
+    process = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.STATUS: ClientStatus.STARTED, _RUN_STATE_KEY: state}
+    executor.run_processes["job-1"] = process
+    return executor, backend, handle, state, process
+
+
+@pytest.mark.parametrize("reader", ["check_status", "check_start_app", "get_run_processes_keys"])
+def test_status_reads_clear_recovered_observation_without_backend_io(observation_pending_run, reader):
+    executor, backend, _handle, state, _process = observation_pending_run
+    getattr(executor, reader)(*(() if reader == "get_run_processes_keys" else ("job-1",)))
+    assert state.phase == _RunPhase.MONITORING
+    assert state.cleanup_since is None
+    assert state.observed is False
+    assert executor.check_start_app("job-1") == ClientStatus.STARTED
+    assert "pending" not in executor.check_status("job-1")
+    backend.wait.assert_not_called()
+    backend.poll.assert_not_called()
+
+
+@pytest.mark.parametrize("guard", ["launch-failed", "abort-requested", "cancel-started", "cleanup-pending"])
+def test_live_observation_never_clears_cleanup_intent(observation_pending_run, guard):
+    executor, backend, handle, state, process = observation_pending_run
+    if guard == "launch-failed":
+        state.launch_failed = True
+    elif guard == "abort-requested":
+        process[_ABORT_REQUESTED_KEY] = True
+    elif guard == "cancel-started":
+        handle.cancel_call = SimpleNamespace(done=threading.Event(), error=None, thread=SimpleNamespace(ident=None))
+    else:
+        state.phase = _RunPhase.CLEANUP_PENDING
+    phase = state.phase
+    assert "pending" in executor.check_status("job-1")
+    with pytest.raises(RuntimeError, match="cleanup remains unconfirmed"):
+        executor.check_start_app("job-1")
+    assert executor.get_run_processes_keys() == ["job-1"]
+    assert state.phase == phase
+    backend.wait.assert_not_called()
+    backend.poll.assert_not_called()
+
+
 @pytest.mark.parametrize("heartbeat_cleanup", [False, True], ids=["admin-abort", "heartbeat-abort"])
 def test_transient_observation_error_preserves_abort_grace(tmp_path, monkeypatch, heartbeat_cleanup):
     meta, workspace, client, ctx = _make_start_app_inputs(tmp_path)

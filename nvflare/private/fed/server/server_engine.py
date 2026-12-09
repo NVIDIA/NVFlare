@@ -237,9 +237,11 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             try:
                 process.wait()
                 break
-            except TimeoutError:
+            except Exception as error:
                 self.logger.warning(
-                    "Job %s: completion unconfirmed; retaining runtime ownership and retrying cleanup", job_id
+                    "Job %s: completion unconfirmed (%s); retaining runtime ownership and retrying cleanup",
+                    job_id,
+                    type(error).__name__,
                 )
                 time.sleep(1.0)
         with self.lock:
@@ -266,7 +268,17 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     break
                 time.sleep(0.1)
             # Polling a launcher or reading its return-code file can block.
-            return_code = get_return_code(process, job_id, workspace, self.logger)
+            while True:
+                try:
+                    return_code = get_return_code(process, job_id, workspace, self.logger)
+                    break
+                except Exception as error:
+                    self.logger.warning(
+                        "Job %s: result query unconfirmed (%s); retaining registration and retrying",
+                        job_id,
+                        type(error).__name__,
+                    )
+                    time.sleep(1.0)
             with self.lock:
                 if run_process_info.get(RunProcessKey.STARTUP_FAILED):
                     self.exception_run_processes.pop(job_id, None)

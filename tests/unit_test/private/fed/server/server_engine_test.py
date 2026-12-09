@@ -976,7 +976,11 @@ def test_launcher_return_code_io_does_not_hold_engine_lock():
     assert not engine.run_processes
 
 
-def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monkeypatch):
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("pending"), ConnectionError("private-backend-detail"), RuntimeError("private-custom-detail")],
+)
+def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monkeypatch, failure):
     from tests.timing_utils import isolate_time
 
     isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
@@ -990,7 +994,7 @@ def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monk
         assert not info.get(RunProcessKey.PROCESS_EXITED, False)
         attempts.append(True)
         if len(attempts) == 1:
-            raise TimeoutError("Kubernetes completion remains unconfirmed")
+            raise failure
 
     process.wait.side_effect = wait
     with (
@@ -1003,3 +1007,31 @@ def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monk
     sleep.assert_called_once_with(1.0)
     assert "job-1" not in engine.run_processes
     assert info[RunProcessKey.PROCESS_EXITED] is True
+    assert "private-backend-detail" not in str(engine.logger.mock_calls)
+    assert "private-custom-detail" not in str(engine.logger.mock_calls)
+
+
+def test_wait_for_complete_retries_result_query_errors(monkeypatch):
+    from tests.timing_utils import isolate_time
+
+    isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+    info = {RunProcessKey.PROCESS_FINISHED: True}
+    engine = _make_wait_engine(info, {})
+    process = MagicMock()
+
+    def still_owned(_seconds):
+        assert engine.run_processes["job-1"] is info
+        assert info[RunProcessKey.PROCESS_EXITED] is True
+
+    with (
+        patch("nvflare.private.fed.server.server_engine.time.sleep", side_effect=still_owned) as sleep,
+        patch(
+            "nvflare.private.fed.server.server_engine.get_return_code",
+            side_effect=[ConnectionError("private-result-detail"), 0],
+        ),
+    ):
+        engine.wait_for_complete("/tmp", "job-1", process)
+    process.wait.assert_called_once()
+    sleep.assert_called_once_with(1.0)
+    assert "job-1" not in engine.run_processes
+    assert "private-result-detail" not in str(engine.logger.mock_calls)

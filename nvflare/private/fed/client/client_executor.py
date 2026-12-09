@@ -623,6 +623,30 @@ class JobExecutor(ClientExecutor):
                 state.monitor = None
                 raise
 
+    def _refresh_observation_state_locked(self, process):
+        """Refresh diagnostics from cached liveness without polling on caller threads."""
+        state = process.get(_RUN_STATE_KEY)
+        if (
+            state is None
+            or state.phase != _RunPhase.OBSERVATION_PENDING
+            or state.launch_failed
+            or process.get(_ABORT_REQUESTED_KEY, False)
+        ):
+            return
+        handle = process.get(RunProcessKey.JOB_HANDLE)
+        if isinstance(handle, _PendingJobHandle):
+            if handle.cancel_call is not None:
+                return
+            handle = handle._job_handle
+        try:
+            live = handle.last_observation_is_live()
+        except Exception:
+            return  # Missing or failed diagnostic hints cannot clear uncertainty.
+        if live is True:
+            state.phase = _RunPhase.MONITORING
+            state.cleanup_since = None
+            state.reminded_at = 0.0
+
     def _retain_cleanup_owner(self, job_id, expected_owner=None, observation_only=False):
         now = time.monotonic()
         with self.lock:
@@ -804,6 +828,7 @@ class JobExecutor(ClientExecutor):
         try:
             with self.lock:
                 process = self.run_processes.get(job_id, {})
+                self._refresh_observation_state_locked(process)
                 state = process.get(_RUN_STATE_KEY)
                 if job_id in self._finalizing_runs:
                     return get_status_message(ClientStatus.STOPPED)
@@ -1373,6 +1398,7 @@ class JobExecutor(ClientExecutor):
             if job_id in self._deleting_runs:
                 raise RuntimeError(f"job {job_id}: deletion in progress")
             process = self.run_processes.get(job_id, {})
+            self._refresh_observation_state_locked(process)
             state = process.get(_RUN_STATE_KEY)
             if state and state.phase in (
                 _RunPhase.CANCELLING,
@@ -1409,6 +1435,7 @@ class JobExecutor(ClientExecutor):
         reminders = []
         with self.lock:
             for job_id, process in self.run_processes.items():
+                self._refresh_observation_state_locked(process)
                 state = process.get(_RUN_STATE_KEY)
                 if state and state.cleanup_since is not None and now - state.reminded_at >= _CLEANUP_REMINDER_INTERVAL:
                     state.reminded_at = now

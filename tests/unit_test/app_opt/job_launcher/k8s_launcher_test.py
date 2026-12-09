@@ -3809,6 +3809,13 @@ class TestK8sCredentialTransport:
             assert "credential-error-value-canary" not in caplog.text
             assert "secret-api-value-canary" not in caplog.text
             assert _EXPECTED_CRED_SECRET_NAME not in caplog.text
+            warnings = [
+                r.getMessage() for r in caplog.records if "credential Secret ownership unconfirmed" in r.getMessage()
+            ]
+            assert len(warnings) == 1
+            assert handle.job_id in warnings[0]
+            assert handle.pod_name in warnings[0]
+            assert handle._launch_id in warnings[0]
             assert "failed to launch job" in caplog.text
             assert ("HTTP 500" if getattr(create_error, "status", None) else "ConnectionError") in caplog.text
         finally:
@@ -4403,6 +4410,7 @@ def _initialized_cj(tmp_path):
 
     handle = _make_handle(workspace_job_id="job-1")
     handle.pod_uid = "cj-uid"
+    handle._settlement_finalizer_observed = True
     info = tmp_path.stat()
     handle.workspace_reservation = (str(tmp_path), info.st_dev, info.st_ino)
     (tmp_path / WORKSPACE_READY_FILE).touch()
@@ -4490,6 +4498,63 @@ def _monitor_cj(handle, tmp_path, on_pending=None, allocated_resource=None, reso
     return executor._launch_job.call_count, client.send_request_before_shutdown.call_args.kwargs["request"].payload
 
 
+def test_cp_observation_recovers_before_the_healthy_cj_finishes(tmp_path):
+    from nvflare.private.fed.client.client_executor import _RUN_STATE_KEY, _RunPhase
+    from nvflare.private.fed.client.client_status import ClientStatus
+
+    handle = _initialized_cj(tmp_path)
+    owner = handle.task_owner = Mock()
+    _credential_for(handle)
+    api = handle.api_instance
+    api.read_namespaced_pod.side_effect = _FakeApiException(status=503)
+    state, recovered = {}, []
+    resources = Mock()
+
+    def live_read(**_kwargs):
+        state["observed_live"] = True
+        return _make_pod_response(phase="Running")
+
+    def restore_api(executor):
+        state["executor"] = executor
+        api.read_namespaced_pod.side_effect = live_read
+
+    def inspect_recovery(_clock):
+        if not state.pop("observed_live", False):
+            return
+        executor = state["executor"]
+        status = executor.check_status("job-1")
+        try:
+            start_status = executor.check_start_app("job-1")
+        except RuntimeError:
+            start_status = None
+        executor.get_run_processes_keys()
+        recovered.append(
+            (
+                status,
+                start_status,
+                executor.run_processes["job-1"][_RUN_STATE_KEY].phase,
+                owner.release.called,
+                resources.free_resources.called,
+            )
+        )
+        api.read_namespaced_pod.side_effect = None
+        api.read_namespaced_pod.return_value = _exited_cj(handle, exit_code=0)
+
+    with _launcher_clock(on_sleep=inspect_recovery):
+        launches, _outcome = _monitor_cj(
+            handle, tmp_path, on_pending=restore_api, allocated_resource={"gpu": 1}, resource_manager=resources
+        )
+    assert len(recovered) == 1
+    status, start_status, phase, owner_released, admission_released = recovered[0]
+    assert "pending" not in status
+    assert start_status == ClientStatus.STARTED
+    assert phase == _RunPhase.MONITORING
+    assert not owner_released and not admission_released
+    assert launches == 0
+    owner.release.assert_called_once()
+    resources.free_resources.assert_called_once()
+
+
 @pytest.fixture
 def recoverable_cj(tmp_path):
     return _monitored_cj(tmp_path)
@@ -4544,12 +4609,6 @@ def test_cp_monitor_replaces_a_removed_cj_only_after_observing_its_shutdown(tmp_
         handle.task_owner.backend.cleanup_timeout = 1
         handle.task_owner.thread.is_alive.return_value = False
 
-    if not shutdown_observed:
-        with _launcher_clock(), pytest.raises(TimeoutError):
-            handle.wait()
-        assert handle.poll() == JobReturnCode.UNKNOWN
-        return
-
     launches, outcome = _monitor_cj(handle, tmp_path)
     assert launches == int(shutdown_observed)
     if shutdown_observed:
@@ -4567,6 +4626,54 @@ def _evicted_cj(handle, sandbox_down=True, exit_code=137):
         running = SimpleNamespace(name=handle._job_container_name, state=SimpleNamespace(terminated=None))
         pod.status.container_statuses = [running]
     return pod
+
+
+@pytest.mark.parametrize("cause", ["deletion", "disruption", "eviction"])
+@pytest.mark.parametrize("exit_code", [137, 143, None, ProcessExitCode.CONFIG_ERROR])
+def test_external_pod_disruption_preserves_outcome_class(cause, exit_code):
+    handle = _make_handle()
+    pod = _exited_cj(handle, exit_code=exit_code or 137)
+    if cause == "deletion":
+        pod.metadata.deletion_timestamp = "2026-12-09T00:00:00Z"
+    elif cause == "disruption":
+        pod.status.conditions.append(_make_condition("DisruptionTarget", "True"))
+    else:
+        pod.status.reason = "Evicted"
+    if exit_code is None:
+        pod.status.container_statuses = [
+            SimpleNamespace(name=handle._job_container_name, state=SimpleNamespace(terminated=None))
+        ]
+    handle.api_instance.read_namespaced_pod.return_value = pod
+    expected = (
+        ProcessExitCode.CONFIG_ERROR
+        if exit_code == ProcessExitCode.CONFIG_ERROR
+        else ProcessExitCode.INFRASTRUCTURE_ERROR
+    )
+    result = handle.poll()
+    assert handle.terminal_return_code == expected
+    assert result == (JobReturnCode.UNKNOWN if exit_code is None else expected)
+
+
+@pytest.mark.parametrize("disruption_condition", [None, "False"])
+def test_unmarked_container_failure_stays_application_error(disruption_condition):
+    handle = _make_handle()
+    pod = _exited_cj(handle, exit_code=137)
+    if disruption_condition is not None:
+        pod.status.conditions.append(_make_condition("DisruptionTarget", disruption_condition))
+    handle.api_instance.read_namespaced_pod.return_value = pod
+    assert handle.poll() == JobReturnCode.EXECUTION_ERROR
+
+
+@pytest.mark.parametrize("completed", [True, False])
+def test_external_deletion_preserves_success_and_requested_abort(completed):
+    handle = _make_handle()
+    pod = _exited_cj(handle, exit_code=0 if completed else 143)
+    pod.metadata.deletion_timestamp = "2026-12-09T00:00:00Z"
+    pod.status.conditions.append(_make_condition("DisruptionTarget", "True"))
+    if not completed:
+        handle.terminate()
+    handle.api_instance.read_namespaced_pod.return_value = pod
+    assert handle.poll() == (JobReturnCode.SUCCESS if completed else JobReturnCode.ABORTED)
 
 
 @pytest.mark.parametrize("recoverable", [True, False], ids=["recoverable", "uninitialized-workspace"])
@@ -5209,7 +5316,7 @@ def _credential_for(handle, uid="secret-uid", owner_uid=None):
     return secret
 
 
-@pytest.mark.parametrize("fault", ["running", "sandbox", "container", "sidecar", "node-lost", "missing", "replaced"])
+@pytest.mark.parametrize("fault", ["running", "sandbox", "container", "sidecar", "node-lost"])
 def test_cj_cancellation_requires_exact_uid_and_complete_shutdown(tmp_path, fault):
     handle = _initialized_cj(tmp_path)
     owner = handle.task_owner = Mock()
@@ -5226,12 +5333,8 @@ def test_cj_cancellation_requires_exact_uid_and_complete_shutdown(tmp_path, faul
         pod.spec.ephemeral_containers = [SimpleNamespace(name="debugger")]
     elif fault == "node-lost":
         pod.status.reason = "NodeLost"
-    elif fault == "replaced":
-        pod.metadata.uid = "replacement-uid"
     api = handle.api_instance
     api.read_namespaced_pod.return_value = pod
-    if fault == "missing":
-        api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
     handle.terminate()
     with _launcher_clock() as clock, pytest.raises(TimeoutError):
         handle.wait()
@@ -5422,6 +5525,106 @@ def test_cj_lost_create_reply_checks_finalizer_when_its_uid_is_found(tmp_path, m
     assert handle.pod_uid == pod.metadata.uid
     assert "admission removed the CJ settlement finalizer" in caplog.text
     service.get_or_create.return_value.add_job.return_value.release.assert_not_called()
+
+
+@pytest.mark.parametrize("lifetime", ["job", "task"])
+@pytest.mark.parametrize("missing", ["404", "replacement"])
+@pytest.mark.parametrize("secret_replaced", [False, True])
+def test_operator_release_retries_credentials_without_restarting_or_touching_replacements(
+    tmp_path, monkeypatch, caplog, lifetime, missing, secret_replaced
+):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, lifetime)
+    handle, service, transfer = _launch_cp_job(launcher, meta, context)
+    assert handle._settlement_finalizer_observed
+    owner = service.get_or_create.return_value.add_job.return_value if lifetime == "task" else None
+    api = launcher.core_v1
+    original_uid = handle.pod_uid
+    pod = _make_pod_response(phase="Failed")
+    pod.status.container_statuses = []
+    pod.metadata.uid = original_uid
+    pod.status.reason = "NodeLost"
+    pod.metadata.finalizers = [CJ_SETTLEMENT_FINALIZER]
+    api.read_namespaced_pod.return_value = pod
+    # Neither a long node outage nor removal of the finalizer while the original
+    # record still exists grants release. No runtime shutdown is fabricated.
+    with _launcher_clock() as clock:
+        clock.now = 3600
+        with pytest.raises(TimeoutError):
+            handle.wait()
+        assert clock.now == 3660
+    pod.metadata.finalizers = []
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    handle.terminate()
+    if missing == "404":
+        api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    else:
+        pod.metadata.uid = "replacement-pod"
+    secret = _credential_for(handle)
+    handle.credential_secret_uid = secret.metadata.uid
+    api.delete_namespaced_secret.side_effect = _FakeApiException(status=503)
+    with _launcher_clock(), pytest.raises(TimeoutError):
+        handle.wait()
+    assert handle._operator_released and not handle._shutdown_confirmed
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert not handle.can_restart()
+    assert handle.pod_uid == original_uid
+    assert handle.credential_secret_uid == "secret-uid"
+    transfer.get_or_create.return_value.remove_job.assert_not_called()
+    if owner is not None:
+        owner.release.assert_not_called()
+    assert caplog.text.count("accepting operator release") == 1
+    api.patch_namespaced_pod.assert_not_called()
+    assert all(
+        c.kwargs["body"] == {"preconditions": {"uid": original_uid}} for c in api.delete_namespaced_pod.call_args_list
+    )
+    api.delete_namespaced_secret.reset_mock(side_effect=True)
+    if secret_replaced:
+        secret.metadata.uid = "replacement-secret"
+    else:
+        _model_secret_deletion(api, secret)
+    handle.wait()
+    assert handle.poll() == ProcessExitCode.INFRASTRUCTURE_ERROR
+    if secret_replaced:
+        api.delete_namespaced_secret.assert_not_called()
+    else:
+        assert api.delete_namespaced_secret.call_args.kwargs["body"] == {"preconditions": {"uid": "secret-uid"}}
+    transfer.get_or_create.return_value.remove_job.assert_called_once_with(_TASK_JOB_ID)
+    if owner is not None:
+        owner.release.assert_called_once()
+
+
+@pytest.mark.parametrize("exit_code", [0, ProcessExitCode.CONFIG_ERROR])
+def test_operator_release_preserves_previously_observed_application_outcome(tmp_path, exit_code):
+    handle = _initialized_cj(tmp_path)
+    api = handle.api_instance
+    api.read_namespaced_pod.return_value = _exited_cj(handle, sandbox_down=False, exit_code=exit_code)
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    handle.wait()
+    assert handle.poll() == exit_code
+    assert not handle._shutdown_confirmed
+    assert not handle.can_restart()
+
+
+def test_lost_create_reply_verifies_finalizer_before_operator_release(tmp_path, monkeypatch):
+    launcher, context, meta, _ = _setup_cp_submission(tmp_path, monkeypatch, "task")
+    api = launcher.core_v1
+    api.create_namespaced_pod.side_effect = ConnectionError()
+    handle, service, _ = _launch_cp_job(launcher, meta, context)
+    assert not handle._settlement_finalizer_observed
+    pod = _make_pod_response(phase="Running")
+    pod.metadata.annotations = handle.get_manifest()["metadata"]["annotations"]
+    pod.metadata.finalizers = [CJ_SETTLEMENT_FINALIZER]
+    api.read_namespaced_pod.return_value = pod
+    assert handle.poll() == JobReturnCode.UNKNOWN
+    assert handle._settlement_finalizer_observed
+    api.read_namespaced_pod.side_effect = _FakeApiException(status=404)
+    api.read_namespaced_secret.side_effect = _FakeApiException(status=404)
+    handle.wait()
+    assert handle.poll() == JobReturnCode.EXCEPTION
+    assert handle._operator_released and not handle._shutdown_confirmed
+    assert not handle.can_restart()
+    service.get_or_create.return_value.add_job.return_value.release.assert_called_once()
 
 
 def test_cj_unbound_deleting_pod_settles_without_starting_containers():
