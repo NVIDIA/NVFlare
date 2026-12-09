@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import hashlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -445,12 +446,13 @@ def test_session_expiry_aborts_active_download():
 
 
 def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
-    partial_file = tmp_path / "partial"
-    partial_file.write_bytes(b"incomplete")
-    monkeypatch.setattr(
-        "nvflare.fuel.hci.client.api.downloader.download_file",
-        lambda **_kwargs: ("aborted", str(partial_file)),
-    )
+    def download(location, **_kwargs):
+        partial_file = Path(location) / "partial"
+        partial_file.write_bytes(b"incomplete")
+        assert partial_file.exists()
+        return "aborted", str(partial_file)
+
+    monkeypatch.setattr("nvflare.fuel.hci.client.api.downloader.download_file", download)
     api = AdminAPI.__new__(AdminAPI)
     api.cell = MagicMock()
     api.file_download_progress_timeout = 1
@@ -459,10 +461,10 @@ def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
     api._print_hci = MagicMock()
 
     assert api.download_file("server", "ref-1", str(tmp_path / "result")) is None
-    assert not partial_file.exists()
+    assert list(tmp_path.iterdir()) == []
 
 
-def test_pull_folder_failure_removes_transaction_directory(tmp_path):
+def test_pull_folder_failure_removes_only_owned_transaction_directory(tmp_path):
     module = FileTransferModule(str(tmp_path), str(tmp_path))
     tx_path = tmp_path / "job-1__tx-1"
     tx_path.mkdir()
@@ -485,7 +487,7 @@ def test_pull_folder_failure_removes_transaction_directory(tmp_path):
     ctx.get_api.return_value = api
 
     assert module.pull_folder(["pull_folder", "job-1"], ctx) == failure
-    assert not tx_path.exists()
+    assert list(tmp_path.iterdir()) == [tx_path]
 
 
 def test_logout_after_expiry_does_not_use_stopped_messenger():

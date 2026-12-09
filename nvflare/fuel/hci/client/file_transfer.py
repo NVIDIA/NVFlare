@@ -12,11 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ntpath
 import os
+import shlex
 import shutil
+import stat
 import tempfile
 import time
 import uuid
+from pathlib import Path, PureWindowsPath
 
 import nvflare.fuel.hci.file_transfer_defs as ftd
 from nvflare.fuel.hci.client.event import EventType
@@ -30,6 +34,34 @@ from nvflare.lighter.utils import load_private_key_file, sign_folders
 from .api import _print_hci_message
 from .api_spec import CommandContext, HCIRequester
 from .api_status import APIStatus
+
+
+def _is_download_component(name):
+    if (
+        not isinstance(name, str)
+        or not name
+        or name.endswith((".", " "))
+        or any(ch in '\\/:*?"<>|' or ord(ch) < 32 for ch in name)
+    ):
+        return False
+    is_reserved = getattr(ntpath, "isreserved", None)
+    return not (is_reserved(name) if is_reserved else PureWindowsPath(name).is_reserved())
+
+
+def _checked_download_path(root: Path, *parts: str) -> Path:
+    """Join portable path components beneath the resolved download root."""
+    path = root
+    for part in parts:
+        if not _is_download_component(part):
+            raise ValueError("invalid download path component")
+        path = path / part
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("download path contains a filesystem link")
+    return path
 
 
 class _FileSender(HCIRequester):
@@ -141,7 +173,35 @@ class FileTransferModule(CommandModule):
         )
 
     def _tx_path(self, tx_id: str, folder_name: str):
-        return os.path.join(self.download_dir, f"{folder_name}__{tx_id}")
+        if not _is_download_component(folder_name) or not _is_download_component(tx_id):
+            raise ValueError("invalid download folder name or transaction ID")
+        return _checked_download_path(Path(self.download_dir).resolve(strict=True), f"{folder_name}__{tx_id}")
+
+    def _folder_destination(self, root: Path, name: str) -> Path:
+        if not isinstance(name, str) or not name:
+            raise ValueError("invalid download destination")
+        destination = Path(name)
+        if destination.is_absolute():
+            # Both the configured path and its resolved path can refer to the download root.
+            configured_root = Path(os.path.abspath(self.download_dir))
+            base = configured_root if destination.is_relative_to(configured_root) else root
+            destination = destination.relative_to(base)
+        if not destination.parts:
+            raise ValueError("download destination must be beneath the download root")
+        return _checked_download_path(root, *destination.parts)
+
+    @staticmethod
+    def _file_path(tx_path: Path, name: str) -> Path:
+        if not isinstance(name, str):
+            raise ValueError("invalid download file name")
+        path = _checked_download_path(tx_path, *name.replace("\\", "/").split("/"))
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return path
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink > 1:
+            raise ValueError("download destination must be a regular file without hard links")
+        return path
 
     def pull_binary_file(self, args, ctx: CommandContext):
         """
@@ -155,8 +215,11 @@ class FileTransferModule(CommandModule):
         ref_id = args[3]
         folder_name = args[4]
         file_name = args[5]
-        tx_path = self._tx_path(tx_id, folder_name)
-        file_path = os.path.join(tx_path, file_name)
+        try:
+            tx_path = self._tx_path(tx_id, folder_name)
+            file_path = str(self._file_path(tx_path, file_name))
+        except (OSError, RuntimeError, ValueError):
+            return {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "invalid local download path"}
         api = ctx.get_api()
         receiver = _FileReceiver(source_fqcn, ref_id, file_path)
         api.fire_session_event(EventType.BEFORE_DOWNLOAD_FILE, f"downloading {file_name} ...")
@@ -171,7 +234,7 @@ class FileTransferModule(CommandModule):
             f"downloaded {file_name} ({receiver.num_bytes_received} bytes) in {download_end - download_start} seconds",
         )
 
-        dir_name, ext = os.path.splitext(file_path)
+        _, ext = os.path.splitext(file_path)
         if ext == ".zip":
             # Do not unzip the file here since it could take a long time for large file, which could delay the
             # downloading of other files in the same transaction.
@@ -181,10 +244,10 @@ class FileTransferModule(CommandModule):
 
     @staticmethod
     def _unzip_file(api, file_path):
-        # unzip the file
         start = time.time()
-        base_name = os.path.basename(file_path)
-        dir_name, _ = os.path.splitext(file_path)
+        archive = Path(file_path)
+        base_name = archive.name
+        dir_name = _checked_download_path(archive.parent, archive.stem)
         api.debug(f"unzipping file {file_path} to {dir_name}")
         os.makedirs(dir_name, exist_ok=True)
         unzip_all_from_file(file_path, dir_name)
@@ -201,12 +264,24 @@ class FileTransferModule(CommandModule):
         if len(args) < 2:
             return {ProtoKey.STATUS: APIStatus.ERROR_SYNTAX, ProtoKey.DETAILS: "usage: {}".format(cmd_entry.usage)}
         folder_name = args[1]
+        if not _is_download_component(folder_name):
+            return {ProtoKey.STATUS: APIStatus.ERROR_SYNTAX, ProtoKey.DETAILS: "invalid download folder name"}
         destination_name = folder_name
         if len(args) > 2:
             destination_name = args[2]
+        try:
+            download_root = Path(self.download_dir).resolve(strict=True)
+            destination = self._folder_destination(download_root, destination_name)
+            if not destination.parent.is_dir():
+                raise ValueError("download destination parent does not exist")
+        except (OSError, RuntimeError, ValueError):
+            return {
+                ProtoKey.STATUS: APIStatus.ERROR_SYNTAX,
+                ProtoKey.DETAILS: "download destination must have an existing parent in the configured download directory",
+            }
 
         parts = [cmd_entry.full_command_name(), folder_name]
-        command = join_args(parts)
+        command = shlex.join(parts)
         api = ctx.get_api()
         result = api.server_execute(command)
         if result.get(ProtoKey.STATUS) != APIStatus.SUCCESS:
@@ -217,75 +292,84 @@ class FileTransferModule(CommandModule):
             return result
 
         files = meta.get(MetaKey.FILES)
-        tx_id = meta.get(MetaKey.TX_ID)
         source_fqcn = meta.get(MetaKey.SOURCE_FQCN)
-        api.debug(f"received tx_id {tx_id}, file names: {files}")
+        api.debug(f"received tx_id {meta.get(MetaKey.TX_ID)}, file names: {files}")
         if not files:
             return result
+        if not isinstance(files, (list, tuple)) or not isinstance(source_fqcn, str) or not source_fqcn:
+            return {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "invalid download metadata"}
 
-        cmd_name = self.PULL_BINARY_FILE_CMD
-        error = None
-        files_to_unzip = []
-        for i, f in enumerate(files):
-            file_name = f[0]
-            ref_id = f[1]
-            parts = [cmd_name, source_fqcn, tx_id, ref_id, folder_name, file_name]
-            if i == len(files) - 1:
-                # this is the last file
-                parts.append("end")
+        # Each download owns its staging directory. The server transaction ID is only informational here.
+        prefix = f"{folder_name}__"
+        try:
+            tx_path = Path(tempfile.mkdtemp(prefix=prefix, dir=download_root))
+        except (OSError, RuntimeError, ValueError):
+            return {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "could not stage the local download"}
 
-            command = join_args(parts)
-            reply = api.do_command(command)
-            if reply.get(ProtoKey.STATUS) != APIStatus.SUCCESS:
-                error = reply
-                break
-            else:
+        download_complete = False
+        try:
+            local_tx_id = tx_path.name.removeprefix(prefix)
+            files_to_unzip = []
+            for i, item in enumerate(files):
+                if (
+                    not isinstance(item, (list, tuple))
+                    or len(item) != 2
+                    or not all(isinstance(value, str) and value for value in item)
+                ):
+                    return {
+                        ProtoKey.STATUS: APIStatus.ERROR_RUNTIME,
+                        ProtoKey.DETAILS: "invalid download file metadata",
+                    }
+                file_name, ref_id = item
+                parts = [self.PULL_BINARY_FILE_CMD, source_fqcn, local_tx_id, ref_id, folder_name, file_name]
+                if i == len(files) - 1:
+                    parts.append("end")
+
+                reply = api.do_command(shlex.join(parts))
+                if reply.get(ProtoKey.STATUS) != APIStatus.SUCCESS:
+                    return reply
                 file_to_unzip = reply.get(ProtoKey.APP_DATA)
                 if file_to_unzip:
                     files_to_unzip.append(file_to_unzip)
 
-        if not error:
-            # unzip downloaded zip files
             for f in files_to_unzip:
                 try:
                     self._unzip_file(api, f)
                 except Exception as ex:
-                    # Clean up temp folder on failure
-                    shutil.rmtree(self._tx_path(tx_id, folder_name), ignore_errors=True)
                     return {
                         ProtoKey.STATUS: APIStatus.ERROR_RUNTIME,
                         ProtoKey.DETAILS: f"failed to unzip file '{f}': {ex}",
                     }
 
-            tx_path = self._tx_path(tx_id, folder_name)
-            destination_path = os.path.join(self.download_dir, destination_name)
-            location = self._rename_folder(tx_path, destination_path)
+            download_complete = True
+            location = self._rename_folder(tx_path, download_root, destination)
+            if location is None:
+                return {
+                    ProtoKey.STATUS: APIStatus.ERROR_RUNTIME,
+                    ProtoKey.DETAILS: f"could not move the completed download from {tx_path}",
+                }
             return {
                 ProtoKey.STATUS: APIStatus.SUCCESS,
                 ProtoKey.DETAILS: f"content downloaded to {location}",
                 ProtoKey.META: {MetaKey.LOCATION: location},
             }
-        else:
-            shutil.rmtree(self._tx_path(tx_id, folder_name), ignore_errors=True)
-            return error
+        finally:
+            if not download_complete:
+                shutil.rmtree(tx_path, ignore_errors=True)
 
     @staticmethod
-    def _rename_folder(src: str, destination: str):
+    def _rename_folder(src: Path, root: Path, destination: Path):
+        relative = destination.relative_to(root)
         max_tries = 1000
         for i in range(max_tries):
-            if i == 0:
-                d = destination
-            else:
-                d = f"{destination}__{i}"
+            name = relative.name if i == 0 else f"{relative.name}__{i}"
             try:
-                os.rename(src, d)
-                return d
-            except:
-                # try next
+                target = _checked_download_path(root, *relative.parts[:-1], name)
+                os.rename(src, target)
+                return str(target)
+            except (OSError, ValueError):
                 pass
-
-        # all rename attempts have failed - keep the original destination name
-        return destination
+        return None
 
     def info(self, args, ctx: CommandContext):
         msg = f"Local Upload Source: {self.upload_dir}\n"

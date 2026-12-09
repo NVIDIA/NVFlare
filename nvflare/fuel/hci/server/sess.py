@@ -18,7 +18,7 @@ import uuid
 from typing import Callable, List
 
 from nvflare.apis.job_def import DEFAULT_STUDY
-from nvflare.fuel.f3.cellnet.defs import CellChannel
+from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey
 from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.hci.base64_utils import b64str_to_str, str_to_b64str
 from nvflare.fuel.hci.conn import Connection
@@ -174,17 +174,6 @@ class SessionManager(CommandModule):
             self.sessions[sess_id] = sess
         return sess
 
-    def recreate_session(self, token: str, origin_fqcn, id_asserter: IdentityAsserter):
-        sess = Session.decode_token(token, id_asserter)
-        if not sess:
-            raise ValueError("invalid session token")
-        if sess.is_cert_expired():
-            raise ValueError("admin certificate for session token is expired")
-        sess.origin_fqcn = origin_fqcn
-        with self.sess_update_lock:
-            self.sessions[sess.sess_id] = sess
-        return sess
-
     def get_session(self, token: str, id_asserter: IdentityAsserter):
         try:
             sess = Session.decode_token(token, id_asserter)
@@ -227,6 +216,24 @@ class SessionManager(CommandModule):
             session_downloads.pop(tx_id, None)
             if not session_downloads:
                 self.downloads.pop(sess_id, None)
+
+    def get_request_session(self, conn: Connection):
+        """Find the live, certificate-issued session for this request origin."""
+        request = conn.get_prop(ConnProps.REQUEST)
+        hci = conn.get_prop(ConnProps.HCI_SERVER)
+        if hci is None:
+            return None
+        if isinstance(request, CellMessage):
+            origin = request.get_header(MessageHeaderKey.ORIGIN)
+        else:
+            origin = conn.get_prop(ConnProps.UPLOAD_ORIGIN)
+        id_asserter = hci.get_id_asserter()
+        if not origin or id_asserter is None:
+            return None
+        session = self.get_session(conn.get_token(), id_asserter)
+        if session is not None and session.origin_fqcn == origin:
+            return session
+        return None
 
     def get_sessions(self):
         result = []
@@ -308,9 +315,7 @@ class SessionManager(CommandModule):
             conn.append_error("invalid_session")
             return
 
-        hci = conn.get_prop(ConnProps.HCI_SERVER)
-        id_asserter = hci.get_id_asserter() if hci else None
-        sess = self.get_session(token, id_asserter)
+        sess = self.get_request_session(conn)
         if sess:
             conn.append_string("OK")
         else:
