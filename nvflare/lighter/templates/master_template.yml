@@ -713,6 +713,16 @@ sub_start_sh: |
   restart_count=0
 
   start_python() {
+    if [[ "{~~type~~}" == "server" ]]; then
+      local stderr_log="$WORKSPACE/server-stderr.log"
+      # Preserve native gRPC diagnostics alongside the Python logs and keep
+      # forwarding them to the console or its existing collector.
+      if [[ -e "$stderr_log" && ! -f "$stderr_log" ]]; then
+        echo "Cannot capture server stderr: '$stderr_log' is not a regular file." >&2
+      elif (umask 077; : >> "$stderr_log"); then
+        exec 2> >(trap '' PIPE; tee -a "$stderr_log" >&2)
+      fi
+    fi
     exec python3 -u -m nvflare.private.fed.app.{~~type~~}.{~~app_name~~} -m "$WORKSPACE" -s fed_{~~type~~}.json --set secure_train=true {~~cln_uid~~} org={~~org_name~~} config_folder={~~config_folder~~}
   }
 

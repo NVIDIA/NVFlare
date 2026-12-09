@@ -1,0 +1,126 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from tests.process_test_utils import OwnedProcesses
+from tests.timing_utils import wait_for
+
+_TEMPLATE = Path(__file__).resolve().parents[3] / "nvflare" / "lighter" / "templates" / "master_template.yml"
+
+
+@pytest.fixture
+def server_kit(tmp_path):
+    templates = yaml.safe_load(_TEMPLATE.read_text())
+    startup = tmp_path / "kit" / "startup"
+    startup.mkdir(parents=True)
+    startup.parent.joinpath("local").mkdir()
+    sub_start = templates["sub_start_sh"]
+    for key, value in {
+        "type": "server",
+        "app_name": "server_train",
+        "cln_uid": "",
+        "org_name": "org",
+        "config_folder": "config",
+    }.items():
+        sub_start = sub_start.replace("{~~" + key + "~~}", value)
+    for filename, content in {"start.sh": templates["start_svr_sh"], "sub_start.sh": sub_start}.items():
+        script = startup / filename
+        script.write_text(content)
+        script.chmod(0o755)
+
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    child = tools / "python3"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "os.write(2, f'native stderr {os.getpid()}\\n'.encode())\n"
+        "print(f'server stdout {os.getpid()}', flush=True)\n"
+        "exit_signal = os.getenv('SERVER_STUB_EXIT_FILE')\n"
+        "while not exit_signal or not Path(exit_signal).exists():\n"
+        "    time.sleep(0.05)\n"
+    )
+    child.chmod(0o755)
+    workspace = tmp_path / "runtime workspace"
+    env = {**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"], "NVFL_WORKSPACE": str(workspace)}
+    return startup, workspace, env
+
+
+def test_server_start_copies_native_stderr_on_start_and_restart(server_kit, tmp_path):
+    startup, workspace, env = server_kit
+    console_path = tmp_path / "console.log"
+    stderr_path = workspace / "server-stderr.log"
+
+    def saw_starts(count):
+        if not stderr_path.exists():
+            return False
+        stderr = stderr_path.read_text()
+        console = console_path.read_text()
+        pids = stderr.splitlines()
+        return len(pids) == count and all(line in console for line in pids) and console.count("server stdout") == count
+
+    with OwnedProcesses() as owner, console_path.open("w") as console:
+        launcher = owner.start([str(startup / "start.sh")], env=env, stdout=console, stderr=subprocess.STDOUT)
+        assert launcher.wait(timeout=20) == 0
+        wait_for(lambda: saw_starts(1), timeout=25, message="server startup did not preserve stderr in both streams")
+        owner.capture(include_orphans=True)
+        first = stderr_path.read_text()
+        assert "server stdout" not in first
+        (workspace / "restart.fl").touch()
+        wait_for(lambda: saw_starts(2), timeout=30, message="server restart did not append native stderr")
+        lines = stderr_path.read_text().splitlines()
+        assert lines[0] == first.strip()
+        assert lines[1] != lines[0]
+
+
+@pytest.mark.parametrize("destination", ["file", "directory", "fifo"])
+def test_server_once_preserves_stderr(server_kit, tmp_path, destination):
+    startup, workspace, env = server_kit
+    path = workspace / "server-stderr.log"
+    if destination == "directory":
+        path.mkdir(parents=True)
+    elif destination == "fifo":
+        workspace.mkdir()
+        os.mkfifo(path)
+
+    stdout_path, stderr_path = tmp_path / "stdout", tmp_path / "stderr"
+    exit_signal = tmp_path / "exit"
+    with OwnedProcesses() as owner, stdout_path.open("w") as out, stderr_path.open("w") as err:
+        process = owner.start(
+            [str(startup / "sub_start.sh"), "--once"],
+            env={**env, "SERVER_STUB_EXIT_FILE": str(exit_signal)},
+            stdout=out,
+            stderr=err,
+        )
+        wait_for(
+            lambda: "native stderr" in stderr_path.read_text(), timeout=20, message="missing server console stderr"
+        )
+        if destination == "file":
+            wait_for(lambda: path.exists() and "native stderr" in path.read_text(), timeout=10)
+        exit_signal.touch()
+        assert process.wait(timeout=10) == 0
+
+    assert "server stdout" in stdout_path.read_text()
+    if destination == "file":
+        assert path.read_text() == stderr_path.read_text()
+    else:
+        assert "server-stderr.log" in stderr_path.read_text()
