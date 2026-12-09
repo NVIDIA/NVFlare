@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 import torch
-from hf_model import ROUNDS, trap_weight, variant_name
+from hf_model import DEFAULT_ROUNDS, ROUNDS, trap_weight, variant_name
 
 
 def main():
@@ -30,13 +30,15 @@ def main():
     parser.add_argument(
         "--output", required=True, type=Path, help="Fresh directory; existing runs are never overwritten"
     )
-    parser.add_argument("--epochs", type=int, default=ROUNDS, help="Maximum epochs; use 2 for a wiring smoke")
+    parser.add_argument(
+        "--epochs", type=int, default=DEFAULT_ROUNDS, help="Fixed target rounds (default: 10); 2 for smoke"
+    )
     parser.add_argument(
         "--weights", nargs="+", type=trap_weight, default=[0.0, 4.0], help="TRAP weights (default: 0 4)"
     )
     args = parser.parse_args()
-    if not 1 <= args.epochs <= ROUNDS:
-        parser.error("--epochs must be between 1 and 40")
+    if not 2 <= args.epochs <= ROUNDS:
+        parser.error("--epochs must be between 2 and 40; the standard selector needs a second round")
     if len(set(args.weights)) != len(args.weights):
         parser.error("--weights must not contain duplicates")
     root = args.output.resolve()

@@ -19,10 +19,12 @@ import json
 from pathlib import Path
 
 from dossier_data import SEED
-from hf_model import AUDIT_FREQUENCY, ROUNDS, DossierAuditor, sha256, trap_weight, write_json
-from workflow import DossierRecipe
+from hf_model import AUDIT_FREQUENCY, DEFAULT_ROUNDS, ROUNDS, DossierAuditor, sha256, trap_weight, write_json
+from run_artifacts import inspect_run
 
+from nvflare.apis.job_def import RunStatus
 from nvflare.app_common.filters.memorization_audit_filter import AuditSnapshotFilter, MemorizationAuditFilter
+from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe import SimEnv
 
 
@@ -40,10 +42,12 @@ def main():
         default=4.0,
         help="TRAP penalty weight; 0 uses CE only",
     )
-    parser.add_argument("--rounds", type=int, default=ROUNDS, help="FedAvg rounds; use 2 for a short smoke run")
+    parser.add_argument(
+        "--rounds", type=int, default=DEFAULT_ROUNDS, help="Fixed FedAvg rounds (default: 10); 2 for smoke"
+    )
     args = parser.parse_args()
-    if not 1 <= args.rounds <= ROUNDS:
-        parser.error("--rounds must be between 1 and 40")
+    if not 2 <= args.rounds <= ROUNDS:
+        parser.error("--rounds must be between 2 and 40; the standard selector needs a second round")
     assets = str(Path(args.assets).resolve())
     manifest = json.loads((Path(assets) / "manifest.json").read_text())
     for name, expected in manifest["files"].items():
@@ -64,16 +68,15 @@ def main():
             "rounds": args.rounds,
             "audit_frequency": AUDIT_FREQUENCY,
             "task_check_timeout": 60.0,
+            "selection": "intime-ce-min",
             "assets_manifest_sha256": sha256(Path(assets) / "manifest.json"),
             "source_sha256": {
                 name: sha256(Path(__file__).with_name(name))
-                for name in ("client.py", "hf_model.py", "job.py", "dossier_data.py", "training.py", "workflow.py")
+                for name in ("client.py", "hf_model.py", "job.py", "dossier_data.py", "training.py", "run_artifacts.py")
             },
         },
     )
-    recipe = DossierRecipe(
-        assets_dir=assets,
-        output_dir=str(output),
+    recipe = FedAvgRecipe(
         name="memorization-hf",
         min_clients=2,
         num_rounds=args.rounds,
@@ -81,8 +84,8 @@ def main():
         initial_ckpt=str(Path(assets) / "initial.pt"),
         train_script=str(Path(__file__).resolve().with_name("client.py")),
         train_args=["--assets", assets, "--measurements", str(measurements), "--trap-weight", str(args.trap_weight)],
-        # Clients send weights only; ValidatedFedAvg selects by global validation CE.
-        key_metric="",
+        key_metric="ce",
+        key_metric_mode="min",
     )
     # Full-state transfer/global validation can outlast the default five-second
     # status probe. Keep this bound local to the exported research job.
@@ -94,9 +97,11 @@ def main():
     )
     # Both clients inherit CUDA_VISIBLE_DEVICES and use logical cuda:0.
     run = recipe.execute(SimEnv(num_clients=2, num_threads=2, workspace_root=str(output / "simulation")))
-    if not (output / "training.complete.json").is_file():
-        raise RuntimeError("Simulation did not complete global validation and checkpoint selection")
-    print("Artifacts:", run.get_result())
+    workspace = run.get_result()
+    if run.get_status() != RunStatus.FINISHED_COMPLETED.value or workspace is None:
+        raise RuntimeError("Simulation did not complete successfully")
+    write_json(output / "training.complete.json", inspect_run(output, workspace))
+    print("Artifacts:", workspace)
 
 
 if __name__ == "__main__":

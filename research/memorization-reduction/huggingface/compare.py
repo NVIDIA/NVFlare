@@ -23,6 +23,7 @@ from pathlib import Path
 from check_coverage import coverage
 from dossier_data import SEED, SITES, extraction_accuracy
 from hf_model import sha256, trap_weight, variant_name
+from run_artifacts import completed_run
 
 VARIANTS = (("without-trap", 0.0), ("with-trap", 4.0))
 
@@ -88,24 +89,8 @@ def collect(runs, variants=VARIANTS):
         if config["assets_manifest_sha256"] != sha256(manifest_path) or not config["source_sha256"]:
             raise ValueError("Unbound prepared assets/source")
         configs.append(config)
-        complete = json.loads((federation / "training.complete.json").read_text())
-        selection = json.loads((federation / "selection.json").read_text())
-        history = json.loads((federation / "validation.json").read_text())
-        rounds = complete["completed_rounds"]
-        if (
-            complete["status"] != "completed"
-            or not 1 <= rounds <= config["rounds"]
-            or complete["maximum_rounds"] != config["rounds"]
-            or complete["selection_sha256"] != sha256(federation / "selection.json")
-            or complete["validation_sha256"] != sha256(federation / "validation.json")
-            or [x["epoch"] for x in history] != list(range(rounds + 1))
-            or any(not math.isfinite(x["ce"]) for x in history)
-            or selection["epoch"] != min(history, key=lambda x: x["ce"])["epoch"]
-            or selection["validation_ce"] != min(x["ce"] for x in history)
-            or complete["selected_epoch"] != selection["epoch"]
-            or selection["checkpoint_sha256"] != sha256(federation / "selected.pt")
-        ):
-            raise ValueError("Incomplete global validation/checkpoint selection")
+        selection = completed_run(federation)
+        rounds = selection["completed_rounds"]
         expected = {(site, round_) for site in SITES for round_ in range(rounds)}
         paths = sorted((federation / "simulation").rglob("memorization_audits/*.json"))
         reports = [json.loads(path.read_text()) for path in paths]
@@ -129,8 +114,8 @@ def collect(runs, variants=VARIANTS):
             final.get("status") != "completed"
             or final.get("stage") != "global_model"
             or final.get("cohort") != "final"
-            or final.get("selected_epoch") != selection["epoch"]
-            or final.get("round") != (selection["epoch"] - 1 if selection["epoch"] else None)
+            or final.get("selected_epoch") != selection["selected_epoch"]
+            or final.get("round") != (selection["selected_epoch"] - 1 if selection["selected_epoch"] else None)
             or final.get("checkpoint_sha256") != selection["checkpoint_sha256"]
             or any(
                 final.get("sample_counts", {}).get(key) != {"members": 10, "nonmembers": 200}
@@ -159,7 +144,7 @@ def collect(runs, variants=VARIANTS):
                     "site": report["site"],
                     "round": report["round"] if report["round"] is not None else "",
                     "completed_rounds": rounds,
-                    "selected_epoch": selection["epoch"],
+                    "selected_epoch": selection["selected_epoch"],
                     **report["sample_counts"]["likelihood"],
                     "secret_token_accuracy": metrics["completion_token_accuracy"],
                     "secret_ce": metrics["completion_ce"],

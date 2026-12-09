@@ -31,6 +31,7 @@ from hf_model import (
     tokenizer_for,
     write_json,
 )
+from run_artifacts import completed_run
 from training import evaluate_ce
 
 from nvflare.apis.fl_constant import FLContextKey, WorkspaceConstants
@@ -96,20 +97,13 @@ def evaluation_assets(assets, federation):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", required=True)
-    parser.add_argument("--federation", required=True, help="Completed job.py output containing selected.pt")
+    parser.add_argument("--federation", required=True, help="Completed job.py output with the standard best checkpoint")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
     federation = Path(args.federation)
     assets_manifest_sha256 = evaluation_assets(args.assets, federation)
-    complete = json.loads((federation / "training.complete.json").read_text())
-    selection = json.loads((federation / "selection.json").read_text())
-    checkpoint_path = federation / "selected.pt"
-    if (
-        complete["status"] != "completed"
-        or complete["selection_sha256"] != sha256(federation / "selection.json")
-        or selection["checkpoint_sha256"] != sha256(checkpoint_path)
-    ):
-        raise ValueError("Global checkpoint selection evidence changed")
+    selection = completed_run(federation)
+    checkpoint_path = federation / selection["checkpoint"]
     configure()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -120,12 +114,12 @@ def main():
     ).new_context()
     context.set_prop(FLContextKey.TASK_ID, "final-checkpoint", private=True, sticky=False)
     auditor = DossierAuditor(args.assets, cohort="final", save_evidence=True)
-    report = auditor.audit(checkpoint_model(state, selection["epoch"]), None, context)
+    report = auditor.audit(checkpoint_model(state, selection["selected_epoch"]), None, context)
     report.update(
         status="completed",
-        round=selection["epoch"] - 1 if selection["epoch"] else None,
+        round=selection["selected_epoch"] - 1 if selection["selected_epoch"] else None,
         checkpoint_sha256=sha256(checkpoint_path),
-        selected_epoch=selection["epoch"],
+        selected_epoch=selection["selected_epoch"],
         assets_manifest_sha256=assets_manifest_sha256,
         cohort="final",
     )

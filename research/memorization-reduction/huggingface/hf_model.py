@@ -38,6 +38,7 @@ REVISION = "e93a9faa9c77e5d09219f6c868bfc7a1bd65593c"
 MAX_LENGTH = 512
 BATCH_SIZE = 16
 ROUNDS = 40
+DEFAULT_ROUNDS = 10
 AUDIT_FREQUENCY = 5
 SCORING_ID = "completion-only/shifted-labels/fp32/eager/max512/mixed-dossier/v2"
 

@@ -19,7 +19,7 @@ import os
 import shutil
 import sys
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -67,11 +67,11 @@ def test_example_imports_restore_other_modules(monkeypatch):
     previous = object()
     monkeypatch.setitem(sys.modules, "evaluate", previous)
     with isolated_example_imports():
-        for name in ("evaluate", "workflow", "training", "hf_model"):
+        for name in ("evaluate", "run_artifacts", "training", "hf_model"):
             module = importlib.import_module(name)
             assert Path(module.__file__).parent == EXAMPLE
     assert sys.modules["evaluate"] is previous
-    assert all(name not in sys.modules for name in ("workflow", "training", "hf_model"))
+    assert all(name not in sys.modules for name in ("run_artifacts", "training", "hf_model"))
 
 
 def test_cohort_isolation_and_final_membership():
@@ -284,45 +284,117 @@ def test_coverage_accepts_only_intentional_schedule_skips():
     assert not check([{**report, "round": 0}], {("site-1", 0)})["complete"]
 
 
-def test_actual_aggregate_validation_and_initial_checkpoint_selection(tmp_path, monkeypatch):
+def test_standard_selector_persists_incoming_global_model(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
+    from nvflare.apis.dxo import DXO, DataKind, MetaKey
     from nvflare.apis.event_type import EventType
+    from nvflare.app_common.abstract.model import make_model_learnable
+    from nvflare.app_common.app_constant import AppConstants
+    from nvflare.app_common.app_event_type import AppEventType
+    from nvflare.app_common.widgets.intime_model_selector import IntimeModelSelector
+    from nvflare.app_common.widgets.metrics_artifact_writer import MetricsArtifactWriter
     from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 
-    subject = load("workflow")
-    controller = subject.ValidatedFedAvg(
-        assets_dir=str(tmp_path), output_dir=str(tmp_path), num_clients=2, num_rounds=4, stop_cond="ce < 0", patience=3
-    )
-    initial = FLModel(params={"w": torch.tensor([1.0])})
-    candidate = FLModel(params={"w": torch.tensor([2.0])}, metrics={"ce": -99})
+    subject = load("run_artifacts")
+    workspace = tmp_path / "simulation/job"
+    server_run = workspace / "server/simulate_job"
+    app = server_run / "app_server"
+    app.mkdir(parents=True)
     engine = Mock()
-    controller.fl_ctx = FLContextManager(engine=engine, identity_name="server", job_id="job").new_context()
-    controller.fl_ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
-    controller.persistor = PTFileModelPersistor(load_device="cpu")
-    controller.persistor.handle_event(EventType.START_RUN, controller.fl_ctx)
-    monkeypatch.setattr(subject.FedAvg, "load_model", lambda self: initial)
-    monkeypatch.setattr(subject.FedAvg, "update_model", lambda self, model, aggregate: candidate)
-
-    def validate(model, epoch):
-        # The public validation scores the actual weight tensor, not client metrics.
-        model.metrics = {"ce": float(model.params["w"].item())}
-        controller.history.append({"epoch": epoch, "ce": model.metrics["ce"]})
-        return model
-
-    monkeypatch.setattr(controller, "_validate", validate)
-    controller.load_model()
-    assert controller.best_target_metric_value == 1.0
-    controller.current_round = 0
-    model = controller.update_model(initial, FLModel(meta={"nr_aggregated": 2}))
-    assert model.metrics == {"ce": 2.0}
-    assert not controller.is_curr_model_better(model)
-    assert json.loads((tmp_path / "selection.json").read_text())["epoch"] == 0
-    torch.testing.assert_close(torch.load(tmp_path / "selected.pt", weights_only=True)["w"], torch.tensor([1.0]))
+    engine.get_workspace.return_value.get_run_dir.return_value = str(server_run)
+    ctx = FLContextManager(engine=engine, identity_name="server", job_id="job").new_context()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(app))
+    selector = IntimeModelSelector(key_metric="ce", negate_key_metric=True)
+    persistor = PTFileModelPersistor(load_device="cpu")
+    writer = MetricsArtifactWriter()
+    for component in (selector, persistor, writer):
+        component.handle_event(EventType.START_RUN, ctx)
+    engine.fire_event.side_effect = lambda event, context: [
+        component.handle_event(event, context) for component in (persistor, writer)
+    ]
+    (tmp_path / "run-config.json").write_text(json.dumps({"rounds": 4, "selection": "intime-ce-min"}))
+    for round_, ce in enumerate([0.1, 0.8, 0.4, 0.6]):
+        ctx.set_prop(AppConstants.CURRENT_ROUND, round_)
+        ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable({"w": torch.tensor([float(round_)])}, {}))
+        selector.handle_event(AppEventType.ROUND_STARTED, ctx)
+        writer.handle_event(AppEventType.ROUND_STARTED, ctx)
+        sites = []
+        for site in ("site-1", "site-2"):
+            peer = FLContextManager(identity_name=site).new_context()
+            shareable = DXO(DataKind.WEIGHTS, {"w": [99]}, meta={MetaKey.INITIAL_METRICS: {"ce": ce}}).to_shareable()
+            shareable.add_cookie(AppConstants.CONTRIBUTION_ROUND, round_)
+            peer.set_prop(FLContextKey.SHAREABLE, shareable)
+            ctx.set_peer_context(peer)
+            selector.handle_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, ctx)
+            sites.append({"name": site, "metrics": {"ce": ce}})
+        selector.handle_event(AppEventType.BEFORE_AGGREGATION, ctx)
+        result = FLModel(metrics={"ce": ce}, current_round=round_, meta={"metrics_aggregation_info": {"sites": sites}})
+        ctx.set_prop(AppConstants.AGGREGATION_RESULT, result)
+        writer.handle_event(AppEventType.AFTER_AGGREGATION, ctx)
+    # Standard final persistence is separate from best persistence.
+    persistor.save(make_model_learnable({"w": torch.tensor([4.0])}, {}), ctx)
+    writer.handle_event(EventType.END_RUN, ctx)
+    receipt = subject.inspect_run(tmp_path, workspace)
+    assert receipt["selected_epoch"] == 2 and receipt["completed_rounds"] == 4
+    assert receipt["validation_ce"] == 0.4
     torch.testing.assert_close(
-        torch.load(tmp_path / "FL_global_model.pt", weights_only=True)["model"]["w"], torch.tensor([1.0])
+        torch.load(tmp_path / receipt["checkpoint"], weights_only=True)["model"]["w"], torch.tensor([2.0])
     )
-    with pytest.raises(RuntimeError, match="Incomplete"):
-        controller.update_model(initial, FLModel(meta={"nr_aggregated": 1}))
+    torch.testing.assert_close(
+        torch.load(tmp_path / receipt["final_checkpoint"], weights_only=True)["model"]["w"], torch.tensor([4.0])
+    )
+    (tmp_path / "training.complete.json").write_text(json.dumps(receipt))
+    assert subject.completed_run(tmp_path) == receipt
+    summary_path = tmp_path / receipt["metrics_summary"]
+    summary = json.loads(summary_path.read_text())
+    summary["best_round"] = 0
+    summary_path.write_text(json.dumps(summary))
+    with pytest.raises(ValueError, match="selection"):
+        subject.completed_run(tmp_path)
+    (tmp_path / receipt["checkpoint"]).unlink()
+    with pytest.raises(ValueError, match="best checkpoint"):
+        subject.completed_run(tmp_path)
+
+
+def test_client_reports_validation_before_local_training(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    subject = load("client")
+    (tmp_path / "cohorts.json").write_text(json.dumps({"site-1": {"train": []}, "validation": ["public"]}))
+    module = torch.nn.Linear(1, 1, bias=False)
+    monkeypatch.setattr(subject, "CausalLM", lambda assets: module)
+    monkeypatch.setattr(subject, "tokenizer_for", lambda assets: "tokenizer")
+    monkeypatch.setattr(subject, "reference_for", lambda *args: SimpleNamespace(reference_fingerprint="ref"))
+    monkeypatch.setattr(subject, "configure", lambda: None)
+    monkeypatch.setattr(subject, "measurement", lambda *args: nullcontext())
+    session = SimpleNamespace(steps=1, reference_seconds=0.0, tokenizer="tokenizer")
+
+    def train():
+        with torch.no_grad():
+            module.weight.fill_(9)
+        return 1
+
+    session.epoch = train
+    monkeypatch.setattr(subject, "TrainingSession", lambda *args, **kwargs: session)
+
+    def evaluate(model, rows, tokenizer, device):
+        assert model.weight.item() == 2 and rows == ["public"]
+        return {"ce": 0.25, "tokens": 10}
+
+    monkeypatch.setattr(subject, "evaluate_ce", evaluate)
+    monkeypatch.setattr(subject.flare, "init", lambda: None)
+    monkeypatch.setattr(subject.flare, "get_site_name", lambda: "site-1")
+    monkeypatch.setattr(subject.flare, "is_running", Mock(side_effect=[True, False]))
+    monkeypatch.setattr(
+        subject.flare, "receive", lambda: FLModel(params={"weight": torch.tensor([[2.0]])}, current_round=1)
+    )
+    send = Mock()
+    monkeypatch.setattr(subject.flare, "send", send)
+    monkeypatch.setattr(
+        sys, "argv", ["client.py", "--assets", str(tmp_path), "--measurements", str(tmp_path), "--device", "cpu"]
+    )
+    subject.main()
+    result = send.call_args.args[0]
+    assert result.params["weight"].item() == 9 and result.metrics == {"ce": 0.25}
 
 
 def test_persistent_optimizer_survives_global_weight_replacement(monkeypatch):
@@ -384,26 +456,6 @@ def test_independent_audit_recomputation_rejects_changed_aggregate(tmp_path):
             subject.verify_audit({**report, "evidence_path": invalid}, report_path)
 
 
-def test_controller_export_keeps_selection_and_round_settings(tmp_path):
-    from nvflare.job_config.fed_job_config import FedJobConfig
-
-    subject = load("workflow")
-    controller = subject.ValidatedFedAvg(
-        assets_dir="/assets",
-        output_dir="/output",
-        num_clients=2,
-        num_rounds=40,
-        persistor_id="persistor",
-        stop_cond="ce < 0",
-        patience=3,
-    )
-    arguments = FedJobConfig("test", 2)._get_args(controller, str(tmp_path))
-    restored = subject.ValidatedFedAvg(**arguments)
-    assert restored.num_clients == 2 and restored.num_rounds == 40
-    assert restored.stop_cond == "ce < 0" and restored.patience == 3
-    assert restored.assets_dir == "/assets" and restored.output_dir == "/output"
-
-
 @pytest.mark.parametrize("weight", [0.0, 0.5, 1.0, 1.5, 2.0, 4.0])
 def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypatch, weight):
     from nvflare.recipe import _args
@@ -442,7 +494,12 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
     assert server_configs
     for path in server_configs:
         components = json.loads(path.read_text())["components"]
-        assert not any(component["path"].endswith("IntimeModelSelector") for component in components)
+        selector = next(component for component in components if component["path"].endswith("IntimeModelSelector"))
+        assert selector["args"]["key_metric"] == "ce" and selector["args"]["negate_key_metric"] is True
+        workflow = json.loads(path.read_text())["workflows"][0]
+        assert workflow["path"] == "nvflare.app_common.workflows.fedavg.FedAvg"
+        assert workflow["args"]["num_rounds"] == 10
+        assert workflow["args"].get("stop_cond") is None and workflow["args"].get("patience") is None
         assert any(component["path"].endswith("PTFileModelPersistor") for component in components)
     assert not (output / "training.complete.json").exists()
     assert any(exported.rglob("client.py"))

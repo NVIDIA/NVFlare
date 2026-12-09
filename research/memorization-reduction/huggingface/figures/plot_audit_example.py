@@ -144,7 +144,7 @@ def plot_progress(rows, output):
     fig.text(
         0.08,
         0.18,
-        "Early stopping can end training before the next audit; lines only connect measured points.",
+        "The last audit can precede training completion; lines only connect measured points.",
         fontsize=9,
     )
     completed = "; ".join(f"{label}: {final[name]['completed_rounds']}" for name, label, _ in variants)
