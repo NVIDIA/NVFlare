@@ -24,6 +24,7 @@ from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import MetaKey, MetaStatusValue, ProtoKey, StreamChannel, make_meta, validate_proto
 from nvflare.fuel.utils.log_utils import get_obj_logger
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.private.fed.server.cred_keeper import CredKeeper
 from nvflare.security.logging import secure_log_traceback
 
@@ -155,6 +156,7 @@ class AdminServer:
         ok, command, conn = self._create_conn(conn_data)
         assert isinstance(conn, Connection)
         conn.set_prop(ConnProps.FILE_LOCATION, file_location)
+        conn.set_prop(ConnProps.UPLOAD_ORIGIN, fl_ctx.get_prop(InternalFLContextKey.AUX_REQUEST_ORIGIN))
         self.cmd_reg.process_command(conn, command)
         result = conn.close()
         self.logger.debug(f"upload result: {result}")

@@ -59,6 +59,7 @@ from nvflare.private.defs import (
     AUTH_CLIENT_NAME_FOR_SJ,
     CellChannel,
     CellMessageHeaderKeys,
+    InternalFLContextKey,
     RequestHeader,
     TrainingTopic,
     new_cell_message,
@@ -481,6 +482,13 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
 
         topic = request.get_header(MessageHeaderKey.TOPIC)
         with self.new_context() as fl_ctx:
+            # Keep the outer Cell origin separate from the sender's stream metadata.
+            fl_ctx.set_prop(
+                InternalFLContextKey.AUX_REQUEST_ORIGIN,
+                request.get_header(MessageHeaderKey.ORIGIN),
+                private=True,
+                sticky=False,
+            )
             reply = self.run_manager.aux_runner.dispatch(topic=topic, request=data, fl_ctx=fl_ctx)
             shared_fl_ctx = gen_new_peer_ctx(fl_ctx)
             reply.set_peer_context(shared_fl_ctx)

@@ -23,7 +23,6 @@ from nvflare.fuel.hci.security import IdentityKey, get_identity_info
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.lighter.utils import cert_to_dict, load_crt_bytes
-from nvflare.security.logging import secure_format_exception
 
 from .reg import CommandFilter
 from .sess import Session, SessionManager
@@ -136,28 +135,11 @@ class LoginModule(CommandModule, CommandFilter):
             conn.append_error("not authenticated - no token")
             return False
 
-        sess = self.session_mgr.get_session(token)
-        if not sess:
-            # try to recreate the session
-            request = conn.get_prop(ConnProps.REQUEST)
-            assert isinstance(request, CellMessage)
-            origin = request.get_header(MessageHeaderKey.ORIGIN)
-
-            hci = conn.get_prop(ConnProps.HCI_SERVER)
-            id_asserter = hci.get_id_asserter()
-
-            try:
-                sess = self.session_mgr.recreate_session(token, origin, id_asserter)
-                self.logger.info(f"recreated admin session for {sess.user_name}")
-            except Exception as ex:
-                self.logger.error(f"cannot recreate admin session: {secure_format_exception(ex)}")
-                conn.append_error(ReplyKeyword.SESSION_INACTIVE)
-                conn.append_string(
-                    "user not authenticated or session timed out after {} seconds of inactivity - logged out".format(
-                        self.session_mgr.idle_timeout
-                    )
-                )
-                return False
+        sess = self.session_mgr.get_request_session(conn)
+        if sess is None:
+            conn.append_error(ReplyKeyword.SESSION_INACTIVE)
+            conn.append_string("Session is inactive. Sign in again.")
+            return False
 
         assert isinstance(sess, Session)
         sess.mark_active()

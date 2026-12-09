@@ -26,6 +26,8 @@ from ..cc_constants import CC_AUTHORIZERS_KEY, CCConfigKey, CCConfigValue, CCIss
 from .azure import AzureSimpleBuilder
 from .onprem_cvm import OnPremCVMBuilder
 
+AZURE_CVM_AUTHORIZER_PATH = "nvflare.app_opt.confidential_computing.az_cvm_authorizer.AZCVMAuthorizer"
+
 CC_MGR_PATH = "nvflare.app_opt.confidential_computing.cc_manager.CCManager"
 
 
@@ -119,6 +121,13 @@ class CCBuilder(Builder):
                 except Exception as e:
                     print(f"CC is not enabled for {participant.name}: {e}")
 
+        configured = {}
+        for authorizer in ctx.get(CC_AUTHORIZERS_KEY, []):
+            issuer_id = authorizer["id"]
+            existing = configured.setdefault(issuer_id, authorizer)
+            if existing != authorizer and AZURE_CVM_AUTHORIZER_PATH in (existing["path"], authorizer["path"]):
+                raise ValueError(f"Conflicting Azure CVM verifier configuration for issuer {issuer_id}")
+
         # Initialize each builder type once
         for builder in self._cc_builders.values():
             builder.initialize(project, ctx)
@@ -159,6 +168,18 @@ class CCBuilder(Builder):
             e.name if e.type != "server" else "server" for e in self._cc_enabled_sites
         ]
         cc_mgr_args[CCManagerArgs.CC_VERIFIER_IDS] = list(cc_verifier_ids)
+        required_site_verifier_ids = {}
+        for peer in self._cc_enabled_sites:
+            azure_issuer_ids = [
+                issuer[CCIssuerConfig.ID]
+                for issuer in peer.get_prop(PropKey.CC_ISSUERS, [])
+                if issuer.get(CCIssuerConfig.PATH) == AZURE_CVM_AUTHORIZER_PATH
+            ]
+            if azure_issuer_ids:
+                site_name = "server" if peer.type == "server" else peer.name
+                required_site_verifier_ids[site_name] = azure_issuer_ids
+        if required_site_verifier_ids:
+            cc_mgr_args["required_site_verifier_ids"] = required_site_verifier_ids
 
         component = {
             "id": self._cc_mgr_id,

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import io
+import json
 import os
 import sys
 import zipfile
@@ -20,6 +21,7 @@ from zipfile import ZipFile
 
 import pytest
 
+from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.fl_constant import JobConstants
 from nvflare.fuel.utils.zip_utils import get_all_file_paths, normpath_for_zip, split_path
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
@@ -157,3 +159,27 @@ class TestJobMetaValidator:
         valid, error, meta = self.validator.validate(job_name, data)
         assert not valid
         assert error
+
+
+@pytest.mark.parametrize(
+    "app_member, expected",
+    [
+        ("custom/", True),
+        ("custom/resources/labels.txt", True),
+        ("custom_resources/labels.txt", False),
+    ],
+)
+def test_classifies_custom_app_archive_members(app_member, expected):
+    job = "archive_job"
+    data = io.BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr(f"{job}/{JobConstants.META_FILE}", json.dumps({"deploy_map": {"app": ["@ALL"]}}))
+        archive.writestr(f"{job}/app/config/", "")
+        archive.writestr(f"{job}/app/config/{JobConstants.SERVER_JOB_CONFIG}", "{}")
+        archive.writestr(f"{job}/app/config/{JobConstants.CLIENT_JOB_CONFIG}", "{}")
+        archive.writestr(f"{job}/app/{app_member}", "")
+
+    valid, error, meta = JobMetaValidator().validate(job, data.getvalue())
+
+    assert valid, error
+    assert (AppValidationKey.BYOC in meta) is expected

@@ -14,8 +14,9 @@
 
 import io
 import os
+import stat
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 
 def normpath_for_zip(path):
@@ -178,6 +179,42 @@ def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str):
         z.extractall(output_dir_name)
 
 
+def _validate_zip_entry_name(name: str, real_out: str) -> None:
+    """Reject a zip entry name with an absolute path or ".." component."""
+    if os.path.isabs(name) or name.startswith("/") or name.startswith("\\"):
+        raise ValueError(f"unsafe absolute path in zip entry: {name!r}")
+    if ".." in name.replace("\\", "/").split("/"):
+        raise ValueError(f"unsafe '..' component in zip entry: {name!r}")
+    resolved = os.path.realpath(os.path.join(real_out, name))
+    if resolved != real_out and not resolved.startswith(real_out + os.sep):
+        raise ValueError(f"zip entry escapes output dir: {name!r}")
+
+
+def _is_symlink_entry(info: ZipInfo) -> bool:
+    """Return True when the zip entry's stored Unix mode marks it as a symlink."""
+    mode = info.external_attr >> 16
+    return stat.S_ISLNK(mode)
+
+
+def _validate_zip_entries(z: ZipFile, output_dir_name: str) -> None:
+    """Reject zip entries with absolute paths, ".." components, or symlink mode.
+
+    Note: ``zipfile.ZipFile.extractall`` is already safe against path-traversal
+    entries — CPython strips ".." components and absolute-path roots from
+    member names before extraction (see the zipfile docs and CVE-2014-4616
+    hardening), and CPython does not honor stored symlink modes during
+    extraction. This pre-check is defense-in-depth: it rejects suspicious
+    archives up front with a clear error rather than silently rewriting paths,
+    and forbids symlink entries so that any future or non-CPython zipfile that
+    *does* honor symlinks cannot be used to set up a TOCTOU traversal.
+    """
+    real_out = os.path.realpath(output_dir_name)
+    for info in z.infolist():
+        if _is_symlink_entry(info):
+            raise ValueError(f"unsafe symlink entry in zip: {info.filename!r}")
+        _validate_zip_entry_name(info.filename, real_out)
+
+
 def unzip_all_from_file(zip_file_path: str, output_dir_name: str):
     if not os.path.exists(output_dir_name):
         raise FileNotFoundError(f'output directory "{output_dir_name}" does not exist')
@@ -192,4 +229,5 @@ def unzip_all_from_file(zip_file_path: str, output_dir_name: str):
         raise ValueError(f'zip file "{zip_file_path}" is not a valid file')
 
     with ZipFile(zip_file_path, "r") as z:
+        _validate_zip_entries(z, output_dir_name)
         z.extractall(output_dir_name)
