@@ -557,6 +557,32 @@ def test_azure_cvm_provisioning_requires_approved_host_data(tmp_path, host_data_
 
 
 @pytest.mark.parametrize(
+    "azure_settings, error",
+    [
+        pytest.param(
+            {"deployment_target": "confidential_container", "expected_host_data": "reference"},
+            "expected_host_data is only valid for confidential_vm",
+            id="vm-reference-on-container",
+        ),
+        pytest.param(
+            {**AZURE_CVM_SETTINGS, "cce_policy_file": "approved-policy"},
+            "policy and startup-kit signing files are only valid for confidential_container",
+            id="container-policy-on-vm",
+        ),
+    ],
+)
+def test_azure_provisioning_rejects_settings_for_the_other_deployment_target(tmp_path, azure_settings, error):
+    project = _azure_project(tmp_path)
+    config_path = tmp_path / "cc_server.yml"
+    config = yaml.safe_load(config_path.read_text())
+    config["azure_cc"] = azure_settings
+    _write(config_path, config)
+
+    with pytest.raises(ValueError, match=error):
+        CCBuilder().initialize(project, ProvisionContext(str(tmp_path / "workspace"), project))
+
+
+@pytest.mark.parametrize(
     "field,value,message",
     [
         ("cc_deployment_mode", "azure_cvm", "cc_deployment_mode"),

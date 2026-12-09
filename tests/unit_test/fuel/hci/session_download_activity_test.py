@@ -464,6 +464,31 @@ def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_completed_download_replaces_destination_and_cleans_staging(monkeypatch, tmp_path):
+    destination = tmp_path / "result.bin"
+    destination.write_bytes(b"previous")
+    contents = b"complete download"
+    api = AdminAPI.__new__(AdminAPI)
+    api.cell = MagicMock()
+    api.file_download_progress_timeout = 1
+    api.session_abort_signal = Signal()
+
+    def download(*, location, abort_signal, **_kwargs):
+        staging = Path(location)
+        assert staging.parent == destination.parent
+        assert abort_signal is api.session_abort_signal
+        received = staging / "received"
+        received.write_bytes(contents)
+        assert destination.read_bytes() == b"previous"
+        return None, str(received)
+
+    monkeypatch.setattr("nvflare.fuel.hci.client.api.downloader.download_file", download)
+
+    assert api.download_file("server", "ref-1", str(destination)) == len(contents)
+    assert destination.read_bytes() == contents
+    assert list(tmp_path.iterdir()) == [destination]
+
+
 def test_pull_folder_failure_removes_only_owned_transaction_directory(tmp_path):
     module = FileTransferModule(str(tmp_path), str(tmp_path))
     tx_path = tmp_path / "job-1__tx-1"

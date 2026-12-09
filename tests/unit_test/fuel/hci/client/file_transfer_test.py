@@ -12,11 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
 from nvflare.fuel.hci.client.api_status import APIStatus
+from nvflare.fuel.hci.client.event import EventType
 from nvflare.fuel.hci.client.file_transfer import FileTransferModule
 from nvflare.fuel.hci.cmd_arg_utils import split_to_args
 from nvflare.fuel.hci.proto import MetaKey, ProtoKey
@@ -179,3 +182,60 @@ def test_pull_folder_rejects_outside_destination_before_request(transfer, downlo
     ctx.get_api.return_value.do_command.assert_not_called()
     assert download_sentinel.read_text() == "original"
     assert not (download_sentinel.parent / "target").exists()
+
+
+@pytest.mark.parametrize("entry", ["regular", "hard-linked", "directory"])
+def test_binary_destination_requires_a_single_regular_file(transfer, entry):
+    module, download_dir = transfer
+    path = download_dir / "result.txt"
+    if entry == "directory":
+        path.mkdir()
+    else:
+        path.write_text("previous")
+        if entry == "hard-linked":
+            os.link(path, download_dir / "same-file.txt")
+
+    if entry == "regular":
+        assert module._file_path(download_dir, path.name) == path
+    else:
+        with pytest.raises(ValueError, match="regular file without hard links"):
+            module._file_path(download_dir, path.name)
+
+
+@pytest.mark.parametrize("valid_archive", [True, False], ids=["publish", "discard-corrupt-archive"])
+def test_folder_archive_is_extracted_before_publication(transfer, valid_archive):
+    module, download_dir = transfer
+    ctx = _folder_context(files=(("results.zip", "ref-1"),))
+    api = ctx.get_api.return_value
+    existing = download_dir / "job-1"
+    existing.mkdir()
+    previous_result = existing / "previous.txt"
+    previous_result.write_text("previous")
+
+    def download(command):
+        _, _, local_tx_id, _, folder, name, _ = split_to_args(command)
+        archive = download_dir / f"{folder}__{local_tx_id}" / name
+        if valid_archive:
+            with ZipFile(archive, "w") as zf:
+                zf.writestr("metrics.txt", "complete")
+        else:
+            archive.write_bytes(b"incomplete archive")
+        return {ProtoKey.STATUS: APIStatus.SUCCESS, ProtoKey.APP_DATA: str(archive)}
+
+    api.do_command.side_effect = download
+    result = module.pull_folder(["download_job", "job-1"], ctx)
+
+    assert previous_result.read_text() == "previous"
+    destination = download_dir / "job-1__1"
+    if valid_archive:
+        assert list(download_dir.glob("job-1__*")) == [destination]
+        assert result[ProtoKey.STATUS] == APIStatus.SUCCESS
+        assert result[ProtoKey.META][MetaKey.LOCATION] == str(destination.resolve())
+        assert (destination / "results" / "metrics.txt").read_text() == "complete"
+        assert not (destination / "results.zip").exists()
+        assert api.fire_session_event.call_args.args[0] == EventType.AFTER_DOWNLOAD_FILE
+    else:
+        assert result[ProtoKey.STATUS] == APIStatus.ERROR_RUNTIME
+        assert "failed to unzip" in result[ProtoKey.DETAILS]
+        assert list(download_dir.iterdir()) == [existing]
+        api.fire_session_event.assert_not_called()
