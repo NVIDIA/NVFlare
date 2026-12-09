@@ -28,7 +28,9 @@ from nvflare.apis.fl_constant import FLContextKey, SiteType
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.workspace import Workspace
+from nvflare.app_common.default_component_policy import DEFAULT_CLASS_ALLOW_LIST
 from nvflare.app_common.workflows.fedavg import FedAvg
+from nvflare.fuel.common.excepts import ComponentNotAuthorized
 from nvflare.fuel.sec.authz import AuthorizationService
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.zip_utils import zip_directory_to_bytes
@@ -196,25 +198,31 @@ def test_deploy_detects_custom_dir_as_local_byoc_for_allow_list(tmp_path):
     )
 
 
-def test_named_site_job_preserves_server_component_authorization(tmp_path, monkeypatch):
+@pytest.mark.parametrize("site_allows_component", [False, True])
+def test_named_site_server_app_with_only_installed_components_follows_site_allow_list(
+    tmp_path, monkeypatch, site_allows_component
+):
     workspace = _make_workspace(str(tmp_path / "workspace"), site_name="server")
     monkeypatch.setattr(AppAuthzService, "app_validator", DefaultAppValidator(site_type=SiteType.SERVER))
     monkeypatch.setattr(AuthorizationService, "the_authorizer", _byoc_authorizer("any"))
     monkeypatch.setattr("nvflare.private.fed.utils.app_deployer.PrivacyService.is_scope_allowed", lambda _: True)
     for name in ("_sections", "_config_path", "_cmd_args", "_var_dict", "_var_values"):
         monkeypatch.setattr(ConfigService, name, copy.deepcopy(getattr(ConfigService, name)))
+    if site_allows_component:
+        resources = {"class_allow_list": [*DEFAULT_CLASS_ALLOW_LIST, "string.Template"]}
+        (tmp_path / "workspace" / "local" / "resources.json").write_text(json.dumps(resources))
 
     script = tmp_path / "train.py"
     script.write_text("# Client training script\n")
     job = FedJob(name="named-site", min_clients=2)
     job.to_server(FedAvg(num_clients=2, num_rounds=1))
-    # A small stdlib component exercises the same export rule as a Torch model.
     job.to_server(Template("Hello $name"), id="template")
     job.to(ScriptRunner(script=str(script)), "site-1")
     job.to(ScriptRunner(script=str(script)), "site-2")
     export_dir = tmp_path / "export"
     job.export_job(str(export_dir))
     app_name = "app_server"
+    assert not (export_dir / job.name / app_name / "custom").exists()
     app_data = zip_directory_to_bytes(str(export_dir / job.name / app_name), "")
     job_id = "job-1"
     assert AppDeployer().deploy(workspace, job_id, _job_meta("lead"), app_name, app_data, None) is None
@@ -229,10 +237,14 @@ def test_named_site_job_preserves_server_component_authorization(tmp_path, monke
         app_root=workspace.get_app_dir(job_id),
     )
     config.set_component_build_authorizer(authorize_build_component, fl_ctx=fl_ctx, event_handlers=[])
-    config.configure()
 
-    assert config.components["template"].substitute(name="FLARE") == "Hello FLARE"
-    assert fl_ctx.get_prop(FLContextKey.JOB_META)[AppValidationKey.BYOC] is True
+    if site_allows_component:
+        config.configure()
+        assert config.components["template"].substitute(name="FLARE") == "Hello FLARE"
+    else:
+        with pytest.raises(ComponentNotAuthorized, match="'string.Template'.*is not in allow_list"):
+            config.configure()
+    assert AppValidationKey.BYOC not in fl_ctx.get_prop(FLContextKey.JOB_META)
 
 
 @pytest.mark.parametrize(

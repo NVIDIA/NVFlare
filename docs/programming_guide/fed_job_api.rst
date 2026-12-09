@@ -230,6 +230,23 @@ alternative to ``*args, **kwargs``, explicitly declare every configurable
 inherited parameter in the subclass constructor, forward it to ``super()``,
 and store it under the same or underscore-prefixed name.
 
+Component source packaging
+--------------------------
+
+FedJob writes each component's class path to the exported configuration. When
+the class is defined in your project, FedJob also copies its source file and
+the local modules it imports to the app's ``custom`` directory. A package
+installed in editable mode from a project directory is handled the same way.
+
+When the class comes from an installed package or the Python standard library,
+such as ``torch.nn.Linear``, FedJob writes only the class path and copies
+nothing. Every site that builds the component must have that package
+installed.
+
+An app that carries no custom code does not enable BYOC for the job at that
+site, so the site checks the app's components against its
+``class_allow_list``. See :ref:`unsafe_component_detection`.
+
 Below we cover in-depth how different types of objects are handled when using :func:`to<nvflare.job_config.api.FedJob.to>`:
 
 

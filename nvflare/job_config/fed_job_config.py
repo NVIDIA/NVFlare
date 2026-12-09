@@ -18,8 +18,10 @@ import json
 import os
 import shutil
 import sys
+import sysconfig
 import uuid
 from enum import Enum
+from site import getsitepackages, getusersitepackages
 from tempfile import TemporaryDirectory, mkdtemp
 from typing import Dict, List
 
@@ -71,7 +73,6 @@ class FedJobConfig:
         self.mandatory_clients = mandatory_clients
         self.meta_props = meta_props
         self.app_packages = []
-        self._excluded_package_dirs: dict[str, tuple[str, ...]] = {}
 
         self.fed_apps: Dict[str, FedAppConfig] = {}
         self.deploy_map: Dict[str, str] = {}
@@ -104,11 +105,6 @@ class FedJobConfig:
             check_object_type("app_packages", app_packages, list)
 
         self.app_packages = app_packages
-
-    def _exclude_imported_package(self, name: str) -> None:
-        """Exclude an imported dependency's files without excluding local modules of the same name."""
-        package_dirs = getattr(sys.modules.get(name), "__path__", ())
-        self._excluded_package_dirs[name] = tuple(self._resolved_path(path) for path in package_dirs)
 
     def add_fed_app(self, app_name: str, fed_app: FedAppConfig):
         if not isinstance(fed_app, FedAppConfig):
@@ -478,9 +474,21 @@ class FedJobConfig:
         source_file = inspect.getsourcefile(obj.__class__)
         if module == "__main__":
             module = os.path.splitext(os.path.basename(source_file))[0]
-        self._get_custom_file(custom_dir, module, source_file)
+        if not self._is_installed_module(module, source_file):
+            self._get_custom_file(custom_dir, module, source_file)
 
         return module + "." + obj.__class__.__name__
+
+    @classmethod
+    def _installed_package_roots(cls):
+        roots = [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
+        roots.extend(getsitepackages())
+        roots.append(getusersitepackages())
+        return {cls._resolved_path(root) for root in roots if root}
+
+    def _is_installed_module(self, module, source_file):
+        source_root = self._derive_source_root(module=module, source_file=source_file)
+        return self._resolved_path(source_root) in self._installed_package_roots()
 
     @staticmethod
     def _resolved_path(path):
@@ -569,8 +577,6 @@ class FedJobConfig:
 
         package = module_parts[0]
         if package in FL_PACKAGES or package in self.app_packages:
-            return
-        if any(self._is_path_within(source_file, path) for path in self._excluded_package_dirs.get(package, ())):
             return
 
         if os.path.basename(source_file) == "__init__.py":
