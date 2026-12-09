@@ -19,9 +19,9 @@ constructed. Their interfaces may change.
 The loss, reference forward passes and audit model evaluation support CPU and CUDA.
 Keep the target/reference models and their input tensors on the intended device.
 For GPU audits, configure ``PTMemorizationAuditor(device="cuda:0")`` (or the same
-argument on its application subclass); its default is CPU. SDK revision
-``778d632e`` was validated with Pythia-70M on H100, including numerical parity
-and a complete federated workflow.
+argument on its application subclass); its default is CPU. The Pythia-70M
+walkthrough was validated on H100, including numerical parity and a complete
+federated workflow; its validation report identifies the exact tested revisions.
 
 Loss and diagnostics
 --------------------
@@ -154,8 +154,9 @@ The GB300 validation reran the complete two-client, two-round workflow at
 ``6270840c1`` and, separately, the inference-mask fix at ``28c5defc4``. Both
 passed numerical parity, all four paired audits, coverage checking, job export
 and final global auditing; the later probe passed 65 focused tests and 24 CUDA
-regressions with zero skips. The historical H100 measurements remain pinned to
-``778d632e``. These are bounded implementation/adoption checks, not production
+regressions with zero skips. The mixed-task H100 walkthrough separately covers
+weights 0, 0.5, 1, 2 and 4 with validation-selected global checkpoints.
+These are bounded implementation/adoption checks, not production
 certification or replacements for the historical efficacy benchmark.
 
 Budget for live trainer/reference models, the full baseline snapshot, materialized

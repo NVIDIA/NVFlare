@@ -46,8 +46,7 @@ Three model states have different roles:
 
 ## Run
 
-Use Python 3.12 and a CUDA-capable NVIDIA GPU. The mixed-task workflow trains more
-records than the earlier random-code demonstration; see the
+Use Python 3.12 and a CUDA-capable NVIDIA GPU. See the
 [measured comparison](#measured-h100-comparison) and [resource details](SDK_VALIDATION.md).
 From the repository root:
 
@@ -142,69 +141,23 @@ attack direction counts as leakage. The CSV retains directional AUROC as well.
 Local trajectories remain separate for each client; they use development members,
 not the final cohort. One synthetic seed cannot establish efficacy or uncertainty.
 
-The previous random-code-only demonstration is preserved under
-[figures/random-code-20round/](figures/random-code-20round/README-historical.md).
-Its token-accuracy loss measured the very secret memorization TRAP suppresses and
-should not be interpreted as a loss of useful extraction accuracy.
-
 ## Measured H100 comparison
 
-Validated December 8, 2026 at
-[`86070b69a`](https://github.com/holgerroth/NVFlare/commit/86070b69af21ed04a99062caabcf275c12bd512d)
-on one H100 NVL. The measured pair, including fresh reference preparation,
-parity checks, both training jobs and final evaluations, took
-**6.8 minutes** with cached downloads.
-The separate two-epoch smoke took 3.3 minutes.
-Sampled whole-device memory peaked at **30,464 MiB**.
-See [validation and resource details](SDK_VALIDATION.md#mixed-dossier-walkthrough-on-h100-december-8-2026).
-
-| Final selected global model | CE only | TRAP (weight 4) |
-| --- | ---: | ---: |
-| Generated field accuracy | 99.60% | 98.48% |
-| Whole-record accuracy | 97.98% | 92.42% |
-| Test mixture CE | 0.00273 | 0.01126 |
-| Likelihood AUROC | 0.9100 | 0.5775 |
-| Likelihood nAUC | 0.8200 | 0.1550 |
-| TRA AUROC | 0.8195 | 0.4755 |
-| TRA nAUC | 0.6390 | 0.0490 |
-| Selected epoch / completed epochs | 4 / 7 | 5 / 8 |
-
-![Useful extraction and rare-secret leakage](figures/audit-example.png)
-
-[PDF](figures/audit-example.pdf) · [Aggregate CSV](figures/audit-example.csv) ·
-[Acceptance and resource receipt](figures/audit-example-validation.json)
-
-On this fixed synthetic pair, TRAP changed TRA membership nAUC from
-0.6390 to 0.0490 and generated field accuracy from
-99.60% to 98.48%. Whole-record accuracy also fell from 97.98% to 92.42%,
-so the benefit carries a larger cost when every extracted field must be correct.
-The table retains both attacks, including their direction, and the actual
-validation-selected epochs. These short templated dossiers are easier than the
-original benchmark population. This is one teaching example with ten final
-secret members, not a replicated efficacy claim or an uncertainty estimate.
-The settings were fixed before execution; final scores did not select them.
-
-![Individual client audit trajectories](figures/audit-progress.png)
-
-[Trajectory PDF](figures/audit-progress.pdf). The CSV includes completed local and
-final audits; intentional schedule skips remain in the coverage records.
-
-## Exploratory strength follow-up
-
-After inspecting the initial 0/4 comparison, three additional weights—**0.5, 1 and
-2**—were run from the same pretrained initialization with the same frozen reference,
-seed 29, cohorts, optimizer, validation stopping and audit schedule. The 0/4 results
-above were reused unchanged. This is an exploratory follow-up on the same test data;
-it is not an independent confirmation or a recommendation to tune on final audits.
-All five outcomes are shown, and the default walkthrough remains the fixed 0/4 pair.
+The validation-selected **global models** below were evaluated on one H100 NVL
+on December 8, 2026. The default weights 0 and 4 were fixed before execution.
+Weights **0.5, 1 and 2** were chosen after inspecting that pair, then trained from
+the same initialization using the same reference, seed 29, cohorts and settings.
+This five-weight comparison is exploratory evidence on previously inspected test
+cohorts. It does not establish independent confirmation or a general optimum.
+See the [tested revisions and validation scope](SDK_VALIDATION.md#tested-scope).
 
 | TRAP weight | Field accuracy | Whole-record accuracy | Likelihood nAUC | TRA nAUC | Selected / completed epochs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 0 (reused) | 99.60% | 97.98% | 0.8200 | 0.6390 | 4 / 7 |
+| 0 | 99.60% | 97.98% | 0.8200 | 0.6390 | 4 / 7 |
 | 0.5 | 99.80% | 98.99% | 0.9790 | 0.8100 | 8 / 11 |
 | 1 | 99.49% | 97.47% | 0.5190 | 0.3960 | 13 / 16 |
 | 2 | 98.89% | 94.44% | 0.3160 | 0.1650 | 5 / 8 |
-| 4 (reused) | 98.48% | 92.42% | 0.1550 | 0.0490 | 5 / 8 |
+| 4 | 98.48% | 92.42% | 0.1550 | 0.0490 | 5 / 8 |
 
 In this run, weight 1 reduced both leakage measures while losing 0.10 percentage
 points of field accuracy and 0.51 points of whole-record accuracy relative to
@@ -217,25 +170,26 @@ before converting to nAUC. Its selected checkpoint is epoch 8, versus epoch 4
 for CE-only. This single-seed comparison cannot isolate whether the weak penalty,
 longer training or sampling variation explains the increase.
 
-![Global accuracy and membership leakage versus TRAP weight](figures/strength-followup/audit-strength-lines.png)
+![Global accuracy and membership leakage versus TRAP weight](figures/audit-strength-lines.png)
 
-[PDF](figures/strength-followup/audit-strength-lines.pdf) ·
-[All aggregate rows, including directional AUROC and source revisions](figures/strength-followup/audit-example.csv) ·
-[Client audit trajectories](figures/strength-followup/audit-progress.png) ·
-[Trajectory PDF](figures/strength-followup/audit-progress.pdf) ·
-[Acceptance and resource receipt](figures/strength-followup/validation.json)
+[PDF](figures/audit-strength-lines.pdf) ·
+[All aggregate rows, including directional AUROC and source revisions](figures/audit-example.csv) ·
+[Client audit trajectories](figures/audit-progress.png) ·
+[Trajectory PDF](figures/audit-progress.pdf) ·
+[Validation and resource summary](figures/validation.json)
 
 Both panels show the validation-selected **global models**. Markers show evaluated
 weights at their numeric spacing; connecting lines are guides, not measurements
 at intermediate weights. The accuracy axis is zoomed to show the utility cost.
-The [figure provenance](figures/strength-followup/line-plot-provenance.json) binds
-this presentation to the unchanged accepted CSV and original receipt.
+The [validation summary](figures/validation.json) binds the figures to the accepted
+CSV, tested revisions and verification evidence.
 
-The three extra training/evaluation workflows took **9.9 minutes**
-on one H100 NVL with reused assets. Setup, GPU tests, parity, exports and CPU evidence
-verification brought the complete attempt to **11.7 minutes**;
-whole-device memory peaked at **30,464 MiB**.
-See [validation details](SDK_VALIDATION.md#exploratory-strength-follow-up-on-h100-december-8-2026).
+The default 0/4 workflow, including reference preparation and final evaluations,
+took **6.8 minutes**. The three additional workflows took **9.9 minutes** with
+prepared assets. Sampled whole-device memory peaked at **30,464 MiB**.
+See [resource measurements and their scope](SDK_VALIDATION.md#environment-and-resource-budget).
+
+## Compare additional weights
 
 To reproduce all five values from one checkout, choose a fresh `RUN`, execute
 `prepare.py` and `validate.py` as above, then **replace the two-variant loop** with:
@@ -253,14 +207,14 @@ python compare.py --runs "$RUN" --output "$RUN/comparison" --weights 0 0.5 1 2 4
 ```
 
 Use `EPOCHS=40` for the reported protocol. This fresh five-value reproduction also
-trains the 0/4 pair and prepares the reference; it takes longer than the three-run
-follow-up time quoted above. `compare.py` requires identical source and settings
-within a fresh comparison. The published follow-up separately verified its two
-source revisions before combining their accepted results; it does not disable
-that source check. Regenerate the line comparison from the published CSV with:
+trains the 0/4 pair and prepares the reference; it takes longer than the additional
+three-workflow time quoted above. `compare.py` requires identical source and settings
+within a fresh comparison. The published comparison verified compatibility between
+its two tested revisions before combining results; it does not disable that source
+check. Regenerate the line comparison from the published CSV with:
 
 ```bash
-python figures/plot_audit_example.py --csv figures/strength-followup/audit-example.csv --strength-lines
+python figures/plot_audit_example.py --strength-lines
 ```
 
 ## Integrating the audit tools

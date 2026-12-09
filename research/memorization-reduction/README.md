@@ -4,8 +4,9 @@ The TRAP components support **CPU and CUDA**. This research project composes
 `PTTRAPLoss`, `FrozenReferenceScorer` and report-only memorization filters with
 standard federated training. The [Hugging Face workflow](huggingface/README.md)
 is the representative GPU example. The [GB300 SDK validation](SDK_VALIDATION_GB300.md)
-covers revisions `6270840c1` and `28c5defc4`; historical H100 measurements remain
-pinned to `778d632e`. TRAP provides no differential privacy guarantee.
+covers revisions `6270840c1` and `28c5defc4`; the
+[H100 walkthrough validation](huggingface/SDK_VALIDATION.md) covers the runnable
+mixed-task example. TRAP provides no differential privacy guarantee.
 
 The TRAP method is introduced by Muhammed Ustaomeroglu et al. (2026) in
 [TRAP: Understanding and Mitigating Privacy Memorization in Language Models](https://arxiv.org/abs/2609.32293),
@@ -38,8 +39,10 @@ inference-mask fix at `28c5defc4` passed the complete GPU/Hugging Face workflow,
 including numerical reference/loss/gradient/audit checks, real paired client audits,
 coverage checking, export and final global auditing. Source and acceptance hashes,
 individual results, historical comparisons and resource measurements are linked
-from the report. The [H100 report](huggingface/SDK_VALIDATION.md) retains the
-separate November 6 measurements at `778d632e`.
+from the report. The [H100 walkthrough validation](huggingface/SDK_VALIDATION.md)
+records the mixed-task example's tested revisions, numerical checks, audit coverage
+and resource budget. Its [five-weight comparison](huggingface/README.md#measured-h100-comparison)
+shows useful extraction accuracy and secret membership leakage separately.
 
 The audit adapter requires complete model state, including persistent buffers.
 Adapter-only/LoRA updates need application-specific reconstruction and auditing.

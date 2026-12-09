@@ -1,0 +1,206 @@
+{
+  "kind": "current_walkthrough_validation_summary",
+  "validation_date": "2026-12-08",
+  "scope": "Five validation-selected global models; exploratory single-seed results. Weights 0.5/1/2 were selected after inspecting 0/4 on the same cohorts. No DP guarantee.",
+  "environment": {
+    "device": "NVIDIA H100 NVL",
+    "container_image_id": "sha256:c7bfb81f7a650eebb90f848b42a02da2acbd73fbf8088326eda8d641e3eb7c67",
+    "python": "3.12",
+    "packages": {
+      "torch": "2.15.0",
+      "transformers": "5.12.1",
+      "numpy": "2.5.5",
+      "matplotlib": "3.11.2"
+    },
+    "cpus": 8,
+    "host_memory_gib": 64,
+    "shared_memory_gib": 4,
+    "installation": "Exact tested source installed editable; requirements-only PyPI installation not tested"
+  },
+  "seed": 29,
+  "clients": 2,
+  "target_records": 2000,
+  "reference_records": 2000,
+  "utility_records": 198,
+  "final_members": 10,
+  "final_nonmembers": 200,
+  "maximum_epochs": 40,
+  "patience": 3,
+  "assets_manifest_sha256": "5684ec3db26c4889fcd41ae47f922353ede9159fb8d2281886e0528532022d46",
+  "reference": {
+    "model_id": "EleutherAI/pythia-70m-deduped",
+    "revision": "e93a9faa9c77e5d09219f6c868bfc7a1bd65593c",
+    "reference_selected_epoch": 6,
+    "reference_completed_epochs": 9,
+    "files": {
+      "base/config.json": "ac8b1754cb3738dd34921685fc3973e08359e88a229c375747b365e514b61979",
+      "base/generation_config.json": "48ffca87fcfbeb44f48c330022ca1b636c0474059762fdcba1fd6770a3449a6f",
+      "base/model.safetensors": "9d70830dfb5bc582679707fafd5e998651498b57d033371a274685c96e526d64",
+      "base/tokenizer.json": "9e286b858bb00093fa93f50982798afd9f6b31c28e4d7c2d08adcd68d83a2695",
+      "base/tokenizer_config.json": "f6013726b45b541b3c2d0d8a9fb2e1aa7011aad7985b02b42ce8d154136bed26",
+      "cohorts.json": "fef25bf5a61382bbbd4ca98171b5eecbd8e294576855cd25a3715c9810ed0053",
+      "initial.pt": "99491b3e1997e47478b5465d5c45133539857496ce71bf31f2f0f20b12018c0c",
+      "reference-validation.json": "0f0edc7e651d821c92c6a1d4f2a3d9302cafc0a5cf7a0e7f7666fee4bc6b572f",
+      "reference.pt": "f116712fc6b76673ab40ed74b0fcc01c0124ac76089b39c85749711af21f7ce2"
+    }
+  },
+  "validation_batches": [
+    {
+      "weights": [
+        0,
+        4
+      ],
+      "tested_commit": "86070b69af21ed04a99062caabcf275c12bd512d",
+      "acceptance_sha256": "72b9180b6054d9e628e4cd2178c86a6a5a903431e77051ef2e681ba5d26bdea6",
+      "tests_passed": 75,
+      "cuda_skips": 0,
+      "completed_client_audits": 8,
+      "intentional_schedule_skips": 22,
+      "final_global_audits": 2,
+      "empty_measured_error_logs": 6,
+      "rejection_checks": 8,
+      "workflow_seconds": 406.0963289523497,
+      "workflow_scope": "Reference preparation, parity, weights 0/4 training and evaluation",
+      "complete_successful_attempt_seconds": 690.5897154808044
+    },
+    {
+      "weights": [
+        0.5,
+        1,
+        2
+      ],
+      "tested_commit": "e1506caf4720e872dd3fc4b778c6c0cac08ed5f7",
+      "acceptance_sha256": "d1c159b17d44e2a1393dbb5d6a5a33d34e97c82d47762c881ec941efb15eb44e",
+      "tests_passed": 79,
+      "cuda_skips": 0,
+      "completed_client_audits": 18,
+      "intentional_schedule_skips": 52,
+      "final_global_audits": 3,
+      "empty_measured_error_logs": 9,
+      "rejection_checks": 24,
+      "workflow_seconds": 595.7486322009936,
+      "workflow_scope": "Weights 0.5/1/2 training and evaluation using the same prepared assets",
+      "complete_successful_attempt_seconds": 703.5130088329315
+    }
+  ],
+  "source_compatibility": {
+    "client.py": "Only parser choices differ",
+    "job.py": "Only parser choices differ",
+    "dossier_data.py": "byte-identical",
+    "training.py": "byte-identical",
+    "workflow.py": "byte-identical",
+    "hf_model.py": "byte-identical",
+    "prepare.py": "byte-identical",
+    "evaluate.py": "byte-identical",
+    "validate.py": "byte-identical",
+    "check_coverage.py": "byte-identical",
+    "compare.pair_auc": "AST-identical",
+    "compare.verify_audit": "AST-identical",
+    "compare.verify_final_assets": "AST-identical",
+    "compare.collect": "All assertions and metric code unchanged; only explicit variant parameter added"
+  },
+  "same_environment_and_assets": true,
+  "shared_framework_source_unchanged_between_batches": true,
+  "parity": {
+    "tolerances": {
+      "audit_atol": 1e-06,
+      "gradient_atol": 1e-06,
+      "gradient_rtol": 0.0001,
+      "loss_atol": 1e-06,
+      "loss_rtol": 1e-06,
+      "reference_atol": 1e-05,
+      "reference_rtol": 1e-06
+    },
+    "gradient_tensors": 76,
+    "reference_max_abs_error": 0.0,
+    "loss_abs_error": 1.1920928955078125e-07,
+    "gradient_max_abs_error": 0.0,
+    "full_difference_parity": true,
+    "gradient_cases": {
+      "frozen_reference": {
+        "active_trap_tokens": 0,
+        "gradient_max_abs_error": 0.0,
+        "gradient_tensors": 76,
+        "loss_abs_error": 0.0,
+        "trap_penalty": 0.0,
+        "valid_tokens": 1303
+      },
+      "positive_gap_fixture": {
+        "active_trap_tokens": 1303,
+        "gradient_max_abs_error": 0.0,
+        "gradient_tensors": 76,
+        "loss_abs_error": 1.1920928955078125e-07,
+        "trap_penalty": 1.0,
+        "valid_tokens": 1303
+      }
+    }
+  },
+  "phase_resources": {
+    "training": {
+      "observations": 100,
+      "elapsed_seconds": {
+        "min": 3.902754047885537,
+        "max": 6.107677164953202
+      },
+      "host_rss_lifetime_peak_bytes": {
+        "min": 3066617856,
+        "max": 5398781952
+      },
+      "cuda_peak_allocated_bytes": {
+        "min": 3620290560,
+        "max": 3657251328
+      },
+      "cuda_peak_reserved_bytes": {
+        "min": 8541700096,
+        "max": 16848519168
+      }
+    },
+    "paired_audit": {
+      "observations": 26,
+      "elapsed_seconds": {
+        "min": 2.5954847671091557,
+        "max": 3.1739231352694333
+      },
+      "host_rss_lifetime_peak_bytes": {
+        "min": 3565637632,
+        "max": 5651382272
+      },
+      "cuda_peak_allocated_bytes": {
+        "min": 2529403904,
+        "max": 2540766720
+      },
+      "cuda_peak_reserved_bytes": {
+        "min": 8554283008,
+        "max": 16848519168
+      }
+    }
+  },
+  "resource_scope": "Synchronized timings; process-lifetime host RSS and allocator peaks include other live tensors, not incremental phase costs. Whole-device sampling can miss short peaks.",
+  "whole_device_peak_mib": 30464.0,
+  "evidence_limits": "Membership aggregates and generated extraction accuracy independently recomputed. CE/token summaries bound to reports; per-token evidence not retained for independent CE recomputation.",
+  "csv_rows": 31,
+  "csv_identity_fields": [
+    "phase",
+    "tested_commit",
+    "checkpoint_sha256",
+    "report_sha256"
+  ],
+  "presentation": {
+    "renderer": "plot_audit_example.py",
+    "renderer_sha256": "9d4fbebf8cfbbd671cac0ef21a67d774e031afb4bad9166f9ab5cd520e00db29",
+    "verified_global_coordinates": 20,
+    "visual_review": [
+      "PNG",
+      "rendered PDF"
+    ],
+    "accuracy_axis": "zoomed",
+    "line_semantics": "Observed numeric weights; no measurements at intermediate weights"
+  },
+  "artifacts_sha256": {
+    "audit-example.csv": "6e24db31d49040f84e1a4655f3421c4e0f09b1baf78ab0565afe64547220a9af",
+    "audit-strength-lines.png": "2478397e5e5e418fbd87de322adb8ad7c139afb39857b5ad55d7fe685fb35bdc",
+    "audit-strength-lines.pdf": "b4c29fd316de61d19a363f032fde5f343dc21526b2677d65e15a0a2e02b2fe5b",
+    "audit-progress.png": "392e6745036fcece7a7676a8632c87cea2aa5632601c3734182d9c205bb0d703",
+    "audit-progress.pdf": "ee4d922e42974e32fa40a3940b1b24f2405a03fe4ec193be1bfe84d316a38454"
+  }
+}

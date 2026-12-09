@@ -1,6 +1,6 @@
 # Experimental memorization mitigation and auditing
 
-Status: draft for API and design review, updated November 17, 2026.
+Status: experimental SDK design, updated December 9, 2026.
 
 Issue: [NVIDIA/NVFlare#5680](https://github.com/NVIDIA/NVFlare/issues/5680).
 
@@ -33,8 +33,9 @@ The [benchmark report](https://github.com/NVIDIA/NVFlare/blob/main/research/memo
 includes the completed GB300 research study. A separate
 [SDK validation report](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/SDK_VALIDATION_GB300.md)
 covers 24 fresh, prespecified workflows at `6270840c1` and a full GPU/Hugging Face
-probe of the subsequent inference-mask fix at `28c5defc4`. The November 6 H100
-measurements remain pinned to `778d632e`. These evidence scopes and their limits
+probe of the subsequent inference-mask fix at `28c5defc4`. The
+[H100 walkthrough validation](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/huggingface/SDK_VALIDATION.md)
+covers the mixed-task adoption example. These evidence scopes and their limits
 are summarized below. TRAP is not differential privacy, and this proposal adds
 neither a DP mechanism nor a privacy accountant.
 
@@ -309,9 +310,9 @@ global-checkpoint evaluation, and an expected site/round coverage checker. Its
 [GB300 validation report](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/SDK_VALIDATION_GB300.md)
 records numerical parity and measured memory/runtime scope for the actual SDK at
 `6270840c1`, plus a separate full probe at `28c5defc4`. The
-[historical H100 measurements](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/huggingface/SDK_VALIDATION.md)
-remain tied to `778d632e`. These bounded workloads do not establish capacity for
-arbitrary models or client concurrency.
+[H100 walkthrough measurements](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/huggingface/SDK_VALIDATION.md)
+cover the mixed-task example at `86070b69a` and `e1506caf4`. These bounded workloads
+do not establish capacity for arbitrary models or client concurrency.
 Operators must budget live trainer/reference/evaluation models, snapshots,
 materialized updates, activations/logits, optimizer state and temporary copies.
 
@@ -345,9 +346,9 @@ job export and a separate final global audit. The report binds exact source,
 inputs, checkpoints, evidence and successful terminal jobs, and distinguishes the
 later probe from the original matrix. GPU and CPU measurements retain their scopes.
 
-The historical H100 run at `778d632e` passed 42 focused tests, including both CUDA
-tests; its numerical and resource measurements remain unchanged. The tiny-model
-simulator also passed at `62873bbcc` after the baseline moved to a context attribute.
+The mixed-task H100 walkthrough passed 75 focused tests at `86070b69a` and
+79 at `e1506caf4`, with zero CUDA skips. It exercised real two-client baseline
+pairing, numerical parity, scheduled audit coverage and final global evaluation.
 The context serialization regression verifies that the snapshot stays on the task
 context. Client API materialization tests cover the reused runtime paths.
 
