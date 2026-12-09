@@ -47,9 +47,11 @@ as Trainer-style training without examining its entrypoint.
 
 ## Facts To Extract
 
-Record exact source locations for:
+Record exact locations in source, configuration files, or launcher arguments
+for the facts below. Preserve a callable reference, such as a collator factory
+or `compute_metrics`, when the conversion can reuse it without evaluating it.
 
-- Trainer class and construction;
+- training entrypoint, Trainer class, and construction;
 - model class/checkpoint and constructor keyword arguments;
 - tokenizer, processor, data collator, formatting function, and dataset fields;
 - `TrainingArguments`/`SFTConfig`, especially epochs, steps, output directory,
@@ -59,6 +61,13 @@ Record exact source locations for:
   task type, and modules-to-save;
 - distributed initialization and launcher command;
 - source data paths, site partitioning, and validation split;
-- callbacks, trackers, checkpoint resume, and prebuilt optimizer/scheduler.
+- callbacks, trackers, checkpoint resume, and prebuilt optimizer/scheduler;
+- aggregation intent, site and round counts, and per-round training budget from
+  the request or configuration.
 
-Never import or execute the training module to discover these facts.
+A literal constructor argument or LoRA setting in source can be resolved
+directly. If the launcher can override a setting such as DeepSpeed, FSDP, or
+precision, check the available launcher arguments and configuration before
+treating a source default as effective. Mark required values that remain
+unresolved and follow the user-input rule in workflow Step 2. Never import or
+execute the training module to discover them.
