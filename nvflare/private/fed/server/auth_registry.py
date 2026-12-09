@@ -50,10 +50,10 @@ class NonRegularAuthRegistry(EndpointMonitor):
             self._bindings[token] = (name, fqcn, peer)
             return token
 
-    def resolve(self, name, token):
+    def resolve(self, name, token, peer=None):
         with self._lock:
             binding = self._bindings.get(token)
-            return binding[1] if binding and binding[0] == name else None
+            return binding[1] if binding and binding[0] == name and (peer is None or binding[2] is peer) else None
 
     def state_change(self, endpoint):
         if endpoint.state not in (EndpointState.READY, EndpointState.DISCONNECTED):

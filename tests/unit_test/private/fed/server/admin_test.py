@@ -16,10 +16,16 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from nvflare.apis.fl_constant import ReturnCode as FLReturnCode
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.streaming import StreamContextKey
+from nvflare.app_common.streamers.file_streamer import KEY_FILE_LOCATION
 from nvflare.fuel.f3.cellnet.defs import CellChannel
-from nvflare.fuel.hci.proto import StreamChannel
+from nvflare.fuel.hci.conn import Connection
+from nvflare.fuel.hci.proto import ReplyKeyword, StreamChannel
 from nvflare.fuel.hci.server.hci import AdminServer
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.private.fed.server.admin import FedAdminServer, check_client_replies
 from nvflare.private.fed.server.message_send import ClientReply
 
@@ -181,6 +187,37 @@ def test_admin_server_registers_hci_command_and_upload_handlers_by_default():
         topic="*",
         stream_done_cb=server._process_upload,
     )
+
+
+@pytest.mark.parametrize("stream_success", [True, False])
+def test_admin_upload_reports_command_result_or_stream_error_when_cleanup_fails(tmp_path, stream_success):
+    server = AdminServer.__new__(AdminServer)
+    server.logger = MagicMock()
+    server.cmd_reg = MagicMock()
+    conn = Connection()
+    conn.append_success("Command accepted")
+    server._create_conn = MagicMock(return_value=(True, "submit_job", conn))
+    upload = tmp_path / "upload"
+    upload.write_bytes(b"test")
+    stream_ctx = {
+        KEY_FILE_LOCATION: str(upload),
+        StreamContextKey.RC: FLReturnCode.OK if stream_success else FLReturnCode.EXECUTION_EXCEPTION,
+    }
+    fl_ctx = FLContext()
+    fl_ctx.set_prop(InternalFLContextKey.ADMIN_TRANSPORT_GRANT, object(), private=True, sticky=False)
+
+    with patch("nvflare.fuel.hci.server.hci.os.unlink", side_effect=PermissionError) as unlink:
+        reply = server._process_upload(stream_ctx, fl_ctx)
+
+    unlink.assert_called_once_with(str(upload))
+    server.logger.warning.assert_called_once()
+    assert ReplyKeyword.SESSION_INACTIVE not in reply
+    if stream_success:
+        assert "Command accepted" in reply
+        server.cmd_reg.process_command.assert_called_once_with(conn, "submit_job")
+    else:
+        assert "Upload failed" in reply
+        server.cmd_reg.process_command.assert_not_called()
 
 
 def test_admin_server_disabled_registers_no_hci_command_or_upload_handlers():

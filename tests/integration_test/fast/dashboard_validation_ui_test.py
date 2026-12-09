@@ -25,11 +25,11 @@ import os
 import re
 import threading
 from uuid import uuid4
-from zipfile import ZipFile
 
 import pytest
 from cryptography import x509
 from cryptography.x509.oid import NameOID
+from pyzipper import AESZipFile
 from werkzeug.serving import make_server
 
 from nvflare.dashboard.application import db
@@ -173,6 +173,45 @@ def test_server_name_error_keeps_form_editable(page):
         page.get_by_role("button", name="Save", exact=True).click()
     assert saved.value.status == 200
     expect(server).to_be_enabled()
+
+
+def test_project_short_name_error_keeps_form_editable(page, live_dashboard):
+    app, _ = live_dashboard
+    with app.app_context():
+        original_name = Project.query.first().short_name
+    try:
+        login(page, TEST_USER, TEST_PW, 4)
+        page.goto(NS + "/project-configuration")
+        short_name = page.locator('input[name="short_name"]')
+        short_name.fill("invalid name")
+        short_name.press("Tab")
+        expect(page.get_by_text("Use 1 to 16 letters, digits, hyphens, or underscores.", exact=True)).to_be_visible()
+        expect(short_name).to_have_value("invalid name")
+
+        short_name.fill("Test-Project_123")
+        server_error = "Project short name must be 1 to 16 ASCII letters, digits, hyphens, or underscores."
+        page.route(
+            "**/api/v1/project",
+            lambda route: route.fulfill(status=400, json={"errors": {"short_name": server_error}}),
+            times=1,
+        )
+        page.get_by_role("button", name="Save", exact=True).click()
+        expect(page.get_by_text(server_error, exact=True)).to_be_visible()
+        expect(short_name).to_be_enabled()
+        expect(short_name).to_have_value("Test-Project_123")
+
+        short_name.fill("Fixed-Project_12")
+        with page.expect_response(
+            lambda response: response.request.method == "PATCH" and response.url.endswith("/project")
+        ) as saved:
+            page.get_by_role("button", name="Save", exact=True).click()
+        assert saved.value.status == 200
+        assert saved.value.json()["project"]["short_name"] == "Fixed-Project_12"
+    finally:
+        with app.app_context():
+            project = Project.query.first()
+            project.short_name = original_name
+            db.session.commit()
 
 
 @pytest.mark.parametrize("resource", ["users", "clients", "servers"])
@@ -464,15 +503,15 @@ def test_org_admin_signup_sites_approval_and_encrypted_download(
         downloaded.value.save_as(kit_path)
         # The modal displays the PIN alongside the download confirmation.
         body = page.locator("body").inner_text()
-        pin_match = re.search(r"The secure PIN is:\s*([A-Za-z0-9]+)", body)
+        pin_match = re.search(r"The secure PIN is:\s*([0-9a-f]{32})\b", body)
         assert pin_match, body
-        with ZipFile(kit_path) as kit:
+        pin = pin_match.group(1)
+        expect(page.get_by_text("Open the ZIP with an AES-capable extractor", exact=False)).to_be_visible()
+        with AESZipFile(kit_path) as kit:
             assert kit.getinfo("startup/fed_client.json").flag_bits & 1
-            config = json.loads(kit.read("startup/fed_client.json", pwd=pin_match.group(1).encode()))
+            config = json.loads(kit.read("startup/fed_client.json", pwd=pin.encode()))
             assert config["client"]["connection_security"] == "mtls"
-            certificate = x509.load_pem_x509_certificate(
-                kit.read("startup/client.crt", pwd=pin_match.group(1).encode())
-            )
+            certificate = x509.load_pem_x509_certificate(kit.read("startup/client.crt", pwd=pin.encode()))
             assert certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == site_name
         page.get_by_role("button", name="Okay", exact=True).click()
         with page.expect_download() as downloaded:
@@ -480,9 +519,10 @@ def test_org_admin_signup_sites_approval_and_encrypted_download(
         console_path = tmp_path / "console.zip"
         downloaded.value.save_as(console_path)
         body = page.locator("body").inner_text()
-        pin_match = re.search(r"The secure PIN is:\s*([A-Za-z0-9]+)", body)
+        pin_match = re.search(r"The secure PIN is:\s*([0-9a-f]{32})\b", body)
         assert pin_match, body
-        with ZipFile(io.BytesIO(console_path.read_bytes())) as kit:
+        assert pin_match.group(1) != pin
+        with AESZipFile(io.BytesIO(console_path.read_bytes())) as kit:
             certificate = x509.load_pem_x509_certificate(
                 kit.read("startup/client.crt", pwd=pin_match.group(1).encode())
             )

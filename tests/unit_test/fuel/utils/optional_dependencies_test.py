@@ -71,7 +71,7 @@ def test_require_optional_dependencies_lists_missing_modules(mock_distributions)
     ):
         require_optional_dependencies("NVFlare Dashboard", "dashboard", DASHBOARD_OPTIONAL_MODULES)
 
-    assert "flask, flask_jwt_extended, flask_sqlalchemy" in str(exc_info.value)
+    assert "flask, flask_jwt_extended, flask_sqlalchemy, pyzipper" in str(exc_info.value)
 
 
 @pytest.mark.parametrize("extra", ("dashboard", "edge-http"))

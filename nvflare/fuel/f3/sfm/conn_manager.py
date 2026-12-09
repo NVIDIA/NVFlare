@@ -17,13 +17,20 @@ import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from hashlib import sha256
 from typing import Dict, List, Optional
 
 import msgpack
 from cryptography import x509
 
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
-from nvflare.fuel.f3.cellnet.identity import CellIdentityResolver, get_param, is_admin_listener, is_mtls_connection
+from nvflare.fuel.f3.cellnet.identity import (
+    CellIdentityResolver,
+    get_param,
+    is_admin_listener,
+    is_mtls_connection,
+    is_passive_mtls_connection,
+)
 from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.connection import BytesAlike, Connection, ConnState, FrameReceiver
 from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
@@ -231,7 +238,21 @@ class ConnManager(ConnMonitor):
 
         return sfm_endpoint.connections
 
-    def send_message(self, endpoint: Endpoint, app_id: int, headers: Optional[dict], payload: BytesAlike):
+    def has_connection_on_connector(self, name: str, handle: str) -> bool:
+        route = self.sfm_endpoints.get(name)
+        return bool(route and route.endpoint.state == EndpointState.READY and route.get_connection_on_connector(handle))
+
+    def send_message(
+        self,
+        endpoint: Endpoint,
+        app_id: int,
+        headers: Optional[dict],
+        payload: BytesAlike,
+        *,
+        connector_handle: Optional[str] = None,
+        target_peer=None,
+        require_passive_mtls: bool = False,
+    ):
         """Send a message to endpoint for app
 
         The message is asynchronous, no response is expected.
@@ -241,6 +262,8 @@ class ConnManager(ConnMonitor):
             app_id: Application ID
             headers: headers, optional
             payload: message payload, optional
+            connector_handle: restrict delivery to this connector, when provided
+            require_passive_mtls: require a connection accepted by an mTLS listener
 
         Raises:
             CommError: If any error happens while sending the data
@@ -253,6 +276,8 @@ class ConnManager(ConnMonitor):
             flat_payload = payload
 
         if endpoint.name == self.local_endpoint.name:
+            if target_peer is not None:
+                raise CommError(CommError.CLOSED, "Authenticated peer is unavailable")
             self.send_loopback_message(endpoint, app_id, headers, flat_payload)
             return
 
@@ -266,11 +291,25 @@ class ConnManager(ConnMonitor):
 
         stream_id = sfm_endpoint.next_stream_id()
 
-        # When multiple connections, round-robin by stream ID
-        sfm_conn = sfm_endpoint.get_connection(stream_id)
+        # Select the connection used for the actual send, since the routing
+        # check may have raced with a disconnect or a replacement handshake.
+        if connector_handle is not None:
+            sfm_conn = sfm_endpoint.get_connection_on_connector(connector_handle)
+            if not sfm_conn:
+                raise CommError(CommError.CLOSED, f"Configured connector to {endpoint.name} is unavailable")
+        else:
+            sfm_conn = sfm_endpoint.get_connection(stream_id)
+        if require_passive_mtls and (not sfm_conn or not is_passive_mtls_connection(sfm_conn.conn)):
+            raise CommError(CommError.CLOSED, f"No passive mTLS connection to {endpoint.name} is available")
         if not sfm_conn:
             log.error("Logic error, ready endpoint has no connections")
             raise CommError(CommError.ERROR, f"Endpoint {endpoint.name} has no connection")
+
+        if target_peer is not None:
+            cert = get_param(sfm_conn.conn.get_conn_properties(), DriverParams.PEER_CERT)
+            actual_peer = sha256(cert).digest() if cert else sfm_conn.conn
+            if target_peer != actual_peer:
+                raise CommError(CommError.CLOSED, "Authenticated peer changed")
 
         # TODO: If multiple connections, should retry a diff connection on errors
         start = time.perf_counter()
