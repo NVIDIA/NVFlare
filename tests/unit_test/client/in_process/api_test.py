@@ -305,6 +305,38 @@ class TestInProcessClientAPI(unittest.TestCase):
         finally:
             client_api.data_bus.unsubscribe(TOPIC_LOCAL_RESULT, capture)
 
+    def test_diff_omits_unchanged_pytorch_buffer(self):
+        from nvflare.apis.dxo import DataKind, from_shareable
+
+        torch = pytest.importorskip("torch")
+        exchange = self.task_metadata[ConfigKey.TASK_EXCHANGE]
+        exchange[ConfigKey.EXCHANGE_FORMAT] = "pytorch"
+        exchange[ConfigKey.SERVER_EXPECTED_FORMAT] = "pytorch"
+        client_api = InProcessClientAPI(self.task_metadata)
+        client_api.init()
+        sent = []
+
+        def capture(_topic, data, _databus):
+            sent.append(data)
+
+        client_api.data_bus.subscribe([TOPIC_LOCAL_RESULT], capture)
+        try:
+            self._fire_global_model(client_api, {"w": torch.tensor([1.0]), "mask": torch.tensor([True])})
+            received = client_api.receive()
+            module = torch.nn.Module()
+            module.register_parameter("w", torch.nn.Parameter(received.params["w"] + 2))
+            module.register_buffer("mask", received.params["mask"].clone())
+            client_api.send(FLModel(params=module.state_dict()))
+
+            (result,) = sent
+            diff = from_shareable(result)
+            assert diff.data_kind == DataKind.WEIGHT_DIFF
+            assert set(diff.data) == {"w"}
+            torch.testing.assert_close(diff.data["w"], torch.tensor([2.0]))
+        finally:
+            client_api.data_bus.unsubscribe(TOPIC_LOCAL_RESULT, capture)
+            client_api.close()
+
     def test_receive_timeout_does_not_arm_send_under_congestion(self):
         """A missing next-round model should time out cleanly and not permit send()."""
         client_api = InProcessClientAPI(self.task_metadata, result_check_interval=0.001)
