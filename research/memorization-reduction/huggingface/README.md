@@ -58,6 +58,9 @@ comparison figures. It uses your current Python environment and sets the fp32
 CUDA environment flags for each step. A failing step stops the runner and preserves
 its files; your interactive shell and venv stay open. It never overwrites or
 silently resumes an existing output directory.
+Standalone `prepare.py` also checks the selected device before creating assets or
+downloading the model. This detects unavailable devices; it does not prove the
+full model will fit in GPU memory.
 
 ## What success looks like
 
@@ -118,6 +121,12 @@ Use the same checkout, assets and weights as the original run; pass `--weights`
 when comparing a custom set. A failed training job must be rerun from initialization
 in a fresh federation output, not relabeled as completed. Do not delete reports,
 skip coverage failures or hand-edit completion markers to make comparison pass.
+
+The environment settings above select a visible GPU (`CUDA_VISIBLE_DEVICES`), set
+the cuBLAS workspace configuration used by this protocol (`CUBLAS_WORKSPACE_CONFIG`),
+and disable the environment override that can force TF32 on
+(`TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0`). The scripts also disable TF32 in PyTorch.
+They are process settings, unrelated to exporting an NVFlare job.
 
 ## How TRAP enters the training loop
 
@@ -244,13 +253,41 @@ for optimizer, warmup and checkpoint details.
 
 For standalone scripts, use the CUDA environment flags shown in the
 [recovery example](#if-a-step-fails); `run.py` sets the fp32 flags for its children.
-`job.py --assets ... --output <fresh-path> --export --export-dir <job-directory>`
-exports the same recipe. Add `--trap-weight 0` for CE-only. For deployment, provision
-local reference/tokenizer/cohort assets and writable measurement directories at
-each site. This simulation shares fictional data on one filesystem. In a real
-job, keep private training/audit cohorts at their sites; give the server only the
-architecture, initial weights and an appropriate public validation set. Adapt the
-bundle-loading paths accordingly.
+The runner locates its scripts itself. `job.py` also resolves the client script
+relative to its own file, so it can be invoked by path from another directory.
+
+## Export and deployment paths
+
+From the example folder, export without starting a simulation:
+
+```bash
+python job.py --assets /tmp/trap-hf-dossier-1/assets --output /tmp/trap-hf-export-1 \
+  --export --export-dir /tmp/trap-hf-job-1
+```
+
+Add `--trap-weight 0` for CE-only. `--export` and `--export-dir` are shared Recipe
+options consumed by NVFlare before the script parser; `job.py --help` lists them
+in its closing note. Export works without a GPU and bundles the custom Python
+modules. **It does not bundle the data/model assets or rewrite deployment paths.**
+
+The exported configuration retains these absolute locations from the export machine:
+
+| Location in exported configuration | What to provision or change before deployment |
+| --- | --- |
+| `assets_dir`, client `--assets`, persistor `source_ckpt_file_full_name` | Place the appropriate local assets at those paths, or change them to paths available at the executing site/server. |
+| Server workflow `output_dir` (from `--output`) | Create a writable directory on the server and copy the generated `run-config.json` there. The workflow writes selected weights, validation history and completion records there. |
+| Client `--measurements` (under `--output`) | Create a writable measurement directory at each site, or set a separate site-local path. |
+
+Raw audit evidence is different: it resolves at execution time under each site's
+job workspace, beside the reports; no exporter evidence path is embedded.
+Collect the server's output files for standalone final evaluation. The comparison
+script expects the simulator layout; distributed artifact collection and mapping
+into that layout are deployment work, not performed by job export.
+
+This simulation shares fictional data on one filesystem. In a real job, keep
+private training/audit cohorts at their sites and give the server only the
+architecture, initial weights and appropriate public validation data. Adapt the
+bundle-loading paths and cohort access accordingly.
 
 ## Expected outputs
 
@@ -270,6 +307,25 @@ variant directory, such as `$RUN/without-trap` or `$RUN/with-trap`.
 | `$CASE/final/.../memorization_audits/*.json` | Final global leakage and separate generated extraction utility, bound to `selected.pt` |
 | `memorization_audits/evidence/*.json` beneath each site's job run directory | Local raw membership scores, referenced by relative path and hash in the adjacent report |
 | `$RUN/comparison/` | Verified aggregate CSV; final utility/leakage and individual-client progression figures (PNG/PDF) |
+
+### Epochs, rounds and validation names
+
+One federated round performs one local epoch at each client. Reports and the CSV
+use **zero-based round indices**; epoch counts are one-based after training.
+Thus round 0 means the first local epoch, and a global model selected at epoch 4
+has `round=3`. Initialization is epoch 0 with no round (`null` in JSON, blank in
+the CSV). Client progression plots show completed rounds (`round + 1`).
+
+These names refer to different parts of the workflow:
+
+| Name | Meaning |
+| --- | --- |
+| Public validation cohort | Held-out records whose CE selects reference and global checkpoints. |
+| `assets/reference-validation.json` | Reference-model CE history over epochs. |
+| `<variant>/federation/validation.json` | CE history of actual global aggregates, including initialization. |
+| `validate.py` / `parity/parity.json` | Numerical SDK checks before training; they do not select checkpoints. |
+| `SDK_VALIDATION.md` | Human-readable account of which revisions and workflows were tested. |
+| Shipped `figures/validation.json` | Provenance and measurements for the published example results. |
 
 Coverage uses **actual completed rounds**, so two configurations may stop at
 different epochs. Every task must have exactly one report. Unexpected failures,
@@ -300,7 +356,12 @@ The final figure separates generated field/record accuracy on unseen ordinary
 records from secret membership leakage. nAUC is `2 * abs(AUROC - 0.5)`: either
 attack direction counts as leakage. The CSV retains directional AUROC as well.
 Local trajectories remain separate for each client; they use development members,
-not the final cohort. One synthetic seed cannot establish efficacy or uncertainty.
+not the final cohort. Each local cohort has only **five members**, so AUROC/nAUC
+can vary substantially when a few records change rank; chance performance need
+not produce exactly zero nAUC in a finite sample. The first plotted point is the
+outgoing model after one local epoch, not the shared initialization. Treat these
+trajectories as audit diagnostics, not a reliable ranking of nearby weights.
+One synthetic seed cannot establish efficacy or uncertainty.
 
 ## Measured H100 comparison
 
@@ -367,6 +428,8 @@ Arbitrary weights are exploratory settings, not validated recommendations.
 The runner, `job.py`, client, comparison and plots share the numeric weights.
 Output names are `without-trap` for 0, `with-trap` for 4 and, for example,
 `trap-1p5` for 1.5. Duplicate, negative and nonfinite values are rejected.
+`compare.py` requires those directory names; the runner creates them automatically.
+For manual runs, use the same names and pass the same `--weights` to comparison.
 All weights use the same reference and initialization; no automatic tuning occurs.
 
 A fresh five-weight run includes reference preparation and all five target runs,
@@ -374,11 +437,24 @@ so it takes longer than the additional-three-workflow timing quoted above.
 `compare.py` still requires matching source, settings and assets; adding weights
 cannot bypass those checks. The published results verified compatibility between
 two tested revisions before combining them.
-Regenerate the line comparison from the published CSV with:
+The runner already draws the global line comparison from **your run's CSV** as
+`comparison/audit-example.png` and `.pdf`. To redraw it separately:
 
 ```bash
-python figures/plot_audit_example.py --strength-lines
+python figures/plot_audit_example.py --csv /tmp/trap-hf-dossier-1/comparison/audit-example.csv \
+  --strength-lines --output-dir /tmp/trap-hf-own-plots-1
 ```
+
+To render the shipped results instead, omit `--csv`:
+
+```bash
+python figures/plot_audit_example.py --strength-lines --output-dir /tmp/trap-hf-published-plots-1
+```
+
+Both commands write `audit-strength-lines.png` and `.pdf` in the requested fresh
+directory. `--output-dir` is required and existing directories are refused, so
+neither command overwrites the tracked figures. Omit `--strength-lines` to render
+the optional bar comparison and client trajectories in a fresh output directory.
 
 ## Integrating the audit tools
 

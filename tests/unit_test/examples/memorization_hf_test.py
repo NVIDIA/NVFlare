@@ -416,7 +416,7 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
     (assets / "initial.pt").write_bytes(b"export-only checkpoint fixture")
     (assets / "manifest.json").write_text(json.dumps({"files": {"initial.pt": subject.sha256(assets / "initial.pt")}}))
     output, exported = tmp_path / "output", tmp_path / "exported"
-    monkeypatch.chdir(EXAMPLE)
+    monkeypatch.chdir(tmp_path)  # Export must also work outside the example folder.
     monkeypatch.setattr(
         sys,
         "argv",
@@ -445,6 +445,11 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
         assert not any(component["path"].endswith("IntimeModelSelector") for component in components)
         assert any(component["path"].endswith("PTFileModelPersistor") for component in components)
     assert not (output / "training.complete.json").exists()
+    assert any(exported.rglob("client.py"))
+    # Existing output must produce actionable CLI feedback without overwriting it.
+    with pytest.raises(SystemExit) as error:
+        subject.main()
+    assert error.value.code == 2 and (output / "run-config.json").is_file()
 
 
 def test_comparison_rejects_duplicate_strengths_before_reading_runs(monkeypatch, tmp_path):
@@ -476,6 +481,50 @@ def test_custom_weights_are_validated_named_and_plotted():
     for invalid in ("nan", "inf", "-1", "not-a-number"):
         with pytest.raises(argparse.ArgumentTypeError, match="finite and nonnegative"):
             subject.trap_weight(invalid)
+
+
+def test_preparation_checks_device_before_creating_or_downloading_assets(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("transformers")
+    subject = load("prepare")
+    assets = tmp_path / "assets"
+    monkeypatch.setattr(sys, "argv", ["prepare.py", "--assets", str(assets), "--device", "cuda:99"])
+    device_check = Mock(side_effect=RuntimeError("invalid device ordinal"))
+    download = Mock(side_effect=AssertionError("Download must not start"))
+    monkeypatch.setattr(subject.torch, "empty", device_check)
+    monkeypatch.setattr(subject.AutoTokenizer, "from_pretrained", download)
+    with pytest.raises(SystemExit) as error:
+        subject.main()
+    assert error.value.code == 2 and not assets.exists()
+    assert "before asset preparation" in capsys.readouterr().err
+    download.assert_not_called()
+    assets.mkdir()
+    (assets / "keep.txt").write_text("preserved")
+    device_check.reset_mock()
+    with pytest.raises(SystemExit) as error:
+        subject.main()
+    assert error.value.code == 2 and (assets / "keep.txt").read_text() == "preserved"
+    assert "fresh --assets" in capsys.readouterr().err
+    device_check.assert_not_called()
+
+
+def test_plot_cli_uses_requested_csv_and_preserves_existing_output(tmp_path, monkeypatch):
+    pytest.importorskip("matplotlib")
+    subject = load("figures/plot_audit_example")
+    source = tmp_path / "own.csv"
+    source.write_text("variant,trap_weight\ntrap-1p5,1.5\n")
+    output = tmp_path / "plots"
+    draw = Mock()
+    monkeypatch.setattr(subject, "plot_strengths", draw)
+    monkeypatch.setattr(sys, "argv", ["plot.py", "--csv", str(source), "--output-dir", str(output), "--strength-lines"])
+    subject.main()
+    draw.assert_called_once_with([{"variant": "trap-1p5", "trap_weight": "1.5"}], output / "audit-strength-lines.png")
+    assert output.is_dir() and not (tmp_path / "audit-strength-lines.png").exists()
+    (output / "keep.txt").write_text("preserved")
+    draw.reset_mock()
+    with pytest.raises(SystemExit) as error:
+        subject.main()
+    assert error.value.code == 2 and (output / "keep.txt").read_text() == "preserved"
+    draw.assert_not_called()
 
 
 @pytest.mark.parametrize("fail_job", [False, True])

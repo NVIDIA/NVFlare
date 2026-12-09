@@ -208,14 +208,26 @@ def plot_strengths(rows, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--csv", type=Path, default=Path(__file__).resolve().parent / "audit-example.csv")
+    parser.add_argument(
+        "--csv",
+        type=Path,
+        default=Path(__file__).resolve().parent / "audit-example.csv",
+        help="Aggregate CSV from your comparison directory (default: published example results)",
+    )
+    parser.add_argument(
+        "--output-dir", type=Path, required=True, help="Fresh directory for plots; never overwrite results"
+    )
     parser.add_argument(
         "--strength-lines", action="store_true", help="Write a global comparison as audit-strength-lines PNG/PDF"
     )
     args = parser.parse_args()
-    directory = args.csv.parent
     with args.csv.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
+    directory = args.output_dir
+    try:
+        directory.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        parser.error(f"Output already exists: {directory}. Choose a fresh --output-dir.")
     if args.strength_lines:
         plot_strengths(rows, directory / "audit-strength-lines.png")
         return

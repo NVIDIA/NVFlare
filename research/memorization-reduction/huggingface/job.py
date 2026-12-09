@@ -27,7 +27,11 @@ from nvflare.recipe import SimEnv
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Recipe options: --export writes a job without running it; --export-dir DIR chooses its destination. "
+        "NVFlare consumes these options before this script's argument parser.",
+    )
     parser.add_argument("--assets", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument(
@@ -46,7 +50,10 @@ def main():
         if sha256(Path(assets) / name) != expected:
             raise ValueError(f"Prepared asset changed: {name}")
     output = Path(args.output).resolve()
-    output.mkdir(parents=True, exist_ok=False)
+    try:
+        output.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        parser.error(f"Output already exists: {output}. Use a fresh --output; existing results are preserved.")
     measurements = output / "measurements"
     measurements.mkdir()
     write_json(
@@ -72,7 +79,7 @@ def main():
         num_rounds=args.rounds,
         model={"path": "hf_model.CausalLM", "args": {"assets_dir": assets}},
         initial_ckpt=str(Path(assets) / "initial.pt"),
-        train_script="client.py",
+        train_script=str(Path(__file__).resolve().with_name("client.py")),
         train_args=["--assets", assets, "--measurements", str(measurements), "--trap-weight", str(args.trap_weight)],
         # Clients send weights only; ValidatedFedAvg selects by global validation CE.
         key_metric="",

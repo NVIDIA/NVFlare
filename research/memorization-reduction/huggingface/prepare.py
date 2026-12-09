@@ -32,9 +32,19 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.epochs <= ROUNDS:
         parser.error("--epochs must be between 1 and 40")
-    configure()
     assets = Path(args.assets).resolve()
-    assets.mkdir(parents=True, exist_ok=False)
+    if assets.exists():
+        parser.error(f"Assets already exist: {assets}. Use a fresh --assets; existing results are preserved.")
+    # Detect an unavailable/invalid device before creating assets or downloading weights.
+    try:
+        torch.empty(0, device=args.device)
+    except (RuntimeError, ValueError, AssertionError) as error:
+        parser.error(f"Cannot use device {args.device} before asset preparation: {error}")
+    configure()
+    try:
+        assets.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        parser.error(f"Assets already exist: {assets}. Use a fresh --assets; existing results are preserved.")
     data = make_cohorts()
     write_json(assets / "cohorts.json", data)
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, revision=REVISION, trust_remote_code=False)
