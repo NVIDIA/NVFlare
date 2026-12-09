@@ -269,13 +269,18 @@ run.
     nvflare job logs "$JOB_ID" --study "$STUDY" --site server --tail 200 --startup-kit "$ADMIN_KIT"
     nvflare job abort "$JOB_ID" --study "$STUDY" --startup-kit "$ADMIN_KIT"
 
-To include routine client logs, call ``recipe.enable_log_streaming()`` before
-export, and confirm that Site IT permits job log streaming. Then use
-``--site all`` to retrieve the server log and the client logs that have reached
-the server. Default client kits configure site-level streaming for
-``error_log.txt``.
-The Hello PyTorch example leaves routine job log streaming off, so ask Site IT
-for site logs when client logs are unavailable. See :ref:`job_cli` for details.
+To include client coordinator logs, call ``recipe.enable_log_streaming()``
+before export and confirm that Site IT permits job log streaming. For a
+task-scoped run, ``--site all`` retrieves the server log and any coordinator
+logs that have reached the server. The Hello PyTorch example leaves this
+recipe option off. See :ref:`job_cli` for details.
+
+For training-script logs, ask Site IT for the worker's per-attempt logs.
+With file logging configured, workers write files such as
+``task_<attempt_id>_log.json`` in the job run directory. Share the job ID, the
+client site, and the attempt ID if known. Site IT can collect the files from
+the :doc:`Slurm shared workspace <../admin_guide/deployment/slurm_task_launcher>`
+or the :doc:`Kubernetes jobs PVC <../admin_guide/deployment/kubernetes_task_launcher>`.
 
 An abort acknowledgement means the request was accepted. Site IT confirms
 physical worker shutdown and capacity release through the backend's native
