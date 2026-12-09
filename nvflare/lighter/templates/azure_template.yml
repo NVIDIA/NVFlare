@@ -339,13 +339,15 @@ azure_start_common_sh: |
       report_status "$?" "launching container"
   else
     echo "Installing packages in $VM_NAME, may take a few minutes."
+    native_runtime=/opt/nvflare-cloud
     az vm run-command invoke \
       --output json \
       --resource-group $RESOURCE_GROUP \
       --command-id RunShellScript \
       --name $VM_NAME \
       --scripts \
-      "echo ${DEST_FOLDER} && wget -q https://bootstrap.pypa.io/get-pip.py && python3 get-pip.py && python3 -m pip install --ignore-installed nvflare && touch ${DEST_FOLDER}/startup/requirements.txt && python3 -m pip install -r ${DEST_FOLDER}/startup/requirements.txt && ${DEST_FOLDER}/startup/start.sh && sleep 20 && cat ${DEST_FOLDER}/log.txt" > /tmp/vm_create.json
+      "$(native_cloud_setup_script "$native_runtime" "$DEST_FOLDER") && \
+      '${native_runtime}/start.sh' && sleep 20 && cat $(printf '%q' "${DEST_FOLDER}/log.txt")" > /tmp/vm_create.json
     report_status "$?" "installing packages"
   fi
   echo "System was provisioned"

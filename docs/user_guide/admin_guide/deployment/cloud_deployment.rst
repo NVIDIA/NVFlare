@@ -290,6 +290,10 @@ Post Deployment
 After deploying dashboard/server/client to the cloud, you can ssh into the VM.  If you try to run ssh from a computer other than the one you ran the scripts,
 its public IP address might not be within the source IP range of inbound rules.  Please use AWS or Azure web to update the inbound rules.
 
+To restart a native server or client manually, run ``~/.nvflare-cloud/start.sh`` as
+``ubuntu`` on AWS or ``sudo /opt/nvflare-cloud/start.sh`` on Azure. These launchers
+use the Python 3.12 environment created during deployment.
+
 Checking FL System Status
 =========================
 With deployed FL server and clients, to make sure all systems are running correctly, you can check the server status.
