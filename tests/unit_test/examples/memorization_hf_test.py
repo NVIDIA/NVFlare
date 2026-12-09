@@ -343,6 +343,12 @@ def test_standard_selector_persists_incoming_global_model(tmp_path, monkeypatch)
     torch.testing.assert_close(
         torch.load(tmp_path / receipt["final_checkpoint"], weights_only=True)["model"]["w"], torch.tensor([4.0])
     )
+    # Final utility evaluation must accept the persistor envelope too, not only
+    # the plain state dictionaries used for initial/reference preparation.
+    evaluation_model = torch.nn.Module()
+    evaluation_model.register_buffer("w", torch.zeros(1))
+    load("hf_model").load_state(evaluation_model, tmp_path / receipt["checkpoint"])
+    torch.testing.assert_close(evaluation_model.w, torch.tensor([2.0]))
     (tmp_path / "training.complete.json").write_text(json.dumps(receipt))
     assert subject.completed_run(tmp_path) == receipt
     summary_path = tmp_path / receipt["metrics_summary"]

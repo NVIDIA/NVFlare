@@ -124,7 +124,10 @@ class CausalLM(torch.nn.Module):
 
 
 def load_state(module, path):
+    """Load prepared weights or the standard persistor's model envelope."""
     state = torch.load(path, map_location="cpu", weights_only=True)
+    if "model" in state:
+        state = state["model"]
     module.load_state_dict(state, strict=True)
     return module
 
