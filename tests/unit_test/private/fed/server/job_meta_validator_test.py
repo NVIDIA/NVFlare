@@ -458,6 +458,7 @@ class TestJobMetaValidator:
     "app_member, expected",
     [
         ("custom/", True),
+        ("CUSTOM/data.txt", True),
         ("custom/resources/labels.txt", True),
         ("custom_resources/labels.txt", False),
     ],
@@ -476,3 +477,19 @@ def test_classifies_custom_app_archive_members(app_member, expected):
 
     assert valid, error
     assert (AppValidationKey.BYOC in meta) is expected
+
+
+@pytest.mark.parametrize(
+    "member",
+    ["/labels.txt", "job/./labels.txt", "job/notes/../labels.txt", "job/notes./labels.txt", "job/notes//labels.txt"],
+)
+def test_rejects_noncanonical_archive_member_names_before_reading_metadata(member):
+    data = io.BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr(member, "")
+
+    valid, error, meta = JobMetaValidator().validate("job", data.getvalue())
+
+    assert not valid
+    assert error == "Job archive has a noncanonical member path"
+    assert meta == {}
