@@ -42,6 +42,7 @@ from nvflare.private.fed.app.simulator import simulator_worker
 from nvflare.private.fed.app.simulator.simulator import define_simulator_parser
 from nvflare.private.fed.app.simulator.simulator_runner import SimulatorClientRunner, SimulatorRunner
 from nvflare.private.fed.client.client_runner import ClientRunner
+from nvflare.private.fed.simulator.simulator_server import SimulatorServerEngine
 from nvflare.private.fed.utils.fed_utils import split_gpus
 from tests.timing_utils import CheckedThread, ThreadGroup, isolate_time, join_thread, wait_for
 
@@ -396,6 +397,21 @@ def test_failed_worker_end_run_ack_is_not_finalized_again(client_task_boundary):
     assert not runner.clients_failed_end_run
     assert process.wait.call_count == 3
     assert not any(c.simulate_running for c in clients)
+
+
+def test_worker_failure_reports_are_shared_by_server_job_contexts(tmp_path):
+    args = Namespace(workspace=str(tmp_path), set=[])
+    engine = SimulatorServerEngine(None, args, None, None)
+    engine.run_manager = FLContextManager(engine=engine, job_id="simulate_job")
+
+    with engine.executor:
+        engine.report_failed_client("site-1")
+        with engine.new_context() as fl_ctx:
+            assert fl_ctx.get_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS) == frozenset({"site-1"})
+        engine.report_failed_client("site-2")
+        with engine.new_context() as fl_ctx:
+            assert fl_ctx.get_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS) == frozenset({"site-1", "site-2"})
+            assert FLContextKey.FAILED_SIMULATOR_CLIENTS not in fl_ctx.get_all_public_props()
 
 
 @pytest.mark.parametrize("reported_client", [None, "site-2", EOFError("truncated outcome")])

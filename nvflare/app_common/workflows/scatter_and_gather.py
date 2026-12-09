@@ -15,8 +15,8 @@
 from threading import RLock
 
 from nvflare.apis.client import Client
-from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskOperatorKey
-from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskCompletionStatus, TaskOperatorKey
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.controller import Controller
 from nvflare.apis.shareable import Shareable
@@ -308,6 +308,14 @@ class ScatterAndGather(Controller):
                 )
 
                 if self._check_abort_signal(fl_ctx, abort_signal):
+                    return
+
+                if (
+                    train_task.completion_status == TaskCompletionStatus.CLIENT_DEAD
+                    and not train_task.timeout
+                    and fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False)
+                ):
+                    self.system_panic(f"Aborting job: response minimum unreachable for {train_task.name}", fl_ctx)
                     return
 
                 self.log_info(fl_ctx, "Start aggregation.")

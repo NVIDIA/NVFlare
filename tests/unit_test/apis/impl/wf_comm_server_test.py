@@ -756,31 +756,80 @@ def test_simulator_broadcast_quorum_counts_received_results(minimum, failed_has_
         completed = ClientTask(clients[0], task)
         completed.result_received_time = 1.0
         task.client_tasks.append(completed)
+        wf._client_task_map[completed.id] = completed
 
     wf._check_dead_clients()
+    wf.check_tasks()
 
     assert wf.get_client_disconnect_time("site-1") is not None
-    assert wf._unreachable_simulator_broadcast() == ("train" if unreachable else None)
+    assert task.completion_status == (TaskCompletionStatus.CLIENT_DEAD if unreachable else None)
 
 
-def test_simulator_monitor_aborts_impossible_broadcast_without_waiting_for_grace(monkeypatch):
+def test_simulator_monitor_retires_only_the_unreachable_broadcast(monkeypatch):
     clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
     wf = _make_wf_comm(clients, dead_names=[], min_sites=1)
     fl_ctx = wf._engine.new_context()
-    task = Task("train", Shareable())
-    wf.broadcast(task, fl_ctx, min_responses=2)
+    optional = Task("optional", Shareable(), task_done_cb=Mock())
+    required = Task("required", Shareable())
+    wf.broadcast(optional, fl_ctx, targets=["site-1"])
+    wf.broadcast(required, fl_ctx, targets=["site-2"])
     wf._simulate_mode = True
     fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
     clock = isolate_time(monkeypatch, wf_comm_server)
-    clock.sleep = Mock(side_effect=AssertionError("monitor kept waiting after the broadcast became impossible"))
+    clock.sleep = lambda _: setattr(wf, "_all_done", True)
     panic = Mock()
     monkeypatch.setattr(wf, "system_panic", panic)
 
     wf._monitor_tasks()
 
-    panic.assert_called_once()
-    assert "response minimum unreachable for train" in panic.call_args.args[0]
-    assert task.completion_status == TaskCompletionStatus.ABORTED
+    panic.assert_not_called()
+    assert optional.completion_status == TaskCompletionStatus.CLIENT_DEAD
+    optional.task_done_cb.assert_called_once_with(task=optional, fl_ctx=fl_ctx)
+    assert wf.get_num_standing_tasks() == 1
+    assert required.completion_status is None
+    name, task_id, data = wf.process_task_request(clients[1], fl_ctx)
+    assert name == required.name
+    reply = Shareable()
+    reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+    wf.process_submission(clients[1], name, task_id, reply, fl_ctx)
+    wf.check_tasks()
+    assert required.completion_status == TaskCompletionStatus.OK
+    assert wf.get_num_standing_tasks() == 0
+
+
+def test_simulator_monitor_keeps_claimed_result_until_filtering_finishes(monkeypatch):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[], min_sites=1)
+    fl_ctx = wf._engine.new_context()
+    wf._simulate_mode = True
+    task = Task("train", Shareable(), result_received_cb=Mock())
+    wf.broadcast(task, fl_ctx, min_responses=2)
+    submissions = []
+    for client in reversed(clients):
+        name, task_id, data = wf.process_task_request(client, fl_ctx)
+        assert name == task.name
+        reply = Shareable()
+        reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+        submissions.append((client, name, task_id, reply, fl_ctx))
+    received, filtering = submissions
+    wf.process_submission(*received)
+    assert wf.claim_submission(*filtering)
+    assert task.last_client_task_map["site-1"].result_received_time is None
+
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    clock = isolate_time(monkeypatch, wf_comm_server)
+    clock.sleep = lambda _: setattr(wf, "_all_done", True)
+    panic = Mock()
+    monkeypatch.setattr(wf, "system_panic", panic)
+    wf._monitor_tasks()
+
+    panic.assert_not_called()
+    assert task.completion_status is None
+    task.result_received_cb.assert_called_once()
+    wf.process_submission(*filtering)
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+    assert task.result_received_cb.call_count == 2
 
 
 def test_simulator_abort_also_unblocks_late_task_without_an_abort_signal(monkeypatch):

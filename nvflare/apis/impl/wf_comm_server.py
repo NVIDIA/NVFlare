@@ -1367,36 +1367,25 @@ class WFCommServer(FLComponent, WFCommSpec):
                     fl_ctx.set_prop(FLContextKey.DISCONNECTED_CLIENT_NAME, client_name)
                     self.fire_event(EventType.CLIENT_DISCONNECTED, fl_ctx)
 
-    def _unreachable_simulator_broadcast(self):
+    def _simulator_broadcast_is_unreachable(self, task, manager):
         failed = self._failed_simulator_clients
-        if failed:
-            with self._controller_lock, self._task_lock:
-                for task in self._tasks:
-                    if task.completion_status is not None or task.timeout:
-                        continue
-                    manager = task.props[_TASK_KEY_MANAGER]
-                    if isinstance(manager, BcastTaskManager) and not manager.can_reach_minimum(task, failed):
-                        return task.name
-        return None
+        if not failed or task.timeout or not isinstance(manager, BcastTaskManager):
+            return False
+        # A complete reply is claimed before result filtering. Count it as
+        # still reachable while its result callback and receipt finish.
+        unavailable = failed.difference(
+            ct.client.name for ct in task.client_tasks if ct.props.get(_CLIENT_TASK_RESULT_RECEIVED)
+        )
+        return not manager.can_reach_minimum(task, unavailable)
 
     def _monitor_tasks(self):
         while not self._all_done:
             # determine clients are still active or not
             self._check_dead_clients()
 
-            failure = None
             if self._job_policy_violated():
-                failure = "Aborting job due to deployment policy violation"
-            else:
-                task_name = self._unreachable_simulator_broadcast()
-                if task_name is not None:
-                    failure = (
-                        f"Aborting job: simulator client failures make the response minimum unreachable for {task_name}"
-                    )
-
-            if failure:
                 with self._engine.new_context() as fl_ctx:
-                    self.system_panic(failure, fl_ctx)
+                    self.system_panic("Aborting job due to deployment policy violation", fl_ctx)
                 if self._failed_simulator_clients:
                     # Some controllers wait without passing the run abort signal.
                     with self._task_lock:
@@ -1437,6 +1426,11 @@ class WFCommServer(FLComponent, WFCommSpec):
                 # check if task timeout
                 if task.timeout and time.time() - task.schedule_time >= task.timeout:
                     task.completion_status = TaskCompletionStatus.TIMEOUT
+                    exit_tasks.append(task)
+                    continue
+
+                if self._simulator_broadcast_is_unreachable(task, manager):
+                    task.completion_status = TaskCompletionStatus.CLIENT_DEAD
                     exit_tasks.append(task)
                     continue
 
@@ -1529,13 +1523,16 @@ class WFCommServer(FLComponent, WFCommSpec):
         failed = self._failed_simulator_clients
         if not lead_time_elapsed and not failed:
             return None
+        simulator_broadcast = bool(failed) and isinstance(task.props[_TASK_KEY_MANAGER], BcastTaskManager)
 
         dead_clients = []
         for target in task.targets:
             ct = _get_client_task(target, task)
-            if ct is not None and ct.result_received_time:
-                # response has been received from this client
-                continue
+            if ct is not None:
+                if ct.result_received_time is not None:
+                    continue
+                if simulator_broadcast and ct.props.get(_CLIENT_TASK_RESULT_RECEIVED):
+                    return None  # The server is still processing this result.
 
             # either we have not sent the task to this client or we have not received response
             # is the client already dead?
@@ -1547,13 +1544,8 @@ class WFCommServer(FLComponent, WFCommSpec):
                 # we let the task continue its course since we still have live clients
                 return None
 
-        if (
-            dead_clients
-            and isinstance(task.props[_TASK_KEY_MANAGER], BcastTaskManager)
-            and failed.issuperset(dead_clients)
-        ):
-            # Allow the broadcast to honor its response grace period or timeout.
-            # The monitor aborts an impossible broadcast with no timeout.
+        if dead_clients and simulator_broadcast and failed.issuperset(dead_clients):
+            # A reachable broadcast keeps its response grace period or timeout.
             return None
         return dead_clients
 

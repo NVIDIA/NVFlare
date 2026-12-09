@@ -22,7 +22,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
 from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import ReservedKey, ReturnCode
+from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.impl.wf_comm_server import WFCommServer
 from nvflare.apis.server_engine_spec import ServerEngineSpec
@@ -587,6 +587,29 @@ def test_control_flow_failure_closes_result_acceptance(monkeypatch, outcome, con
     result.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
     assert not controller._accept_train_result("site-1", result, fl_ctx, is_unknown_task=True)
     controller.aggregator.accept.assert_not_called()
+
+
+def test_simulator_aborts_training_when_untimed_quorum_is_unreachable(monkeypatch):
+    engine = Mock(spec=ServerEngineSpec)
+    engine.get_clients.return_value = [Client("site-1", "token-1"), Client("site-2", "token-2")]
+    fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
+    fl_ctx.set_prop(FLContextKey.SIMULATE_MODE, True)
+    controller = ScatterAndGather(min_clients=2, num_rounds=1, train_timeout=0)
+    controller._engine = engine
+    controller._global_weights = make_model_learnable({"w": np.zeros(1)}, {})
+    controller.shareable_gen = FullModelShareableGenerator()
+    controller.aggregator = Mock(spec=Aggregator)
+    panic = Mock()
+    monkeypatch.setattr(controller, "system_panic", panic)
+
+    def broadcast(task, **kwargs):
+        task.completion_status = TaskCompletionStatus.CLIENT_DEAD
+
+    monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    controller.control_flow(Signal(), fl_ctx)
+
+    panic.assert_called_once_with("Aborting job: response minimum unreachable for train", fl_ctx)
+    controller.aggregator.aggregate.assert_not_called()
 
 
 @pytest.mark.parametrize("return_code", [ReturnCode.OK, ReturnCode.EXECUTION_EXCEPTION])
