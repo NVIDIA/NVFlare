@@ -47,12 +47,15 @@ from nvflare.fuel.f3.cellnet.identity import (
     get_cert_common_name_from_file,
     get_param,
     is_mtls_config,
+    is_mtls_connection,
+    is_passive_mtls_connection,
     is_unverified_inbound_connection,
     load_job_ca_cert,
 )
 from nvflare.fuel.f3.cellnet.registry import Callback, Registry
 from nvflare.fuel.f3.cellnet.utils import buffer_len, decode_payload, encode_payload, format_log_message, make_reply
 from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3.comm_error import CommError
 from nvflare.fuel.f3.communicator import Communicator, MessageReceiver
 from nvflare.fuel.f3.connection import Connection
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
@@ -1196,6 +1199,14 @@ class CoreCell(MessageReceiver, EndpointMonitor):
 
         try:
             ep = self._try_find_ep(target_fqcn, for_msg)
+            if ep and self._is_server_job and (ep.name == FQCN.ROOT_SERVER or self._server_job_needs_backbone(ep)):
+                ep = self._find_server_job_backbone()
+                if not ep:
+                    self.log_warning(
+                        msg=None,
+                        log_text=f"trusted backbone unavailable for server job traffic to {target_fqcn}",
+                    )
+                    return ReturnCode.TARGET_UNREACHABLE, None
             if not ep:
                 return ReturnCode.TARGET_UNREACHABLE, None
             if (
@@ -1218,6 +1229,33 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         except:
             self.log_error(msg=for_msg, log_text=f"Error when finding {target_fqcn}", log_except=True)
             return ReturnCode.TARGET_UNREACHABLE, None
+
+    @property
+    def _is_server_job(self) -> bool:
+        return self.my_info.is_on_server and not self.my_info.is_root
+
+    def _find_server_job_backbone(self) -> Union[None, Endpoint]:
+        root = FQCN.ROOT_SERVER
+        if root in self.ALL_CELLS:
+            return Endpoint(root)
+        agent = self.agents.get(root)
+        connector = self.bb_int_connector
+        if agent and connector and self.communicator.conn_manager.has_connection_on_connector(root, connector.handle):
+            return agent.endpoint
+        return None
+
+    def _server_job_needs_backbone(self, endpoint: Endpoint) -> bool:
+        if not self._is_server_job_external_hop(endpoint.name) or endpoint.name in self.ALL_CELLS:
+            return False
+
+        # In the direct server-job path the client connects to the job's ad
+        # hoc listener. Keep requests on the backbone when that link does not
+        # authenticate both peers.
+        connections = self.communicator.conn_manager.get_connections(endpoint.name) or ()
+        return not any(is_passive_mtls_connection(link.conn) for link in connections)
+
+    def _is_server_job_external_hop(self, name: str) -> bool:
+        return self._is_server_job and name != FQCN.ROOT_SERVER and not FQCN.is_ancestor(FQCN.ROOT_SERVER, name)
 
     @staticmethod
     def _already_visited(fqcn: str, msg: Union[None, Message]) -> bool:
@@ -1364,6 +1402,8 @@ class CoreCell(MessageReceiver, EndpointMonitor):
 
     def _send_to_endpoint(self, to_endpoint: Endpoint, message: Message) -> str:
         err = ""
+        backbone_send = self._is_server_job and to_endpoint.name == FQCN.ROOT_SERVER
+        direct_mtls = self._is_server_job_external_hop(to_endpoint.name)
         try:
             encode_payload(message, fobs_ctx=self.get_fobs_context())
             self.encrypt_payload(message)
@@ -1387,13 +1427,27 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                     self._send_direct_message(direct_cell, message)
 
                 else:
-                    self.communicator.send(to_endpoint, CoreCell.APP_ID, message)
+                    if backbone_send:
+                        connector = self.bb_int_connector
+                        if connector is None:
+                            return ReturnCode.TARGET_UNREACHABLE
+                        self.communicator.send(to_endpoint, CoreCell.APP_ID, message, connector_handle=connector.handle)
+                    elif direct_mtls:
+                        self.communicator.send(to_endpoint, CoreCell.APP_ID, message, require_passive_mtls=True)
+                    else:
+                        self.communicator.send(to_endpoint, CoreCell.APP_ID, message)
                     self._record_traffic(to_endpoint.name, message, sent=True)
                 self.sent_msg_size_pool.record_value(category=self._stats_category(message), value=msg_size_mbs)
         except Exception as ex:
             err_text = f"Failed to send message to {to_endpoint.name}: {secure_format_exception(ex)}"
             self.log_error(err_text, message)
             self.logger.debug(secure_format_traceback())
+            if (
+                (backbone_send or direct_mtls)
+                and isinstance(ex, CommError)
+                and ex.code in (CommError.CLOSED, CommError.NOT_READY)
+            ):
+                return ReturnCode.TARGET_UNREACHABLE
             err = ReturnCode.COMM_ERROR
         return err
 
@@ -2102,6 +2156,17 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             msg_size = 0
         return msg_size / _ONE_MB
 
+    def _is_trusted_server_connection(self, connection: Connection, from_upstream: bool) -> bool:
+        if connection is None or is_mtls_connection(connection.connector.params):
+            return True
+
+        # For a non-mTLS hop, only a locally configured upstream connector
+        # can vouch for a server origin. A peer's claimed name is insufficient.
+        return from_upstream and any(
+            connector is not None and connector.handle == connection.connector.handle
+            for connector in (self.bb_int_connector, self.bb_ext_connector)
+        )
+
     def _process_received_msg(self, endpoint: Endpoint, connection: Connection, message: Message):
         # Direct in-process delivery has no transport connection.
         if connection is not None:
@@ -2166,25 +2231,44 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         if msg_type == MessageType.REQ:
             reply = None
             reply_target = origin
+            apply_reply_filters = True
             upstream_peer = self.my_info.fqcn != FQCN.ROOT_SERVER and (
                 endpoint.name == FQCN.ROOT_SERVER
                 or (self.my_info.gen > 1 and endpoint.name == FQCN.get_parent(self.my_info.fqcn))
             )
             unverified_upstream = upstream_peer and is_unverified_inbound_connection(connection)
             from_upstream = upstream_peer and not unverified_upstream
-            if unverified_upstream or (
-                (channel == CellChannel.SERVER_PARENT_LISTENER or not from_upstream)
-                and (FQCN.validate(origin) or (origin != endpoint.name and not FQCN.is_ancestor(endpoint.name, origin)))
+            # The root validates server jobs with their signed job tokens.
+            # Other cells must preserve that trust boundary before forwarding
+            # a server request on a connection their downstream trusts.
+            unverified_server_origin = (
+                self.my_info.fqcn != FQCN.ROOT_SERVER
+                and isinstance(origin, str)
+                and FQCN.is_ancestor(FQCN.ROOT_SERVER, origin)
+                and not self._is_trusted_server_connection(connection, from_upstream)
+            )
+            if (
+                unverified_upstream
+                or unverified_server_origin
+                or (
+                    (channel == CellChannel.SERVER_PARENT_LISTENER or not from_upstream)
+                    and (
+                        FQCN.validate(origin)
+                        or (origin != endpoint.name and not FQCN.is_ancestor(endpoint.name, origin))
+                    )
+                )
             ):
                 # Check each hop before forwarding: a job child must not claim a sibling job or the server.
                 reply = make_reply(ReturnCode.UNAUTHENTICATED, "origin does not belong to sending peer")
                 reply_target = endpoint.name
+                apply_reply_filters = False
             elif channel == CellChannel.CLIENT_MAIN and origin == FQCN.ROOT_SERVER and not from_upstream:
                 # Check every hop, including relays: a downstream client must not
                 # impersonate the server on the client administration channel.
                 # mTLS binds the actual endpoint to the provisioned topology identity.
                 reply = make_reply(ReturnCode.UNAUTHENTICATED, "server command did not arrive from upstream")
                 reply_target = endpoint.name
+                apply_reply_filters = False
             elif self.message_interceptor is not None:
                 reply = self._try_cb(
                     message, self.message_interceptor, *self.message_interceptor_args, **self.message_interceptor_kwargs
@@ -2210,7 +2294,9 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                         MessageHeaderKey.RETURN_REASON: ReturnReason.INTERCEPT,
                     }
                 )
-                self._send_reply(reply, endpoint)
+                # Origin rejections go to the immediate sender, whose claimed
+                # name must not trigger filters that attach local credentials.
+                self._send_reply(reply, endpoint, apply_filters=apply_reply_filters)
                 self.logger.debug(f"{self.my_info.fqcn}: returned intercepted message")
                 return
 
@@ -2321,21 +2407,36 @@ class CoreCell(MessageReceiver, EndpointMonitor):
             # the message is either a reply or a return for a previous request: handle replies
             self._process_reply(origin, message, msg_type)
 
-    def _send_reply(self, reply: Message, endpoint: Endpoint) -> str:
-        reply = self._filter_outgoing_reply(reply)
-        if reply.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False):
-            destination = reply.get_header(MessageHeaderKey.DESTINATION)
-            err, transit_ep = self._find_endpoint(destination, reply)
-            if not transit_ep:
-                self.log_error(f"cannot send server-transit reply to '{destination}': {err}", reply)
-                self.received_msg_counter_pool.increment(
-                    category=self._stats_category(reply), counter_name=ReturnCode.COMM_ERROR
+    def _send_reply(self, reply: Message, endpoint: Endpoint, *, apply_filters=True) -> str:
+        # Authentication filters need the actual next hop. Server-job
+        # credentials are attached for the root server, never for a direct peer.
+        if self._server_job_needs_backbone(endpoint):
+            endpoint = self._find_server_job_backbone()
+            if endpoint:
+                reply.add_headers(
+                    {MessageHeaderKey.FROM_CELL: self.my_info.fqcn, MessageHeaderKey.TO_CELL: endpoint.name}
                 )
-                return ReturnCode.COMM_ERROR
-            endpoint = transit_ep
-            reply.add_headers({MessageHeaderKey.FROM_CELL: self.my_info.fqcn, MessageHeaderKey.TO_CELL: endpoint.name})
+        if apply_filters and endpoint:
+            reply = self._filter_outgoing_reply(reply)
+
+        err = ReturnCode.TARGET_UNREACHABLE
+        backbone_selected = endpoint and self._is_server_job and endpoint.name == FQCN.ROOT_SERVER
+        if endpoint and not backbone_selected and reply.get_header(MessageHeaderKey.SERVER_TRANSIT_REQUIRED, False):
+            destination = reply.get_header(MessageHeaderKey.DESTINATION)
+            err, endpoint = self._find_endpoint(destination, reply)
+            if endpoint:
+                reply.add_headers(
+                    {MessageHeaderKey.FROM_CELL: self.my_info.fqcn, MessageHeaderKey.TO_CELL: endpoint.name}
+                )
+        if not endpoint:
+            destination = reply.get_header(MessageHeaderKey.DESTINATION)
+            self.log_error(f"cannot route reply to '{destination}': {err}", reply)
+            self.received_msg_counter_pool.increment(
+                category=self._stats_category(reply), counter_name=ReturnCode.COMM_ERROR
+            )
+            return ReturnCode.COMM_ERROR
+
         self.logger.debug(f"{self.my_info.fqcn}: sending reply back to {endpoint.name}")
-        self.logger.debug(f"Reply message: {reply.headers}")
         err = self._send_to_endpoint(endpoint, reply)
         if err:
             self.log_error(f"error sending reply back to {endpoint.name}: {err}", reply)
