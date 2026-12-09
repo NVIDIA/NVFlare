@@ -187,20 +187,22 @@
   ],
   "presentation": {
     "renderer": "plot_audit_example.py",
-    "renderer_sha256": "9d4fbebf8cfbbd671cac0ef21a67d774e031afb4bad9166f9ab5cd520e00db29",
+    "renderer_sha256": "f2327ca5ac771c0febfcd3dbe13ae3e5e5d57fb8b082057cefedeec7ee13d35e",
     "verified_global_coordinates": 20,
     "visual_review": [
       "PNG",
       "rendered PDF"
     ],
     "accuracy_axis": "zoomed",
-    "line_semantics": "Observed numeric weights; no measurements at intermediate weights"
+    "line_semantics": "Observed numeric weights; no measurements at intermediate weights",
+    "verified_client_coordinates": 52,
+    "client_line_semantics": "Measured audits after completed rounds 1, 6, 11, ...; early stopping gives different training lengths and the last audit can precede training completion. Lines connect measurements only."
   },
   "artifacts_sha256": {
     "audit-example.csv": "6e24db31d49040f84e1a4655f3421c4e0f09b1baf78ab0565afe64547220a9af",
     "audit-strength-lines.png": "2478397e5e5e418fbd87de322adb8ad7c139afb39857b5ad55d7fe685fb35bdc",
     "audit-strength-lines.pdf": "b4c29fd316de61d19a363f032fde5f343dc21526b2677d65e15a0a2e02b2fe5b",
-    "audit-progress.png": "392e6745036fcece7a7676a8632c87cea2aa5632601c3734182d9c205bb0d703",
-    "audit-progress.pdf": "ee4d922e42974e32fa40a3940b1b24f2405a03fe4ec193be1bfe84d316a38454"
+    "audit-progress.png": "66b3a0338ce943d0faedbbe0c445fa534fcb0262971a541061912622ceeb3635",
+    "audit-progress.pdf": "24bb9d0274b37e3fc60a1b63bc6090d31ef13bfe2add304d4a1aa5d3d4af25b9"
   }
 }

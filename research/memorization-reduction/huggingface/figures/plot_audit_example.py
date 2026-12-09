@@ -96,8 +96,10 @@ def plot(rows, output):
 
 def plot_progress(rows, output):
     variants = variants_for(rows)
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4.6), sharey=True)
-    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.23, top=0.68 if len(variants) > 2 else 0.74, wspace=0.15)
+    final = {r["variant"]: r for r in rows if r["stage"] == "global_model"}
+    audit_rounds = sorted({int(r["round"]) + 1 for r in rows if r["stage"] == "client_task_result"})
+    fig, axes = plt.subplots(1, 2, figsize=(10, 5.5), sharey=True)
+    fig.subplots_adjust(left=0.08, right=0.98, bottom=0.36, top=0.73 if len(variants) > 2 else 0.79, wspace=0.15)
     for ax, attack in zip(axes, ("likelihood", "tra")):
         for variant, label, color in variants:
             for site, style in (("site-1", "-"), ("site-2", "--")):
@@ -120,6 +122,7 @@ def plot_progress(rows, output):
         ax.set_title(attack.upper() if attack == "tra" else "Likelihood")
         ax.set_ylim(0, 1.05)
         ax.set_xlabel("Completed rounds (scheduled client audits)")
+        ax.set_xticks(audit_rounds)
         ax.grid(alpha=0.2)
         ax.spines[["top", "right"]].set_visible(False)
     axes[0].set_ylabel("Secret membership nAUC")
@@ -134,9 +137,23 @@ def plot_progress(rows, output):
     )
     fig.text(
         0.08,
-        0.07,
+        0.23,
+        "Audits after rounds 1, 6, 11, ...; intervening rounds are intentionally not audited.",
+        fontsize=9,
+    )
+    fig.text(
+        0.08,
+        0.18,
+        "Early stopping can end training before the next audit; lines only connect measured points.",
+        fontsize=9,
+    )
+    completed = "; ".join(f"{label}: {final[name]['completed_rounds']}" for name, label, _ in variants)
+    fig.text(0.08, 0.13, "Rounds trained - " + completed, fontsize=9)
+    fig.text(
+        0.08,
+        0.06,
         "Each client: 5 development secret members / 100 nonmembers. Final audit uses separate records.",
-        fontsize=10,
+        fontsize=9,
     )
     save(fig, output)
 

@@ -181,6 +181,12 @@ observations; intermediate weights were not evaluated.
 
 ![Individual client membership-leakage trajectories](figures/audit-progress.png)
 
+Audits run after completed rounds **1, 6, 11, ...**, not every round. Early stopping
+ends training after three epochs without improved validation CE, so curves have
+different lengths. The last scheduled audit can precede training's end: weights
+2 and 4 trained for eight rounds but were last audited at round 6. All recorded
+client audit points are shown; lines only connect those measurements.
+
 Each client has only five development members and 100 nonmembers, so these curves
 are noisy diagnostics. Their first point is after one local epoch, not shared
 initialization. Final global audits use separate members.
