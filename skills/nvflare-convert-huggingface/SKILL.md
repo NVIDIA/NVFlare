@@ -73,7 +73,6 @@ Use `run_script()` only during the validation phase after loading `references/hu
    callbacks, checkpoint and PEFT settings, precision, local budget, distributed launcher, site/round counts,
    data location, and aggregation intent. Do not import or execute user training modules to discover them.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` before any Python command imports user, framework, NVFLARE, or declared dependencies. Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
-   Defer model and dataset availability checks to the maintained resolver during validation. Block validation if a required artifact cannot be resolved.
    For a separate optional path probe, report `optional_path_missing` and exit zero when the directory is absent.
 4. Select the recipe from FL intent. For explicit FedAvg, run `nvflare recipe
    show fedavg-pt --format json`, then immediately load
@@ -118,13 +117,14 @@ Use `run_script()` only during the validation phase after loading `references/hu
    ordering, `ArgumentParser(allow_abbrev=False)`, and strict `parse_args()`; do
    not use `parse_known_args()`.
 7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md`
-   and `references/huggingface-validation.md`. Follow the shared compile,
-   construction, simulation, and terminal-evidence ladder. Inspect export/package
-   evidence only for an exported final target;
-   inspect a local target's materialized evidence after its run. Apply only the
-   standard HF Trainer checks and stop at the first failed rung. Review and exercise
-   the maintained assets directly; do not inspect NVFLARE implementation source,
-   improvise Recipe API probes, or write one-off AST programs to re-prove them.
+   and `references/huggingface-validation.md`. Resolve required artifacts with the maintained
+   resolver before the first preflight or import that loads them. If resolution fails,
+   report that validation step as blocked. Follow the shared compile, construction,
+   simulation, and terminal-evidence ladder.
+   Inspect export/package evidence only for an exported final target. For a local
+   target, inspect materialized evidence after its run. Apply only the standard HF Trainer
+   checks and stop at the first failed rung. Exercise the maintained assets directly.
+   Do not inspect NVFLARE implementation source, improvise Recipe API probes, or write one-off AST programs to re-prove them.
 8. Report the recipe, source facts, parameter scope, data partition, changed
    files, validation status, and exact artifact paths. At a failed rung, report
    the check, redacted command, exit status if available, and partial artifacts.
