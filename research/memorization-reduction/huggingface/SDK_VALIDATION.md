@@ -26,9 +26,67 @@ production readiness. The context serialization regression verifies that the
 snapshot stays on the original task context. The simulator and GPU/Hugging Face
 workflows exercise ClientRunner baseline pairing.
 
+## Exploratory strength follow-up on H100 (December 8, 2026)
+
+The additional weights **0.5, 1 and 2** were tested at
+[`e1506caf4`](https://github.com/holgerroth/NVFlare/commit/e1506caf4720e872dd3fc4b778c6c0cac08ed5f7).
+They were chosen after the initial mixed-task 0/4 result was inspected, using the
+same seed and cohorts. Every additional outcome is retained in the
+[comparison](README.md#exploratory-strength-follow-up). This is development evidence
+on previously inspected test data, not a new confirmatory benchmark.
+
+The original 0/4 models, results, reference and all prepared assets were mounted
+read-only. No original model or reference was retrained. The prior acceptance
+receipt and file hashes were checked before execution and again at acceptance.
+Training, data generation, reference scoring, auditing, global validation/selection
+and final evaluation modules are byte-identical to `86070b69a`. The only changes
+to `client.py` and `job.py` allow the extra CLI values; their ASTs match after
+removing precisely that parser-choice change. Comparison retains every original
+assertion and metric calculation, adding an explicit variant selection. The entire
+`nvflare/` source tree is unchanged. Three local negative fixtures reject changes
+to the learning rate, client weight handling and coverage check.
+
+- **79 focused SDK/example tests passed on H100, zero CUDA skips**. Reference scores,
+  loss, all 76 parameter gradients and full/difference audit parity passed at
+  unchanged tolerances.
+- The three new runs contain **18 completed client audits, 52 intentional
+  schedule skips and three final global audits**, with no missing, duplicate or failed
+  reports. All **nine new simulator error logs are empty**; the six original measured
+  run logs were also rechecked. Each exported job contains its correct weight, both
+  filters with frequency five, nested auditor, global CE selection and 60-second probe timeout.
+- CPU-only verification independently recomputed membership aggregates and generated
+  field/record accuracy, checked all assets, source/imports, optimizer steps, initial
+  baselines and selected checkpoint tensors, and ran **24 actual-evidence rejection
+  checks** (eight per new weight). CE/token summaries retain the same evidence limits
+  described for the original pair. A second read of both verified batches matched
+  the combined **31-row CSV**, which labels each row's phase and source commit.
+- Each batch must independently satisfy exact source/configuration equality.
+  Cross-batch combination additionally requires the explicit code-compatibility proof,
+  identical non-weight settings, the same initial baseline, unchanged original final
+  reports/checkpoints and the same asset manifest. No source-mismatch waiver was added
+  to the walkthrough's normal comparison command.
+
+The run reused the exact prior container image and dependency freeze in a fresh
+Python 3.12 venv, installing source `e1506caf4` editable. PyTorch remains
+2.15.0 and Transformers 5.12.1. It used one H100 NVL, eight CPUs, 64 GiB host RAM
+and 4 GiB shared memory, with a 90-minute watchdog. The three extra workflows took
+**9.9 minutes**; the complete successful allocation took
+**11.7 minutes**, including setup, checks and CPU verification.
+Sampled whole-device memory peaked at **30,464 MiB**. The owned container
+was removed and the GPU released. These timings exclude preparing a new reference
+or rerunning the accepted 0/4 pair. The
+[receipt](figures/strength-followup/validation.json) retains each phase's synchronized
+timing, process-lifetime host RSS, allocated/reserved CUDA peaks, artifact hashes,
+source compatibility and the prior receipt identity. Sampling can miss short peaks.
+
+Both final and client-trajectory figures were inspected in PNG and rendered PDF.
+The default walkthrough remains 0/4; the optional five-value commands run all values
+fresh under one source revision. No general optimum, uncertainty estimate or DP
+guarantee is inferred from these five single-seed points.
+
 ## Mixed-dossier walkthrough on H100 (December 8, 2026)
 
-The current [walkthrough](README.md#run) was tested at
+The initial mixed-dossier [pair](README.md#run) was tested at
 [`86070b69a`](https://github.com/holgerroth/NVFlare/commit/86070b69af21ed04a99062caabcf275c12bd512d).
 It uses fresh synthetic five-field dossiers with the original benchmark's 99/1
 extraction/rare-secret structure, two clients and seed 29. The fixed CE-only/TRAP-4

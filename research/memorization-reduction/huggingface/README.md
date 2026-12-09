@@ -189,6 +189,70 @@ The settings were fixed before execution; final scores did not select them.
 [Trajectory PDF](figures/audit-progress.pdf). The CSV includes completed local and
 final audits; intentional schedule skips remain in the coverage records.
 
+## Exploratory strength follow-up
+
+After inspecting the initial 0/4 comparison, three additional weights—**0.5, 1 and
+2**—were run from the same pretrained initialization with the same frozen reference,
+seed 29, cohorts, optimizer, validation stopping and audit schedule. The 0/4 results
+above were reused unchanged. This is an exploratory follow-up on the same test data;
+it is not an independent confirmation or a recommendation to tune on final audits.
+All five outcomes are shown, and the default walkthrough remains the fixed 0/4 pair.
+
+| TRAP weight | Field accuracy | Whole-record accuracy | Likelihood nAUC | TRA nAUC | Selected / completed epochs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 (reused) | 99.60% | 97.98% | 0.8200 | 0.6390 | 4 / 7 |
+| 0.5 | 99.80% | 98.99% | 0.9790 | 0.8100 | 8 / 11 |
+| 1 | 99.49% | 97.47% | 0.5190 | 0.3960 | 13 / 16 |
+| 2 | 98.89% | 94.44% | 0.3160 | 0.1650 | 5 / 8 |
+| 4 (reused) | 98.48% | 92.42% | 0.1550 | 0.0490 | 5 / 8 |
+
+In this run, weight 1 reduced both leakage measures while losing 0.10 percentage
+points of field accuracy and 0.51 points of whole-record accuracy relative to
+CE-only training. Weights 2 and 4 reduced leakage further with larger accuracy
+costs. Weight 0.5 slightly improved extraction accuracy but **increased both
+leakage measures**. A nonzero TRAP weight alone does not establish a benefit;
+checkpoint selection also produced different training durations across these runs.
+
+![Exploratory comparison of five TRAP weights](figures/strength-followup/audit-example.png)
+
+[PDF](figures/strength-followup/audit-example.pdf) ·
+[All aggregate rows, including directional AUROC and source revisions](figures/strength-followup/audit-example.csv) ·
+[Client audit trajectories](figures/strength-followup/audit-progress.png) ·
+[Trajectory PDF](figures/strength-followup/audit-progress.pdf) ·
+[Acceptance and resource receipt](figures/strength-followup/validation.json)
+
+The three extra training/evaluation workflows took **9.9 minutes**
+on one H100 NVL with reused assets. Setup, GPU tests, parity, exports and CPU evidence
+verification brought the complete attempt to **11.7 minutes**;
+whole-device memory peaked at **30,464 MiB**.
+See [validation details](SDK_VALIDATION.md#exploratory-strength-follow-up-on-h100-december-8-2026).
+
+To reproduce all five values from one checkout, choose a fresh `RUN`, execute
+`prepare.py` and `validate.py` as above, then **replace the two-variant loop** with:
+
+```bash
+for spec in without-trap:0 trap-0p5:0.5 trap-1:1 trap-2:2 with-trap:4; do
+  variant="${spec%:*}"
+  weight="${spec#*:}"
+  CASE="$RUN/$variant"
+  python job.py --assets "$RUN/assets" --output "$CASE/federation" --trap-weight "$weight" --rounds "$EPOCHS" || exit 1
+  python check_coverage.py "$CASE/federation" || exit 1
+  python evaluate.py --assets "$RUN/assets" --federation "$CASE/federation" --output "$CASE/final" || exit 1
+done
+python compare.py --runs "$RUN" --output "$RUN/comparison" --weights 0 0.5 1 2 4
+```
+
+Use `EPOCHS=40` for the reported protocol. This fresh five-value reproduction also
+trains the 0/4 pair and prepares the reference; it takes longer than the three-run
+follow-up time quoted above. `compare.py` requires identical source and settings
+within a fresh comparison. The published follow-up separately verified its two
+source revisions before combining their accepted results; it does not disable
+that source check. Regenerate its figures from the published CSV with:
+
+```bash
+python figures/plot_audit_example.py --csv figures/strength-followup/audit-example.csv
+```
+
 ## Integrating the audit tools
 
 The input and output filters use the same schedule:
