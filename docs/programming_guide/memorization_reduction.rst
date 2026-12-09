@@ -155,7 +155,10 @@ The GB300 validation reran the complete two-client, two-round workflow at
 passed numerical parity, all four paired audits, coverage checking, job export
 and final global auditing; the later probe passed 65 focused tests and 24 CUDA
 regressions with zero skips. The mixed-task H100 walkthrough separately covers
-weights 0, 0.5, 1, 2 and 4 with validation-selected global checkpoints.
+weights 0, 0.5, 1, 2 and 4 with ten fixed rounds, standard ``FedAvgRecipe``,
+``IntimeModelSelector`` and persistence. Clients report validation CE for the
+incoming global model before local training; the selected checkpoint is audited
+separately from the last aggregate.
 These are bounded implementation/adoption checks, not production
 certification or replacements for the historical efficacy benchmark.
 

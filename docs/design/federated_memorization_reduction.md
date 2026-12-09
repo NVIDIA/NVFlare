@@ -311,7 +311,8 @@ global-checkpoint evaluation, and an expected site/round coverage checker. Its
 records numerical parity and measured memory/runtime scope for the actual SDK at
 `6270840c1`, plus a separate full probe at `28c5defc4`. The
 [H100 walkthrough measurements](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/huggingface/SDK_VALIDATION.md)
-cover the mixed-task example at `86070b69a` and `e1506caf4`. These bounded workloads
+cover the mixed-task example at `f3ff7d3aa` using standard FedAvg, model selection
+and persistence for ten fixed rounds. These bounded workloads
 do not establish capacity for arbitrary models or client concurrency.
 Operators must budget live trainer/reference/evaluation models, snapshots,
 materialized updates, activations/logits, optimizer state and temporary copies.
@@ -346,9 +347,10 @@ job export and a separate final global audit. The report binds exact source,
 inputs, checkpoints, evidence and successful terminal jobs, and distinguishes the
 later probe from the original matrix. GPU and CPU measurements retain their scopes.
 
-The mixed-task H100 walkthrough passed 75 focused tests at `86070b69a` and
-79 at `e1506caf4`, with zero CUDA skips. It exercised real two-client baseline
-pairing, numerical parity, scheduled audit coverage and final global evaluation.
+The mixed-task H100 walkthrough passed 87 focused tests at `f3ff7d3aa`, with zero
+CUDA skips. It exercised a two-round smoke and five ten-round workflows with real
+two-client baseline pairing, numerical parity, native checkpoint selection and
+persistence, scheduled audit coverage and final global evaluation.
 The context serialization regression verifies that the snapshot stays on the task
 context. Client API materialization tests cover the reused runtime paths.
 

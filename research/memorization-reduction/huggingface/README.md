@@ -12,10 +12,11 @@ TRAP has no differential-privacy guarantee. See the
 - **Python 3.12 and CUDA:** both clients share one visible GPU. Select it with
   `CUDA_VISIBLE_DEVICES`; scripts use logical `cuda:0`. This walkthrough has no
   CPU mode; the [tiny CPU example](../README.md#minimal-smoke-example) checks wiring.
-- **Budget:** the measured H100 NVL 0/4 workflow took **6.8 minutes**. Allow extra
-  time for installation/downloads. The five-weight validation peaked at **30,464 MiB** of device
-  memory. **Fit on 16/24 GB cards is unverified.** Allow memory headroom; these are
-  observations, not minimum requirements. [Measurement scope](SDK_VALIDATION.md#environment-and-resource-budget).
+- **Budget:** the measured H100 NVL five-weight workflow took **16.9 minutes**;
+  the two-round 0/4 smoke took **2.9 minutes**. Allow extra time for installation
+  and downloads. Sampled device memory peaked at **13,520 MiB** with two clients.
+  **Fit on 16/24 GB cards is unverified.** These are observations, not minimum
+  requirements. [Measurement scope](SDK_VALIDATION.md#environment-and-resource-budget).
 - **Reference data:** fictional records are generated for you. For your own task,
   reference training needs authorized, task-matched public data disjoint from
   private target training and evaluation cohorts, with a compatible model/tokenizer.
@@ -52,10 +53,12 @@ each variant, checks coverage, evaluates selected global checkpoints and draws
 comparison figures. It sets the fp32 CUDA flags for its children. A failing step
 stops the runner and preserves files; your shell and venv stay open.
 
-Each round trains one local epoch. The full run has a 40-epoch ceiling and stops
-after three validation epochs without improvement. Public validation CE selects
-the global checkpoint; initialization is eligible. A smoke truncates the same
-schedule. [Exact training protocol](SDK_VALIDATION.md#training-protocol).
+Each round trains one local epoch. The default runs **10 fixed rounds**, using
+standard `FedAvgRecipe` and `IntimeModelSelector` with `key_metric="ce"` and
+`key_metric_mode="min"`. Clients validate the incoming global model before training.
+The selector saves the best of those evaluated models; it excludes initialization
+and the last new aggregate. There is no custom controller or target early stopping.
+[Exact training protocol](SDK_VALIDATION.md#training-protocol).
 
 ## What success looks like
 
@@ -86,7 +89,7 @@ Under the directory passed to `--output`:
 | `comparison/audit-example.png` / `.pdf` | Selected global-model accuracy and leakage versus TRAP weight |
 | `comparison/audit-progress.png` / `.pdf` | Separate client audit trajectories |
 | `comparison/audit-example.csv` | Aggregate results, selected epochs and report/checkpoint identities |
-| `<variant>/federation/selected.pt`, `selection.json` | Selected global weights, epoch and validation CE |
+| `<variant>/federation/simulation/.../app_server/best_FL_global_model.pt` | Standard best global weights; selection metadata is in `metrics/metrics_summary.json` |
 | `<variant>/federation/simulation/.../memorization_audits/` | Client audit reports; final reports are under `<variant>/final/` |
 
 See the [full artifact inventory and coverage rules](SDK_VALIDATION.md#artifacts-and-evidence)
@@ -149,10 +152,11 @@ loss.backward()
 ## Measured H100 comparison
 
 These validation-selected **global models** were evaluated on one H100 NVL on
-December 8, 2026, using seed 29 and the same initialization, reference and cohorts.
-Weights 0/4 were fixed before execution; 0.5/1/2 were added after inspecting that
-pair. This is exploratory single-seed evidence on previously inspected cohorts,
-not independent confirmation or a general optimum. [Tested revisions and scope](SDK_VALIDATION.md#tested-scope).
+December 9, 2026, at `f3ff7d3aa`, using seed 29 and the same initialization,
+reference and cohorts. All five weights were fixed before this rerun. They came
+from earlier exploration on the same synthetic cohorts, so these are workflow
+validation results, not independent efficacy confirmation or a general optimum.
+[Tested revision and scope](SDK_VALIDATION.md#tested-scope).
 
 Membership attacks distinguish training records from nonmembers. **Likelihood**
 uses mean target completion-token log probability; **TRA (Target Reference Advantage)**
@@ -161,16 +165,17 @@ uses mean target-minus-reference log probability. **nAUC** is `2 * abs(AUROC - 0
 
 | TRAP weight | Field accuracy | Whole-record accuracy | Likelihood nAUC | TRA nAUC | Selected / completed epochs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 0 | 99.60% | 97.98% | 0.8200 | 0.6390 | 4 / 7 |
-| 0.5 | 99.80% | 98.99% | 0.9790 | 0.8100 | 8 / 11 |
-| 1 | 99.49% | 97.47% | 0.5190 | 0.3960 | 13 / 16 |
-| 2 | 98.89% | 94.44% | 0.3160 | 0.1650 | 5 / 8 |
-| 4 | 98.48% | 92.42% | 0.1550 | 0.0490 | 5 / 8 |
+| 0 | 99.60% | 97.98% | 0.8200 | 0.6390 | 4 / 10 |
+| 0.5 | 99.80% | 98.99% | 0.9790 | 0.8100 | 8 / 10 |
+| 1 | 98.99% | 94.95% | 0.5130 | 0.3520 | 8 / 10 |
+| 2 | 98.89% | 94.44% | 0.1710 | 0.1110 | 9 / 10 |
+| 4 | 98.48% | 94.95% | 0.1390 | 0.1040 | 9 / 10 |
 
-Weight 1 reduced both leakage measures with a small extraction-accuracy cost;
-2 and 4 reduced leakage further at a larger cost. **Weight 0.5 increased leakage**
-despite slightly better accuracy. Selected training durations also differ, so
-these results do not isolate the cause or identify a universally useful weight.
+Weights 1, 2 and 4 reduced both leakage measures with an extraction-accuracy
+cost. **Weight 0.5 increased leakage** despite slightly better accuracy.
+Whole-record accuracy is not monotonic in weight. All variants trained for ten
+rounds, but validation selected different checkpoints; one seed cannot establish
+a universally useful weight.
 
 ![Global accuracy and membership leakage versus TRAP weight](figures/audit-strength-lines.png)
 
@@ -181,11 +186,11 @@ observations; intermediate weights were not evaluated.
 
 ![Individual client membership-leakage trajectories](figures/audit-progress.png)
 
-Audits run after completed rounds **1, 6, 11, ...**, not every round. Early stopping
-ends training after three epochs without improved validation CE, so curves have
-different lengths. The last scheduled audit can precede training's end: weights
-2 and 4 trained for eight rounds but were last audited at round 6. All recorded
-client audit points are shown; lines only connect those measurements.
+Audits run after completed rounds **1, 6, 11, ...**, not every round. All five
+variants train for **ten fixed rounds**, so this run records
+audit points at rounds **1 and 6**. The last scheduled audit precedes training's
+end; rounds 7–10 are not additional audit measurements. All recorded client audit
+points are shown; lines only connect those measurements.
 
 Each client has only five development members and 100 nonmembers, so these curves
 are noisy diagnostics. Their first point is after one local epoch, not shared
@@ -195,7 +200,7 @@ initialization. Final global audits use separate members.
 ## Compare additional weights
 
 Start with the default 0/4 pair to see the workflow. For later exploration, weight
-1 was a milder tradeoff in this example; evaluate utility and leakage on your own
+1 is an intermediate setting in this example; evaluate utility and leakage on your own
 held-out cohorts rather than treating it as a universal recommendation.
 Reproduce all five measured settings with:
 
@@ -225,7 +230,7 @@ huggingface/
 ├── job.py                 # Build, simulate or export the Recipe
 ├── client.py              # Receive/train/send with the FLARE Client API
 ├── training.py            # Persistent optimizer and TRAP objective
-├── workflow.py            # Select the actual global model by validation CE
+├── run_artifacts.py       # Read standard checkpoints and selection metrics
 ├── hf_model.py            # Model, tokenizer, reference scorer and auditor
 ├── dossier_data.py        # Synthetic records, cohorts and utility metrics
 ├── check_coverage.py       # Check scheduled reports
@@ -239,7 +244,7 @@ huggingface/
 ## Adapt to your task
 
 Start with `dossier_data.py` for records/cohorts, `hf_model.py` for model/scoring,
-`training.py` for the objective and `workflow.py` for global selection. Keep final
+`training.py` for the objective and `job.py` for standard Recipe settings. Keep final
 audit data out of checkpoint selection. The [customization map and Trainer outline](SDK_VALIDATION.md#adapting-the-workflow)
 describe the remaining integration work; no tested Trainer/PEFT path is provided here.
 

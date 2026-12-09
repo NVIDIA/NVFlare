@@ -17,7 +17,7 @@ into federated fine-tuning with NVFlare.
 
 | Goal | Starting point |
 | --- | --- |
-| Try the full reference-preparation, TRAP-training and auditing workflow on a language model | Follow the [Hugging Face GPU walkthrough](huggingface/README.md#run). It compares training with and without TRAP on one CUDA GPU, using two clients, a 40-epoch ceiling with validation stopping, and fixed weights 0 and 4 (or two epochs for a smoke). It separates useful dossier extraction from rare-secret leakage, checks scheduled audit coverage, and plots validation-selected global models. |
+| Try the full reference-preparation, TRAP-training and auditing workflow on a language model | Follow the [Hugging Face GPU walkthrough](huggingface/README.md#run). It compares training with and without TRAP on one CUDA GPU, using two clients, ten fixed rounds with the standard NVFlare model selector, and fixed weights 0 and 4 (or two epochs for a smoke). It separates useful dossier extraction from rare-secret leakage, checks scheduled audit coverage, and plots validation-selected global models. |
 | Check the filter wiring without a GPU or model download | Run the optional [minimal CPU smoke example](#minimal-smoke-example) below. It is independent of the GPU workflow, not a prerequisite. |
 
 Both examples use the Client API for local training and `FedAvgRecipe` for model
