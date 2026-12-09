@@ -261,7 +261,9 @@ class CCManager(FLComponent):
             if client_name not in self.cc_enabled_sites:
                 return
             peer_ctx = fl_ctx.get_peer_context()
-            evidence = peer_ctx.get_prop(CC_INFO) if peer_ctx else None
+            if not isinstance(peer_ctx, FLContext):
+                raise NotAuthenticated("Missing or invalid CC peer context")
+            evidence = peer_ctx.get_prop(CC_INFO)
             if not isinstance(evidence, dict) or set(evidence) != {client_name}:
                 raise NotAuthenticated("CC evidence does not match the registering client")
             try:
