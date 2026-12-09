@@ -64,16 +64,16 @@ Use `run_script()` only during the validation phase after loading `references/hu
    data-location or partitioning contracts, which `conversion-common.md` owns.
    Load `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
-2. Inspect before editing with `nvflare agent inspect source <path> --format json`
-   plus direct source reading. Load `references/huggingface-detection.md` during
-   this phase. If inspect recommends `nvflare-orient` for unresolved Trainer
+2. Inspect before editing. Select the host CLI in `references/huggingface-detection.md`, then run
+   `nvflare agent inspect source <path> --format json` plus direct source reading.
+   If inspect recommends `nvflare-orient` for unresolved Trainer
    ownership or active Lightning/Hugging Face owners, stop before editing.
    Record Trainer settings, component references, data paths, and FL intent from the request, source, configs, and launcher.
    Use documented defaults where they apply. Do not import or execute user training modules during inspection.
    If a required decision remains unresolved, ask one focused question for the missing value or effective configuration.
    If no answer is available, report the blocker and stop the affected conversion.
-3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` before any Python command imports user, framework, NVFLARE, or declared dependencies. Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
-   For a separate optional path probe, report `optional_path_missing` and exit zero when the directory is absent.
+3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` before import preflight, recipe construction, export, or simulation. Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
+   For a separate optional path probe, report `optional_path_missing` and exit zero when the directory is absent. If dependency setup is blocked, use the detection reference's draft path.
 4. Select the recipe from FL intent. For explicit FedAvg, run `nvflare recipe
    show fedavg-pt --format json`, then immediately load
    `../nvflare-shared/references/pytorch-family-recipe-construction.md` and use

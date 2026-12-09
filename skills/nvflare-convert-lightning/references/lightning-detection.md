@@ -4,6 +4,24 @@ Use this reference to decide whether to apply the Lightning conversion pattern o
 hand off to another framework skill. It covers **how to use and when to override**
 `nvflare agent inspect source`, not a second copy of its detection rules.
 
+## Host CLI and Blocked Validation
+
+Use `nvflare` from the host-selected environment. If its launcher is absent from
+`PATH`, run `python -m nvflare.cli --version` with that environment's interpreter
+from a trusted directory outside the project. If it succeeds, use the same
+`python -m nvflare.cli` prefix and trusted directory for every NVFLARE command,
+including inspection and recipe discovery. Pass absolute input paths and use
+the same environment for validation.
+Include NVFLARE in the dependency review only when the interpreter reports that
+the package itself is missing. Report an installed CLI's launch or capability
+error and continue with direct static source reading if inspection is blocked.
+
+If required dependencies are missing and installation is blocked, generate the
+source changes that can be determined from static evidence as an unvalidated
+draft. Use the public recipe catalog if available and leave wiring that needs
+unconfirmed recipe capabilities pending. Report the dependency blocker and
+which import checks, construction, export, or simulation could not run.
+
 ## Default Evidence Source
 
 `nvflare agent inspect source <path> --format json` is the default detection
