@@ -324,6 +324,7 @@ class RxTask:
 
         self.stream_future = StreamFuture(self.sid, self.headers)
         self.stream_future.receiving_endpoint = message.get_prop(MessagePropKey.ENDPOINT)
+        self.stream_future.receiving_connection = message.get_prop(MessagePropKey.CONNECTION)
         self.stream_future.receiving_admin_grant = self.admin_transport_grant
         self.stream_future.reply_target_peer = self.reply_target_peer
         self.stream_future.set_size(self.size)

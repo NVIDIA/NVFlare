@@ -2882,3 +2882,83 @@ def test_fl_callback_keeps_its_public_surface():
         assert callable(getattr(FLCallback, name))
     assert issubclass(FLCallback, _FLCallbackBase)
     assert not issubclass(_StepSyncFLCallback, FLCallback)
+
+
+def test_fl_callback_next_round_budget_uses_global_step_after_early_stop_and_zero_steps():
+    callback = _make_callback()
+    callback.current_round = 0
+
+    trainer = SimpleNamespace(
+        max_epochs=1,
+        max_steps=5,
+        current_epoch=0,
+        global_step=2,
+        estimated_stepping_batches=5,
+        num_sanity_val_steps=2,
+        fit_loop=SimpleNamespace(
+            max_epochs=1,
+            epoch_loop=SimpleNamespace(max_steps=5),
+        ),
+    )
+
+    with patch("nvflare.app_opt.lightning.api.clear"):
+        callback.reset_state(trainer)
+        assert callback.max_steps_per_round == 5
+        assert callback.total_local_steps == 2
+        assert trainer.fit_loop.epoch_loop.max_steps == 7
+
+        # Simulate a subsequent 0-step round (global_step stays at 2): budget must stay at 7.
+        callback.current_round = 1
+        callback.reset_state(trainer)
+        assert callback.total_local_steps == 2
+        assert trainer.fit_loop.epoch_loop.max_steps == 7
+
+
+def test_fl_callback_next_round_budget_zero_steps_first_round():
+    callback = _make_callback()
+    callback.current_round = 0
+
+    trainer = SimpleNamespace(
+        max_epochs=1,
+        max_steps=5,
+        current_epoch=0,
+        global_step=0,
+        estimated_stepping_batches=5,
+        num_sanity_val_steps=2,
+        fit_loop=SimpleNamespace(
+            max_epochs=1,
+            epoch_loop=SimpleNamespace(max_steps=5),
+        ),
+    )
+
+    with patch("nvflare.app_opt.lightning.api.clear"):
+        callback.reset_state(trainer)
+        assert callback.max_steps_per_round == 5
+        assert callback.total_local_steps == 0
+        assert trainer.fit_loop.epoch_loop.max_steps == 5
+
+
+def test_fl_callback_fit_per_round_early_stop_caps_next_round_steps():
+    class _StopAfterTwoSteps(pl.Callback):
+        def __init__(self):
+            self.stopped = False
+
+        def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+            if not self.stopped and trainer.global_step >= 2:
+                trainer.should_stop = True
+                self.stopped = True
+
+    tasks = _train_tasks(2)
+    fake = _FakeFlare(tasks)
+    net = RecordingNet()
+    loader = _loader(6)
+
+    with _flare(fake):
+        trainer = _pl_trainer(max_steps=4, callbacks=[_StopAfterTwoSteps()])
+        lightning_patch(trainer)
+        for _ in range(2):
+            trainer.fit(net, train_dataloaders=loader)
+
+    # Round 0 stops after 2 steps; round 1 has budget 2 + 4 = 6 so executes at most 4 steps.
+    assert fake.steps() == [2, 4]
+    assert trainer.global_step == 6

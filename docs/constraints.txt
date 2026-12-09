@@ -1,4 +1,4 @@
-# Tested documentation environment: Linux x86_64, CPython 3.10 only.
+# Documentation environment: Linux x86_64, CPython 3.11 only.
 # Regenerate and validate in a fresh environment before updating these pins.
 absl-py==2.5.1
 aiohappyeyeballs==2.7.1

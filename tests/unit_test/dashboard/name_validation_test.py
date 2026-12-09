@@ -22,6 +22,7 @@ from nvflare.dashboard.application import blob, db
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE as NS
 from nvflare.dashboard.application.models import Client, Organization, Project, Role, User
 from nvflare.dashboard.application.store import Store
+from tests.dashboard_test_utils import KIT_PIN
 
 API = NS + "/api/v1"
 INVALID_CLIENT_NAMES = ["Test Holger Client", "site.example", "site/1", "site\n", "", None, 123, []]
@@ -270,7 +271,7 @@ def test_legacy_names_return_actionable_download_error(
         record_id = record.id
         download_count = record.download_count
         try:
-            response = client.post(API + f"/{resource}/{record_id}/blob", json={"pin": "1234"}, headers=auth_header)
+            response = client.post(API + f"/{resource}/{record_id}/blob", json={"pin": KIT_PIN}, headers=auth_header)
             assert_invalid(response, field)
             db.session.refresh(record)
             assert record.download_count == download_count

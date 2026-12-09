@@ -198,6 +198,7 @@ class InternalFLContextKey:
     VERIFIED_ADMIN_CERT = "verified_admin_cert"
     ADMIN_TRANSPORT_GRANT = "admin_transport_grant"
     ADMIN_UPLOAD_OWNER = "admin_upload_owner"
+    TRUSTED_AUX_ORIGIN = "trusted_aux_origin"
 
 
 class ClientRegSession:

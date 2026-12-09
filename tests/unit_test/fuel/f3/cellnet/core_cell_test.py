@@ -32,14 +32,19 @@ from nvflare.fuel.f3.cellnet.core_cell import (
 from nvflare.fuel.f3.cellnet.credential_manager import CredentialManager
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessagePropKey, MessageType, ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN, FqcnInfo
+from nvflare.fuel.f3.cellnet.identity import CellIdentityResolver
 from nvflare.fuel.f3.cellnet.registry import Registry
+from nvflare.fuel.f3.communicator import Communicator
 from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.mpm import MainProcessMonitor
+from nvflare.fuel.f3.sfm.conn_manager import ConnManager, HandshakeKeys
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL
+from nvflare.fuel.sec.authn import add_server_path_reply_authentication_headers
+from nvflare.private.defs import AUTH_CLIENT_NAME_FOR_SJ, CellMessageHeaderKeys
 
 
 def _cell(fqcn="site-1"):
@@ -52,6 +57,7 @@ def _cell(fqcn="site-1"):
     cell.agents = {}
     cell.ext_listeners = {}
     cell.ALL_CELLS = {}
+    cell.bb_int_connector = None
     return cell
 
 
@@ -224,6 +230,221 @@ def test_request_origin_is_checked_at_every_hop(channel, receiver, peer, origin,
         )
         if peer == "server" or peer == FQCN.get_parent(receiver):
             allowed = allowed and security == "mtls"
+    cell._process_received_msg(Endpoint(peer), connection, request)
+
+    if allowed:
+        cell._forward.assert_called_once()
+        cell._send_reply.assert_not_called()
+    else:
+        cell._forward.assert_not_called()
+        reply, target = cell._send_reply.call_args.args
+        assert target.name == peer
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.UNAUTHENTICATED
+        assert reply.get_header(MessageHeaderKey.DESTINATION) == peer
+
+
+def test_origin_rejection_frame_does_not_carry_server_job_credentials(clean_core_cells):
+    cell = _core_cell("server.job-a")
+    cell.add_outgoing_reply_filter(
+        "*",
+        "*",
+        add_server_path_reply_authentication_headers,
+        client_name=AUTH_CLIENT_NAME_FOR_SJ,
+        auth_token="test-token",
+        token_signature="test-signature",
+        ssid="test-session",
+    )
+    connector = SimpleNamespace(
+        handle="external-listener",
+        mode=Mode.PASSIVE,
+        params={"scheme": "stcp", "connection_security": "tls"},
+        driver=MagicMock(),
+    )
+    connection = MagicMock(connector=connector)
+    connection.get_conn_properties.return_value = {}
+    link = MagicMock(conn=connection)
+    peer = "server.job-b"
+    manager = cell.communicator.conn_manager
+    manager.update_endpoint(link, {HandshakeKeys.ENDPOINT_NAME: peer})
+    request = Message(
+        {
+            MessageHeaderKey.MSG_TYPE: MessageType.REQ,
+            MessageHeaderKey.CHANNEL: CellChannel.CLIENT_COMMAND,
+            MessageHeaderKey.TOPIC: "test",
+            MessageHeaderKey.ORIGIN: peer,
+            MessageHeaderKey.DESTINATION: cell.get_fqcn(),
+            MessageHeaderKey.REPLY_EXPECTED: True,
+            MessageHeaderKey.REQ_ID: "request-1",
+        }
+    )
+
+    cell._process_received_msg(manager.find_endpoint(peer), connection, request)
+
+    link.send_data.assert_called_once()
+    headers = link.send_data.call_args.args[2]
+    assert headers[MessageHeaderKey.RETURN_CODE] == ReturnCode.UNAUTHENTICATED
+    assert headers[MessageHeaderKey.DESTINATION] == peer
+    assert headers[MessageHeaderKey.REQ_ID] == ["request-1"]
+    for key in (
+        CellMessageHeaderKeys.CLIENT_NAME,
+        CellMessageHeaderKeys.TOKEN,
+        CellMessageHeaderKeys.TOKEN_SIGNATURE,
+        CellMessageHeaderKeys.SSID,
+    ):
+        assert key not in headers
+
+
+@pytest.mark.parametrize(
+    "mode,security,next_hop",
+    [
+        (Mode.PASSIVE, "mtls", "site-1.job-a"),
+        (Mode.PASSIVE, "tls", "server"),
+        (Mode.PASSIVE, "clear", "server"),
+        (Mode.ACTIVE, "mtls", "server"),
+    ],
+)
+@pytest.mark.parametrize("root_route", ["network", "in-process", "unavailable"])
+def test_server_job_routes_over_backbone_when_cached_peer_path_is_unverified(
+    mode, security, next_hop, root_route, caplog
+):
+    cell = _cell("server.job-a")
+    cell.agents["site-1.job-a"] = SimpleNamespace(endpoint=Endpoint("site-1.job-a"))
+    if root_route == "in-process":
+        cell.ALL_CELLS["server"] = object()
+    elif root_route == "network":
+        cell.agents["server"] = SimpleNamespace(endpoint=Endpoint("server"))
+        cell.bb_int_connector = SimpleNamespace(handle="backbone")
+    connector = SimpleNamespace(mode=mode, params={"scheme": "stcp", "connection_security": security})
+    cell.communicator = MagicMock()
+    cell.communicator.conn_manager.get_connections.return_value = [
+        SimpleNamespace(conn=SimpleNamespace(connector=connector))
+    ]
+    cell.communicator.conn_manager.has_connection_on_connector.return_value = root_route == "network"
+
+    error, endpoint = cell._find_endpoint("site-1.job-a", Message())
+
+    if root_route == "unavailable" and next_hop == "server":
+        assert error == ReturnCode.TARGET_UNREACHABLE
+        assert endpoint is None
+        assert "trusted backbone unavailable for server job traffic to site-1.job-a" in caplog.text
+    else:
+        assert not error
+        assert endpoint.name == next_hop
+
+
+@pytest.mark.parametrize("replacement", [None, "before-route", "before-send"])
+@pytest.mark.parametrize("route", ["backbone", "direct"])
+def test_server_job_sends_requests_only_on_trusted_connections(replacement, route):
+    cell = _cell("server.job-a")
+    cell.max_msg_size = 4096
+    cell.out_req_filter_reg = Registry()
+    cell.connector_manager = MagicMock()
+    cell.connector_manager.is_adhoc_allowed.return_value = False
+    cell.sent_msg_counter_pool = MagicMock()
+    cell.sent_msg_size_pool = MagicMock()
+    cell._record_traffic = MagicMock()
+    cell.bb_int_connector = SimpleNamespace(handle="configured-backbone")
+
+    manager = ConnManager.__new__(ConnManager)
+    manager.local_endpoint = Endpoint(cell.get_fqcn())
+    manager.sfm_endpoints = {}
+    manager.monitors = []
+    manager.identity_resolver = CellIdentityResolver(
+        local_fqcn=cell.get_fqcn(), prefix_identity_map={"site-1": "site-1"}
+    )
+    manager.send_frame_stats = MagicMock()
+    cell.communicator = Communicator.__new__(Communicator)
+    cell.communicator.conn_manager = manager
+
+    def link(handle, mode, security="tls"):
+        connector = SimpleNamespace(
+            handle=handle, mode=mode, params={"scheme": "stcp", "connection_security": security}, driver=MagicMock()
+        )
+        connection = MagicMock(connector=connector)
+        connection.get_conn_properties.return_value = {DriverParams.PEER_CN: "site-1"}
+        return MagicMock(conn=connection)
+
+    backbone = link("configured-backbone", Mode.ACTIVE)
+    unverified = link("external-listener", Mode.PASSIVE)
+    direct = link("external-listener", Mode.PASSIVE, "mtls" if route == "direct" else "tls")
+    target = "site-1.job-a"
+    root = FQCN.ROOT_SERVER
+    manager.update_endpoint(backbone, {HandshakeKeys.ENDPOINT_NAME: root})
+    manager.update_endpoint(direct, {HandshakeKeys.ENDPOINT_NAME: target})
+    cell.agents = {name: SimpleNamespace(endpoint=manager.find_endpoint(name)) for name in (root, target)}
+
+    def replace_connection():
+        name = target if route == "direct" else root
+        manager.update_endpoint(unverified, {HandshakeKeys.ENDPOINT_NAME: name})
+        assert manager.find_endpoint(name).state == EndpointState.READY
+
+    def add_job_credentials(message):
+        message.set_header(CellMessageHeaderKeys.TOKEN, "test-token")
+        message.set_header(CellMessageHeaderKeys.TOKEN_SIGNATURE, "test-signature")
+        if replacement == "before-send":
+            replace_connection()
+
+    if replacement == "before-route":
+        replace_connection()
+    cell.add_outgoing_request_filter("*", "*", add_job_credentials)
+    result = cell._send_to_targets("job-channel", "end-workflow", [target], Message({}, b"request"))
+
+    if not replacement or (route == "direct" and replacement == "before-route"):
+        assert result == {target: ""}
+        use_direct = route == "direct" and not replacement
+        used, unused = (direct, backbone) if use_direct else (backbone, direct)
+        used.send_data.assert_called_once()
+        unused.send_data.assert_not_called()
+        headers = used.send_data.call_args.args[2]
+        assert headers[MessageHeaderKey.TO_CELL] == (target if use_direct else root)
+        assert headers[CellMessageHeaderKeys.TOKEN] == "test-token"
+        assert headers[CellMessageHeaderKeys.TOKEN_SIGNATURE] == "test-signature"
+    else:
+        assert result == {target: ReturnCode.TARGET_UNREACHABLE}
+        backbone.send_data.assert_not_called()
+        direct.send_data.assert_not_called()
+    unverified.send_data.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "peer,mode,handle,security,allowed",
+    [
+        ("server.job-a", Mode.PASSIVE, "listener", "clear", False),
+        ("server.job-a", Mode.PASSIVE, "listener", "tls", False),
+        ("server", Mode.ACTIVE, "ad-hoc", "tls", False),
+        ("relay.site-1", Mode.ACTIVE, "ad-hoc", "clear", False),
+        ("server", Mode.ACTIVE, "backbone", "tls", True),
+        ("relay.site-1", Mode.ACTIVE, "parent", "clear", True),
+        ("server.job-a", Mode.PASSIVE, "listener", "mtls", True),
+    ],
+)
+def test_server_requests_require_mtls_or_configured_upstream_before_forwarding(peer, mode, handle, security, allowed):
+    cell = _cell("relay.site-1.job-b")
+    cell.received_msg_counter_pool = MagicMock()
+    cell.sent_msg_counter_pool = MagicMock()
+    cell.in_filter_reg = Registry()
+    cell.message_interceptor = None
+    cell.bb_ext_connector = SimpleNamespace(handle="backbone")
+    cell.bb_int_connector = SimpleNamespace(handle="parent")
+    cell._forward = MagicMock()
+    cell._send_reply = MagicMock()
+    cell._record_traffic = MagicMock()
+    request = Message(
+        {
+            MessageHeaderKey.MSG_TYPE: MessageType.REQ,
+            MessageHeaderKey.CHANNEL: STREAM_CHANNEL,
+            MessageHeaderKey.TOPIC: "data",
+            MessageHeaderKey.ORIGIN: "server.job-a",
+            MessageHeaderKey.DESTINATION: "relay.site-1.job-b.child",
+            MessageHeaderKey.REPLY_EXPECTED: True,
+            MessageHeaderKey.REQ_ID: "request-1",
+        }
+    )
+    connection = SimpleNamespace(
+        connector=SimpleNamespace(mode=mode, handle=handle, params={"scheme": "stcp", "connection_security": security}),
+        get_conn_properties=lambda: {},
+    )
+
     cell._process_received_msg(Endpoint(peer), connection, request)
 
     if allowed:
@@ -569,6 +790,71 @@ def test_send_reply_reports_comm_error_when_server_transit_path_is_unreachable()
 
     assert rc == ReturnCode.COMM_ERROR
     cell._send_to_endpoint.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "security,backbone_ready,apply_filters,next_hop",
+    [
+        ("tls", True, True, "server"),
+        ("tls", True, False, "server"),
+        ("tls", False, True, None),
+        ("mtls", True, True, "site-1.job-a"),
+    ],
+)
+def test_server_job_routes_certificate_replies_on_trusted_connections(
+    security, backbone_ready, apply_filters, next_hop
+):
+    cell = _cell("server.job-a")
+    cell.received_msg_counter_pool = MagicMock()
+    cell.communicator = MagicMock()
+    cell._send_to_endpoint = MagicMock(return_value="")
+    cell.bb_int_connector = SimpleNamespace(handle="configured-backbone")
+    cell.agents["server"] = SimpleNamespace(endpoint=Endpoint("server"))
+    cell.out_reply_filter_reg = Registry()
+    credentials = {
+        CellMessageHeaderKeys.CLIENT_NAME: AUTH_CLIENT_NAME_FOR_SJ,
+        CellMessageHeaderKeys.TOKEN: "test-job-token",
+        CellMessageHeaderKeys.TOKEN_SIGNATURE: "test-job-signature",
+        CellMessageHeaderKeys.SSID: "test-session",
+    }
+    cell.add_outgoing_reply_filter(
+        "*",
+        "*",
+        add_server_path_reply_authentication_headers,
+        client_name=credentials[CellMessageHeaderKeys.CLIENT_NAME],
+        auth_token=credentials[CellMessageHeaderKeys.TOKEN],
+        token_signature=credentials[CellMessageHeaderKeys.TOKEN_SIGNATURE],
+        ssid=credentials[CellMessageHeaderKeys.SSID],
+    )
+    connector = SimpleNamespace(mode=Mode.PASSIVE, params={"scheme": "stcp", "connection_security": security})
+    cell.communicator.conn_manager.get_connections.return_value = [
+        SimpleNamespace(conn=SimpleNamespace(connector=connector))
+    ]
+    cell.communicator.conn_manager.has_connection_on_connector.return_value = backbone_ready
+    peer = Endpoint("site-1.job-a")
+    reply = Message(
+        headers={
+            MessageHeaderKey.ORIGIN: cell.get_fqcn(),
+            MessageHeaderKey.DESTINATION: peer.name,
+            MessageHeaderKey.TO_CELL: peer.name,
+            MessageHeaderKey.MSG_TYPE: MessageType.REPLY,
+        }
+    )
+
+    result = cell._send_reply(reply, peer, apply_filters=apply_filters)
+
+    if next_hop:
+        assert result == ""
+        assert cell._send_to_endpoint.call_args.args[0].name == next_hop
+        assert reply.get_header(MessageHeaderKey.TO_CELL) == next_hop
+        assert reply.get_header(MessageHeaderKey.DESTINATION) == peer.name
+        if next_hop == "server" and apply_filters:
+            assert {key: reply.get_header(key) for key in credentials} == credentials
+        else:
+            assert all(reply.get_header(key) is None for key in credentials)
+    else:
+        assert result == ReturnCode.COMM_ERROR
+        cell._send_to_endpoint.assert_not_called()
 
 
 def test_server_transit_request_does_not_advertise_ad_hoc_connector():
