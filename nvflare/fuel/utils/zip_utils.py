@@ -176,6 +176,7 @@ def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str):
         raise NotADirectoryError(f'"{output_dir_name}" is not a valid directory')
 
     with ZipFile(io.BytesIO(zip_data), "r") as z:
+        _validate_zip_entries(z, output_dir_name)
         z.extractall(output_dir_name)
 
 

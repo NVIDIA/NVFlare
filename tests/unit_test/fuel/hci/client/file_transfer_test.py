@@ -123,3 +123,61 @@ def test_pull_folder_keeps_preexisting_results_when_transfer_fails(transfer):
     assert module.pull_folder(["download_job", "job-1"], ctx) == failure
     assert previous_result.read_text() == "complete"
     assert list(download_dir.iterdir()) == [earlier]
+
+
+@pytest.fixture
+def download_sentinel(transfer):
+    _, download_dir = transfer
+    sentinel = download_dir.parent / "existing.txt"
+    sentinel.write_text("original")
+    return sentinel
+
+
+def _link_test_directory(link, target):
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("directory symlinks require additional privileges on this Windows host")
+        raise
+
+
+@pytest.mark.parametrize("kind", ["parent-component", "absolute", "linked-parent"])
+def test_pull_binary_rejects_nonlocal_paths_before_request(transfer, download_sentinel, kind):
+    module, download_dir = transfer
+    ctx = Mock()
+    if kind == "parent-component":
+        name = "output/../labels.txt"
+    elif kind == "absolute":
+        name = str(download_sentinel.resolve())
+    else:
+        staging = download_dir / "job-1__tx-1"
+        staging.mkdir()
+        _link_test_directory(staging / "linked", download_sentinel.parent)
+        name = "linked/existing.txt"
+
+    result = module.pull_binary_file(_pull_args(name=name), ctx)
+
+    assert result[ProtoKey.STATUS] == APIStatus.ERROR_RUNTIME
+    ctx.set_requester.assert_not_called()
+    ctx.get_api.return_value.server_execute.assert_not_called()
+    assert download_sentinel.read_text() == "original"
+
+
+@pytest.mark.parametrize("linked", [False, True], ids=["absolute", "linked-parent"])
+def test_pull_folder_rejects_outside_destination_before_request(transfer, download_sentinel, linked):
+    module, download_dir = transfer
+    ctx = _folder_context(files=(("result.txt", "ref-1"),))
+    if linked:
+        _link_test_directory(download_dir / "linked", download_sentinel.parent)
+        destination = "linked/target"
+    else:
+        destination = str(download_sentinel.parent.resolve() / "target")
+
+    result = module.pull_folder(["download_job", "job-1", destination], ctx)
+
+    assert result[ProtoKey.STATUS] == APIStatus.ERROR_SYNTAX
+    ctx.get_api.return_value.server_execute.assert_not_called()
+    ctx.get_api.return_value.do_command.assert_not_called()
+    assert download_sentinel.read_text() == "original"
+    assert not (download_sentinel.parent / "target").exists()
