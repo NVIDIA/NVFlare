@@ -84,6 +84,14 @@ The default walkthrough remains 0/4; the optional five-value commands run all va
 fresh under one source revision. No general optimum, uncertainty estimate or DP
 guarantee is inferred from these five single-seed points.
 
+The README now presents the same accepted global results as connected line plots
+of accuracy and both membership attacks against numeric TRAP weight. This later
+change affects presentation only: training, evaluation, aggregate values and the
+original acceptance receipt are unchanged. The original figures remain preserved;
+the [line-plot provenance](figures/strength-followup/line-plot-provenance.json) records
+the input CSV, renderer and new PNG/PDF hashes. Both new formats were visually
+inspected, and each plotted coordinate was checked against the accepted CSV.
+
 ## Mixed-dossier walkthrough on H100 (December 8, 2026)
 
 The initial mixed-dossier [pair](README.md#run) was tested at

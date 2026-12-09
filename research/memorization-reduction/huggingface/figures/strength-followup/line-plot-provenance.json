@@ -1,0 +1,31 @@
+{
+  "scope": "Presentation-only line plots from independently accepted aggregate results; no new training or evaluation",
+  "tested_commit": "e1506caf4720e872dd3fc4b778c6c0cac08ed5f7",
+  "source_csv": "audit-example.csv",
+  "source_csv_sha256": "6e24db31d49040f84e1a4655f3421c4e0f09b1baf78ab0565afe64547220a9af",
+  "accepted_receipt": "validation.json",
+  "accepted_receipt_sha256": "6a6912200af680eb15d96853854ed5ff654f78d9a8de31f6d668960a9af3e3aa",
+  "renderer": "../plot_audit_example.py",
+  "renderer_sha256": "9d4fbebf8cfbbd671cac0ef21a67d774e031afb4bad9166f9ab5cd520e00db29",
+  "global_models": 5,
+  "plotted_coordinates_verified": 20,
+  "x_values": [
+    0.0,
+    0.5,
+    1.0,
+    2.0,
+    4.0
+  ],
+  "accuracy_display": "percent; zoomed axis",
+  "line_semantics": "Connect observations only; intermediate weights unmeasured",
+  "artifacts_sha256": {
+    "audit-strength-lines.png": "2478397e5e5e418fbd87de322adb8ad7c139afb39857b5ad55d7fe685fb35bdc",
+    "audit-strength-lines.pdf": "b4c29fd316de61d19a363f032fde5f343dc21526b2677d65e15a0a2e02b2fe5b"
+  },
+  "original_artifacts_and_receipts_unchanged": true,
+  "training_evaluation_and_comparison_source_unchanged": true,
+  "visual_review": [
+    "PNG",
+    "rendered PDF"
+  ]
+}

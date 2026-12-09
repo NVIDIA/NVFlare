@@ -212,14 +212,24 @@ CE-only training. Weights 2 and 4 reduced leakage further with larger accuracy
 costs. Weight 0.5 slightly improved extraction accuracy but **increased both
 leakage measures**. A nonzero TRAP weight alone does not establish a benefit;
 checkpoint selection also produced different training durations across these runs.
+For weight 0.5, TRA AUROC rose from 0.8195 to 0.9050, so the increase is present
+before converting to nAUC. Its selected checkpoint is epoch 8, versus epoch 4
+for CE-only. This single-seed comparison cannot isolate whether the weak penalty,
+longer training or sampling variation explains the increase.
 
-![Exploratory comparison of five TRAP weights](figures/strength-followup/audit-example.png)
+![Global accuracy and membership leakage versus TRAP weight](figures/strength-followup/audit-strength-lines.png)
 
-[PDF](figures/strength-followup/audit-example.pdf) ·
+[PDF](figures/strength-followup/audit-strength-lines.pdf) ·
 [All aggregate rows, including directional AUROC and source revisions](figures/strength-followup/audit-example.csv) ·
 [Client audit trajectories](figures/strength-followup/audit-progress.png) ·
 [Trajectory PDF](figures/strength-followup/audit-progress.pdf) ·
 [Acceptance and resource receipt](figures/strength-followup/validation.json)
+
+Both panels show the validation-selected **global models**. Markers show evaluated
+weights at their numeric spacing; connecting lines are guides, not measurements
+at intermediate weights. The accuracy axis is zoomed to show the utility cost.
+The [figure provenance](figures/strength-followup/line-plot-provenance.json) binds
+this presentation to the unchanged accepted CSV and original receipt.
 
 The three extra training/evaluation workflows took **9.9 minutes**
 on one H100 NVL with reused assets. Setup, GPU tests, parity, exports and CPU evidence
@@ -247,10 +257,10 @@ trains the 0/4 pair and prepares the reference; it takes longer than the three-r
 follow-up time quoted above. `compare.py` requires identical source and settings
 within a fresh comparison. The published follow-up separately verified its two
 source revisions before combining their accepted results; it does not disable
-that source check. Regenerate its figures from the published CSV with:
+that source check. Regenerate the line comparison from the published CSV with:
 
 ```bash
-python figures/plot_audit_example.py --csv figures/strength-followup/audit-example.csv
+python figures/plot_audit_example.py --csv figures/strength-followup/audit-example.csv --strength-lines
 ```
 
 ## Integrating the audit tools
