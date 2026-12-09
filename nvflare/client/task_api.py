@@ -84,8 +84,10 @@ def read_trainer_result(store, identity):
     return ArtifactReference.from_dict(record["artifact"])
 
 
-def drain_trainer_analytics(store, identity, on_log):
-    for path in sorted(Path(store.attempt_dir(identity)).glob(_LOG_GLOB)):
+def drain_trainer_analytics(store, identity, on_log, check_cancelled, *, max_records=None):
+    paths = sorted(Path(store.attempt_dir(identity)).glob(_LOG_GLOB))
+    for path in paths[:max_records]:
+        check_cancelled()
         with _open_regular(str(path)) as stream:
             on_log(fobs.load(stream))
         path.unlink()

@@ -279,10 +279,12 @@ settlement steps. Job-long trainers can keep the same state in memory.
 
 Metrics flow to the CJ over the [worker Cell session](task_worker_cellnet_session.md).
 An external trainer writes metrics to individual attempt-local files that the
-worker forwards and removes during the run. The worker waits up to 30 seconds for
-the CJ to acknowledge a metric request. Worker logs are replayed through CJ
-logging after settlement, bounded to 1 MiB and 4,096 lines. The complete file
-remains available for diagnosis.
+worker forwards and removes during the run. The worker checks for cancellation
+between metric requests, including when it flushes the remaining files after
+the trainer group exits. An in-flight metric request can wait up to 30 seconds
+for the CJ to acknowledge it. Worker logs are replayed through CJ logging after
+settlement, bounded to 1 MiB and 4,096 lines. The complete file remains available
+for diagnosis.
 
 ### Site policy
 

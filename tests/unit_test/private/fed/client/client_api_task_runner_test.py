@@ -19,17 +19,21 @@ from unittest.mock import Mock
 import pytest
 
 from nvflare.apis.signal import Signal
+from nvflare.fuel.utils import fobs
 from nvflare.private.fed.client import client_api_task_runner as task_runner
 from tests.timing_utils import ManualClock
 
 
 @pytest.fixture
-def external_trainer(monkeypatch):
+def external_trainer(monkeypatch, tmp_path):
     process = Mock(pid=12345)
     process.poll.return_value = None
     executor = Mock()
     executor._build_backend_context.return_value = SimpleNamespace(launch_timeout=1.0, stop_grace_period=2.0)
-    runner = task_runner._ExternalClientAPITaskRunner(executor, Mock(), Mock(), (), Mock())
+    store = Mock()
+    store.attempt_dir.return_value = tmp_path
+    on_log = Mock()
+    runner = task_runner._ExternalClientAPITaskRunner(executor, store, Mock(), (), on_log)
     clock = ManualClock()
 
     def tick(seconds):
@@ -59,8 +63,6 @@ def external_trainer(monkeypatch):
     monkeypatch.setattr(task_runner, "popen_in_new_session", spawn)
     progress = Mock(return_value=None)
     monkeypatch.setattr(task_runner, "_read_progress", progress)
-    drain = Mock()
-    monkeypatch.setattr(task_runner, "drain_trainer_analytics", drain)
     group_alive = Mock(return_value=True)
     terminate = Mock()
     monkeypatch.setattr(runner, "_process_group_alive", group_alive)
@@ -73,7 +75,7 @@ def external_trainer(monkeypatch):
         progress=progress,
         group_alive=group_alive,
         terminate=terminate,
-        drain=drain,
+        on_log=on_log,
         handlers=handlers,
     )
 
@@ -101,6 +103,63 @@ def test_cancel_stops_the_launched_trainer_group(external_trainer, source):
     assert owned.process is trainer.process and owned.pgid == trainer.process.pid
     assert grace == 2.0
     trainer.process.stdout.close.assert_called_once()
+
+
+@pytest.fixture
+def queued_metrics(tmp_path):
+    paths = [tmp_path / f"trainer_analytics_{i}.fobs" for i in range(3)]
+    for value, path in reversed(list(enumerate(paths))):
+        path.write_bytes(fobs.dumps(value))
+    return paths
+
+
+@pytest.mark.parametrize("trainer_running", [True, False])
+def test_sigterm_during_analytics_skips_remaining_requests(external_trainer, queued_metrics, trainer_running):
+    trainer = external_trainer
+    if not trainer_running:
+        trainer.process.poll.return_value = 0
+        trainer.group_alive.return_value = False
+
+    def cancel_on_first_request(metric):
+        assert metric == 0
+        assert trainer.terminate.called is not trainer_running
+        assert trainer.handlers.call_count == 2  # Worker cancellation handlers still installed.
+        sigterm_handler = trainer.handlers.call_args_list[0].args[1]
+        sigterm_handler(signal.SIGTERM, None)
+
+    trainer.on_log.side_effect = cancel_on_first_request
+
+    with pytest.raises(RuntimeError, match="external task trainer was cancelled"):
+        trainer.run()
+
+    trainer.on_log.assert_called_once_with(0)
+    assert not queued_metrics[0].exists()
+    assert all(path.exists() for path in queued_metrics[1:])
+    trainer.terminate.assert_called_once()
+
+
+def test_trainer_exit_is_checked_between_analytics_requests(external_trainer, queued_metrics):
+    trainer = external_trainer
+    trainer.process.poll.side_effect = [None, 3]
+    trainer.progress.return_value = 1000.0
+
+    with pytest.raises(RuntimeError, match=r"trainer group failed \(exit code 3\)"):
+        trainer.run()
+
+    trainer.on_log.assert_called_once_with(0)
+    assert all(path.exists() for path in queued_metrics[1:])
+    trainer.terminate.assert_called_once()
+
+
+def test_successful_trainer_flushes_remaining_analytics(external_trainer, queued_metrics):
+    trainer = external_trainer
+    trainer.process.poll.side_effect = [None, 0]
+    trainer.group_alive.return_value = False
+
+    trainer.run()
+
+    assert [call.args[0] for call in trainer.on_log.call_args_list] == [0, 1, 2]
+    assert all(not path.exists() for path in queued_metrics)
 
 
 def test_trainer_nonzero_exit_fails_after_initialization(external_trainer):

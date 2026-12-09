@@ -346,6 +346,10 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
             nonlocal cancelled
             cancelled = True
 
+        def check_cancelled():
+            if cancelled or abort_signal.triggered:
+                raise RuntimeError("external task trainer was cancelled")
+
         handlers = {}
         trainer = TrainerProcess()
         log_thread = None
@@ -353,51 +357,56 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
             if threading.current_thread() is threading.main_thread():
                 for signum in (signal.SIGTERM, signal.SIGINT):
                     handlers[signum] = signal.signal(signum, cancel)
-            process = popen_in_new_session(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=app_dir, env=env)
-            trainer.process, trainer.pgid = process, process.pid
-            log_thread = threading.Thread(target=log_subprocess_output, args=(process, self.logger), daemon=True)
-            log_thread.start()
-            deadline = None
-            if self._context.launch_timeout is not None:
-                deadline = time.monotonic() + self._context.launch_timeout
-            exit_deadline = None
-            while True:
-                if cancelled or abort_signal.triggered:
-                    raise RuntimeError("external task trainer was cancelled")
-                return_code = process.poll()
-                if return_code is not None:
-                    if return_code:
-                        raise RuntimeError(f"external task trainer group failed (exit code {return_code})")
-                    if not self._process_group_alive(trainer):
-                        break
-                    # The multiprocessing resource tracker may exit just after
-                    # torchrun reaps the ranks and returns.
-                    now = time.monotonic()
-                    if exit_deadline is None:
-                        exit_deadline = now + 5.0
-                    if now >= exit_deadline:
-                        # The launcher succeeded. The cleanup below settles any remaining helpers.
-                        break
-                elif deadline is not None:
-                    if _read_progress(self._store, self._identity, "result_wait_started.json") is not None:
-                        deadline = None
-                    elif time.monotonic() >= deadline:
-                        raise TimeoutError("external task trainer did not initialize before launch_timeout")
-                drain_trainer_analytics(self._store, self._identity, self._on_log)
-                time.sleep(0.1)
-        finally:
             try:
+                process = popen_in_new_session(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=app_dir, env=env
+                )
+                trainer.process, trainer.pgid = process, process.pid
+                log_thread = threading.Thread(target=log_subprocess_output, args=(process, self.logger), daemon=True)
+                log_thread.start()
+                self._wait_for_trainer(trainer, check_cancelled)
+            finally:
                 if trainer.process is not None:
                     self._terminate_process_tree(trainer, self._context.stop_grace_period)
                 if log_thread is not None:
                     log_thread.join(timeout=2.0)
                     if not log_thread.is_alive():
                         trainer.process.stdout.close()
-            finally:
-                for signum, handler in handlers.items():
-                    signal.signal(signum, handler)
-        if cancelled or abort_signal.triggered:
-            raise RuntimeError("external task trainer was cancelled")
-        if self._process_group_alive(trainer):
-            raise RuntimeError("external task trainer group did not exit after cleanup")
-        drain_trainer_analytics(self._store, self._identity, self._on_log)
+            check_cancelled()
+            if self._process_group_alive(trainer):
+                raise RuntimeError("external task trainer group did not exit after cleanup")
+            drain_trainer_analytics(self._store, self._identity, self._on_log, check_cancelled)
+            check_cancelled()
+        finally:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+
+    def _wait_for_trainer(self, trainer, check_cancelled):
+        deadline = None
+        if self._context.launch_timeout is not None:
+            deadline = time.monotonic() + self._context.launch_timeout
+        exit_deadline = None
+        while True:
+            check_cancelled()
+            return_code = trainer.process.poll()
+            if return_code is not None:
+                if return_code:
+                    raise RuntimeError(f"external task trainer group failed (exit code {return_code})")
+                if not self._process_group_alive(trainer):
+                    return
+                # The multiprocessing resource tracker may exit just after
+                # torchrun reaps the ranks and returns.
+                now = time.monotonic()
+                if exit_deadline is None:
+                    exit_deadline = now + 5.0
+                if now >= exit_deadline:
+                    # The launcher succeeded. The caller settles remaining helpers.
+                    return
+            elif deadline is not None:
+                if _read_progress(self._store, self._identity, "result_wait_started.json") is not None:
+                    deadline = None
+                elif time.monotonic() >= deadline:
+                    raise TimeoutError("external task trainer did not initialize before launch_timeout")
+            # A metric waits for a Client Job reply. Poll the trainer between requests.
+            drain_trainer_analytics(self._store, self._identity, self._on_log, check_cancelled, max_records=1)
+            time.sleep(0.1)
