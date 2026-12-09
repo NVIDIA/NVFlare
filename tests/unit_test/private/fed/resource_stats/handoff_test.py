@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import os
 from unittest.mock import Mock
 
 import pytest
 
 from nvflare.private.fed.resource_stats import handoff as module
+from tests.timing_utils import ManualClock
 
 _GENERATION = "test-launch"
 _HANDOFF_FILE = f"terminal_handoff.{_GENERATION}.json"
@@ -65,6 +67,40 @@ def test_reader_contains_plain_decoder_value_error(make_handoff, tmp_path, monke
     assert module.read_terminal_handoff(tmp_path, expected_generation=_GENERATION) is None
     decoder.assert_called_once()
     assert decoder.call_args.args[0] == payload
+
+
+@pytest.mark.parametrize(
+    "error,ready_at,elapsed",
+    [(errno.EAGAIN, 0.145, 0.15), (errno.EWOULDBLOCK, 1.0, 0.25), (errno.EACCES, 1.0, 0.0)],
+    ids=["recall-clears", "recall-times-out", "permanent-error"],
+)
+def test_reader_retries_only_transient_handoff_opens(make_handoff, tmp_path, monkeypatch, error, ready_at, elapsed):
+    handoff = make_handoff(complete=True)
+    module.write_terminal_handoff(tmp_path, handoff, launch_generation=_GENERATION)
+    clock = ManualClock(now=0)
+    clock.sleep = clock.advance
+    open_file = os.open
+    directory_fds = []
+
+    def open_with_recall(filename, flags, *args, **kwargs):
+        if filename == _HANDOFF_FILE:
+            assert flags & os.O_NONBLOCK
+            assert flags & os.O_NOFOLLOW
+            directory_fds.append(kwargs["dir_fd"])
+            assert len(directory_fds) < 100, "handoff retries did not stop"
+            if clock.monotonic() < ready_at:
+                raise OSError(error, "simulated handoff open failure")
+        return open_file(filename, flags, *args, **kwargs)
+
+    monkeypatch.setattr(module, "time", clock, raising=False)
+    monkeypatch.setattr(os, "open", open_with_recall)
+    expected = {**handoff, "launch_generation": _GENERATION} if ready_at <= elapsed else None
+    assert module.read_terminal_handoff(tmp_path, expected_generation=_GENERATION) == expected
+    assert clock.monotonic() == pytest.approx(elapsed)
+    assert len(set(directory_fds)) == 1
+    with pytest.raises(OSError) as exc:
+        os.fstat(directory_fds[0])
+    assert exc.value.errno == errno.EBADF
 
 
 def test_writer_rejects_run_directory_symlink_without_outside_writes(make_handoff, tmp_path):

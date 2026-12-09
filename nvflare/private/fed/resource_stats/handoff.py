@@ -21,10 +21,12 @@ bounded regular-file reads prevent file symlinks from redirecting parent I/O.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
 import stat
+import time
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
@@ -33,6 +35,8 @@ from typing import Any, Optional
 from .measurements import canonical_json_bytes
 
 MAX_TERMINAL_HANDOFF_BYTES = 1024 * 1024
+_OPEN_RETRY_TIMEOUT = 0.25
+_OPEN_RETRY_INTERVAL = 0.01
 
 LAUNCH_GENERATION_OPTION = "resource_launch_generation"
 SERVER_HANDOFF_GENERATION = "server_resource_launch_generation"
@@ -166,7 +170,22 @@ def read_terminal_handoff(run_dir: str | Path, *, expected_generation: str) -> O
         flags |= getattr(os, "O_CLOEXEC", 0)
         flags |= getattr(os, "O_NONBLOCK", 0)
         flags |= getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(filename, flags, dir_fd=directory_fd)
+        # NFS can reject a nonblocking open while recalling a write delegation.
+        retry_deadline = None
+        while True:
+            try:
+                fd = os.open(filename, flags, dir_fd=directory_fd)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EAGAIN, errno.EWOULDBLOCK):
+                    raise
+                now = time.monotonic()
+                if retry_deadline is None:
+                    retry_deadline = now + _OPEN_RETRY_TIMEOUT
+                remaining = retry_deadline - now
+                if remaining <= 0:
+                    raise
+                time.sleep(min(_OPEN_RETRY_INTERVAL, remaining))
         file_stat = os.fstat(fd)
         if not stat.S_ISREG(file_stat.st_mode) or file_stat.st_size > MAX_TERMINAL_HANDOFF_BYTES:
             return None
