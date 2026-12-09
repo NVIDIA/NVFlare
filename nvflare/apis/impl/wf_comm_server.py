@@ -1531,7 +1531,7 @@ class WFCommServer(FLComponent, WFCommSpec):
             if ct is not None:
                 if ct.result_received_time is not None:
                     continue
-                if simulator_broadcast and ct.props.get(_CLIENT_TASK_RESULT_RECEIVED):
+                if failed and ct.props.get(_CLIENT_TASK_RESULT_RECEIVED):
                     return None  # The server is still processing this result.
 
             # either we have not sent the task to this client or we have not received response

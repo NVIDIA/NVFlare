@@ -797,22 +797,30 @@ def test_simulator_monitor_retires_only_the_unreachable_broadcast(monkeypatch):
     assert wf.get_num_standing_tasks() == 0
 
 
-def test_simulator_monitor_keeps_claimed_result_until_filtering_finishes(monkeypatch):
+@pytest.mark.parametrize("dispatch", ["broadcast", "send", "relay"])
+def test_simulator_monitor_keeps_claimed_result_until_filtering_finishes(monkeypatch, dispatch):
     clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
     wf = _make_wf_comm(clients, dead_names=[], min_sites=1)
     fl_ctx = wf._engine.new_context()
     wf._simulate_mode = True
     task = Task("train", Shareable(), result_received_cb=Mock())
-    wf.broadcast(task, fl_ctx, min_responses=2)
+    if dispatch == "broadcast":
+        wf.broadcast(task, fl_ctx, min_responses=2)
+        replying_clients = list(reversed(clients))
+    else:
+        getattr(wf, dispatch)(task, fl_ctx, targets=["site-1"])
+        replying_clients = clients[:1]
+
     submissions = []
-    for client in reversed(clients):
+    for client in replying_clients:
         name, task_id, data = wf.process_task_request(client, fl_ctx)
         assert name == task.name
         reply = Shareable()
         reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
         submissions.append((client, name, task_id, reply, fl_ctx))
-    received, filtering = submissions
-    wf.process_submission(*received)
+    filtering = submissions[-1]
+    for received in submissions[:-1]:
+        wf.process_submission(*received)
     assert wf.claim_submission(*filtering)
     assert task.last_client_task_map["site-1"].result_received_time is None
 
@@ -825,11 +833,11 @@ def test_simulator_monitor_keeps_claimed_result_until_filtering_finishes(monkeyp
 
     panic.assert_not_called()
     assert task.completion_status is None
-    task.result_received_cb.assert_called_once()
+    assert task.result_received_cb.call_count == len(submissions) - 1
     wf.process_submission(*filtering)
     wf.check_tasks()
     assert task.completion_status == TaskCompletionStatus.OK
-    assert task.result_received_cb.call_count == 2
+    assert task.result_received_cb.call_count == len(submissions)
 
 
 def test_simulator_abort_also_unblocks_late_task_without_an_abort_signal(monkeypatch):

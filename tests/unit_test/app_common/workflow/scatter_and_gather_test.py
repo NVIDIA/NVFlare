@@ -589,14 +589,18 @@ def test_control_flow_failure_closes_result_acceptance(monkeypatch, outcome, con
     controller.aggregator.accept.assert_not_called()
 
 
-def test_simulator_aborts_training_when_untimed_quorum_is_unreachable(monkeypatch):
+@pytest.mark.parametrize("controller_type", [ScatterAndGather, ScatterAndGatherScaffold])
+def test_simulator_aborts_training_when_untimed_quorum_is_unreachable(monkeypatch, controller_type):
     engine = Mock(spec=ServerEngineSpec)
     engine.get_clients.return_value = [Client("site-1", "token-1"), Client("site-2", "token-2")]
     fl_ctx = FLContextManager(engine, "server", "job", {}, {}).new_context()
     fl_ctx.set_prop(FLContextKey.SIMULATE_MODE, True)
-    controller = ScatterAndGather(min_clients=2, num_rounds=1, train_timeout=0)
+    controller = controller_type(min_clients=2, num_rounds=1, train_timeout=0)
     controller._engine = engine
     controller._global_weights = make_model_learnable({"w": np.zeros(1)}, {})
+    if controller_type is ScatterAndGatherScaffold:
+        controller._global_ctrl_weights = {"w": np.zeros(1)}
+    controller.persistor = Mock()
     controller.shareable_gen = FullModelShareableGenerator()
     controller.aggregator = Mock(spec=Aggregator)
     panic = Mock()
@@ -610,6 +614,8 @@ def test_simulator_aborts_training_when_untimed_quorum_is_unreachable(monkeypatc
 
     panic.assert_called_once_with("Aborting job: response minimum unreachable for train", fl_ctx)
     controller.aggregator.aggregate.assert_not_called()
+
+    controller.persistor.save.assert_not_called()
 
 
 @pytest.mark.parametrize("return_code", [ReturnCode.OK, ReturnCode.EXECUTION_EXCEPTION])
