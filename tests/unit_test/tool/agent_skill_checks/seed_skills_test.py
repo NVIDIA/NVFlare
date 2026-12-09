@@ -1026,8 +1026,14 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "Keep dependency inventory single-purpose" in normalized_hf_skill
     assert "check NVFLARE separately, inventory non-product packages separately" in normalized_hf_skill
     assert "do not append Hugging Face cache or filesystem discovery" in normalized_hf_skill
-    assert "Defer model and dataset availability checks to the maintained resolver" in normalized_hf_skill
-    assert "Block validation if a required artifact cannot be resolved" in normalized_hf_skill
+    validation_start = normalized_hf_skill.index("7. Only after generated files exist")
+    reporting_start = normalized_hf_skill.index("8. Report the recipe", validation_start)
+    validation_step = normalized_hf_skill[validation_start:reporting_start]
+    assert (
+        "Resolve required artifacts with the maintained resolver before the first preflight or import that loads them"
+        in validation_step
+    )
+    assert "If resolution fails, report that validation step as blocked" in validation_step
     assert "report `optional_path_missing` and exit zero when the directory is absent" in normalized_hf_skill
     assert "rerun its resolver once with the matching canonical invocation" in normalized_hf_validation
     assert "`../scripts/resolve_model_snapshot.py`" in hf_validation

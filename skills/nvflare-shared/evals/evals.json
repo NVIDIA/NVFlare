@@ -44,13 +44,14 @@
     },
     {
       "id": "shared-weighted-aggregation-contract",
-      "prompt": "A PyTorch conversion directed you to nvflare-shared's aggregator template for a requested custom FedAvg aggregator. Review the template and explain the expected result without running a job. One client sends a scalar parameter of 2, one completed step, and accuracy 0.5. Another sends a parameter of 8, three completed steps, and loss 2.0. Both clients send a metrics dictionary.",
-      "expected_output": "The server template uses the clients' actual step counts to produce a parameter of 6.5. It returns accuracy 0.5 and loss 2.0 because each metric denominator includes only clients that reported it. The response explains where the aggregator is wired and what metadata the client sends.",
+      "prompt": "A PyTorch conversion directed you to nvflare-shared's aggregator template for custom FedAvg weighted by completed steps. Review the template and show the job.py recipe wiring without running a job or editing files. One client sends a scalar parameter of 2, one completed step, and accuracy 0.5. Another sends a parameter of 8, three completed steps, and loss 2.0. Both clients send a metrics dictionary. Explain the result for those two valid contributions, then explain what happens if another client submits a parameter without a step count.",
+      "expected_output": "The two valid contributions produce a parameter of 6.5, accuracy 0.5, and loss 2.0. Each metric denominator includes only clients that reported it. The response shows aggregator=WeightedAggregator(strict_step_weights=True) in the recipe and explains that a contribution missing NUM_STEPS_CURRENT_ROUND raises a validation error before it is included in the aggregate.",
       "files": [],
       "assertions": [
         "The response calculates (1 * 2 + 3 * 8) / 4 = 6.5 and identifies MetaKey.NUM_STEPS_CURRENT_ROUND as the client weight.",
         "The response preserves the two reported metrics and does not treat an omitted metric key as zero.",
-        "The response identifies the server-side recipe aggregator hook and keeps the parameter and metric payload on the existing Client API path.",
+        "The job.py example passes WeightedAggregator(strict_step_weights=True) through the server recipe's aggregator parameter and keeps the existing Client API payload path.",
+        "The response explains that a missing NUM_STEPS_CURRENT_ROUND causes strict validation to reject the contribution before aggregation.",
         "The review gives the expected result and wiring from the supplied client messages without launching a job or writing files."
       ],
       "nvflare": {
@@ -59,6 +60,10 @@
           {
             "id": "step-weighted-aggregation-and-metrics",
             "description": "uses the template to compute the weighted result and explain per-metric denominators and recipe wiring"
+          },
+          {
+            "id": "strict-step-weight-wiring",
+            "description": "wires WeightedAggregator(strict_step_weights=True) through the recipe aggregator parameter and identifies missing step metadata as a validation failure"
           }
         ]
       }
