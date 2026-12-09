@@ -18,8 +18,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from nvflare.apis.fl_constant import ReservedKey
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.fl_exception import NotAuthenticated
 from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.app_opt.confidential_computing.cc_authorizer import CCTokenGenerateError, CCTokenVerifyError
 from nvflare.app_opt.confidential_computing.cc_manager import (
@@ -345,3 +347,65 @@ class TestCCManager:
         assert len(cc_info) == 1
         assert cc_info["server"][0][CC_TOKEN] == VALID_TOKEN
         assert cc_info["server"][0][CC_NAMESPACE] == TDX_NAMESPACE
+
+
+def test_provisioned_verifier_is_required_for_site(monkeypatch):
+    manager = CCManager(
+        cc_issuers_conf=[],
+        cc_verifier_ids=["verifier-a", "verifier-b"],
+        cc_enabled_sites=["site-a", "site-b"],
+        required_site_verifier_ids={"site-a": ["verifier-a"], "site-b": ["verifier-b"]},
+    )
+    verifier_a = Mock(spec=TDXAuthorizer)
+    verifier_b = Mock(spec=TDXAuthorizer)
+    verifier_a.get_namespace.return_value = "authorized-a"
+    verifier_b.get_namespace.return_value = "authorized-b"
+    verifier_a.verify.return_value = True
+    verifier_b.verify.return_value = True
+    ctx = Mock(spec=FLContext)
+    ctx.get_engine.return_value.get_component.side_effect = {
+        "verifier-a": verifier_a,
+        "verifier-b": verifier_b,
+    }.__getitem__
+    manager._setup_cc_authorizers(ctx)
+
+    evidence = {
+        "site-a": [{CC_NAMESPACE: "authorized-a", CC_TOKEN: VALID_TOKEN}],
+        "site-b": [{CC_NAMESPACE: "authorized-b", CC_TOKEN: VALID_TOKEN}],
+    }
+    assert manager._validate_participants_tokens(evidence) == ""
+    assert manager.required_site_namespaces == {"site-a": {"authorized-a"}, "site-b": {"authorized-b"}}
+    ctx.get_prop.side_effect = {FLContextKey.CLIENT_NAME: "site-a"}.__getitem__
+    ctx.get_peer_context.return_value.get_prop.return_value = {"site-a": evidence["site-a"]}
+    shutdown = Mock()
+    monkeypatch.setattr(manager, "_shutdown_system", shutdown)
+    manager._validate_client_tokens(ctx)
+
+    verifier_a.verify.return_value = False
+    assert "site-a" in manager._validate_participants_tokens(evidence)
+    with pytest.raises(NotAuthenticated, match="CC info validation failed"):
+        manager._validate_client_tokens(ctx)
+    verifier_a.verify.side_effect = ValueError("provider error")
+    with pytest.raises(NotAuthenticated, match="CC info validation failed"):
+        manager._validate_client_tokens(ctx)
+    shutdown.assert_not_called()
+
+
+def test_failed_verifier_policy_blocks_subsequent_scheduling(monkeypatch):
+    manager = CCManager(
+        cc_issuers_conf=[],
+        cc_verifier_ids=["verifier-a"],
+        cc_enabled_sites=["site-a"],
+        required_site_verifier_ids={"site-a": ["verifier-a"]},
+    )
+    validate = Mock(return_value=False)
+    monkeypatch.setattr(manager, "_perform_cross_site_validation", validate)
+    first = FLContext()
+    later = FLContext()
+
+    manager.handle_event(EventType.BEFORE_CHECK_CLIENT_RESOURCES, first)
+    manager.handle_event(EventType.BEFORE_CHECK_CLIENT_RESOURCES, later)
+
+    assert first.get_prop(FLContextKey.JOB_BLOCK_REASON) == "CC participant validation failed"
+    assert later.get_prop(FLContextKey.JOB_BLOCK_REASON) == "CC participant validation failed"
+    validate.assert_called_once_with(first)

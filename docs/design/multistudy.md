@@ -83,7 +83,7 @@ For `flare_api.Session`, `ProdEnv`, and the admin console:
 
 - the study is sent at session creation time
 - the server stores it as authenticated session state
-- the session token carries the active study so recreated sessions keep the same study context
+- the server keeps the active study in the live session. After logout, expiry, or server restart, the admin signs in again and selects the study.
 
 Study names are syntactically validated with the regex:
 

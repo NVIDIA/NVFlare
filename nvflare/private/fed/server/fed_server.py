@@ -735,6 +735,7 @@ class FederatedServer(BaseServer):
                     self.logger.warning(f"dropping site config from non-regular client {client_name}: {client_type}")
                     site_config = None
 
+                fl_ctx.set_prop(FLContextKey.CLIENT_NAME, client_name, private=True, sticky=False)
                 self.engine.fire_event(EventType.CLIENT_REGISTER_RECEIVED, fl_ctx=fl_ctx)
 
                 exceptions = fl_ctx.get_prop(FLContextKey.EXCEPTIONS)

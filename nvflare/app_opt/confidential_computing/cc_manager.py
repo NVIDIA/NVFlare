@@ -16,13 +16,14 @@ import os
 import random
 import sys
 import threading
-from typing import Tuple
+from typing import Optional, Tuple
 
 from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.fl_exception import NotAuthenticated
 from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.app_opt.confidential_computing.cc_authorizer import CCAuthorizer, CCTokenGenerateError, CCTokenVerifyError
 from nvflare.fuel.f3.cellnet.core_cell import make_reply
@@ -63,6 +64,7 @@ class CCManager(FLComponent):
         cc_enabled_sites: list[str] = [],
         get_site_request_timeout: float = 10.0,
         get_token_request_timeout: float = 10.0,
+        required_site_verifier_ids: Optional[dict[str, list[str]]] = None,
     ):
         """Manage all confidential computing related tasks.
 
@@ -100,12 +102,15 @@ class CCManager(FLComponent):
             cc_enabled_sites: list of sites that are enabled for CC
             get_site_request_timeout: timeout value for get site request
             get_token_request_timeout: timeout value for get token request
+            required_site_verifier_ids: provisioned verifier components required for specific sites.
         """
         FLComponent.__init__(self)
         self.site_name = None
         self.cc_issuers_conf = cc_issuers_conf
         self.cc_verifier_ids = cc_verifier_ids
         self.cc_enabled_sites = cc_enabled_sites
+        self.required_site_verifier_ids = required_site_verifier_ids or {}
+        self.required_site_namespaces = {}
 
         if not isinstance(verify_frequency, int):
             raise ValueError(f"verify_frequency must be int, but got {type(verify_frequency).__name__}")
@@ -124,6 +129,7 @@ class CCManager(FLComponent):
 
         # Cross-site validation support
         self.cross_validation_run_once = False
+        self._validation_failed = False
         self.cross_validation_thread = None
         self.cross_validation_interval = int(verify_frequency)
         self.cross_validation_stop_event = threading.Event()
@@ -162,8 +168,17 @@ class CCManager(FLComponent):
             # Perform cross-site validation before scheduling jobs
             with self.lock:
                 if not self.cross_validation_run_once:
-                    self._perform_cross_site_validation(fl_ctx)
+                    validated = self._perform_cross_site_validation(fl_ctx)
                     self.cross_validation_run_once = True
+                    if self.required_site_verifier_ids and not validated:
+                        self._validation_failed = True
+                if self._validation_failed:
+                    fl_ctx.set_prop(
+                        key=FLContextKey.JOB_BLOCK_REASON,
+                        value="CC participant validation failed",
+                        sticky=False,
+                        private=True,
+                    )
         elif event_type == EventType.AFTER_CHECK_CLIENT_RESOURCES:
             client_resource_result = fl_ctx.get_prop(FLContextKey.RESOURCE_CHECK_RESULT)
             if client_resource_result:
@@ -198,6 +213,7 @@ class CCManager(FLComponent):
                 raise RuntimeError(f"cc_issuer_id {issuer_id} must be a CCAuthorizer, but got {type(issuer).__name__}")
             self.cc_issuers[issuer] = expiration
 
+        namespaces_by_id = {}
         for v_id in self.cc_verifier_ids:
             verifier = engine.get_component(v_id)
             if not isinstance(verifier, CCAuthorizer):
@@ -206,11 +222,18 @@ class CCManager(FLComponent):
             if namespace in self.cc_verifiers.keys():
                 raise RuntimeError(f"Authorizer with namespace: {namespace} already exist.")
             self.cc_verifiers[namespace] = verifier
+            namespaces_by_id[v_id] = namespace
+
+        self.required_site_namespaces = {
+            site: {namespaces_by_id[verifier_id] for verifier_id in verifier_ids}
+            for site, verifier_ids in self.required_site_verifier_ids.items()
+        }
 
     def _generate_and_attach_tokens(self, fl_ctx: FLContext):
         """Generate and attach CC tokens for sending to peer."""
         cc_infos = self._generate_fresh_tokens_for_validation()
-        fl_ctx.set_prop(key=CC_INFO, value={fl_ctx.get_identity_name(): cc_infos}, sticky=False, private=False)
+        site_name = self.site_name if self.required_site_verifier_ids else fl_ctx.get_identity_name()
+        fl_ctx.set_prop(key=CC_INFO, value={site_name: cc_infos}, sticky=False, private=False)
         self.logger.info("Prepared CC tokens for peer")
 
     def _validate_server_tokens(self, fl_ctx: FLContext):
@@ -222,10 +245,33 @@ class CCManager(FLComponent):
             self._shutdown_system(msg, fl_ctx)
             return
 
+        if self.required_site_verifier_ids and (
+            not isinstance(server_cc_info, dict) or set(server_cc_info) != {FQCN.ROOT_SERVER}
+        ):
+            self._shutdown_system("CC evidence does not match the server identity", fl_ctx)
+            return
         self._validate_cc_infos(server_cc_info, fl_ctx)
 
     def _validate_client_tokens(self, fl_ctx: FLContext):
         """Validate the client's CC info during registration."""
+        if self.required_site_verifier_ids:
+            client_name = fl_ctx.get_prop(FLContextKey.CLIENT_NAME)
+            if not client_name:
+                raise NotAuthenticated("Missing registration identity for CC validation")
+            if client_name not in self.cc_enabled_sites:
+                return
+            peer_ctx = fl_ctx.get_peer_context()
+            evidence = peer_ctx.get_prop(CC_INFO) if peer_ctx else None
+            if not isinstance(evidence, dict) or set(evidence) != {client_name}:
+                raise NotAuthenticated("CC evidence does not match the registering client")
+            try:
+                error = self._validate_participants_tokens(evidence)
+            except Exception:
+                raise NotAuthenticated("CC evidence verification failed") from None
+            if error:
+                raise NotAuthenticated(f"CC info validation failed: {error}")
+            return
+
         peer_ctx = fl_ctx.get_peer_context()
         if not peer_ctx:
             msg = "No peer context!"
@@ -291,6 +337,13 @@ class CCManager(FLComponent):
             if not cc_info:  # a cc-enabled site does not have any cc_info
                 invalid_participant_list.append(k + " namespace: {None} ")
                 continue
+            if self.required_site_verifier_ids and (
+                not isinstance(cc_info, list)
+                or any(not isinstance(info, dict) or not isinstance(info.get(CC_NAMESPACE), str) for info in cc_info)
+            ):
+                invalid_participant_list.append(k + " has malformed CC evidence")
+                continue
+            verified_namespaces = set()
             for v in cc_info:
                 token = v.get(CC_TOKEN, "")
                 namespace = v.get(CC_NAMESPACE, "")
@@ -298,10 +351,16 @@ class CCManager(FLComponent):
                 try:
                     if verifier and verifier.verify(token):
                         result[k + "." + namespace] = True
+                        verified_namespaces.add(namespace)
                     else:
                         invalid_participant_list.append(k + " namespace: {" + namespace + "}")
-                except CCTokenVerifyError:
+                except Exception as exc:
+                    if not self.required_site_verifier_ids and not isinstance(exc, CCTokenVerifyError):
+                        raise
                     invalid_participant_list.append(k + " namespace: {" + namespace + "}")
+            missing = self.required_site_namespaces.get(k, set()) - verified_namespaces
+            if missing:
+                invalid_participant_list.append(f"{k} missing required evidence: {sorted(missing)}")
         self.logger.info(f"CC - results from _verify_participants_tokens: {result}, {invalid_participant_list=}")
         return result, invalid_participant_list
 
@@ -466,6 +525,9 @@ class CCManager(FLComponent):
                     self.logger.info(f"Site {self.site_name} triggering periodic cross-site validation")
                     validation_passed = self._perform_cross_site_validation(fl_ctx)
                     self.cross_validation_run_once = True
+                    if self.required_site_verifier_ids and not validation_passed:
+                        self._validation_failed = True
+                        return
                 finally:
                     self.lock.release()
             # Wait for the interval or until stop_event is set
@@ -497,7 +559,7 @@ class CCManager(FLComponent):
         # Step 2: Get list of all sites (exclude self)
         all_sites = self._get_all_cc_enabled_sites(fl_ctx)
         # use FQCN
-        other_sites = [site[0] for site in all_sites if site[1] != self.site_name]
+        other_sites = [(fqcn, name) for fqcn, name in all_sites if name != self.site_name]
 
         if not other_sites:
             self.logger.info("No other sites for validation, only this site")
@@ -510,7 +572,7 @@ class CCManager(FLComponent):
         # Send requests to all other sites
         request_message = new_cell_message({}, {"requester": self.site_name})
 
-        for target_site in other_sites:
+        for target_site, expected_name in other_sites:
             try:
                 response = cell.send_request(
                     target=target_site,
@@ -528,7 +590,11 @@ class CCManager(FLComponent):
                         if isinstance(payload, dict):
                             site_name = payload.get("site_name")
                             cc_info = payload.get("cc_info")
-                            if site_name and cc_info:
+                            if (
+                                site_name
+                                and cc_info
+                                and (not self.required_site_verifier_ids or site_name == expected_name)
+                            ):
                                 all_tokens[site_name] = cc_info
                                 self.logger.info(f"Received fresh token from site {site_name}")
                             else:
