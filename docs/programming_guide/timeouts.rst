@@ -2417,7 +2417,7 @@ These flags are read by the server parent (SP). Set them before SP startup using
      - Enables strict START_JOB reply validation (detects missing/timeout replies and non-OK return codes).
    * - sync_client_jobs_require_previous_report
      - true
-     - Requires a prior positive heartbeat report before treating "missing job on client" as a dead-job signal.
+     - Requires a prior positive heartbeat report, or a terminal outcome report from that client for the job, before treating "missing job on client" as a dead-job signal.
 
 Recommended usage:
 

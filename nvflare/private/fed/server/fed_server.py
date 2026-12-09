@@ -1102,7 +1102,11 @@ class FederatedServer(BaseServer):
             return self._generate_reply(headers=headers, payload=None, fl_ctx=fl_ctx)
 
     def process_job_outcome(self, request: Message):
-        """Apply a client's terminal result and resolve its pending outcome, including success."""
+        """Apply a client's terminal result and resolve its pending outcome, including success.
+
+        The report also counts as the client having had the job, so later heartbeats without it keep
+        telling the server job that the client's job is gone.
+        """
         payload = request.payload
         client = request.get_header(key=MessageHeaderKey.ORIGIN)
 
@@ -1133,6 +1137,8 @@ class FederatedServer(BaseServer):
             self.logger.warning(f"Dropped terminal outcome from unknown client token for job {job_id}")
             return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
         client_name = registered_client.name
+        with self._job_reported_clients_lock:
+            self._job_reported_clients.setdefault(job_id, set()).add(token)
         job_runner = self.engine.job_runner
         with self.engine.new_context() as fl_ctx:
             report_status = job_runner.process_client_outcome(

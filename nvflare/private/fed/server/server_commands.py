@@ -298,7 +298,7 @@ class HandleDeadJobCommand(CommandProcessor):
         self.logger.warning(f"received dead job notification: {reason=}")
         server_runner = fl_ctx.get_prop(FLContextKey.RUNNER)
         if server_runner:
-            server_runner.handle_dead_job(client_name, fl_ctx)
+            server_runner.handle_dead_job(client_name, fl_ctx, bool(data.get_header(ServerCommandKey.CONFIRMED)))
         return ""
 
 

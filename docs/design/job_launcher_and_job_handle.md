@@ -401,7 +401,9 @@ such as image pull errors, volume binding/mount failures, container config
 errors, non-resource scheduling failures, or `Unknown` pod phase, fail
 immediately with `EXCEPTION`. Missing the wall-clock `timeout` also deletes the
 pod and preserves `EXCEPTION`, so the server marks `list_jobs` as
-`FINISHED:EXECUTION_EXCEPTION` instead of reporting a user abort.
+`FINISHED:EXECUTION_EXCEPTION` instead of reporting a user abort. For a client
+job pod this applies when the job cannot continue without that client
+(`min_clients`, `mandatory_clients`); otherwise the job continues without it.
 `pending_timeout=0` fails fast on the first CPU/memory/GPU shortage observation.
 `pending_timeout=None` disables resource-shortage timeout unless the broader
 launch `timeout` is set.

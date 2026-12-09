@@ -518,14 +518,14 @@ class ServerRunner(TBI):
         # ask client to retry
         return "", "", None
 
-    def handle_dead_job(self, client_name: str, fl_ctx: FLContext):
+    def handle_dead_job(self, client_name: str, fl_ctx: FLContext, confirmed: bool = False):
         with self.wf_lock:
             try:
                 if self.current_wf is None:
                     return
 
                 if self.current_wf.controller:
-                    self.current_wf.controller.communicator.process_dead_client_report(client_name, fl_ctx)
+                    self.current_wf.controller.communicator.process_dead_client_report(client_name, fl_ctx, confirmed)
 
             except Exception as e:
                 self.log_exception(

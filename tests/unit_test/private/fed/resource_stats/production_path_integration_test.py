@@ -141,6 +141,7 @@ def test_authenticated_report_to_workspace_query_and_human_output(tmp_path):
     job_runner.resource_stats = coordinator
     job_runner._pending_client_outcomes = {job_id: {participant_name}}
     server = object.__new__(FederatedServer)
+    server._job_reported_clients, server._job_reported_clients_lock = {}, threading.Lock()
     server.logger = MagicMock()
     server.client_manager = MagicMock()
     server.client_manager.is_from_authorized_client.return_value = True

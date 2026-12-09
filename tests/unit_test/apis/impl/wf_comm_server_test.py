@@ -729,3 +729,35 @@ class TestJobPolicyViolated:
         clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
         wf = _make_wf_comm(clients, dead_names=["site-1"], min_sites=1, required_sites=["site-1"])
         assert wf._job_policy_violated() is True
+
+    def test_all_clients_dead_aborts(self):
+        """min_sites=1, 2 enrolled, both dead → no client left → abort."""
+        clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+        wf = _make_wf_comm(clients, dead_names=["site-1", "site-2"], min_sites=1)
+        assert wf._job_policy_violated() is True
+
+    @pytest.mark.parametrize("dead_count, violated", [(7, False), (8, True)])
+    def test_job_continues_until_alive_clients_drop_below_min_sites(self, dead_count, violated):
+        """min_sites=3, 10 enrolled → 7 dead leaves alive=3 (no abort), 8 dead leaves alive=2 (abort)."""
+        clients = [Client(f"site-{number}", f"tok-{number}") for number in range(1, 11)]
+        wf = _make_wf_comm(clients, dead_names=[c.name for c in clients[:dead_count]], min_sites=3)
+        assert wf._job_policy_violated() is violated
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_only_a_confirmed_dead_client_report_skips_the_grace_period(confirmed):
+    wf = _make_wf_comm([Client("site-1", "tok-1"), Client("site-2", "tok-2")], dead_names=[])
+    wf.process_dead_client_report("site-1", wf._engine.new_context(), confirmed)
+    wf._check_dead_clients()
+    assert bool(wf.get_client_disconnect_time("site-1")) is confirmed
+
+
+def test_confirmed_report_ends_the_grace_period_of_a_client_already_on_the_watch_list():
+    wf = _make_wf_comm([Client("site-1", "tok-1"), Client("site-2", "tok-2")], dead_names=[])
+    fl_ctx = wf._engine.new_context()
+    wf.process_dead_client_report("site-1", fl_ctx)
+    wf._check_dead_clients()
+    assert not wf.get_client_disconnect_time("site-1")
+    wf.process_dead_client_report("site-1", fl_ctx, confirmed=True)
+    wf._check_dead_clients()
+    assert wf.get_client_disconnect_time("site-1")

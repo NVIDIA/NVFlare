@@ -337,6 +337,7 @@ class ServerCommandKey:
     COLLECTOR = "collector"
     TURN_TO_COLD = "__turn_to_cold__"
     REASON = "reason"
+    CONFIRMED = "confirmed"
     MIN_GET_TASK_TIMEOUT = "min_get_task_timeout"
 
 

@@ -1384,7 +1384,7 @@ class TestFederatedServer:
                 request = new_cell_message({CellMessageHeaderKeys.JOB_IDS: []}, Shareable())
 
                 assert server._sync_client_jobs(request, "token-1") == []
-                server.engine.job_runner.fail_run.assert_not_called()
+                server.engine.job_runner.stop_run.assert_not_called()
                 server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job1", "C1")
 
     @pytest.mark.parametrize("origin", ["server.job-1", "server"])
@@ -1599,7 +1599,7 @@ class TestFederatedServer:
             fl_ctx = MagicMock()
             server.engine.new_context.return_value = nullcontext(fl_ctx)
             server._sync_client_jobs(other_request, token)
-            server.engine.job_runner.fail_run.assert_not_called()
+            server.engine.job_runner.stop_run.assert_not_called()
             server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job1", "C1")
 
     def test_disabled_client_heartbeat_is_rejected(self, tmp_path):
@@ -1744,7 +1744,6 @@ class TestFederatedServer:
         assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
         server.client_manager.is_from_authorized_client.assert_called_once_with("unauthorized-token")
         server.engine.job_runner.resolve_client_outcome.assert_not_called()
-        server.engine.job_runner.fail_run.assert_not_called()
         server.engine.job_runner.stop_run.assert_not_called()
 
     def test_process_job_outcome_stops_run_for_reported_unsafe_client_failure(self):
@@ -1786,15 +1785,15 @@ class TestFederatedServer:
             server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job-1", "site-1")
 
     @pytest.mark.parametrize(
-        "failure_code, expected_code",
+        "failure_code",
         [
-            (ProcessExitCode.CONFIG_ERROR, ProcessExitCode.EXCEPTION),
-            (ProcessExitCode.EXCEPTION, ProcessExitCode.EXCEPTION),
-            (ProcessExitCode.INFRASTRUCTURE_ERROR, ProcessExitCode.INFRASTRUCTURE_ERROR),
-            (JobReturnCode.ABORTED, JobReturnCode.ABORTED),
+            ProcessExitCode.CONFIG_ERROR,
+            ProcessExitCode.EXCEPTION,
+            ProcessExitCode.INFRASTRUCTURE_ERROR,
+            JobReturnCode.ABORTED,
         ],
     )
-    def test_process_job_outcome_fails_run_for_reported_client_failures(self, failure_code, expected_code):
+    def test_process_job_outcome_leaves_reported_client_failures_to_the_server_job(self, failure_code):
         with patch("nvflare.private.fed.server.fed_server.ServerEngine"):
             server = FederatedServer(
                 project_name="project_name",
@@ -1827,10 +1826,45 @@ class TestFederatedServer:
 
             server.process_job_outcome(request)
 
-            assert server.engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == expected_code
+            assert not server.engine.exception_run_processes
             assert not runner.running_jobs["job-1"].run_aborted
-            runner._stop_run.assert_called_once_with("job-1", fl_ctx)
+            runner._stop_run.assert_not_called()
+            server.engine.notify_dead_job.assert_called_once_with("job-1", "site-1", ANY, confirmed=True)
             server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job-1", "site-1")
+
+    def test_heartbeat_without_the_job_repeats_dead_job_report_after_reported_outcome(self):
+        with patch("nvflare.private.fed.server.fed_server.ServerEngine"):
+            server = FederatedServer(
+                project_name="project_name",
+                min_num_clients=1,
+                max_num_clients=10,
+                cmd_modules=None,
+                heart_beat_timeout=600,
+                args=MagicMock(),
+                secure_train=False,
+                snapshot_persistor=MagicMock(),
+            )
+            client = MagicMock()
+            client.name = "site-1"
+            server.client_manager.is_from_authorized_client = MagicMock(return_value=True)
+            server.client_manager.clients = {"token-1": client}
+            _outcome_runner(server, MagicMock())
+            server.engine.run_processes["job-1"][RunProcessKey.PARTICIPANTS] = {"token-1": client}
+            heartbeat = new_cell_message({CellMessageHeaderKeys.JOB_IDS: []}, None)
+
+            server._sync_client_jobs(heartbeat, "token-1")
+            server.engine.notify_dead_job.assert_not_called()
+
+            server.process_job_outcome(
+                new_cell_message(
+                    {CellMessageHeaderKeys.TOKEN: "token-1", MessageHeaderKey.ORIGIN: "site-1"},
+                    {JobOutcomeMsgKey.JOB_ID: "job-1", JobOutcomeMsgKey.CODE: ProcessExitCode.EXCEPTION},
+                )
+            )
+            server.engine.notify_dead_job.reset_mock()
+            server._sync_client_jobs(heartbeat, "token-1")
+
+            server.engine.notify_dead_job.assert_called_once_with("job-1", "site-1", "missing job on client")
 
     @pytest.mark.parametrize(
         "return_code", [JobReturnCode.SUCCESS, JobReturnCode.EXECUTION_ERROR, JobReturnCode.UNKNOWN]
@@ -1945,7 +1979,7 @@ class TestFederatedServer:
 
         server.notify_dead_client(client)
 
-        server.engine.job_runner.fail_run.assert_not_called()
+        server.engine.job_runner.stop_run.assert_not_called()
         server.engine.job_runner.resolve_client_outcome.assert_called_once_with("job-1", "site-1")
 
 
@@ -2096,19 +2130,19 @@ def test_registration_reply_retains_live_token_or_rejects_disconnected_transport
 
 
 @pytest.mark.parametrize(
-    "client_code, expected_status",
+    "client_code",
     [
-        (ProcessExitCode.CONFIG_ERROR, RunStatus.FINISHED_EXECUTION_EXCEPTION),
-        (ProcessExitCode.EXCEPTION, RunStatus.FINISHED_EXECUTION_EXCEPTION),
-        (ProcessExitCode.INFRASTRUCTURE_ERROR, RunStatus.FINISHED_ABNORMAL),
-        (ProcessExitCode.UNSAFE_COMPONENT, RunStatus.FINISHED_ABORTED),
-        (JobReturnCode.ABORTED, RunStatus.FINISHED_ABORTED),
+        ProcessExitCode.CONFIG_ERROR,
+        ProcessExitCode.EXCEPTION,
+        ProcessExitCode.INFRASTRUCTURE_ERROR,
+        ProcessExitCode.UNSAFE_COMPONENT,
+        JobReturnCode.ABORTED,
     ],
 )
 @pytest.mark.parametrize("server_state", ["running", "reported-success", "exited", "finalized"])
 @pytest.mark.parametrize("with_resource_report", [False, True])
 def test_client_failure_cannot_override_finished_server_outcome(
-    tmp_path, client_code, expected_status, server_state, with_resource_report
+    tmp_path, client_code, server_state, with_resource_report
 ):
     runner = JobRunner("/tmp")
     runner.log_info = MagicMock()
@@ -2126,6 +2160,7 @@ def test_client_failure_cannot_override_finished_server_outcome(
     engine.new_context.side_effect = lambda: nullcontext(fl_ctx)
 
     server = object.__new__(FederatedServer)
+    server._job_reported_clients, server._job_reported_clients_lock = {}, Lock()
     server.engine = engine
     server.logger = MagicMock()
     server.client_manager = MagicMock()
@@ -2171,13 +2206,18 @@ def test_client_failure_cannot_override_finished_server_outcome(
         if job.run_aborted
         else runner._classify_finished_job_status(engine.exception_run_processes.get("job-1"))
     )
-    if server_state == "running":
-        assert status == expected_status
+    if server_state == "running" and client_code == ProcessExitCode.UNSAFE_COMPONENT:
+        assert status == RunStatus.FINISHED_ABORTED
         runner._stop_run.assert_called_once_with("job-1", fl_ctx)
+        engine.notify_dead_job.assert_not_called()
     else:
         assert status == RunStatus.FINISHED_COMPLETED
         assert not engine.exception_run_processes
         runner._stop_run.assert_not_called()
+        if server_state == "running":
+            engine.notify_dead_job.assert_called_once_with("job-1", "site-1", ANY, confirmed=True)
+        else:
+            engine.notify_dead_job.assert_not_called()
     assert not runner.is_client_outcome_pending("job-1", "site-1")
 
 
@@ -2202,22 +2242,15 @@ def test_run_engine_reports_server_runner_failure_as_execution_error(runner_fail
         assert bool(fl_ctx.get_prop(FLContextKey.FATAL_SYSTEM_ERROR, False)) is runner_fails
 
 
-@pytest.mark.parametrize(
-    "code, failure_status",
-    [
-        (ProcessExitCode.EXCEPTION, RunStatus.FINISHED_EXECUTION_EXCEPTION),
-        (ProcessExitCode.UNSAFE_COMPONENT, RunStatus.FINISHED_ABORTED),
-    ],
-)
+@pytest.mark.parametrize("code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])
 @pytest.mark.parametrize("sj_finishes", ["before_report", "during_validation", "after_handler", "not_pending"])
 @pytest.mark.parametrize("validation", ["accepted", "invalid", "raises"])
-def test_client_verdict_is_recorded_before_optional_statistics(
-    monkeypatch, code, failure_status, sj_finishes, validation
-):
+def test_client_outcome_is_applied_before_optional_statistics(monkeypatch, code, sj_finishes, validation):
     from nvflare.apis.fl_context import FLContextManager
     from nvflare.private.fed.server import job_runner as runner_module
 
     server = FederatedServer.__new__(FederatedServer)
+    server._job_reported_clients, server._job_reported_clients_lock = {}, Lock()
     server.logger = MagicMock()
     client = SimpleNamespace(name="site-1")
     server.client_manager = SimpleNamespace(
@@ -2277,10 +2310,15 @@ def test_client_verdict_is_recorded_before_optional_statistics(
 
     def cancel(*args):
         io_order.append("cancel")
-        observations.append(("cancellation-locks-free", locks_are_free()))
+        observations.append(("cancel-locks-free", locks_are_free()))
+
+    def notify(*args, **kwargs):
+        io_order.append("notify")
+        observations.append(("notify-locks-free", locks_are_free()))
 
     runner.accept_client_resource_report = MagicMock(side_effect=validate)
     runner._stop_run = MagicMock(side_effect=cancel)
+    engine.notify_dead_job.side_effect = notify
     response = server.process_job_outcome(
         new_cell_message(
             {CellMessageHeaderKeys.TOKEN: "token", MessageHeaderKey.ORIGIN: "site-1"},
@@ -2296,17 +2334,19 @@ def test_client_verdict_is_recorded_before_optional_statistics(
         "server_error" if validation == "raises" else validation
     )
     eligible = sj_finishes in ("during_validation", "after_handler")
-    assert ("recorded-before-validation", eligible) in observations
-    assert ("logged-after-verdict", eligible) in observations
+    aborts = eligible and code == ProcessExitCode.UNSAFE_COMPONENT
+    dispatch = "cancel" if aborts else "notify"
+    assert ("recorded-before-validation", aborts) in observations
+    assert ("logged-after-verdict", aborts) in observations
     assert ("validation-locks-free", True) in observations
-    assert io_order == (["validate", "cancel"] if eligible else ["validate"])
+    assert io_order == (["validate", dispatch] if eligible else ["validate"])
     if eligible:
-        assert ("cancellation-locks-free", True) in observations
+        assert (f"{dispatch}-locks-free", True) in observations
     if sj_finishes == "after_handler":
         finish_sj()
     assert all(value == F3ReturnCode.OK for name, value in observations if name == "sj-reply")
     monkeypatch.setattr(runner_module, "time", SimpleNamespace(sleep=lambda _: runner.stop()))
     runner._job_complete_process(engine)
     engine.get_component.return_value.set_status.assert_called_once_with(
-        "job-1", failure_status if eligible else RunStatus.FINISHED_COMPLETED, ANY
+        "job-1", RunStatus.FINISHED_ABORTED if aborts else RunStatus.FINISHED_COMPLETED, ANY
     )

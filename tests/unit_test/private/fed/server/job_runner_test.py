@@ -152,8 +152,7 @@ def test_lifecycle_event_delivers_explicit_job_id_to_scheduler():
     assert scheduler.scheduled_jobs == []
 
 
-@pytest.mark.parametrize("operation", ["mark_run_aborted", "fail_run"])
-def test_job_terminal_operations_do_not_change_other_contexts(operation):
+def test_mark_run_aborted_does_not_change_other_contexts():
     runner = JobRunner(workspace_root="/tmp")
     runner.log_info = MagicMock()
     runner._stop_run = MagicMock()
@@ -166,10 +165,7 @@ def test_job_terminal_operations_do_not_change_other_contexts(operation):
         ctx = manager.new_context()
         job = MagicMock(job_id=job_id)
         runner.running_jobs[job_id] = job
-        if operation == "fail_run":
-            assert runner.fail_run(job_id, ProcessExitCode.EXCEPTION, ctx) == ""
-        else:
-            assert runner.mark_run_aborted(job_id, ctx) == ""
+        assert runner.mark_run_aborted(job_id, ctx) == ""
         contexts.append(ctx)
 
     assert [ctx.get_prop(FLContextKey.CURRENT_JOB_ID) for ctx in contexts] == ["job-A", "job-B"]
@@ -1156,9 +1152,8 @@ def test_get_finished_job_status_maps_failure_return_code(failure_code, expected
     ],
 )
 def test_get_finished_job_status_exception_return_code_overrides_clean_sj_finish(failure_code):
-    """fail_run sets PROCESS_RETURN_CODE=EXCEPTION before _stop_run aborts the SJ.
-    The SJ's finally clause then sends UPDATE_RUN_STATUS with execution_error=False
-    and PROCESS_FINISHED=True. The EXCEPTION code must still win so list_jobs shows
+    """A failure return code recorded for the SJ must win over its clean UPDATE_RUN_STATUS
+    report (execution_error=False, PROCESS_FINISHED=True), so list_jobs shows
     FINISHED:EXECUTION_EXCEPTION rather than FINISHED:COMPLETED.
     """
     runner = JobRunner(workspace_root="/tmp")
@@ -1185,89 +1180,6 @@ def test_get_finished_job_status_exception_return_code_overrides_clean_sj_finish
 
     assert status == RunStatus.FINISHED_EXECUTION_EXCEPTION
     job_manager.set_status.assert_not_called()
-
-
-def test_fail_run_records_exception_process_without_setting_aborted_status():
-    runner = JobRunner(workspace_root="/tmp")
-    runner.log_info = MagicMock()
-    runner._stop_run = MagicMock()
-
-    engine = MagicMock()
-    engine.lock = MagicMock()
-    engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
-    engine.exception_run_processes = {}
-    fl_ctx = MagicMock()
-    fl_ctx.get_engine.return_value = engine
-
-    job = MagicMock()
-    job.job_id = "job-1"
-    runner.running_jobs = {"job-1": job}
-
-    assert runner.fail_run("job-1", ProcessExitCode.EXCEPTION, fl_ctx) == ""
-
-    engine.lock.__enter__.assert_called_once()
-    assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
-    runner._stop_run.assert_called_once_with("job-1", fl_ctx)
-    fl_ctx.set_prop.assert_called_once_with(FLContextKey.CURRENT_JOB_ID, "job-1", sticky=False)
-
-
-def test_fail_run_preserves_existing_exception_process_entry_under_engine_lock():
-    runner = JobRunner(workspace_root="/tmp")
-    runner.log_info = MagicMock()
-    runner._stop_run = MagicMock()
-
-    live_run_process = {RunProcessKey.PARTICIPANTS: {"token-1": MagicMock()}}
-    existing_exception_process = {
-        RunProcessKey.PARTICIPANTS: {},
-        RunProcessKey.PROCESS_RETURN_CODE: JobReturnCode.ABORTED,
-    }
-    engine = MagicMock()
-    engine.lock = MagicMock()
-    engine.run_processes = {"job-1": live_run_process}
-    engine.exception_run_processes = {"job-1": existing_exception_process}
-    fl_ctx = MagicMock()
-    fl_ctx.get_engine.return_value = engine
-
-    job = MagicMock()
-    job.job_id = "job-1"
-    runner.running_jobs = {"job-1": job}
-
-    assert runner.fail_run("job-1", ProcessExitCode.EXCEPTION, fl_ctx) == ""
-
-    engine.lock.__enter__.assert_called_once()
-    assert engine.exception_run_processes["job-1"] is existing_exception_process
-    assert existing_exception_process[RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
-    assert live_run_process.get(RunProcessKey.PROCESS_RETURN_CODE) is None
-
-
-@pytest.mark.parametrize(
-    "first_code, second_code, expected_code",
-    [
-        (ProcessExitCode.INFRASTRUCTURE_ERROR, ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR),
-        (ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR, ProcessExitCode.INFRASTRUCTURE_ERROR),
-        (ProcessExitCode.EXCEPTION, JobReturnCode.ABORTED, ProcessExitCode.EXCEPTION),
-        (JobReturnCode.ABORTED, ProcessExitCode.EXCEPTION, ProcessExitCode.EXCEPTION),
-    ],
-)
-def test_fail_run_preserves_failure_precedence(first_code, second_code, expected_code):
-    runner = JobRunner(workspace_root="/tmp")
-    runner.log_info = MagicMock()
-    runner._stop_run = MagicMock()
-
-    run_process = {
-        RunProcessKey.PARTICIPANTS: {},
-        RunProcessKey.PROCESS_RETURN_CODE: first_code,
-    }
-    engine = MagicMock()
-    engine.lock = MagicMock()
-    engine.exception_run_processes = {"job-1": run_process}
-    fl_ctx = MagicMock()
-    fl_ctx.get_engine.return_value = engine
-    runner.running_jobs = {"job-1": MagicMock()}
-
-    assert runner.fail_run("job-1", second_code, fl_ctx) == ""
-
-    assert run_process[RunProcessKey.PROCESS_RETURN_CODE] == expected_code
 
 
 def test_client_outcome_tracking_api():
@@ -1356,6 +1268,7 @@ def test_unsafe_startup_abort_survives_registration_and_clean_sj_exit():
     client = engine.get_job_clients.return_value["token-1"]
     client.name = "site-1"
     server = object.__new__(FederatedServer)
+    server._job_reported_clients, server._job_reported_clients_lock = {}, Lock()
     server.engine = engine
     server.logger = MagicMock()
     server.client_manager = MagicMock()
@@ -1397,8 +1310,8 @@ def test_unsafe_startup_abort_survives_registration_and_clean_sj_exit():
 @pytest.mark.parametrize(
     "code, expected_status",
     [
-        (ProcessExitCode.EXCEPTION, RunStatus.FINISHED_EXECUTION_EXCEPTION),
-        (ProcessExitCode.INFRASTRUCTURE_ERROR, RunStatus.FINISHED_ABNORMAL),
+        (ProcessExitCode.EXCEPTION, RunStatus.FINISHED_COMPLETED),
+        (ProcessExitCode.INFRASTRUCTURE_ERROR, RunStatus.FINISHED_COMPLETED),
         (ProcessExitCode.UNSAFE_COMPONENT, RunStatus.FINISHED_ABORTED),
         (0, RunStatus.FINISHED_COMPLETED),
     ],
@@ -1434,6 +1347,7 @@ def test_start_replies_during_client_statistics_preserve_accepted_verdict(
     client = engine.get_job_clients.return_value["token-1"]
     client.name = "site-1"
     server = object.__new__(FederatedServer)
+    server._job_reported_clients, server._job_reported_clients_lock = {}, Lock()
     server.engine = engine
     server.logger = MagicMock()
     server.client_manager = SimpleNamespace(
@@ -1496,9 +1410,6 @@ def test_start_replies_during_client_statistics_preserve_accepted_verdict(
         assert not engine.run_processes["job-1"].get(RunProcessKey.STARTUP_FAILED)
         assert job.meta[JobMetaKey.JOB_CLIENTS] == [{"name": "site-1"}]
         runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_STARTED, "job-1", ctx)
-        if code in (ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR):
-            assert "job-1" not in runner._pending_client_outcomes
-            assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == code
 
     assert len(responses) == 1
     assert responses[0].get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
@@ -1506,7 +1417,12 @@ def test_start_replies_during_client_statistics_preserve_accepted_verdict(
         "server_error" if validation == "raises" else validation
     )
     assert not runner.is_client_outcome_pending("job-1", "site-1")
-    assert runner._stop_run.call_count == (0 if code == 0 else 1)
+    assert runner._stop_run.call_count == (1 if code == ProcessExitCode.UNSAFE_COMPONENT else 0)
+    if code in (ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR):
+        assert not engine.exception_run_processes
+        engine.notify_dead_job.assert_called_once_with("job-1", "site-1", ANY, confirmed=True)
+    else:
+        engine.notify_dead_job.assert_not_called()
     engine.run_processes.clear()  # SJ exits cleanly after startup.
     runner.ask_to_stop = False
     monkeypatch.setattr(subject, "time", SimpleNamespace(sleep=lambda _: runner.stop()))
@@ -1582,54 +1498,6 @@ def test_mark_run_aborted_logs_info_when_job_not_running():
 
     assert msg == "Job job-1 is not running."
     runner.log_info.assert_called_once_with(fl_ctx, "Job job-1 is not running. It can not be stopped.")
-
-
-def test_fail_run_ignores_job_already_finalized():
-    runner = JobRunner(workspace_root="/tmp")
-    runner.log_info = MagicMock()
-    runner._stop_run = MagicMock()
-
-    engine = MagicMock()
-    engine.lock = MagicMock()
-    engine.run_processes = {}
-    engine.exception_run_processes = {}
-    fl_ctx = MagicMock()
-    fl_ctx.get_engine.return_value = engine
-    runner.running_jobs = {}
-
-    msg = runner.fail_run("job-1", ProcessExitCode.EXCEPTION, fl_ctx)
-
-    assert msg == "Job job-1 is not running."
-    runner.log_info.assert_called_once_with(fl_ctx, "Job job-1 is not running. It can not be failed.")
-    runner._stop_run.assert_not_called()
-    assert "job-1" not in engine.exception_run_processes
-
-
-def test_fail_run_skips_outcome_wait_and_cancels_immediately():
-    runner = JobRunner(workspace_root="/tmp")
-    runner.log_info = MagicMock()
-    runner._stop_run = MagicMock()
-    runner._pending_client_outcomes = {"job-1": {"site-1", "site-2"}}
-    runner._client_outcome_deadlines = {"job-1": 123.0}
-
-    engine = MagicMock()
-    engine.lock = MagicMock()
-    engine.run_processes = {
-        "job-1": {
-            RunProcessKey.PARTICIPANTS: {},
-        }
-    }
-    engine.exception_run_processes = {}
-    fl_ctx = MagicMock()
-    fl_ctx.get_engine.return_value = engine
-    job = MagicMock(job_id="job-1")
-    runner.running_jobs = {"job-1": job}
-
-    assert runner.fail_run("job-1", ProcessExitCode.EXCEPTION, fl_ctx) == ""
-
-    assert "job-1" not in runner._pending_client_outcomes
-    assert runner._client_outcome_deadlines["job-1"] == 123.0
-    runner._stop_run.assert_called_once_with("job-1", fl_ctx)
 
 
 @pytest.mark.parametrize(
@@ -2593,9 +2461,11 @@ def test_accepted_startup_abort_survives_client_teardown_failure(failure_code):
     engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
     engine.exception_run_processes = {}
     runner._stop_run = MagicMock()
+    runner._pending_client_outcomes = {"job-1": {"site-1"}}
     assert not runner.running_jobs
     assert runner.stop_run("job-1", ctx) == ""
-    runner.fail_run("job-1", failure_code, ctx, from_client=True)
+    runner.process_client_outcome("job-1", "site-1", failure_code, None, ctx)
+    engine.notify_dead_job.assert_not_called()
     info = engine.exception_run_processes["job-1"]
     assert info[RunProcessKey.PROCESS_RETURN_CODE] == JobReturnCode.ABORTED
     info[RunProcessKey.PROCESS_FINISHED] = True
@@ -2650,8 +2520,9 @@ def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requeste
     engine.get_component.return_value.set_status.assert_any_call(
         "job-1", RunStatus.FINISHED_ABORTED if abort_requested else RunStatus.FAILED_TO_RUN, ctx
     )
-    runner.fail_run("job-1", ProcessExitCode.EXCEPTION, ctx, from_client=True)
+    runner.process_client_outcome("job-1", "site-1", ProcessExitCode.EXCEPTION, None, ctx)
     assert not engine.exception_run_processes
+    engine.notify_dead_job.assert_not_called()
 
 
 @pytest.mark.parametrize("client_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])
@@ -2673,6 +2544,7 @@ def test_existing_wait_archives_late_client_statistics_without_changing_sj_verdi
     engine.job_runner = runner
     engine.new_context.side_effect = lambda: nullcontext(ctx)
     server = object.__new__(FederatedServer)
+    server._job_reported_clients, server._job_reported_clients_lock = {}, Lock()
     server.engine, server.logger, server.client_manager = engine, MagicMock(), MagicMock()
     server.client_manager.is_from_authorized_client.return_value = True
     server.client_manager.clients = {"token": SimpleNamespace(name="site-1")}

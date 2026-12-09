@@ -269,11 +269,9 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 if return_code and return_code != 0:
                     self.logger.info(f"Job: {job_id} child process exit with return code {return_code}")
                     if job_id in self.exception_run_processes:
-                        # An external path (e.g. fail_run from a client failure
-                        # report) has already recorded an authoritative return
-                        # code for this run. Don't let the SJ's secondary exit
-                        # code (e.g. ABORTED from the abort signal we sent)
-                        # overwrite that signal.
+                        # An accepted abort has already recorded an authoritative
+                        # return code for this run. Don't let the SJ's secondary
+                        # exit code overwrite it.
                         pass
                     else:
                         run_process_info[RunProcessKey.PROCESS_RETURN_CODE] = return_code
@@ -1009,10 +1007,16 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 message=request,
             )
 
-    def notify_dead_job(self, job_id: str, client_name: str, reason: str):
+    def notify_dead_job(self, job_id: str, client_name: str, reason: str, confirmed: bool = False):
+        """Tell the server job that a client's job is gone.
+
+        A confirmed report comes from the client itself, so the server job does not wait out the
+        grace period it gives a client that has only gone silent.
+        """
         shareable = Shareable()
         shareable.set_header(ServerCommandKey.FL_CLIENT, client_name)
         shareable.set_header(ServerCommandKey.REASON, reason)
+        shareable.set_header(ServerCommandKey.CONFIRMED, confirmed)
         self.send_command_to_child_runner_process(
             job_id=job_id,
             command_name=ServerCommandNames.HANDLE_DEAD_JOB,

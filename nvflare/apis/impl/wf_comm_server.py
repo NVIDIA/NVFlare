@@ -92,6 +92,7 @@ class _DeadClientStatus:
     def __init__(self):
         self.report_time = time.time()
         self.disconnect_time = None
+        self.confirmed = False
 
 
 class _CompletedClientTaskInfo:
@@ -207,14 +208,16 @@ class WFCommServer(FLComponent, WFCommSpec):
         if event_type == InfoCollector.EVENT_TYPE_GET_STATS:
             self._set_stats(fl_ctx)
 
-    def process_dead_client_report(self, client_name: str, fl_ctx: FLContext):
+    def process_dead_client_report(self, client_name: str, fl_ctx: FLContext, confirmed: bool = False):
         with self._dead_clients_lock:
             self.log_warning(fl_ctx, f"received dead job report for client {client_name}")
-            if not self._dead_clients.get(client_name):
+            status = self._dead_clients.get(client_name)
+            if not status:
                 self.log_warning(fl_ctx, f"client {client_name} is placed on dead client watch list")
-                self._dead_clients[client_name] = _DeadClientStatus()
+                status = self._dead_clients[client_name] = _DeadClientStatus()
             else:
                 self.log_warning(fl_ctx, f"discarded dead client report {client_name=}: already on watch list")
+            status.confirmed = status.confirmed or confirmed
 
     def process_task_request(self, client: Client, fl_ctx: FLContext) -> Tuple[str, str, Shareable]:
         """Called by runner when a client asks for a task.
@@ -1341,7 +1344,7 @@ class WFCommServer(FLComponent, WFCommSpec):
                     # already disconnected
                     continue
 
-                if now - status.report_time < self._dead_client_grace:
+                if not status.confirmed and now - status.report_time < self._dead_client_grace:
                     # this report is still fresh - consider the client to be still alive
                     continue
 

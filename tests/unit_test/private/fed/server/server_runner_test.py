@@ -47,7 +47,7 @@ from nvflare.private.fed.client.client_engine_executor_spec import TaskAssignmen
 from nvflare.private.fed.client.client_runner import ClientRunner, ClientRunnerConfig, TaskRouter
 from nvflare.private.fed.client.communicator import Communicator
 from nvflare.private.fed.server import server_runner as server_runner_module
-from nvflare.private.fed.server.server_commands import GetTaskCommand, SubmitUpdateCommand
+from nvflare.private.fed.server.server_commands import GetTaskCommand, HandleDeadJobCommand, SubmitUpdateCommand
 from nvflare.private.fed.server.server_engine import ServerEngine
 from nvflare.private.fed.server.server_runner import ServerRunner, ServerRunnerConfig
 
@@ -807,3 +807,19 @@ def test_startup_panic_skips_workflows_but_runs_end_cleanup(startup_fails):
     runner.engine.send_aux_request.assert_called_once()
     runner.engine.shutdown_streamer.assert_called_once()
     assert runner.status == "done"
+
+
+@pytest.mark.parametrize("options, confirmed", [({}, False), ({"confirmed": True}, True)])
+def test_dead_job_report_from_server_parent_reaches_the_workflow_with_its_confirmation(options, confirmed):
+    engine = _make_engine()
+    engine.notify_dead_job("job-1", "site-1", "client job ended", **options)
+    command = engine.server.cell.fire_and_forget.call_args.kwargs
+    assert command["topic"] == HandleDeadJobCommand().get_command_name()
+
+    runner = _make_server_runner_for_submission()
+    fl_ctx = FLContext()
+    fl_ctx.set_prop(FLContextKey.RUNNER, runner, private=True, sticky=False)
+    HandleDeadJobCommand().process(command["message"].payload, fl_ctx)
+
+    report = runner.current_wf.controller.communicator.process_dead_client_report
+    report.assert_called_once_with("site-1", fl_ctx, confirmed)

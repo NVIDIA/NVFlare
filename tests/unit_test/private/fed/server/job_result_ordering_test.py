@@ -16,17 +16,19 @@
 
 1. The server job (SJ) result is closed to clients once the server parent has received the SJ's final
    status report or has observed its process exit.
-2. A client outcome is applied once, when its authenticated handler takes the lifecycle locks. It changes
-   the result only if its code is a failure code (FAILURE_STATUS below), that client's outcome is still
-   pending, the SJ result is not closed, and no failure or abort has been applied before it.
-3. An applied failure or abort is never lost afterwards: not when the SJ later reports success, when
-   startup succeeds, when optional statistics validation ends, or when cancellation finishes.
+2. A client outcome is applied once, when its authenticated handler takes the lifecycle locks, and only
+   if that client's outcome is still pending and the SJ result is not closed. An unsafe component aborts
+   the job. Any other client job failure (CLIENT_JOB_FAILURES below) leaves the result alone: unless an
+   abort has been applied before it, the SJ is told that this client's job is gone, and the SJ's
+   minimum-sites policy decides whether the job continues.
+3. An applied abort is never lost afterwards: not when the SJ later reports success, when startup
+   succeeds, when optional statistics validation ends, or when cancellation finishes.
 4. An outcome that is not applied resolves that client's pending slot and nothing else. A missing outcome
    never changes the result.
 5. An operator abort decides the result if it arrives before the server parent selects the result. The
    result is selected once the SJ has ended and, after a successful SJ, the client outcomes have arrived or
    timed out. Nothing changes it afterwards.
-6. Without an applied failure or abort, the result is the SJ's own. The job failed if the SJ reported an
+6. Without an applied abort, the result is the SJ's own. The job failed if the SJ reported an
    error, if it exited with a failure code the server parent recognizes (SERVER_JOB_EXIT_STATUS below), or
    if it exited with any non-zero code without a final report. Otherwise the job completed, which includes
    a success report followed by an unrecognized non-zero exit code.
@@ -66,13 +68,12 @@ JOB_ID = "job-1"
 SITES = ("site-1", "site-2")
 STEP_TIMEOUT = 10.0
 
-FAILURE_STATUS = {
-    ProcessExitCode.EXCEPTION: RunStatus.FINISHED_EXECUTION_EXCEPTION,
-    ProcessExitCode.CONFIG_ERROR: RunStatus.FINISHED_EXECUTION_EXCEPTION,
-    ProcessExitCode.INFRASTRUCTURE_ERROR: RunStatus.FINISHED_ABNORMAL,
-    JobReturnCode.ABORTED: RunStatus.FINISHED_ABORTED,
-    ProcessExitCode.UNSAFE_COMPONENT: RunStatus.FINISHED_ABORTED,
-}
+CLIENT_JOB_FAILURES = (
+    ProcessExitCode.EXCEPTION,
+    ProcessExitCode.CONFIG_ERROR,
+    ProcessExitCode.INFRASTRUCTURE_ERROR,
+    JobReturnCode.ABORTED,
+)
 
 
 SERVER_JOB_EXIT_STATUS = {
@@ -87,13 +88,15 @@ UNRECOGNIZED_EXIT_CODE = 2
 KILLED = -9
 
 
-def status_required_by_rule(events):
-    closed = aborted = refused_as_unsafe = reported = reported_error = False
-    applied_failure = exit_code = None
+def required_by_rule(events):
+    """Return the status the rule requires and the clients the SJ must be told are gone."""
+    closed = aborted = reported = reported_error = False
+    exit_code = None
     pending = set(SITES)
+    gone = []
     for kind, *detail in events:
         if kind == "start_failed":
-            return RunStatus.FINISHED_ABORTED if aborted or refused_as_unsafe else RunStatus.FAILED_TO_RUN
+            return RunStatus.FINISHED_ABORTED if aborted else RunStatus.FAILED_TO_RUN, gone
         elif kind == "sj_report":
             closed = reported = True
             reported_error = reported_error or detail[0]
@@ -106,24 +109,25 @@ def status_required_by_rule(events):
             pending.discard(detail[0])
         elif kind == "client_outcome":
             site, code = detail
-            applies = site in pending and not closed and applied_failure is None and not aborted
+            applies = site in pending and not closed
             pending.discard(site)
-            if applies and code in FAILURE_STATUS:
-                applied_failure = FAILURE_STATUS[code]
-                refused_as_unsafe = code == ProcessExitCode.UNSAFE_COMPONENT
+            if applies and code == ProcessExitCode.UNSAFE_COMPONENT:
+                aborted = True
+            elif applies and code in CLIENT_JOB_FAILURES and not aborted:
+                gone.append(site)
     if aborted:
-        return RunStatus.FINISHED_ABORTED
-    if applied_failure:
-        return applied_failure
-    if reported_error:
-        return RunStatus.FINISHED_EXECUTION_EXCEPTION
-    if exit_code in SERVER_JOB_EXIT_STATUS:
-        return SERVER_JOB_EXIT_STATUS[exit_code]
-    if reported:
-        return RunStatus.FINISHED_COMPLETED
-    if exit_code == KILLED:
-        return RunStatus.FINISHED_ABNORMAL
-    return RunStatus.FINISHED_EXECUTION_EXCEPTION if exit_code else RunStatus.FINISHED_COMPLETED
+        status = RunStatus.FINISHED_ABORTED
+    elif reported_error:
+        status = RunStatus.FINISHED_EXECUTION_EXCEPTION
+    elif exit_code in SERVER_JOB_EXIT_STATUS:
+        status = SERVER_JOB_EXIT_STATUS[exit_code]
+    elif reported:
+        status = RunStatus.FINISHED_COMPLETED
+    elif exit_code == KILLED:
+        status = RunStatus.FINISHED_ABNORMAL
+    else:
+        status = RunStatus.FINISHED_EXECUTION_EXCEPTION if exit_code else RunStatus.FINISHED_COMPLETED
+    return status, gone
 
 
 class Operation:
@@ -216,7 +220,7 @@ class Interleaver:
 class Federation:
     """A real JobRunner, outcome handler, status handler and exit waiter over a fake engine."""
 
-    def __init__(self, workspace):
+    def __init__(self, workspace, sites=SITES):
         self.workspace = str(workspace)
         self.events = []
         self.statuses = []
@@ -227,7 +231,7 @@ class Federation:
 
         self.clients = {
             f"token-{site}": SimpleNamespace(name=site, token=f"token-{site}", to_dict=lambda site=site: {"name": site})
-            for site in SITES
+            for site in sites
         }
         self.runner = JobRunner(workspace_root=self.workspace)
         runner = self.runner
@@ -267,11 +271,12 @@ class Federation:
         self.job.min_sites = 0
         self.job.required_sites = None
         self.job.run_aborted = False
-        runner.scheduler.schedule_job.return_value = (self.job, {site: MagicMock() for site in SITES})
+        runner.scheduler.schedule_job.return_value = (self.job, {site: MagicMock() for site in sites})
 
         self.server = object.__new__(FederatedServer)
         self.server.engine = engine
         self.server.logger = MagicMock()
+        self.server._job_reported_clients, self.server._job_reported_clients_lock = {}, threading.Lock()
         self.server.client_manager = SimpleNamespace(
             clients=self.clients, is_from_authorized_client=lambda token: token in self.clients
         )
@@ -356,10 +361,13 @@ class Federation:
 
     def problems(self):
         found = list(self.interleaver.problems)
-        expected = status_required_by_rule(self.events)
+        expected, gone = required_by_rule(self.events)
         running = [] if self.start_fails else [RunStatus.RUNNING]
         if self.statuses != [RunStatus.DISPATCHED, *running, expected]:
             found.append(f"published {[s.value for s in self.statuses]}, the rule requires {expected.value}")
+        told = sorted(call.args[1] for call in self.engine.notify_dead_job.call_args_list)
+        if told != sorted(gone):
+            found.append(f"the SJ was told {told} are gone, the rule requires {gone}")
         if any(code != F3ReturnCode.OK for code in self.replies):
             found.append(f"client outcome replies were {self.replies}")
         runner, engine = self.runner, self.engine
@@ -379,8 +387,7 @@ current = SimpleNamespace(federation=None)
 
 
 @pytest.fixture
-def explore(monkeypatch, tmp_path):
-    """Run a scenario once for every ordering of its operations and return what broke the rule."""
+def new_federation(monkeypatch, tmp_path):
     job_threading = SimpleNamespace(**{name: getattr(threading, name) for name in threading.__all__})
     job_threading.Thread = MagicMock()
     monkeypatch.setattr(job_runner_module, "threading", job_threading)
@@ -395,12 +402,22 @@ def explore(monkeypatch, tmp_path):
         server_engine_module, "time", SimpleNamespace(time=lambda: float(next(ticks)), sleep=lambda _: None)
     )
 
+    def create(sites=SITES):
+        current.federation = Federation(tmp_path, sites)
+        return current.federation
+
+    return create
+
+
+@pytest.fixture
+def explore(new_federation):
+    """Run a scenario once for every ordering of its operations and return what broke the rule."""
+
     def run_all_orderings(add_operations, *, already_running=True):
         broken, orderings, pending = [], 0, [[]]
         while pending:
             choices = pending.pop()
-            federation = Federation(tmp_path)
-            current.federation = federation
+            federation = new_federation()
             if already_running:
                 federation.start_job()
             add_operations(federation)
@@ -529,3 +546,29 @@ def test_missing_client_outcome_against_server_job_end(explore, report, exit_cod
 
     broken = explore(operations)
     assert not broken, describe(broken)
+
+
+def test_job_completes_when_failed_clients_leave_the_minimum_running(new_federation):
+    sites = tuple(f"site-{number}" for number in range(1, 11))
+    failed_sites = sites[:7]
+    federation = new_federation(sites)
+    federation.job.min_sites = 3
+    federation.start_job()
+
+    for site in failed_sites:
+        federation.client_outcome(site, ProcessExitCode.EXCEPTION)
+
+    federation.engine.abort_app_on_server.assert_not_called()
+    federation.runner.abort_client_run.assert_not_called()
+    told = federation.engine.notify_dead_job.call_args_list
+    assert [call.args[:2] for call in told] == [(JOB_ID, site) for site in failed_sites]
+    assert all(call.kwargs == {"confirmed": True} for call in told)
+    assert federation.runner.get_client_outcome_jobs() == {JOB_ID}
+    for site in failed_sites:
+        assert not federation.runner.is_client_outcome_pending(JOB_ID, site)
+
+    federation.finish()
+
+    assert federation.statuses == [RunStatus.DISPATCHED, RunStatus.RUNNING, RunStatus.FINISHED_COMPLETED]
+    assert set(federation.replies) == {F3ReturnCode.OK}
+    federation.runner.abort_client_run.assert_not_called()

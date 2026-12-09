@@ -78,6 +78,7 @@ def test_sj_failure_exit_status_survives_terminal_report_loss(
     manager = MagicMock()
     parent_engine.get_component = lambda _: manager
     parent = FederatedServer.__new__(FederatedServer)
+    parent._job_reported_clients, parent._job_reported_clients_lock = {}, Lock()
     parent.engine = parent_engine
     parent.logger = MagicMock()
     parent.client_manager = parent_engine.client_manager

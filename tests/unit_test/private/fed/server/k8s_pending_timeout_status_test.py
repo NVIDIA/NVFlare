@@ -25,11 +25,13 @@ chains them so a single regression test covers the full pipeline:
       → ServerEngine.wait_for_complete records exception_run_processes
       → JobRunner._get_finished_job_status → FINISHED_EXECUTION_EXCEPTION
 
-  Client scenario:
+  Client scenario (the job cannot continue without that client):
     K8sJobHandle (Pending → terminate)
       → poll() == JobReturnCode.EXCEPTION
       → ClientExecutor.REPORTABLE_JOB_FAILURES has reason for code
-      → FederatedServer.process_job_outcome → JobRunner.fail_run
+      → JobRunner.process_client_outcome tells the SJ the client's job is gone
+      → WFCommServer treats the client as disconnected and its job policy is violated
+      → the SJ reports an execution error
       → JobRunner._get_finished_job_status → FINISHED_EXECUTION_EXCEPTION
 """
 
@@ -38,11 +40,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from nvflare.apis.fl_constant import RunProcessKey
-from nvflare.apis.job_def import RunStatus
+from nvflare.apis.client import Client
+from nvflare.apis.fl_constant import FLContextKey, RunProcessKey
+from nvflare.apis.fl_context import FLContextManager
+from nvflare.apis.impl.wf_comm_server import WFCommServer
+from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_launcher_spec import JobReturnCode
 from nvflare.app_opt.job_launcher.k8s_launcher import K8sJobHandle, PodPhase
-from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.private.fed.client.client_executor import REPORTABLE_JOB_FAILURES
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.server_engine import ServerEngine
@@ -156,12 +160,11 @@ def test_server_side_pending_timeout_reports_finished_execution_exception(_mock_
 
 @patch("nvflare.app_opt.job_launcher.k8s_launcher.time.sleep")
 def test_client_side_pending_timeout_reports_finished_execution_exception(_mock_sleep):
-    """Client's CJ pod stuck pending → list_jobs shows FINISHED:EXECUTION_EXCEPTION.
+    """The only client's CJ pod stuck pending → list_jobs shows FINISHED:EXECUTION_EXCEPTION.
 
     Wires the real K8sJobHandle through the client's REPORTABLE_JOB_FAILURES
-    contract, the server's process_job_outcome dispatch, JobRunner.fail_run,
-    and finally JobRunner._get_finished_job_status. Asserts the finished
-    status value.
+    contract, JobRunner.process_client_outcome, the SJ's dead-client policy and
+    finally JobRunner._get_finished_job_status. Asserts the finished status value.
     """
     # 1. K8s CJ pod stuck pending → poll() = EXCEPTION (101).
     handle = _stuck_pending_handle(pending_timeout=0)
@@ -174,30 +177,19 @@ def test_client_side_pending_timeout_reports_finished_execution_exception(_mock_
     # 2. Client recognizes this as a reportable failure and would send
     #    REPORT_JOB_OUTCOME with that exact code.
     assert launcher_return_code in REPORTABLE_JOB_FAILURES
-    failure_reason = REPORTABLE_JOB_FAILURES[launcher_return_code]
-    assert failure_reason  # non-empty
+    assert REPORTABLE_JOB_FAILURES[launcher_return_code]
 
-    # 3. Server's process_job_outcome dispatcher routes EXCEPTION-class codes
-    #    to JobRunner.fail_run with ProcessExitCode.EXCEPTION. We assert the
-    #    routing rule directly here (covered fully in fed_server_test.py).
-    assert launcher_return_code in (
-        ProcessExitCode.CONFIG_ERROR,
-        ProcessExitCode.EXCEPTION,
-    )
-
-    # 4. JobRunner.fail_run records exception_run_processes and calls _stop_run
-    #    (which would tell the SJ to abort). We mock _stop_run to focus on the
-    #    state recording.
+    # 3. The server parent records no failure and does not abort the SJ. It tells
+    #    the SJ that this client's job is gone, as a confirmed report.
     runner = JobRunner(workspace_root="/tmp")
     runner.log_info = MagicMock()
-    runner.log_error = MagicMock()
-    runner.abort_client_run = MagicMock()
     runner._stop_run = MagicMock()
+    runner._pending_client_outcomes = {"job-1": {"site-1"}}
 
     engine = MagicMock()
+    engine.lock = threading.Lock()
     engine.run_processes = {"job-1": {RunProcessKey.PARTICIPANTS: {}}}
     engine.exception_run_processes = {}
-    engine.client_manager.clients = {}
     fl_ctx = MagicMock()
     fl_ctx.get_engine.return_value = engine
 
@@ -205,75 +197,37 @@ def test_client_side_pending_timeout_reports_finished_execution_exception(_mock_
     job.job_id = "job-1"
     runner.running_jobs = {"job-1": job}
 
-    runner.fail_run("job-1", ProcessExitCode.EXCEPTION, fl_ctx)
+    runner.process_client_outcome("job-1", "site-1", launcher_return_code, None, fl_ctx)
 
-    assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
+    assert not engine.exception_run_processes
+    runner._stop_run.assert_not_called()
+    engine.notify_dead_job.assert_called_once()
+    assert engine.notify_dead_job.call_args.args[:2] == ("job-1", "site-1")
+    assert engine.notify_dead_job.call_args.kwargs == {"confirmed": True}
 
-    # 5. Simulate the SJ's graceful abort completing (UPDATE_RUN_STATUS with
-    #    execution_error=False sets PROCESS_FINISHED=True; PROCESS_EXE_ERROR
-    #    stays False). The EXCEPTION rc must still take precedence — otherwise
-    #    list_jobs would mistakenly show FINISHED:COMPLETED.
-    engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_FINISHED] = True
-    engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_EXE_ERROR] = False
+    # 4. The SJ treats a confirmed report as a disconnect without a grace period.
+    #    With no client left, its job policy is violated and it panics.
+    sj_engine = MagicMock()
+    sj_ctx = FLContextManager(engine=sj_engine, identity_name="server", job_id="job-1").new_context()
+    sj_ctx.set_prop(FLContextKey.JOB_META, {JobMetaKey.MIN_CLIENTS: 1})
+    sj_engine.new_context.return_value = sj_ctx
+    sj_engine.get_clients.return_value = [Client("site-1", "token-1")]
+    communicator = WFCommServer()
+    communicator._engine = sj_engine
 
-    status = runner._get_finished_job_status(engine, job, fl_ctx)
+    communicator.process_dead_client_report("site-1", sj_ctx, confirmed=True)
+    communicator._check_dead_clients()
 
-    assert status == RunStatus.FINISHED_EXECUTION_EXCEPTION
+    assert communicator._job_policy_violated()
 
+    # 5. The panicking SJ reports an execution error with UPDATE_RUN_STATUS, which
+    #    the server parent records before the SJ exits.
+    engine.exception_run_processes["job-1"] = {
+        RunProcessKey.PARTICIPANTS: {},
+        RunProcessKey.PROCESS_FINISHED: True,
+        RunProcessKey.PROCESS_EXE_ERROR: True,
+    }
 
-@pytest.mark.parametrize(
-    "sj_exit_code",
-    [
-        JobReturnCode.ABORTED,  # SJ aborted via SIGTERM, exits with 9
-        JobReturnCode.EXECUTION_ERROR,  # SJ exits with 1 (some error)
-    ],
-)
-@patch("nvflare.app_opt.job_launcher.k8s_launcher.time.sleep")
-def test_sj_exit_after_fail_run_does_not_clobber_exception_status(_mock_sleep, sj_exit_code):
-    """After fail_run records EXCEPTION on the client-pending-timeout path,
-    the SJ's own non-zero exit code from the abort signal must not overwrite
-    the authoritative EXCEPTION rc — otherwise list_jobs would degrade to
-    FINISHED:ABORTED.
-    """
-    runner = JobRunner(workspace_root="/tmp")
-    runner.log_info = MagicMock()
-    runner.log_error = MagicMock()
-    runner.abort_client_run = MagicMock()
-    runner._stop_run = MagicMock()
-
-    engine = ServerEngine.__new__(ServerEngine)
-    engine.lock = threading.Lock()
-    run_process_info = {RunProcessKey.PARTICIPANTS: {}}
-    engine.run_processes = {"job-1": run_process_info}
-    engine.exception_run_processes = {}
-    engine.engine_info = MagicMock()
-    engine.logger = MagicMock()
-    engine.client_manager = MagicMock()
-    engine.client_manager.clients = {}
-
-    fl_ctx = MagicMock()
-    fl_ctx.get_engine.return_value = engine
-
-    job = MagicMock()
-    job.job_id = "job-1"
-    runner.running_jobs = {"job-1": job}
-
-    # Step 1: client reports EXCEPTION via REPORT_JOB_OUTCOME → fail_run.
-    runner.fail_run("job-1", ProcessExitCode.EXCEPTION, fl_ctx)
-    assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
-
-    # Step 2: the SJ subsequently exits with sj_exit_code (e.g. 9 from SIGTERM).
-    # ServerEngine.wait_for_complete must keep the EXCEPTION code, not overwrite.
-    process = MagicMock()
-    with patch(
-        "nvflare.private.fed.server.server_engine.get_return_code",
-        return_value=sj_exit_code,
-    ):
-        engine.wait_for_complete(workspace="/tmp", job_id="job-1", process=process)
-
-    assert engine.exception_run_processes["job-1"][RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
-
-    # Step 3: _get_finished_job_status preserves FINISHED_EXECUTION_EXCEPTION.
     status = runner._get_finished_job_status(engine, job, fl_ctx)
 
     assert status == RunStatus.FINISHED_EXECUTION_EXCEPTION

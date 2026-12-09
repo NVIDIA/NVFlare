@@ -298,9 +298,11 @@ The runtime config controls site-level Kubernetes settings:
   per study in ``local/study_runtime.yaml`` via ``pod_template``.
   ``pending_timeout`` is in seconds. It controls how long a dynamically launched
   job pod can stay in ``Pending`` or ``Unknown`` before the launcher deletes it
-  and reports the run as an execution exception. The admin ``list_jobs`` command
-  then shows ``FINISHED:EXECUTION_EXCEPTION`` instead of treating the timeout as
-  a user abort.
+  and reports the run as an execution exception. For a server job pod, or a
+  client job pod the job cannot continue without (``min_clients``,
+  ``mandatory_clients``), the admin ``list_jobs`` command then shows
+  ``FINISHED:EXECUTION_EXCEPTION`` instead of treating the timeout as a user
+  abort. Otherwise the job continues without that client.
 
 The parent pod and job pods use different Python settings:
 
@@ -1223,8 +1225,10 @@ Job pod stays ``Pending`` or ``Unknown``
 
 When a submitted job cannot start because an SJ or CJ job pod remains
 ``Pending`` or ``Unknown`` longer than ``job_launcher.pending_timeout`` seconds,
-NVFLARE deletes the stuck pod and marks the job as
-``FINISHED:EXECUTION_EXCEPTION``. Check cluster scheduling events:
+NVFLARE deletes the stuck pod. A stuck SJ pod marks the job as
+``FINISHED:EXECUTION_EXCEPTION``. A stuck CJ pod does so only when the job can
+no longer meet ``min_clients`` or the site is one of its ``mandatory_clients``;
+otherwise the job continues without that client. Check cluster scheduling events:
 
 .. code-block:: bash
 

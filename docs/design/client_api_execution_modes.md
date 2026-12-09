@@ -270,9 +270,10 @@ Result direction for `external_process`:
    a bounded tombstone for a notice that races download startup. Unrelated sources and refs keep
    their normal timeout/retry behavior. FedAvg targets its server job cell; Swarm uses the
    aggregation-client job cell stamped on the task. Once the envelope is accepted, source loss
-   is run-fatal even when a controller's `min_responses` threshold could otherwise tolerate one
-   missing client: downstream consumers may already hold references to that committed source,
-   so the result cannot be safely withdrawn and reclassified as an ordinary missing response.
+   is fatal to that client's job: the CJ ends with the reportable exception code. Whether the
+   run continues is the server job's decision. It is told that this client's job is gone and
+   applies the job's `min_clients` and `mandatory_clients` policy, as for any other failed
+   client job.
 
 Pass-through always preserves the trainer's original FQCN and reference ID. The CJ may still be a
 physical Cell routing hop for the result envelope and subsequent download messages, depending on
@@ -388,11 +389,14 @@ FQCN, then aborts only the matching `(source FQCN, ref ID)` downloads. This conv
 materialization into the workflow's ordinary controlled task/error path instead of allowing each
 request to spend the 600-second data timeout retrying an unreachable trainer. Once that failure
 notification has settled, the CJ records the reportable external-process exception code and fails
-the run through normal teardown. The trainer retries its task-correlated settlement acknowledgement
-before a one-shot Cell closes; until the CJ receives that explicit acknowledgement, any process-group
-exit remains fatal, including a launcher reporting rc=0 after a wrapped worker died. The CJ parent
-sends the authenticated terminal outcome before client logout, so the server finishes the job as
-`EXECUTION_EXCEPTION`. Explicit job abort and source failure use one serialized terminal
+its client job through normal teardown. The trainer retries its task-correlated settlement
+acknowledgement before a one-shot Cell closes; until the CJ receives that explicit acknowledgement,
+any process-group exit remains fatal to the client job, including a launcher reporting rc=0 after a
+wrapped worker died. The CJ parent sends the authenticated terminal outcome before client logout.
+The server parent passes it to the server job as a confirmed report that this client's job is gone,
+and the server job applies the job's `min_clients` and `mandatory_clients` policy: the job ends as
+`EXECUTION_EXCEPTION` when it can no longer meet that policy, and otherwise continues without that
+client. Explicit job abort and source failure use one serialized terminal
 decision: an abort that wins first remains `ABORTED`, while an already-claimed source failure cannot
 be reclassified by a later teardown signal.
 

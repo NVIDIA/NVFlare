@@ -421,14 +421,14 @@ def _make_wait_engine(run_process_info, exception_run_processes):
     return engine
 
 
-def test_wait_for_complete_preserves_exception_return_code_set_by_fail_run():
-    """If fail_run already added the run to exception_run_processes with rc=EXCEPTION,
-    a non-zero SJ exit code from the subsequent abort must not overwrite it. Otherwise
-    list_jobs would show FINISHED:ABORTED instead of FINISHED:EXECUTION_EXCEPTION.
+def test_wait_for_complete_preserves_return_code_recorded_by_accepted_abort():
+    """If an accepted abort already added the run to exception_run_processes with rc=ABORTED,
+    a different non-zero SJ exit code must not overwrite it. Otherwise list_jobs would show
+    FINISHED:EXECUTION_EXCEPTION instead of FINISHED:ABORTED.
     """
     run_process_info = {
         RunProcessKey.PARTICIPANTS: {},
-        RunProcessKey.PROCESS_RETURN_CODE: ProcessExitCode.EXCEPTION,
+        RunProcessKey.PROCESS_RETURN_CODE: JobReturnCode.ABORTED,
     }
     exception_run_processes = {"job-1": run_process_info}
     engine = _make_wait_engine(run_process_info, exception_run_processes)
@@ -436,11 +436,11 @@ def test_wait_for_complete_preserves_exception_return_code_set_by_fail_run():
 
     with patch(
         "nvflare.private.fed.server.server_engine.get_return_code",
-        return_value=JobReturnCode.ABORTED,
+        return_value=ProcessExitCode.EXCEPTION,
     ):
         engine.wait_for_complete(workspace="/tmp", job_id="job-1", process=process)
 
-    assert run_process_info[RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
+    assert run_process_info[RunProcessKey.PROCESS_RETURN_CODE] == JobReturnCode.ABORTED
     assert "job-1" not in engine.run_processes
 
 
@@ -470,21 +470,20 @@ def test_wait_for_complete_records_nonzero_return_code_for_first_failure():
 def test_client_failure_after_sj_exit_preserves_server_outcome(failure_code, sj_exit_code, report_during):
     run_process_info = {RunProcessKey.PARTICIPANTS: {}}
     engine = _make_wait_engine(run_process_info, {})
+    engine.notify_dead_job = MagicMock()
     runner = JobRunner("/tmp")
     runner.log_info = MagicMock()
     runner._stop_run = MagicMock()
     job = SimpleNamespace(job_id="job-1", run_aborted=False)
     runner.running_jobs = {"job-1": job}
+    runner._pending_client_outcomes = {"job-1": {"site-1"}}
     fl_ctx = FLContextManager(engine=engine).new_context()
     reports = []
 
     def late_failure(*_args):
         assert not run_process_info.get(RunProcessKey.PROCESS_FINISHED, False)
         assert "job-1" in engine.run_processes
-        if failure_code == ProcessExitCode.UNSAFE_COMPONENT:
-            runner.stop_run("job-1", fl_ctx, from_client=True)
-        else:
-            runner.fail_run("job-1", failure_code, fl_ctx, from_client=True)
+        runner.process_client_outcome("job-1", "site-1", failure_code, None, fl_ctx)
         reports.append(failure_code)
         return []
 
@@ -506,6 +505,8 @@ def test_client_failure_after_sj_exit_preserves_server_outcome(failure_code, sj_
     assert reports == [failure_code]
     assert not job.run_aborted
     runner._stop_run.assert_not_called()
+    engine.notify_dead_job.assert_not_called()
+    assert not runner.is_client_outcome_pending("job-1", "site-1")
     if sj_exit_code == JobReturnCode.SUCCESS:
         assert not engine.exception_run_processes
     else:

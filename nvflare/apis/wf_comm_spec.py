@@ -320,12 +320,13 @@ class WFCommSpec(ABC):
         """
         raise NotImplementedError
 
-    def process_dead_client_report(self, client_name: str, fl_ctx: FLContext):
+    def process_dead_client_report(self, client_name: str, fl_ctx: FLContext, confirmed: bool = False):
         """Called by the Engine to process dead client report.
 
         Args:
             client_name: name of the client that dead report is received
             fl_ctx: the FLContext
+            confirmed: the client itself reported that its job ended, so no grace period applies
 
         """
         raise NotImplementedError
