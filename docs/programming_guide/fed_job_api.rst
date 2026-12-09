@@ -256,6 +256,11 @@ that class imports. Every site that builds the component must have the package
 installed, in the same way as a package that a training script imports. A site
 that lacks it fails when it builds the component.
 
+Installed means the Python standard library and the package directories that
+Python reports for the running interpreter, such as ``site-packages``. A
+package that is importable from another directory, for example one installed
+with ``pip install --target``, is treated as project code and copied.
+
 This rule covers component classes only. A script or file that you add to the
 job explicitly is copied wherever it is located, and a script's locally
 resolvable imports are copied with it. See `Resource (str)`_.
