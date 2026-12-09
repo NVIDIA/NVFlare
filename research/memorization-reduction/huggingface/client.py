@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 
 from dossier_data import SEED, SITES
-from hf_model import CausalLM, configure, measurement, reference_for, sha256, tokenizer_for, write_json
+from hf_model import CausalLM, configure, measurement, reference_for, sha256, tokenizer_for, trap_weight, write_json
 from training import TrainingSession
 
 import nvflare.client as flare
@@ -33,7 +33,7 @@ def main():
     parser.add_argument("--assets", required=True)
     parser.add_argument("--measurements", required=True)
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--trap-weight", type=float, choices=(0.0, 0.5, 1.0, 2.0, 4.0), default=4.0)
+    parser.add_argument("--trap-weight", type=trap_weight, default=4.0)
     args = parser.parse_args()
     configure()
     flare.init()

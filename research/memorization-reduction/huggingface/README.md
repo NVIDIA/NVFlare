@@ -1,12 +1,167 @@
 # Hugging Face TRAP and audit workflow
 
-Train a useful extraction model and measure rare-secret memorization separately.
-This research walkthrough uses the actual NVFlare SDK with Pythia-70M, two clients
-and one CUDA GPU. It compares CE-only training with **one fixed TRAP setting
-(weight 4)**, then evaluates each validation-selected global checkpoint.
+**TRAP (Target Reference Advantage Penalty)** adds a training penalty when a model
+predicts a token more confidently than a frozen reference model. Its purpose is
+to reduce memorization while retaining useful task learning. This walkthrough
+trains Pythia-70M with two federated clients, compares ordinary cross-entropy (CE)
+training against TRAP weight 4, and audits the selected global models.
 TRAP has no differential-privacy guarantee. See the
-[TRAP preprint](https://arxiv.org/abs/2609.32293) and the
-[research overview](../README.md) for the method and original benchmark.
+[TRAP preprint](https://arxiv.org/abs/2609.32293) and [research overview](../README.md).
+
+## Before you start
+
+- **Hardware and time:** this walkthrough requires CUDA and uses one visible GPU
+  for both clients. The measured H100 NVL 0/4 workflow took **6.8 minutes** and the
+  five-weight validation peaked at **30,464 MiB of whole-device memory** (about
+  30 GiB). Allow extra time for installation/downloads and memory headroom; these
+  are observations, not a minimum GPU specification or a runtime promise.
+  [Measurement scope](SDK_VALIDATION.md#environment-and-resource-budget).
+- **Environment:** Python 3.12. Scripts use logical `cuda:0`; set
+  `CUDA_VISIBLE_DEVICES` before launching to select a physical GPU. The complete
+  walkthrough has no CPU mode. The SDK components support CPU too; the
+  [tiny CPU example](../README.md#minimal-smoke-example) is an alternative wiring check.
+- **Reference data:** the example generates fictional data for you. For a real
+  task, you need authorized, task-matched public data **disjoint from private
+  target training and evaluation cohorts** to train the reference. Start reference
+  and target from compatible model/tokenizer states; do not train the reference
+  on private target records or use final audit data to select it.
+- **Model state:** this example fine-tunes and exchanges the full model. Its audit
+  adapter does **not** support adapter-only LoRA/PEFT updates. Those need an
+  adapter that reconstructs complete state with the matching base model.
+
+## Run
+
+From the repository root, install the example in a fresh environment:
+
+```bash
+cd research/memorization-reduction/huggingface
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+Then run the default 0/4 comparison in a **new output directory**:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python run.py --output /tmp/trap-hf-dossier-1
+```
+
+For a first wiring check instead, use a two-epoch smoke:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 python run.py --output /tmp/trap-hf-smoke-1 --epochs 2
+```
+
+[run.py](run.py) prepares a reference, checks numerical parity, trains and audits
+each variant, checks coverage, evaluates selected global checkpoints, and produces
+comparison figures. It uses your current Python environment and sets the fp32
+CUDA environment flags for each step. A failing step stops the runner and preserves
+its files; your interactive shell and venv stay open. It never overwrites or
+silently resumes an existing output directory.
+
+## What success looks like
+
+For a two-epoch smoke, each variant's coverage check should print these values:
+
+```json
+{"complete": true, "expected": 4, "reports": 4, "problems": []}
+```
+
+Each variant has two completed client audits at round zero, two intentional
+schedule skips at round one, and one final global audit. At the end, `compare.py`
+prints JSON containing `"accepted": true` and the final results, followed by:
+
+```text
+Walkthrough complete. Results: /tmp/trap-hf-smoke-1/comparison
+```
+
+Open `comparison/audit-example.png` (selected global accuracy and leakage) and
+`comparison/audit-progress.png` (individual client audits); PDF versions and
+`audit-example.csv` are beside them. A smoke proves the workflow is connected,
+**not that TRAP improved privacy or accuracy**. Use the default 40-epoch ceiling
+for the measured protocol. The published table is an observed single-seed result,
+not an exact-output test: hardware, dependency and source differences can change
+numbers. Success means complete checks and evidence, not matching the table or
+forcing every nonzero weight to outperform CE-only.
+
+## If a step fails
+
+The runner prints the failed script and keeps everything under `--output`.
+Inspect the error and the simulator logs under `<variant>/federation/simulation`.
+Confirm that the failed job's processes have stopped before starting another run.
+There is no checkpoint-resume mode: retry the full walkthrough with a new output
+path, such as `/tmp/trap-hf-dossier-2`. Keep the old directory for diagnosis.
+
+To avoid retraining after a failure confined to **final evaluation**, preserve
+only that partial output and rerun the standalone evaluation. For example, when
+training and coverage for `with-trap` succeeded but `evaluate.py` failed:
+
+```bash
+RUN=/tmp/trap-hf-dossier-1
+export CUDA_VISIBLE_DEVICES=0
+export CUBLAS_WORKSPACE_CONFIG=:4096:8
+export TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0
+# If final/ was created, move it to a fresh diagnostic name first.
+mv "$RUN/with-trap/final" "$RUN/with-trap/final-failed-1"
+python evaluate.py --assets "$RUN/assets" --federation "$RUN/with-trap/federation" --output "$RUN/with-trap/final"
+```
+
+If evaluation failed before creating `final/`, omit the move. Once **all** variants
+have successful training, coverage and final evaluations, run comparison into a
+fresh directory:
+
+```bash
+python compare.py --runs "$RUN" --output "$RUN/comparison-retry-1"
+```
+
+Use the same checkout, assets and weights as the original run; pass `--weights`
+when comparing a custom set. A failed training job must be rerun from initialization
+in a fresh federation output, not relabeled as completed. Do not delete reports,
+skip coverage failures or hand-edit completion markers to make comparison pass.
+
+## How TRAP enters the training loop
+
+For each valid completion token, TRAP adds a positive-advantage penalty:
+
+```text
+loss = CE + weight × mean_valid(max(0, log p_target(token) - log p_reference(token) - threshold))
+```
+
+The reference is frozen and receives no gradients. Weight 0 gives CE-only training;
+larger weights penalize positive advantage more strongly. The walkthrough uses
+threshold 0, masks prompt/padding tokens, and keeps the reference separate from
+the incoming model used for paired audits.
+
+This condensed version of [TrainingSession.epoch](training.py) shows the SDK calls;
+`module`, `reference` and the tokenized batch `tokens` are already prepared:
+
+```python
+import torch
+from nvflare.app_opt.pt.trap_loss import PTTRAPLoss, causal_token_log_probs
+
+penalty = PTTRAPLoss(weight=4.0, threshold=0.0)
+ref, ref_mask = reference.score(
+    tokens["input_ids"], tokens["labels"],
+    attention_mask=tokens["attention_mask"], use_cache=False,
+)
+output = module(
+    input_ids=tokens["input_ids"], attention_mask=tokens["attention_mask"], use_cache=False,
+)
+target, mask = causal_token_log_probs(output.logits, tokens["labels"])
+assert torch.equal(mask, ref_mask)
+loss = -target[mask].mean() + penalty(target, ref, mask)
+loss.backward()
+```
+
+The example uses a hand-written PyTorch loop with Hugging Face models, not
+`transformers.Trainer`. To adapt a Trainer workflow, override `Trainer.compute_loss`
+to compute CE plus this penalty using the same completion mask, and return
+`(loss, outputs)` when `return_outputs=True`. Keep the reference outside the
+optimizer. Gradient accumulation needs consistent valid-token normalization for
+**both** CE and TRAP; `PTTRAPLoss` accepts a `normalizer` for the accumulation
+window. This is an adaptation outline, not a tested Trainer implementation.
+The [Hello Hugging Face example](../../../examples/hello-world/hello-huggingface/README.md)
+shows how to federate a Trainer with `flare.patch(trainer)`.
 
 ## Task and model roles
 
@@ -22,16 +177,29 @@ and secret memorization are distinct objectives.
 | Public reference training | 2,000, including 20 secrets | Separate model trained with CE; never aggregated |
 | Public validation | 200, including 2 secrets | Reference and global-checkpoint selection by completion CE |
 | Test utility | 200, including 2 secrets | CE/token accuracy on the mixture; generated extraction accuracy on 198 ordinary dossiers |
-| Local audit per client | 5 development secret members + 100 nonmembers | Scheduled paired input/output audits |
+| Local audit per client | 5 development secret members + 100 nonmembers | Compare each client's incoming and outgoing model |
 | Final global audit | 10 other secret members + 200 nonmembers | Held-out membership audit; never used for model selection |
 
 All identities are disjoint except that audit members are deliberately drawn from
 target training. Audit queries contain only the applicant's name and identifier;
 split/member labels are never part of the prompt. These are fresh fictional
 records, not the benchmark's original dossiers. The example reproduces its task
-structure and K=2 baseline/TRAP configuration, **not its published efficacy results**.
-It runs likelihood and TRA membership attacks; the full benchmark includes additional
-attacks, greedy secret recovery and candidate exposure.
+structure and two-client (K=2) baseline/TRAP configuration, **not its published efficacy results**.
+Membership attacks try to distinguish training records (members) from records the
+model did not train on (nonmembers):
+
+- **Likelihood attack:** score each record by its mean completion-token log
+  probability under the target model.
+- **TRA (Target Reference Advantage):** score the mean target-minus-reference
+  token log probability. This asks how much better the target predicts the record
+  than the frozen reference does.
+- **nAUC:** `2 * abs(AUROC - 0.5)`, where 0 is chance and 1 is perfect separation
+  in either direction. Lower is better. The CSV also keeps directional AUROC.
+- **Paired input/output audit:** evaluate the incoming global model and outgoing
+  client model on the same local cohort to measure the change during that task.
+
+The full benchmark includes additional attacks, greedy secret recovery and
+candidate exposure.
 
 Three model states have different roles:
 
@@ -44,64 +212,38 @@ Three model states have different roles:
   the current task. The output filter compares the client's result with that
   same baseline and clears it. This is independent of the frozen reference.
 
-## Run
+## Files and workflow
 
-Use Python 3.12 and a CUDA-capable NVIDIA GPU. See the
-[measured comparison](#measured-h100-comparison) and [resource details](SDK_VALIDATION.md).
-From the repository root:
-
-```bash
-cd research/memorization-reduction/huggingface
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-
-export CUBLAS_WORKSPACE_CONFIG=:4096:8
-export TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0
-# Use a fresh absolute output path. Existing runs are preserved.
-RUN=/tmp/trap-hf-dossier-1
-EPOCHS=40  # Set to 2 for a wiring smoke; this is not an efficacy measurement.
-python prepare.py --assets "$RUN/assets" --epochs "$EPOCHS" || exit 1
-python validate.py --assets "$RUN/assets" --output "$RUN/parity" || exit 1
-for variant in without-trap with-trap; do
-  case "$variant" in
-    without-trap) weight=0 ;;
-    with-trap) weight=4 ;;
-  esac
-  CASE="$RUN/$variant"
-  python job.py --assets "$RUN/assets" --output "$CASE/federation" --trap-weight "$weight" --rounds "$EPOCHS" || exit 1
-  python check_coverage.py "$CASE/federation" || exit 1
-  python evaluate.py --assets "$RUN/assets" --federation "$CASE/federation" --output "$CASE/final" || exit 1
-done
-python compare.py --runs "$RUN" --output "$RUN/comparison"
+```text
+huggingface/
+├── run.py                 # Safe entry point: execute the stages below
+├── prepare.py             # Generate data, download model, train public reference
+├── validate.py            # Independent numerical and paired-audit checks
+├── job.py                 # Two-client Recipe; run simulator or export job
+├── client.py              # FLARE Client API receive/train/send loop
+├── training.py            # Persistent optimizer, TRAP loss, validation CE
+├── workflow.py            # Select actual global weights by public validation CE
+├── hf_model.py            # Model, tokenization, frozen scorer, local audit adapter
+├── dossier_data.py        # Synthetic records, splits, extraction utility
+├── check_coverage.py      # Scheduled report completeness
+├── evaluate.py            # Selected global checkpoint: utility and final audit
+├── compare.py             # Verify evidence; export aggregate CSV and figures
+├── figures/               # Plot script and measured aggregate results
+├── requirements.txt
+└── SDK_VALIDATION.md       # Tested revisions, measurements and limitations
 ```
 
-Preparation downloads the model/tokenizer using the revision pinned in
-[hf_model.py](hf_model.py). All later steps use local assets. Both target runs use
-seed 29, identical initialization, cohorts, reference and optimizer settings.
-The fixed K=2 configuration uses fp32, eager attention, no TF32, batch size 16,
-AdamW with zero weight decay, LR 2e-5 (reference: 1e-5), gradient clipping at 1.0,
-and a 40-epoch linear schedule with 3% warmup. The first optimizer step has LR 0:
-it initializes AdamW moments without changing weights, then the LR ramps up.
-This zero-start warmup is part of the fixed benchmark configuration. TRAP uses
-threshold 0. Reference scoring stays enabled in the CE-only run to isolate the penalty-weight change;
-this does not measure the runtime savings of omitting a reference.
+## Training and deployment details
 
-Each round trains one local epoch. Both reference and target training allow at
-most 40 epochs and stop after three validation epochs without improvement.
-**Initialization is eligible for selection.** A research-only FedAvg subclass in
-[workflow.py](workflow.py) evaluates the actual aggregated global weights on the
-public validation cohort and saves `selected.pt` alongside the configured persistor's
-standard `FL_global_model.pt`. Both contain the validation-selected weights.
-The client-metric selector is disabled because clients send weights only.
-The workflow never selects a checkpoint using a final audit or a client's pre-training
-metrics. The SDK remains unchanged.
-The exported job gives client task-status probes a
-bounded 60-second timeout to accommodate full-state transfers and global validation.
-With `EPOCHS=2`, the same data and 40-epoch learning-rate schedule are used, but
-reference and target execution stop after two epochs. `--epochs` and `--rounds`
-limit execution; neither rescales the schedule.
+Each round trains one local epoch. The reference and target allow up to 40 epochs
+and stop after three validation epochs without improvement. The server evaluates
+the actual global aggregate and selects by public validation CE; initialization
+is eligible and final audits never select checkpoints. Short smokes truncate the
+same fixed schedule. See [the precise training protocol](SDK_VALIDATION.md#training-protocol)
+for optimizer, warmup and checkpoint details.
 
+For standalone scripts, use the CUDA environment flags shown in the
+[recovery example](#if-a-step-fails); `run.py` sets the fp32 flags for its children.
 `job.py --assets ... --output <fresh-path> --export --export-dir <job-directory>`
 exports the same recipe. Add `--trap-weight 0` for CE-only. For deployment, provision
 local reference/tokenizer/cohort assets and writable measurement directories at
@@ -111,6 +253,9 @@ architecture, initial weights and an appropriate public validation set. Adapt th
 bundle-loading paths accordingly.
 
 ## Expected outputs
+
+Here `$RUN` is the directory passed to `run.py --output`, and `$CASE` is one
+variant directory, such as `$RUN/without-trap` or `$RUN/with-trap`.
 
 | Artifact | What it establishes |
 | --- | --- |
@@ -207,27 +352,29 @@ See [resource measurements and their scope](SDK_VALIDATION.md#environment-and-re
 
 ## Compare additional weights
 
-To reproduce all five values from one checkout, choose a fresh `RUN`, execute
-`prepare.py` and `validate.py` as above, then **replace the two-variant loop** with:
+Run any finite, nonnegative weights from one checkout without editing scripts:
 
 ```bash
-for spec in without-trap:0 trap-0p5:0.5 trap-1:1 trap-2:2 with-trap:4; do
-  variant="${spec%:*}"
-  weight="${spec#*:}"
-  CASE="$RUN/$variant"
-  python job.py --assets "$RUN/assets" --output "$CASE/federation" --trap-weight "$weight" --rounds "$EPOCHS" || exit 1
-  python check_coverage.py "$CASE/federation" || exit 1
-  python evaluate.py --assets "$RUN/assets" --federation "$CASE/federation" --output "$CASE/final" || exit 1
-done
-python compare.py --runs "$RUN" --output "$RUN/comparison" --weights 0 0.5 1 2 4
+# Reproduce the five measured settings with fresh assets and training.
+python run.py --output /tmp/trap-hf-five-1 --weights 0 0.5 1 2 4
+
+# Or explore an unmeasured weight; this creates a separate comparison.
+python run.py --output /tmp/trap-hf-custom-1 --weights 0 1.5 4
 ```
 
-Use `EPOCHS=40` for the reported protocol. This fresh five-value reproduction also
-trains the 0/4 pair and prepares the reference; it takes longer than the additional
-three-workflow time quoted above. `compare.py` requires identical source and settings
-within a fresh comparison. The published comparison verified compatibility between
-its two tested revisions before combining results; it does not disable that source
-check. Regenerate the line comparison from the published CSV with:
+The default epoch ceiling remains 40; add `--epochs 2` for a wiring smoke.
+Arbitrary weights are exploratory settings, not validated recommendations.
+The runner, `job.py`, client, comparison and plots share the numeric weights.
+Output names are `without-trap` for 0, `with-trap` for 4 and, for example,
+`trap-1p5` for 1.5. Duplicate, negative and nonfinite values are rejected.
+All weights use the same reference and initialization; no automatic tuning occurs.
+
+A fresh five-weight run includes reference preparation and all five target runs,
+so it takes longer than the additional-three-workflow timing quoted above.
+`compare.py` still requires matching source, settings and assets; adding weights
+cannot bypass those checks. The published results verified compatibility between
+two tested revisions before combining them.
+Regenerate the line comparison from the published CSV with:
 
 ```bash
 python figures/plot_audit_example.py --strength-lines

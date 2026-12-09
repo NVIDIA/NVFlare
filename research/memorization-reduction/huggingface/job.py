@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 
 from dossier_data import SEED
-from hf_model import AUDIT_FREQUENCY, ROUNDS, DossierAuditor, sha256, write_json
+from hf_model import AUDIT_FREQUENCY, ROUNDS, DossierAuditor, sha256, trap_weight, write_json
 from workflow import DossierRecipe
 
 from nvflare.app_common.filters.memorization_audit_filter import AuditSnapshotFilter, MemorizationAuditFilter
@@ -32,8 +32,7 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument(
         "--trap-weight",
-        type=float,
-        choices=(0.0, 0.5, 1.0, 2.0, 4.0),
+        type=trap_weight,
         default=4.0,
         help="TRAP penalty weight; 0 uses CE only",
     )
@@ -86,9 +85,8 @@ def main():
         MemorizationAuditFilter(auditor=DossierAuditor(assets, save_evidence=True), frequency=AUDIT_FREQUENCY),
         tasks=["train"],
     )
-    run = recipe.execute(
-        SimEnv(num_clients=2, num_threads=2, gpu_config="0", workspace_root=str(output / "simulation"))
-    )
+    # Both clients inherit CUDA_VISIBLE_DEVICES and use logical cuda:0.
+    run = recipe.execute(SimEnv(num_clients=2, num_threads=2, workspace_root=str(output / "simulation")))
     if not (output / "training.complete.json").is_file():
         raise RuntimeError("Simulation did not complete global validation and checkpoint selection")
     print("Artifacts:", run.get_result())

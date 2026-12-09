@@ -14,8 +14,10 @@
 
 """Pythia dossier-completion task and aggregate local auditor (synthetic data only)."""
 
+import argparse
 import hashlib
 import json
+import math
 import os
 import resource
 import sys
@@ -38,6 +40,27 @@ BATCH_SIZE = 16
 ROUNDS = 40
 AUDIT_FREQUENCY = 5
 SCORING_ID = "completion-only/shifted-labels/fp32/eager/max512/mixed-dossier/v2"
+
+
+def trap_weight(value):
+    """Parse a CLI penalty weight without limiting exploration to the measured values."""
+    try:
+        weight = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("TRAP weight must be finite and nonnegative") from error
+    if not math.isfinite(weight) or weight < 0:
+        raise argparse.ArgumentTypeError("TRAP weight must be finite and nonnegative")
+    return weight
+
+
+def variant_name(weight):
+    """Preserve the default pair's paths and give other weights distinct directory names."""
+    weight = trap_weight(weight)
+    if weight == 0:
+        return "without-trap"
+    if weight == 4:
+        return "with-trap"
+    return "trap-" + str(weight).removesuffix(".0").replace(".", "p")
 
 
 def configure(seed=SEED):

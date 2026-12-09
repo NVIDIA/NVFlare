@@ -22,10 +22,9 @@ from pathlib import Path
 
 from check_coverage import coverage
 from dossier_data import SEED, SITES, extraction_accuracy
-from hf_model import sha256
+from hf_model import sha256, trap_weight, variant_name
 
 VARIANTS = (("without-trap", 0.0), ("with-trap", 4.0))
-VARIANT_NAMES = {0.0: "without-trap", 0.5: "trap-0p5", 1.0: "trap-1", 2.0: "trap-2", 4.0: "with-trap"}
 
 
 def verify_final_assets(report, expected):
@@ -186,20 +185,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--weights", nargs="+", type=float, choices=tuple(VARIANT_NAMES), default=[0.0, 4.0])
+    parser.add_argument("--weights", nargs="+", type=trap_weight, default=[0.0, 4.0])
     args = parser.parse_args()
     if len(set(args.weights)) != len(args.weights):
         parser.error("--weights must not contain duplicates")
-    rows = collect(args.runs, [(VARIANT_NAMES[weight], weight) for weight in args.weights])
+    rows = collect(args.runs, [(variant_name(weight), weight) for weight in args.weights])
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=False)
     with (output / "audit-example.csv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
-    from figures.plot_audit_example import plot, plot_progress
+    from figures.plot_audit_example import plot_progress, plot_strengths
 
-    plot(rows, output / "audit-example.png")
+    plot_strengths(rows, output / "audit-example.png")
     plot_progress(rows, output / "audit-progress.png")
     print(json.dumps({"accepted": True, "final_results": [r for r in rows if r["stage"] == "global_model"]}, indent=2))
 

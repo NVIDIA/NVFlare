@@ -45,6 +45,41 @@ are unchanged. Older reports retain their original absolute evidence paths and
 must be verified with their tested revision; current comparisons require relative
 paths.
 
+The onboarding runner and arbitrary-weight CLI use these same training stages.
+Local tests check command ordering and failure propagation with the subprocess
+boundary mocked, custom-weight export/plot labeling, and inherited GPU visibility
+configuration. They do not establish a new end-to-end GPU run or efficacy at
+unmeasured weights. The published figure and its source CSV are unchanged.
+
+## Training protocol
+
+Preparation downloads the model/tokenizer using the revision pinned in
+[hf_model.py](hf_model.py). All later steps use local assets. Both target runs use
+seed 29, identical initialization, cohorts, reference and optimizer settings.
+The fixed K=2 configuration uses fp32, eager attention, no TF32, batch size 16,
+AdamW with zero weight decay, LR 2e-5 (reference: 1e-5), gradient clipping at 1.0,
+and a 40-epoch linear schedule with 3% warmup. The first optimizer step has LR 0:
+it initializes AdamW moments without changing weights, then the LR ramps up.
+This zero-start warmup is part of the fixed benchmark configuration. TRAP uses
+threshold 0. Reference scoring stays enabled in the CE-only run to isolate the
+penalty-weight change;
+this does not measure the runtime savings of omitting a reference.
+
+Each round trains one local epoch. Both reference and target training allow at
+most 40 epochs and stop after three validation epochs without improvement.
+**Initialization is eligible for selection.** A research-only FedAvg subclass in
+[workflow.py](workflow.py) evaluates the actual aggregated global weights on the
+public validation cohort and saves `selected.pt` alongside the configured persistor's
+standard `FL_global_model.pt`. Both contain the validation-selected weights.
+The client-metric selector is disabled because clients send weights only.
+The workflow never selects a checkpoint using a final audit or a client's pre-training
+metrics. The SDK remains unchanged.
+The exported job gives client task-status probes a
+bounded 60-second timeout to accommodate full-state transfers and global validation.
+With `run.py --epochs 2`, the same data and 40-epoch learning-rate schedule are used, but
+reference and target execution stop after two epochs. The individual scripts'
+`--epochs` and `--rounds` limit execution; neither rescales the schedule.
+
 ## Numerical and workflow checks
 
 - Reference scores, TRAP loss and all **76 parameter gradients** passed independent

@@ -57,7 +57,7 @@ def example_imports():
 
 
 def load(name):
-    spec = importlib.util.spec_from_file_location(f"trap_hf_{name}", EXAMPLE / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(f"trap_hf_{Path(name).stem}", EXAMPLE / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -404,11 +404,13 @@ def test_controller_export_keeps_selection_and_round_settings(tmp_path):
     assert restored.assets_dir == "/assets" and restored.output_dir == "/output"
 
 
-@pytest.mark.parametrize("weight", [0.5, 1.0, 2.0, 4.0])
+@pytest.mark.parametrize("weight", [0.0, 0.5, 1.0, 1.5, 2.0, 4.0])
 def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypatch, weight):
     from nvflare.recipe import _args
 
     subject = load("job")
+    simulation = Mock(wraps=subject.SimEnv)
+    monkeypatch.setattr(subject, "SimEnv", simulation)
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "initial.pt").write_bytes(b"export-only checkpoint fixture")
@@ -424,6 +426,8 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
     with pytest.raises(SystemExit) as result:
         subject.main()
     assert result.value.code == 0
+    assert simulation.call_args.kwargs["num_threads"] == 2
+    assert simulation.call_args.kwargs.get("gpu_config") is None  # Preserve inherited GPU visibility.
     assert json.loads((output / "run-config.json").read_text())["trap_weight"] == weight
     configs = list(exported.rglob("config_fed_client.json"))
     assert configs
@@ -451,6 +455,72 @@ def test_comparison_rejects_duplicate_strengths_before_reading_runs(monkeypatch,
     with pytest.raises(SystemExit) as error:
         subject.main()
     assert error.value.code == 2
+
+
+def test_custom_weights_are_validated_named_and_plotted():
+    import argparse
+
+    pytest.importorskip("matplotlib")
+    subject = load("hf_model")
+    plotting = load("figures/plot_audit_example")
+    weights = [0, 0.5, 1.5, 4, 1.50000001]
+    names = [subject.variant_name(weight) for weight in weights]
+    assert names[:4] == ["without-trap", "trap-0p5", "trap-1p5", "with-trap"]
+    assert len(set(names)) == len(weights)
+    variants = plotting.variants_for([{"variant": name, "trap_weight": weight} for name, weight in zip(names, weights)])
+    assert [(name, label) for name, label, _ in variants][:3] == [
+        ("without-trap", "CE only"),
+        ("trap-0p5", "TRAP 0.5"),
+        ("trap-1p5", "TRAP 1.5"),
+    ]
+    for invalid in ("nan", "inf", "-1", "not-a-number"):
+        with pytest.raises(argparse.ArgumentTypeError, match="finite and nonnegative"):
+            subject.trap_weight(invalid)
+
+
+@pytest.mark.parametrize("fail_job", [False, True])
+def test_walkthrough_runner_stops_at_failed_stage(tmp_path, monkeypatch, fail_job):
+    subject = load("run")
+    root = tmp_path / "run"
+    monkeypatch.setattr(sys, "argv", ["run.py", "--output", str(root), "--epochs", "2", "--weights", "0", "1.5"])
+    monkeypatch.setattr(subject.torch.cuda, "is_available", lambda: True)
+    calls = []
+
+    def execute(command, **kwargs):
+        calls.append(command)
+        assert kwargs["check"] is True and kwargs["cwd"] == EXAMPLE
+        assert kwargs["env"]["TORCH_ALLOW_TF32_CUBLAS_OVERRIDE"] == "0"
+        if fail_job and Path(command[1]).name == "job.py":
+            (root / "partial-result").write_text("retained")
+            raise subject.subprocess.CalledProcessError(7, command)
+
+    monkeypatch.setattr(subject.subprocess, "run", execute)
+    if fail_job:
+        with pytest.raises(SystemExit) as error:
+            subject.main()
+        assert error.value.code == 7 and (root / "partial-result").read_text() == "retained"
+        assert [Path(command[1]).name for command in calls] == ["prepare.py", "validate.py", "job.py"]
+    else:
+        subject.main()
+        assert [Path(command[1]).name for command in calls] == [
+            "prepare.py",
+            "validate.py",
+            "job.py",
+            "check_coverage.py",
+            "evaluate.py",
+            "job.py",
+            "check_coverage.py",
+            "evaluate.py",
+            "compare.py",
+        ]
+        assert calls[5][-4:] == ["--trap-weight", "1.5", "--rounds", "2"]
+        assert str(root / "trap-1p5/federation") in calls[5]
+        assert calls[-1][-3:] == ["--weights", "0.0", "1.5"]
+    # Restarting cannot overwrite or silently reuse a partial/successful run.
+    calls.clear()
+    with pytest.raises(SystemExit) as error:
+        subject.main()
+    assert error.value.code == 2 and calls == []
 
 
 def test_final_evaluation_represents_selected_initialization_without_negative_round():

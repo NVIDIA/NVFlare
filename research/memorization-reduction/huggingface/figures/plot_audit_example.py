@@ -16,6 +16,7 @@
 
 import argparse
 import csv
+import math
 from pathlib import Path
 
 import matplotlib
@@ -23,21 +24,24 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-VARIANTS = (
-    ("without-trap", "CE only", "#65727c"),
-    ("trap-0p5", "TRAP 0.5", "#64a4c9"),
-    ("trap-1", "TRAP 1", "#366fa0"),
-    ("trap-2", "TRAP 2", "#8e6bb0"),
-    ("with-trap", "TRAP 4", "#268875"),
-)
+COLORS = {0.0: "#65727c", 0.5: "#64a4c9", 1.0: "#366fa0", 2.0: "#8e6bb0", 4.0: "#268875"}
 
 
 def variants_for(rows):
-    names = {row["variant"] for row in rows}
-    variants = [variant for variant in VARIANTS if variant[0] in names]
-    if {variant[0] for variant in variants} != names:
-        raise ValueError("Unknown comparison variant")
-    return variants
+    weights = {}
+    for row in rows:
+        name, weight = row["variant"], float(row["trap_weight"])
+        if not math.isfinite(weight) or weight < 0 or weights.get(name, weight) != weight:
+            raise ValueError("Invalid or conflicting comparison weight")
+        weights[name] = weight
+    return [
+        (
+            name,
+            "CE only" if weight == 0 else "TRAP " + str(weight).removesuffix(".0"),
+            COLORS.get(weight, plt.get_cmap("tab10")(index % 10)),
+        )
+        for index, (name, weight) in enumerate(sorted(weights.items(), key=lambda item: item[1]))
+    ]
 
 
 def save(fig, output):
@@ -171,7 +175,7 @@ def plot_strengths(rows, output):
                 linewidth=2,
                 markersize=6,
             )
-        ax.set_xticks(weights, [f"{weight:g}" for weight in weights])
+        ax.set_xticks(weights, [str(weight).removesuffix(".0") for weight in weights])
         ax.set_xlabel("TRAP weight (0 = CE only)")
         ax.set_ylabel(ylabel)
         ax.set_title(title, fontsize=13, pad=12)
