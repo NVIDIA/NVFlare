@@ -68,10 +68,10 @@ Use `run_script()` only during the validation phase after loading `references/hu
    plus direct source reading. Load `references/huggingface-detection.md` during
    this phase. If inspect recommends `nvflare-orient` for unresolved Trainer
    ownership or active Lightning/Hugging Face owners, stop before editing.
-   Extract the entrypoint, Trainer subclass, model constructor, tokenizer or
-   processor, datasets and collator, Trainer arguments, `compute_metrics`,
-   callbacks, checkpoint and PEFT settings, precision, local budget, distributed launcher, site/round counts,
-   data location, and aggregation intent. Do not import or execute user training modules to discover them.
+   Record Trainer settings, component references, data paths, and FL intent from the request, source, configs, and launcher.
+   Use documented defaults where they apply. Do not import or execute user training modules during inspection.
+   If a required decision remains unresolved, ask one focused question for the missing value or effective configuration.
+   If no answer is available, report the blocker and stop the affected conversion.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` before any Python command imports user, framework, NVFLARE, or declared dependencies. Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
    For a separate optional path probe, report `optional_path_missing` and exit zero when the directory is absent.
 4. Select the recipe from FL intent. For explicit FedAvg, run `nvflare recipe
