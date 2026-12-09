@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Guide creation and validation of NVFLARE FedStatsRecipe jobs. Includes separate CSV data-loading and image histogram client templates. Examples show statistics configuration and local simulation that reads per-site data and writes aggregate statistics, workspaces, and logs. Use the request or designated settings to select statistics. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
+description: "Guide creation and local validation of NVFLARE FedStatsRecipe jobs. The tabular client template loads site-local CSV into pandas DataFrames for NVFLARE's built-in tabular statistics. The image client template decodes site-local files and computes file counts, unreadable-file counts, and pixel-intensity histograms. FedStatsRecipe wires the client executor, result privacy filters, server aggregation, and statistics JSON output. Select statistics from the request or designated settings. Local simulation writes a workspace, logs, and result JSON. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -97,22 +97,24 @@ silently dropped or approximated.
    `references/statistics-mapping.md` when requests exceed the standard set.
 5. Disclose which local data the job will read and where files will be written.
    Default to code beside the data and put the simulator workspace, logs, and
-   result JSON in a host runtime or temporary directory. Generate `client.py`:
-   use `assets/image_stats_client.py` for images or `assets/df_stats_client.py`, a
-   `DFStatisticsCore` subclass whose `load_data()` defaults to a plain pandas
-   read (with supplied names for headerless data). Adapt only source loading
-   and preparation authorized by the request (filters, derived columns,
-   imputation, or splits). Return `{dataset_name: DataFrame}` (default `data`) by site
-   identity. Do not port statistic math; `DFStatisticsCore` computes it
-   all. Pre-split per-site directories define site names and count; for
-   flat single-source data the site count must come from the request or
-   designated settings (missing fails closed), with deterministic seeded
-   partitions unless shared data is explicitly requested.
+   result JSON in a host runtime or temporary directory. Generate `client.py` by modality.
+   For tabular data, adapt `assets/df_stats_client.py` to load the site's data
+   with pandas and return `{dataset_name: DataFrame}` (default `data`). Supply names
+   for headerless CSV. Use `DFStatisticsCore` for feature discovery and local
+   statistics. For images, adapt `assets/image_stats_client.py`
+   to decode site files and compute file counts, unreadable-file counts, and
+   intensity histograms. Adapt only source loading and preparation authorized
+   by the request (filters, derived columns, imputation, or splits).
+   Pre-split per-site directories define site names and count. For flat data,
+   take the site count from the request or designated settings (missing fails
+   closed). Use deterministic seeded partitions unless shared data is explicitly requested.
 6. Run `nvflare recipe show fedstats --format json`; for preflights/`job.py` use:
    `from nvflare.recipe import SimEnv`; `from nvflare.recipe.fedstats import FedStatsRecipe` (never package root).
    Load only ``SimEnv Execution`` from
    `../nvflare-shared/references/conversion-common.md` before writing or validating the runner.
-   Use `statistic_configs` and one site list: `FedStatsRecipe(..., sites=sites, ...)`; `SimEnv(clients=sites, ...)`.
+   Generate `job.py` with `FedStatsRecipe(..., sites=sites, ...)`, supplying
+   `statistic_configs`, the selected `stats_generator`, and `stats_output_path`.
+   Use one site list for the recipe and `SimEnv(clients=sites, ...)`.
    The recipe already assigns those clients; never use
    `SimEnv(num_clients=...)` or both forms. Let `SimEnv` derive thread
    count, or set `num_threads=len(sites)`. Histograms default to 20 bins.
