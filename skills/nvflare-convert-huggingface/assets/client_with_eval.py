@@ -1,7 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Packaged Hugging Face Client API conversion template: patch + Trainer loop.
+"""Client template for the NVFLARE Hugging Face conversion skill.
+
+Pair this patched Trainer client with ``assets/server_model.py`` and
+``assets/job.py`` for the server model, local simulation, and export. Resolve
+model and dataset artifacts during validation with the separate
+``scripts/resolve_model_snapshot.py``.
 
 Copy and adapt this into a generated ``client.py``. ``trainer_factory`` builds
 the source project's model, tokenizer/processor, datasets, collator, arguments,
