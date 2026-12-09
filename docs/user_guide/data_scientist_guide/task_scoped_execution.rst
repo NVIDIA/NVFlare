@@ -275,11 +275,14 @@ task-scoped run, ``--site all`` retrieves the server log and any coordinator
 logs that have reached the server. The Hello PyTorch example leaves this
 recipe option off. See :ref:`job_cli` for details.
 
-For training-script logs, ask Site IT for the worker's per-attempt logs.
-With file logging configured, workers write files such as
-``task_<attempt_id>_log.json`` in the job run directory. Share the job ID, the
-client site, and the attempt ID if known. Site IT can collect the files from
-the :doc:`Slurm shared workspace <../admin_guide/deployment/slurm_task_launcher>`
+For training-script logs, ask Site IT for the worker's per-attempt files.
+Share the job ID, the client site, and the attempt ID if known. With file
+logging configured, look for files such as ``task_<attempt_id>_log.json``.
+The worker checks ``NVFL_LOG_ROOT``, ``NVFL_AUDIT_ROOT``, and
+``NVFL_RESULT_ROOT`` in that order. The first non-empty setting puts the
+files under ``<root>/<site>/<job-id>``. By default, the files are in the job
+run directory on the
+:doc:`Slurm shared workspace <../admin_guide/deployment/slurm_task_launcher>`
 or the :doc:`Kubernetes jobs PVC <../admin_guide/deployment/kubernetes_task_launcher>`.
 
 An abort acknowledgement means the request was accepted. Site IT confirms
