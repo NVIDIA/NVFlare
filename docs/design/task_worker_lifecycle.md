@@ -257,14 +257,18 @@ A direct Python script that spawns its own ranks can pass the global rank to
 match it.
 
 Rank 0 reads the staged assignment and writes one durable result. Metadata,
-FULL/DIFF exchange, and application arguments are preserved. The worker waits
-for the trainer group to finish before committing completion. Cancellation or a
-rank failure suppresses task completion even after rank 0 sends. The native
-launcher retains ownership of Pod or allocation cleanup, and the CJ handles
-result upload and receipt. The worker supervises the trainer process group
-inside that native scope. Slurm can hand off a completed result while the CP
-continues allocation cleanup, so the worker must confirm trainer-group exit
-before writing completion.
+FULL/DIFF exchange, and application arguments are preserved. The trainer
+launcher's exit status is authoritative. Cancellation or a nonzero launcher
+exit prevents task completion even after rank 0 sends. With `torchrun`, the
+launcher reports rank failures. A direct Python script that starts its own
+ranks must join them and propagate their failures through its exit status.
+After a successful launcher exit, the worker may terminate remaining members
+of the trainer process group. It commits completion after confirming group exit.
+
+The native launcher retains ownership of Pod or allocation cleanup, and the CJ
+handles result upload and receipt. Slurm can hand off a completed result while
+the CP continues allocation cleanup. The worker verifies trainer-group exit
+within the allocation before writing completion.
 
 In both modes the server supplies each round's global weights. Rank 0 can use
 `flare.system_info().get("task_checkpoint")` to read the previous attempt's

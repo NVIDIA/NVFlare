@@ -42,7 +42,8 @@ a single-node PyTorch DDP trainer with ``torchrun``. Set the number of ranks wit
 ``--nproc-per-node`` and request enough GPUs for those ranks. The worker chooses
 a local rendezvous and disables automatic restarts. Rank 0 stages the result,
 and the worker verifies trainer-group exit before committing task completion.
-Slurm retains ownership of allocation cleanup.
+Slurm retains ownership of allocation cleanup. Live two-GPU DDP on Slurm
+remains unverified. Slurm coverage for this path uses a launcher test harness.
 
 CP placement
 ~~~~~~~~~~~~

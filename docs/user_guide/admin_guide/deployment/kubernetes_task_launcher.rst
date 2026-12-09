@@ -363,6 +363,35 @@ worker retry, Job controller or TTL deletion is used. See Kubernetes
 `Pod lifecycle <https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/>`_
 and `finalizers <https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/>`_.
 
+Single-Pod PyTorch DDP
+----------------------
+
+Client API tasks can run single-node ``torchrun`` with
+``execution_mode="external_process"`` and ``launch_once=False``. Use a worker
+image with PyTorch and NCCL, request the GPUs for one worker Pod, and set
+``--nproc-per-node`` to the desired number of local ranks. The worker
+selects a local rendezvous and disables automatic rank restarts. See the
+`Client API task-worker design <../../../design/task_worker_lifecycle.md#client-api-task-workers>`_
+for launch configuration and rank responsibilities.
+
+On the cluster used for two-GPU validation, the default NCCL configuration
+stalled. The successful run used NCCL over loopback sockets inside the worker
+Pod. If the default transport stalls in a single-Pod run, the site can try the
+following ``task_execution.launcher.args.environment`` values.
+
+.. code-block:: json
+
+   {
+     "NCCL_SOCKET_IFNAME": "lo",
+     "NCCL_P2P_DISABLE": "1",
+     "NCCL_SHM_DISABLE": "1",
+     "NCCL_IB_DISABLE": "1",
+     "NCCL_CUMEM_HOST_ENABLE": "0"
+   }
+
+These settings are a site-specific fallback. The cause of the stall in the
+default configuration remains unverified.
+
 .. _kubernetes_task_study_runtime:
 
 Per-study worker settings
