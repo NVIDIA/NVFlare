@@ -13,10 +13,11 @@
 # limitations under the License.
 
 import json
+from pathlib import Path
+from subprocess import CompletedProcess
 from types import SimpleNamespace
 
 import pytest
-from pyzipper import AESZipFile
 
 from nvflare.dashboard.application import blob
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE
@@ -25,7 +26,6 @@ from nvflare.dashboard.application.store import Store
 from nvflare.dashboard.application.validation import load_provisioning_properties
 from nvflare.lighter.constants import PropKey, ProvFileName
 from nvflare.lighter.impl.static_file import StaticFileBuilder
-from tests.dashboard_test_utils import KIT_PIN
 
 PROJECT_URL = FLARE_DASHBOARD_NAMESPACE + "/api/v1/project"
 
@@ -117,17 +117,24 @@ def test_legacy_non_object_settings_are_ignored(stored):
 
 
 def test_reissued_server_kit_preserves_legacy_string_ports(app, unfrozen_project, monkeypatch, tmp_path):
+    generated = []
+
+    def capture_kit(command, *, cwd):
+        kit = Path(cwd)
+        generated.append(json.loads((kit / "startup" / ProvFileName.FED_SERVER_JSON).read_text()))
+        (kit / "tmp.zip").write_bytes(b"test kit")
+        return CompletedProcess(command, 0)
+
+    monkeypatch.setattr(blob, "subprocess", SimpleNamespace(run=capture_kit))
     monkeypatch.setenv("NVFL_WEB_ROOT", str(tmp_path))
     with app.app_context():
         Store.set_project({"short_name": "legacy_ports", "server1": "localhost", "frozen": True})
         project = Project.query.first()
         project.server_props = json.dumps({"fed_learn_port": "8510", "admin_port": "8511"})
         db.session.commit()
-        kit_data, _ = blob.gen_server_blob(KIT_PIN)
+        blob.gen_server_blob("0" * 32)
 
-    with kit_data, AESZipFile(kit_data) as kit:
-        kit.setpassword(KIT_PIN.encode())
-        config = json.loads(kit.read(f"startup/{ProvFileName.FED_SERVER_JSON}"))
+    (config,) = generated
     assert config["servers"][0]["service"]["target"] == "localhost:8510"
     assert config["servers"][0]["admin_port"] == 8511
 
