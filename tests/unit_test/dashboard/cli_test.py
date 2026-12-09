@@ -66,10 +66,31 @@ class TestDashboardCli:
     def test_cloud_accepts_image(self):
         args = _parse_dashboard_args(["--cloud", "azure", "-i", "nvflare/nvflare:test"])
 
-        with patch.object(dashboard_cli, "cloud") as cloud_mock:
+        with patch.object(dashboard_cli, "cloud", return_value=0) as cloud_mock:
             dashboard_cli.handle_dashboard(args)
 
         cloud_mock.assert_called_once_with(args)
+
+    @pytest.mark.parametrize(
+        "provider, options",
+        [("azure", []), ("aws", ["--vpc-id=vpc-test", "--subnet-id=subnet-test"])],
+    )
+    def test_cloud_propagates_launcher_failure_and_removes_script(self, monkeypatch, tmp_path, provider, options):
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(dashboard_cli.nvflare, "__version__", "2.10.0")
+        args = _parse_dashboard_args(["--cloud", provider, "-i", "nvflare/nvflare:test", *options])
+        script = tmp_path / f"{provider}_start_dsb.sh"
+
+        def run(command):
+            assert command == [str(script), *options]
+            assert script.is_file()
+            return SimpleNamespace(returncode=7)
+
+        with patch.object(dashboard_cli.subprocess, "run", side_effect=run), pytest.raises(SystemExit) as exc_info:
+            dashboard_cli.handle_dashboard(args)
+
+        assert exc_info.value.code == 7
+        assert not script.exists()
 
     def test_stop_does_not_require_image(self):
         args = _parse_dashboard_args(["--stop"])

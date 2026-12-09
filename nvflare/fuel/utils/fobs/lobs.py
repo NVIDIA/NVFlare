@@ -12,8 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 import io
+import logging
 import os.path
 import struct
+import tempfile
 import uuid
 from typing import Any, BinaryIO, Optional, Union
 
@@ -22,6 +24,8 @@ from nvflare.fuel.utils.fobs import deserialize, get_dot_handler, serialize
 from nvflare.fuel.utils.fobs.buf_list_stream import BufListStream
 from nvflare.fuel.utils.fobs.datum import Datum, DatumManager, DatumType
 from nvflare.fuel.utils.fobs.decomposer import Externalizer, Internalizer
+
+logger = logging.getLogger(__name__)
 
 # DAT: Datum App Type
 HEADER_STRUCT = struct.Struct(">BBQ")  # marker(1), dot(1), size(8)
@@ -100,16 +104,16 @@ def dump_to_stream(obj: Any, stream: BinaryIO, max_value_size=None, fobs_ctx: Op
 
     datums = mgr.get_datums()
     for datum_id, datum in datums.items():
-        if datum.datum_type == DatumType.TEXT:
+        if datum.datum_type is DatumType.TEXT:
             # text representation is platform specific.
             # we convert it to utf-8 based bytes, which is platform independent.
             data_bytes = datum.value.encode("utf-8")
             _write_datum_header(stream, MARKER_DATUM_TEXT, datum.dot, datum_id, len(data_bytes))
             stream.write(data_bytes)
-        elif datum.datum_type == DatumType.BLOB:
+        elif datum.datum_type is DatumType.BLOB:
             _write_datum_header(stream, MARKER_DATUM_BLOB, datum.dot, datum_id, len(datum.value))
             stream.write(datum.value)
-        else:
+        elif datum.datum_type is DatumType.FILE:
             # file type:
             file_path = datum.value
             if not os.path.exists(file_path):
@@ -126,6 +130,8 @@ def dump_to_stream(obj: Any, stream: BinaryIO, max_value_size=None, fobs_ctx: Op
                     if not bytes_read:
                         break
                     stream.write(bytes_read)
+        else:
+            raise ValueError("Invalid datum type")
 
 
 def _get_datum_id(stream: BinaryIO, header: _Header):
@@ -227,6 +233,16 @@ def get_datum_dir():
     return dir_name
 
 
+def _cleanup_staged_files(paths):
+    for path in paths:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("Could not remove a staged LOBS file")
+
+
 def load_from_stream(stream: BinaryIO, fobs_ctx: Optional[dict] = None):
     """Load/deserialize data from the specified stream into an object.
 
@@ -248,46 +264,54 @@ def load_from_stream(stream: BinaryIO, fobs_ctx: Optional[dict] = None):
     if not header:
         raise RuntimeError("invalid lobs content: missing main body")
 
-    # try to get datums
-    while True:
-        header, datum_id, body = _get_one_section(stream, expect_datum=True)
-        if not header:
-            # all done
-            break
+    staged_paths = {}
+    try:
+        # try to get datums
+        while True:
+            header, datum_id, body = _get_one_section(stream, expect_datum=True)
+            if not header:
+                # all done
+                break
 
-        assert isinstance(header, _Header)
-        if header.marker == MARKER_DATUM_TEXT:
-            # the body is utf-8 encoded bytes
-            text = body.decode("utf-8")
-            datum = Datum.text_datum(text, header.dot)
-        elif header.marker == MARKER_DATUM_BLOB:
-            datum = Datum.blob_datum(body, header.dot)
-        else:
-            # put the value in a file
-            datum_dir = get_datum_dir()
-            file_path = os.path.join(datum_dir, f"{datum_id}.dat")
-            with open(file_path, "wb") as f:
-                f.write(body)
-            datum = Datum.file_datum(file_path, header.dot)
+            assert isinstance(header, _Header)
+            if datum_id in mgr.get_datums():
+                raise RuntimeError(f"duplicate datum ID: {datum_id}")
+            if header.marker == MARKER_DATUM_TEXT:
+                # the body is utf-8 encoded bytes
+                text = body.decode("utf-8")
+                datum = Datum.text_datum(text, header.dot)
+            elif header.marker == MARKER_DATUM_BLOB:
+                datum = Datum.blob_datum(body, header.dot)
+            else:
+                # put the value in a file
+                with tempfile.NamedTemporaryFile(dir=get_datum_dir(), suffix=".dat", delete=False) as f:
+                    staged_paths[datum_id] = f.name
+                    f.write(body)
+                datum = Datum.file_datum(f.name, header.dot)
 
-        datum.datum_id = datum_id
-        mgr.add_datum(datum)
+            datum.datum_id = datum_id
+            mgr.add_datum(datum)
 
-    # process datums if needed
-    datums = mgr.get_datums()
-    for datum in datums.values():
-        if not isinstance(datum, Datum):
-            raise RuntimeError(f"datum {datum} should be Datum but got {type(datum)}")
+        # process datums if needed
+        datums = mgr.get_datums()
+        for datum in datums.values():
+            if not isinstance(datum, Datum):
+                raise RuntimeError(f"datum {datum} should be Datum but got {type(datum)}")
 
-        if datum.dot > 0:
-            # this datum needs processing
-            handler = get_dot_handler(datum.dot)
-            if not handler:
-                raise RuntimeError(f"cannot find handler for Datum Object Type {datum.dot}")
-            handler.process_datum(datum, mgr)
-    internalizer = Internalizer(mgr)
-    obj = deserialize(main_body, mgr)
-    return internalizer.internalize(obj)
+            if datum.dot > 0:
+                # this datum needs processing
+                handler = get_dot_handler(datum.dot)
+                if not handler:
+                    raise RuntimeError(f"cannot find handler for Datum Object Type {datum.dot}")
+                handler.process_datum(datum, mgr)
+        internalizer = Internalizer(mgr)
+        obj = deserialize(main_body, mgr)
+        result = internalizer.internalize(obj)
+        _cleanup_staged_files(path for datum_id, path in staged_paths.items() if not mgr.is_datum_referenced(datum_id))
+        return result
+    except BaseException:
+        _cleanup_staged_files(staged_paths.values())
+        raise
 
 
 def dump_to_bytes(obj: Any, buffer_list=False, max_value_size=None, fobs_ctx: Optional[dict] = None):

@@ -27,6 +27,7 @@ from nvflare.apis.job_meta_validator_spec import JobMetaValidatorSpec
 from nvflare.apis.utils.format_check import check_job_app_name, check_job_id
 from nvflare.app_opt.flower.defs import Constant as FlowerConstant
 from nvflare.fuel.utils.config_service import ConfigService
+from nvflare.fuel.utils.zip_utils import normpath_for_zip
 from nvflare.job_config.task_execution import get_client_execution_lifetime
 from nvflare.private.fed.utils.fed_utils import extract_participants
 from nvflare.security.logging import secure_format_exception
@@ -157,7 +158,6 @@ class JobMetaValidator(JobMetaValidatorSpec):
 
         deploy_map = meta.get(JobMetaKey.DEPLOY_MAP.value)
 
-        has_byoc = False
         has_flower_predeployed = False
         task_sites = set()
         for app, deployments in deploy_map.items():
@@ -196,13 +196,15 @@ class JobMetaValidator(JobMetaValidatorSpec):
                         ALL_SITES if site.casefold() == ALL_SITES.casefold() else site for site in client_sites
                     )
 
-            custom_folder = job_name + "/" + app + CUSTOM_FOLDER
-            if self._entry_exists(zip_file, custom_folder):
-                has_byoc = True
-
         normalize_cj_resource_spec(meta, task_sites)
 
         # BYOC is derived from the submitted app contents, not trusted from user-provided meta.
+        # ZIP members can imply a directory even when it has no separate entry.
+        custom_folders = tuple(f"{job_name}/{app}{CUSTOM_FOLDER}" for app in deploy_map)
+        has_byoc = any(
+            (normpath_for_zip(entry.filename) + ("/" if entry.is_dir() else "")).startswith(custom_folders)
+            for entry in zip_file.infolist()
+        )
         if has_byoc:
             meta[AppValidationKey.BYOC] = True
         else:

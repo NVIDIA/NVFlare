@@ -55,6 +55,82 @@ def approve(client, auth_header, user):
     assert response.status_code == 200, response.json
 
 
+def test_capacity_validation_for_pending_site_and_project_admin(client, auth_header, register):
+    owner, owner_headers = register()
+    assert owner["approval_state"] == 0
+    url = API + "/clients"
+    site_data = {"name": "capacity-" + uuid4().hex, "organization": owner["organization"]}
+    invalid = {"num_of_gpus": {"count": 2}}
+    for headers in (owner_headers, auth_header):
+        response = client.post(url, headers=headers, json={**site_data, "capacity": invalid})
+        if response.status_code == 201:
+            client.delete(f"{url}/{response.json['client']['id']}", headers=auth_header)
+        assert response.status_code == 400
+        assert "capacity" in response.json["errors"]
+
+    response = client.post(url, headers=owner_headers, json={**site_data, "capacity": {"num_gpus": 2}})
+    assert response.status_code == 201
+    site = response.json["client"]
+    assert site["capacity"] == {"num_of_gpus": 2}
+    site_url = url + f"/{site['id']}"
+    try:
+        for headers in (owner_headers, auth_header):
+            response = client.patch(site_url, headers=headers, json={"capacity": invalid, "description": "not saved"})
+            assert response.status_code == 400
+            assert "capacity" in response.json["errors"]
+            assert client.get(site_url, headers=auth_header).json["client"] == site
+
+        response = client.patch(site_url, headers=owner_headers, json={"capacity": {"num_gpus": 0}})
+        assert response.status_code == 200
+        assert response.json["client"]["capacity"] == {"num_of_gpus": 0}
+
+        response = client.patch(site_url, headers=auth_header, json={"description": "CPU-only"})
+        assert response.status_code == 200
+        assert response.json["client"]["capacity"] == {"num_of_gpus": 0}
+
+        response = client.patch(site_url, headers=auth_header, json={"capacity": {}})
+        assert response.status_code == 200
+        assert response.json["client"]["capacity"] == {}
+    finally:
+        client.delete(site_url, headers=auth_header)
+
+
+def test_client_listing_keeps_other_sites_when_capacity_is_invalid(app, client, auth_header, register):
+    owner, owner_headers = register()
+    url = API + "/clients"
+    sites = []
+    try:
+        for _ in range(2):
+            response = client.post(
+                url,
+                headers=owner_headers,
+                json={
+                    "name": "capacity-" + uuid4().hex,
+                    "organization": owner["organization"],
+                    "capacity": {"num_of_gpus": 2},
+                },
+            )
+            assert response.status_code == 201
+            sites.append(response.json["client"]["id"])
+        invalid_id, good_id = sites
+        with app.app_context():
+            db.session.get(Client, invalid_id).capacity = "invalid legacy JSON"
+            db.session.commit()
+
+        for headers in (auth_header, owner_headers):
+            response = client.get(url, headers=headers)
+            assert response.status_code == 200
+            by_id = {site["id"]: site for site in response.json["client_list"]}
+            assert by_id[invalid_id]["capacity"] == {}
+            assert by_id[good_id]["capacity"] == {"num_of_gpus": 2}
+        response = client.get(f"{url}/{invalid_id}", headers=owner_headers)
+        assert response.status_code == 200
+        assert response.json["client"]["capacity"] == {}
+    finally:
+        for site_id in sites:
+            client.delete(f"{url}/{site_id}", headers=auth_header)
+
+
 def test_staged_org_admin_request_is_pending_and_cannot_self_approve(client, register):
     user, headers = register(role="", organization="")
     url = API + f"/users/{user['id']}"

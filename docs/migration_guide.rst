@@ -33,6 +33,14 @@ Python Version
 FLARE 2.10 supports Python 3.11 through 3.15. Create new virtual environments and
 rebuild any FLARE container images that use Python 3.10 before upgrading.
 
+XGBoost Deprecation
+-------------------
+
+NVFlare's integration with custom XGBoost federated features is deprecated
+as of NVFlare 2.10. This covers horizontal/vertical federated histogram
+training and encryption plugins. Existing APIs remain available in 2.10.
+Tree-based bagging/cyclic with standard XGBoost remains supported.
+
 MLflow Tracking Backend by Study
 --------------------------------
 

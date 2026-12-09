@@ -365,18 +365,21 @@ azure_start_dsb_sh: |
   LOCATION=westus2
   NIC_NAME=${VM_NAME}VMNic
 
-  echo "This script requires az (Azure CLI), sshpass and jq.  Now checking if they are installed."
+  echo "This script requires az (Azure CLI), sshpass, jq and openssl.  Now checking if they are installed."
 
   check_binary az "Please see https://learn.microsoft.com/en-us/cli/azure/install-azure-cli on how to install it on your system."
   check_binary sshpass "Please install it first."
   check_binary jq "Please install it first."
+  check_binary openssl "Please install it first."
 
   echo "One initial user will be created when starting dashboard."
   echo "Please enter the email address for this user."
   read email
   echo "Please enter the organization name of this person."
   read org_name
-  credential="${email}:$RANDOM:${org_name}"
+  password=$(openssl rand -hex 32)
+  report_status "$?" "generating project admin password"
+  credential="${email}:${password}:${org_name}"
 
   az login --use-device-code -o none
   report_status "$?" "login"

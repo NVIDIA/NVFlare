@@ -64,24 +64,20 @@ class TDXAuthorizer(CCAuthorizer):
             return ""
 
     def verify(self, token: str) -> bool:
-        out = open(os.path.join(self.config_dir, VERIFY_FILE), "w")
+        verify_file = os.path.join(self.config_dir, VERIFY_FILE)
         error_file = os.path.join(self.config_dir, ERROR_FILE)
-        err_out = open(error_file, "w")
-
         command = [self.tdx_cli_command, "verify", "--config", self.config_file, "--token", token]
-        run_in_new_session(command, stdout=out, stderr=err_out)
-
-        if not os.path.exists(error_file):
-            return False
 
         try:
-            with open(error_file, "r") as f:
-                if "Error:" in f.read():
-                    return False
-        except:
-            return False
+            with open(verify_file, "w") as out, open(error_file, "w") as err_out:
+                result = run_in_new_session(command, stdout=out, stderr=err_out)
+            if result.returncode != 0:
+                return False
 
-        return True
+            with open(error_file, "r") as f:
+                return "Error:" not in f.read()
+        except (OSError, ValueError):
+            return False
 
     def get_namespace(self) -> str:
         return TDX_NAMESPACE
