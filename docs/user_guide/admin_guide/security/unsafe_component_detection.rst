@@ -97,8 +97,9 @@ loading job-provided custom code.
 
 Each site decides whether a job is BYOC from the app it receives. An app is BYOC when it has a ``custom`` folder, or when the
 job selects launcher content for that site, such as a container image. In a job with per-site apps, the client apps can be BYOC
-while the server app is not, and the server then applies this check to the server app. Job export does not copy installed
-packages into ``custom``, so an app whose components all come from NVFLARE or from installed packages is not BYOC. See
+while the server app is not, and the server then applies this check to the server app. Job export does not copy component
+classes from installed packages into ``custom``, so an app whose components all come from NVFLARE or from installed packages,
+and that carries no script or file of its own, is not BYOC. See
 :ref:`fed_job_component_source_packaging`.
 
 Under this policy, component configs must use either ``path`` or ``class_path`` as the fully qualified class path key.

@@ -251,9 +251,14 @@ defined:
        ``torch.nn.Linear``
      - Writes the class path only. Nothing is copied.
 
-Export never ships an installed package. Every site that builds the component
-must have the package installed, in the same way as a package that a training
-script imports. A site that lacks it fails when it builds the component.
+Export does not copy a component class from an installed package, or anything
+that class imports. Every site that builds the component must have the package
+installed, in the same way as a package that a training script imports. A site
+that lacks it fails when it builds the component.
+
+This rule covers component classes only. A script or file that you add to the
+job explicitly is copied wherever it is located, and a script's locally
+resolvable imports are copied with it. See `Resource (str)`_.
 
 Apps without custom code
 ^^^^^^^^^^^^^^^^^^^^^^^^

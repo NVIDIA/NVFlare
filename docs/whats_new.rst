@@ -2,11 +2,12 @@
 
 .. note::
 
-   Upcoming in FLARE 2.10: job export no longer copies installed packages into
-   an app's ``custom`` folder. A component class from an installed package,
-   such as ``torch.nn.Linear``, is referenced by class path only, and an app
-   that held only such classes is no longer BYOC. See
-   :ref:`installed_package_export_migration`.
+   Upcoming in FLARE 2.10: job export no longer copies the source of a
+   component class that comes from an installed package into an app's
+   ``custom`` folder. Such a class, for example ``torch.nn.Linear``, is
+   referenced by class path only, and an app that held only such classes is no
+   longer BYOC. Scripts and files added to a job explicitly are packaged as
+   before. See :ref:`installed_package_export_migration`.
 
 .. note::
 

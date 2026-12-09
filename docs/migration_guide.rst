@@ -140,8 +140,8 @@ Update any code that uses the removed rank context keys or message protocol.
 
 .. _installed_package_export_migration:
 
-Installed Packages No Longer Copied into Jobs
----------------------------------------------
+Installed Component Classes No Longer Copied into Jobs
+------------------------------------------------------
 
 Before 2.10, job export copied the source of every component class from outside
 NVFlare into the app's ``custom`` folder and followed that file's imports. For
@@ -151,16 +151,18 @@ PyTorch and other installed packages.
 
 In 2.10, a component class from the Python standard library or
 ``site-packages`` is written to the job configuration by class path, and
-nothing is copied. Classes defined in your project, packages installed in
-editable mode, and training scripts are packaged as before. See
+nothing is copied. Classes defined in your project and packages installed in
+editable mode are packaged as before. So are scripts and files that you add to
+the job explicitly, wherever they are located. See
 :ref:`fed_job_component_source_packaging`.
 
 Check two things when you upgrade:
 
-- **Every site must have the package installed.** Export no longer copies any
-  part of an installed package, so a package that is installed only on the
-  submitting machine does not reach the sites. Install it at each site, or
-  keep it as project source, for example with an editable install.
+- **Every site must have the package installed.** Export no longer copies an
+  installed package for a component class, so a package that is installed only
+  on the submitting machine does not reach the sites that way. Install it at
+  each site, or keep it as project source, for example with an editable
+  install.
 - **An app that held only installed-package classes is no longer BYOC.** The
   copied files gave the app a ``custom`` folder, which made it BYOC at the
   site that received it. Without them, the site checks the app's components
