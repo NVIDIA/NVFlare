@@ -74,20 +74,20 @@ distribution; handle conversion later as a separate request.
 
 1. Apply `../nvflare-shared/references/conversion-common.md` for the whole
    conversion; this SKILL.md states only the framework-specific deltas.
-2. Inspect before editing with `nvflare agent inspect source <path> --format json`
-   plus direct reading; fact extraction is static. Confirm Lightning versus plain
+2. Inspect before editing. Select the host CLI in `references/lightning-detection.md`, then run
+   `nvflare agent inspect source <path> --format json` plus direct source reading. Confirm Lightning versus plain
    PyTorch and hand off to `nvflare-convert-pytorch` when no Lightning evidence
    exists. If inspection recommends `nvflare-orient` for active Lightning and
    Hugging Face Trainer owners, stop and hand off before editing.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md`
-   before any Python command imports user, Lightning, NVFLARE, or declared dependencies.
+   before import preflight, recipe construction, export, or simulation.
    Skip installing or probing a download-only package only after both checks:
    - Verify the required local files exist at the configured paths.
    - Read the entry point and reused modules statically. Trace imports and calls at module load
      and in branches selected by the local-data settings. Verify those paths neither import nor use
      the package. For `if download:`, skip that branch only when `download` is known to be false.
    Include the package in the install review if either check fails or is inconclusive.
-   Probe only modules used by the reviewed paths. Keep optional probes separate and exit-zero when unavailable.
+   Probe only modules used by the reviewed paths. Keep optional probes separate and exit-zero when unavailable. If blocked, use the detection reference's draft path.
 4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
    construction, callbacks, checkpointing, `validation_step`/`test_step` and
    dataloaders, metrics, logger usage, source partition evidence, distributed
