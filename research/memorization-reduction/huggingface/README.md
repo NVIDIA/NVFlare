@@ -58,6 +58,7 @@ standard `FedAvgRecipe` and `IntimeModelSelector` with `key_metric="ce"` and
 `key_metric_mode="min"`. Clients validate the incoming global model before training.
 The selector saves the best of those evaluated models; it excludes initialization
 and the last new aggregate. There is no custom controller or target early stopping.
+The learning-rate schedule still spans 40 epochs; ten rounds do not compress it.
 [Exact training protocol](SDK_VALIDATION.md#training-protocol).
 
 ## What success looks like
@@ -174,8 +175,11 @@ uses mean target-minus-reference log probability. **nAUC** is `2 * abs(AUROC - 0
 Weights 1, 2 and 4 reduced both leakage measures with an extraction-accuracy
 cost. **Weight 0.5 increased leakage** despite slightly better accuracy.
 Whole-record accuracy is not monotonic in weight. All variants trained for ten
-rounds, but validation selected different checkpoints; one seed cannot establish
-a universally useful weight.
+rounds, but **weights 2 and 4 selected epoch 9, the last eligible checkpoint**,
+while CE-only selected epoch 4. Two of five variants therefore hit the selection
+limit: convergence is not established, and a longer run could change their utility
+and leakage. This compares validation-selected models of different training lengths;
+one seed cannot establish a universally useful weight.
 
 ![Global accuracy and membership leakage versus TRAP weight](figures/audit-strength-lines.png)
 
@@ -190,7 +194,8 @@ Audits run after completed rounds **1, 6, 11, ...**, not every round. All five
 variants train for **ten fixed rounds**, so this run records
 audit points at rounds **1 and 6**. The last scheduled audit precedes training's
 end; rounds 7–10 are not additional audit measurements. All recorded client audit
-points are shown; lines only connect those measurements.
+points are shown; lines only connect those measurements. These are two observations
+per client, which cannot characterize leakage between them or after round 6.
 
 Each client has only five development members and 100 nonmembers, so these curves
 are noisy diagnostics. Their first point is after one local epoch, not shared

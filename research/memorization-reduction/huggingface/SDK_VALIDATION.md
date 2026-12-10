@@ -54,6 +54,9 @@ it initializes AdamW moments without changing weights, then the LR ramps up.
 This zero-start warmup is part of the fixed benchmark configuration. TRAP uses
 threshold 0. Reference scoring stays enabled in the CE-only run to isolate the
 penalty-weight change; this does not measure the runtime savings of omitting a reference.
+The ten-round target run executes only the first quarter of the 40-epoch schedule;
+its learning rate is still about 77% of the peak after round 10. This is a truncated
+schedule, not a complete warmup-and-decay cycle rescaled to ten rounds.
 
 Each target round trains one local epoch. The default is ten fixed rounds, with
 no target early stopping. Both clients evaluate the same incoming global model on
@@ -200,6 +203,13 @@ variation. The walkthrough's fixed rounds and native selector differ from the
 historical benchmark's early-stopping protocol; these results do not reproduce
 that benchmark.
 
+**Weights 2 and 4 selected epoch 9, the last eligible checkpoint.** Two of five
+variants reached that selection limit, while CE-only selected epoch 4. Their best
+eligible validation CE occurred at the boundary, so these runs do not establish
+convergence or a plateau. Additional training could improve or worsen utility and
+leakage; it has not been measured here. Equal ten-round execution budgets therefore
+do not make this a comparison of checkpoints trained for the same number of epochs.
+
 ## Artifacts and evidence
 
 Here `$RUN` is the directory passed to `run.py --output`, and `$CASE` is one
@@ -285,6 +295,13 @@ not produce exactly zero nAUC in a finite sample. The first plotted point is the
 outgoing model after one local epoch, not the shared initialization. Treat these
 trajectories as audit diagnostics, not a reliable ranking of nearby weights.
 One synthetic seed cannot establish efficacy or uncertainty.
+
+There are only two observations per client: completed rounds 1 and 6. They cannot
+establish how leakage evolved between those rounds or during rounds 7–10. A future
+run intended to study audit dynamics could audit every two or three rounds, with
+matching filter, coverage-checker and comparison settings. That would require new
+measurements and updated runtime accounting; the current evidence uses frequency
+five throughout.
 
 ## Failure recovery and standalone commands
 
