@@ -90,7 +90,8 @@ Use `run_script()` only during the validation phase after loading `references/hu
    load `references/huggingface-state-and-distributed.md` when inspection found
    PEFT, a distributed multi-process launch, checkpoint/restore overrides,
    auxiliary trainable models, or another non-default patch setting. Then adapt
-   `assets/client_with_eval.py` rather than drafting a new round loop. Preserve
+   `assets/client_with_eval.py` rather than drafting a new round loop.
+   Bound FedAvg with `FedAvgRecipe(num_rounds=...)` in `job.py`. Preserve
    model, tokenizer/processor, datasets, collator, Trainer arguments,
    callbacks, and metrics. Apply the step-1 data-location rules to the client's
    data argument. Import the Client API as `import nvflare.client.hf as flare`,
