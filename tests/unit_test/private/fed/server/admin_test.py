@@ -180,6 +180,9 @@ def test_admin_server_registers_hci_command_and_upload_handlers_by_default():
         channel=StreamChannel.UPLOAD,
         topic="*",
         stream_done_cb=server._process_upload,
+        prepare_cb=server._prepare_upload,
+        chunk_consumed_cb=server._upload_chunk_consumed,
+        remove_file_on_completion=True,
     )
 
 

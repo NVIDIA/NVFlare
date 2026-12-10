@@ -116,6 +116,7 @@ class StreamFuture:
     def __init__(self, stream_id: int, headers: Optional[dict] = None, task_handle: StreamTaskSpec = None):
         self.stream_id = stream_id
         self.headers = headers
+        self.admin_peer = None
         # Receiver-owned transport provenance; never populated from wire headers.
         self.receiving_endpoint = None
         self.waiter = threading.Event()

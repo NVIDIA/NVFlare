@@ -15,11 +15,17 @@
 import datetime
 
 from nvflare.apis.job_def import DEFAULT_STUDY
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.hci.security import IdentityKey
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.hci.server.login import LoginModule, SessionManager
+
+
+def _admin_request():
+    request = Message(headers={MessageHeaderKey.ORIGIN: "admin-client"})
+    request.set_prop(MessagePropKey.ADMIN_PEER, object())
+    return request
 
 
 class _FakeConnection:
@@ -134,7 +140,7 @@ def _make_conn(study=None):
         props={
             ConnProps.CMD_HEADERS: headers,
             ConnProps.HCI_SERVER: _FakeHciServer(),
-            ConnProps.REQUEST: Message(headers={MessageHeaderKey.ORIGIN: "admin-client"}),
+            ConnProps.REQUEST: _admin_request(),
         }
     )
 
