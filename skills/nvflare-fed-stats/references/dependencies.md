@@ -2,25 +2,27 @@
 
 ## NVFLARE setup
 
-Check for `nvflare` on `PATH` in the host-selected environment with
-`command -v nvflare`. If present, use it. If absent, run
+Run `nvflare --version` in the host-selected environment before inspecting data.
+On success, use that launcher for every NVFLARE command in the workflow.
+If the shell cannot find the launcher on `PATH`, run
 `python -m nvflare.cli --version` with the host-selected Python interpreter.
-If the probe succeeds, use that interpreter's `-m nvflare.cli` prefix for
-each `nvflare` command shown in the workflow. Run module commands from a
-trusted working directory outside the inspected data or project and pass
-absolute input paths.
+On success, use that interpreter's `-m nvflare.cli` prefix for every NVFLARE
+command. Run module commands from a trusted working directory outside the
+inspected data or project and pass absolute input paths.
 
-Use the [shared install workflow](../../nvflare-shared/references/dependency-install.md)
-only if the launcher is absent and the interpreter reports the `nvflare`
-package is missing. Include `nvflare` in the audited plan unless an applicable
-requirements file supplies it. Include any other missing inputs already
-established by the request and project requirements. Review additional
-dependencies identified by the inspector before running the job.
+Treat the SDK as missing only when the fallback reports that the top-level
+`nvflare` package is absent, for example `No module named 'nvflare'`. Then use
+the [shared install workflow](../../nvflare-shared/references/dependency-install.md)
+and include `nvflare` in the audited plan unless an applicable requirements
+file supplies it. Include other missing inputs established by the request and
+project requirements. Review additional dependencies identified by the inspector
+before running the job.
 
 When installation is needed, start inspection only after the approved install
-succeeds and the CLI is available in that same environment. If installation
-is blocked, report the blocker. If the launcher or installed module fails,
-report the actual launch, dataset, or capability error.
+succeeds and the CLI is available in that same environment. For a blocked
+version probe or inspection, report the failing command, exit status, and
+relevant redacted error. Failures from an installed launcher or module belong
+to the launch, dataset, or capability check that produced them.
 
 ## Job requirements
 
