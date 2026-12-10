@@ -15,6 +15,7 @@
 import io
 import json
 import os
+from argparse import Namespace
 from contextlib import nullcontext
 from threading import Lock
 from types import SimpleNamespace
@@ -24,7 +25,14 @@ from zipfile import ZipFile
 import pytest
 
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import ConfigVarName, FLContextKey, RunProcessKey, SystemConfigs, WorkspaceConstants
+from nvflare.apis.fl_constant import (
+    ConfigVarName,
+    FLContextKey,
+    RunProcessKey,
+    SiteType,
+    SystemConfigs,
+    WorkspaceConstants,
+)
 from nvflare.apis.fl_context import FLContextManager
 from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey, RunStatus
@@ -42,6 +50,7 @@ from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.zip_utils import get_all_file_paths
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
 from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
+from nvflare.private.fed.resource_stats.handoff import write_terminal_handoff
 from nvflare.private.fed.server import job_runner as subject
 from nvflare.private.fed.server.fed_server import FederatedServer
 from nvflare.private.fed.server.job_runner import JobRunner, _FinishedJobState
@@ -1620,6 +1629,54 @@ def test_job_completion_retires_parent_peers_after_archive_and_status(aborted):
     assert "job-1" not in runner._pending_client_outcomes
 
 
+@pytest.mark.parametrize("queued", [True, False])
+def test_job_completion_captures_server_handoff_after_abort_cleanup(tmp_path, queued):
+    job_id, generation, launch_id = "job-1", "epoch", "current"
+    observations = {
+        "resource_capacity": {},
+        "resource_time": {},
+        "resource_utilization": {"cpu_consumed": {"cpu_seconds": 2.5}},
+        "issues": [],
+    }
+    previous = write_terminal_handoff(tmp_path, observations, launch_generation="previous")
+    handoff = write_terminal_handoff(tmp_path, observations, launch_generation=launch_id)
+    runner = JobRunner(workspace_root=str(tmp_path))
+    runner.bind_server_resource_launch(job_id, generation, "previous")
+    runner.bind_server_resource_launch(job_id, generation, launch_id)
+    runner.running_jobs[job_id] = SimpleNamespace(job_id=job_id, run_aborted=True, meta={})
+    runner._fire_job_lifecycle_event = MagicMock()
+
+    engine = MagicMock()
+    engine.lock = Lock()
+    handle = MagicMock()
+    engine.run_processes = {job_id: {RunProcessKey.JOB_HANDLE: handle}}
+    completion_ctx = FLContextManager(engine=engine).new_context()
+    engine.get_workspace.return_value.get_run_dir.return_value = str(tmp_path)
+    engine.new_context.return_value = nullcontext(completion_ctx)
+    engine.queue_server_resource_report.return_value = queued
+    manager = engine.get_component.return_value
+
+    def assert_captured_before_archive(*_):
+        assert not handoff.exists()
+        assert previous.exists()
+        jid, epoch, encoded = engine.queue_server_resource_report.call_args.args
+        report = json.loads(encoded)
+        assert (jid, epoch, report["participant_name"]) == (job_id, generation, SiteType.SERVER)
+        assert report["resource_utilization"]["cpu_consumed"]["cpu_seconds"] == 2.5
+        manager.set_status.assert_not_called()
+
+    runner._save_workspace = MagicMock(side_effect=assert_captured_before_archive)
+    with patch("nvflare.private.fed.server.server_engine.time", SimpleNamespace(time=lambda: 0)):
+        ServerEngine._remove_run_processes(engine, job_id, handle, max_wait=0)
+    assert not engine.run_processes
+    with _patch_job_runner_sleep(lambda _: runner.stop()):
+        runner._job_complete_process(engine)
+
+    engine.queue_server_resource_report.assert_called_once()
+    runner._save_workspace.assert_called_once()
+    manager.set_status.assert_called_once_with(job_id, RunStatus.FINISHED_ABORTED, completion_ctx)
+
+
 def test_job_complete_process_keeps_processing_jobs_when_save_workspace_fails():
     runner = JobRunner(workspace_root="/tmp")
     runner.fire_event = MagicMock()
@@ -1947,13 +2004,13 @@ def test_start_run_persists_trusted_resource_roster_before_dispatch(mock_get_boo
     runner._start_run("job-1", job, client_sites, fl_ctx, expected_client_names=["site-1", "site-2"])
 
 
-def test_restore_running_job_reuses_resource_generation(tmp_path):
+def test_restore_running_job_does_not_resume_statistics(tmp_path):
     runner, fl_ctx, engine, job, clients = _make_restore_inputs(tmp_path)
     manager = engine.get_component.return_value
-    manager.get_resource_generation.return_value = "persisted-generation"
+    job.meta[JobMetaKey.RESOURCE_GENERATION] = "persisted-generation"
 
     def verify_before_server_start(*args, **kwargs):
-        assert job.meta[JobMetaKey.RESOURCE_GENERATION] == "persisted-generation"
+        assert JobMetaKey.RESOURCE_GENERATION not in job.meta
         return ""
 
     engine.start_app_on_server.side_effect = verify_before_server_start
@@ -2014,17 +2071,6 @@ def test_scheduler_restore_failure_keeps_running_job_owned(tmp_path):
 
     assert runner.running_jobs["job-1"] is job
     runner.log_error.assert_called_once()
-
-
-def test_restore_continues_when_resource_generation_cannot_be_read(tmp_path):
-    runner, fl_ctx, engine, job, clients = _make_restore_inputs(tmp_path)
-    engine.get_component.return_value.get_resource_generation.side_effect = OSError("store unavailable")
-
-    runner.restore_running_job("job-1", clients, None, fl_ctx)
-
-    assert runner.running_jobs["job-1"] is job
-    assert JobMetaKey.RESOURCE_GENERATION not in job.meta
-    runner.log_warning.assert_called_once()
 
 
 @pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR])
@@ -2093,12 +2139,7 @@ def test_run_cleans_failed_start_before_registration(monkeypatch, abort_requeste
 
 
 @pytest.mark.parametrize("source", ["absent", "application", "var_dict", "cmd_args", "environment"])
-def test_removed_outcome_timeout_warns_once_across_config_sources(monkeypatch, tmp_path, source):
-    import warnings
-    from argparse import Namespace
-
-    import nvflare.fuel.utils.deprecated as deprecated_utils
-
+def test_client_cleanup_timeout_honors_existing_config_sources(monkeypatch, tmp_path, source):
     for name, value in (
         ("_sections", {}),
         ("_config_path", []),
@@ -2107,7 +2148,6 @@ def test_removed_outcome_timeout_warns_once_across_config_sources(monkeypatch, t
         ("_var_values", {}),
     ):
         monkeypatch.setattr(ConfigService, name, value)
-    monkeypatch.setattr(deprecated_utils, "_WARNED_DEPRECATION_MESSAGES", set())
     monkeypatch.delenv("NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT", raising=False)
     key = ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT
     for filename in ("startup.json", "resources.json"):
@@ -2125,14 +2165,11 @@ def test_removed_outcome_timeout_warns_once_across_config_sources(monkeypatch, t
     if source == "environment":
         monkeypatch.setenv("NVFLARE_CLIENT_OUTCOME_WAIT_TIMEOUT", "120")
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        JobRunner(str(tmp_path))
-        JobRunner(str(tmp_path))
-    assert len(caught) == (0 if source == "absent" else 1)
-    if caught:
-        assert caught[0].category is DeprecationWarning
-        assert "deprecated and ignored" in str(caught[0].message)
+    runner = JobRunner(str(tmp_path))
+    monkeypatch.setattr(subject, "time", ManualClock(now=10))
+    engine = SimpleNamespace(job_completion_times={"job-1": 10})
+    runner._record_client_cleanup(engine, "job-1", RunStatus.FINISHED_COMPLETED)
+    assert runner._client_cleanup_deadlines["job-1"] == (70.0 if source == "absent" else 130.0)
 
 
 def test_client_outcome_tracking_api():

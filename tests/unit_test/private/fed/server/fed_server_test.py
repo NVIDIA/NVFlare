@@ -2331,7 +2331,7 @@ def test_cleanup_deadline_uses_first_observation_despite_delayed_reconciliation(
         patch.object(engine_module, "get_return_code", return_value=0),
         patch.object(engine_module.glob, "glob", return_value=[]),
     ):
-        ServerEngine._finish_job_process(engine, "/tmp", "job-1", MagicMock())
+        ServerEngine.wait_for_complete(engine, "/tmp", "job-1", MagicMock())
     assert not engine.run_processes
     # Neither a heartbeat nor completion scan runs until this point.
     clock.advance(first_heartbeat_at - clock.monotonic())

@@ -39,7 +39,6 @@ _OPEN_RETRY_TIMEOUT = 0.25
 _OPEN_RETRY_INTERVAL = 0.01
 
 LAUNCH_GENERATION_OPTION = "resource_launch_generation"
-SERVER_HANDOFF_GENERATION = "server_resource_launch_generation"
 _DIRECTORY_OPEN_FLAGS = (
     os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 )
@@ -84,31 +83,20 @@ def terminal_handoff_path(run_dir: str | Path, *, launch_generation: str) -> Pat
     return Path(run_dir) / _handoff_filename(launch_generation)
 
 
-def server_handoff_dir(workspace: str | Path, launch_generation: str) -> Path:
-    _check_generation(launch_generation)
-    return Path(workspace) / f".resource_stats_server_handoff.{launch_generation}"
+def _open_handoff_directory(run_dir: str | Path) -> int:
+    """Anchor file operations to the existing run directory without following a symlink."""
 
-
-def _open_handoff_directory(run_dir: str | Path, *, create: bool = False) -> int:
-    """Anchor file operations to the assigned run directory without following a symlink."""
-
-    root = Path(run_dir)
-    if not _SECURE_HANDOFF_DIR_FD or (create and not _SECURE_HANDOFF_WRITE_DIR_FD):
+    if not _SECURE_HANDOFF_DIR_FD:
         raise OSError("resource handoff requires directory-relative filesystem operations")
-    if create:
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-
-    return os.open(root, _DIRECTORY_OPEN_FLAGS)
+    return os.open(run_dir, _DIRECTORY_OPEN_FLAGS)
 
 
-def _publish_report(directory_fd: int, filename: str, data: bytes, temporary: str, *, sync_file: bool = False) -> None:
+def _publish_report(directory_fd: int, filename: str, data: bytes, temporary: str) -> None:
     """Publish bytes atomically within the caller's open directory."""
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode=0o600, dir_fd=directory_fd)
     try:
         with os.fdopen(fd, "wb", closefd=False) as stream:
             stream.write(data)
-        if sync_file:
-            os.fsync(fd)
         os.replace(temporary, filename, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
     except BaseException:
         with suppress(FileNotFoundError):
@@ -116,22 +104,6 @@ def _publish_report(directory_fd: int, filename: str, data: bytes, temporary: st
         raise
     finally:
         os.close(fd)
-
-
-def stage_server_handoff(workspace: str, run_dir: str, launch_generation: str) -> None:
-    """Move the transferred SJ handoff out of the run before the workspace can be archived."""
-    filename = _handoff_filename(launch_generation)
-    if not _SECURE_HANDOFF_WRITE_DIR_FD:
-        raise OSError("resource handoff requires directory-relative filesystem operations")
-    source = _open_handoff_directory(run_dir)
-    try:
-        target = _open_handoff_directory(server_handoff_dir(workspace, launch_generation))
-        try:
-            os.replace(filename, filename, src_dir_fd=source, dst_dir_fd=target)
-        finally:
-            os.close(target)
-    finally:
-        os.close(source)
 
 
 def write_terminal_handoff(run_dir: str | Path, handoff: Mapping[str, Any], *, launch_generation: str) -> Path:

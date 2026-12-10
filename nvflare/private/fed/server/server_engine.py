@@ -25,7 +25,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
 from typing import Dict, List, Optional, Tuple
@@ -75,15 +75,8 @@ from nvflare.private.defs import (
     TrainingTopic,
     new_cell_message,
 )
-from nvflare.private.fed.resource_stats.collector import assemble_participant_summary
 from nvflare.private.fed.resource_stats.coordinator import RESOURCE_REPORT_SERVER_ERROR
-from nvflare.private.fed.resource_stats.handoff import (
-    LAUNCH_GENERATION_OPTION,
-    SERVER_HANDOFF_GENERATION,
-    read_terminal_handoff,
-    server_handoff_dir,
-)
-from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes
+from nvflare.private.fed.resource_stats.handoff import LAUNCH_GENERATION_OPTION
 from nvflare.private.fed.resource_stats.outbox import ReportOutbox
 from nvflare.private.fed.server.server_json_config import ServerJsonConfigurator
 from nvflare.private.fed.server.server_state import HotState
@@ -245,43 +238,13 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 self.exception_run_processes.pop(job_id)
             self.job_completion_times.pop(job_id, None)
 
-    def wait_for_complete(self, workspace, job_id, process, resource_generations=None):
-        report_ready = self._finish_job_process(workspace, job_id, process)
-        # The runner can archive and release the slot while telemetry I/O runs here.
-        if resource_generations:
-            generation, launch_id = resource_generations
-            directory = server_handoff_dir(workspace, launch_id)
-            try:
-                handoff = read_terminal_handoff(directory, expected_generation=launch_id) if report_ready else None
-                if handoff is not None:
-                    report = assemble_participant_summary(
-                        job_id=job_id, participant_name=SiteType.SERVER, child_handoff=handoff
-                    )
-                    encoded = canonical_json_bytes(report)
-                    try:
-                        staged = self._resource_reports.put(job_id, generation, encoded)
-                    except Exception as e:
-                        self.logger.warning(
-                            f"Job {job_id}: could not stage server resource report: {secure_format_exception(e)}"
-                        )
-                        staged = False
-                    if not staged and not self._deliver_server_resource_report(job_id, generation, encoded):
-                        self.logger.warning(f"Job {job_id}: could not retain server resource report")
-            except Exception as e:
-                self.logger.warning(
-                    f"Job {job_id}: could not prepare or store server resource report: {secure_format_exception(e)}"
-                )
-            finally:
-                shutil.rmtree(directory, ignore_errors=True)
-
-    def _finish_job_process(self, workspace, job_id, process) -> bool:
+    def wait_for_complete(self, workspace, job_id, process):
         process.wait()
-        report_ready = False
         with self.lock:
             run_process_info = self.run_processes.get(job_id)
             if run_process_info is not None:
                 if run_process_info.get(RunProcessKey.JOB_HANDLE, process) is not process:
-                    return False
+                    return
                 # Close client failure authority before cleanup or the status-report grace.
                 run_process_info[RunProcessKey.PROCESS_EXITED] = True
                 run_process_info.setdefault(RunProcessKey.COMPLETION_OBSERVED_AT, time.monotonic())
@@ -306,13 +269,13 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             return_code = get_return_code(process, job_id, workspace, self.logger)
             with self.lock:
                 if self.run_processes.get(job_id) is not run_process_info:
-                    return False
+                    return
                 if run_process_info.get(RunProcessKey.STARTUP_FAILED):
                     self.job_completion_times.pop(job_id, None)
                     self.exception_run_processes.pop(job_id, None)
                     self.run_processes.pop(job_id, None)
                     self.engine_info.status = MachineStatus.STOPPED
-                    return False
+                    return
                 # if process exit but with Execution exception
                 if return_code and return_code != 0:
                     self.logger.info(f"Job: {job_id} child process exit with return code {return_code}")
@@ -331,10 +294,11 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 observed_at = run_process_info[RunProcessKey.COMPLETION_OBSERVED_AT]
                 if observed_at is not None:
                     self.job_completion_times[job_id] = observed_at
-                    report_ready = True
                 self.run_processes.pop(job_id, None)
         self.engine_info.status = MachineStatus.STOPPED
-        return report_ready
+
+    def queue_server_resource_report(self, job_id, generation, report):
+        return self._resource_reports.put(job_id, generation, report)
 
     def _deliver_server_resource_report(self, job_id, generation, report):
         if not isinstance(self.server.server_state, HotState):
@@ -384,14 +348,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         generation = job_meta.get(JobMetaKey.RESOURCE_GENERATION)
         launch_id = uuid.uuid4().hex if generation else None
         if launch_id:
-            try:
-                server_handoff_dir(args.workspace, launch_id).mkdir(mode=0o700)
-            except OSError as e:
-                self.logger.warning(
-                    f"Job {job_id}: could not prepare server resource handoff: {secure_format_exception(e)}"
-                )
-                launch_id = None
-        if launch_id:
             args.set.append(f"{LAUNCH_GENERATION_OPTION}={launch_id}")
         server = fl_ctx.get_prop(FLContextKey.SITE_OBJ)
         app_root = workspace_obj.get_app_dir(job_id)
@@ -437,7 +393,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 job_args[JobProcessArgs.PARENT_CONN_SEC] = ("--parent_conn_sec", parent_conn_sec)
 
         fl_ctx.set_prop(key=FLContextKey.JOB_PROCESS_ARGS, value=job_args, private=True, sticky=False)
-        fl_ctx.set_prop(SERVER_HANDOFF_GENERATION, launch_id, private=True, sticky=False)
         # Override only this context, leaving the parent's sticky arguments intact.
         fl_ctx.remove_prop(FLContextKey.ARGS, force_removal=True)
         fl_ctx.set_prop(FLContextKey.ARGS, args, private=True, sticky=False)
@@ -445,16 +400,12 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             job_handle = job_launcher.launch_job(job_meta, fl_ctx)
             if job_handle is None:
                 raise RuntimeError(f"job launcher returned no job handle for job '{job_id}'")
-        except BaseException:
-            if launch_id:
-                with suppress(OSError):
-                    server_handoff_dir(args.workspace, launch_id).rmdir()
-            raise
         finally:
-            fl_ctx.remove_prop(SERVER_HANDOFF_GENERATION, force_removal=True)
             fl_ctx.set_prop(FLContextKey.ARGS, parent_args, private=True, sticky=False)
         self.logger.info(f"Launch job_id: {job.job_id}  with job launcher: {type(job_launcher)} ")
 
+        if launch_id:
+            self.job_runner.bind_server_resource_launch(job_id, generation, launch_id)
         if job_clients is None:
             job_clients = self.client_manager.clients
 
@@ -465,10 +416,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 RunProcessKey.PARTICIPANTS: job_clients,
             }
 
-        resource_generations = (generation, launch_id) if launch_id else None
-        threading.Thread(
-            target=self.wait_for_complete, args=[args.workspace, job.job_id, job_handle, resource_generations]
-        ).start()
+        threading.Thread(target=self.wait_for_complete, args=[args.workspace, job.job_id, job_handle]).start()
         return job_handle
 
     def get_job_clients(self, client_sites):
@@ -722,10 +670,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
     def set_job_runner(self, job_runner: JobRunner, job_manager: JobDefManagerSpec):
         self.job_runner = job_runner
         self.job_def_manager = job_manager
-        self._resource_reports = ReportOutbox(
-            os.path.join(self.args.workspace, ".resource_stats_server_reports"), self._deliver_server_resource_report
-        )
-        self._resource_reports.start()
+        self._resource_reports = ReportOutbox(self._deliver_server_resource_report)
 
     def set_configurator(self, conf: ServerJsonConfigurator):
         if not isinstance(conf, ServerJsonConfigurator):

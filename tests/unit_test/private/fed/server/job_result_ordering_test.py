@@ -245,7 +245,6 @@ class Federation:
         engine.run_processes = {}
         engine.exception_run_processes = {}
         engine.job_completion_times = {}
-        engine._finish_job_process.side_effect = lambda *args: ServerEngine._finish_job_process(engine, *args)
         engine.job_runner = runner
         engine.server.server_state = HotState.__new__(HotState)
         engine.get_cell.return_value = None

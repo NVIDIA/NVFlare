@@ -135,50 +135,46 @@ capacity-time values may still be useful without an average.
 
 ## Delivery and storage
 
-The parent reads the bounded handoff for the terminal local launch and assembles
-the participant report. It saves the report in a bounded local outbox for retry
-across parent restarts. Client parents release compute resources and send the
-terminal outcome, capture the report before `JOB_COMPLETED` hooks can move the
-workspace, then stage it after those hooks. The
-outbox uses the existing authenticated `REPORT_JOB_OUTCOME` transport with a
-separate telemetry request carrying `resource_generation` and `resource_report`.
-This request does not apply a job outcome. The outbox retries
-temporary delivery failures and retires records after a definitive response or
-expiry. A crash before durable staging may leave a gap. If the server parent
-cannot stage its own report, it tries the job store directly before cleaning up
-the handoff. Failure of both can leave a gap.
+The parent reads the bounded handoff for the terminal local launch and queues
+the participant report in memory. Client parents release compute resources and
+send the terminal outcome, capture the report before `JOB_COMPLETED` hooks can
+move the workspace, then queue it after those hooks. The queue retries temporary
+delivery failures and retires reports after a definitive response. A full queue
+or a parent exit before delivery can leave a gap.
+
+Clients send a separate telemetry request over the authenticated
+`REPORT_JOB_OUTCOME` transport with `resource_generation` and `resource_report`.
+This request does not apply a job outcome.
 
 The job manager initializes a private manifest for the server-issued logical
 execution generation before dispatch. It records expected and disabled sites.
-The same execution can recover its generation after a restart. A new execution
-gets a fresh generation. The local handoff nonce is separate and protects readers
-from files left by a previous child launch.
+Each new execution gets a fresh generation. A separate launch token keeps
+parents from using handoff files left by a previous child launch.
 
 The server chooses the report slot from the authenticated site, retained job,
 and generation. It checks the existing schema, identity, numeric and input bounds.
 A private job-store component holds each accepted participant's measurements
-and receipt timestamp. The manifest records which slots are committed. If a
-parent stops after writing a slot but before updating the manifest, the retry
-can replace the uncommitted slot. The filesystem store syncs the job directory
-after each rename, first for the report and then for the manifest, before the
-server acknowledges acceptance. An identical retry preserves the original
-receipt time and republishes the manifest so a failed sync can be retried. A
-different valid payload for that slot is a conflict. An invalid first report
-leaves an explicit gap that a valid retry can repair.
+and receipt timestamp. The manifest records which slots are committed. If the
+manifest write fails after saving a slot, a retry can replace the uncommitted
+slot. The server acknowledges acceptance after writing both components. An
+identical retry preserves the original receipt time. A different valid payload
+for that slot is a conflict. An invalid first report leaves an explicit gap
+that a valid retry can repair.
 
 The job-store owner serializes report commits, generation changes and deletion.
 Deletion removes report components with the job. Reports for deleted jobs,
 disabled sites or previous generations are rejected. The store must publish
 components atomically and have one active writer for a job. Jobs without a
-report manifest can still be queried using their archived summary. Archive reads
-prefer WORKSPACE and check separately stored OUTPUTS only if the summary is absent.
+report manifest can still be queried using their archived summary, including
+with custom managers that support workspace downloads. Archive reads prefer
+WORKSPACE and check separately stored OUTPUTS only if the summary is absent.
 
 | Bound | Limit |
 | --- | --- |
 | Participant JSON before and after canonicalization | 1 MiB |
 | Composed job or study summary JSON | 64 MiB |
 | Expected participants per job and selected jobs per study | 10,000 each |
-| Parent outbox | 64 MiB, 1,024 reports, seven-day expiry |
+| Parent delivery queue | 64 MiB, 1,024 reports |
 
 The job budget reserves space for every roster entry and its summary encoding.
 When a contribution would exceed that budget, it is rejected and accepted slots
@@ -188,16 +184,14 @@ attribution and processing bounds.
 ### Completion and client cleanup lifecycle
 
 Server Job (SJ) terminal reporting or observed exit ends client authority over
-the verdict. After SJ exit, the parent freezes the verdict, archives the workspace,
-publishes terminal status, and releases the scheduler slot. Telemetry receipt
-does not delay those steps. The server parent also delivers its report outside
-completion, using a private handoff staged separately from the workspace archive.
-Docker and containerized Slurm mount a separate handoff directory for each
-server launch. Kubernetes stages the handoff outside the run directory during
-the existing results transfer.
+the verdict. After SJ exit, the parent freezes the verdict and reads the server
+handoff from the job workspace before archiving it. The parent queues the
+server report, publishes terminal status and releases the scheduler slot
+without waiting for delivery.
 
-Successful clients have a 60-second cleanup window to finish
-local ABOUT_TO_END_RUN and END_RUN work before heartbeat orphan cancellation.
+Successful clients have 60 seconds by default to finish local ABOUT_TO_END_RUN
+and END_RUN work before heartbeat orphan cancellation. The server setting
+`client_outcome_wait_timeout` controls this window.
 The deadline is based on the first authenticated SJ terminal report or recorded
 exit. Failed and administratively aborted jobs cancel clients immediately.
 Statistics from a retained job can still arrive once cleanup and terminal

@@ -8,9 +8,9 @@ Collection and ownership
 
 Resource statistics starts after workspace preparation and before application
 construction. Each execution observes startup capacity before starting CPU and
-monotonic-duration counters. At completion, it freezes the counters and sends
-its measurements through an independent request over the existing transport. Reporting failures do
-not replace the application outcome.
+monotonic-duration counters. At completion, it freezes the counters. The client
+parent sends the measurements separately from the job outcome. Reporting
+failures do not replace the application outcome.
 
 In task mode, the coordinator counts its own CPU and adds settled workers' CPU,
 capacity-time and traffic once. Saved-result retransmission does not add compute.
@@ -28,11 +28,12 @@ the verdict. The server archives the workspace before publishing terminal status
 and releasing the scheduler slot. Client resource reports can arrive after this
 and fill gaps in subsequent queries.
 
-Successful clients have 60 seconds from the first SJ terminal report or observed
-exit to finish local ABOUT_TO_END_RUN and END_RUN work. Failed and aborted jobs
-cancel clients immediately. The parent stages the report after process exit and
-can retry delivery across a restart. Before the parent stages it, a crash can
-leave a gap. Essential outputs still need to be confirmed before SJ completion.
+Successful clients have 60 seconds by default from the first SJ terminal report
+or observed exit to finish local ABOUT_TO_END_RUN and END_RUN work. Set
+``client_outcome_wait_timeout`` on the server to change this window. Failed and
+aborted jobs cancel clients immediately. The parent retries report delivery
+from a bounded memory queue. Reports still in the queue when the parent exits
+can be lost. Essential outputs still need to be confirmed before SJ completion.
 
 
 Stored reports
@@ -107,8 +108,7 @@ keep them on totals, without duplicate root-level issue lists.
 
 Duplicate participant reports do not add measurements. A changed replacement is
 rejected after a report is accepted. Missing, invalid and disabled participant
-reports remain explicit gaps. A server crash before publication can lose the
-in-memory reports; this is not a durable delivery or billing system.
+reports remain explicit gaps.
 
 Example reports
 ===============

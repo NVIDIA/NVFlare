@@ -43,11 +43,7 @@ from nvflare.private.admin_defs import Message, MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.aux_runner import AuxMsgTarget
 from nvflare.private.defs import CellChannel
-from nvflare.private.fed.resource_stats.handoff import (
-    SERVER_HANDOFF_GENERATION,
-    server_handoff_dir,
-    write_terminal_handoff,
-)
+from nvflare.private.fed.resource_stats.handoff import launch_generation_from_options
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.server.server_engine import ServerEngine, server_shutdown
@@ -174,7 +170,8 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     engine = ServerEngine.__new__(ServerEngine)
     engine.server = MagicMock()
     engine.server.sign_auth_token.return_value = "signature"
-    engine.client_manager = SimpleNamespace(clients={})
+    engine.client_manager = SimpleNamespace(clients={"token-1": MagicMock()})
+    engine.job_runner = MagicMock()
     engine.lock = threading.Lock()
     engine.run_processes = {}
     engine.logger = MagicMock()
@@ -183,10 +180,7 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     launcher.launch_job.return_value = MagicMock()
 
     def check_generation_binding(*_):
-        generation = fl_ctx.get_prop(SERVER_HANDOFF_GENERATION)
-        assert generation
-        assert server_handoff_dir(tmp_path, generation).is_dir()
-        assert f"resource_launch_generation={generation}" in fl_ctx.get_prop(FLContextKey.ARGS).set
+        assert launch_generation_from_options(fl_ctx.get_prop(FLContextKey.ARGS).set)
         assert "resource_launch_generation=stale" not in fl_ctx.get_prop(FLContextKey.ARGS).set
         assert context_manager.new_context().get_prop(FLContextKey.ARGS) is args
         if launch_failure == "error":
@@ -209,12 +203,13 @@ def test_start_runner_process_uses_deployed_byoc_decision(
 
     assert context_manager.new_context().get_prop(FLContextKey.ARGS) is args
     assert fl_ctx.get_prop(FLContextKey.ARGS) is args
-    assert fl_ctx.get_prop(SERVER_HANDOFF_GENERATION) is None
     assert args.set == original_options
     if launch_failure:
         assert engine.run_processes == {}
+        engine.job_runner.bind_server_resource_launch.assert_not_called()
         thread_cls.return_value.start.assert_not_called()
         return
+    assert engine.run_processes[job_id][RunProcessKey.PARTICIPANTS] == {}
     launch_meta = launcher.launch_job.call_args.args[0]
     assert launch_meta.get(AppValidationKey.BYOC, False) is expected_byoc
     assert get_launcher.call_args.args[0] == launch_meta
@@ -224,11 +219,11 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     options = job_args[JobProcessArgs.OPTIONS][1]
     assert shlex.split(options, comments=False)[:3] == original_options[1:]
     assert ("resource_prior_attempt_incomplete=True" in options) is restored_attempt
-    _, bound_job, handle, (epoch, generation) = thread_cls.call_args.kwargs["args"]
-    assert bound_job == job_id
-    assert handle is launcher.launch_job.return_value
-    assert epoch == job.meta[JobMetaKey.RESOURCE_GENERATION]
-    assert f"resource_launch_generation={generation}" in options
+    assert thread_cls.call_args.kwargs["args"] == [str(tmp_path), job_id, launcher.launch_job.return_value]
+    generation = launch_generation_from_options(shlex.split(options))
+    engine.job_runner.bind_server_resource_launch.assert_called_once_with(
+        job_id, job.meta[JobMetaKey.RESOURCE_GENERATION], generation
+    )
     assert "resource_launch_generation=stale" not in options
 
 
@@ -466,51 +461,6 @@ def test_wait_for_complete_records_nonzero_return_code_for_first_failure():
     assert exception_run_processes["job-1"] is run_process_info
     assert run_process_info[RunProcessKey.PROCESS_RETURN_CODE] == ProcessExitCode.EXCEPTION
     assert "job-1" not in engine.run_processes
-
-
-@pytest.mark.parametrize(
-    "staged,delivered", [(True, True), (False, True), (False, False), (OSError("write failed"), True)]
-)
-def test_wait_for_complete_releases_run_before_staging_server_report(tmp_path, monkeypatch, staged, delivered):
-    process = MagicMock()
-    info = {RunProcessKey.JOB_HANDLE: process, RunProcessKey.PROCESS_FINISHED: True}
-    engine = _make_wait_engine(info, {})
-    generation, launch_id = "a" * 32, "this-launch"
-    directory = server_handoff_dir(tmp_path, launch_id)
-    directory.mkdir()
-    handoff = write_terminal_handoff(
-        directory,
-        {"resource_capacity": {}, "resource_time": {}, "resource_utilization": {}, "issues": []},
-        launch_generation=launch_id,
-    )
-    (handoff.parent / "extra").write_bytes(b"temporary")
-    unrelated = tmp_path / "keep.txt"
-    unrelated.touch()
-    (handoff.parent / "symlink").symlink_to(unrelated)
-    monkeypatch.setattr("nvflare.private.fed.server.server_engine.get_return_code", lambda *_: 0)
-
-    def put(job_id, received_generation, report):
-        assert job_id not in engine.run_processes
-        assert engine.lock.acquire(blocking=False)
-        engine.lock.release()
-        assert received_generation == generation
-        assert json.loads(report)["participant_name"] == SiteType.SERVER
-        if isinstance(staged, OSError):
-            raise staged
-        return staged
-
-    engine._resource_reports = MagicMock()
-    engine._resource_reports.put.side_effect = put
-    engine._deliver_server_resource_report = MagicMock(return_value=delivered)
-    engine.wait_for_complete(str(tmp_path), "job-1", process, (generation, launch_id))
-
-    engine._resource_reports.put.assert_called_once()
-    assert engine._deliver_server_resource_report.call_count == int(staged is not True)
-    if staged is not True:
-        assert engine._deliver_server_resource_report.call_args == engine._resource_reports.put.call_args
-    assert not handoff.parent.exists()
-    assert unrelated.is_file()
-    assert engine.logger.warning.called is (isinstance(staged, OSError) or not delivered)
 
 
 @pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.UNSAFE_COMPONENT])

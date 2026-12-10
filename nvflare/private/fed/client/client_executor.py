@@ -23,7 +23,6 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from pathlib import Path
 
 from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.event_type import EventType
@@ -438,9 +437,7 @@ class JobExecutor(ClientExecutor):
         self.job_query_timeout = ConfigService.get_float_var(
             name="job_query_timeout", conf=SystemConfigs.APPLICATION_CONF, default=5.0
         )
-        self._resource_reports = ReportOutbox(
-            Path(startup).parent / ".resource_stats_client_reports", self._deliver_resource_report
-        )
+        self._resource_reports = ReportOutbox(self._deliver_resource_report)
         self.max_cj_restart_failures = ConfigService.get_int_var(
             name="max_cj_restart_failures", conf=SystemConfigs.APPLICATION_CONF, default=3
         )
@@ -451,9 +448,6 @@ class JobExecutor(ClientExecutor):
         )
         if not math.isfinite(self.job_launch_cleanup_timeout) or self.job_launch_cleanup_timeout <= 0:
             raise ValueError("job_launch_cleanup_timeout must be finite and positive")
-
-    def start_resource_delivery(self):
-        self._resource_reports.start()
 
     def stop_resource_delivery(self):
         self._resource_reports.stop()
@@ -1364,7 +1358,7 @@ class JobExecutor(ClientExecutor):
             fl_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job_id, private=True, sticky=False)
             fl_ctx.set_prop(FLContextKey.CLIENT_NAME, client.client_name, private=True, sticky=False)
             # A completion hook may move the run directory. Capture before the
-            # hook, but leave outbox writes and syncs until after it.
+            # hook and queue the report after it.
             restart = process.get(_RESTART_KEY)
             generation = restart.meta.get(JobMetaKey.RESOURCE_GENERATION) if restart else None
             report = None

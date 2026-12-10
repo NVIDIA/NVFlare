@@ -179,7 +179,6 @@ def main(args):
 
         create_admin_agent(deployer.req_processors, federated_client, client_engine)
 
-        client_engine.client_executor.start_resource_delivery()
         try:
             while federated_client.status != ClientStatus.STOPPED:
                 time.sleep(1.0)

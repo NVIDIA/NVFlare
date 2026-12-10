@@ -50,11 +50,13 @@ from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.identity import get_cert_common_name_from_file
 from nvflare.fuel.utils.archive_source import ArchivePlatformUnsupported
 from nvflare.fuel.utils.config_service import ConfigService
-from nvflare.fuel.utils.deprecated import warn_deprecated
 from nvflare.lighter.tool_consts import NVFLARE_SIG_FILE
 from nvflare.lighter.utils import verify_folder_signature
 from nvflare.private.admin_defs import Message, MsgHeader, ReturnCode
 from nvflare.private.defs import RequestHeader, TrainingTopic
+from nvflare.private.fed.resource_stats.collector import assemble_participant_summary
+from nvflare.private.fed.resource_stats.handoff import read_terminal_handoff, remove_terminal_handoff
+from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes
 from nvflare.private.fed.resource_stats.message_traffic import retire_job_traffic
 from nvflare.private.fed.server.admin import check_client_replies
 from nvflare.private.fed.server.job_outputs import link_job_outputs
@@ -72,7 +74,6 @@ from nvflare.private.fed.utils.job_cert_utils import (
 from nvflare.security.logging import secure_format_exception
 
 WORKSPACE_SAVE_RETRY_GRACE_TIME = 60
-SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME = 60
 
 
 @dataclass
@@ -131,18 +132,12 @@ class JobRunner(FLComponent):
         self.scheduler = None
         self.running_jobs = {}
         self._finished_job_states = {}
+        self._server_resource_launches = {}
         self._client_cleanup_deadlines = {}
         self._pending_client_outcomes = {}
-        if (
-            ConfigService.get_str_var(
-                name=ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT, conf=SystemConfigs.APPLICATION_CONF, default=None
-            )
-            is not None
-        ):
-            warn_deprecated(
-                "client_outcome_wait_timeout is deprecated and ignored; it does not control resource-report collection.",
-                stacklevel=3,
-            )
+        self.client_cleanup_timeout = ConfigService.get_float_var(
+            name=ConfigVarName.CLIENT_OUTCOME_WAIT_TIMEOUT, conf=SystemConfigs.APPLICATION_CONF, default=60.0
+        )
         self.job_cert_valid_days = ConfigService.get_int_var(
             name=ConfigVarName.JOB_CERT_VALID_DAYS,
             conf=[SystemConfigs.STARTUP_CONF, SystemConfigs.RESOURCES_CONF],
@@ -193,14 +188,14 @@ class JobRunner(FLComponent):
         completion_times = getattr(engine, "job_completion_times", {})
         observed_at = completion_times.get(job_id) if isinstance(completion_times, dict) else None
         if status == RunStatus.FINISHED_COMPLETED and observed_at is not None:
-            deadline = observed_at + SUCCESSFUL_CLIENT_CLEANUP_GRACE_TIME
+            deadline = observed_at + self.client_cleanup_timeout
             if deadline > time.monotonic():
                 self._client_cleanup_deadlines.setdefault(job_id, deadline)
                 return
         self._client_cleanup_deadlines.pop(job_id, None)
 
     def get_client_cleanup_jobs(self, engine):
-        """Protect successful CJs' local finalization until the fixed cleanup deadline."""
+        """Protect successful CJs' local finalization until the cleanup deadline."""
         with self.lock:
             now = time.monotonic()
             self._prune_client_cleanup(now)
@@ -220,6 +215,30 @@ class JobRunner(FLComponent):
                         status = self._classify_finished_job_status(engine.exception_run_processes.get(job_id))
                     self._record_client_cleanup(engine, job_id, status)
             return {job_id for job_id, deadline in self._client_cleanup_deadlines.items() if deadline > now}
+
+    def bind_server_resource_launch(self, job_id: str, generation: str, launch_id: str) -> None:
+        with self.lock:
+            self._server_resource_launches[job_id] = (generation, launch_id)
+
+    def _queue_server_resource_report(self, job_id, resource_launch, fl_ctx):
+        generation, launch_id = resource_launch
+        try:
+            run_dir = fl_ctx.get_workspace().get_run_dir(job_id)
+            try:
+                handoff = read_terminal_handoff(run_dir, expected_generation=launch_id)
+            finally:
+                remove_terminal_handoff(run_dir, expected_generation=launch_id)
+            if handoff is not None:
+                report = assemble_participant_summary(
+                    job_id=job_id, participant_name=SiteType.SERVER, child_handoff=handoff
+                )
+                engine = fl_ctx.get_engine()
+                if not engine.queue_server_resource_report(job_id, generation, canonical_json_bytes(report)):
+                    self.log_warning(fl_ctx, f"Job {job_id}: could not queue server resource statistics")
+        except Exception as e:
+            self.log_warning(
+                fl_ctx, f"Job {job_id}: could not capture server resource statistics: {secure_format_exception(e)}"
+            )
 
     def handle_event(self, event_type: str, fl_ctx: FLContext):
         if event_type == EventType.SYSTEM_START:
@@ -603,6 +622,7 @@ class JobRunner(FLComponent):
                     if job:
                         with engine.new_context() as completion_ctx:
                             completion_ctx.set_prop(FLContextKey.CURRENT_JOB_ID, job.job_id, sticky=False)
+                            resource_launch = None
                             with self.lock:
                                 # Select the verdict atomically with accepted aborts. No
                                 # client shutdown or statistics wait can change it afterward.
@@ -617,6 +637,7 @@ class JobRunner(FLComponent):
                                         )
                                         self._record_client_cleanup(engine, job_id, status)
                                     self._pending_client_outcomes.pop(job_id, None)
+                                    resource_launch = self._server_resource_launches.pop(job_id, None)
                                     finished_state = _FinishedJobState(status=status)
                                     self._finished_job_states[job_id] = finished_state
                             status = finished_state.status
@@ -628,6 +649,8 @@ class JobRunner(FLComponent):
                                         completion_ctx,
                                         f"Failed to cancel clients for job ({job_id}): {secure_format_exception(e)}",
                                     )
+                            if resource_launch:
+                                self._queue_server_resource_report(job_id, resource_launch, completion_ctx)
                             # Publish terminal status after the normal artifacts are ready for download.
                             if not finished_state.workspace_archival_complete:
                                 try:
@@ -1037,6 +1060,7 @@ class JobRunner(FLComponent):
         """Discard startup bookkeeping and prevent a late waiter from recreating it."""
         with self.lock:
             job = self.running_jobs.pop(job_id, None)
+            self._server_resource_launches.pop(job_id, None)
             self._client_cleanup_deadlines.pop(job_id, None)
             self._pending_client_outcomes.pop(job_id, None)
             with engine.lock:
@@ -1107,15 +1131,6 @@ class JobRunner(FLComponent):
             job_manager = engine.get_component(SystemComponents.JOB_MANAGER)
             job = job_manager.get_job(jid=job_id, fl_ctx=fl_ctx)
             job.meta.pop(JobMetaKey.RESOURCE_GENERATION, None)
-            try:
-                generation = job_manager.get_resource_generation(job_id, fl_ctx)
-                if generation:
-                    job.meta[JobMetaKey.RESOURCE_GENERATION] = generation
-            except Exception as e:
-                self.log_warning(
-                    fl_ctx,
-                    f"Resource statistics are unavailable for restored job ({job_id}): {secure_format_exception(e)}",
-                )
             err = engine.start_app_on_server(
                 fl_ctx, job=job, job_clients=job_clients, snapshot=snapshot, restored_attempt=True
             )
@@ -1309,6 +1324,7 @@ class JobRunner(FLComponent):
         with self.lock:
             if job_id in self.running_jobs:
                 del self.running_jobs[job_id]
+            self._server_resource_launches.pop(job_id, None)
             self._pending_client_outcomes.pop(job_id, None)
             self._client_cleanup_deadlines.pop(job_id, None)
         self.scheduler.remove_scheduled_job(job_id)

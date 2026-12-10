@@ -33,6 +33,7 @@ from .report_reader import (
     MAX_RESOURCE_SUMMARY_BYTES,
     PARTICIPANT_NAME_PATTERN,
     read_resource_report,
+    read_stored_participant,
 )
 
 RESOURCE_REPORT_ACCEPTED = "accepted"
@@ -157,13 +158,6 @@ class ResourceReportStore:
                 },
             )
 
-    def generation(self, store: StorageSpec, uri, job_id):
-        with self.guard(uri):
-            if store.object_exists(uri):
-                manifest = self._manifest(store, uri, job_id)
-                return manifest["generation"] if manifest is not None else None
-        return None
-
     def accept(self, store: StorageSpec, uri, job_id, generation, name, resource_report):
         with self.guard(uri):
             if not store.object_exists(uri):
@@ -188,9 +182,8 @@ class ResourceReportStore:
                     self._write_manifest(store, uri, manifest)
                 return RESOURCE_REPORT_INVALID
 
-            component = report_component(name)
             if accepted:
-                previous = self._read_entry(store, uri, component, manifest["accepted"][name])
+                previous = self._read_entry(store, uri, name, role, manifest["accepted"][name])
                 received_at = previous["received_at"]
             entry = _participant(
                 name,
@@ -202,8 +195,6 @@ class ResourceReportStore:
             if accepted:
                 if previous != entry:
                     return RESOURCE_REPORT_CONFLICT
-                # The previous rename may be visible even if its directory sync failed.
-                self._write_manifest(store, uri, manifest)
                 return RESOURCE_REPORT_DUPLICATE
             data = canonical_json_bytes(entry)
             size = _entry_bytes(data)
@@ -214,7 +205,7 @@ class ResourceReportStore:
                 return RESOURCE_REPORT_TOO_LARGE
             # The manifest is the commit point. An interruption after the component
             # write leaves it unreferenced and a retry can replace it.
-            store.update_object(uri, data, component)
+            store.update_object(uri, data, report_component(name))
             manifest["summary_bytes"] = summary_bytes
             manifest["accepted"][name] = size
             manifest["invalid"].pop(name, None)
@@ -222,11 +213,11 @@ class ResourceReportStore:
             return RESOURCE_REPORT_ACCEPTED
 
     @staticmethod
-    def _read_entry(store: StorageSpec, uri, component, size):
-        data = store.get_data(uri, component)
+    def _read_entry(store: StorageSpec, uri, name, role, size):
+        data = store.get_data(uri, report_component(name))
         if not isinstance(data, bytes) or _entry_bytes(data) != size:
             raise StorageException("invalid stored resource report size")
-        return json.loads(data)
+        return read_stored_participant(data, name, role)
 
     def read_summary(self, store: StorageSpec, uri, job_id):
         with self.guard(uri):
@@ -239,7 +230,7 @@ class ResourceReportStore:
             disabled = set(manifest["disabled"])
             for name, role in sorted(manifest["roster"].items(), key=lambda item: (item[1], item[0])):
                 if name in manifest["accepted"]:
-                    entry = self._read_entry(store, uri, report_component(name), manifest["accepted"][name])
+                    entry = self._read_entry(store, uri, name, role, manifest["accepted"][name])
                 elif name in disabled:
                     entry = _participant(name, role, status="disabled")
                 elif name in manifest["invalid"]:

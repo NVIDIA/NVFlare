@@ -42,7 +42,7 @@ rules and reporting behavior in detail:
 1. [Measurement and accounting](resource_statistics_measurement.md): the APIs,
    limits, execution windows and formulas used to obtain each measurement.
 2. [Reports, delivery and queries](resource_statistics_reporting.md): record
-   formats, validation, deduplication, durable delivery and authorized reads.
+   formats, validation, retry and authorized reads.
 
 ## Measurement contract
 
@@ -139,7 +139,7 @@ An empty visibility mask establishes zero without running the command;
 unsupported selectors or failed inventory leave the GPU observation unavailable.
 Collection does not initialize application CUDA or retain a CUDA context.
 
-The parent uses a local outbox to deliver participant reports over authenticated
+The parent queues participant reports in memory and delivers them over authenticated
 `REPORT_JOB_OUTCOME` requests. The server stores each accepted report as one
 private component under the job. A server-issued execution generation and
 roster identify authorized slots. Job and study queries compose their existing
@@ -147,10 +147,10 @@ response shapes from the accepted reports and gaps. Older jobs can be read
 from their archived summary.
 
 The server archives the workspace, publishes the selected terminal status and
-releases the scheduler slot without waiting for reports. A 60-second window
-lets successful clients finish local cleanup after the server job ends. Failed and
-aborted jobs cancel clients immediately. Reports can arrive after terminal
-publication and fill gaps without changing the verdict or archive.
+releases the scheduler slot without waiting for client reports. Successful
+clients have a cleanup window after the server job ends, 60 seconds by default.
+Failed and aborted jobs cancel clients immediately. Later reports can fill gaps
+without changing the published verdict or archive.
 
 ## Quality, failure, and cost
 
@@ -163,10 +163,9 @@ Reports are site self-reports: job code can change measurements in memory or on
 disk. Server acceptance checks identity, input bounds, structure and arithmetic;
 these checks cannot establish measurement authenticity. Equivalent
 duplicates do not add measurements; conflicting replacements are rejected.
-Missing participants remain explicit gaps. A crash before durable handoff can
-lose statistics. Collection failures
-must not change the training outcome, delay resource release indefinitely, or
-create a second recovery protocol.
+Missing participants remain explicit gaps. A full queue or a parent exit before
+delivery can lose statistics. Collection failures must not change the training
+outcome, delay resource release indefinitely, or create a second recovery protocol.
 
 When a Client Job restarts, the replacement has a new observation window. The
 final report preserves the available terminal generation's subtotal; it does not

@@ -12,10 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Read the resource summary stored by jobs without a report manifest."""
+"""Read resource summaries, with archive fallback for older jobs."""
 
+import os
+import tempfile
 from typing import BinaryIO
 from zipfile import BadZipFile, ZipFile
+
+from nvflare.apis.job_def import JobMetaKey
+from nvflare.apis.storage import OUTPUTS, OUTPUTS_ZIP, WORKSPACE, WORKSPACE_ZIP, StorageException
+from nvflare.apis.utils.format_check import check_job_id
 
 from .report_reader import KIND_RESOURCE_SUMMARY, MAX_RESOURCE_SUMMARY_BYTES, read_resource_report
 
@@ -78,3 +84,24 @@ def read_archive_resource_summary(path, job_id: str) -> dict | None:
     if summary["job_id"] != job_id:
         raise ValueError("resource summary job_id does not match selected job")
     return summary
+
+
+def read_job_resource_summary(manager, job_id, job_meta, fl_ctx):
+    """Read stored reports first, falling back only when no manifest exists."""
+    summary = manager.get_resource_summary(job_id, fl_ctx)
+    if summary is not None:
+        return summary
+
+    check_job_id(job_id)
+    components = manager.list_components(job_id, fl_ctx)
+    with tempfile.TemporaryDirectory(prefix="nvflare-resource-stats-") as stage_root:
+        for component, filename in ((WORKSPACE, WORKSPACE_ZIP), (OUTPUTS, OUTPUTS_ZIP)):
+            if component not in components:
+                continue
+            if component == OUTPUTS and job_meta.get(JobMetaKey.JOB_OUTPUTS_STORED.value) is not True:
+                break
+            manager.get_storage_for_download(job_id, stage_root, component, filename, fl_ctx)
+            summary = read_archive_resource_summary(os.path.join(stage_root, job_id, filename), job_id)
+            if summary is not None:
+                return summary
+    raise StorageException("resource statistics are unavailable for this job")

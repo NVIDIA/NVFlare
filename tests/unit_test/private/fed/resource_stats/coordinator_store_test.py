@@ -12,16 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exercise durable report receipt through the filesystem job store."""
+"""Exercise report receipt and queries through the filesystem job store."""
 
 import io
-import json
-import os
 import threading
-from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 from zipfile import ZipFile
 
@@ -30,13 +26,12 @@ import pytest
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey
+from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
 from nvflare.apis.storage import OUTPUTS, RESOURCE_STATS, WORKSPACE, StorageException
 from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
-from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
 from nvflare.private.fed.resource_stats import archive_reader, coordinator
+from nvflare.private.fed.resource_stats.archive_reader import read_job_resource_summary
 from nvflare.private.fed.resource_stats.measurements import canonical_json_bytes
-from nvflare.private.fed.server.fed_server import FederatedServer
-from nvflare.private.fed.server.server_state import HotState
 from tests.resource_stats_report_test_utils import _participant_summary, _resource_summary
 from tests.timing_utils import ObservedLock, ThreadGroup
 
@@ -76,22 +71,24 @@ def _archive(*summaries):
 )
 def test_archive_only_job_queries(job_store, monkeypatch, workspace_summary, outputs_stored, outputs_present, staged):
     manager, store, job_id, ctx = job_store
+    monkeypatch.setattr(SimpleJobDefManager, "get_resource_summary", JobDefManagerSpec.get_resource_summary)
     summary = _resource_summary(job_id)
     stored_report = _archive(canonical_json_bytes(summary))
     manager.save_workspace(job_id, stored_report if workspace_summary else _archive(), ctx)
     if outputs_present:
         store.update_object(manager.job_uri(job_id), stored_report, OUTPUTS)
-    manager.update_meta(job_id, {JobMetaKey.JOB_OUTPUTS_STORED.value: outputs_stored}, ctx)
+    meta = {JobMetaKey.JOB_OUTPUTS_STORED.value: outputs_stored}
+    manager.update_meta(job_id, meta, ctx)
     stage = Mock(wraps=store.get_data_for_download)
     monkeypatch.setattr(store, "get_data_for_download", stage)
 
     if workspace_summary or (outputs_stored and outputs_present):
-        result = manager.get_resource_summary(job_id, ctx)
+        result = read_job_resource_summary(manager, job_id, meta, ctx)
         assert result == summary
         assert coordinator.project_participant(result, "site-1") == _participant_summary(job_id)
     else:
         with pytest.raises(StorageException, match="unavailable"):
-            manager.get_resource_summary(job_id, ctx)
+            read_job_resource_summary(manager, job_id, meta, ctx)
     assert [call.args[1] for call in stage.call_args_list] == staged
     assert all(not Path(call.args[2]).parent.exists() for call in stage.call_args_list)
 
@@ -117,7 +114,7 @@ def test_invalid_workspace_does_not_fall_back_to_outputs(job_store, monkeypatch,
     monkeypatch.setattr(store, "get_data_for_download", stage)
 
     with pytest.raises(ValueError):
-        manager.get_resource_summary(job_id, ctx)
+        read_job_resource_summary(manager, job_id, manager.get_job(job_id, ctx).meta, ctx)
     assert [call.args[1] for call in stage.call_args_list] == [WORKSPACE]
 
 
@@ -135,11 +132,30 @@ def test_current_manifest_never_falls_back_to_workspace(job_store, monkeypatch, 
     monkeypatch.setattr(store, "get_data_for_download", stage)
 
     with pytest.raises((StorageException, ValueError)):
-        manager.get_resource_summary(job_id, ctx)
+        read_job_resource_summary(manager, job_id, {}, ctx)
     stage.assert_not_called()
 
 
-def test_report_commit_survives_restart_and_retries(job_store):
+@pytest.mark.parametrize(
+    ("value", "replacement"),
+    [(b'"site-1"', b'"site-2"'), (b'"client"', b'"server"'), (b'"cpu_seconds": 1.5', b'"cpu_seconds": "x"')],
+)
+def test_corrupt_stored_report_cannot_use_archive_fallback(job_store, value, replacement):
+    manager, store, job_id, ctx = job_store
+    manager.save_workspace(job_id, _archive(canonical_json_bytes(_resource_summary(job_id))), ctx)
+    manager.start_resource_run(job_id, "epoch", ["site-1"], ctx)
+    assert manager.accept_resource_report(job_id, "epoch", "site-1", _report(job_id, "site-1"), ctx) == "accepted"
+    uri = manager.job_uri(job_id)
+    component = coordinator.report_component("site-1")
+    data = store.get_data(uri, component)
+    assert value in data and len(value) == len(replacement)
+    store.update_object(uri, data.replace(value, replacement, 1), component)
+
+    with pytest.raises(ValueError):
+        read_job_resource_summary(manager, job_id, {}, ctx)
+
+
+def test_saved_report_reads_and_duplicate_retries(job_store, monkeypatch):
     manager, storage, job_id, ctx = job_store
     manager.start_resource_run(job_id, "epoch", ["site-1", "site-2"], ctx, disabled_names=["site-2"])
     report = _report(job_id, "site-1")
@@ -151,8 +167,10 @@ def test_report_commit_survives_restart_and_retries(job_store):
     assert participants[2]["status"] == "missing"
 
     restarted = SimpleJobDefManager(uri_root=manager.uri_root)
-    assert restarted.get_resource_generation(job_id, ctx) == "epoch"
+    update = Mock(wraps=storage.update_object)
+    monkeypatch.setattr(storage, "update_object", update)
     assert restarted.accept_resource_report(job_id, "epoch", "site-1", report, ctx) == "duplicate"
+    update.assert_not_called()
     assert restarted.accept_resource_report(job_id, "epoch", "site-1", _report(job_id, "site-1", 2), ctx) == "conflict"
     assert restarted.accept_resource_report(job_id, "epoch", "site-2", _report(job_id, "site-2"), ctx) == "not_expected"
     assert restarted.get_resource_summary(job_id, ctx) == summary
@@ -162,7 +180,7 @@ def test_report_commit_survives_restart_and_retries(job_store):
 
     clone = restarted.clone(job_id, {JobMetaKey.RESOURCE_GENERATION: "untrusted"}, ctx)
     assert JobMetaKey.RESOURCE_GENERATION not in clone
-    assert restarted.get_resource_generation(clone[JobMetaKey.JOB_ID], ctx) is None
+    assert restarted.get_resource_summary(clone[JobMetaKey.JOB_ID], ctx) is None
 
 
 def test_wrong_generation_and_sender_cannot_write_report(job_store):
@@ -200,61 +218,6 @@ def test_interrupted_manifest_write_can_retry(job_store, monkeypatch):
     restarted = SimpleJobDefManager(uri_root=manager.uri_root)
     assert restarted.get_resource_summary(job_id, ctx)["participants"][0]["status"] == "missing"
     assert restarted.accept_resource_report(job_id, "epoch", "site-1", report, ctx) == "accepted"
-
-
-def test_manifest_sync_failure_requires_a_durable_retry_before_acknowledgment(job_store, monkeypatch):
-    manager, _, job_id, ctx = job_store
-    site = "site-1"
-    manager.start_resource_run(job_id, "epoch", [site], ctx)
-    job_dir = Path(manager.job_uri(job_id))
-    manifest_path = job_dir / RESOURCE_STATS
-    original_fsync = os.fsync
-    job_dir_info = job_dir.stat()
-    fail_manifest_sync = True
-    observed = []
-
-    def sync(fd):
-        if os.path.samestat(os.fstat(fd), job_dir_info):
-            assert (job_dir / coordinator.report_component(site)).is_file()
-            committed = site in json.loads(manifest_path.read_bytes())["accepted"]
-            observed.append(committed)
-            if committed and fail_manifest_sync:
-                raise OSError("simulated manifest directory sync failure")
-        original_fsync(fd)
-
-    monkeypatch.setattr(os, "fsync", sync)
-    server = object.__new__(FederatedServer)
-    server.logger = Mock()
-    server.server_state = HotState()
-    server.client_manager = SimpleNamespace(
-        is_from_authorized_client=lambda token: token == "token",
-        clients={"token": SimpleNamespace(name=site)},
-    )
-    server.engine = SimpleNamespace(new_context=lambda: nullcontext(ctx), get_component=lambda _: manager)
-    request = new_cell_message(
-        {CellMessageHeaderKeys.TOKEN: "token"},
-        {
-            JobOutcomeMsgKey.JOB_ID: job_id,
-            JobOutcomeMsgKey.RESOURCE_GENERATION: "epoch",
-            JobOutcomeMsgKey.RESOURCE_REPORT: _report(job_id, site),
-        },
-    )
-
-    def report_status():
-        return server.process_job_outcome(request).payload[JobOutcomeMsgKey.RESOURCE_REPORT_STATUS]
-
-    assert report_status() == "server_error"
-    assert observed == [False, True]
-    manifest = manifest_path.read_bytes()
-    receipt = manager.get_resource_summary(job_id, ctx)["participants"][0]["received_at"]
-
-    # The rename already succeeded. A retry must sync it before replying duplicate.
-    assert report_status() == "server_error"
-    fail_manifest_sync = False
-    assert report_status() == "duplicate"
-    assert observed == [False, True, True, True]
-    assert manifest_path.read_bytes() == manifest
-    assert manager.get_resource_summary(job_id, ctx)["participants"][0]["received_at"] == receipt
 
 
 def test_budget_includes_roster_and_preserves_accepted_reports(job_store, monkeypatch):

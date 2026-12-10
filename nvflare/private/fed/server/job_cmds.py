@@ -80,6 +80,7 @@ from nvflare.fuel.utils.time_utils import job_start_bounds, utc_time_string
 from nvflare.private.admin_defs import MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.defs import RequestHeader, TrainingTopic
+from nvflare.private.fed.resource_stats.archive_reader import read_job_resource_summary
 from nvflare.private.fed.resource_stats.coordinator import ParticipantResourceStatsError, project_participant
 from nvflare.private.fed.resource_stats.measurements import (
     SCHEMA_VERSION,
@@ -792,7 +793,7 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                 return
             try:
                 with engine.new_context() as fl_ctx:
-                    summary = job_def_manager.get_resource_summary(job_id, fl_ctx)
+                    summary = read_job_resource_summary(job_def_manager, job_id, job.meta, fl_ctx)
                     result = {"resource_summary": summary, "job_name": _resource_job_name(job, job_id)}
                     if parsed.site:
                         result["participant_summary"] = project_participant(summary, parsed.site)
@@ -842,26 +843,20 @@ class JobCommandModule(CommandModule, CommandUtil, BinaryTransfer):
                     detail = f"study contains more than {MAX_STUDY_JOBS} accessible retained jobs"
                     conn.append_error(detail, meta=make_meta(MetaStatusValue.ERROR, detail))
                     return
-                selected = sorted(
-                    (
-                        job.job_id,
-                        _resource_job_name(job),
-                        _resource_job_status(job.meta.get(JobMetaKey.STATUS.value)),
-                    )
-                    for job in jobs
-                )
                 rows = []
                 cumulative_row_bytes = 0
-                for job_id, job_name, status in selected:
+                for job in sorted(jobs, key=lambda job: job.job_id):
+                    job_id = job.job_id
+                    status = _resource_job_status(job.meta.get(JobMetaKey.STATUS.value))
                     row = {
                         "job_id": job_id,
-                        "job_name": job_name,
+                        "job_name": _resource_job_name(job),
                         "job_status": status,
                         "resource_data": "nonterminal",
                     }
                     if _is_terminal_resource_job(status):
                         try:
-                            summary = job_def_manager.get_resource_summary(job_id, fl_ctx)
+                            summary = read_job_resource_summary(job_def_manager, job_id, job.meta, fl_ctx)
                             row.update(resource_data="included", totals=sum_job_totals(summary["participants"]))
                             row_bytes = len(canonical_json_bytes(row))
                         except (OSError, StorageException, ValueError, NotImplementedError):

@@ -80,9 +80,9 @@ def _resource_restart(launch_id="test-launch"):
     return SimpleNamespace(launch_id=launch_id, meta={JobMetaKey.RESOURCE_GENERATION: _RESOURCE_GENERATION})
 
 
-def _queued_report(workspace, job_id="job-1"):
-    report_file = workspace / ".resource_stats_client_reports" / f"{job_id}.{_RESOURCE_GENERATION}.json"
-    return json.loads(report_file.read_bytes())
+def _queued_report(put, job_id="job-1"):
+    [report] = [args[2] for args, _ in put.call_args_list if args[:2] == (job_id, _RESOURCE_GENERATION)]
+    return json.loads(report)
 
 
 def _skip_completion_monitor(thread):
@@ -161,16 +161,14 @@ def _monitor_until_pending(executor, *args, **kwargs):
     return thread
 
 
-def _run_recovery(
-    tmp_path, outcomes, on_wait=None, limit=3, confirmed=True, is_leaf=True, on_launch=None, report=False
-):
+def _run_recovery(tmp_path, outcomes, on_wait=None, limit=3, confirmed=True, is_leaf=True, on_launch=None, put=None):
     meta, workspace, client, ctx = _make_start_app_inputs(tmp_path)
     ctx.set_prop(ReservedKey.IS_LEAF, is_leaf, private=False, sticky=True)
     client.cell.get_fqcn.return_value = "site-1"
     executor = JobExecutor(client, workspace.get_startup_kit_dir())
-    if report:
+    if put is not None:
         meta[JobMetaKey.RESOURCE_GENERATION] = _RESOURCE_GENERATION
-        executor.stop_resource_delivery()  # Assert against the retained spool.
+        executor._resource_reports.put = put
     executor.max_cj_restart_failures = limit
     launcher = MagicMock()
     resources = MagicMock()
@@ -553,7 +551,7 @@ def test_slow_handoff_preserves_its_report_without_skipping_another_job(tmp_path
     client.send_request_before_shutdown.return_value.get_header.return_value = ReturnCode.OK
     client.send_request_before_shutdown.return_value.payload = {}
     executor = JobExecutor(client, tmp_path / "startup")
-    executor.stop_resource_delivery()
+    put = executor._resource_reports.put = Mock(return_value=True)
     for job_id in ("job-1", "job-2"):
         run_dir = tmp_path / job_id
         run_dir.mkdir()
@@ -598,7 +596,7 @@ def test_slow_handoff_preserves_its_report_without_skipping_another_job(tmp_path
     for call in client.send_request_before_shutdown.call_args_list:
         payload = call.kwargs["request"].payload
         assert JobOutcomeMsgKey.RESOURCE_REPORT not in payload
-        report = _queued_report(tmp_path, payload[JobOutcomeMsgKey.JOB_ID])
+        report = _queued_report(put, payload[JobOutcomeMsgKey.JOB_ID])
         assert report["resource_utilization"]["cpu_consumed"] == {"cpu_seconds": 1.5}
         assert payload[JobOutcomeMsgKey.CODE] == JobReturnCode.SUCCESS
         assert not terminal_handoff_path(
@@ -1448,12 +1446,11 @@ def test_wait_child_process_reports_terminal_outcome_to_server(return_code, reas
 @pytest.mark.parametrize(
     "reporting_enabled,retained", [(True, False), (True, True), (False, False)], ids=["failed", "queued", "disabled"]
 )
-def test_wait_child_process_retires_attempt_marker_after_durable_stage(tmp_path, reporting_enabled, retained):
+def test_wait_child_process_retires_attempt_marker_after_queueing(tmp_path, reporting_enabled, retained):
     client = MagicMock()
     client.client_name = "site-1"
     client.send_request_before_shutdown.return_value.get_header.return_value = ReturnCode.OK
     job_executor = JobExecutor(client=client, startup=tmp_path / "startup")
-    job_executor.stop_resource_delivery()
     job_executor._cpu_seen_job_launches.add("job-1")
     marker = tmp_path / _CPU_ATTEMPT_DIR / "job-1"
     marker.parent.mkdir()
@@ -1470,12 +1467,11 @@ def test_wait_child_process_retires_attempt_marker_after_durable_stage(tmp_path,
     (run_dir / "app_site-1").mkdir()
     write_job_cert(str(run_dir), b"cert", b"key")
     handoff = write_terminal_handoff(run_dir, _participant_summary(), launch_generation="test-launch")
-    put = job_executor._resource_reports.put
 
-    def stage(*args):
+    def stage(*_):
         assert marker.exists()
         assert handoff.exists()
-        return put(*args) if retained else False
+        return retained
 
     with patch.object(job_executor._resource_reports, "put", side_effect=stage) as put_report:
         job_executor._wait_child_process_finish(client, "job-1", None, None, MagicMock(), str(tmp_path), MagicMock())
@@ -1492,7 +1488,7 @@ def test_wait_child_process_retires_attempt_marker_after_durable_stage(tmp_path,
 def test_completion_hook_can_move_workspace_without_losing_resource_report(tmp_path):
     client = MagicMock(client_name="site-1")
     executor = JobExecutor(client, tmp_path / "startup")
-    executor.stop_resource_delivery()
+    put = executor._resource_reports.put = Mock(return_value=True)
     process = MagicMock()
     process.poll.return_value = JobReturnCode.SUCCESS
     executor.run_processes = {"job-1": {RunProcessKey.JOB_HANDLE: process, _RESTART_KEY: _resource_restart()}}
@@ -1508,7 +1504,7 @@ def test_completion_hook_can_move_workspace_without_losing_resource_report(tmp_p
     executor._wait_child_process_finish(client, "job-1", None, None, MagicMock(), str(tmp_path), fl_ctx)
 
     assert archived_run.is_dir()
-    assert _queued_report(tmp_path)["resource_utilization"]["cpu_consumed"] == {"cpu_seconds": 4}
+    assert _queued_report(put)["resource_utilization"]["cpu_consumed"] == {"cpu_seconds": 4}
 
 
 @pytest.mark.parametrize("status,retired", [("server_error", False), ("duplicate", True), ("too_large", True)])
@@ -2163,11 +2159,12 @@ def test_recovery_never_substitutes_stale_report_when_retirement_fails(tmp_path,
                 "launch failed"
             )
 
+    put = Mock(return_value=True)
     with patch("nvflare.private.fed.client.client_executor.remove_terminal_handoff", side_effect=OSError("denied")):
-        _, client, _ = _run_recovery(tmp_path, [(True, 104), (True, 0)], on_wait=publish, report=True)
+        _, client, _ = _run_recovery(tmp_path, [(True, 104), (True, 0)], on_wait=publish, put=put)
 
     payload = client.send_request_before_shutdown.call_args.kwargs["request"].payload
-    report = _queued_report(tmp_path)
+    report = _queued_report(put)
     cpu = report["resource_utilization"]["cpu_consumed"]
     if replacement == "report":
         assert cpu == {"cpu_seconds": 3, "status": "partial"}
@@ -3996,7 +3993,7 @@ def test_failed_launch_outcome_is_mapped_after_late_completion(tmp_path, cleanup
     client.cell.get_fqcn.return_value = "site-1"
     client.send_request_before_shutdown.return_value.get_header.return_value = ReturnCode.OK
     executor = JobExecutor(client, workspace.get_startup_kit_dir())
-    executor.stop_resource_delivery()
+    put = executor._resource_reports.put = Mock(return_value=True)
     resources = MagicMock()
 
     def terminate(adapter, attempt):
@@ -4047,7 +4044,7 @@ def test_failed_launch_outcome_is_mapped_after_late_completion(tmp_path, cleanup
     expected = JobReturnCode.ABORTED if aborted else ProcessExitCode.INFRASTRUCTURE_ERROR
     payload = client.send_request_before_shutdown.call_args.kwargs["request"].payload
     assert payload[JobOutcomeMsgKey.CODE] == expected
-    summary = _queued_report(tmp_path)
+    summary = _queued_report(put)
     assert summary["resource_utilization"]["cpu_consumed"] == {"cpu_seconds": 1.5}
     assert executor.get_run_processes_keys() == []
 
