@@ -555,19 +555,12 @@ def _record_assignment(
     receiver = None
     factory = None
     if isinstance(value, ast.Call):
-        receiver = _classify_constructor(
+        factory = _resolve_factory_call(value, bindings)
+        receiver = factory or _classify_constructor(
             value.func,
             bindings,
             allow_outer=bool(names & bindings.outer_names),
         )
-        factory_name = value.func.id if isinstance(value.func, ast.Name) else None
-        factory = bindings.factories.get(factory_name or "")
-        if factory and factory_name:
-            receiver = _RecognizedReceiver(
-                framework=factory.framework,
-                kind=factory.kind,
-                dependencies=tuple(sorted({*factory.dependencies, (factory_name, ())})),
-            )
     contains_yield = _record_expression_calls(value, bindings, facts, bound_names) if value is not None else False
     _invalidate(bindings, names, remember_framework=False)
     bound_names.update(names)
@@ -598,8 +591,15 @@ def _record_call(call: ast.Call, bindings: Bindings, facts: FileFacts) -> None:
         elif method in SUPPORTING_METHODS[framework]:
             facts.supporting.append((framework, call.lineno, dependencies))
         return
-    if isinstance(receiver, ast.Call) and method in OWNER_METHODS["lightning"]:
-        if _trainer_framework(_resolve_expr(receiver.func, bindings)) == "lightning":
+    if isinstance(receiver, ast.Call):
+        factory = _resolve_factory_call(receiver, bindings)
+        if factory and factory.kind == "trainer" and method in OWNER_METHODS[factory.framework]:
+            facts.owners.append((factory.framework, call.lineno, factory.dependencies))
+            return
+        if (
+            method in OWNER_METHODS["lightning"]
+            and _trainer_framework(_resolve_expr(receiver.func, bindings)) == "lightning"
+        ):
             facts.owners.append(("lightning", call.lineno, _inherited_dependencies(receiver.func, bindings)))
             return
     if isinstance(receiver, ast.Name) and receiver.id in bindings.optimizers and method == "step":
@@ -887,6 +887,19 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
     ):
         return receiver
     return None
+
+
+def _resolve_factory_call(call: ast.Call, bindings: Bindings) -> _RecognizedReceiver | None:
+    if not isinstance(call.func, ast.Name):
+        return None
+    factory = bindings.factories.get(call.func.id)
+    if factory is None:
+        return None
+    return _RecognizedReceiver(
+        framework=factory.framework,
+        kind=factory.kind,
+        dependencies=tuple(sorted({*factory.dependencies, (call.func.id, ())})),
+    )
 
 
 def _classify_constructor(

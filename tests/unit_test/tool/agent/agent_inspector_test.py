@@ -848,6 +848,21 @@ def test_supported_hf_factory_return_forms(tmp_path, source):
             "nvflare-convert-huggingface",
         ),
         (
+            "from transformers import Trainer\ndef build_trainer():\n    return Trainer()\nbuild_trainer().train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from trl import SFTTrainer\ndef build_trainer():\n    return SFTTrainer()\nbuild_trainer().train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from lightning import Trainer\ndef build_trainer():\n    return Trainer()\nbuild_trainer().fit(model)\n",
+            "lightning",
+            "nvflare-convert-lightning",
+        ),
+        (
             "from lightning.pytorch import Trainer as PLTrainer\n"
             "def build_trainer():\n"
             "    return PLTrainer()\n"
@@ -974,6 +989,7 @@ def test_cross_scope_factory_assignment_without_lifecycle_does_not_route(tmp_pat
     [
         "make = replacement\ntrainer.train()\n",
         "trainer.train()\nmake = replacement\n",
+        "make().train()\nmake = replacement\n",
     ],
 )
 def test_factory_symbol_rebind_invalidates_dependent_lifecycle(tmp_path, lifecycle_and_rebind):
