@@ -15,14 +15,23 @@
 import logging
 from typing import Union
 
+from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.streaming import StreamContext
+from nvflare.apis.streaming import StreamContext, StreamContextKey
 from nvflare.app_common.streamers.file_streamer import FileStreamer
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.defs import CellChannel
 from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.hci.conn import Connection
-from nvflare.fuel.hci.proto import MetaKey, MetaStatusValue, ProtoKey, StreamChannel, make_meta, validate_proto
+from nvflare.fuel.hci.proto import (
+    MetaKey,
+    MetaStatusValue,
+    ProtoKey,
+    ReplyKeyword,
+    StreamChannel,
+    make_meta,
+    validate_proto,
+)
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.private.defs import InternalFLContextKey
 from nvflare.private.fed.server.cred_keeper import CredKeeper
@@ -32,6 +41,7 @@ from .constants import ConnProps
 from .reg import ServerCommandRegister
 
 logger = logging.getLogger(__name__)
+_UPLOAD = "_hci_upload"
 
 
 class AdminServer:
@@ -78,6 +88,9 @@ class AdminServer:
                 channel=StreamChannel.UPLOAD,
                 topic="*",
                 stream_done_cb=self._process_upload,
+                prepare_cb=self._prepare_upload,
+                chunk_consumed_cb=self._upload_chunk_consumed,
+                remove_file_on_completion=True,
             )
 
     def get_id_asserter(self):
@@ -149,18 +162,42 @@ class AdminServer:
             secure_log_traceback()
             return False, "", conn
 
-    def _process_upload(self, stream_ctx: StreamContext, fl_ctx: FLContext, **kwargs):
-        conn_data = stream_ctx.get("conn_data")
-        file_location = FileStreamer.get_file_location(stream_ctx)
-        self.logger.debug(f"got upload from hci client: {conn_data=} {file_location=}")
-        ok, command, conn = self._create_conn(conn_data)
-        assert isinstance(conn, Connection)
-        conn.set_prop(ConnProps.FILE_LOCATION, file_location)
+    def _prepare_upload(self, stream_ctx: StreamContext, fl_ctx: FLContext):
+        ok, command, conn = self._create_conn(stream_ctx.get("conn_data"))
+        session_manager = getattr(self, "sess_mgr", None)
+        if not ok or not session_manager:
+            return False
         conn.set_prop(ConnProps.UPLOAD_ORIGIN, fl_ctx.get_prop(InternalFLContextKey.AUX_REQUEST_ORIGIN))
-        self.cmd_reg.process_command(conn, command)
-        result = conn.close()
-        self.logger.debug(f"upload result: {result}")
-        return result
+        conn.set_prop(ConnProps.UPLOAD_PEER, fl_ctx.get_prop(InternalFLContextKey.AUX_ADMIN_PEER))
+        session = session_manager.get_request_session(conn)
+        if session is None:
+            return False
+        stream_ctx[_UPLOAD] = (session, object(), command, conn)
+        return True
+
+    def _upload_chunk_consumed(self, reply, stream_ctx: StreamContext, fl_ctx: FLContext, **kwargs):
+        session, key, _, _ = stream_ctx[_UPLOAD]
+        end_stream = stream_ctx[StreamContextKey.END_STREAM]
+
+        def cancel():
+            end_stream(ReturnCode.TASK_ABORTED, fl_ctx)
+
+        if not self.sess_mgr.accept_upload_chunk(session, key, cancel):
+            raise ValueError("Upload session is inactive")
+
+    def _process_upload(self, stream_ctx: StreamContext, fl_ctx: FLContext, **kwargs):
+        session, key, command, conn = stream_ctx[_UPLOAD]
+        try:
+            if stream_ctx.get(StreamContextKey.RC) != ReturnCode.OK:
+                return None
+            if not self.sess_mgr.validate_session(session):
+                conn.append_error(ReplyKeyword.SESSION_INACTIVE)
+                return conn.close()
+            conn.set_prop(ConnProps.FILE_LOCATION, FileStreamer.get_file_location(stream_ctx))
+            self.cmd_reg.process_command(conn, command)
+            return conn.close()
+        finally:
+            self.sess_mgr.end_upload(session, key)
 
     def _process_admin_request(self, request: CellMessage) -> Union[None, CellMessage]:
         self.logger.debug(f"got admin_request: {request.payload}")

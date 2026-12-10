@@ -27,6 +27,7 @@ from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.validation_utils import check_callable, check_object_type, check_str
 from nvflare.private.aux_runner import AuxMsgTarget, AuxRunner
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.security.logging import secure_format_exception
 
 # Topics for streaming messages
@@ -54,6 +55,7 @@ class _ConsumerInfo:
         stream_done_cb,
         consumed_cb,
         cb_kwargs,
+        admin_peer=None,
     ):
         self.logger = logger
         self.factory = factory
@@ -62,6 +64,9 @@ class _ConsumerInfo:
         self.consumed_cb = consumed_cb
         self.stream_done_cb = stream_done_cb
         self.cb_kwargs = cb_kwargs
+        self.admin_peer = admin_peer
+        self.lock = Lock()
+        self.done = False
         self.stream_start_time = time.time()
         self.last_msg_start_time = None
         self.last_msg_end_time = None
@@ -71,14 +76,29 @@ class _ConsumerInfo:
         msg: Shareable,
         fl_ctx: FLContext,
     ):
-        self.last_msg_start_time = time.time()
-        reply = self.consumer.consume(msg, self.stream_ctx, fl_ctx)
-        self.last_msg_end_time = time.time()
-        if self.consumed_cb:
-            self.consumed_cb(reply, self.stream_ctx, fl_ctx, **self.cb_kwargs)
-        return reply
+        with self.lock:
+            if self.done:
+                return False, make_reply(ReturnCode.TASK_ABORTED)
+            self.last_msg_start_time = time.time()
+            try:
+                reply = self.consumer.consume(msg, self.stream_ctx, fl_ctx)
+                self.last_msg_end_time = time.time()
+                if self.consumed_cb:
+                    self.consumed_cb(reply, self.stream_ctx, fl_ctx, **self.cb_kwargs)
+            except Exception:
+                if self.admin_peer is not None:
+                    self.done = True
+                raise
+            if self.admin_peer is not None and not reply[0]:
+                self.done = True
+            return reply
+
+    def accepts_peer(self, fl_ctx):
+        return self.admin_peer is None or self.admin_peer is fl_ctx.get_prop(InternalFLContextKey.AUX_ADMIN_PEER)
 
     def stream_done(self, rc: str, fl_ctx: FLContext):
+        with self.lock:
+            self.done = True
         end_result = None
         self.stream_ctx[StreamContextKey.RC] = rc
         try:
@@ -194,14 +214,15 @@ class ObjectStreamer(FLComponent):
     def debug(self, req: Shareable, msg: str):
         self.logger.debug(self._log_msg(req, msg))
 
-    def _end_tx(self, tx_id: str, rc: str, fl_ctx: FLContext):
+    def _end_tx(self, tx_id: str, rc: str, fl_ctx: FLContext, *, stream_ctx=None):
         with self.tx_lock:
-            info = self.tx_table.pop(tx_id, None)
-
-        if info:
-            return info.stream_done(rc, fl_ctx)
-        else:
-            return None
+            info = self.tx_table.get(tx_id)
+            if not info or not info.accepts_peer(fl_ctx):
+                return None
+            if stream_ctx is not None and stream_ctx is not info.stream_ctx:
+                return None
+            self.tx_table.pop(tx_id)
+        return info.stream_done(rc, fl_ctx)
 
     def _handle_abort(self, topic: str, request: Shareable, fl_ctx: FLContext) -> Shareable:
         self.logger.debug("abort received")
@@ -253,10 +274,11 @@ class ObjectStreamer(FLComponent):
         with self.tx_lock:
             info = self.tx_table.get(tx_id)
             if info:
+                if not info.accepts_peer(fl_ctx):
+                    return make_reply(ReturnCode.UNAUTHENTICATED)
                 if seq <= 0:
                     # if we already have processor for this tx_id, then the seq number must be > 0
                     self.error(request, f"sequence error: expect > 0 but got {seq}")
-                    self._end_tx(tx_id, ReturnCode.BAD_REQUEST_DATA, fl_ctx)
                     return make_reply(ReturnCode.BAD_REQUEST_DATA)
             else:
                 if seq != 0:
@@ -270,6 +292,9 @@ class ObjectStreamer(FLComponent):
                         self.error(request, "missing stream ctx in seq 0")
                         return make_reply(ReturnCode.BAD_REQUEST_DATA)
 
+                    stream_ctx[StreamContextKey.END_STREAM] = lambda rc, end_fl_ctx: self._end_tx(
+                        tx_id, rc, end_fl_ctx, stream_ctx=stream_ctx
+                    )
                     consumer = factory.get_consumer(stream_ctx, fl_ctx)
                     if not consumer:
                         self.error(request, f"no consumer from factory {type(factory)}")
@@ -291,6 +316,7 @@ class ObjectStreamer(FLComponent):
                         consumed_cb=consumed_cb,
                         stream_done_cb=stream_done_db,
                         cb_kwargs=cb_kwargs,
+                        admin_peer=fl_ctx.get_prop(InternalFLContextKey.AUX_ADMIN_PEER),
                     )
                     self.tx_table[tx_id] = info
                 except Exception as ex:
@@ -318,7 +344,7 @@ class ObjectStreamer(FLComponent):
             end_result = None
         else:
             # remove the tx
-            end_result = self._end_tx(tx_id, rc=reply.get_return_code(), fl_ctx=fl_ctx)
+            end_result = self._end_tx(tx_id, rc=reply.get_return_code(), fl_ctx=fl_ctx, stream_ctx=info.stream_ctx)
             self.logger.debug(f"got end result: {end_result}")
 
         if end_result:

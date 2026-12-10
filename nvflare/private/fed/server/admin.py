@@ -168,7 +168,7 @@ class FedAdminServer(AdminServer):
         self.cell = cell
         self.client_lock = threading.Lock()
 
-        sess_mgr = SessionManager(cell)
+        sess_mgr = self.sess_mgr = SessionManager(cell)
         login_module = LoginModule(sess_mgr)
         cmd_reg.register_module(login_module)
 
