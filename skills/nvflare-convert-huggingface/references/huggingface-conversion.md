@@ -188,19 +188,29 @@ into the job.
 
 Apply a generated site partition in `client.py`, never by changing source
 functions. Do not add partition parameters or hooks to source functions such as
-the dataset loader or the Trainer factory. `site_positions` below come from the
-shared seeded partitioning rule.
+the dataset loader or the Trainer factory. For a positional split, derive
+`site_positions` as integer indices into the training dataset using the shared
+seeded partitioning rule. Use `dataset.select(site_positions)` for a Hugging
+Face `Dataset`. For a PyTorch map-style dataset, use its existing subset
+interface or `torch.utils.data.Subset(dataset, site_positions)` when compatible
+with the source loader and sampler. For an iterable dataset, use an existing
+site split or a partitioning method supported by the source. Report a blocker if
+a site split is required and neither option is available.
 
 - When the source builds a `Trainer` in a factory and neither the Trainer class
   nor the factory builds or caches the training loader (no override of
   `get_train_dataloader`, no DataLoader built before return), call the factory
-  unchanged, then replace the training split before `flare.patch(trainer)`:
-  `trainer.train_dataset = trainer.train_dataset.select(site_positions)`.
-  Verify the partition through the actual loader, for example that
-  `len(trainer.get_train_dataloader().dataset)` equals `len(site_positions)`.
-- Otherwise, including when that check fails or the source has no factory,
-  build the Trainer in `client.py` from the source's own model, dataset, and
-  metric helpers, passing the site's subset as `train_dataset` at construction.
+  unchanged, then assign the site's subset to `trainer.train_dataset` before
+  `flare.patch(trainer)`.
+- Otherwise, including when the loader uses the wrong subset or the source has
+  no factory, build the Trainer in `client.py` from the source's own model,
+  dataset, and metric helpers, passing the site's subset as `train_dataset` at
+  construction.
+
+Before training, verify that the actual loader uses the assigned site subset
+regardless of how the Trainer was built. For a positional split, check the loader's
+dataset size against `len(site_positions)` and check sample membership when
+stable sample identifiers are available.
 
 Prefer preserving source metric names in the client metrics output. If the
 generated evaluation call emits `accuracy`, configure `key_metric="accuracy"`.
