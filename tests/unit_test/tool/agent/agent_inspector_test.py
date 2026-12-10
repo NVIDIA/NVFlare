@@ -1014,6 +1014,28 @@ def test_factory_qualified_constructor_write_in_caller_prevents_owner(tmp_path):
     assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
 
 
+@pytest.mark.parametrize(
+    "factory_body",
+    [
+        "    from transformers import Trainer\n    return Trainer(1, 1)\n",
+        "    import transformers as hf\n    trainer = hf.Trainer(1, 1)\n    return trainer\n",
+    ],
+)
+def test_factory_local_import_is_checked_after_module_attribute_rebind(tmp_path, factory_body):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def make():\n"
+            f"{factory_body}"
+            "transformers.Trainer = torch.nn.Linear\n"
+            "make().train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
+
+
 def test_unrelated_qualified_attribute_write_preserves_inline_owner(tmp_path):
     write_project(
         tmp_path,
