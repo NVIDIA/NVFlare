@@ -14,6 +14,8 @@
 import copy
 import dataclasses
 import functools
+import re
+import secrets
 import threading
 import time
 import uuid
@@ -49,6 +51,28 @@ from nvflare.security.logging import secure_format_exception
 OBJ_DOWNLOADER_CHANNEL = "download_service__"
 OBJ_DOWNLOADER_TOPIC = "download_service__download"
 SOURCE_FAILURE_TOPIC = "download_service__source_failure"
+
+_DOWNLOAD_GRANT_SEPARATOR = "~nvf1~"
+_DOWNLOAD_GRANT_PATTERN = re.compile(r"[A-Za-z0-9_-]{32}")
+
+
+class _DownloadGrant(str):
+    """A locally issued reference containing a random access grant."""
+
+
+def download_ref_label(ref_id: str) -> str:
+    """Return the reference's diagnostic label without its access grant."""
+    if not isinstance(ref_id, str):
+        return "<invalid>"
+    label, separator, grant = ref_id.rpartition(_DOWNLOAD_GRANT_SEPARATOR)
+    return label if separator and _DOWNLOAD_GRANT_PATTERN.fullmatch(grant) else ref_id
+
+
+def make_download_grant(ref_id: str) -> _DownloadGrant:
+    """Create an opaque reference for transfer to an authorized receiver."""
+    label = download_ref_label(ref_id)
+    return _DownloadGrant(_DOWNLOAD_GRANT_SEPARATOR.join((label, secrets.token_urlsafe(24))))
+
 
 _SOURCE_FAILURE_TTL = 1800.0
 _MAX_SOURCE_FAILURE_REFS = 256
@@ -144,7 +168,7 @@ class Downloadable(ABC):
 
         Args:
             tx_id: the ID of the transaction that the object has been added to.
-            ref_id: ref ID generated for the object.
+            ref_id: opaque download reference. Use download_ref_label(ref_id) for diagnostics.
 
         Returns: None
 
@@ -278,11 +302,10 @@ class _Ref:
         obj: Downloadable,
         ref_id=None,
     ):
-        if ref_id:
-            # use provided ref_id
-            self.rid = ref_id
-        else:
-            self.rid = "R" + str(uuid.uuid4())
+        ref_id = ref_id or "R" + str(uuid.uuid4())
+        if not isinstance(ref_id, _DownloadGrant):
+            ref_id = make_download_grant(ref_id)
+        self.rid = str(ref_id)
         self.tx = tx
         self.obj = obj
         self.num_receivers_done = 0
@@ -312,6 +335,7 @@ class _Ref:
     def _finalize_receiver(
         self, to_receiver: str, status: str, require_pending: bool = False, nonce: Optional[str] = None
     ) -> bool:
+        ref_label = download_ref_label(self.rid)
         # Recording is guarded so outcome snapshots never observe a half-updated map;
         # user callbacks run outside the lock. Dedup, pending-guard, pop, record, and
         # the all-done latch are ONE critical section, so a duplicate serve can never
@@ -327,7 +351,7 @@ class _Ref:
                     # (unsolicited, or delayed across a ref_id reuse) must not certify -- or
                     # poison -- this transfer
                     self.tx.logger.warning(
-                        f"dropping unsolicited/stale confirmation from {to_receiver} for ref {self.rid}"
+                        f"dropping unsolicited/stale confirmation from {to_receiver} for ref {ref_label}"
                     )
                     return False
             self._pending_confirms.pop(to_receiver, None)
@@ -347,7 +371,7 @@ class _Ref:
         assert isinstance(self.obj, Downloadable)
         _invoke_cb_safely(
             self.tx.logger,
-            f"downloaded_to_one of {type(self.obj)} for ref {self.rid}",
+            f"downloaded_to_one of {type(self.obj)} for ref {ref_label}",
             self.obj.downloaded_to_one,
             to_receiver,
             status,
@@ -357,7 +381,7 @@ class _Ref:
             # this object is done for all receivers
             _invoke_cb_safely(
                 self.tx.logger,
-                f"downloaded_to_all of {type(self.obj)} for ref {self.rid}",
+                f"downloaded_to_all of {type(self.obj)} for ref {ref_label}",
                 self.obj.downloaded_to_all,
             )
         return True
@@ -526,7 +550,7 @@ class _Ref:
             # a receiver finalized meanwhile (e.g. confirmed) wins -- truth over budget
             if not self._finalize_receiver(receiver, DownloadStatus.FAILED):
                 continue
-            self.tx.logger.warning(f"receiver {receiver} failed for ref {self.rid}: {reason}")
+            self.tx.logger.warning(f"receiver {receiver} failed for ref {download_ref_label(self.rid)}: {reason}")
             self.emit_progress(receiver_id=receiver, state=TransferProgressState.FAILED, force=True)
             enforced.append((receiver, reason))
         return enforced
@@ -630,7 +654,7 @@ class _Ref:
 
         return {
             "tx_id": self.tx.tid,
-            "ref_id": self.rid,
+            "ref_id": download_ref_label(self.rid),
             "receiver_id": receiver_id,
             "sequence": receiver_progress.sequence,
             "bytes_done": receiver_progress.bytes_done,
@@ -731,9 +755,8 @@ class _Transaction:
         self.timeout = timeout
         self.logger = get_obj_logger(self)
 
-        # Expected receiver identities. Optional: when provided they enable the acquire
-        # budget (a receiver that never issues its first pull can be failed) and, if
-        # num_receivers is unknown (0), supply the receiver count.
+        # Expected receiver identities authorize requests, enable the acquire
+        # budget, and supply the receiver count when it was unknown.
         if receiver_ids:
             given = len(receiver_ids)
             receiver_ids = tuple(dict.fromkeys(str(r) for r in receiver_ids))  # dedup, keep order
@@ -783,6 +806,7 @@ class _Transaction:
             raise ValueError(f"progress_interval must be non-negative, got {progress_interval}")
         self.progress_interval = float(progress_interval)
         self.refs = []
+        self._ref_labels = set()
         self._refs_lock = threading.RLock()
         # The activity gate: serves, confirms, and monitor budget passes register as
         # in-flight operations; settlement closes and drains the gate before the
@@ -802,6 +826,11 @@ class _Transaction:
         # budget judges -- per-ref timestamps would let a multi-ref receiver escape)
         self._acquired_receivers = set()
         self._receiver_last_active = {}
+
+    def permits_receiver(self, requester: str) -> bool:
+        # Transactions without a known audience use the opaque reference as a
+        # grant. The lookup requires the complete reference, including its secret.
+        return self.receiver_ids is None or requester in self.receiver_ids
 
     def mark_active(self):
         self.last_active_time = time.time()
@@ -824,7 +853,11 @@ class _Transaction:
         """Adds a large object (to be downloaded) to the transaction; returns its ref."""
         with self._refs_lock:
             r = _Ref(self, obj, ref_id)
+            label = download_ref_label(r.rid)
+            if label in self._ref_labels:
+                raise ValueError("duplicate download reference label in transaction")
             self.refs.append(r)
+            self._ref_labels.add(label)
             obj.set_transaction(self.tid, r.rid)
         return r
 
@@ -954,7 +987,10 @@ class _Transaction:
                     min_receivers=self.min_receivers,
                     receiver_ids=self.receiver_ids,
                     refs=[
-                        RefOutcome(ref_id=ref.rid, receiver_statuses=ref.snapshot_receiver_statuses()) for ref in refs
+                        RefOutcome(
+                            ref_id=download_ref_label(ref.rid), receiver_statuses=ref.snapshot_receiver_statuses()
+                        )
+                        for ref in refs
                     ],
                     timestamp=time.time(),
                 )
@@ -1706,7 +1742,7 @@ class DownloadService:
         payload = request.payload
         assert isinstance(payload, dict)
         rid = payload.get(_PropKey.REF_ID)
-        if not rid:
+        if not isinstance(rid, str) or not rid or not isinstance(requester, str) or not requester:
             cls._logger.error(f"missing {_PropKey.REF_ID} in request from {requester}")
             return make_reply(ReturnCode.INVALID_REQUEST)
 
@@ -1720,6 +1756,8 @@ class DownloadService:
         current_state = payload.get(_PropKey.STATE)
         with cls._tx_lock:
             ref = cls._ref_table.get(rid)
+            if ref is not None and not ref.tx.permits_receiver(requester):
+                return make_reply(ReturnCode.INVALID_REQUEST)
             if ref is not None and not ref.tx.begin_op():
                 # settling/settled: a serve must not start against it -- treat the ref
                 # as already gone (tombstone/missing handling)
@@ -1729,7 +1767,7 @@ class DownloadService:
                 if finished_reply is not None:
                     return finished_reply
 
-                cls._logger.error(f"no ref found for {rid} from {requester}")
+                cls._logger.error(f"no ref found for {download_ref_label(rid)} from {requester}")
                 return make_reply(ReturnCode.INVALID_REQUEST)
 
         try:
@@ -1833,6 +1871,8 @@ class DownloadService:
     def _handle_confirm(cls, rid: str, requester: str, status: str, nonce: Optional[str]) -> Message:
         with cls._tx_lock:
             ref = cls._ref_table.get(rid)
+            if ref is not None and not ref.tx.permits_receiver(requester):
+                return make_reply(ReturnCode.INVALID_REQUEST)
             if ref is not None and not ref.tx.begin_op():
                 # settling/settled: the outcome snapshot is being (or was) taken -- this
                 # confirm can no longer influence it and must not emit against the tx
@@ -1840,7 +1880,7 @@ class DownloadService:
         if ref is None:
             # the transaction already terminated/cleaned up: its outcome was computed from what
             # was known then (fail-closed for unconfirmed receivers); a late confirm is dropped
-            cls._logger.debug(f"late confirmation for unknown ref {rid} from {requester} dropped")
+            cls._logger.debug(f"late confirmation for unknown ref {download_ref_label(rid)} from {requester} dropped")
             return make_reply(ReturnCode.OK)
         assert isinstance(ref, _Ref)
         accepted = False
@@ -1866,10 +1906,12 @@ class DownloadService:
         """Finalize a previously acquired receiver as FAILED across its transaction."""
         with cls._tx_lock:
             ref = cls._ref_table.get(rid)
+            if ref is not None and not ref.tx.permits_receiver(requester):
+                return make_reply(ReturnCode.INVALID_REQUEST)
             if ref is not None and not ref.tx.begin_op():
                 ref = None
         if ref is None:
-            cls._logger.debug(f"late cancellation for unknown ref {rid} from {requester} dropped")
+            cls._logger.debug(f"late cancellation for unknown ref {download_ref_label(rid)} from {requester} dropped")
             return make_reply(ReturnCode.OK)
 
         assert isinstance(ref, _Ref)
@@ -1880,14 +1922,16 @@ class DownloadService:
                 # An older receiver treats a retryable duplicate rejection as a
                 # generic error and sends CANCEL. Completion of this ref is final;
                 # that stale cancellation must not fail a live sibling download.
-                cls._logger.debug(f"ignoring cancellation of completed ref {rid} from {requester}")
+                cls._logger.debug(f"ignoring cancellation of completed ref {download_ref_label(rid)} from {requester}")
                 return make_reply(ReturnCode.OK)
             with tx._stats_lock:
                 acquired = requester in tx._acquired_receivers
             if not acquired:
                 # In count-only transactions, accepting an unsolicited identity could
                 # satisfy the receiver count and retire source data it never acquired.
-                cls._logger.warning(f"ignoring cancellation from unacquired receiver {requester} for ref {rid}")
+                cls._logger.warning(
+                    f"ignoring cancellation from unacquired receiver {requester} for ref {download_ref_label(rid)}"
+                )
                 return make_reply(ReturnCode.OK)
             # An abort while resolving one ref means this receiver will not proceed
             # to later refs in the same FOBS payload. Finalize its truth across the
@@ -2168,7 +2212,9 @@ def _download_object(
                 optional=optional,
             )
         except Exception as ex:
-            logger.warning(f"failed to send download confirmation for ref={ref_id}: {secure_format_exception(ex)}")
+            logger.warning(
+                f"failed to send download confirmation for ref={download_ref_label(ref_id)}: {secure_format_exception(ex)}"
+            )
 
     def _send_cancel():
         if not producer_accepts_cancel:
@@ -2183,7 +2229,9 @@ def _download_object(
                 optional=optional,
             )
         except Exception as ex:
-            logger.warning(f"failed to cancel download for ref={ref_id}: {secure_format_exception(ex)}")
+            logger.warning(
+                f"failed to cancel download for ref={download_ref_label(ref_id)}: {secure_format_exception(ex)}"
+            )
 
     def _abort_download(reason: str | DownloadCancelled):
         _send_cancel()
@@ -2221,7 +2269,7 @@ def _download_object(
         last_progress_emit_time = now
         try:
             progress_cb(
-                ref_id=ref_id,
+                ref_id=download_ref_label(ref_id),
                 sequence=progress_sequence,
                 bytes_done=total_bytes,
                 items_done=total_items,
@@ -2229,7 +2277,9 @@ def _download_object(
                 state=state,
             )
         except Exception as ex:
-            logger.warning(f"download progress callback failed for ref={ref_id}: {secure_format_exception(ex)}")
+            logger.warning(
+                f"download progress callback failed for ref={download_ref_label(ref_id)}: {secure_format_exception(ex)}"
+            )
 
     _emit_progress("start", force=True)
 
@@ -2294,7 +2344,9 @@ def _download_object(
                 and isinstance(reply.payload, dict)
                 and reply.payload.get(_PropKey.RETRYABLE) is True
             ):
-                reason = DownloadUnavailableReason(f"source for ref={ref_id} was already downloaded by another attempt")
+                reason = DownloadUnavailableReason(
+                    f"source for ref={download_ref_label(ref_id)} was already downloaded by another attempt"
+                )
                 # Do not CANCEL: the other attempt successfully received the source.
                 # Notify consumers first so partially written files/tensors are cleaned up.
                 consumer.download_failed(ref_id, reason)
@@ -2309,7 +2361,7 @@ def _download_object(
                     backoff = min(2.0 * (2 ** (consecutive_timeouts - 1)), 60.0)
                     logger.warning(
                         f"[DOWNLOAD_RETRY] Request to {from_fqcn} timed out after {duration:.1f}s "
-                        f"(ref={ref_id}, retry {consecutive_timeouts}/{max_retries}, "
+                        f"(ref={download_ref_label(ref_id)}, retry {consecutive_timeouts}/{max_retries}, "
                         f"backoff={backoff:.1f}s). Resending same state to re-request the chunk."
                     )
                     # Check abort signal before sleeping to minimise delay
@@ -2323,7 +2375,7 @@ def _download_object(
                 else:
                     logger.warning(
                         f"[DOWNLOAD_FAILED] Max retries ({max_retries}) exhausted for {from_fqcn}, "
-                        f"ref={ref_id}. Giving up."
+                        f"ref={download_ref_label(ref_id)}. Giving up."
                     )
             _send_cancel()
             consumer.download_failed(ref_id, f"error requesting data from {from_fqcn} after {duration} secs: {rc}")
@@ -2334,7 +2386,7 @@ def _download_object(
         if consecutive_timeouts > 0:
             logger.warning(
                 f"[DOWNLOAD_RECOVERED] Download from {from_fqcn} recovered after "
-                f"{consecutive_timeouts} timeout(s) (ref={ref_id})."
+                f"{consecutive_timeouts} timeout(s) (ref={download_ref_label(ref_id)})."
             )
         consecutive_timeouts = 0
 
@@ -2348,7 +2400,7 @@ def _download_object(
             elapsed = time.time() - download_start
             size_mb = total_bytes / (1024 * 1024)
             logger.info(
-                f"[client] download ref={ref_id} done: elapsed={elapsed:.2f}s "
+                f"[client] download ref={download_ref_label(ref_id)} done: elapsed={elapsed:.2f}s "
                 f"size={size_mb:.1f}MB ({total_bytes:,} bytes)"
             )
             try:
