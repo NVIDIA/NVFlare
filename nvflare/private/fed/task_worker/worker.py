@@ -298,7 +298,11 @@ def run_worker(bootstrap_path: str, *, context_binding=None, protected_context_k
     started_monotonic = time.monotonic()
     bootstrap = read_bootstrap(bootstrap_path)
     identity = bootstrap.identity
-    store = FileTaskArtifactStore(bootstrap.artifact_root, max_payload_bytes=bootstrap.max_payload_bytes)
+    store = FileTaskArtifactStore(
+        bootstrap.artifact_root,
+        max_payload_bytes=bootstrap.max_payload_bytes,
+        lazy_input_tensors=bootstrap.enable_task_input_disk_offload,
+    )
     workspace = Workspace(bootstrap.workspace_root, site_name=identity.site_name)
     old_sys_path = sys.path.copy()
     # Failure to acquire the claim must not modify an existing attempt's records.

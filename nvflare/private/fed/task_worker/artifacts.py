@@ -144,11 +144,12 @@ class _TensorFileSink:
 
 
 class _TensorFileSource:
-    def __init__(self, directory, reference, max_payload_bytes, *, lazy_tensors=False):
+    def __init__(self, directory, reference, max_payload_bytes, *, lazy_tensors=False, lazy_input_tensors=False):
         self.directory, self.kind = directory, reference.kind
         self.max_payload_bytes = max_payload_bytes
         self.size = reference.size
         self.lazy_tensors = lazy_tensors
+        self.lazy_input_tensors = lazy_input_tensors
         self._upload_owner = None
 
     def discard_uploads(self):
@@ -215,6 +216,14 @@ class _TensorFileSource:
                 return result
         self.size += entry["size"]
         with safe_open(path, framework="pt") as tensors:
+            if self.lazy_input_tensors:
+                from nvflare.app_opt.pt.lazy_tensor_dict import _MODEL_ID, _LazyRef
+
+                # The supervisor keeps the attempt alive through worker settlement.
+                # The worker can borrow this input file without making upload pins.
+                if set(tensors.keys()) != {entry["key"]}:
+                    raise ValueError("task tensor artifact has unexpected keys")
+                return _LazyRef(path, entry["key"], model_id=(tensors.metadata() or {}).get(_MODEL_ID))
             return tensors.get_tensor(entry["key"])
 
 
@@ -477,7 +486,14 @@ class FileTaskArtifactStore:
     completion record, or :meth:`remove_attempt` after a full retention decision.
     """
 
-    def __init__(self, root_dir: str, *, max_payload_bytes: int | None = None, lazy_result_tensors: bool = False):
+    def __init__(
+        self,
+        root_dir: str,
+        *,
+        max_payload_bytes: int | None = None,
+        lazy_result_tensors: bool = False,
+        lazy_input_tensors: bool = False,
+    ):
         if not isinstance(root_dir, str) or not os.path.isabs(root_dir):
             raise ValueError("artifact root must be an absolute path")
         _require_payload_limit(max_payload_bytes)
@@ -485,7 +501,10 @@ class FileTaskArtifactStore:
             raise TypeError("lazy_result_tensors must be bool")
         self.root_dir = os.path.realpath(root_dir)
         self.max_payload_bytes = max_payload_bytes
+        if not isinstance(lazy_input_tensors, bool):
+            raise TypeError("lazy_input_tensors must be bool")
         self.lazy_result_tensors = lazy_result_tensors
+        self.lazy_input_tensors = lazy_input_tensors
 
     def cleanup_orphaned_uploads(self):
         """Reconcile pins after CP has confirmed the previous CJ generation stopped.
@@ -628,6 +647,7 @@ class FileTaskArtifactStore:
             reference,
             self.max_payload_bytes,
             lazy_tensors=self.lazy_result_tensors and reference.kind == _RESULT_KIND,
+            lazy_input_tensors=self.lazy_input_tensors and reference.kind == _INPUT_KIND,
         )
         fobs_ctx = {
             "native": True,
