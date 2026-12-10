@@ -36,8 +36,14 @@ mean is not requested; requesting mean explicitly is still fine.
 
 ## `statistic_configs` Grammar
 
+This example shows the structure of the `statistic_configs` recipe argument.
+Build it from the selected statistics and their prerequisites. In the generated
+`job.py`, pass it to `FedStatsRecipe` with the selected `stats_generator` and
+`stats_output_path`. Follow the [FedStats workflow](../SKILL.md#workflow) for
+client adaptation, recipe construction, simulation, and result checks.
+
 ```python
-# Pass this mapping as the statistic_configs argument to FedStatsRecipe.
+# Example recipe input. Keep the entries needed for the selected statistics.
 statistic_configs = {
     "count": {},
     "sum": {},
@@ -45,7 +51,7 @@ statistic_configs = {
     "stddev": {},
     "var": {},  # only when variance is requested; distinct from stddev
     "histogram": {"*": {"bins": 20}, "Age": {"bins": 20, "range": [0, 100]}},
-    "quantile": {"*": [0.25, 0.5, 0.9]},
+    "quantile": {"*": [0.25, 0.5, 0.9]},  # only when requested
     "min": {},  # only when requested; values arrive noise-protected
     "max": {},  # only when requested; values arrive noise-protected
 }
