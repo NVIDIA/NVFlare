@@ -33,6 +33,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from nvflare.fuel.f3.streaming.download_service import make_download_grant
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from nvflare.fuel.utils.fobs.datum import Datum, DatumManager, DatumType
 from nvflare.fuel.utils.fobs.decomposers.via_downloader import (
@@ -405,20 +406,24 @@ class TestDecomposeWithLazyDownloadRef:
 
         assert mgr.get_datums() == {}
 
-    def test_finalize_lazy_batch_datum_has_correct_fqcn_and_ref_id(self):
+    def test_finalize_lazy_batch_preserves_grant_without_logging_it(self, caplog):
         """The datum emitted by _finalize_lazy_batch must preserve original server fqcn/ref_id."""
         decomposer = _make_decomposer()
         mgr = _make_manager()
-        lazy = LazyDownloadRef(fqcn=_SERVER_FQCN, ref_id=_REF_ID, item_id=_ITEM_ID_0)
+        grant = str(make_download_grant(_REF_ID))
+        lazy = LazyDownloadRef(fqcn=_SERVER_FQCN, ref_id=grant, item_id=_ITEM_ID_0)
 
-        decomposer.decompose(lazy, mgr)
-        mgr.post_process()
+        with caplog.at_level(logging.DEBUG):
+            decomposer.decompose(lazy, mgr)
+            mgr.post_process()
 
         datums = list(mgr.get_datums().values())
         assert len(datums) == 1
         ref = json.loads(datums[0].value)
         assert ref[_RefKey.FQCN] == _SERVER_FQCN
-        assert ref[_RefKey.REF_ID] == _REF_ID
+        assert ref[_RefKey.REF_ID] == grant
+        assert _REF_ID in caplog.text
+        assert grant not in caplog.text
 
     def test_finalize_lazy_batch_datum_dot_matches_decomposer(self):
         """The datum DOT must equal the decomposer's download DOT."""

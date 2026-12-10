@@ -27,7 +27,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from nvflare.fuel.f3.streaming import download_service as ds_module
-from nvflare.fuel.f3.streaming.download_service import DownloadStatus
+from nvflare.fuel.f3.streaming.download_service import DownloadStatus, download_ref_label
 from nvflare.fuel.f3.streaming.transfer_outcome import TransferOutcomeReason, compute_transfer_outcome
 from tests.unit_test.fuel.f3.streaming.download_test_utils import MockDownloadable, confirm_request
 from tests.unit_test.fuel.f3.streaming.download_test_utils import make_service_no_monitor as _make_service
@@ -233,8 +233,8 @@ class TestMultiRefIdleEscape:
         assert outcome is not None, "must resolve via the idle budget, not the 1000s TTL"
         assert not outcome.completed
         statuses = {r.ref_id: r.receiver_statuses for r in outcome.refs}
-        assert statuses[rid1] == {"r1": DownloadStatus.SUCCESS}
-        assert statuses[rid2] == {"r1": DownloadStatus.FAILED}
+        assert statuses[download_ref_label(rid1)] == {"r1": DownloadStatus.SUCCESS}
+        assert statuses[download_ref_label(rid2)] == {"r1": DownloadStatus.FAILED}
 
 
 class TestConcurrentSameIdCreation:

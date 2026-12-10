@@ -53,7 +53,7 @@ def _connection(tmp_path, bind=True, with_file=True):
             ConnProps.DOWNLOAD_DIR: str(tmp_path / "download"),
             ConnProps.ENGINE: engine,
             ConnProps.ADMIN_SERVER: SimpleNamespace(timeout=10, sess_mgr=manager),
-            ConnProps.SESSION: SimpleNamespace(sess_id="private-session-marker"),
+            ConnProps.SESSION: SimpleNamespace(sess_id="private-session-marker", origin_fqcn="admin-client"),
         }
     )
 
@@ -193,6 +193,7 @@ def test_callback_snapshot_failure_preserves_transfer_setup(monkeypatch, tmp_pat
     conn = _connection(tmp_path)
     binary_transfer.BinaryTransfer().download_folder(conn, "command-tx", "job-1")
     assert captured["outcome_cb"] is None
+    assert captured["receiver_ids"] == ("admin-client",)
     assert conn.buffer.meta["files"] == [["private-result.txt", "ref-1"]]
     downloader.delete_transaction.assert_not_called()
     failed.assert_called_once_with()
