@@ -14,7 +14,10 @@
 
 from typing import Union
 
+from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.abstract.metric_comparator import MetricComparator
+from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.private.defs import InternalFLContextKey
 
 
 class Constant:
@@ -189,6 +192,16 @@ def rotate_to_front(item, items: list):
 
 def topic_for_end_workflow(wf_id):
     return f"{Constant.TOPIC_END_WORKFLOW}.{wf_id}"
+
+
+def is_workflow_end_authorized(topic: str, workflow_id: str, fl_ctx: FLContext) -> bool:
+    """Allow the server job to finish the configured workflow for this run."""
+    job_id = fl_ctx.get_job_id()
+    if not isinstance(job_id, str) or not job_id or not workflow_id or topic != topic_for_end_workflow(workflow_id):
+        return False
+
+    expected_origin = FQCN.join([FQCN.ROOT_SERVER, job_id])
+    return fl_ctx.get_prop(InternalFLContextKey.TRUSTED_AUX_ORIGIN) == expected_origin
 
 
 def topic_for_membership_update(wf_id):

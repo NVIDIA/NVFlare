@@ -20,7 +20,7 @@ from jwt import PyJWTError
 
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE
 
-from .blob import gen_user_blob
+from .blob import gen_user_blob, get_download_pin
 from .models import User
 from .store import Store, check_role, is_project_admin
 from .validation import DashboardError
@@ -96,7 +96,7 @@ def user_blob(id):
     c, p = check_role(id, get_jwt(), get_jwt_identity())
     if not c and not p:
         return jsonify({"status": "unauthorized"}), 403
-    pin = request.json.get("pin")
+    pin = get_download_pin(request.json)
     fileobj, filename = gen_user_blob(pin, id)
     response = make_response(fileobj.read())
     response.headers.set("Content-Type", "zip")

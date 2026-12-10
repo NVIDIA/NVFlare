@@ -23,6 +23,7 @@ type_pattern_mapping = {
     "host_name": r"^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]*[a-zA-Z0-9])\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\-]*[A-Za-z0-9])$",
     "client": r"^[A-Za-z0-9-_]+$",
     "job_name": JOB_NAME_PATTERN,
+    "project_short_name": r"^[A-Za-z0-9_-]{1,16}$",
     "relay": r"^[A-Za-z0-9-_]+$",
     "admin": r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$",
     "admin_kit": r"^[A-Za-z0-9-_]+$",

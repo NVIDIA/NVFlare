@@ -57,7 +57,7 @@ def audit_path(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("with_persistor, stage", [(True, "implementation"), (False, "file_read")])
 def test_cross_site_eval_records_source_and_passes_model_to_validation(
-    audit_path, tmp_path, monkeypatch, with_persistor, stage
+    audit_path, tmp_path, monkeypatch, with_persistor, stage, isolated_fobs
 ):
     model = FLModel(params={"private-model-weight": 42}, meta={"tag": "private-model-metadata"})
     model_name = "private-model-alias"
