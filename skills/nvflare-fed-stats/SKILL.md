@@ -1,6 +1,6 @@
 ---
 name: nvflare-fed-stats
-description: "Guide creation and local validation of NVFLARE FedStatsRecipe jobs. The tabular client template loads site-local CSV into pandas DataFrames for NVFLARE's built-in tabular statistics. The image client template decodes site-local files and computes file counts, unreadable-file counts, and pixel-intensity histograms. FedStatsRecipe wires the client executor, result privacy filters, server aggregation, and statistics JSON output. Select statistics from the request or designated settings. Local simulation writes a workspace, logs, and result JSON. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
+description: "Guide configuration and local validation of NVFLARE FedStatsRecipe jobs for site-local tabular or image data. Includes statistic_configs examples for mapping the request or designated settings to statistics and their options, with separate client templates for CSV loading and image statistics. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -100,8 +100,8 @@ silently dropped or approximated.
    result JSON in a host runtime or temporary directory. Generate `client.py` by modality.
    For tabular data, adapt `assets/df_stats_client.py` to load the site's data
    with pandas and return `{dataset_name: DataFrame}` (default `data`). Supply names
-   for headerless CSV. Use `DFStatisticsCore` for feature discovery and local
-   statistics. For images, adapt `assets/image_stats_client.py`
+   for headerless CSV. NVFLARE selects numeric features and uses
+   `DFStatisticsCore` for local statistics. For images, adapt `assets/image_stats_client.py`
    to decode site files and compute file counts, unreadable-file counts, and
    intensity histograms. Adapt only source loading and preparation authorized
    by the request (filters, derived columns, imputation, or splits).
@@ -114,13 +114,13 @@ silently dropped or approximated.
    `../nvflare-shared/references/conversion-common.md` before writing or validating the runner.
    Generate `job.py` with `FedStatsRecipe(..., sites=sites, ...)`, supplying
    `statistic_configs`, the selected `stats_generator`, and `stats_output_path`.
-   Use one site list for the recipe and `SimEnv(clients=sites, ...)`.
-   The recipe already assigns those clients; never use
-   `SimEnv(num_clients=...)` or both forms. Let `SimEnv` derive thread
-   count, or set `num_threads=len(sites)`. Histograms default to 20 bins.
-   Use a user-supplied or designated range (images: bit depth), else use
-   protected min/max estimation. Apply
-   [small-site histogram sizing](references/statistics-mapping.md#small-site-histogram-sizing)
+   The recipe's `StatsJob` wires the client executor, default result privacy
+   filters, server aggregation, and JSON writer. Use one site list for the
+   recipe and `SimEnv(clients=sites, ...)`. The recipe already assigns those
+   clients, so never use `SimEnv(num_clients=...)`. Let `SimEnv` derive threads
+   or set `num_threads=len(sites)`. Histograms default to 20 bins. Use a
+   user-supplied or designated range (images: bit depth), else use protected min/max estimation.
+   Apply [small-site histogram sizing](references/statistics-mapping.md#small-site-histogram-sizing)
    and report the bin count and any withholding. Keep and state `StatsJob`
    defaults: `min_count=10`, noise `0.1`–`0.3`, and `max_bins_percent=10`.
 7. Validate in a ladder per the shared `validation-evidence.md`: compile
