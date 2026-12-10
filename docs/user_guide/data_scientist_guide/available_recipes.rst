@@ -161,12 +161,19 @@ and will consume each parameter once:
         # Process this weight before loading the next one.
         del weight
 
+The Client Job (CJ) and task worker must see the same job workspace at the
+same filesystem path, even when they run on different hosts. This requirement
+applies to default memory-mapped inputs, disk-backed references, and
+:ref:`disk-backed result uploads <task_result_callbacks>`. The worker verifies
+the staged tensor files before starting the training script. Each call to
+``materialize()`` reopens the backing file.
+
 Enable disk-backed task worker inputs when the script needs to reread a tensor
 later in the same task without keeping a mapped tensor alive, or return an
 unchanged tensor from the input. On shared storage that supports hard links,
 NVFlare can stage the unchanged result by linking its input file, without
-materializing the tensor or writing a second copy. If linking fails, NVFlare
-materializes the tensor and writes the result file.
+materializing the tensor or writing a second copy. If linking fails, the
+worker reads the original file and writes a new result file.
 
 This option requires a task-lifetime Client API executor with native PyTorch
 exchange on both ends and full-weight results. For PyTorch FedAvg, select
