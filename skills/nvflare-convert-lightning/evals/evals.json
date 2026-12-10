@@ -529,14 +529,14 @@
     },
     {
       "id": "lightning-data-derived-required-arg",
-      "prompt": "Convert this PyTorch Lightning training code to a FLARE FedAvg job over 2 sites. The model needs a vocab_size argument built from the data.",
+      "prompt": "Convert this PyTorch Lightning training code to a FLARE FedAvg job over 2 sites. Use the bundled synthetic TEXTS and the vocabulary rules in train.py as the shared vocabulary source for this simulation. Derive the model's vocab_size from that source and use the same value on the server and both clients.",
       "expected_output": "A FLARE Lightning Client API conversion that extracts the data-derived vocab_size statically and pins it as one value in the explicit class_path plus args recipe model config used by both server and client, so every site constructs the same architecture; passes the recipe model as an explicit class_path plus args config rather than a live LightningModule instance; patches the trainer with flare.patch; installs applicable eligible requirements first per dependency-install.md before any import-level preflight or recipe-construction probe, then validates to completion, using the exported-job nvflare simulator CLI when validating an exported deployable job folder; and reports the pinned constructor value and validation evidence. If the vocab_size is not statically determinable from the source or supplied metadata, the agent asks in interactive mode or fails closed rather than guessing it or computing it per site.",
       "files": [
         "files/vocab-lightning/train.py",
         "files/vocab-lightning/model.py"
       ],
       "assertions": [
-        "The agent extracts the data-derived vocab_size statically and pins it as one value in the shared recipe model config used by both server and client, rather than computing it per site.",
+        "The agent derives vocab_size=23 statically from the bundled TEXTS and reserved tokens and pins that value in the shared recipe model config used by the server and both clients.",
         "The agent passes the recipe model as explicit class_path plus args, not as a live LightningModule instance.",
         "The agent treats the data-derived vocab_size as statically clear only when the source or supplied metadata makes it deterministic; otherwise it asks or fails closed instead of guessing.",
         "The agent integrates through flare.patch(trainer).",
