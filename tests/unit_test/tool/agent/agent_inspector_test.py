@@ -2686,3 +2686,65 @@ def test_renamed_unsupported_client_symbol_is_not_a_client_api_attempt(tmp_path)
 
     assert result["integration"]["state"] == "none"
     assert result["routing"]["recommended_skill"] == "nvflare-convert-pytorch"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        # Another file imports the class and replaces the attribute.
+        {
+            "a.py": "from transformers import Trainer\nclass A:\n"
+            "    def __init__(self):\n        self.trainer = Trainer()\n"
+            "    def run(self):\n        self.trainer.train()\n",
+            "b.py": "import lightning.pytorch as pl\nfrom a import A\na = A()\na.trainer = pl.Trainer()\na.run()\n",
+        },
+        # Another file subclasses the class and overrides the method factory.
+        {
+            "a.py": "from transformers import Trainer\nclass A:\n"
+            "    def build(self):\n        return Trainer()\n"
+            "    def run(self):\n        self.build().train()\n",
+            "b.py": "import lightning.pytorch as pl\nfrom a import A\nclass B(A):\n"
+            "    def build(self):\n        return pl.Trainer()\nB().run()\n",
+        },
+        # An unbound method call runs with another object as self.
+        {
+            "a.py": "from transformers import Trainer\nimport lightning.pytorch as pl\nclass A:\n"
+            "    def __init__(self):\n        self.trainer = Trainer()\n"
+            "    def run(self):\n        self.trainer.train()\n"
+            "class B:\n    trainer = pl.Trainer()\nA.run(B())\n",
+        },
+        # self is rebound through a nested nonlocal.
+        {
+            "a.py": "from transformers import Trainer\nclass A:\n"
+            "    def __init__(self):\n        self.trainer = Trainer()\n"
+            "    def run(self, other):\n"
+            "        def swap():\n            nonlocal self\n            self = other\n"
+            "        swap()\n        self.trainer.train()\n",
+        },
+    ],
+)
+def test_class_members_replaceable_from_outside_the_class_stay_unresolved(tmp_path, files):
+    write_project(tmp_path, files)
+
+    result = inspect_source(tmp_path)
+
+    assert result["ownership"]["state"] != "clear"
+    assert result["routing"]["recommended_skill"] != "nvflare-convert-huggingface"
+
+
+def test_class_members_resolve_in_an_entry_script_that_imports_helpers(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "model.py": "def load_model():\n    return None\n",
+            "train.py": "from transformers import Trainer\nfrom model import load_model\nclass Runner:\n"
+            "    def __init__(self):\n        self.trainer = Trainer(model=load_model())\n"
+            "    def run(self):\n        self.trainer.train()\n"
+            "Runner().run()\n",
+        },
+    )
+
+    result = inspect_source(tmp_path)
+
+    assert result["ownership"]["state"] == "clear"
+    assert result["ownership"]["owner_file"] == "train.py"

@@ -53,6 +53,7 @@ class _ModuleShape:
 
     attribute_stores: dict[str, int] = field(default_factory=dict)
     base_names: frozenset[str] = frozenset()
+    attribute_roots: frozenset[str] = frozenset()
     dynamic_attributes: bool = True
 
 
@@ -157,9 +158,14 @@ def analyze_tree(
     is_job_py: bool,
     findings: list[dict],
     redact: bool = True,
+    class_members: bool = True,
 ) -> FileFacts:
+    """Analyze one file. ``class_members=False`` disables class-member
+    resolution, for a file another scanned file imports: code there can
+    replace the members."""
     facts = FileFacts(path=path, is_job_py=is_job_py)
-    bindings = Bindings(module=_module_shape(tree), path=path, redact=redact, findings=findings)
+    shape = _module_shape(tree) if class_members else _ModuleShape()
+    bindings = Bindings(module=shape, path=path, redact=redact, findings=findings)
     _analyze_body(tree.body, bindings, facts, function_depth=0)
     _remove_changed_module_records(facts, bindings)
     return facts
@@ -275,6 +281,7 @@ def _analyze_body(
             bound_names.add(statement.name)
             static_bindings = bindings.branch_copy()
             method_factories, attributes = _class_members(statement, module_bindings)
+            facts.uses_class_members |= bool(method_factories or attributes)
             for method, receiver in method_factories.items():
                 bindings.factories[f"{statement.name}.{method}"] = receiver
             for item in statement.body:
@@ -924,17 +931,28 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
 def _module_shape(tree: ast.Module) -> _ModuleShape:
     stores: dict[str, int] = {}
     bases: set[str] = set()
+    roots: set[str] = set()
     dynamic = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
             if isinstance(node.ctx, (ast.Store, ast.Del)):
                 stores[node.attr] = stores.get(node.attr, 0) + 1
+            if isinstance(node.value, ast.Name):
+                roots.add(node.value.id)
             dynamic |= node.attr in {"__dict__", "__setattr__", "__delattr__"}
         elif isinstance(node, ast.Name):
             dynamic |= node.id in {"setattr", "delattr", "vars"}
         elif isinstance(node, ast.ClassDef):
             bases.update(name for base in node.bases if (name := _terminal_name(base)))
-    return _ModuleShape(attribute_stores=stores, base_names=frozenset(bases), dynamic_attributes=dynamic)
+            # A class-body assignment defines an attribute that instances can read.
+            for name in _scope_stores([item for item in node.body if not isinstance(item, ast.FunctionDef)]):
+                stores[name] = stores.get(name, 0) + 1
+    return _ModuleShape(
+        attribute_stores=stores,
+        base_names=frozenset(bases),
+        attribute_roots=frozenset(roots),
+        dynamic_attributes=dynamic,
+    )
 
 
 def _class_members(
@@ -950,7 +968,9 @@ def _class_members(
     this class's undecorated methods.
     """
     shape = module_bindings.module
-    if node.decorator_list or node.name in shape.base_names or shape.dynamic_attributes:
+    # ClassName.attr access (an unbound method call, a class attribute write)
+    # can run a method with another object as self.
+    if node.decorator_list or shape.dynamic_attributes or node.name in shape.base_names | shape.attribute_roots:
         return {}, {}
     methods = [
         (item, self_name)
@@ -958,7 +978,7 @@ def _class_members(
         if isinstance(item, ast.FunctionDef)
         and not item.decorator_list
         and (self_name := _self_parameter(item))
-        and self_name not in _scope_stores(item.body)
+        and not _self_rebound(item, self_name)
     ]
     factories: dict[str, _RecognizedReceiver] = {}
     for method, _ in methods:
@@ -1009,7 +1029,7 @@ def _bind_self_members(
     attributes: dict[str, _RecognizedReceiver],
 ) -> None:
     self_name = _self_parameter(method)
-    if method.decorator_list or not self_name or self_name in _scope_stores(method.body):
+    if method.decorator_list or not self_name or _self_rebound(method, self_name):
         return
     bindings.self_name = self_name
     for name, receiver in method_factories.items():
@@ -1022,6 +1042,13 @@ def _bind_self_members(
 def _self_parameter(method: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
     parameters = (*method.args.posonlyargs, *method.args.args)
     return parameters[0].arg if parameters else None
+
+
+def _self_rebound(method: ast.FunctionDef | ast.AsyncFunctionDef, self_name: str) -> bool:
+    """The method rebinds its first parameter, directly or through a nested nonlocal."""
+    if self_name in _scope_stores(method.body):
+        return True
+    return any(isinstance(node, ast.Nonlocal) and self_name in node.names for node in ast.walk(method))
 
 
 def _member_key(node: ast.Attribute) -> str | None:
