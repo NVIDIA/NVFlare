@@ -51,6 +51,7 @@ from nvflare.client.task_api import (
 )
 from nvflare.fuel.data_event.data_bus import DataBus
 from nvflare.private.fed.app.client import task_trainer_process
+from nvflare.private.fed.task_worker.protocol import TaskTrainerTerminationRequested
 from nvflare.utils.job_launcher_utils import add_custom_dir_to_path
 from nvflare.utils.process_utils import log_subprocess_output, popen_in_new_session, prepare_subprocess_command
 
@@ -340,15 +341,17 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
     def _run_trainer(self, cmd, app_dir, env, abort_signal):
         # Native launchers own cancellation of the enclosing allocation/Pod.
         # When the worker receives TERM, also unwind its local trainer group.
-        cancelled = False
+        termination_requested = False
 
-        def cancel(_signum, _frame):
-            nonlocal cancelled
-            cancelled = True
+        def request_termination(_signum, _frame):
+            nonlocal termination_requested
+            termination_requested = True
 
         def check_cancelled():
-            if cancelled or abort_signal.triggered:
-                raise RuntimeError("external task trainer was cancelled")
+            if abort_signal.triggered:
+                raise RuntimeError("external task trainer assignment was aborted")
+            if termination_requested:
+                raise TaskTrainerTerminationRequested("external task trainer was cancelled")
 
         handlers = {}
         trainer = TrainerProcess()
@@ -356,7 +359,7 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
         try:
             if threading.current_thread() is threading.main_thread():
                 for signum in (signal.SIGTERM, signal.SIGINT):
-                    handlers[signum] = signal.signal(signum, cancel)
+                    handlers[signum] = signal.signal(signum, request_termination)
             try:
                 process = popen_in_new_session(
                     cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=app_dir, env=env

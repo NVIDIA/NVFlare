@@ -21,6 +21,7 @@ import pytest
 from nvflare.apis.signal import Signal
 from nvflare.fuel.utils import fobs
 from nvflare.private.fed.client import client_api_task_runner as task_runner
+from nvflare.private.fed.task_worker.protocol import TaskTrainerTerminationRequested
 from tests.timing_utils import ManualClock
 
 
@@ -80,8 +81,14 @@ def external_trainer(monkeypatch, tmp_path):
     )
 
 
-@pytest.mark.parametrize("source", ["assignment", "worker_signal"])
-def test_cancel_stops_the_launched_trainer_group(external_trainer, source):
+@pytest.mark.parametrize(
+    "source,error_type,message",
+    [
+        ("assignment", RuntimeError, "external task trainer assignment was aborted"),
+        ("worker_signal", TaskTrainerTerminationRequested, "external task trainer was cancelled"),
+    ],
+)
+def test_cancel_stops_the_launched_trainer_group(external_trainer, source, error_type, message):
     trainer = external_trainer
     abort = Signal()
 
@@ -94,8 +101,9 @@ def test_cancel_stops_the_launched_trainer_group(external_trainer, source):
             sigterm_handler(signal.SIGTERM, None)
 
     trainer.clock.sleep.side_effect = cancel_after_running
-    with pytest.raises(RuntimeError, match="external task trainer was cancelled"):
+    with pytest.raises(error_type, match=message) as raised:
         trainer.run(abort)
+    assert type(raised.value) is error_type
 
     trainer.spawn.assert_called_once()
     trainer.terminate.assert_called_once()
@@ -129,7 +137,7 @@ def test_sigterm_during_analytics_skips_remaining_requests(external_trainer, que
 
     trainer.on_log.side_effect = cancel_on_first_request
 
-    with pytest.raises(RuntimeError, match="external task trainer was cancelled"):
+    with pytest.raises(TaskTrainerTerminationRequested, match="external task trainer was cancelled"):
         trainer.run()
 
     trainer.on_log.assert_called_once_with(0)
@@ -143,8 +151,9 @@ def test_trainer_exit_is_checked_between_analytics_requests(external_trainer, qu
     trainer.process.poll.side_effect = [None, 3]
     trainer.progress.return_value = 1000.0
 
-    with pytest.raises(RuntimeError, match=r"trainer group failed \(exit code 3\)"):
+    with pytest.raises(RuntimeError, match=r"trainer group failed \(exit code 3\)") as raised:
         trainer.run()
+    assert type(raised.value) is RuntimeError
 
     trainer.on_log.assert_called_once_with(0)
     assert all(path.exists() for path in queued_metrics[1:])
