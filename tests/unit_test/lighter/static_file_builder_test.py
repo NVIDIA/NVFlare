@@ -322,7 +322,10 @@ class TestStaticFileBuilder:
         sub_start = _load_master_template()["sub_start_sh"]
 
         assert "exec python3 -u -m nvflare.private.fed.app." in sub_start
-        assert "  start_python 2>&1 &\n  pid=$!\n" in sub_start
+        assert "start_python 2>&3 3>&- &\n    pid=$!\n" in sub_start
+        assert "start_supervised_python 2>&1 &\n    pid=$!\n" in sub_start
+        supervised_launcher = sub_start.split("start_supervised_python() {\n", 1)[1].split("\n}", 1)[0]
+        assert supervised_launcher.endswith("\n  start_python")
         assert 'printf \'%s\\n\' "$pid" > "$WORKSPACE/pid.fl"' in sub_start
         assert "(start_python 2>&1 & echo $! >&3 )" not in sub_start
         assert 'wait "$pid" 2> /dev/null' in sub_start

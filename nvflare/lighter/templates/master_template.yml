@@ -711,6 +711,7 @@ sub_start_sh: |
   SECONDS=0
   lst=-400
   restart_count=0
+  copier_pid=
 
   stderr_log="$WORKSPACE/server-stderr.log"
   prepare_server_stderr() {
@@ -731,27 +732,39 @@ sub_start_sh: |
     exec python3 -u -m nvflare.private.fed.app.{~~type~~}.{~~app_name~~} -m "$WORKSPACE" -s fed_{~~type~~}.json --set secure_train=true {~~cln_uid~~} org={~~org_name~~} config_folder={~~config_folder~~}
   }
 
-  start_once() {
-    if ! prepare_server_stderr; then
-      start_python
-      return $?
-    fi
-    # Keep the shell alive as container PID 1 until the native stderr pipe
-    # has drained. The child retains the original Python exit status.
-    local pipe_dir copier_pid server_pid server_status interrupted
-    pipe_dir=$(mktemp -d "$WORKSPACE/.server-stderr.XXXXXXXX") || { start_python; return $?; }
+  open_server_stderr() {
+    prepare_server_stderr || return 1
+    local pipe_dir
+    pipe_dir=$(mktemp -d "$WORKSPACE/.server-stderr.XXXXXXXX") || return 1
     if ! mkfifo "$pipe_dir/stderr"; then
       rmdir "$pipe_dir"
-      start_python
-      return $?
+      return 1
     fi
-    interrupted=false
-    trap 'interrupted=true; [[ -z "$server_pid" ]] || kill -TERM "$server_pid" 2>/dev/null || true' TERM INT
     copy_server_stderr < "$pipe_dir/stderr" &
     copier_pid=$!
     exec 3> "$pipe_dir/stderr"
     rm -f "$pipe_dir/stderr"
     rmdir "$pipe_dir"
+    return 0
+  }
+
+  drain_server_stderr() {
+    if [[ -n "$copier_pid" ]]; then
+      wait "$copier_pid"
+      copier_pid=
+    fi
+  }
+
+  start_once() {
+    # Keep the shell alive as container PID 1 until the native stderr pipe
+    # has drained. The child retains the original Python exit status.
+    local server_pid server_status interrupted=false
+    trap 'interrupted=true; [[ -z "$server_pid" ]] || kill -TERM "$server_pid" 2>/dev/null || true' TERM INT
+    if ! open_server_stderr; then
+      trap - TERM INT
+      start_python
+      return $?
+    fi
     start_python 2>&3 3>&- &
     server_pid=$!
     exec 3>&-
@@ -765,7 +778,7 @@ sub_start_sh: |
       [[ "$interrupted" == "true" ]] || break
     done
     trap '' TERM INT
-    wait "$copier_pid"
+    drain_server_stderr
     return "$server_status"
   }
 
@@ -791,8 +804,14 @@ sub_start_sh: |
       exit
     fi
     lst=$SECONDS
-    start_supervised_python 2>&1 &
-    pid=$!
+    if [[ "$doForeground" == "true" ]] && open_server_stderr 2>&1; then
+      start_python 2>&3 3>&- &
+      pid=$!
+      exec 3>&-
+    else
+      start_supervised_python 2>&1 &
+      pid=$!
+    fi
     printf '%s\n' "$pid" > "$WORKSPACE/pid.fl"
     echo "new pid ${pid}"
   }
@@ -814,6 +833,7 @@ sub_start_sh: |
       done
       kill -KILL "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
+      drain_server_stderr
       rm -f "$WORKSPACE/pid.fl" "$WORKSPACE/shutdown.fl" "$WORKSPACE/restart.fl"
       return
     fi
@@ -843,7 +863,9 @@ sub_start_sh: |
     # terminate its child and return, including while the supervisor is waiting.
     stop_container() {
       trap '' TERM INT
+      exec 3>&-
       stop_fl
+      drain_server_stderr
       rm -f "$WORKSPACE/daemon_pid.fl"
       exit 0
     }
@@ -868,6 +890,7 @@ sub_start_sh: |
     pid=`cat "$WORKSPACE/pid.fl"`
     kill -0 ${pid} 2> /dev/null 1>&2
     if [[ $? -ne 0 ]]; then
+      drain_server_stderr
       if [[ -f "$WORKSPACE/shutdown.fl" ]]; then
         echo "Gracefully shutdown."
         break
