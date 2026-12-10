@@ -1128,6 +1128,18 @@ def test_factory_support_stays_top_level_same_file_without_value_aliasing(tmp_pa
             "nvflare-convert-huggingface",
         ),
         (
+            "    choices = [Trainer for Trainer in available]\n"
+            "    if use_first:\n        return Trainer(a)\n"
+            "    return Trainer(b)\n",
+            "clear",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "    if [(Trainer := other) for _ in range(1)]:\n        return Trainer(a)\n" "    return Trainer(b)\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
+        (
             "    if use_first:\n        trainer = Trainer()\n        return trainer\n" "    return Trainer()\n",
             "unresolved",
             "nvflare-orient",
