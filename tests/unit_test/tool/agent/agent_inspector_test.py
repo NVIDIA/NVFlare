@@ -962,6 +962,74 @@ def test_factory_and_direct_constructor_have_same_route(tmp_path, direct_source,
     assert direct_result["routing"] == factory_result["routing"] == expected
 
 
+def test_factory_assignment_uses_module_constructor_despite_caller_import(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "from transformers import Trainer\n"
+            "def make():\n    return Trainer()\n"
+            "def main():\n"
+            "    from transformers import Trainer\n"
+            "    trainer = make()\n"
+            "    trainer.train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {
+        "recommended_skill": "nvflare-convert-huggingface",
+        "reason": "clear_owner",
+    }
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["alias.Trainer = torch.nn.Linear", "del alias.Trainer"],
+)
+def test_qualified_constructor_writes_prevent_inline_owner(tmp_path, mutation):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import torch\nimport transformers\nimport transformers as alias\n"
+            f"{mutation}\n"
+            "transformers.Trainer(1, 1).train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
+
+
+def test_factory_qualified_constructor_write_in_caller_prevents_owner(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import torch\nimport transformers as hf\n"
+            "def make():\n    return hf.Trainer(1, 1)\n"
+            "def main():\n"
+            "    import transformers as alias\n"
+            "    alias.Trainer = torch.nn.Linear\n"
+            "    make().train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
+
+
+def test_unrelated_qualified_attribute_write_preserves_inline_owner(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import helpers\nimport transformers as hf\n"
+            "helpers.Trainer = local_trainer\n"
+            "hf.Trainer(model=model).train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {
+        "recommended_skill": "nvflare-convert-huggingface",
+        "reason": "clear_owner",
+    }
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -2597,3 +2665,65 @@ def test_renamed_unsupported_client_symbol_is_not_a_client_api_attempt(tmp_path)
 
     assert result["integration"]["state"] == "none"
     assert result["routing"]["recommended_skill"] == "nvflare-convert-pytorch"
+
+
+def test_caller_local_import_does_not_shadow_factory_dependency(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "from transformers import Trainer\n"
+            "def build_trainer():\n"
+            "    return Trainer()\n"
+            "def main():\n"
+            "    from transformers import Trainer\n"
+            "    build_trainer().train()\n"
+            "main()\n"
+        },
+    )
+
+    result = inspect_source(tmp_path)
+
+    assert result["routing"] == {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"}
+
+
+def test_module_rebinding_after_factory_still_invalidates_its_calls(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "from transformers import Trainer\n"
+            "def build_trainer():\n"
+            "    return Trainer()\n"
+            "def main():\n"
+            "    build_trainer().train()\n"
+            "Trainer = object\n"
+            "main()\n"
+        },
+    )
+
+    result = inspect_source(tmp_path)
+
+    assert result["routing"]["recommended_skill"] != "nvflare-convert-huggingface"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import torch\nimport transformers\n"
+        "transformers.Trainer = torch.nn.Module\n"
+        "transformers.Trainer().train()\n",
+        "import torch\nimport transformers\n"
+        "transformers.Trainer = torch.nn.Module\n"
+        "t = transformers.Trainer()\nt.train()\n",
+        "import torch\nimport transformers as hf\n"
+        "def run():\n"
+        "    hf.Trainer().train()\n"
+        "hf.Trainer = torch.nn.Module\n"
+        "run()\n",
+    ],
+)
+def test_reassigned_framework_constructor_is_not_trusted(tmp_path, source):
+    write_project(tmp_path, {"train.py": source})
+
+    result = inspect_source(tmp_path)
+
+    assert result["routing"]["recommended_skill"] != "nvflare-convert-huggingface"
