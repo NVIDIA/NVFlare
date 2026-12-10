@@ -132,8 +132,10 @@ def test_server_once_preserves_stderr(server_kit, tmp_path, destination):
         assert "server-stderr.log" in stderr_path.read_text()
 
 
-@pytest.mark.parametrize("terminate", [False, True])
-def test_server_once_waits_for_stderr_copy(server_kit, tmp_path, terminate):
+@pytest.mark.parametrize(
+    "mode, terminate, status", [("--once", False, 23), ("--once", True, 42), ("--foreground", True, 0)]
+)
+def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, status):
     startup, workspace, env = server_kit
     tee = tmp_path / "bin" / "tee"
     tee.write_text(
@@ -155,7 +157,7 @@ def test_server_once_waits_for_stderr_copy(server_kit, tmp_path, terminate):
     console_path = tmp_path / "stderr"
     with OwnedProcesses() as owner, console_path.open("w") as console:
         process = owner.start(
-            [str(startup / "sub_start.sh"), "--once"],
+            [str(startup / "sub_start.sh"), mode],
             env={
                 **env,
                 "COPIER_READY": str(ready),
@@ -164,11 +166,19 @@ def test_server_once_waits_for_stderr_copy(server_kit, tmp_path, terminate):
                 "SERVER_STUB_EXIT_FILE": str(exit_signal),
                 "SERVER_STUB_EXIT_STATUS": "23",
             },
-            stdout=subprocess.DEVNULL,
+            stdout=console if mode == "--foreground" else subprocess.DEVNULL,
             stderr=console,
         )
         try:
             wait_for(ready.exists, timeout=10, message="stderr copier did not receive the first line")
+            if mode == "--foreground":
+                pid_marker = workspace / "pid.fl"
+                wait_for(
+                    lambda: pid_marker.exists() and pid_marker.read_text().strip().isdigit(),
+                    timeout=10,
+                    message="supervisor did not record server PID",
+                )
+                server_pid = pid_marker.read_text().strip()
             if terminate:
                 process.send_signal(signal.SIGTERM)
             else:
@@ -177,9 +187,13 @@ def test_server_once_waits_for_stderr_copy(server_kit, tmp_path, terminate):
             assert process.poll() is None
         finally:
             release.touch()
-        assert process.wait(timeout=10) == (42 if terminate else 23)
+        assert process.wait(timeout=10) == status
 
     captured = (workspace / "server-stderr.log").read_text()
     assert "native stderr" in captured
     assert ("server received TERM" in captured) is terminate
-    assert captured == console_path.read_text()
+    if mode == "--once":
+        assert captured == console_path.read_text()
+    else:
+        assert captured.startswith(f"native stderr {server_pid}\n")
+        assert captured in console_path.read_text()
