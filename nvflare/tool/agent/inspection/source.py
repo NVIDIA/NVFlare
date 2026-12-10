@@ -864,27 +864,14 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
     if not function.body or not isinstance(function.body[-1], ast.Return):
         return None
     returns = _scope_returns(function.body)
-    if len(returns) == 1:
-        receiver = _return_receiver(returns[0].value, bindings)
-    else:
-        # Several returns resolve only when each directly constructs the same
-        # kind of trainer through names the function never rebinds: the final
-        # bindings would misread an earlier return otherwise.
-        local = _function_bound_names(function)
-        receivers = [
-            (
-                _classify_constructor(r.value.func, bindings)
-                if isinstance(r.value, ast.Call) and _root_name(r.value.func) not in local
-                else None
-            )
-            for r in returns
-        ]
-        kinds = {(r.framework, r.kind) for r in receivers if r}
-        receiver = None
-        if all(receivers) and len(kinds) == 1:
-            framework, kind = next(iter(kinds))
-            dependencies = tuple(sorted({d for r in receivers for d in r.dependencies}))
-            receiver = _RecognizedReceiver(framework=framework, kind=kind, dependencies=dependencies)
+    if len(returns) != 1 or returns[0] is not function.body[-1]:
+        return None
+    value = returns[0].value
+    receiver = None
+    if isinstance(value, ast.Call):
+        receiver = _classify_constructor(value.func, bindings)
+    elif isinstance(value, ast.Name):
+        receiver = _classify_bound_receiver(value.id, bindings)
     chained_factory = receiver and any(
         not suffix and name in bindings.factories for name, suffix in receiver.dependencies
     )
@@ -897,41 +884,6 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
         )
     ):
         return receiver
-    return None
-
-
-def _function_bound_names(function: ast.FunctionDef) -> set[str]:
-    """Names bound in the function's own scope (parameters, assignments, imports,
-    and definitions), plus roots of attribute or item writes."""
-    names = _argument_names(function.args)
-    pending: list[ast.AST] = list(function.body)
-    while pending:
-        node = pending.pop()
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.add(node.id)
-        elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            # A write below a name, such as hf.Trainer = other, rebinds what it resolves to.
-            names.add(_root_name(node.value) or "")
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            names.update(_import_names(node))
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            names.update(node.names)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
-            pending.extend(node.decorator_list)
-        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            # Comprehension targets stay local; an assignment expression inside binds in the function.
-            names.update(n.target.id for n in ast.walk(node) if isinstance(n, ast.NamedExpr))
-        elif not isinstance(node, ast.Lambda):
-            pending.extend(ast.iter_child_nodes(node))
-    return names
-
-
-def _return_receiver(value: ast.expr | None, bindings: Bindings) -> _RecognizedReceiver | None:
-    if isinstance(value, ast.Call):
-        return _classify_constructor(value.func, bindings)
-    if isinstance(value, ast.Name):
-        return _classify_bound_receiver(value.id, bindings)
     return None
 
 
