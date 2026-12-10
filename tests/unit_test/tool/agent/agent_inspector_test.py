@@ -1148,6 +1148,16 @@ def test_factory_support_stays_top_level_same_file_without_value_aliasing(tmp_pa
             "unresolved",
             "nvflare-orient",
         ),
+        (
+            "    if use_first:\n        return Trainer()\n" "    from lightning import Trainer\n    return Trainer()\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
+        (
+            "    if use_first:\n        return Trainer()\n" "    Trainer = replacement\n    return Trainer()\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
     ],
 )
 def test_factory_returns_resolve_only_when_every_return_constructs_one_trainer_kind(

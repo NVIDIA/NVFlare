@@ -868,9 +868,16 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
         receiver = _return_receiver(returns[0].value, bindings)
     else:
         # Several returns resolve only when each directly constructs the same
-        # kind of trainer; a returned name may be bound differently per branch.
+        # kind of trainer through names the function never rebinds: the final
+        # bindings would misread an earlier return otherwise.
+        local = _function_bound_names(function)
         receivers = [
-            _classify_constructor(r.value.func, bindings) if isinstance(r.value, ast.Call) else None for r in returns
+            (
+                _classify_constructor(r.value.func, bindings)
+                if isinstance(r.value, ast.Call) and _root_name(r.value.func) not in local
+                else None
+            )
+            for r in returns
         ]
         kinds = {(r.framework, r.kind) for r in receivers if r}
         receiver = None
@@ -891,6 +898,26 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
     ):
         return receiver
     return None
+
+
+def _function_bound_names(function: ast.FunctionDef) -> set[str]:
+    """Names bound in the function's own scope: parameters, assignments, imports, and definitions."""
+    names = _argument_names(function.args)
+    pending: list[ast.AST] = list(function.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(_import_names(node))
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            names.update(node.names)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            pending.extend(node.decorator_list)
+        elif not isinstance(node, ast.Lambda):
+            pending.extend(ast.iter_child_nodes(node))
+    return names
 
 
 def _return_receiver(value: ast.expr | None, bindings: Bindings) -> _RecognizedReceiver | None:
