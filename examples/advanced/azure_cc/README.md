@@ -5,13 +5,9 @@ virtual-machine client. ACI attestation is signed evidence about the server's
 protected environment. Provisioning configures every ACI checker to require the
 fingerprint of the administrator-approved enforcement policy.
 
-The example Azure virtual-machine client's checker currently verifies evidence
-signatures and time limits without requiring a statement identifying an Azure
-compliant confidential virtual machine. Its configured checker label selects
-the component but does not establish evidence type: an enrolled client may
-present otherwise-accepted ACI evidence under that label. Transport identity
-authentication remains required. This ACI-server change does not strengthen
-that separate client checker.
+The Azure virtual-machine client must present signed evidence for an
+Azure-compliant SEV-SNP VM with debugging disabled and host data matching the
+reference configured for that client.
 
 The server image stays fixed. Its startup program verifies a separately signed
 startup kit, the generated configuration and credentials, supplied by the
@@ -37,6 +33,9 @@ for reproducible commands in this order:
    `startup_kit_signing_key_file`, the unencrypted private deployment key path.
    Relative paths resolve against that configuration file. The example expects
    `deployment-private-key.pem` beside it; no key or policy is supplied here.
+   Set `azure_cc.expected_host_data` in `cc_site-1.yml` to the exact host-data
+   claim from verified MAA evidence for an administrator-approved reference VM.
+   Follow the [Azure CVM deployment guide](../../../docs/user_guide/confidential_computing/azure/azure_confidential_virtual_machine_deployment.rst).
 5. Run provisioning from this directory:
 
    ```bash

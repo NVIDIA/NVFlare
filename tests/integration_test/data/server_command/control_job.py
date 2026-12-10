@@ -24,8 +24,14 @@ from pathlib import Path
 import nvflare
 from nvflare.apis.controller_spec import Task
 from nvflare.apis.executor import Executor
+from nvflare.apis.fl_constant import ReservedKey
+from nvflare.apis.fl_constant import ReturnCode as AppReturnCode
 from nvflare.apis.impl.controller import Controller
-from nvflare.apis.shareable import ReservedHeaderKey, Shareable
+from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_reply
+from nvflare.app_common.abstract.learnable import Learnable
+from nvflare.app_common.ccwf.client_controller_executor import ClientControllerExecutor
+from nvflare.app_common.ccwf.common import Constant, topic_for_end_workflow
+from nvflare.app_common.ccwf.swarm_client_ctl import SwarmClientController
 from nvflare.collab.api.app import ClientApp
 from nvflare.collab.api.context import get_call_context
 from nvflare.collab.api.decorators import publish
@@ -41,7 +47,7 @@ from nvflare.collab.runtime.dispatch import prepare_for_remote_call
 from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessagePropKey, ReturnCode
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.streaming.stream_const import StreamHeaderKey
-from nvflare.private.defs import CellMessageHeaderKeys, new_cell_message
+from nvflare.private.defs import CellMessageHeaderKeys, InternalFLContextKey, new_cell_message
 
 
 def record(fl_ctx, name, data):
@@ -348,3 +354,142 @@ class ControlController(Controller):
 
     def stop_controller(self, fl_ctx):
         pass
+
+
+_CCWF_WORKFLOWS = ("swarm", "executor")
+_CCWF_SHARE_RESULT = f"{Constant.TOPIC_SHARE_RESULT}.swarm"
+_CCWF_STATE = "ccwf-test-state"
+
+
+class CcwfTerminationProbe(Executor):
+    """Keep real CCWF handlers and job transport, with a small in-memory learning task."""
+
+    def execute(self, task_name, shareable, fl_ctx, abort_signal):
+        engine = fl_ctx.get_engine()
+        if task_name == "ccwf-setup":
+            swarm = SwarmClientController()
+            swarm.config = {Constant.RESULT_CLIENTS: []}
+            swarm.best_result = Learnable({"weights": [1]})
+            assert swarm.set_learn_task(Shareable(), fl_ctx)
+            self.workflows = {"swarm": swarm, "executor": ClientControllerExecutor(["test"])}
+            for workflow_id, controller in self.workflows.items():
+                controller.workflow_id = workflow_id
+                engine.register_aux_message_handler(
+                    topic_for_end_workflow(workflow_id), controller._process_end_workflow
+                )
+            engine.register_aux_message_handler(_CCWF_SHARE_RESULT, swarm._process_share_result)
+            engine.register_aux_message_handler(_CCWF_STATE, self._get_state)
+            return make_reply(AppReturnCode.OK)
+
+        if task_name == "ccwf-peer":
+            job_id = fl_ctx.get_job_id()
+            cell = engine.get_cell()
+            denied = {}
+            for workflow_id in _CCWF_WORKFLOWS:
+                request = Shareable()
+                request.set_peer_props(
+                    {
+                        ReservedKey.IDENTITY_NAME: "server",
+                        ReservedKey.RUN_NUM: job_id,
+                        InternalFLContextKey.TRUSTED_AUX_ORIGIN: f"server.{job_id}",
+                    }
+                )
+                response = cell.send_request(
+                    channel=CellChannel.AUX_COMMUNICATION,
+                    topic=topic_for_end_workflow(workflow_id),
+                    target=shareable["target"],
+                    request=Message(payload=request),
+                    timeout=10,
+                )
+                assert response.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
+                denied[workflow_id] = response.payload.get_return_code()
+            result = engine.send_aux_request(
+                targets=["site-1"], topic=_CCWF_SHARE_RESULT, request=Shareable(), timeout=10, fl_ctx=fl_ctx
+            )
+            return Shareable({"peer_end": denied, "peer_share_result": result["site-1"].get_return_code()})
+
+        return make_reply(AppReturnCode.TASK_UNKNOWN)
+
+    def _get_state(self, topic, request, fl_ctx):
+        return Shareable(
+            {
+                "stopped": {name: c.asked_to_stop for name, c in self.workflows.items()},
+                "finalized": {name: c.workflow_done for name, c in self.workflows.items()},
+                "aborted": self.workflows["swarm"].learn_task.abort_signal.triggered,
+            }
+        )
+
+
+class CcwfTerminationController(Controller):
+    def __init__(self, check_ad_hoc_route=False):
+        super().__init__()
+        self.check_ad_hoc_route = check_ad_hoc_route
+
+    def start_controller(self, fl_ctx):
+        pass
+
+    def stop_controller(self, fl_ctx):
+        pass
+
+    def control_flow(self, abort_signal, fl_ctx):
+        def run_task(site, name, data=None):
+            replies = {}
+
+            def collect(client_task, fl_ctx):
+                replies[site] = client_task.result
+
+            task = Task(name, Shareable(data or {}), timeout=30, result_received_cb=collect)
+            self.broadcast_and_wait(task, fl_ctx, targets=[site], abort_signal=abort_signal)
+            assert site in replies, f"{site} did not reply to {name}: {task.completion_status}"
+            return replies[site]
+
+        engine = fl_ctx.get_engine()
+        assert run_task("site-1", "ccwf-setup").get_return_code() == AppReturnCode.OK
+        target = f"{engine.get_client_from_name('site-1').get_fqcn()}.{fl_ctx.get_job_id()}"
+        peer = run_task("site-2", "ccwf-peer", {"target": target})
+
+        def read_state():
+            replies = engine.send_aux_request(
+                targets=["site-1"], topic=_CCWF_STATE, request=Shareable(), timeout=10, fl_ctx=fl_ctx
+            )
+            return replies["site-1"]
+
+        before = read_state()
+        next_hop = None
+        if self.check_ad_hoc_route:
+            cell = engine.get_cell()
+            deadline = time.monotonic() + 15
+            while not cell.is_cell_connected(target):
+                assert time.monotonic() < deadline, "direct client connection did not establish"
+                time.sleep(0.1)
+            error, endpoint = cell.core_cell._find_endpoint(target, Message())
+            assert not error, error
+            next_hop = endpoint.name
+
+        server = {}
+        for workflow_id in _CCWF_WORKFLOWS:
+            replies = engine.send_aux_request(
+                targets=["site-1"],
+                topic=topic_for_end_workflow(workflow_id),
+                request=Shareable(),
+                timeout=10,
+                fl_ctx=fl_ctx,
+            )
+            server[workflow_id] = replies["site-1"].get_return_code()
+        after = read_state()
+
+        def result_fields(reply):
+            return {k: v for k, v in reply.items() if k != ReservedHeaderKey.HEADERS}
+
+        record(
+            fl_ctx,
+            "ccwf_termination.json",
+            {
+                "target": target,
+                "next_hop": next_hop,
+                "peer": result_fields(peer),
+                "server": server,
+                "before": result_fields(before),
+                "after": result_fields(after),
+            },
+        )

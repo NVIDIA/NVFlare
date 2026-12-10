@@ -83,6 +83,9 @@ class DatumManager:
 
         self.threshold = threshold
         self.datums: Dict[str, Datum] = {}
+        self._referenced_datum_ids = set()
+        # Keep each original datum alive while tracking its per-message ID.
+        self._external_datum_ids: Dict[int, tuple[Datum, str]] = {}
         self.fobs_ctx = fobs_ctx
 
         # Post CBs are called after the serialize process is done
@@ -171,7 +174,13 @@ class DatumManager:
         return self.datums
 
     def get_datum(self, datum_id: str):
-        return self.datums.get(datum_id)
+        datum = self.datums.get(datum_id)
+        if datum is not None:
+            self._referenced_datum_ids.add(datum_id)
+        return datum
+
+    def is_datum_referenced(self, datum_id: str) -> bool:
+        return datum_id in self._referenced_datum_ids
 
     def externalize(self, data: Any):
         if not isinstance(data, (bytes, bytearray, memoryview, Datum, str)):
@@ -180,8 +189,16 @@ class DatumManager:
         if isinstance(data, Datum):
             # this is an app-defined datum. we need to keep it as is when deserialized.
             # hence unwrap is set to False in the DatumRef.
-            self.add_datum(data)
-            return DatumRef(data.datum_id, False)
+            identity = id(data)
+            if identity not in self._external_datum_ids:
+                datum = data
+                existing = self.datums.get(data.datum_id)
+                if existing is not None and existing is not data:
+                    # Independently received objects can have the same wire ID.
+                    datum = Datum(data.datum_type, data.value, data.dot)
+                self.add_datum(datum)
+                self._external_datum_ids[identity] = (data, datum.datum_id)
+            return DatumRef(self._external_datum_ids[identity][1], False)
 
         if len(data) >= self.threshold:
             # turn it to Datum
