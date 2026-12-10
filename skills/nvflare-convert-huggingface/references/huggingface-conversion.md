@@ -219,16 +219,21 @@ become `eval_accuracy`; when that is the returned client key, configure the
 server with `key_metric="eval_accuracy"` and report the mapping from source
 metric name to server metric key.
 
-`FedAvgRecipe` does not expose a lower-is-better direction flag, so the shared
-rule in `../../nvflare-shared/references/pytorch-family-recipe-construction.md`
-applies unchanged: when best-model selection is requested, every
-lower-is-better metric is delivered as an explicitly negated companion and
-selected by that key. This holds for loss exactly as it does for any other
-metric.
+For lower-is-better metrics, the shared rule in
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`
+applies unchanged. When best-model selection is requested and the
+`nvflare recipe show` output exposes `key_metric_mode`, use the delivered key with
+`key_metric_mode="min"`. For WER, use `key_metric="eval_wer"` when Trainer
+delivers that key. For loss-only evaluation, use the Trainer-generated
+`key_metric="eval_loss"` directly, with no loss-selection callback required.
+When adapting the job template, pass the supported mode through
+`recipe_options={"key_metric_mode": "min"}`.
 
-- For a metric returned by `compute_metrics`, preserve the original and add the
-  negated companion in the same dict — `{"wer": wer, "neg_wer": -wer}` — then
-  select the prefixed key `eval_neg_wer`.
+If the recipe lacks the direction option, deliver and select a negated
+compatibility metric:
+
+- For WER, preserve the original metric and add `neg_wer = -wer` in
+  `compute_metrics`, then select the delivered key `eval_neg_wer`.
 - For Trainer-generated `eval_loss`, which `compute_metrics` never sees, add the
   companion with a small `TrainerCallback` whose `on_evaluate` inserts
   `metrics["eval_neg_loss"] = -metrics["eval_loss"]`, then select
