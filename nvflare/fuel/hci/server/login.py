@@ -11,12 +11,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import datetime
 import traceback
 from typing import List
 
 from nvflare.apis.job_def import DEFAULT_STUDY
 from nvflare.apis.utils.format_check import name_check
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import InternalCommands, ReplyKeyword
@@ -25,7 +26,6 @@ from nvflare.fuel.hci.security import IdentityKey, get_identity_info
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.lighter.utils import cert_to_dict, load_crt_bytes
-from nvflare.security.logging import secure_format_exception
 from nvflare.security.study_registry import StudyRegistryService
 
 from .reg import CommandFilter
@@ -143,12 +143,18 @@ class LoginModule(CommandModule, CommandFilter):
         request = conn.get_prop(ConnProps.REQUEST)
         assert isinstance(request, CellMessage)
         origin = request.get_header(MessageHeaderKey.ORIGIN)
+        peer = request.get_prop(MessagePropKey.ADMIN_PEER)
+        if not origin or peer is None:
+            _reject()
+            return
 
         session = self.session_mgr.create_session(
             user_name=user_name,
             user_org=identity.get(IdentityKey.ORG) or "",
             user_role=identity.get(IdentityKey.ROLE) or "",
             origin_fqcn=origin,
+            peer=peer,
+            cert_exp=_cert_expiry(cert),
             active_study=study,
         )
         token = session.make_token(id_asserter)
@@ -174,31 +180,13 @@ class LoginModule(CommandModule, CommandFilter):
             conn.append_error("not authenticated - no token")
             return False
 
-        hci = conn.get_prop(ConnProps.HCI_SERVER)
-        id_asserter = hci.get_id_asserter()
-
-        sess = self.session_mgr.get_session(token, id_asserter)
-        if not sess:
-            # try to recreate the session
-            request = conn.get_prop(ConnProps.REQUEST)
-            assert isinstance(request, CellMessage)
-            origin = request.get_header(MessageHeaderKey.ORIGIN)
-
-            try:
-                sess = self.session_mgr.recreate_session(token, origin, id_asserter)
-                self.logger.info(f"recreated admin session for {sess.user_name}")
-            except Exception as ex:
-                self.logger.error(f"cannot recreate admin session: {secure_format_exception(ex)}")
-                conn.append_error(ReplyKeyword.SESSION_INACTIVE)
-                conn.append_string(
-                    "user not authenticated or session timed out after {} seconds of inactivity - logged out".format(
-                        self.session_mgr.idle_timeout
-                    )
-                )
-                return False
+        sess = self.session_mgr.get_request_session(conn, refresh=True)
+        if sess is None:
+            conn.append_error(ReplyKeyword.SESSION_INACTIVE)
+            conn.append_string("Session is inactive. Sign in again.")
+            return False
 
         assert isinstance(sess, Session)
-        sess.mark_active()
         conn.set_prop(ConnProps.SESSION, sess)
         conn.set_prop(ConnProps.USER_NAME, sess.user_name)
         conn.set_prop(ConnProps.USER_ORG, sess.user_org)
@@ -209,3 +197,10 @@ class LoginModule(CommandModule, CommandFilter):
 
     def close(self):
         self.session_mgr.shutdown()
+
+
+def _cert_expiry(cert):
+    value = getattr(cert, "not_valid_after_utc", None)
+    if value is None:
+        value = cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+    return value.timestamp()

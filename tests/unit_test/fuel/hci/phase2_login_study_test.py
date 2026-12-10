@@ -12,12 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import datetime
+from types import SimpleNamespace
+
 from nvflare.apis.job_def import DEFAULT_STUDY
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.hci.security import IdentityKey
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.hci.server.login import LoginModule, SessionManager
+
+
+def _admin_request():
+    request = Message(headers={MessageHeaderKey.ORIGIN: "admin-client"})
+    request.set_prop(MessagePropKey.ADMIN_PEER, object())
+    return request
 
 
 class _FakeConnection:
@@ -118,13 +127,18 @@ def _make_conn(study=None):
         props={
             ConnProps.CMD_HEADERS: headers,
             ConnProps.HCI_SERVER: _FakeHciServer(),
-            ConnProps.REQUEST: Message(headers={MessageHeaderKey.ORIGIN: "admin-client"}),
+            ConnProps.REQUEST: _admin_request(),
         }
     )
 
 
 def test_handle_cert_login_rejects_unknown_study_when_registry_exists(monkeypatch):
-    monkeypatch.setattr("nvflare.fuel.hci.server.login.load_crt_bytes", lambda _data: object())
+    monkeypatch.setattr(
+        "nvflare.fuel.hci.server.login.load_crt_bytes",
+        lambda _data: SimpleNamespace(
+            not_valid_after_utc=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+        ),
+    )
     monkeypatch.setattr(
         "nvflare.fuel.hci.server.login.cert_to_dict",
         lambda _cert: {"subject": {"commonName": "admin@nvidia.com"}},
@@ -151,7 +165,12 @@ def test_handle_cert_login_rejects_unknown_study_when_registry_exists(monkeypatc
 
 
 def test_handle_cert_login_rejects_unmapped_user_when_registry_exists(monkeypatch):
-    monkeypatch.setattr("nvflare.fuel.hci.server.login.load_crt_bytes", lambda _data: object())
+    monkeypatch.setattr(
+        "nvflare.fuel.hci.server.login.load_crt_bytes",
+        lambda _data: SimpleNamespace(
+            not_valid_after_utc=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+        ),
+    )
     monkeypatch.setattr(
         "nvflare.fuel.hci.server.login.cert_to_dict",
         lambda _cert: {"subject": {"commonName": "admin@nvidia.com"}},
@@ -186,7 +205,12 @@ def test_handle_cert_login_rejects_unmapped_user_when_registry_exists(monkeypatc
 
 
 def test_handle_cert_login_accepts_mapped_user_for_valid_study(monkeypatch):
-    monkeypatch.setattr("nvflare.fuel.hci.server.login.load_crt_bytes", lambda _data: object())
+    monkeypatch.setattr(
+        "nvflare.fuel.hci.server.login.load_crt_bytes",
+        lambda _data: SimpleNamespace(
+            not_valid_after_utc=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+        ),
+    )
     monkeypatch.setattr(
         "nvflare.fuel.hci.server.login.cert_to_dict",
         lambda _cert: {"subject": {"commonName": "admin@nvidia.com"}},
@@ -219,7 +243,12 @@ def test_handle_cert_login_accepts_mapped_user_for_valid_study(monkeypatch):
 
 
 def test_handle_cert_login_defaults_to_default_study_without_registry(monkeypatch):
-    monkeypatch.setattr("nvflare.fuel.hci.server.login.load_crt_bytes", lambda _data: object())
+    monkeypatch.setattr(
+        "nvflare.fuel.hci.server.login.load_crt_bytes",
+        lambda _data: SimpleNamespace(
+            not_valid_after_utc=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+        ),
+    )
     monkeypatch.setattr(
         "nvflare.fuel.hci.server.login.cert_to_dict",
         lambda _cert: {"subject": {"commonName": "admin@nvidia.com"}},
@@ -246,7 +275,12 @@ def test_handle_cert_login_defaults_to_default_study_without_registry(monkeypatc
 
 
 def test_handle_cert_login_rejects_non_default_study_without_registry(monkeypatch):
-    monkeypatch.setattr("nvflare.fuel.hci.server.login.load_crt_bytes", lambda _data: object())
+    monkeypatch.setattr(
+        "nvflare.fuel.hci.server.login.load_crt_bytes",
+        lambda _data: SimpleNamespace(
+            not_valid_after_utc=datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+        ),
+    )
     monkeypatch.setattr(
         "nvflare.fuel.hci.server.login.cert_to_dict",
         lambda _cert: {"subject": {"commonName": "admin@nvidia.com"}},

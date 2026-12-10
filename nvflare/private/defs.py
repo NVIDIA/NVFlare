@@ -180,6 +180,8 @@ class JobFailureMsgKey:
 class InternalFLContextKey:
 
     CLIENT_REG_SESSION = "client_reg_session"
+    AUX_REQUEST_ORIGIN = "_aux_request_origin"
+    AUX_ADMIN_PEER = "_aux_admin_peer"
 
 
 class ClientRegSession:

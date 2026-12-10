@@ -47,7 +47,7 @@ from nvflare.apis.streaming import ConsumerFactory, ObjectProducer, StreamableEn
 from nvflare.apis.utils.fl_context_utils import gen_new_peer_ctx
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.f3.cellnet.cell import Cell
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellMsgReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.message import Message as CellMessage
@@ -60,6 +60,7 @@ from nvflare.private.defs import (
     AUTH_CLIENT_NAME_FOR_SJ,
     CellChannel,
     CellMessageHeaderKeys,
+    InternalFLContextKey,
     RequestHeader,
     TrainingTopic,
     new_cell_message,
@@ -517,6 +518,19 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
 
         topic = request.get_header(MessageHeaderKey.TOPIC)
         with self.new_context() as fl_ctx:
+            # Keep the outer Cell origin separate from the sender's stream metadata.
+            fl_ctx.set_prop(
+                InternalFLContextKey.AUX_REQUEST_ORIGIN,
+                request.get_header(MessageHeaderKey.ORIGIN),
+                private=True,
+                sticky=False,
+            )
+            fl_ctx.set_prop(
+                InternalFLContextKey.AUX_ADMIN_PEER,
+                request.get_prop(MessagePropKey.ADMIN_PEER),
+                private=True,
+                sticky=False,
+            )
             reply = self.run_manager.aux_runner.dispatch(topic=topic, request=data, fl_ctx=fl_ctx)
             shared_fl_ctx = gen_new_peer_ctx(fl_ctx)
             reply.set_peer_context(shared_fl_ctx)

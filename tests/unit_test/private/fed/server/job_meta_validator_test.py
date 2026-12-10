@@ -23,7 +23,7 @@ import pytest
 
 from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.fl_constant import JobConstants
-from nvflare.fuel.utils.zip_utils import get_all_file_paths, normpath_for_zip, split_path
+from nvflare.fuel.utils.zip_utils import get_all_file_paths, normpath_for_zip, split_path, zip_directory_to_bytes
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
 
 
@@ -199,3 +199,74 @@ class TestJobMetaValidator:
         valid, error, meta = self.validator.validate(job_name, data)
         assert not valid
         assert error
+
+
+@pytest.mark.parametrize(
+    "app_member, expected",
+    [
+        ("custom/", True),
+        ("CUSTOM/data.txt", True),
+        ("custom/resources/labels.txt", True),
+        ("custom_resources/labels.txt", False),
+    ],
+)
+def test_classifies_custom_app_archive_members(app_member, expected):
+    job = "archive_job"
+    data = io.BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr(f"{job}/{JobConstants.META_FILE}", json.dumps({"deploy_map": {"app": ["@ALL"]}}))
+        archive.writestr(f"{job}/app/config/", "")
+        archive.writestr(f"{job}/app/config/{JobConstants.SERVER_JOB_CONFIG}", "{}")
+        archive.writestr(f"{job}/app/config/{JobConstants.CLIENT_JOB_CONFIG}", "{}")
+        archive.writestr(f"{job}/app/{app_member}", "")
+
+    valid, error, meta = JobMetaValidator().validate(job, data.getvalue())
+
+    assert valid, error
+    assert (AppValidationKey.BYOC in meta) is expected
+
+
+@pytest.mark.parametrize(
+    "member",
+    ["/labels.txt", "job/./labels.txt", "job/notes/../labels.txt", "job/notes//labels.txt"],
+)
+def test_rejects_noncanonical_archive_member_names_before_reading_metadata(member):
+    data = io.BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr(member, "")
+
+    valid, error, meta = JobMetaValidator().validate("job", data.getvalue())
+
+    assert not valid
+    assert error == "Job archive has a noncanonical member path"
+    assert meta == {}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Colon is valid in filenames on POSIX")
+def test_accepts_timestamped_asset_from_job_packer(tmp_path):
+    job = tmp_path / "archive_job"
+    config = job / "app" / "config"
+    config.mkdir(parents=True)
+    (job / JobConstants.META_FILE).write_text(json.dumps({"deploy_map": {"app": ["@ALL"]}}))
+    (config / JobConstants.SERVER_JOB_CONFIG).write_text("{}")
+    (config / JobConstants.CLIENT_JOB_CONFIG).write_text("{}")
+    (job / "app" / "metrics-08:30.csv").write_text("epoch,loss\n1,0.1\n")
+
+    valid, error, meta = JobMetaValidator().validate(job.name, zip_directory_to_bytes(str(tmp_path), job.name))
+
+    assert valid, error
+    assert AppValidationKey.BYOC not in meta
+
+
+@pytest.mark.parametrize("members", [("job/metrics", "job/metrics/loss.csv"), ("job/metrics/loss.csv", "job/metrics")])
+def test_rejects_file_directory_collisions_in_either_order(members):
+    data = io.BytesIO()
+    with ZipFile(data, "w") as archive:
+        for member in members:
+            archive.writestr(member, "")
+
+    valid, error, meta = JobMetaValidator().validate("job", data.getvalue())
+
+    assert not valid
+    assert error == "Job archive has conflicting member paths"
+    assert meta == {}
