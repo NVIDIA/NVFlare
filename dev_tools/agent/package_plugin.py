@@ -47,9 +47,6 @@ BUNDLE_PATH = Path("plugins/nvidia-nvflare")
 PLUGIN_ICON = "assets/nvidia.png"
 CLAUDE_ICON = ".claude-plugin/icon.png"
 PLUGIN_SIGNATURE = "plugin.oms.sig"
-LIGHTNING_EVAL_CHECKPOINT = "evals/files/lightning-eval-only/litnet-eval.pt"
-DICOM_EVAL_DIR = "evals/files/fedstats-image-dicom-dependency"
-DICOM_EVAL_FILES = tuple(f"{DICOM_EVAL_DIR}/site-{site}/synthetic.dcm" for site in range(1, 4))
 # CLI exports and verification-service outputs are retained, never generated here.
 VERIFICATION_FILES = {
     "eval-result.json",
@@ -122,7 +119,7 @@ def verify_resources(files: dict[str, tuple[bytes, int]]) -> int:
 def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
     if (root / "evals.json").exists():
         raise ValueError(
-            "Ambiguous evaluation suite: use evals/evals.json for the default and regression-evals.json for regressions"
+            "Ambiguous evaluation suite: use evals/evals.json for launch cases and regression-evals.json for regressions"
         )
     # Only tracked skill files enter the bundle; local logs, keys and caches do not.
     tracked = git(root, "ls-files", "-z", "--", "skills").strip("\0").split("\0")
@@ -135,25 +132,8 @@ def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
     if files[CLAUDE_ICON] != files[PLUGIN_ICON]:
         raise ValueError(f"{CLAUDE_ICON} must match the catalog icon at {PLUGIN_ICON}")
     files["README.md"] = read_file(root, "PLUGIN.md")
-    eval_inputs = [
-        "evals/evals.json",
-        "regression-evals.json",
-        "evals/config.json",
-        LIGHTNING_EVAL_CHECKPOINT,
-        *DICOM_EVAL_FILES,
-    ]
-    for path in eval_inputs:
-        files[path] = read_file(root, path)
-    # The native reader resolves member fixture paths relative to the launch suite.
-    # Keep their workspace paths and bytes identical to the corresponding regression cases.
-    for case in json.loads(files["evals/evals.json"][0])["evals"]:
-        for fixture in case["files"]:
-            if fixture.startswith("skills/"):
-                path = f"evals/{fixture}"
-                files[path] = read_file(root, path)
-                if files[path] != files[fixture]:
-                    raise ValueError(f"Plugin evaluation fixture differs from its member source: {path}")
-                eval_inputs.append(path)
+    # The evaluator reads runtime settings from the target and datasets from the checkout.
+    files["evals/config.json"] = read_file(root, "evals/config.json")
     files["LICENSE"] = read_file(root, "LICENSE")
     files["LICENSE-CC-BY-4.0"] = read_file(root, "LICENSE-CC-BY-4.0")
     files["SKILLS-LICENSE.md"] = read_file(root, "SKILLS-LICENSE.md")
@@ -171,7 +151,7 @@ def collect_files(root: Path) -> tuple[dict[str, tuple[bytes, int]], dict]:
         PLUGIN_ICON,
         CLAUDE_ICON,
         "PLUGIN.md",
-        *eval_inputs,
+        "evals/config.json",
         "LICENSE",
         "LICENSE-CC-BY-4.0",
         "SKILLS-LICENSE.md",
