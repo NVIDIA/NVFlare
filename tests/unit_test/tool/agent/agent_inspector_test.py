@@ -998,6 +998,19 @@ def test_qualified_constructor_writes_prevent_inline_owner(tmp_path, mutation):
     assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
 
 
+@pytest.mark.parametrize("constructor_call", ["Trainer(1, 1).train()\n", "def main():\n    Trainer(1, 1).train()\n"])
+@pytest.mark.parametrize("import_before_rebind", [True, False])
+def test_direct_trainer_import_captures_current_constructor(tmp_path, constructor_call, import_before_rebind):
+    statements = ["from transformers import Trainer\n", "transformers.Trainer = torch.nn.Linear\n"]
+    if not import_before_rebind:
+        statements.reverse()
+    source = "import torch\nimport transformers\n" + "".join(statements) + constructor_call
+    write_project(tmp_path, {"train.py": source})
+
+    expected = "nvflare-convert-huggingface" if import_before_rebind else None
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected
+
+
 def test_factory_qualified_constructor_write_in_caller_prevents_owner(tmp_path):
     write_project(
         tmp_path,
