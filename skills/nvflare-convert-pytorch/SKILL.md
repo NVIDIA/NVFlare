@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Convert plain or manual PyTorch training to NVFLARE with a Client API template for model exchange, training, and evaluation. The recipe examples run local federated simulations and support job export. Use when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Excludes Lightning, Hugging Face Trainer, other frameworks, deployment, and experiments."
+description: "Guide adaptation of existing plain PyTorch training loops to NVFLARE using a Client API template. A separate FedAvg recipe example shows how to package the adapted client and run a local federated simulation. Use when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Excludes Lightning, Hugging Face Trainer, other frameworks, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -20,8 +20,12 @@ metadata:
 
 Use when converting an existing plain PyTorch training script, `torch.nn.Module`,
 manual training loop, `state_dict` workflow, data loader, checkpoint, or metric loop
-into an NVFLARE federated training job. Supports horizontal FL, Client API model
-exchange with `FLModel`, recipe `aggregator=` hooks, validation, and export.
+into an NVFLARE federated training job. For horizontal FL, the workflow guides
+source inspection, adaptation of `assets/client_with_eval.py` for model exchange
+with `FLModel`, and configuration of requested recipe `aggregator=` hooks.
+The [FedAvg example](references/recipe-selection.md#standard-fedavg-fast-path)
+packages the adapted client for simulation. The validation workflow covers local
+simulation and job export when requested.
 
 ## Do Not Use When
 

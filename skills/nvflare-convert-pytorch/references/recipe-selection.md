@@ -19,9 +19,10 @@ them before constructing `job.py`. This file covers only the plain-PyTorch
 For a normal PyTorch-to-FedAvg conversion, keep the `job.py` recipe construction
 small and portable. Run `recipe show fedavg-pt --format json` first and follow
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`. The
-example below contains only the workflow-specific constructor values; add
-optional recipe keywords and decomposers only as directed by that capability
-profile:
+example packages a `client.py` already adapted using the
+[Client API conversion workflow](pytorch-client-api-conversion.md) and shows
+how to run it locally. Add optional recipe keywords and decomposers only as
+directed by the selected recipe's capabilities.
 
 ```python
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
@@ -102,6 +103,7 @@ do not copy the FedAvg constructor above to a non-FedAvg recipe.
 
 ## Export Behavior
 
-Export handling is shared across algorithms and frameworks. Follow
-`../../nvflare-shared/references/conversion-workflow.md` for `--export`, `--export-dir`, and
-local command-line parser behavior.
+For a requested job export, run the generated `job.py` with the Recipe CLI's
+`--export` and `--export-dir` options as described in the
+[validation workflow](../../nvflare-shared/references/validation-evidence.md).
+Follow `../../nvflare-shared/references/conversion-workflow.md` for parser behavior.
