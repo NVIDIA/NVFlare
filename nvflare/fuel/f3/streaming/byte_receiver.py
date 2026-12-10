@@ -19,6 +19,7 @@ from typing import Callable, Deque, Dict, Optional, Tuple
 
 from nvflare.fuel.f3.cellnet.core_cell import CoreCell
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
+from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.registry import Callback, Registry
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.connection import BytesAlike
@@ -37,6 +38,7 @@ from nvflare.fuel.f3.streaming.stream_const import (
 )
 from nvflare.fuel.f3.streaming.stream_types import Stream, StreamError, StreamFuture
 from nvflare.fuel.f3.streaming.stream_utils import ONE_MB, stream_stats_category, stream_thread_pool
+from nvflare.fuel.utils.admin_name_utils import is_valid_admin_client_name
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +125,7 @@ class RxTask:
         # Out-of-sequence chunks to be assembled
         self.out_seq_chunks: Dict[int, Tuple[bool, BytesAlike]] = {}
         self.stream_future = None
+        self.admin_peer = None
         self.sender_flow_control_received = False
         self.next_seq = 0
         self.offset = 0
@@ -164,6 +167,9 @@ class RxTask:
 
         sid = message.get_header(StreamHeaderKey.STREAM_ID)
         origin = message.get_header(MessageHeaderKey.ORIGIN)
+        admin_peer = message.get_prop(MessagePropKey.ADMIN_PEER)
+        if is_valid_admin_client_name(origin) and cell.my_info.fqcn == FQCN.ROOT_SERVER and admin_peer is None:
+            return None
         reliable = message.get_header(StreamHeaderKey.RELIABLE, False)
         error = message.get_header(StreamHeaderKey.ERROR_MSG, None)
         task_to_stop = None
@@ -182,8 +188,11 @@ class RxTask:
                 task.channel = message.get_header(StreamHeaderKey.CHANNEL)
                 task.topic = message.get_header(StreamHeaderKey.TOPIC)
                 task.headers = message.headers
+                task.admin_peer = admin_peer
                 cls.rx_task_map[(origin, sid)] = task
             else:
+                if task.admin_peer is not admin_peer:
+                    return None
                 if error:
                     task_to_stop = task
 
@@ -307,6 +316,7 @@ class RxTask:
                 self.completed_task_ttl = max(self.completed_task_ttl, requested_ttl)
 
         self.stream_future = StreamFuture(self.sid, self.headers)
+        self.stream_future.admin_peer = self.admin_peer
         self.stream_future.receiving_endpoint = message.get_prop(MessagePropKey.ENDPOINT)
         self.stream_future.set_size(self.size)
 
@@ -514,6 +524,7 @@ class RxTask:
             already_notified = self.error_notified
         log_func = log.debug if already_notified else log.error
         message = Message()
+        message.set_prop(MessagePropKey.TARGET_ADMIN_PEER, self.admin_peer)
 
         headers = {
             StreamHeaderKey.STREAM_ID: self.sid,
@@ -667,6 +678,7 @@ class RxTask:
         optional = self.completed and (already_acked or not self.reliable)
         log_func = log.debug if optional else log.error
         message = Message()
+        message.set_prop(MessagePropKey.TARGET_ADMIN_PEER, self.admin_peer)
         message.add_headers(
             {
                 StreamHeaderKey.STREAM_ID: self.sid,

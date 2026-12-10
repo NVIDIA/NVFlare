@@ -18,7 +18,7 @@ import uuid
 from typing import Callable, List
 
 from nvflare.apis.job_def import DEFAULT_STUDY
-from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import CellChannel, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.hci.base64_utils import b64str_to_str, str_to_b64str
 from nvflare.fuel.hci.conn import Connection
@@ -29,13 +29,16 @@ from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.time_utils import time_to_string
 from nvflare.private.fed.utils.identity_utils import IdentityAsserter, TokenVerifier
 from nvflare.security.logging import secure_format_exception
+from nvflare.security.study_registry import StudyRegistryService
 
 LIST_SESSIONS_CMD_NAME = InternalCommands.LIST_SESSIONS
 CHECK_SESSION_CMD_NAME = InternalCommands.CHECK_SESSION
 
 
 class Session(object):
-    def __init__(self, sess_id, user_name, org, role, origin_fqcn, active_study=DEFAULT_STUDY, cert_exp=None):
+    def __init__(
+        self, sess_id, user_name, org, role, origin_fqcn, active_study=DEFAULT_STUDY, cert_exp=None, *, peer=None
+    ):
         """Object keeping track of an admin client session with token and time data."""
         self.sess_id = sess_id
         self.user_name = user_name
@@ -44,6 +47,7 @@ class Session(object):
         self.active_study = active_study
         self.cert_exp = cert_exp
         self.origin_fqcn = origin_fqcn
+        self.peer = peer
         self.start_time = time.time()
         self.last_active_time = time.time()
 
@@ -119,6 +123,7 @@ class SessionManager(CommandModule):
         self.logger = get_obj_logger(self)
         self.sess_update_lock = threading.Lock()
         self.sessions = {}  # token => Session
+        self.uploads = {}  # session ID => {stream key: cancel callback}
         self.downloads = {}  # session ID => {transaction ID: cancel callback}
         self.idle_timeout = idle_timeout
         self.monitor_interval = monitor_interval
@@ -128,18 +133,13 @@ class SessionManager(CommandModule):
         self.monitor.start()
 
     def check_sessions(self):
-        """End sessions whose idle or certificate budget has expired."""
-        now = time.time()
+        """Close sessions whose idle, certificate, or study authorization has expired."""
         with self.sess_update_lock:
-            sessions = list(self.sessions.values())
-
-        for sess in sessions:
-            if now - sess.last_active_time > self.idle_timeout or sess.is_cert_expired(now):
-                self.end_session_by_id(sess.sess_id, "Your session is closed due to inactivity or cert expiry.")
-                break
+            sessions = list(self.sessions)
+        for sess_id in sessions:
+            self.end_session_by_id(sess_id, "Your session is closed.", expired_only=True)
 
     def monitor_sessions(self):
-        """Runs loop in a thread to end sessions that time out."""
         while not self.asked_to_stop:
             self.check_sessions()
             time.sleep(self.monitor_interval)
@@ -147,7 +147,9 @@ class SessionManager(CommandModule):
     def shutdown(self):
         self.asked_to_stop = True
 
-    def create_session(self, user_name, user_org, user_role, origin_fqcn, active_study=DEFAULT_STUDY, cert_exp=None):
+    def create_session(
+        self, user_name, user_org, user_role, origin_fqcn, active_study=DEFAULT_STUDY, cert_exp=None, *, peer=None
+    ):
         """Creates new session with a new session token.
 
         Args:
@@ -167,6 +169,7 @@ class SessionManager(CommandModule):
             org=user_org,
             role=user_role,
             origin_fqcn=origin_fqcn,
+            peer=peer,
             active_study=active_study,
             cert_exp=cert_exp,
         )
@@ -184,16 +187,13 @@ class SessionManager(CommandModule):
 
         with self.sess_update_lock:
             stored_session = self.sessions.get(sess.sess_id)
-        if stored_session and stored_session.is_cert_expired():
-            self.end_session_by_id(stored_session.sess_id, "Your session is closed due to inactivity or cert expiry.")
-            return None
         return stored_session
 
     def bind_download(self, sess_id: str, tx_id: str, cancel_cb: Callable[[], None]) -> bool:
         """Bind an authorized download transaction to its current session."""
         with self.sess_update_lock:
             sess = self.sessions.get(sess_id)
-            if not sess or sess.is_cert_expired():
+            if not sess or not self._is_active(sess, time.time()):
                 return False
             self.downloads.setdefault(sess_id, {})[tx_id] = cancel_cb
         return True
@@ -203,7 +203,12 @@ class SessionManager(CommandModule):
         with self.sess_update_lock:
             sess = self.sessions.get(sess_id)
             session_downloads = self.downloads.get(sess_id)
-            if not sess or sess.is_cert_expired() or not session_downloads or tx_id not in session_downloads:
+            if (
+                not sess
+                or not self._is_active(sess, time.time())
+                or not session_downloads
+                or tx_id not in session_downloads
+            ):
                 return False
             sess.mark_active()
         return True
@@ -217,23 +222,62 @@ class SessionManager(CommandModule):
             if not session_downloads:
                 self.downloads.pop(sess_id, None)
 
-    def get_request_session(self, conn: Connection):
-        """Find the live, certificate-issued session for this request origin."""
+    def _is_active(self, session, now):
+        if now - session.last_active_time > self.idle_timeout or session.is_cert_expired(now):
+            return False
+
+        if session.active_study != DEFAULT_STUDY:
+            registry = StudyRegistryService.get_registry()
+            return bool(registry and registry.has_user(session.user_name, session.active_study))
+        return True
+
+    def validate_session(self, session, *, refresh=False):
+        """Check current authorization and optionally record accepted activity."""
+        with self.sess_update_lock:
+            now = time.time()
+            if self.sessions.get(session.sess_id) is not session or not self._is_active(session, now):
+                return False
+            if refresh:
+                session.last_active_time = now
+            return True
+
+    def get_request_session(self, conn: Connection, *, refresh=False):
+        """Find the live certificate-issued session bound to the receiving peer."""
         request = conn.get_prop(ConnProps.REQUEST)
         hci = conn.get_prop(ConnProps.HCI_SERVER)
         if hci is None:
             return None
         if isinstance(request, CellMessage):
             origin = request.get_header(MessageHeaderKey.ORIGIN)
+            peer = request.get_prop(MessagePropKey.ADMIN_PEER)
         else:
             origin = conn.get_prop(ConnProps.UPLOAD_ORIGIN)
+            peer = conn.get_prop(ConnProps.UPLOAD_PEER)
         id_asserter = hci.get_id_asserter()
-        if not origin or id_asserter is None:
+        if not origin or peer is None or id_asserter is None:
             return None
         session = self.get_session(conn.get_token(), id_asserter)
-        if session is not None and session.origin_fqcn == origin:
-            return session
+        if session is not None and session.origin_fqcn == origin and session.peer is peer:
+            if self.validate_session(session, refresh=refresh):
+                return session
         return None
+
+    def accept_upload_chunk(self, session, stream_key, cancel_cb):
+        with self.sess_update_lock:
+            now = time.time()
+            if self.sessions.get(session.sess_id) is not session or not self._is_active(session, now):
+                return False
+            self.uploads.setdefault(session.sess_id, {}).setdefault(stream_key, cancel_cb)
+            session.last_active_time = now
+            return True
+
+    def end_upload(self, session, stream_key):
+        with self.sess_update_lock:
+            uploads = self.uploads.get(session.sess_id)
+            if uploads is not None:
+                uploads.pop(stream_key, None)
+                if not uploads:
+                    self.uploads.pop(session.sess_id)
 
     def get_sessions(self):
         result = []
@@ -242,17 +286,23 @@ class SessionManager(CommandModule):
                 result.append(s)
         return result
 
-    def end_session_by_id(self, sess_id: str, reason=None):
+    def end_session_by_id(self, sess_id: str, reason=None, *, expired_only=False):
         with self.sess_update_lock:
-            sess = self.sessions.pop(sess_id, None)
+            sess = self.sessions.get(sess_id)
+            if not sess or (expired_only and self._is_active(sess, time.time())):
+                return
+            self.sessions.pop(sess_id)
+            uploads = self.uploads.pop(sess_id, {})
             downloads = self.downloads.pop(sess_id, {})
         if sess and reason:
             try:
+                message = CellMessage(payload=reason)
+                message.set_prop(MessagePropKey.TARGET_ADMIN_PEER, sess.peer)
                 self.cell.fire_and_forget(
                     channel=CellChannel.HCI,
                     topic="SESSION_EXPIRED",
                     targets=sess.origin_fqcn,
-                    message=CellMessage(payload=reason),
+                    message=message,
                     optional=True,
                 )
             except Exception as ex:
@@ -264,6 +314,12 @@ class SessionManager(CommandModule):
                 self.logger.error(
                     f"failed to cancel download {tx_id} for session {sess_id}: {secure_format_exception(ex)}"
                 )
+
+        for cancel in uploads.values():
+            try:
+                cancel()
+            except Exception as ex:
+                self.logger.error(f"failed to cancel upload for session {sess_id}: {secure_format_exception(ex)}")
 
     def get_spec(self):
         return CommandModuleSpec(

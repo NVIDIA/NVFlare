@@ -89,7 +89,7 @@ def test_progress_keeps_only_the_owning_session_alive_past_idle_timeout(monkeypa
     progressing_cancel.assert_not_called()
     idle_cancel.assert_called_once_with()
 
-    clock.advance(9)
+    clock.advance(7)
     assert manager.mark_download_active(progressing.sess_id, "tx-progressing")
     manager.check_sessions()
     assert manager.get_sessions() == [progressing]

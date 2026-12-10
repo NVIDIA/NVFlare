@@ -18,7 +18,7 @@ import time
 import pytest
 
 from nvflare.apis.job_def import DEFAULT_STUDY
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.hci.base64_utils import b64str_to_str, str_to_b64str
 from nvflare.fuel.hci.conn import Connection
@@ -173,12 +173,15 @@ def test_decode_token_rejects_invalid_signature():
 def test_registered_check_session_command_accepts_signed_live_token(monkeypatch):
     monkeypatch.setattr(SessionManager, "monitor_sessions", lambda self: None)
     session_mgr = SessionManager(_FakeCell(), idle_timeout=3600, monitor_interval=3600)
-    session = session_mgr.create_session("admin@nvidia.com", "nvidia", "lead", "origin")
+    peer = object()
+    session = session_mgr.create_session("admin@nvidia.com", "nvidia", "lead", "origin", peer=peer)
+    request = Message(headers={MessageHeaderKey.ORIGIN: "origin"})
+    request.set_prop(MessagePropKey.ADMIN_PEER, peer)
     token = session.make_token(_FakeIdAsserter())
     conn = Connection(
         props={
             ConnProps.HCI_SERVER: _FakeHciServer(),
-            ConnProps.REQUEST: Message(headers={MessageHeaderKey.ORIGIN: "origin"}),
+            ConnProps.REQUEST: request,
         }
     )
     conn.request = {ProtoKey.DATA: [{ProtoKey.TYPE: ProtoKey.TOKEN, ProtoKey.DATA: token}]}
