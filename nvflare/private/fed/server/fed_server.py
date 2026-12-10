@@ -678,6 +678,8 @@ class FederatedServer(BaseServer):
                 if client_type:
                     fl_ctx.set_prop(key=FLContextKey.CLIENT_TYPE, value=client_type, private=False, sticky=False)
 
+                client_name = request.get_header(CellMessageHeaderKeys.CLIENT_NAME)
+                fl_ctx.set_prop(FLContextKey.CLIENT_NAME, client_name, private=True, sticky=False)
                 self.engine.fire_event(EventType.CLIENT_REGISTER_RECEIVED, fl_ctx=fl_ctx)
 
                 exceptions = fl_ctx.get_prop(FLContextKey.EXCEPTIONS)

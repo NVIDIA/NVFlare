@@ -125,6 +125,9 @@ class Session(SessionSpec):
         if not isinstance(result, dict):
             raise InternalError(f"result from server must be dict but got {type(result)}")
 
+        if result.get(ResultKey.STATUS) == APIStatus.ERROR_INACTIVE_SESSION:
+            raise SessionClosed("the session is closed on server")
+
         # Check meta status if available
         # There are still some commands that do not return meta. But for commands that do return meta, we will check
         # its meta status first.
@@ -175,8 +178,6 @@ class Session(SessionSpec):
             raise AuthenticationError(f"user not authenticated: {status}")
         elif status == APIStatus.ERROR_AUTHORIZATION:
             raise AuthorizationError(f"user not authorized for the action '{command}'")
-        elif status == APIStatus.ERROR_INACTIVE_SESSION:
-            raise SessionClosed("the session is closed on server")
         elif status in [APIStatus.ERROR_PROTOCOL, APIStatus.ERROR_SYNTAX]:
             raise InternalError(f"protocol error: {status}")
         elif status in [APIStatus.ERROR_SERVER_CONNECTION]:

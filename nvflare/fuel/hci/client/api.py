@@ -14,8 +14,7 @@
 
 from __future__ import annotations
 
-import os
-import shutil
+import tempfile
 import threading
 import time
 import traceback
@@ -472,21 +471,24 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             return return_message
 
     def download_file(self, source_fqcn: str, ref_id: str, file_name: str):
-        err, file_path = downloader.download_file(
-            cell=self.cell,
-            ref_id=ref_id,
-            from_fqcn=source_fqcn,
-            per_request_timeout=self.file_download_progress_timeout,
-        )
-        if err:
-            print(f"failed to receive file {file_name}: {err}")
-            return None
+        destination = Path(file_name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".nvflare-download-", dir=destination.parent) as staging:
+            err, file_path = downloader.download_file(
+                cell=self.cell,
+                ref_id=ref_id,
+                from_fqcn=source_fqcn,
+                per_request_timeout=self.file_download_progress_timeout,
+                location=staging,
+            )
+            if err:
+                print(f"failed to receive file {file_name}: {err}")
+                return None
 
-        file_stats = os.stat(file_path)
-        num_bytes_received = file_stats.st_size
-        Path(os.path.dirname(file_name)).mkdir(parents=True, exist_ok=True)
-        shutil.move(file_path, file_name)
-        return num_bytes_received
+            received = Path(file_path)
+            size = received.stat().st_size
+            received.replace(destination)
+            return size
 
     def get_cell(self):
         return self.cell

@@ -102,23 +102,40 @@ necessary tools and download source codes to perform attestation.
 
    popd
 
-Now the attestation tool is built and installed.  We can retrieve the attestation token and examine it.
-
+On the administrator-approved reference VM, retrieve evidence using the MAA
+endpoint configured for your project. Run the following with Python 3.10 or
+later and ``PyJWT[crypto]`` installed. The command verifies the signed
+attestation token and prints its host-data value for provisioning.
 
 .. code-block:: bash
 
-   #!/usr/bin/env bash
+   export MAA_HOST=sharedeus2.eus2.attest.azure.net  # Use your configured MAA host.
+   set -o pipefail
+   sudo AttestationClient -a "https://${MAA_HOST}/" -o token | python3 -c '
+   import os
+   import sys
 
-   sudo AttestationClient -o token > token.b64
-   jwt=$(cat token.b64)
-   echo "Showing attestation token in base64-encoded format"
-   echo $jwt
+   import jwt
 
-   echo "Showing the header of attestation token"
-   echo -n $jwt | cut -d "." -f 1 | base64 -d 2>/dev/null | jq .
-
-   echo "Showing the payload of attestation token"
-   echo -n $jwt | cut -d "." -f 2 | base64 -d 2>/dev/null | jq .
+   issuer = "https://" + os.environ["MAA_HOST"].lower().removesuffix(":443")
+   token = sys.stdin.read().strip()
+   key = jwt.PyJWKClient(f"{issuer}/certs").get_signing_key_from_jwt(token)
+   claims = jwt.decode(token, key.key, algorithms=["RS256"], options={"require": ["exp"]})
+   tee = claims.get("x-ms-isolation-tee")
+   if (
+       claims.get("iss") != issuer
+       or claims.get("x-ms-attestation-type") != "azurevm"
+       or not isinstance(tee, dict)
+       or tee.get("x-ms-attestation-type") != "sevsnpvm"
+       or tee.get("x-ms-compliance-status") != "azure-compliant-cvm"
+       or tee.get("x-ms-sevsnpvm-is-debuggable") is not False
+   ):
+       raise SystemExit("Expected Azure-compliant SEV-SNP VM evidence with debugging disabled")
+   host_data = tee.get("x-ms-sevsnpvm-hostdata")
+   if not isinstance(host_data, str) or not host_data:
+       raise SystemExit("Missing Azure CVM host-data value")
+   print(host_data)
+   '
 
 
 Next Steps
@@ -132,6 +149,19 @@ in the :ref:`confidential_azure_container_instances_deployment` - Secure Aggrega
 
 The AZCVMAuthorizer uses sharedeus2.eus2.attest.azure.net as the default Microsoft Azure Attestation endpoint.
 
+Set the Azure CVM issuer configuration field ``args.expected_host_data`` to the exact
+``x-ms-sevsnpvm-hostdata`` value from verified, signed evidence for an
+administrator-approved reference VM. Use the same Azure Attestation
+endpoint for verification and provisioning. NVFlare requires compliant
+SEV-SNP VM evidence with debugging disabled. Reprovision and distribute
+updated startup kits to all peers after configuring this value.
+
+For each distinct endpoint and approved host-data pair, configure a unique issuer ``id``
+and a matching, unique ``args.namespace`` for that pair. Reuse these values across
+participants with the same reference. The default namespace is suitable for a project
+with a single Azure CVM reference. Provisioning configures the peers to require
+each participant's own configured Azure CVM verifier.
+
 .. code-block:: yaml
 
   compute_env: azure_cvm
@@ -140,6 +170,8 @@ The AZCVMAuthorizer uses sharedeus2.eus2.attest.azure.net as the default Microso
   cc_issuers:
     - id: az_cvm_authorizer
       path: nvflare.app_opt.confidential_computing.az_cvm_authorizer.AZCVMAuthorizer
+      args:
+        expected_host_data: ""  # Set to the approved host-data value.
       token_expiration: 100 # seconds, needs to be less than check_frequency
 
 

@@ -22,6 +22,7 @@ from nvflare.apis.shareable import Shareable
 class StreamContextKey:
     CHANNEL = "__channel__"
     TOPIC = "__topic__"
+    END_STREAM = "__end_stream__"
     RC = "__RC__"
 
 
