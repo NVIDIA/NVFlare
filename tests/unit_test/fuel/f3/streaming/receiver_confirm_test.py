@@ -42,6 +42,7 @@ from nvflare.fuel.f3.streaming.download_service import (
     TransactionDoneStatus,
     _PropKey,
     download_object,
+    download_ref_label,
     make_download_grant,
 )
 from tests.unit_test.fuel.f3.streaming.download_test_utils import MockDownloadable
@@ -462,7 +463,7 @@ class TestProducerSide:
         assert ref.snapshot_receiver_statuses() == {}
         assert ref.snapshot_pending_confirms() == {"r1": DownloadStatus.SUCCESS}
 
-    def test_unsolicited_confirm_cannot_certify(self):
+    def test_unsolicited_confirm_cannot_certify(self, caplog):
         # fail-open hole guard: a CONFIRM for a receiver that was never served a terminal
         # reply in this life of the ref must be dropped -- otherwise a stale confirm
         # delayed across a ref_id reuse could certify (or pre-poison) a transfer that never
@@ -472,6 +473,8 @@ class TestProducerSide:
 
         service._handle_download(_confirm_request(rid, "r1", DownloadStatus.SUCCESS))
 
+        assert f"dropping unsolicited/stale confirmation from r1 for ref {download_ref_label(rid)}" in caplog.messages
+        assert rid not in caplog.text
         ref = _ref(service, rid)
         assert ref.snapshot_receiver_statuses() == {}
         assert not service._tx_table[tx_id].is_finished()

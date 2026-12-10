@@ -335,6 +335,7 @@ class _Ref:
     def _finalize_receiver(
         self, to_receiver: str, status: str, require_pending: bool = False, nonce: Optional[str] = None
     ) -> bool:
+        ref_label = download_ref_label(self.rid)
         # Recording is guarded so outcome snapshots never observe a half-updated map;
         # user callbacks run outside the lock. Dedup, pending-guard, pop, record, and
         # the all-done latch are ONE critical section, so a duplicate serve can never
@@ -350,7 +351,7 @@ class _Ref:
                     # (unsolicited, or delayed across a ref_id reuse) must not certify -- or
                     # poison -- this transfer
                     self.tx.logger.warning(
-                        f"dropping unsolicited/stale confirmation from {to_receiver} for ref {self.rid}"
+                        f"dropping unsolicited/stale confirmation from {to_receiver} for ref {ref_label}"
                     )
                     return False
             self._pending_confirms.pop(to_receiver, None)
@@ -370,7 +371,7 @@ class _Ref:
         assert isinstance(self.obj, Downloadable)
         _invoke_cb_safely(
             self.tx.logger,
-            f"downloaded_to_one of {type(self.obj)} for ref {self.rid}",
+            f"downloaded_to_one of {type(self.obj)} for ref {ref_label}",
             self.obj.downloaded_to_one,
             to_receiver,
             status,
@@ -380,7 +381,7 @@ class _Ref:
             # this object is done for all receivers
             _invoke_cb_safely(
                 self.tx.logger,
-                f"downloaded_to_all of {type(self.obj)} for ref {self.rid}",
+                f"downloaded_to_all of {type(self.obj)} for ref {ref_label}",
                 self.obj.downloaded_to_all,
             )
         return True
