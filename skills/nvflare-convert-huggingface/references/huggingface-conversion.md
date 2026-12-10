@@ -186,6 +186,16 @@ involved. Pass data roots through client arguments or per-site configuration —
 never a path hardcoded in the generated client, and never copy private site data
 into the job.
 
+Apply a generated site partition in `client.py`, never by changing source
+functions. When the source builds the Trainer in a factory, call that factory
+unchanged, then replace the returned Trainer's training split before
+`flare.patch(trainer)`, for example
+`trainer.train_dataset = trainer.train_dataset.select(site_positions)`, where
+`site_positions` come from the shared seeded partitioning rule. Do not add
+partition parameters or hooks to source functions such as the dataset loader
+or the Trainer factory. Without a source factory, build the Trainer in
+`client.py` from the source's own model, dataset, and metric helpers.
+
 Prefer preserving source metric names in the client metrics output. If the
 generated evaluation call emits `accuracy`, configure `key_metric="accuracy"`.
 Trainer commonly prefixes `compute_metrics` output, so `{"accuracy": ...}` can
