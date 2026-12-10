@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
-from PIL import Image
+from PIL import Image, ImageFont
 
 from ci.check_relative_doc_links import check_relative_doc_links
 from dev_tools.agent import package_plugin
@@ -158,18 +158,14 @@ def validate_marketplace_files(files):
         and {name for name in files if name.startswith("evals/")} == {"evals/config.json"},
         "Only the evaluator configuration belongs under the installable plugin's top-level evaluation paths",
     )
-    font_headers = {
-        ".ttf": (b"\0\1\0\0", b"true"),
-        ".otf": (b"OTTO",),
-        ".ttc": (b"ttcf",),
-        ".woff": (b"wOFF",),
-        ".woff2": (b"wOF2",),
-    }
     for name, (data, _) in files.items():
         suffix = Path(name).suffix.lower()
         media_type = mimetypes.guess_type(name)[0] or ""
-        if suffix in font_headers:
-            require(data.startswith(font_headers[suffix]), f"Invalid font: {name}")
+        if suffix in {".ttf", ".otf", ".ttc", ".woff", ".woff2"}:
+            try:
+                ImageFont.truetype(io.BytesIO(data), size=12)
+            except OSError as exc:
+                raise ValueError(f"Invalid font: {name}") from exc
         elif media_type.startswith("image/") and media_type != "image/svg+xml":
             with Image.open(io.BytesIO(data)) as image:
                 image.verify()

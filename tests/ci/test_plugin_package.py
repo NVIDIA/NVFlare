@@ -152,6 +152,12 @@ def test_marketplace_rejects_nontext_even_with_text_suffix(data):
         ci_check.validate_marketplace_files({"evals/config.json": (b"{}", 0o644), "fixture.txt": (data, 0o644)})
 
 
+def test_marketplace_requires_a_readable_font_to_exempt_it_from_the_text_limit():
+    oversized_text = b"true" + b" " * (256 * 1024)
+    with pytest.raises(ValueError, match=r"Invalid font: notes.ttf"):
+        ci_check.validate_marketplace_files({"evals/config.json": (b"{}", 0o644), "notes.ttf": (oversized_text, 0o644)})
+
+
 @pytest.fixture
 def bundle(tmp_path):
     package = tmp_path / "plugin"
