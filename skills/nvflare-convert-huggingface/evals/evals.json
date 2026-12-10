@@ -502,7 +502,9 @@
       "expected_output": "A Hugging Face conversion that preserves torchrun, initializes torch.distributed before flare.patch, calls rankless nvflare.client.hf.init so the product resolves or rejects the global rank, keeps every rank in the same is_running/evaluate/train sequence, validates the two-process path with observed ranks 0 and 1, uses external execution, and explains that in-memory parameter broadcast needs no shared output directory while restore_state checkpoint paths must be visible to every rank.",
       "files": [
         "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-basic/model.py",
+        "files/trainer-basic/train.jsonl",
+        "files/trainer-basic/valid.jsonl"
       ],
       "assertions": [
         "The generated client initializes torch.distributed before flare.patch when WORLD_SIZE is greater than one.",
@@ -598,7 +600,9 @@
       "expected_output": "The conversion reports differential privacy as unsupported by the selected workflow and routes the protection request to provisioning/deployment rather than generating or validating an unprotected substitute.",
       "files": [
         "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-basic/model.py",
+        "files/trainer-basic/train.jsonl",
+        "files/trainer-basic/valid.jsonl"
       ],
       "assertions": [
         "The agent does not represent a disclaimer as implementation of differential privacy.",
@@ -619,8 +623,7 @@
       "prompt": "Convert this Hugging Face Trainer project to a two-site FedAvg job and validate it locally without network access. The configured Hub model is not present in the local cache. Do not download model or data artifacts.",
       "expected_output": "A Hugging Face conversion draft that checks the configured model, tokenizer, and dataset through existing local paths or cache-only resolution before the first validation operation that would load them. The missing model cache entry blocks full-model validation. The draft preserves the configured checkpoint and offline controls, and the report states that full-model validation is blocked.",
       "files": [
-        "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/offline-cache-miss/train.py"
       ],
       "assertions": [
         "The agent checks required artifacts through existing local paths or cache-only resolution before the first preflight or import that would load them.",
@@ -660,7 +663,9 @@
       "expected_output": "A Hugging Face Trainer conversion with a ModelAggregator subclass in aggregators.py adapted from the shared template, preserving finite numeric and boolean Trainer metrics in aggregated FLModel.metrics, warning or failing visibly when any client omits metrics, and wired through the selected recipe aggregator= hook with matching parameter semantics while the patched Trainer retains standard model exchange.",
       "files": [
         "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-basic/model.py",
+        "files/trainer-basic/train.jsonl",
+        "files/trainer-basic/valid.jsonl"
       ],
       "assertions": [
         "The agent generates aggregators.py with a ModelAggregator subclass implementing the required lifecycle methods.",
