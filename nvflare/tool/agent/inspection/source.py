@@ -901,13 +901,17 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
 
 
 def _function_bound_names(function: ast.FunctionDef) -> set[str]:
-    """Names bound in the function's own scope: parameters, assignments, imports, and definitions."""
+    """Names bound in the function's own scope (parameters, assignments, imports,
+    and definitions), plus roots of attribute or item writes."""
     names = _argument_names(function.args)
     pending: list[ast.AST] = list(function.body)
     while pending:
         node = pending.pop()
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             names.add(node.id)
+        elif isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            # A write below a name, such as hf.Trainer = other, rebinds what it resolves to.
+            names.add(_root_name(node.value) or "")
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             names.update(_import_names(node))
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
