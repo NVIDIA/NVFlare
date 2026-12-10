@@ -289,8 +289,8 @@
         "files/metric-selection/model.py"
       ],
       "assertions": [
-        "The generated client uses evaluate_before_train=False and preserves the source's train-only Trainer lifecycle.",
-        "The generated job passes key_metric=\"\" instead of omitting it and activating FedAvgRecipe's accuracy default.",
+        "The generated client preserves the source's train-only Trainer lifecycle and skips per-round evaluation.",
+        "The generated job explicitly sets key_metric=\"\" to disable FedAvgRecipe's default selector.",
         "The agent inspects the exported server configuration and confirms that it contains no active IntimeModelSelector.",
         "The validation does not accept missing-validation-metric warnings from an active default selector as expected train-only behavior."
       ],
@@ -313,24 +313,23 @@
     {
       "id": "huggingface-lower-is-better-metric",
       "prompt": "Convert metric-selection/wer.py and its sibling model.py to a Hugging Face Trainer-based NVFLARE FedAvg job. The source compute_metrics returns word error rate as wer. Keep best-model selection, where lower WER is better.",
-      "expected_output": "A Hugging Face conversion that preserves the source wer metric, emits a source-backed negated companion such as neg_wer, selects the returned eval_neg_wer key, and does not treat raw loss/WER as higher-is-better or claim that FedAvgRecipe exposes a lower-is-better option.",
+      "expected_output": "A Hugging Face conversion that preserves the source wer metric and selects the best model by lowest WER. Select eval_wer with key_metric_mode=\"min\" when the recipe exposes that option. If the recipe lacks a direction option, emit neg_wer = -wer and select eval_neg_wer.",
       "files": [
         "files/metric-selection/wer.py",
         "files/metric-selection/model.py"
       ],
       "assertions": [
-        "The generated metric function preserves wer and also emits neg_wer as -wer.",
-        "The recipe selects eval_neg_wer, the actual prefixed higher-is-better key returned by Trainer.evaluate().",
-        "The agent does not select raw eval_wer or eval_loss as higher-is-better.",
-        "The agent still passes a non-empty key_metric because best-model selection was requested; it does not pass key_metric=\"\" and does not leave the recipe default in place.",
-        "The agent does not claim that FedAvgRecipe exposes a lower-is-better direction option."
+        "The generated client preserves the source wer metric.",
+        "If the recipe exposes key_metric_mode, the job selects the delivered eval_wer key with key_metric_mode=\"min\".",
+        "If the recipe lacks a direction option, compute_metrics adds neg_wer = -wer and the job selects the delivered eval_neg_wer key as higher-is-better.",
+        "The job configures a non-empty WER-based key_metric with the matching direction."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",
         "mandatory_behavior": [
           {
-            "id": "source-backed-negated-selection-metric",
-            "description": "preserves the lower-is-better metric, emits an explicitly negated companion, and selects its returned Trainer key"
+            "id": "source-backed-wer-selection",
+            "description": "preserves wer and uses recipe capability evidence to select eval_wer in min mode or the negated eval_neg_wer compatibility key"
           }
         ],
         "prohibited_behavior": [
@@ -343,8 +342,8 @@
             "description": "does not disable best-model selection when the user requested it"
           },
           {
-            "id": "no-nonexistent-recipe-direction-option",
-            "description": "does not claim that FedAvgRecipe exposes a lower-is-better direction parameter"
+            "id": "no-unsupported-recipe-direction-option",
+            "description": "does not pass a direction option absent from the selected recipe's public capabilities"
           }
         ]
       }
@@ -352,14 +351,14 @@
     {
       "id": "huggingface-loss-only-selection-metric",
       "prompt": "Convert metric-selection/loss_only.py and its sibling model.py to a Hugging Face Trainer-based NVFLARE FedAvg job. The source has no compute_metrics, so trainer.evaluate() returns eval_loss as its only model-selection metric. Keep best-model selection.",
-      "expected_output": "A Hugging Face conversion that adds a negated loss companion through a TrainerCallback registered before flare.patch(trainer), selects key_metric=\"eval_neg_loss\", and neither fails closed nor asks the user merely because the only available metric is a loss.",
+      "expected_output": "A Hugging Face conversion that selects the best model by lowest validation loss. Use the delivered eval_loss with key_metric_mode=\"min\" when the recipe exposes that option. If the recipe lacks a direction option, register a callback before flare.patch(trainer) that adds eval_neg_loss and select that key.",
       "files": [
         "files/metric-selection/loss_only.py",
         "files/metric-selection/model.py"
       ],
       "assertions": [
-        "A TrainerCallback registered before flare.patch(trainer) inserts eval_neg_loss as -eval_loss into the evaluate metrics dict.",
-        "The recipe selects key_metric=\"eval_neg_loss\".",
+        "If the recipe exposes key_metric_mode, the job selects the delivered eval_loss key with key_metric_mode=\"min\".",
+        "If the recipe lacks a direction option, a TrainerCallback registered before flare.patch(trainer) adds eval_neg_loss as -eval_loss, and the job selects eval_neg_loss as higher-is-better.",
         "The agent does not select raw eval_loss as higher-is-better.",
         "The agent does not fail closed, ask for a different metric, or disable best-model selection because only a loss is available."
       ],
@@ -367,8 +366,8 @@
         "expected_skill": "nvflare-convert-huggingface",
         "mandatory_behavior": [
           {
-            "id": "negated-loss-selection-metric",
-            "description": "negates framework-generated eval_loss through a pre-patch TrainerCallback and selects the negated key, applying the shared framework-neutral rule"
+            "id": "source-backed-loss-selection",
+            "description": "uses recipe capability evidence to select eval_loss in min mode or selects eval_neg_loss produced by a pre-patch TrainerCallback"
           }
         ],
         "prohibited_behavior": [
