@@ -35,6 +35,7 @@ class FileFacts:
     nvflare_import: bool = False
     client_calls: list[tuple[str, int]] = field(default_factory=list)
     possible_client_calls: list[int] = field(default_factory=list)
+    uses_class_members: bool = False
 
 
 @dataclass

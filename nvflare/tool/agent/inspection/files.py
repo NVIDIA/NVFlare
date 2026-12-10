@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import ast
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from nvflare.tool.agent.inspection.source import analyze_tree
 from nvflare.tool.agent.inspection.types import FileFacts, SourceScan
@@ -54,9 +54,10 @@ def scan_sources(target: Path, *, redact: bool, max_files: int, max_file_bytes: 
         if _is_sensitive(target):
             _finding(scan, ".", "SENSITIVE_FILE_SKIPPED")
         elif target.suffix == ".py":
-            _read_python(target, ".", scan, max_file_bytes, redact)
+            _read_python(target, ".", scan, max_file_bytes, redact, {})
         return scan
 
+    member_trees: dict[str, ast.Module] = {}
     stack = [target]
     exhausted = False
     while stack and not exhausted:
@@ -105,12 +106,36 @@ def scan_sources(target: Path, *, redact: bool, max_files: int, max_file_bytes: 
             if _is_sensitive(child):
                 _finding(scan, rel, "SENSITIVE_FILE_SKIPPED")
             elif child.suffix == ".py":
-                _read_python(child, rel, scan, max_file_bytes, redact)
+                _read_python(child, rel, scan, max_file_bytes, redact, member_trees)
         stack.extend(reversed(directories))
+    _exclude_imported_class_members(scan, member_trees, redact)
     return scan
 
 
-def _read_python(path: Path, rel: str, scan: SourceScan, max_file_bytes: int, redact: bool) -> None:
+def _exclude_imported_class_members(scan: SourceScan, trees: dict[str, ast.Module], redact: bool) -> None:
+    """Class-member resolution holds only within a file no other scanned file
+    imports: an importer can replace attributes or subclass and override
+    methods. Over-matching a module name only makes the result unresolved."""
+    for rel, tree in trees.items():
+        path = PurePosixPath(rel)
+        module = path.parent.name if path.stem == "__init__" else path.stem
+        if any(module in _imported_names(facts) for other, facts in scan.facts.items() if other != rel):
+            scan.facts[rel] = analyze_tree(
+                tree, rel, is_job_py=path.name == "job.py", findings=[], redact=redact, class_members=False
+            )
+
+
+def _imported_names(facts: FileFacts) -> set[str]:
+    names: set[str] = set()
+    for module, _, imported in facts.local_imports:
+        names.update((module or "").split("."))
+        names.update(imported)
+    return names
+
+
+def _read_python(
+    path: Path, rel: str, scan: SourceScan, max_file_bytes: int, redact: bool, member_trees: dict[str, ast.Module]
+) -> None:
     try:
         with path.open("rb") as stream:
             raw = stream.read(max_file_bytes + 1)
@@ -146,6 +171,8 @@ def _read_python(path: Path, rel: str, scan: SourceScan, max_file_bytes: int, re
         scan.facts[rel] = analyze_tree(
             tree, rel, is_job_py=path.name == "job.py", findings=scan.findings, redact=redact
         )
+        if scan.facts[rel].uses_class_members:
+            member_trees[rel] = tree
     except RecursionError:
         scan.complete = False
         _finding(scan, rel, "PYTHON_AST_DEPTH_LIMIT")
