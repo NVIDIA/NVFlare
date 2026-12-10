@@ -531,7 +531,9 @@ def _record_import(
         local = alias.asname or alias.name
         canonical = f"{full_module}.{alias.name}"
         bindings.rebind(local)
-        bindings.symbols[local] = canonical
+        # A from-import captures the attribute as it exists at this point.
+        if canonical not in bindings.rebound_trainer_attributes:
+            bindings.symbols[local] = canonical
         _remember_client_name(local, canonical, bindings)
         if uncertain and _is_client_import(canonical):
             bindings.uncertain_client_names.add(local)
@@ -539,11 +541,7 @@ def _record_import(
 
 def _record_class(node: ast.ClassDef, bindings: Bindings, facts: FileFacts) -> None:
     resolved_bases = [_resolve_expr(base, bindings) for base in node.bases]
-    frameworks = {
-        framework
-        for base in resolved_bases
-        if base not in bindings.rebound_trainer_attributes and (framework := _trainer_framework(base))
-    }
+    frameworks = {framework for base in resolved_bases if (framework := _trainer_framework(base))}
     has_flmodel_base = any(_is_flmodel(base) for base in resolved_bases)
     possible_flmodel_base = any(_is_possible_flmodel_base(base, bindings) for base in node.bases)
     uncertain_flmodel_base = any((_root_name(base) or "") in bindings.uncertain_client_names for base in node.bases)
@@ -691,7 +689,10 @@ def _resolve_expr(node: ast.AST, bindings: Bindings, *, allow_outer: bool = Fals
             return bindings.outer_symbols.get(node.id)
     elif isinstance(node, ast.Attribute):
         base = _resolve_expr(node.value, bindings, allow_outer=allow_outer)
-        return f"{base}.{node.attr}" if base else None
+        if base:
+            canonical = f"{base}.{node.attr}"
+            if canonical not in bindings.rebound_trainer_attributes:
+                return canonical
     return None
 
 
@@ -922,8 +923,6 @@ def _classify_constructor(
     constructor: ast.AST, bindings: Bindings, *, allow_outer: bool = False
 ) -> _RecognizedReceiver | None:
     canonical = _resolve_expr(constructor, bindings, allow_outer=allow_outer)
-    if canonical in bindings.rebound_trainer_attributes:
-        return None
     framework = bindings.subclasses.get(canonical or "") or _trainer_framework(canonical)
     kind = "trainer"
     if _is_optimizer(canonical):
@@ -933,7 +932,13 @@ def _classify_constructor(
     if not framework:
         return None
     dependencies = _inherited_dependencies(constructor, bindings)
-    if bindings.in_function and not dependencies and canonical and _trainer_framework(canonical):
+    if (
+        bindings.in_function
+        and not dependencies
+        and canonical
+        and _trainer_framework(canonical)
+        and canonical not in bindings.rebound_trainer_attributes
+    ):
         # A local import resolves when the function runs. Keep the qualified
         # constructor so the final check can catch a later module attribute write.
         dependencies = ((canonical, ()),)
@@ -1043,12 +1048,13 @@ def _dependency_framework(name: str, suffix: tuple[str, ...], bindings: Bindings
 def _constructor_dependency_framework(name: str, suffix: tuple[str, ...], bindings: Bindings) -> str | None:
     if not suffix and name in bindings.subclasses:
         return bindings.subclasses[name]
-    canonical = name if "." in name else bindings.symbols.get(name)
+    deferred_import = "." in name
+    canonical = name if deferred_import else bindings.symbols.get(name)
     if not canonical:
         return None
     if suffix:
         canonical = ".".join((canonical, *suffix))
-    if canonical in bindings.rebound_trainer_attributes:
+    if (deferred_import or suffix) and canonical in bindings.rebound_trainer_attributes:
         return None
     if _is_optimizer(canonical) or _is_scaler(canonical):
         return "pytorch"
