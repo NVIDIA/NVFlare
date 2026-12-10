@@ -60,6 +60,7 @@ class Bindings:
     scalers: set[str] = field(default_factory=set)
     dependencies: dict[str, tuple[Dependency, ...]] = field(default_factory=dict)
     inherited_names: set[str] = field(default_factory=set)
+    in_function: bool = False
     client_names_seen: dict[str, str | None] = field(default_factory=dict)
     uncertain_client_names: set[str] = field(default_factory=set)
     hf_config_constructed: bool = False
@@ -81,6 +82,7 @@ class Bindings:
             client_names_seen=dict(self.client_names_seen),
             uncertain_client_names=set(self.uncertain_client_names),
             inherited_names=set(self.symbols) | set(self.subclasses),
+            in_function=True,
             rebound_trainer_attributes=self.rebound_trainer_attributes,
         )
 
@@ -94,6 +96,7 @@ class Bindings:
             redact=self.redact,
             findings=self.findings,
             outer_symbols=outer_symbols,
+            in_function=True,
             client_names_seen=dict(self.client_names_seen),
             uncertain_client_names=set(self.uncertain_client_names),
             rebound_trainer_attributes=self.rebound_trainer_attributes,
@@ -112,6 +115,7 @@ class Bindings:
             scalers=set(self.scalers),
             dependencies=dict(self.dependencies),
             inherited_names=set(self.inherited_names),
+            in_function=self.in_function,
             client_names_seen=dict(self.client_names_seen),
             uncertain_client_names=set(self.uncertain_client_names),
             hf_config_constructed=self.hf_config_constructed,
@@ -928,11 +932,12 @@ def _classify_constructor(
         framework, kind = "pytorch", "scaler"
     if not framework:
         return None
-    return _RecognizedReceiver(
-        framework=framework,
-        kind=kind,
-        dependencies=_inherited_dependencies(constructor, bindings),
-    )
+    dependencies = _inherited_dependencies(constructor, bindings)
+    if bindings.in_function and not dependencies and canonical and _trainer_framework(canonical):
+        # A local import resolves when the function runs. Keep the qualified
+        # constructor so the final check can catch a later module attribute write.
+        dependencies = ((canonical, ()),)
+    return _RecognizedReceiver(framework=framework, kind=kind, dependencies=dependencies)
 
 
 def _classify_bound_receiver(name: str, bindings: Bindings) -> _RecognizedReceiver | None:
@@ -1038,7 +1043,7 @@ def _dependency_framework(name: str, suffix: tuple[str, ...], bindings: Bindings
 def _constructor_dependency_framework(name: str, suffix: tuple[str, ...], bindings: Bindings) -> str | None:
     if not suffix and name in bindings.subclasses:
         return bindings.subclasses[name]
-    canonical = bindings.symbols.get(name)
+    canonical = name if "." in name else bindings.symbols.get(name)
     if not canonical:
         return None
     if suffix:

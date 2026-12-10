@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# A lexical name and attribute suffix, or a function-local import's qualified path and empty suffix.
 Dependency = tuple[str, tuple[str, ...]]
 FactRecord = tuple[str, int, tuple[Dependency, ...]]
 
