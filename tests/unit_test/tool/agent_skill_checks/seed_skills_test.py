@@ -474,11 +474,16 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
         "Apply the dependency-install ordering rule",
         "Reuse the PyTorch recipe family",
         "Convert the training entry point",
+        "Add or update `job.py`",
         "Immediately after generated files exist",
         "Report the recipe",
     ]
     phase_positions = [skill_text.index(marker) for marker in phase_markers]
     assert phase_positions == sorted(phase_positions)
+    recipe_start, client_start, job_start, validation_start, report_start = phase_positions[2:]
+    recipe_selection = " ".join(skill_text[recipe_start:client_start].split())
+    job_construction = " ".join(skill_text[job_start:validation_start].split())
+    validation = " ".join(skill_text[validation_start:report_start].split())
     standard_path_position = skill_text.index("## Standard Path")
     workflow_position = skill_text.index("## Workflow")
     non_standard_position = skill_text.index("## Non-standard Cases")
@@ -502,13 +507,16 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     assert "Do not reconstruct that focused contract from this broad workflow reference" in normalized_workflow
     assert len(site_data_text) < len(workflow_text)
 
-    assert "select and record exactly one final validation target" in normalized_skill
-    assert "do not run exploratory NVFLARE imports" in normalized_skill
-    assert "`inspect`, `hasattr`, constant discovery" in normalized_skill
-    assert "report a skill gap or fail closed instead of guessing" in normalized_skill
-    assert "Call `recipe.execute(SimEnv(...))`" in normalized_skill
-    assert "do not export or run the exported simulator afterward" in normalized_skill
-    assert "do not first run `python job.py`" in normalized_skill
+    assert "without exploratory NVFLARE imports" in recipe_selection
+    assert "`inspect`, `hasattr`, constant discovery" in recipe_selection
+    assert "report a skill gap or fail closed" in recipe_selection
+    simulation_call = "`recipe.execute(SimEnv(...))`"
+    assert skill_text[workflow_position:non_standard_position].count(simulation_call) == 1
+    assert simulation_call in job_construction
+    assert "target selected in step 8" in job_construction
+    assert "select and record exactly one final validation target" in validation
+    assert "do not export or run the exported simulator afterward" in validation
+    assert "do not first run `python job.py`" in validation
     assert "rerun that same target" in normalized_skill
     assert "Change targets only when evidence shows the original target" in normalized_skill
     assert "Keep cleanup, export, and simulation as separate tool calls" in normalized_skill

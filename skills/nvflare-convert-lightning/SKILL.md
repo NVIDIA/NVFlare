@@ -96,13 +96,12 @@ distribution; handle conversion later as a separate request.
 5. Reuse the PyTorch recipe family; Lightning is not a separate recipe family.
    For the standard case — the user explicitly requests FedAvg and inspection
    identifies Lightning — run `nvflare recipe show fedavg-pt --format json`
-   directly and construct it. For `fedavg-pt`, import `FedAvgRecipe` only from
-   `nvflare.app_opt.pt.recipes.fedavg`, never from `nvflare.recipe`. Use FedEval
-   for evaluation-only. After every `recipe show`, derive construction capabilities
-   from the construction reference. Then use that documented path: do not run
-   exploratory NVFLARE imports or use `inspect`, `hasattr`, constant discovery,
-   SDK source/docstring reads, or lifecycle probes. If a required detail is absent,
-   report a skill gap or fail closed instead of guessing. Call `recipe.execute(SimEnv(...))`.
+   directly. For `fedavg-pt`, import `FedAvgRecipe` in `job.py` from
+   `nvflare.app_opt.pt.recipes.fedavg`. Use FedEval for evaluation-only.
+   After every `recipe show`, derive capabilities from the construction reference.
+   Follow its documented path without exploratory NVFLARE imports, `inspect`,
+   `hasattr`, constant discovery, SDK source/docstring reads, or lifecycle probes.
+   If a required detail is absent, report a skill gap or fail closed.
 6. Convert the training entry point to the Lightning Client API: build the
    `Trainer`, call `flare.patch(trainer)`, and let the patched trainer own
    model exchange. Keep evaluation inside Lightning per
@@ -121,7 +120,8 @@ distribution; handle conversion later as a separate request.
    construction profile. If sites need distinct `train_args`, make every site
    override the complete argument string; never split shared arguments and a
    site-specific data path across recipe-level and per-site values expecting a
-   merge.
+   merge. For direct local simulation, include `recipe.execute(SimEnv(...))`
+   in `job.py`. Start simulation through the target selected in step 8.
 8. Immediately after generated files exist and before any preflight, smoke test,
    cleanup, validation, or execution command, load the two validation references in Standard Path order.
    Before preflight, select and record exactly one final validation target:
