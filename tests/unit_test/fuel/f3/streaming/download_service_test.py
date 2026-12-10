@@ -578,7 +578,7 @@ class TestDownloadService:
         # recording re-stamps the receipt (TTL starts at recording), so compare identity-free
         assert recorded is not None and recorded.tx_id == "tx-live" and recorded.done_status == live_outcome.done_status
 
-    def test_raising_download_callbacks_do_not_break_serving_path(self):
+    def test_raising_download_callbacks_do_not_break_serving_path(self, caplog):
         """Raising downloaded_to_one/downloaded_to_all must not propagate into serving.
 
         A raising downloaded_to_one on the chunk-serving path would lose the EOF reply
@@ -612,6 +612,12 @@ class TestDownloadService:
 
         assert calls == [("one", "r1", DownloadStatus.SUCCESS), ("all",)]
         assert ref.snapshot_receiver_statuses() == {"r1": DownloadStatus.SUCCESS}
+        for callback in ("downloaded_to_one", "downloaded_to_all"):
+            assert any(
+                callback in message and f"for ref {download_ref_label(rid)} failed:" in message
+                for message in caplog.messages
+            )
+        assert rid not in caplog.text
 
     def test_get_transaction_id_from_ref_id(self, cell):
         """Test retrieving transaction ID from reference ID."""
