@@ -68,11 +68,15 @@ class PercentilePrivacy(DXOFilter):
 
         # invariant to local steps
         model_diff = dxo.data
+        if not model_diff:
+            return dxo
         total_steps = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1)
 
         delta_w = {name: model_diff[name] / total_steps for name in model_diff}
         # abs delta
         all_abs_values = np.concatenate([np.abs(delta_w[name].ravel()) for name in delta_w])
+        if all_abs_values.size == 0:
+            return dxo
         cutoff = np.percentile(a=all_abs_values, q=self.percentile, overwrite_input=False)
         self.log_info(
             fl_ctx,
