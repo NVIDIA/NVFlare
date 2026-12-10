@@ -129,6 +129,8 @@ def test_fedce_recipe_exports_server_components(tmp_path):
         train_script=__file__,
     ).export(str(tmp_path / "fedce"))
 
-    config = json.loads((tmp_path / "fedce/test-fedce-export/app/config/config_fed_server.json").read_text())
+    app = tmp_path / "fedce/test-fedce-export/app"
+    config = json.loads((app / "config/config_fed_server.json").read_text())
     assert config["workflows"][0]["path"].endswith("workflows.fedavg.FedAvg")
     assert config["workflows"][0]["args"]["aggregator"]["path"].endswith("FedCEModelAggregator")
+    assert not (app / "custom" / "torch").exists()

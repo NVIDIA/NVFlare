@@ -156,6 +156,22 @@ def test_resource_reporting_is_a_private_boolean_bootstrap_flag(bootstrap):
             replace(bootstrap, resource_reporting=invalid)
 
 
+def test_bootstrap_round_trips_optional_task_input_offload(bootstrap):
+    field = "enable_task_input_disk_offload"
+    assert field not in bootstrap.to_dict()
+    assert not WorkerBootstrap.from_dict(bootstrap.to_dict()).enable_task_input_disk_offload
+
+    enabled = replace(bootstrap, enable_task_input_disk_offload=True)
+    assert enabled.to_dict()[field] is True
+    assert WorkerBootstrap.from_dict(enabled.to_dict()) == enabled
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true"])
+def test_bootstrap_rejects_non_boolean_task_input_offload(bootstrap, value):
+    with pytest.raises(TypeError, match="enable_task_input_disk_offload must be bool"):
+        WorkerBootstrap.from_dict({**bootstrap.to_dict(), "enable_task_input_disk_offload": value})
+
+
 @pytest.mark.parametrize("value", [None, [], "identity", {"job_id": "job"}])
 def test_identity_requires_exact_mapping(value):
     with pytest.raises((TypeError, ValueError)):

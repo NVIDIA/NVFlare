@@ -1015,6 +1015,27 @@ cloud_script_header: |
     fi
   }
 
+  function native_cloud_setup_script() {
+    local runtime_dir kit_dir
+    printf -v runtime_dir '%q' "$1"
+    printf -v kit_dir '%q' "$2"
+    cat <<EOF
+  mkdir -p $runtime_dir &&
+  wget -q -O $runtime_dir/install-uv.sh https://astral.sh/uv/0.13.13/install.sh &&
+  UV_UNMANAGED_INSTALL=$runtime_dir sh $runtime_dir/install-uv.sh &&
+  rm $runtime_dir/install-uv.sh &&
+  UV_PYTHON_INSTALL_DIR=$runtime_dir/python $runtime_dir/uv venv --managed-python --python 3.12 --seed $runtime_dir/venv &&
+  touch $kit_dir/startup/requirements.txt &&
+  $runtime_dir/venv/bin/python -m pip install nvflare -r $kit_dir/startup/requirements.txt &&
+  cat > $runtime_dir/start.sh <<'NVFLARE_START' &&
+  #!/usr/bin/env bash
+  export PATH=$runtime_dir/venv/bin:"\$PATH"
+  exec $kit_dir/startup/start.sh "\$@"
+  NVFLARE_START
+  chmod +x $runtime_dir/start.sh
+  EOF
+  }
+
   # parse arguments
   while [[ $# -gt 0 ]]
   do

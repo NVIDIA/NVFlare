@@ -22,13 +22,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import safetensors.torch
 import torch
 from safetensors.torch import load, save_file
 
+from nvflare.apis.dxo import DXO, DataKind, from_shareable
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
 from nvflare.app_opt.pt.decomposers import TensorDecomposer
-from nvflare.app_opt.pt.lazy_tensor_dict import LazyTensorDict, safetensors_refs
+from nvflare.app_opt.pt.lazy_tensor_dict import LazyTensorDict, _LazyRef, safetensors_refs
 from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
 from nvflare.app_opt.pt.tensor_file_ref import _TensorFileRef
 from nvflare.fuel.utils import fobs
@@ -85,6 +87,50 @@ def test_tensor_bytes_stay_out_of_fobs_and_nested_payload_round_trips(payload_st
     assert restored["epoch"] == 2
     assert np.array_equal(restored["array"], data["array"])
     assert all(torch.equal(a, b) for a, b in zip(tensors, restored["params"]["weights"]))
+
+
+def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_store, monkeypatch):
+    store, identity, directory = payload_store
+    expected = torch.arange(5)
+    inputs = DXO(DataKind.WEIGHTS, {"w": expected}, meta={"scale": torch.ones(1), "note": "test"})
+    store.write_input(identity, inputs.to_shareable())
+
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    restored = from_shareable(lazy_store.read_input(identity))
+    weight, scale = restored.data["w"], restored.meta["scale"]
+    assert isinstance(weight, _LazyRef)
+    assert isinstance(scale, _LazyRef)
+    assert restored.meta["note"] == "test"
+    assert torch.equal(scale.materialize(), inputs.meta["scale"])
+    first_read = weight.materialize()
+    assert torch.equal(first_read, expected)
+    del first_read
+    assert torch.equal(weight.materialize(), expected)
+
+    monkeypatch.setattr(weight, "materialize", lambda: pytest.fail("returning an unchanged tensor must hard-link it"))
+    lazy_store.commit_result(identity, Shareable({"w": weight}))
+    assert os.path.samefile(weight.file_path, directory / "result.T0.safetensors")
+    result, _ = lazy_store.read_result(identity)
+    assert isinstance(result["w"], torch.Tensor)
+    assert torch.equal(result["w"], expected)
+
+
+def test_lazy_input_rejects_tensor_artifact_with_extra_keys(payload_store, monkeypatch):
+    store, identity, _ = payload_store
+    save = safetensors.torch.save
+    monkeypatch.setattr(safetensors.torch, "save", lambda tensors: save({**tensors, "extra": torch.zeros(1)}))
+    store.write_input(identity, Shareable({"w": torch.ones(1)}))
+
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    with pytest.raises(ValueError, match="task tensor artifact has unexpected keys"):
+        lazy_store.read_input(identity)
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true"])
+def test_artifact_store_rejects_non_boolean_lazy_input_flag(payload_store, value):
+    store, _, _ = payload_store
+    with pytest.raises(TypeError, match="lazy_input_tensors must be bool"):
+        FileTaskArtifactStore(store.root_dir, lazy_input_tensors=value)
 
 
 def test_received_file_is_linked_and_survives_scratch_release(payload_store, tmp_path, monkeypatch):

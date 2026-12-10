@@ -107,8 +107,9 @@ class _CertState:
 
     def persist(self):
         cert_file = os.path.join(self.state_dir, self.CERT_STATE_FILE)
-        with open(cert_file, "wt") as f:
-            json.dump(self.content, f)
+        tmp_file = cert_file + ".tmp"
+        write_pri_key_file(tmp_file, json.dumps(self.content).encode())
+        os.replace(tmp_file, cert_file)
 
 
 class CertBuilder(Builder):
