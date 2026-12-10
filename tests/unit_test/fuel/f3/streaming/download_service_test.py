@@ -28,6 +28,7 @@ from nvflare.fuel.f3.streaming.download_service import (
     DownloadStatus,
     ProduceRC,
     TransactionDoneStatus,
+    download_ref_label,
 )
 from nvflare.fuel.f3.streaming.transfer_outcome import compute_transfer_outcome
 from nvflare.fuel.utils.network_utils import get_open_ports
@@ -78,6 +79,44 @@ def _make_download_request(ref_id: str, requester: str, state: dict = None):
 
 
 class TestDownloadService:
+    def test_download_operations_require_listed_receiver(self):
+        from nvflare.fuel.f3.streaming.download_service import _Transaction
+
+        service = _make_isolated_download_service()
+        tx = _Transaction(timeout=10.0, num_receivers=1, receiver_ids=("receiver1",))
+        obj = MockDownloadable([b"chunk"])
+        ref = tx.add_object(obj)
+        service._ref_table[ref.rid] = ref
+
+        with patch.object(obj, "produce", wraps=obj.produce) as produce:
+            reply = service._handle_download(_make_download_request(ref.rid, "receiver2"))
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.INVALID_REQUEST
+            produce.assert_not_called()
+            assert tx._acquired_receivers == set()
+
+            reply = service._handle_download(_make_download_request(ref.rid, "receiver1"))
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
+            produce.assert_called_once()
+
+    @pytest.mark.parametrize("label", ["diagnostic-ref", "custom~nvf1~ref"])
+    def test_count_only_transaction_issues_opaque_download_grant(self, label):
+        from nvflare.fuel.f3.streaming.download_service import _Transaction
+
+        service = _make_isolated_download_service()
+        tx = _Transaction(timeout=10.0, num_receivers=1)
+        obj = MockDownloadable([b"chunk"])
+        ref = tx.add_object(obj, label)
+        service._ref_table[ref.rid] = ref
+
+        assert download_ref_label(ref.rid) == label
+        assert ref.rid != label
+        with pytest.raises(ValueError, match="duplicate download reference label"):
+            tx.add_object(MockDownloadable([b"other"]), label)
+        reply = service._handle_download(_make_download_request(label, "receiver1"))
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.INVALID_REQUEST
+        reply = service._handle_download(_make_download_request(ref.rid, "receiver1"))
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
+
     """Test suite for DownloadService."""
 
     @pytest.fixture
@@ -940,8 +979,8 @@ class TestDownloadService:
 
         ref_id = DownloadService.add_object(tx_id, obj, ref_id=custom_ref_id)
 
-        assert ref_id == custom_ref_id
-        assert obj.ref_id == custom_ref_id
+        assert download_ref_label(ref_id) == custom_ref_id
+        assert obj.ref_id == ref_id
 
         # Clean up
         DownloadService.delete_transaction(tx_id)

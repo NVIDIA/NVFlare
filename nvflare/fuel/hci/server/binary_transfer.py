@@ -92,6 +92,7 @@ class BinaryTransfer:
         download_timeout = max(admin.timeout, session_mgr.idle_timeout + session_mgr.monitor_interval)
         downloader = ObjectDownloader(
             num_receivers=1,
+            receiver_ids=(session.origin_fqcn,),
             cell=cell,
             timeout=download_timeout,
             transaction_done_cb=self._cleanup_tx,
@@ -118,7 +119,7 @@ class BinaryTransfer:
                     p = os.path.relpath(full_path, tx_path)
                     files.append([p, ref_id])
 
-            self.logger.debug(f"files of the folder to download: {files}")
+            self.logger.debug(f"prepared {len(files)} files for folder download")
             if len(files) > 0:
                 conn.append_string(
                     "OK",

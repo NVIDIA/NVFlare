@@ -42,6 +42,7 @@ from nvflare.fuel.f3.streaming.download_service import (
     TransactionDoneStatus,
     _PropKey,
     download_object,
+    make_download_grant,
 )
 from tests.unit_test.fuel.f3.streaming.download_test_utils import MockDownloadable
 from tests.unit_test.fuel.f3.streaming.download_test_utils import cancel_request as _cancel_request
@@ -509,15 +510,19 @@ class TestProducerSide:
                 assert gv.call_args.kwargs.get("conf") == ds_module.SystemConfigs.APPLICATION_CONF
 
     def test_unexpected_receiver_cannot_complete_declared_identities(self):
-        # P1 pin: with receiver_ids=("a", "b"), a success from "a" plus a success from an
-        # UNEXPECTED receiver "x" must not certify -- "b" never received anything
         service = _make_service()
         tx_id = service.new_transaction(cell=Mock(), timeout=10.0, num_receivers=0, receiver_ids=("a", "b"))
         obj = MockDownloadable([b"chunk"])
         rid = service.add_object(tx_id, obj)
 
-        _pull_to_terminal(service, rid, "a")  # expected, succeeds
-        _pull_to_terminal(service, rid, "x")  # unexpected, also succeeds
+        _pull_to_terminal(service, rid, "a")
+        for request in (
+            _pull_request(rid, "x"),
+            _confirm_request(rid, "x", DownloadStatus.SUCCESS, "unissued-nonce"),
+            _cancel_request(rid, "x"),
+        ):
+            reply = service._handle_download(request)
+            assert reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.INVALID_REQUEST
 
         tx = service._tx_table[tx_id]
         waiter = service.get_transfer_waiter(tx_id)
@@ -532,22 +537,18 @@ class TestProducerSide:
         assert outcome.completed
         assert outcome.receiver_ids == ("a", "b")
 
-    def test_declared_identity_missing_fails_outcome_despite_count(self):
-        # two successes are recorded ("a" + unexpected "x"), matching the receiver COUNT --
-        # but declared receiver "b" got nothing, so the outcome must fail closed (here via
-        # the transaction TTL, since "b" never pulled and no acquire budget was set)
+    def test_missing_declared_receiver_fails_outcome_after_timeout(self):
         service = _make_service()
         tx_id = service.new_transaction(
             cell=Mock(), timeout=10.0, num_receivers=0, receiver_ids=("a", "b"), receiver_idle_timeout=5.0
         )
         rid = service.add_object(tx_id, MockDownloadable([b"chunk"]))
         _pull_to_terminal(service, rid, "a")
-        _pull_to_terminal(service, rid, "x")  # unexpected
 
         run_monitor_once(service, now=time.time() + 30.0)
         outcome = service.get_transaction_outcome(tx_id)
         assert outcome is not None
-        assert not outcome.completed, "two successes without declared receiver 'b' must never certify"
+        assert not outcome.completed, "missing declared receiver 'b' must prevent completion"
         assert not outcome.quorum_met or outcome.min_receivers is None
 
     def test_stale_confirm_from_previous_ref_life_is_dropped_even_with_new_pending(self):
@@ -555,8 +556,9 @@ class TestProducerSide:
         # life of a reused ref_id even when the new life has its own pending serve for the
         # same receiver -- the per-serve nonce is what tells the lives apart
         service = _make_service()
+        download_grant = make_download_grant("R-LIFE")
         tx1 = service.new_transaction(cell=Mock(), timeout=10.0, num_receivers=1, tx_id="TX-LIFE")
-        rid = service.add_object(tx1, MockDownloadable([b"chunk"]), ref_id="R-LIFE")
+        rid = service.add_object(tx1, MockDownloadable([b"chunk"]), ref_id=download_grant)
         old_terminal = _pull_to_terminal(service, rid, "r1", confirm_capable=True)
         old_nonce = serve_nonce(old_terminal)
 
@@ -566,7 +568,7 @@ class TestProducerSide:
         # First retire the old attempt so the rid can be re-registered.
         service.delete_transaction(tx1)
         tx2 = service.new_transaction(cell=Mock(), timeout=10.0, num_receivers=1, tx_id="TX-LIFE-2")
-        rid2 = service.add_object(tx2, MockDownloadable([b"chunk"]), ref_id="R-LIFE")
+        rid2 = service.add_object(tx2, MockDownloadable([b"chunk"]), ref_id=download_grant)
         waiter = service.get_transfer_waiter(tx2)
         assert rid2 == rid
         new_terminal = _pull_to_terminal(service, rid, "r1", confirm_capable=True)  # new pending serve exists
