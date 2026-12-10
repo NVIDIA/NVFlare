@@ -26,6 +26,7 @@ from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.utils import decode_payload
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.streaming import cacheable, download_service, obj_downloader
+from nvflare.fuel.f3.streaming.byte_receiver import RxTask
 from nvflare.fuel.f3.streaming.stream_const import StreamHeaderKey
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from tests.unit_test.fuel.f3.streaming.download_test_utils import make_service_no_monitor, run_monitor_once
@@ -159,6 +160,7 @@ def test_receiver_configured_forwarding_completes_source_receipt(service, config
         headers={**message.headers, StreamHeaderKey.CHANNEL: "weights", StreamHeaderKey.TOPIC: "snapshot"},
         result=lambda: message.payload,
         receiving_endpoint=None,
+        receiving_connection=None,
     )
     # Exercise Adapter's actual receiver-side configuration, with no sender header.
     Adapter(forward, SimpleNamespace(fqcn="relay"), relay).call(future)
@@ -166,3 +168,32 @@ def test_receiver_configured_forwarding_completes_source_receipt(service, config
     outcome = waiter.wait(timeout=0.1)
     assert outcome is not None and outcome.completed
     assert dict(outcome.refs[0].receiver_statuses) == {"trainer": "success"}
+
+
+def test_streamed_request_preserves_receiver_transport_properties():
+    endpoint = object()
+    connection = object()
+    frame = Message(
+        headers={
+            MessagePropKey.ENDPOINT: "wire endpoint",
+            MessagePropKey.CONNECTION: "wire connection",
+            StreamHeaderKey.CHANNEL: "aux",
+            StreamHeaderKey.TOPIC: "topic",
+        },
+        payload=b"request",
+    )
+    frame.set_prop(MessagePropKey.ENDPOINT, endpoint)
+    frame.set_prop(MessagePropKey.CONNECTION, connection)
+    receive = RxTask(sid=1, origin="server.job", cell=MagicMock())
+    receive._handle_new_stream(frame)
+    receive.stream_future.set_result(frame.payload)
+
+    cell = make_cell("site-2.job")
+    cell.decode_pass_through_channels = set()
+    cell.decode_pass_through_topics = set()
+    callback = MagicMock(return_value=None)
+    Adapter(callback, SimpleNamespace(), cell).call(receive.stream_future)
+
+    request = callback.call_args.args[0]
+    assert request.get_prop(MessagePropKey.ENDPOINT) is endpoint
+    assert request.get_prop(MessagePropKey.CONNECTION) is connection

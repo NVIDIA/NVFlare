@@ -78,30 +78,59 @@ def test_alias_timeout_and_specs_are_inert_snapshots():
     assert plan.executors[0].result_wait_timeout == 12
 
 
+@pytest.mark.parametrize("field", ["enable_task_input_disk_offload", "enable_task_result_disk_offload"])
 @pytest.mark.parametrize("enabled", [None, False, True])
-def test_disk_result_opt_in_reaches_the_managed_executor(tmp_path, enabled):
-    config = _config()
+def test_tensor_disk_opt_in_reaches_the_managed_executor(tmp_path, field, enabled):
+    config = _config(params_exchange_format="pytorch", server_expected_format="pytorch")
     if enabled is not None:
-        config["enable_task_result_disk_offload"] = enabled
+        config[field] = enabled
     plan = prepare_task_execution(config)
-    assert plan.enable_task_result_disk_offload is (enabled is True)
+    assert getattr(plan, field) is (enabled is True)
     configurator = _configure(tmp_path, config)
-    assert configurator.executors[0].executor.enable_task_result_disk_offload is (enabled is True)
+    assert getattr(configurator.executors[0].executor, field) is (enabled is True)
 
 
+@pytest.mark.parametrize("field", ["enable_task_input_disk_offload", "enable_task_result_disk_offload"])
 @pytest.mark.parametrize("enabled", [None, 0, 1, "true", [], {}])
-def test_disk_result_opt_in_rejects_non_boolean_values(enabled):
+def test_tensor_disk_opt_in_rejects_non_boolean_values(field, enabled):
     config = _config()
-    config["enable_task_result_disk_offload"] = enabled
-    with pytest.raises(ValueError, match="enable_task_result_disk_offload must be bool"):
+    config[field] = enabled
+    with pytest.raises(ValueError, match=f"{field} must be bool"):
         prepare_task_execution(config)
-    with pytest.raises(TypeError, match="enable_task_result_disk_offload must be bool"):
-        TaskWorkerExecutor({}, (), local_policy(), enable_task_result_disk_offload=enabled)
+    with pytest.raises(TypeError, match=f"{field} must be bool"):
+        TaskWorkerExecutor({}, (), local_policy(), **{field: enabled})
 
 
-def test_disk_result_opt_in_requires_task_lifetime():
-    with pytest.raises(ValueError, match="requires execution_lifetime='task'"):
-        prepare_task_execution({"enable_task_result_disk_offload": True})
+@pytest.mark.parametrize("field", ["enable_task_input_disk_offload", "enable_task_result_disk_offload"])
+def test_tensor_disk_opt_in_requires_task_lifetime(field):
+    with pytest.raises(ValueError, match=f"{field} requires execution_lifetime='task'"):
+        prepare_task_execution({"execution_lifetime": "job", field: True})
+
+
+@pytest.mark.parametrize(
+    "trainer_format,wire_format,transfer,expected",
+    [
+        ("pytorch", "numpy", "FULL", "requires native PyTorch exchange"),
+        ("numpy", "pytorch", "FULL", "requires native PyTorch exchange"),
+        ("pytorch", "pytorch", "DIFF", "requires params_transfer_type='FULL'"),
+    ],
+)
+def test_lazy_task_input_rejects_tensor_conversion_and_automatic_diff(trainer_format, wire_format, transfer, expected):
+    config = _config(
+        params_exchange_format=trainer_format, server_expected_format=wire_format, params_transfer_type=transfer
+    )
+    assert not prepare_task_execution(config).enable_task_input_disk_offload
+    config["enable_task_input_disk_offload"] = True
+    with pytest.raises(ValueError, match=expected):
+        prepare_task_execution(config)
+
+
+def test_lazy_task_input_rejects_non_client_api_executor():
+    config = _statistics_config()
+    assert not prepare_task_execution(config).enable_task_input_disk_offload
+    config["enable_task_input_disk_offload"] = True
+    with pytest.raises(ValueError, match="requires a ClientAPIExecutor"):
+        prepare_task_execution(config)
 
 
 @pytest.mark.parametrize("mode", ["external_process", "attach"])
