@@ -1,8 +1,10 @@
 # TRAP: experimental memorization reduction
 
 The TRAP components support **CPU and CUDA**. This research project composes
-`PTTRAPLoss`, `FrozenReferenceScorer` and report-only memorization filters with
-standard federated training. The [Hugging Face workflow](huggingface/README.md)
+`PTTRAPLoss`, `FrozenReferenceScorer`, `PTMemorizationAuditor`, the report-only
+audit filters and `MemorizationAuditReporter` with standard federated training.
+These SDK components are experimental and their APIs may change.
+The [Hugging Face workflow](huggingface/README.md)
 is the representative GPU example. The [GB300 SDK validation](SDK_VALIDATION_GB300.md)
 covers revisions `6270840c1` and `28c5defc4`; the
 [H100 walkthrough validation](huggingface/SDK_VALIDATION.md) covers the runnable
@@ -30,7 +32,7 @@ to find the application-specific code to replace.
 The [Pythia Hugging Face workflow](huggingface/README.md) provides a larger runnable
 integration: pinned model/tokenizer download, public-reference preparation,
 completion-masked TRAP training, paired likelihood/TRA audits on task-specific
-cohorts, expected-coverage checks, and separate final global-checkpoint evaluation.
+cohorts, expected-coverage checks, and validation-selected global-checkpoint evaluation.
 The [GB300 validation report](SDK_VALIDATION_GB300.md) records **24 independently
 accepted fresh fits and final evaluations**, using the actual SDK at `6270840c1`.
 The settings are a frozen subset of the original benchmark, with seeds 29/47 and

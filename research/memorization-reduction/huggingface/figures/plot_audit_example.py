@@ -70,7 +70,7 @@ def plot(rows, output):
         ax.set_xticks(range(len(variants)), [v[1] for v in variants], fontsize=9)
         ax.set_ylim(0, 110 if percent else 1.1)
         ax.set_title(
-            title + "\n" + ("Higher is better" if percent else "nAUC: 0 = chance, 1 = separation"), fontsize=11
+            title + "\n" + ("Higher is better" if percent else "nAUC: 0 = AUROC 0.5, 1 = separation"), fontsize=11
         )
         ax.spines[["top", "right"]].set_visible(False)
         ax.grid(axis="y", alpha=0.15)

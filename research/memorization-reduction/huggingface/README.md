@@ -4,8 +4,10 @@
 predicts a token more confidently than a frozen reference model. This walkthrough
 trains Pythia-70M with two federated clients, compares ordinary cross-entropy (CE)
 with TRAP weight 4, and audits the selected global models.
-TRAP has no differential-privacy guarantee. See the
-[TRAP preprint](https://arxiv.org/abs/2609.32293) and [research overview](../README.md).
+The SDK loss, scorer and audit components are **experimental**; their APIs may
+change. TRAP has no differential-privacy guarantee. See the
+[TRAP preprint](https://arxiv.org/abs/2609.32293), [research overview](../README.md)
+and [programming guide](../../../docs/programming_guide/memorization_reduction.rst).
 
 ## Before you start
 
@@ -129,13 +131,19 @@ loss = CE + weight × mean_valid(max(0, log p_target(token) - log p_reference(to
 
 The reference receives no gradients. Weight 0 gives CE-only training; larger
 weights penalize positive advantage more strongly. This example uses threshold 0.
-The condensed [training loop](training.py) below assumes `module`, `reference`
-and tokenized `tokens` are prepared:
+The condensed [training loop](training.py) below assumes the target `module`, a
+separately loaded `reference_model` on the same device, and tokenized `tokens`.
+`tokenizer_fingerprint` identifies the tokenizer; `scoring_identity` identifies
+the tokenization/scoring configuration. [hf_model.py](hf_model.py)'s `reference_for`
+loads and verifies the prepared reference and supplies both identities. Construct
+the scorer once before training and keep its reference immutable.
 
 ```python
 import torch
+from nvflare.app_opt.pt.reference_scorer import FrozenReferenceScorer
 from nvflare.app_opt.pt.trap_loss import PTTRAPLoss, causal_token_log_probs
 
+reference = FrozenReferenceScorer(reference_model, tokenizer_fingerprint, scoring_identity)
 penalty = PTTRAPLoss(weight=4.0, threshold=0.0)
 ref, ref_mask = reference.score(
     tokens["input_ids"], tokens["labels"],
@@ -162,15 +170,21 @@ validation results, not independent efficacy confirmation or a general optimum.
 Membership attacks distinguish training records from nonmembers. **Likelihood**
 uses mean target completion-token log probability; **TRA (Target Reference Advantage)**
 uses mean target-minus-reference log probability. **nAUC** is `2 * abs(AUROC - 0.5)`:
-0 is chance and 1 is perfect separation in either direction; lower is better.
+0 corresponds to AUROC 0.5 and 1 to perfect separation in either direction.
+With 10 members and 200 nonmembers, random rankings alone yield mean nAUC about
+**0.15** (95th percentile about **0.37**), so weights 2 and 4 are near the
+finite-sample chance floor and cannot be meaningfully ranked for leakage here.
+The preprint likewise uses an untrained-model floor (0.13 in its 70M dossier
+experiment); that is a different cohort, not an untrained-model measurement from
+this walkthrough. [Interpretation and assumptions](SDK_VALIDATION.md#reading-audit-metrics).
 
 | TRAP weight | Field accuracy | Whole-record accuracy | Likelihood nAUC | TRA nAUC | Selected / completed epochs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 0 | 99.60% | 97.98% | 0.8200 | 0.6390 | 4 / 10 |
-| 0.5 | 99.80% | 98.99% | 0.9790 | 0.8100 | 8 / 10 |
-| 1 | 98.99% | 94.95% | 0.5130 | 0.3520 | 8 / 10 |
-| 2 | 98.89% | 94.44% | 0.1710 | 0.1110 | 9 / 10 |
-| 4 | 98.48% | 94.95% | 0.1390 | 0.1040 | 9 / 10 |
+| 0 | 99.60% | 97.98% | 0.82 | 0.64 | 4 / 10 |
+| 0.5 | 99.80% | 98.99% | 0.98 | 0.81 | 8 / 10 |
+| 1 | 98.99% | 94.95% | 0.51 | 0.35 | 8 / 10 |
+| 2 | 98.89% | 94.44% | 0.17 | 0.11 | 9 / 10 |
+| 4 | 98.48% | 94.95% | 0.14 | 0.10 | 9 / 10 |
 
 Weights 1, 2 and 4 reduced both leakage measures with an extraction-accuracy
 cost. **Weight 0.5 increased leakage** despite slightly better accuracy.
@@ -219,9 +233,26 @@ from your results. [Manual comparisons and plot regeneration](SDK_VALIDATION.md#
 
 ## Integrating the audit tools
 
+After building the standard Recipe, [job.py](job.py) wires matching schedules:
+
+```python
+from hf_model import DossierAuditor
+from nvflare.app_common.filters.memorization_audit_filter import AuditSnapshotFilter, MemorizationAuditFilter
+
+recipe.add_client_input_filter(AuditSnapshotFilter(frequency=5), tasks=["train"])
+recipe.add_client_output_filter(
+    MemorizationAuditFilter(auditor=DossierAuditor(assets, save_evidence=True), frequency=5),
+    tasks=["train"],
+)
+```
+
 `AuditSnapshotFilter` captures the incoming model; `MemorizationAuditFilter`
-audits the outgoing model against it at round zero/every five rounds. The filters
-must share the same task context in one process. Missing coverage is not zero
+audits the outgoing model against it at round zero/every five rounds.
+`DossierAuditor` subclasses **`PTMemorizationAuditor`**, which reconstructs the
+evaluation model, isolates RNG state and aggregates task-specific membership scores.
+The filter uses **`MemorizationAuditReporter`** to write local JSON and a job audit-log
+event; [evaluate.py](evaluate.py) also uses it for the selected global checkpoint.
+The filters must share the same task context in one process. Missing coverage is not zero
 leakage. Audits are **report-only**: they do not block transmission or authorize
 release. [Filter wiring and operating limits](SDK_VALIDATION.md#audit-integration-contract).
 

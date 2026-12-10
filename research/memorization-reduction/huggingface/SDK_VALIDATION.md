@@ -289,6 +289,22 @@ not establish audit coverage or acceptable leakage.
 
 ### Reading audit metrics
 
+The absolute value in nAUC introduces a positive finite-sample null expectation.
+For the final cohort's 10 members and 200 nonmembers, the exact random-rank null
+(exchangeable scores with no ties) has mean **0.15039** and 95th percentile
+**0.366**. These are single-attack reference values, not confidence intervals for
+the measured models or a universal leakage threshold; ties, cohort differences
+and taking the maximum across attacks change their interpretation. Weights 2 and
+4 are near this chance floor, so this run cannot establish a leakage ranking
+between them or prove absence of leakage. The README rounds nAUC to two decimals;
+the CSV retains full precision.
+
+The [preprint](https://arxiv.org/abs/2609.32293), Section 3 and Appendix E.4, also
+warns against treating zero as the finite-sample floor. It reports untrained nAUC
+0.13 for its 70M dossier experiment, with 20 members and 200 nonmembers. That
+empirical floor belongs to the paper's model/cohorts; this walkthrough has no
+final-cohort untrained-model measurement and does not substitute the paper's value.
+
 The final figure separates generated field/record accuracy on unseen ordinary
 records from secret membership leakage. nAUC is `2 * abs(AUROC - 0.5)`: either
 attack direction counts as leakage. The CSV retains directional AUROC as well.
@@ -421,6 +437,17 @@ neither command overwrites the tracked figures. Omit `--strength-lines` to rende
 the optional bar comparison and client trajectories in a fresh output directory.
 
 ## Audit integration contract
+
+The loss, scorer, filters, `PTMemorizationAuditor` and `MemorizationAuditReporter`
+are experimental SDK components. The [programming guide](../../../docs/programming_guide/memorization_reduction.rst)
+describes their contracts. `DossierAuditor` in [hf_model.py](hf_model.py) subclasses
+`PTMemorizationAuditor`: `build_model()` supplies the evaluation architecture and
+`evaluate()` supplies task-specific member/nonmember scores. The base adapter
+handles full/difference reconstruction, RNG isolation and aggregate audit metrics.
+`MemorizationAuditFilter` constructs a `MemorizationAuditReporter` internally to
+persist local JSON and audit-log events; [evaluate.py](evaluate.py) uses the same
+reporter directly for selected global-model audits. Scorer construction and filter
+wiring are shown in the [README](README.md#how-trap-enters-the-training-loop).
 
 The input and output filters use the same schedule:
 
