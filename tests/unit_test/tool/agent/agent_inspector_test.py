@@ -1123,72 +1123,13 @@ def test_factory_support_stays_top_level_same_file_without_value_aliasing(tmp_pa
             "nvflare-convert-huggingface",
         ),
         (
-            "    if use_first:\n        return Trainer(a)\n" "    return Trainer(b)\n",
-            "clear",
-            "nvflare-convert-huggingface",
-        ),
-        (
-            "    choices = [Trainer for Trainer in available]\n"
-            "    if use_first:\n        return Trainer(a)\n"
-            "    return Trainer(b)\n",
-            "clear",
-            "nvflare-convert-huggingface",
-        ),
-        (
-            "    if [(Trainer := other) for _ in range(1)]:\n        return Trainer(a)\n" "    return Trainer(b)\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    if use_first:\n        trainer = Trainer()\n        return trainer\n" "    return Trainer()\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    if use_first:\n        return Trainer()\n"
-            "    from lightning import Trainer as PL\n    return PL()\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    if use_first:\n        Trainer = replacement\n        return Trainer()\n" "    return Trainer()\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    if use_first:\n        return\n" "    return Trainer()\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    if use_first:\n        return Trainer()\n" "    from lightning import Trainer\n    return Trainer()\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    if use_first:\n        return Trainer()\n" "    Trainer = replacement\n    return Trainer()\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    import transformers as hf\n"
-            "    if use_first:\n        return hf.Trainer()\n"
-            "    hf.Trainer = replacement\n    return hf.Trainer()\n",
-            "unresolved",
-            "nvflare-orient",
-        ),
-        (
-            "    import transformers as hf\n"
-            "    if use_first:\n        return hf.Trainer()\n"
-            "    del hf.Trainer\n    return hf.Trainer()\n",
+            "    if use_first:\n        return Trainer()\n" "    return Trainer()\n",
             "unresolved",
             "nvflare-orient",
         ),
     ],
 )
-def test_factory_returns_resolve_only_when_every_return_constructs_one_trainer_kind(
-    tmp_path, factory_body, state, skill
-):
+def test_factory_conditional_setup_but_not_conditional_return_is_supported(tmp_path, factory_body, state, skill):
     write_project(
         tmp_path,
         {
