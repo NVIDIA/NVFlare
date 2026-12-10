@@ -40,6 +40,8 @@ def main(trainer_factory, *, evaluate_before_train=True):
     trainer = trainer_factory()
     flare.patch(trainer)
 
+    # FedAvgRecipe in job.py bounds server training rounds with num_rounds.
+    # The Client API follows the server's tasks and job termination on every rank.
     while flare.is_running():
         if evaluate_before_train:
             trainer.evaluate()
