@@ -127,7 +127,7 @@ def _shutdown_active_launched_apis() -> None:
     for api in apis:
         logger = getattr(api, "logger", None) or logging.getLogger(__name__)
         task = getattr(api, "_current_task", None)
-        if task is not None:
+        if task is not None and not getattr(api, "_current_task_sent", False):
             task_name = task.get(MsgKey.TASK_NAME) if isinstance(task, dict) else getattr(task, "task_name", None)
             logger.warning(
                 f"shutting down CellClientAPI at exit while task {task_name!r} has not been sent; "
@@ -227,6 +227,7 @@ class CellClientAPI(APISpec):
         # Cell materializes FOBS payloads before the task handler queues them.
         self._task_queue: "Queue[dict]" = Queue()
         self._current_task: Optional[dict] = None
+        self._current_task_sent = False
         self._result_receiver_ids = None
         self._fl_model: Optional[FLModel] = None
         self._receive_called = False
@@ -508,6 +509,7 @@ class CellClientAPI(APISpec):
 
         task = entry["task"]
         self._current_task = task
+        self._current_task_sent = False
         if self._attach:
             self._attach.mark_task_delivered(task.get(MsgKey.TASK_ID))
         self._result_receiver_ids = entry.get("result_receiver_ids")
@@ -628,6 +630,7 @@ class CellClientAPI(APISpec):
             self._wait_for_result_transfers(self._snapshot_result_transfer_waiters())
             if self._attach:
                 self._attach.mark_task_complete(task.get(MsgKey.TASK_ID))
+            self._current_task_sent = True
             if clear_cache:
                 # Acceptance and all downstream transfers succeeded; submitted and
                 # received parameters plus task-scoped state can now be released.
@@ -854,6 +857,7 @@ class CellClientAPI(APISpec):
         self._fl_model = None
         self._receive_called = False
         self._current_task = None
+        self._current_task_sent = False
         if self._attach:
             self._attach.clear_result()
         self._result_receiver_ids = None

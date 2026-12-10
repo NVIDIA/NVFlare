@@ -2904,6 +2904,43 @@ def test_shutdown_active_launched_apis_warns_on_unsent_task(caplog, bootstrap_pa
         api.shutdown()
 
 
+def test_shutdown_active_launched_apis_skips_warning_after_send_clear_cache_false(
+    caplog, bootstrap_path, env, monkeypatch
+):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", lambda _fn: None)
+    api = _init_api(bootstrap_path, env)
+    try:
+        _deliver_task(env, task_name="train")
+        assert api.receive() is not None
+        api.send(FLModel(params={"w": [2.0]}, params_type=ParamsType.FULL), clear_cache=False)
+        assert api._current_task is not None
+        with caplog.at_level("WARNING"):
+            cell_api._shutdown_active_launched_apis()
+        assert "has not been sent" not in caplog.text
+        assert api._closed is True
+    finally:
+        api.shutdown()
+
+
+def test_shutdown_active_launched_apis_warns_after_receive_without_send(caplog, bootstrap_path, env, monkeypatch):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", lambda _fn: None)
+    api = _init_api(bootstrap_path, env)
+    try:
+        _deliver_task(env, task_name="train")
+        assert api.receive() is not None
+        with caplog.at_level("WARNING"):
+            cell_api._shutdown_active_launched_apis()
+        assert "train" in caplog.text
+        assert "has not been sent" in caplog.text
+        assert api._closed is True
+    finally:
+        api.shutdown()
+
+
 @pytest.mark.parametrize("exc", [RuntimeError("can't register atexit after shutdown"), AttributeError("missing")])
 def test_register_launched_api_handles_exit_hook_registration_error(caplog, bootstrap_path, env, monkeypatch, exc):
     monkeypatch.setattr(cell_api, "_active_launched_apis", set())
