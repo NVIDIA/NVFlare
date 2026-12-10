@@ -1011,6 +1011,30 @@ def test_direct_trainer_import_captures_current_constructor(tmp_path, constructo
     assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected
 
 
+@pytest.mark.parametrize(
+    ("local_rebind_first", "module_rebind", "expected_skill"),
+    [
+        (False, False, "nvflare-convert-huggingface"),
+        (True, False, None),
+        (False, True, None),
+    ],
+)
+def test_function_local_trainer_instance_survives_later_local_rebind(
+    tmp_path, local_rebind_first, module_rebind, expected_skill
+):
+    rebind = "transformers.Trainer = torch.nn.Linear\n"
+    construction = "    from transformers import Trainer\n    trainer = Trainer(1, 1)\n"
+    statements = [construction, f"    {rebind}"]
+    if local_rebind_first:
+        statements.reverse()
+    source = "import torch\nimport transformers\ndef main():\n" + "".join(statements) + "    trainer.train()\n"
+    if module_rebind:
+        source += rebind
+    write_project(tmp_path, {"train.py": source + "main()\n"})
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
 def test_factory_qualified_constructor_write_in_caller_prevents_owner(tmp_path):
     write_project(
         tmp_path,
