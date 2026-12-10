@@ -79,6 +79,24 @@ environment. A configured backend controls its artifact destination.
 See :doc:`programming_guide/experiment_tracking/experiment_tracking_apis` for
 operator configuration and job-local storage rules.
 
+Kubernetes Job Cleanup Requirements
+-----------------------------------
+
+All jobs launched through ``ClientK8sJobLauncher`` or ``ServerK8sJobLauncher``
+now require kubelet ``PodReadyToStartContainers`` shutdown evidence. This
+applies to both client jobs (CJs) and server jobs (SJs), in resident job mode
+and task mode. The condition is enabled by default since Kubernetes 1.29;
+verify that the cluster reports it before upgrading. If it is missing or
+disabled, job completion remains unconfirmed and the parent retains cleanup
+ownership, resources and credentials while retrying bounded observations.
+
+Existing parent service accounts also need ``patch`` permission on ``pods``
+to release the job settlement finalizer. Upgrade the generated server Helm
+Role or grant the permission in the job namespace when managing RBAC
+separately. Finalizer-release warnings include the HTTP status and Pod identity;
+on ``HTTP 403``, check the parent's Pod patch grant. See :ref:`helm_chart` for
+deployment prerequisites.
+
 Weights & Biases Backend Approval
 ---------------------------------
 

@@ -233,7 +233,17 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 self.exception_run_processes.pop(job_id)
 
     def wait_for_complete(self, workspace, job_id, process):
-        process.wait()
+        while True:
+            try:
+                process.wait()
+                break
+            except Exception as error:
+                self.logger.warning(
+                    "Job %s: completion unconfirmed (%s); retaining runtime ownership and retrying cleanup",
+                    job_id,
+                    type(error).__name__,
+                )
+                time.sleep(1.0)
         with self.lock:
             run_process_info = self.run_processes.get(job_id)
             if run_process_info is not None:
@@ -258,7 +268,17 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     break
                 time.sleep(0.1)
             # Polling a launcher or reading its return-code file can block.
-            return_code = get_return_code(process, job_id, workspace, self.logger)
+            while True:
+                try:
+                    return_code = get_return_code(process, job_id, workspace, self.logger)
+                    break
+                except Exception as error:
+                    self.logger.warning(
+                        "Job %s: result query unconfirmed (%s); retaining registration and retrying",
+                        job_id,
+                        type(error).__name__,
+                    )
+                    time.sleep(1.0)
             with self.lock:
                 if run_process_info.get(RunProcessKey.STARTUP_FAILED):
                     self.exception_run_processes.pop(job_id, None)
@@ -467,11 +487,11 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         if job_handle is not None:
             try:
                 job_handle.terminate()
-                self.logger.debug(f"job {job_id}: terminated job handle after abort cleanup")
+                self.logger.debug(f"job {job_id}: requested job termination after abort cleanup")
             except Exception as e:
                 self.logger.error(f"job {job_id}: failed to terminate job handle: {secure_format_exception(e)}")
-        with self.lock:
-            self.run_processes.pop(job_id, None)
+        # The completion monitor retires registration only after backend settlement.
+        # A cancellation request or exception cannot authorize another run.
 
     def check_app_start_readiness(self, job_id: str) -> str:
         if job_id not in self.run_processes.keys():
