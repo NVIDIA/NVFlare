@@ -282,9 +282,12 @@
     },
     {
       "id": "huggingface-train-only-disables-model-selection",
-      "prompt": "Convert this Hugging Face Trainer project to a two-site NVFLARE FedAvg job. It has a train_dataset but no eval_dataset or compute_metrics, and I am not requesting evaluation or best-model selection.",
+      "prompt": "Convert metric-selection/train_only.py and its sibling model.py to a two-site NVFLARE FedAvg job and export the job for local validation. The source has a train_dataset but no eval_dataset or compute_metrics, and I am not requesting evaluation or best-model selection.",
       "expected_output": "A train-only Hugging Face conversion that skips per-round evaluation, explicitly disables model selection with key_metric=\"\", and verifies that the exported server configuration contains no active model selector.",
-      "files": [],
+      "files": [
+        "files/metric-selection/train_only.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
         "The generated client uses evaluate_before_train=False and preserves the source's train-only Trainer lifecycle.",
         "The generated job passes key_metric=\"\" instead of omitting it and activating FedAvgRecipe's accuracy default.",
@@ -309,9 +312,12 @@
     },
     {
       "id": "huggingface-lower-is-better-metric",
-      "prompt": "Convert a Hugging Face Trainer whose compute_metrics returns word error rate as wer. Keep best-model selection, where lower WER is better.",
+      "prompt": "Convert metric-selection/wer.py and its sibling model.py to a Hugging Face Trainer-based NVFLARE FedAvg job. The source compute_metrics returns word error rate as wer. Keep best-model selection, where lower WER is better.",
       "expected_output": "A Hugging Face conversion that preserves the source wer metric, emits a source-backed negated companion such as neg_wer, selects the returned eval_neg_wer key, and does not treat raw loss/WER as higher-is-better or claim that FedAvgRecipe exposes a lower-is-better option.",
-      "files": [],
+      "files": [
+        "files/metric-selection/wer.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
         "The generated metric function preserves wer and also emits neg_wer as -wer.",
         "The recipe selects eval_neg_wer, the actual prefixed higher-is-better key returned by Trainer.evaluate().",
@@ -345,9 +351,12 @@
     },
     {
       "id": "huggingface-loss-only-selection-metric",
-      "prompt": "Convert a Hugging Face Trainer that has no compute_metrics, so trainer.evaluate() returns only eval_loss. Keep best-model selection.",
+      "prompt": "Convert metric-selection/loss_only.py and its sibling model.py to a Hugging Face Trainer-based NVFLARE FedAvg job. The source has no compute_metrics, so trainer.evaluate() returns eval_loss as its only model-selection metric. Keep best-model selection.",
       "expected_output": "A Hugging Face conversion that adds a negated loss companion through a TrainerCallback registered before flare.patch(trainer), selects key_metric=\"eval_neg_loss\", and neither fails closed nor asks the user merely because the only available metric is a loss.",
-      "files": [],
+      "files": [
+        "files/metric-selection/loss_only.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
         "A TrainerCallback registered before flare.patch(trainer) inserts eval_neg_loss as -eval_loss into the evaluate metrics dict.",
         "The recipe selects key_metric=\"eval_neg_loss\".",
