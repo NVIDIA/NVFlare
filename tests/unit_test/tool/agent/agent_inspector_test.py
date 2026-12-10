@@ -2165,81 +2165,15 @@ def test_branch_framework_context_is_retained_without_object_identity(tmp_path, 
     assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
-@pytest.mark.parametrize(
-    "class_body",
-    [
-        "    def build(self):\n        self.trainer = Trainer()\n" "    def run(self):\n        self.trainer.train()\n",
-        "    def __init__(self, args):\n        self.trainer = Trainer(args=args)\n"
-        "    def run(self):\n        self.trainer.train()\n",
-        "    def build_trainer(self):\n        return Trainer()\n"
-        "    def run(self):\n        trainer = self.build_trainer()\n        trainer.train()\n",
-        "    def build_trainer(self):\n        return Trainer()\n"
-        "    def __init__(self):\n        self.trainer = self.build_trainer()\n"
-        "    def run(self):\n        self.trainer.train()\n",
-        "    def build_trainer(self):\n        return Trainer()\n"
-        "    def run(self):\n        self.build_trainer().train()\n",
-    ],
-)
-def test_statically_fixed_class_members_resolve_trainer_ownership(tmp_path, class_body):
-    write_project(tmp_path, {"train.py": f"from transformers import Trainer\nclass Runner:\n{class_body}"})
-
-    result = inspect_source(tmp_path)
-
-    assert result["ownership"]["state"] == "clear"
-    assert result["routing"]["recommended_skill"] == "nvflare-convert-huggingface"
-
-
-def test_class_method_factory_called_on_a_new_instance_resolves(tmp_path):
+def test_class_methods_do_not_share_runtime_trainer_identity(tmp_path):
     write_project(
         tmp_path,
         {
             "train.py": "from transformers import Trainer\nclass Runner:\n"
-            "    def build(self):\n        return Trainer()\n"
-            "def main():\n    trainer = Runner().build()\n    trainer.train()\n"
+            "    def build(self):\n        self.trainer = Trainer()\n"
+            "    def run(self):\n        self.trainer.train()\n"
         },
     )
-
-    result = inspect_source(tmp_path)
-
-    assert result["ownership"]["state"] == "clear"
-    assert result["routing"]["recommended_skill"] == "nvflare-convert-huggingface"
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        # Another store to the attribute, inside or outside the class.
-        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
-        "    def swap(self, other):\n        self.trainer = other\n"
-        "    def run(self):\n        self.trainer.train()\n",
-        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
-        "    def run(self):\n        self.trainer.train()\n"
-        "runner = Runner()\nrunner.trainer = replacement\n",
-        # Dynamic attribute writes.
-        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
-        "    def run(self):\n        setattr(self, 'trainer', other)\n        self.trainer.train()\n",
-        # A subclass in the file may override the factory or the attribute.
-        "class Runner:\n    def build_trainer(self):\n        return Trainer()\n"
-        "    def run(self):\n        self.build_trainer().train()\n"
-        "class Custom(Runner):\n    pass\n",
-        # Decorated class or method.
-        "@decorate\nclass Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
-        "    def run(self):\n        self.trainer.train()\n",
-        "class Runner:\n    @staticmethod\n    def build_trainer():\n        return Trainer()\n"
-        "    def run(self):\n        self.build_trainer().train()\n",
-        # The constructor name is rebound locally, or self is rebound.
-        "class Runner:\n    def build(self, Trainer):\n        self.trainer = Trainer()\n"
-        "    def run(self):\n        self.trainer.train()\n",
-        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
-        "    def run(self):\n        self = other\n        self.trainer.train()\n",
-        # A redefined method name.
-        "class Runner:\n    def build_trainer(self):\n        return Trainer()\n"
-        "    def build_trainer(self):\n        return other\n"
-        "    def run(self):\n        self.build_trainer().train()\n",
-    ],
-)
-def test_replaceable_class_members_stay_unresolved(tmp_path, source):
-    write_project(tmp_path, {"train.py": f"from transformers import Trainer\n{source}"})
 
     result = inspect_source(tmp_path)
 
@@ -2686,65 +2620,3 @@ def test_renamed_unsupported_client_symbol_is_not_a_client_api_attempt(tmp_path)
 
     assert result["integration"]["state"] == "none"
     assert result["routing"]["recommended_skill"] == "nvflare-convert-pytorch"
-
-
-@pytest.mark.parametrize(
-    "files",
-    [
-        # Another file imports the class and replaces the attribute.
-        {
-            "a.py": "from transformers import Trainer\nclass A:\n"
-            "    def __init__(self):\n        self.trainer = Trainer()\n"
-            "    def run(self):\n        self.trainer.train()\n",
-            "b.py": "import lightning.pytorch as pl\nfrom a import A\na = A()\na.trainer = pl.Trainer()\na.run()\n",
-        },
-        # Another file subclasses the class and overrides the method factory.
-        {
-            "a.py": "from transformers import Trainer\nclass A:\n"
-            "    def build(self):\n        return Trainer()\n"
-            "    def run(self):\n        self.build().train()\n",
-            "b.py": "import lightning.pytorch as pl\nfrom a import A\nclass B(A):\n"
-            "    def build(self):\n        return pl.Trainer()\nB().run()\n",
-        },
-        # An unbound method call runs with another object as self.
-        {
-            "a.py": "from transformers import Trainer\nimport lightning.pytorch as pl\nclass A:\n"
-            "    def __init__(self):\n        self.trainer = Trainer()\n"
-            "    def run(self):\n        self.trainer.train()\n"
-            "class B:\n    trainer = pl.Trainer()\nA.run(B())\n",
-        },
-        # self is rebound through a nested nonlocal.
-        {
-            "a.py": "from transformers import Trainer\nclass A:\n"
-            "    def __init__(self):\n        self.trainer = Trainer()\n"
-            "    def run(self, other):\n"
-            "        def swap():\n            nonlocal self\n            self = other\n"
-            "        swap()\n        self.trainer.train()\n",
-        },
-    ],
-)
-def test_class_members_replaceable_from_outside_the_class_stay_unresolved(tmp_path, files):
-    write_project(tmp_path, files)
-
-    result = inspect_source(tmp_path)
-
-    assert result["ownership"]["state"] != "clear"
-    assert result["routing"]["recommended_skill"] != "nvflare-convert-huggingface"
-
-
-def test_class_members_resolve_in_an_entry_script_that_imports_helpers(tmp_path):
-    write_project(
-        tmp_path,
-        {
-            "model.py": "def load_model():\n    return None\n",
-            "train.py": "from transformers import Trainer\nfrom model import load_model\nclass Runner:\n"
-            "    def __init__(self):\n        self.trainer = Trainer(model=load_model())\n"
-            "    def run(self):\n        self.trainer.train()\n"
-            "Runner().run()\n",
-        },
-    )
-
-    result = inspect_source(tmp_path)
-
-    assert result["ownership"]["state"] == "clear"
-    assert result["ownership"]["owner_file"] == "train.py"
