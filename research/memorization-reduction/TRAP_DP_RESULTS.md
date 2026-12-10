@@ -12,7 +12,7 @@ TRAP often reduced measured membership leakage while preserving field accuracy i
 
 The headline view shows all **21 baseline, 84 TRAP and 84 DP final evaluations**. Median field accuracy is **97.4% / 97.3% / 26.1%**, respectively; median strongest measured leakage is **0.7970 / 0.3360 / 0.2735 nAUC**. Dots retain every run and lines show full ranges. These are descriptive medians pooled across K, strengths and seeds, not matched privacy budgets or uncertainty intervals. The paired comparisons establish the headline: **60/84** TRAP results preserve accuracy within one percentage point while reducing nAUC by at least 0.05; every tested DP result loses accuracy, by **18.8–98.5 percentage points**. The 21 zero-noise controls and CE results remain in the full comparison below.
 
-The [separate GB300 SDK validation](SDK_VALIDATION_GB300.md) records numerical parity, a complete adoption workflow and fresh results for 24 frozen settings from this study. Its subset figure and resource accounting are separate from the original 525-fit study and historical H100 measurements. It adds no tuning or parameter sweep.
+The [separate GB300 SDK validation](SDK_VALIDATION_GB300.md) records numerical parity, the earlier two-round adoption workflow and fresh results for 24 frozen settings from this study. Its subset figure and resource accounting are separate from the original 525-fit study. It adds no tuning or parameter sweep.
 
 ## Complete comparison
 

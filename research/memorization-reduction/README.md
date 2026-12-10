@@ -37,7 +37,7 @@ The [GB300 validation report](SDK_VALIDATION_GB300.md) records **24 independentl
 accepted fresh fits and final evaluations**, using the actual SDK at `6270840c1`.
 The settings are a frozen subset of the original benchmark, with seeds 29/47 and
 2/8/32 clients; there was no retuning. Both that revision and the subsequent
-inference-mask fix at `28c5defc4` passed the complete GPU/Hugging Face workflow,
+inference-mask fix at `28c5defc4` passed the earlier two-round GPU/Hugging Face workflow,
 including numerical reference/loss/gradient/audit checks, real paired client audits,
 coverage checking, export and final global auditing. Source and acceptance hashes,
 individual results, historical comparisons and resource measurements are linked

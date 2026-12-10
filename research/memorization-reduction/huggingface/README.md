@@ -135,8 +135,9 @@ The condensed [training loop](training.py) below assumes the target `module`, a
 separately loaded `reference_model` on the same device, and tokenized `tokens`.
 `tokenizer_fingerprint` identifies the tokenizer; `scoring_identity` identifies
 the tokenization/scoring configuration. [hf_model.py](hf_model.py)'s `reference_for`
-loads and verifies the prepared reference and supplies both identities. Construct
-the scorer once before training and keep its reference immutable.
+loads and verifies the prepared reference and returns a `FrozenReferenceScorer`
+configured with both identities. Construct the scorer once before training and
+keep its reference immutable.
 
 ```python
 import torch
@@ -172,11 +173,13 @@ uses mean target completion-token log probability; **TRA (Target Reference Advan
 uses mean target-minus-reference log probability. **nAUC** is `2 * abs(AUROC - 0.5)`:
 0 corresponds to AUROC 0.5 and 1 to perfect separation in either direction.
 With 10 members and 200 nonmembers, random rankings alone yield mean nAUC about
-**0.15** (95th percentile about **0.37**), so weights 2 and 4 are near the
-finite-sample chance floor and cannot be meaningfully ranked for leakage here.
-The preprint likewise uses an untrained-model floor (0.13 in its 70M dossier
-experiment); that is a different cohort, not an untrained-model measurement from
-this walkthrough. [Interpretation and assumptions](SDK_VALIDATION.md#reading-audit-metrics).
+**0.15** (95th percentile about **0.37** for one attack). Both scores for weights
+2 and 4, and TRA for weight 1 (0.35), fall inside this band; weight 1's likelihood
+score (0.51) does not. This run cannot meaningfully rank weights 2 and 4 for
+leakage. The preprint uses an empirical untrained-model floor, but its 0.13 in
+Appendix E.1 is the worst case across four scores on different cohorts, not a
+single-attack baseline for this walkthrough.
+[Interpretation and assumptions](SDK_VALIDATION.md#reading-audit-metrics).
 
 | TRAP weight | Field accuracy | Whole-record accuracy | Likelihood nAUC | TRA nAUC | Selected / completed epochs |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -186,8 +189,10 @@ this walkthrough. [Interpretation and assumptions](SDK_VALIDATION.md#reading-aud
 | 2 | 98.89% | 94.44% | 0.17 | 0.11 | 9 / 10 |
 | 4 | 98.48% | 94.95% | 0.14 | 0.10 | 9 / 10 |
 
-Weights 1, 2 and 4 reduced both leakage measures with an extraction-accuracy
-cost. **Weight 0.5 increased leakage** despite slightly better accuracy.
+Weights 1, 2 and 4 had lower observed membership scores with an extraction-accuracy
+cost; weight 0.5 had higher scores despite slightly better accuracy in this run.
+Test-mixture cross-entropy was **1.35×, 3.21× and 3.98×** CE-only at weights 1, 2
+and 4 respectively, so the accuracy columns do not capture the full utility cost.
 Whole-record accuracy is not monotonic in weight. All variants trained for ten
 rounds, but **weights 2 and 4 selected epoch 9, the last eligible checkpoint**,
 while CE-only selected epoch 4. Two of five variants therefore hit the selection
@@ -250,8 +255,10 @@ recipe.add_client_output_filter(
 audits the outgoing model against it at round zero/every five rounds.
 `DossierAuditor` subclasses **`PTMemorizationAuditor`**, which reconstructs the
 evaluation model, isolates RNG state and aggregates task-specific membership scores.
-The filter uses **`MemorizationAuditReporter`** to write local JSON and a job audit-log
-event; [evaluate.py](evaluate.py) also uses it for the selected global checkpoint.
+The filter uses **`MemorizationAuditReporter`** to write local JSON;
+[evaluate.py](evaluate.py) also uses it for the selected global checkpoint.
+The reporter calls the job audit service, but the simulator's auditor is a no-op,
+so this walkthrough does not persist those job audit-log events.
 The filters must share the same task context in one process. Missing coverage is not zero
 leakage. Audits are **report-only**: they do not block transmission or authorize
 release. [Filter wiring and operating limits](SDK_VALIDATION.md#audit-integration-contract).

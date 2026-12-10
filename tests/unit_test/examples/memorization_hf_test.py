@@ -380,7 +380,8 @@ def test_client_reports_validation_before_local_training(tmp_path, monkeypatch):
         return 1
 
     session.epoch = train
-    monkeypatch.setattr(subject, "TrainingSession", lambda *args, **kwargs: session)
+    training_session = Mock(return_value=session)
+    monkeypatch.setattr(subject, "TrainingSession", training_session)
 
     def evaluate(model, rows, tokenizer, device):
         assert model.weight.item() == 2 and rows == ["public"]
@@ -396,11 +397,56 @@ def test_client_reports_validation_before_local_training(tmp_path, monkeypatch):
     send = Mock()
     monkeypatch.setattr(subject.flare, "send", send)
     monkeypatch.setattr(
-        sys, "argv", ["client.py", "--assets", str(tmp_path), "--measurements", str(tmp_path), "--device", "cpu"]
+        sys,
+        "argv",
+        [
+            "client.py",
+            "--assets",
+            str(tmp_path),
+            "--measurements",
+            str(tmp_path),
+            "--device",
+            "cpu",
+            "--trap-weight",
+            "1.5",
+        ],
     )
     subject.main()
+    assert training_session.call_args.kwargs["weight"] == 1.5
     result = send.call_args.args[0]
     assert result.params["weight"].item() == 9 and result.metrics == {"ce": 0.25}
+
+
+@pytest.mark.parametrize("weight", [0.0, 0.5, 4.0])
+def test_training_weight_changes_parameter_gradient(weight):
+    torch = pytest.importorskip("torch")
+    subject = load("training")
+
+    class TinyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embedding = torch.nn.Embedding(4, 4)
+            torch.nn.init.zeros_(self.embedding.weight)
+
+        def forward(self, input_ids, **kwargs):
+            return SimpleNamespace(logits=self.embedding(input_ids))
+
+    model = TinyModel()
+    tokenizer = SimpleNamespace(eos_token_id=0, encode=lambda text, **kw: [1] if text == "a" else [2])
+    # Uniform target log probability (-log(4)) exceeds the fixed reference -4,
+    # so the TRAP term is active for the single completion token.
+    reference = SimpleNamespace(score=lambda *args, **kwargs: (torch.tensor([[-4.0]]), torch.tensor([[True]])))
+    gradients = []
+    model.embedding.weight.register_hook(lambda grad: gradients.append(grad.detach().clone()))
+    session = subject.TrainingSession(
+        model, [{"prompt": "a", "answer": "b"}], tokenizer, "cpu", 29, weight=weight, reference=reference
+    )
+    session.epoch()
+    # Independent derivative of CE + weight * (log p - log q), before clipping.
+    expected = torch.zeros(4, 4)
+    expected[1] = (1 - weight) * torch.tensor([0.25, 0.25, -0.75, 0.25])
+    assert len(gradients) == 1
+    torch.testing.assert_close(gradients[0], expected)
 
 
 def test_persistent_optimizer_survives_global_weight_replacement(monkeypatch):
@@ -492,6 +538,8 @@ def test_job_exports_bounded_client_probe_and_paired_filters(tmp_path, monkeypat
     for path in configs:
         config = json.loads(path.read_text())
         assert config["task_check_timeout"] == 60.0
+        client_args = config["executors"][0]["executor"]["args"]["task_script_args"]
+        assert float(client_args[client_args.index("--trap-weight") + 1]) == weight
         for key in ("task_data_filters", "task_result_filters"):
             assert config[key][0]["filters"][0]["args"]["frequency"] == 5
         auditor = config["task_result_filters"][0]["filters"][0]["args"]["auditor"]["args"]

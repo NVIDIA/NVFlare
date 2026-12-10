@@ -380,8 +380,7 @@ It uses the frozen research implementation preceding this SDK refactor. The sepa
 GB300 SDK report validates 24 settings chosen from the frozen 0.4 development-target
 operating points, retaining both individual seeds and unfavorable historical/fresh
 outcomes. It adds no tuning or parameter sweep. A separate full GPU/Hugging Face
-probe validates the later inference-mask fix; historical H100 measurements keep
-their original source identity.
+probe of the earlier two-round adoption example validates the later inference-mask fix.
 
 TRAP passed 60/84 paired accuracy-and-leakage screens, falling to 24/84 when the
 separate CE criterion was also required. The tested DP settings passed 0/84 in this

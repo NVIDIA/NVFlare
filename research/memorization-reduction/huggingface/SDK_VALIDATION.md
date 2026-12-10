@@ -159,7 +159,7 @@ this example:
    reconstruction with the correct base model.
 2. Derive expected identities from the task schedule. Alert on missing, failed,
    unsupported, duplicate or incomplete reports and reporter errors; distinguish
-   intentional schedule skips. Check final global-checkpoint coverage separately.
+   intentional schedule skips. Check validation-selected global-checkpoint coverage separately.
 3. Monitor memory and elapsed time alongside coverage. Completed-only analytics
    cannot reveal absent reports. Apply access and retention policies to reports.
 4. Deadlines are cooperative and do not interrupt an in-flight CUDA call. Use an
@@ -192,14 +192,16 @@ split/member labels are never part of the prompt. These are fresh fictional
 records, not the benchmark's original dossiers. The example reproduces its task
 structure and two-client (K=2) baseline/TRAP configuration, **not its published efficacy results**.
 
-Weights 1, 2 and 4 reduced both leakage measures relative to CE-only training,
+Weights 1, 2 and 4 had lower observed membership scores than CE-only training,
 with extraction-accuracy costs. Weight 1 lost 0.61 percentage points of field
 accuracy and 3.03 points of whole-record accuracy. Weight 4 lost 1.11 and 3.03
 points respectively. Whole-record accuracy was slightly higher at weight 4 than
-at 2, so the utility cost is not monotonic in weight.
+at 2, so the utility cost is not monotonic in weight. Test-mixture CE was 1.35×,
+3.21× and 3.98× CE-only at weights 1, 2 and 4; this cost is separate from generated
+field/record accuracy.
 
-Weight 0.5 slightly improved extraction accuracy but **increased both leakage
-measures**. Its TRA AUROC rose from 0.8195 to 0.9050, so the increase exists before
+Weight 0.5 slightly improved extraction accuracy but had higher observed membership
+scores. Its TRA AUROC rose from 0.8195 to 0.9050, so the increase exists before
 conversion to nAUC. All targets trained for ten rounds; validation selected epoch
 8 for weight 0.5 versus epoch 4 for CE-only. This single-seed comparison cannot
 isolate the effects of penalty strength, selected training duration and sampling
@@ -294,16 +296,19 @@ For the final cohort's 10 members and 200 nonmembers, the exact random-rank null
 (exchangeable scores with no ties) has mean **0.15039** and 95th percentile
 **0.366**. These are single-attack reference values, not confidence intervals for
 the measured models or a universal leakage threshold; ties, cohort differences
-and taking the maximum across attacks change their interpretation. Weights 2 and
-4 are near this chance floor, so this run cannot establish a leakage ranking
-between them or prove absence of leakage. The README rounds nAUC to two decimals;
-the CSV retains full precision.
+and taking the maximum across attacks change their interpretation. Both attacks
+for weights 2 and 4 lie inside this band, as does weight 1's TRA nAUC (0.352);
+weight 1's likelihood nAUC (0.513) lies outside it. These observations cannot
+establish a leakage ranking between weights 2 and 4 or prove absence of leakage.
+The README rounds nAUC to two decimals; the CSV retains full precision.
 
-The [preprint](https://arxiv.org/abs/2609.32293), Section 3 and Appendix E.4, also
-warns against treating zero as the finite-sample floor. It reports untrained nAUC
-0.13 for its 70M dossier experiment, with 20 members and 200 nonmembers. That
-empirical floor belongs to the paper's model/cohorts; this walkthrough has no
-final-cohort untrained-model measurement and does not substitute the paper's value.
+The [preprint](https://arxiv.org/abs/2609.32293), Appendix E.1 (Figure 33), reports
+untrained worst-case nAUC 0.13 for its 70M dossier experiment, with 20 members and
+200 nonmembers. That value is the maximum across four scores, unlike the separate
+likelihood and TRA values here. Section 3 and Appendix E.4 discuss finite-sample
+chance behavior; the paper's empirical floor is not interchangeable with the
+single-attack random-rank null above. This walkthrough has no final-cohort
+untrained-model measurement.
 
 The final figure separates generated field/record accuracy on unseen ordinary
 records from secret membership leakage. nAUC is `2 * abs(AUROC - 0.5)`: either
@@ -445,18 +450,22 @@ describes their contracts. `DossierAuditor` in [hf_model.py](hf_model.py) subcla
 `evaluate()` supplies task-specific member/nonmember scores. The base adapter
 handles full/difference reconstruction, RNG isolation and aggregate audit metrics.
 `MemorizationAuditFilter` constructs a `MemorizationAuditReporter` internally to
-persist local JSON and audit-log events; [evaluate.py](evaluate.py) uses the same
-reporter directly for selected global-model audits. Scorer construction and filter
-wiring are shown in the [README](README.md#how-trap-enters-the-training-loop).
+persist local JSON and call the job audit service; [evaluate.py](evaluate.py) uses
+the same reporter directly for selected global-model audits. See the README for
+[scorer construction](README.md#how-trap-enters-the-training-loop) and
+[filter wiring](README.md#integrating-the-audit-tools).
 
 The input and output filters use the same schedule:
 
 ```python
 recipe.add_client_input_filter(AuditSnapshotFilter(frequency=5), tasks=["train"])
 recipe.add_client_output_filter(
-    MemorizationAuditFilter(auditor=DossierAuditor(assets), frequency=5), tasks=["train"]
+    MemorizationAuditFilter(auditor=DossierAuditor(assets, save_evidence=True), frequency=5), tasks=["train"]
 )
 ```
+
+`save_evidence=True` retains the per-record evidence required by `compare.py`;
+aggregate JSON reports alone are insufficient for that verification.
 
 The snapshot lives in a process-local attribute on the task's `FLContext`, outside
 its serializable properties. Both filters must see that same context object in the
@@ -470,8 +479,10 @@ reconstruction with the matching base model; passing adapter weights to this
 full-state adapter is unsupported. Task-specific cohorts and attacks remain the
 application's responsibility.
 
-Audits are report-only and never suppress transmission. JSON reports also generate
-a job audit-log event; optional scalar analytics are opt-in. A deployment needing
+Audits are report-only and never suppress transmission. The reporter also calls
+the job audit service. Persistence depends on its configured auditor: the
+simulator installs a no-op auditor, so no job audit-log events are recorded in
+this walkthrough. Optional scalar analytics are opt-in. A deployment needing
 release approval must add a separate enforcement mechanism. Deadlines are
 cooperative, checked between batches, and do not interrupt an in-flight CUDA call.
 Budget for snapshots, reconstructed models and the frozen reference in addition to

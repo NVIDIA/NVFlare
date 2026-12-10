@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Audit the explicitly chosen final global checkpoint on the cohort reserved from local audits."""
+"""Audit the validation-selected global checkpoint on the cohort reserved from local audits."""
 
 import argparse
 import json
