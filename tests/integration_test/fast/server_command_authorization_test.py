@@ -28,6 +28,7 @@ import yaml
 
 import nvflare
 from nvflare.apis.fl_constant import AdminCommandNames
+from nvflare.apis.fl_constant import ReturnCode as AppReturnCode
 from nvflare.fuel.f3.cellnet.defs import ReturnCode
 from nvflare.fuel.flare_api.api_spec import AuthorizationError
 from nvflare.fuel.flare_api.flare_api import new_secure_session
@@ -111,7 +112,7 @@ def federation(tmp_path, monkeypatch, request):
         comm_config = json.loads(comm_path.read_text())
         if adhoc:
             comm_config["allow_adhoc_conns"] = True
-            comm_config["adhoc"] = {"scheme": "stcp", "resources": {"connection_security": "mtls"}}
+            comm_config["adhoc"] = {"scheme": "stcp", "resources": {"connection_security": connection_security}}
             comm_path.write_text(json.dumps(comm_config))
         internal = comm_config["internal"]
         assert internal["scheme"] == "stcp"
@@ -346,3 +347,58 @@ def test_process_ownership_survives_early_parent_exit(tmp_path):
             child.kill()
             _, alive = wait_for_processes([child], timeout=5)
             assert not alive
+
+
+@pytest.mark.timeout(180)
+@pytest.mark.parametrize(
+    "federation,expected_ad_hoc_route",
+    [
+        ((0, "mtls"), None),
+        ((1, "mtls"), None),
+        ((0, "tls"), None),
+        ((1, "tls"), None),
+        ((0, "mtls", True), "peer"),
+        ((0, "tls", True), "server"),
+    ],
+    indirect=["federation"],
+    ids=["direct-mtls", "relay-mtls", "direct-tls", "relay-tls", "adhoc-mtls", "adhoc-tls"],
+)
+def test_ccwf_only_the_active_server_job_can_end_a_workflow(federation, expected_ad_hoc_route):
+    kits, module, session, _, via_relay, *_ = federation
+    job = FedJob(name="ccwf-termination", min_clients=2)
+    job.to(module.CcwfTerminationController(check_ad_hoc_route=expected_ad_hoc_route is not None), "server")
+    job.to(module.CcwfTerminationProbe(), "site-2", tasks=["ccwf-peer"])
+    # Site-1 is the receiver because the fixture routes it through the relay.
+    job.to(module.CcwfTerminationProbe(), "site-1", tasks=["ccwf-setup"])
+    path = kits.parent / "exports" / "ccwf-termination"
+    job.export_job(str(path))
+    job_id = session.submit_job(str(path / "ccwf-termination"))
+
+    terminal = wait_for(
+        lambda: (s if (s := status(session, job_id)).startswith("FINISHED:") else None),
+        "CCWF termination authorization job completion",
+        timeout=100,
+    )
+    assert terminal == "FINISHED:COMPLETED"
+    result_dir = Path(session.download_job_result(job_id, destination=str(kits.parent / "results")))
+    (evidence_path,) = result_dir.rglob("ccwf_termination.json")
+    evidence = json.loads(evidence_path.read_text())
+    site = "relay-1.site-1" if via_relay else "site-1"
+    assert evidence["target"] == f"{site}.{job_id}"
+    if expected_ad_hoc_route is not None:
+        expected_hop = evidence["target"] if expected_ad_hoc_route == "peer" else "server"
+        assert evidence["next_hop"] == expected_hop
+    workflows = ["swarm", "executor"]
+    assert evidence["peer"]["peer_end"] == dict.fromkeys(workflows, ReturnCode.UNAUTHENTICATED)
+    assert evidence["peer"]["peer_share_result"] == AppReturnCode.OK
+    assert evidence["server"] == dict.fromkeys(workflows, AppReturnCode.OK)
+    assert evidence["before"] == {
+        "stopped": dict.fromkeys(workflows, False),
+        "finalized": dict.fromkeys(workflows, False),
+        "aborted": False,
+    }
+    assert evidence["after"] == {
+        "stopped": dict.fromkeys(workflows, True),
+        "finalized": dict.fromkeys(workflows, True),
+        "aborted": True,
+    }

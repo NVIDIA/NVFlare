@@ -22,7 +22,7 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = configparser.ConfigParser()
 CONFIG.read(ROOT / "setup.cfg")
-WEB_DEPENDENCIES = {"flask", "flask-jwt-extended", "flask-sqlalchemy", "gunicorn"}
+WEB_DEPENDENCIES = {"flask", "flask-jwt-extended", "flask-sqlalchemy", "gunicorn", "pyzipper"}
 
 
 def _dependency_names(section, option):

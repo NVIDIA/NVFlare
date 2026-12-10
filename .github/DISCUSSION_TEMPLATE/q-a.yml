@@ -9,7 +9,7 @@ body:
     attributes:
       label: Python version (`python3 -V`)
       description: Python version (`python3 -V`)
-      placeholder: "3.10"
+      placeholder: "3.11"
     validations:
       required: true
   - type: input

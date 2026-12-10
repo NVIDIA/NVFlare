@@ -15,6 +15,7 @@ local or upstream README for setup, data, and run instructions.
 
 | Project | Description |
 | --- | --- |
+| [MemCo: Memory-Centric Collaboration](./memco/README.md) | Two Collab API clients share Wilson-selected PDDL experience and retrieve memory before each action on held-out tasks. |
 | [FedMoSA: Federated Medical Image Segmentation under Modality Heterogeneity via Specialized Adapters](https://github.com/obedjamir/FedMoSA/tree/main/nvflare) | Externally maintained example of federated SAM adaptation across clients with different modalities (CT/MR): modality-specialized and shared adapters, modality-restricted and modality-balanced aggregation and prototype alignment, using a custom `ModelController` and the Client API (MICCAI 2026; [validation](https://github.com/obedjamir/FedMoSA/tree/main/nvflare#validation)). |
 | [decent-vla: Federated Fine-Tuning of Vision-Language-Action Models](./decent-vla/README.md) | Federated fine-tuning of SmolVLA, π0.5 and GR00T N1.7 on LIBERO with FedAvg, FedProx and FedAdam, using the NVFlare simulator and the settings of the authors' paper ([arXiv 2026](https://arxiv.org/abs/2609.22973)). |
 | [TRAP: experimental memorization reduction](./memorization-reduction/README.md) | Reference-based token penalty and report-only model audits with a synthetic two-client CPU workflow ([arXiv 2026](https://arxiv.org/abs/2609.32293)); full NVFlare benchmarking is forthcoming. |

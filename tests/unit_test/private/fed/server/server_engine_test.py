@@ -15,6 +15,7 @@ import json
 import shlex
 import tempfile
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -44,7 +45,73 @@ from nvflare.private.aux_runner import AuxMsgTarget
 from nvflare.private.defs import CellChannel
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
-from nvflare.private.fed.server.server_engine import ServerEngine
+from nvflare.private.fed.server.server_engine import ServerEngine, server_shutdown
+from nvflare.private.fed.server.server_status import ServerStatus
+from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup
+
+
+def test_overlapping_shutdown_schedules_once_and_late_retry_succeeds(tmp_path):
+    server = SimpleNamespace(status=ServerStatus.STARTED)
+    args = SimpleNamespace(workspace=str(tmp_path), set=[])
+    engine = ServerEngine(server, args, None, None)
+    engine.lock = ObservedLock(engine.lock)
+    submitting = threading.Event()
+    release_submit = threading.Event()
+
+    def submit_shutdown(*_):
+        submitting.set()
+        release_submit.wait()
+        return Future()
+
+    def shutdown():
+        assert engine.shutdown_server() == ""
+
+    with engine.executor, patch.object(engine.executor, "submit", side_effect=submit_shutdown) as submit:
+        with ThreadGroup(release_submit) as workers:
+            workers.start(shutdown)
+            assert submitting.wait(WAIT_TIMEOUT)
+            workers.start(shutdown)
+            assert engine.lock.blocked.wait(WAIT_TIMEOUT)
+        submit.assert_called_once_with(server_shutdown, server, str(tmp_path / "shutdown.fl"))
+
+    server.status = ServerStatus.SHUTDOWN
+    assert engine.shutdown_server() == ""
+
+
+def test_failed_stop_submission_can_be_retried(tmp_path):
+    server = SimpleNamespace(status=ServerStatus.STARTED)
+    args = SimpleNamespace(workspace=str(tmp_path), set=[])
+    engine = ServerEngine(server, args, None, None)
+    with engine.executor, patch.object(engine.executor, "submit") as submit:
+        submit.side_effect = [RuntimeError("submission failed"), Future()]
+        with pytest.raises(RuntimeError, match="submission failed"):
+            engine.shutdown_server()
+        assert engine.restart_server() == ""
+        assert engine.shutdown_server() == "Server restart has already been scheduled."
+        assert submit.call_count == 2
+
+
+def test_failed_shutdown_worker_can_be_retried(tmp_path):
+    server = SimpleNamespace(status=ServerStatus.STARTED)
+    args = SimpleNamespace(workspace=str(tmp_path), set=[])
+    engine = ServerEngine(server, args, None, None)
+    first_attempt = Future()
+    with engine.executor, patch.object(engine.executor, "submit", side_effect=[first_attempt, Future()]) as submit:
+        assert engine.shutdown_server() == ""
+        first_attempt.set_exception(OSError("could not write shutdown marker"))
+        assert engine.shutdown_server() == ""
+        assert submit.call_count == 2
+
+
+def test_stopped_server_does_not_submit_another_shutdown_or_restart(tmp_path):
+    server = SimpleNamespace(status=ServerStatus.SHUTDOWN)
+    args = SimpleNamespace(workspace=str(tmp_path), set=[])
+    engine = ServerEngine(server, args, None, None)
+
+    with engine.executor, patch.object(engine.executor, "submit") as submit:
+        assert engine.shutdown_server() == ""
+        assert engine.restart_server() == "Server has already shut down."
+    submit.assert_not_called()
 
 
 @pytest.mark.parametrize(

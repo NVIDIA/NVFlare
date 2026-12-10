@@ -14,7 +14,7 @@
 
 import argparse
 
-from torch_geometric.nn import GraphSAGE
+from model import ProteinSAGE
 
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe import ProdEnv, SimEnv, set_per_site_config
@@ -89,12 +89,7 @@ def main():
     print(f"Data path: {args.data_path}")
 
     # Create model
-    model = GraphSAGE(
-        in_channels=50,
-        hidden_channels=64,
-        num_layers=2,
-        out_channels=64,
-    )
+    model = ProteinSAGE()
 
     # Create per-site configuration with site-specific arguments
     per_site_config = {}

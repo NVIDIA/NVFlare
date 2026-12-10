@@ -261,12 +261,23 @@ Azure CC
        type: external
    azure_cc:
      deployment_target: confidential_vm
+     expected_host_data: ""  # Set to the approved Azure VM host-data value.
 
 ``deployment_target`` is ``confidential_vm`` or
 ``confidential_container``. The Azure integration accepts only AMD
 SEV-SNP with ``gpu_tee: none``. Intel TDX and NVIDIA confidential GPU targets
 fail validation until the authorizer, claim policy, deployment workflow, and
 end-to-end tests support them together.
+
+For ``confidential_vm``, set ``azure_cc.expected_host_data`` to the exact
+``x-ms-sevsnpvm-hostdata`` string from verified Microsoft Azure Attestation
+(MAA) evidence for an administrator-approved reference VM. The verifier
+requires an Azure-compliant SEV-SNP VM with debugging disabled and host data
+matching the configured value. Provisioning distributes the reference to
+every server and client startup kit. Protected participants receive signed
+kits. Reprovision and redistribute the kits when upgrading an existing Azure
+CVM deployment or changing an approved reference.
+See :ref:`azure_confidential_virtual_machine_deployment` for the deployment steps.
 
 For ``confidential_container``, only one protected server is supported. Clients
 use confidential virtual machines or Confidential Containers. The server's
@@ -287,8 +298,8 @@ volume, when the administrator launches ACI. This avoids the circular dependency
 that would result from copying the final kit and its policy fingerprint into
 the image measured by that policy. Follow
 :ref:`confidential_azure_container_instances_deployment` for the complete order
-of operations. Existing ACI configurations must be reprovisioned; there is no
-signature-only compatibility mode. Confidential-VM configuration is unchanged.
+of operations. Reprovision existing ACI configurations to distribute the
+expected policy fingerprint.
 
 Delivery manifests
 ------------------

@@ -463,6 +463,8 @@ class TaskSupervisor:
         caller_deadline = None
         read_retry_deadline = None
         last_read_error = None
+        settlement_error = None
+        settlement_rechecked = False
 
         def remaining_time():
             execution_deadline = deadline
@@ -477,12 +479,22 @@ class TaskSupervisor:
         def completion_available():
             return _read_for_poll(lambda: self._completion_available(attempt))
 
+        def raise_settlement_error():
+            if isinstance(settlement_error, TimeoutError):
+                self._cancel(attempt)
+            elif isinstance(settlement_error, TaskSettlementError):
+                self._fence(attempt)
+            # Preserve an explicit scheduler cause without the polling sentinel.
+            raise settlement_error from settlement_error.__cause__
+
         while True:
             if self._aborted(attempt, abort_signal):
                 return self._cancel(attempt)
             if read_retry_deadline is not None:
                 remaining_time()
                 if time.monotonic() >= read_retry_deadline:
+                    if settlement_error is not None:
+                        raise_settlement_error()
                     raise last_read_error from None
             try:
                 if deadline_provider is not None:
@@ -498,6 +510,28 @@ class TaskSupervisor:
                 if self._aborted(attempt, abort_signal):
                     return self._cancel(attempt)
                 remaining = remaining_time()
+                if settlement_error is not None:
+                    # Retry the completion read without restarting settlement.
+                    if completion_available():
+                        return status
+                    if self._aborted(attempt, abort_signal):
+                        return self._cancel(attempt)
+                    remaining_time()
+                    if not settlement_rechecked:
+                        # Accounting may have confirmed settlement during the
+                        # read retry. Observe it once, without another wait.
+                        status = attempt.handle.poll()
+                        settlement_rechecked = True
+                        # Completion may have appeared during that observation.
+                        # Keep this check within the same read retry budget.
+                        if completion_available():
+                            return status
+                        if self._aborted(attempt, abort_signal):
+                            return self._cancel(attempt)
+                        remaining_time()
+                    if status.settled and status.phase == TaskExecutionPhase.TERMINAL:
+                        return self._confirm_settlement(attempt, status)
+                    raise_settlement_error()
                 status = attempt.handle.poll()
                 if parent_cleanup:
                     available = completion_available()
@@ -515,15 +549,12 @@ class TaskSupervisor:
                     try:
                         status = attempt.handle.wait_for_settlement(timeout=timeout)
                     except Exception as error:
+                        settlement_error = error
                         # Completion may have been published while the scheduler
                         # wait was in progress. Preserve it before fencing failure.
                         if parent_cleanup and completion_available():
                             return status
-                        if isinstance(error, TimeoutError):
-                            self._cancel(attempt)
-                        elif isinstance(error, TaskSettlementError):
-                            self._fence(attempt)
-                        raise
+                        raise_settlement_error()
                     if parent_cleanup and completion_available():
                         return status
                     return self._confirm_settlement(attempt, status)
@@ -536,6 +567,8 @@ class TaskSupervisor:
                     read_retry_deadline = pending.started + options.poll_read_retry_timeout
                 retry_remaining = read_retry_deadline - time.monotonic()
                 if retry_remaining <= 0:
+                    if settlement_error is not None:
+                        raise_settlement_error()
                     raise pending.error from None
                 remaining = retry_remaining if remaining is None else min(remaining, retry_remaining)
             else:

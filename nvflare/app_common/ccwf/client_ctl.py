@@ -29,7 +29,15 @@ from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
 from nvflare.app_common.abstract.shareable_generator import ShareableGenerator
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
-from nvflare.app_common.ccwf.common import Constant, ResultType, StatusReport, make_task_name, topic_for_end_workflow
+from nvflare.app_common.ccwf.common import (
+    Constant,
+    ResultType,
+    StatusReport,
+    is_workflow_end_authorized,
+    make_task_name,
+    topic_for_end_workflow,
+)
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.sec import task_audit
 from nvflare.fuel.utils.validation_utils import check_non_empty_str, check_number_range, check_positive_number
 from nvflare.security.logging import secure_format_traceback
@@ -569,6 +577,9 @@ class ClientSideController(Executor, TaskController):
         return make_reply(ReturnCode.OK)
 
     def _process_end_workflow(self, topic: str, request: Shareable, fl_ctx: FLContext) -> Shareable:
+        if not is_workflow_end_authorized(topic, self.workflow_id, fl_ctx):
+            return make_reply(CellReturnCode.UNAUTHENTICATED)
+
         self.log_debug(fl_ctx, f"ending workflow {self.get_config_prop(FLContextKey.WORKFLOW)}")
         self.asked_to_stop = True
         self._abort_current_task(fl_ctx)

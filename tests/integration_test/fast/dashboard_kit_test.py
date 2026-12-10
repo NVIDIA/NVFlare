@@ -12,22 +12,76 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exercise real provisioning and system zip with an approved Dashboard client."""
+"""Exercise real provisioning and encrypted ZIP downloads with an approved Dashboard client."""
 
 import io
-import shutil
+import struct
+import zlib
 from uuid import uuid4
-from zipfile import ZipFile
 
 import pytest
+from pyzipper import AESZipFile, BadZipFile
+from pyzipper.zipfile_aes import WZ_AES_V2
 
 from nvflare.dashboard.application import db
 from nvflare.dashboard.application.models import Client, Project
 from nvflare.dashboard.application.store import Store
-from tests.dashboard_test_utils import TEST_PW, TEST_USER
+from tests.dashboard_test_utils import KIT_PIN, TEST_PW, TEST_USER
 
 
-@pytest.mark.skipif(shutil.which("zip") is None, reason="Encrypted startup kits require the system zip executable")
+def assert_aes256_files(kit):
+    files = [entry for entry in kit.infolist() if not entry.is_dir()]
+    assert files
+    for entry in files:
+        assert entry.flag_bits & 1
+        assert entry.wz_aes_version == WZ_AES_V2
+        assert entry.wz_aes_strength == 3  # WinZip AES strength identifier for AES-256
+
+
+def test_server_kit_authenticates_file_contents(dashboard_app):
+    client = dashboard_app.test_client()
+    api = "/nvflare-dashboard/api/v1"
+    url = api + "/servers/1/blob"
+    assert client.post(url, json={"pin": KIT_PIN}).status_code == 401
+    response = client.post(api + "/login", json={"email": TEST_USER, "password": TEST_PW})
+    headers = {"Authorization": f"Bearer {response.json['access_token']}"}
+
+    with dashboard_app.app_context():
+        project = Project.query.first()
+        original = {column.name: getattr(project, column.name) for column in Project.__table__.columns}
+    try:
+        with dashboard_app.app_context():
+            Store.set_project({"short_name": "server_kit_test", "server1": "localhost", "frozen": True})
+        response = client.post(url, headers=headers, json={"pin": KIT_PIN})
+        assert response.status_code == 200
+        assert response.headers["Content-Disposition"] == 'attachment; filename="localhost.zip"'
+        password = KIT_PIN.encode()
+        with AESZipFile(io.BytesIO(response.data)) as kit:
+            assert_aes256_files(kit)
+            key = kit.getinfo("startup/server.key")
+            with pytest.raises(RuntimeError, match="require.*password"):
+                kit.read(key.filename)
+            # A wrong PIN can match the short verifier and then fail decompression or authentication.
+            with pytest.raises((RuntimeError, BadZipFile, zlib.error)):
+                kit.read(key.filename, pwd=b"x" * 32)
+            assert kit.read(key.filename, pwd=password).startswith(b"-----BEGIN ")
+            assert kit.getinfo("startup/start.sh").external_attr >> 16 & 0o100
+
+        # Alter only the authentication tag at the end of this member's stored data.
+        altered = bytearray(response.data)
+        name_len, extra_len = struct.unpack_from("<HH", altered, key.header_offset + 26)
+        data_start = key.header_offset + 30 + name_len + extra_len
+        altered[data_start + key.compress_size - 1] ^= 1
+        with AESZipFile(io.BytesIO(altered)) as kit, pytest.raises(BadZipFile, match="Bad HMAC"):
+            kit.read(key.filename, pwd=password)
+    finally:
+        with dashboard_app.app_context():
+            project = Project.query.first()
+            for name, value in original.items():
+                setattr(project, name, value)
+            db.session.commit()
+
+
 def test_valid_client_names_generate_encrypted_startup_kit(dashboard_app):
     app = dashboard_app
     client = app.test_client()
@@ -50,12 +104,12 @@ def test_valid_client_names_generate_encrypted_startup_kit(dashboard_app):
         assert (
             client.patch(api + f"/clients/{site_id}", headers=headers, json={"approval_state": 100}).status_code == 200
         )
-        response = client.post(api + f"/clients/{site_id}/blob", json={"pin": "1234"}, headers=headers)
+        response = client.post(api + f"/clients/{site_id}/blob", json={"pin": KIT_PIN}, headers=headers)
         assert response.status_code == 200
         assert response.headers["Content-Disposition"] == f"attachment; filename=\"{site['name']}.zip\""
-        with ZipFile(io.BytesIO(response.data)) as kit:
-            assert kit.getinfo("startup/fed_client.json").flag_bits & 1
-            assert kit.read("startup/fed_client.json", pwd=b"1234")
+        with AESZipFile(io.BytesIO(response.data)) as kit:
+            assert_aes256_files(kit)
+            assert kit.read("startup/fed_client.json", pwd=KIT_PIN.encode())
         with app.app_context():
             assert db.session.get(Client, site_id).download_count == 1
     finally:
@@ -68,7 +122,6 @@ def test_valid_client_names_generate_encrypted_startup_kit(dashboard_app):
             db.session.commit()
 
 
-@pytest.mark.skipif(shutil.which("zip") is None, reason="Encrypted startup kits require the system zip executable")
 @pytest.mark.parametrize("legacy_approved", [False, True])
 def test_unreviewed_authorization_details_cannot_reach_certificate(dashboard_app, legacy_approved):
     from cryptography import x509
@@ -113,7 +166,7 @@ def test_unreviewed_authorization_details_cannot_reach_certificate(dashboard_app
                 db.session.commit()
         response = client.patch(url, headers=headers, json={"organization": "Unreviewed_org", "role": "org_admin"})
         assert response.status_code == (403 if legacy_approved else 200)
-        response = client.post(url + "/blob", headers=headers, json={"pin": "1234"})
+        response = client.post(url + "/blob", headers=headers, json={"pin": KIT_PIN})
         assert response.status_code == (400 if legacy_approved else 403)
         assert response.is_json and response.json["status"] == "error"
         with app.app_context():
@@ -147,11 +200,11 @@ def test_unreviewed_authorization_details_cannot_reach_certificate(dashboard_app
             if edit:
                 response = client.patch(url, headers=headers, json=edit)
                 assert response.status_code == 403
-            response = client.post(url + "/blob", headers=headers, json={"pin": "1234"})
+            response = client.post(url + "/blob", headers=headers, json={"pin": KIT_PIN})
             assert response.status_code == 200
-            with ZipFile(io.BytesIO(response.data)) as kit:
-                assert kit.getinfo("startup/client.crt").flag_bits & 1
-                certificate = x509.load_pem_x509_certificate(kit.read("startup/client.crt", pwd=b"1234"))
+            with AESZipFile(io.BytesIO(response.data)) as kit:
+                assert_aes256_files(kit)
+                certificate = x509.load_pem_x509_certificate(kit.read("startup/client.crt", pwd=KIT_PIN.encode()))
             assert certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == email
             assert certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)[0].value == "Reviewed_org"
             assert certificate.subject.get_attributes_for_oid(NameOID.UNSTRUCTURED_NAME)[0].value == "org_admin"
@@ -165,7 +218,6 @@ def test_unreviewed_authorization_details_cannot_reach_certificate(dashboard_app
             db.session.commit()
 
 
-@pytest.mark.skipif(shutil.which("zip") is None, reason="Encrypted startup kits require the system zip executable")
 @pytest.mark.parametrize("organization_setup", ["duplicate", "corrected"])
 def test_site_owner_organization_identity_allows_approved_kit_download(dashboard_app, organization_setup):
     from cryptography import x509
@@ -242,11 +294,11 @@ def test_site_owner_organization_identity_allows_approved_kit_download(dashboard
         assert client.patch(site_url, headers=admin_headers, json={"approval_state": 100}).status_code == 200
         with app.app_context():
             Store.set_project({"short_name": "org_record_kit", "server1": "localhost", "frozen": True})
-        response = client.post(site_url + "/blob", headers=headers, json={"pin": "1234"})
+        response = client.post(site_url + "/blob", headers=headers, json={"pin": KIT_PIN})
         assert response.status_code == 200
-        with ZipFile(io.BytesIO(response.data)) as kit:
-            assert kit.getinfo("startup/client.crt").flag_bits & 1
-            certificate = x509.load_pem_x509_certificate(kit.read("startup/client.crt", pwd=b"1234"))
+        with AESZipFile(io.BytesIO(response.data)) as kit:
+            assert_aes256_files(kit)
+            certificate = x509.load_pem_x509_certificate(kit.read("startup/client.crt", pwd=KIT_PIN.encode()))
         assert certificate.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == site_name
         assert certificate.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)[0].value == organization
     finally:
