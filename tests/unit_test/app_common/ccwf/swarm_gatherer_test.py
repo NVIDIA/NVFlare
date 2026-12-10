@@ -471,7 +471,6 @@ def test_late_result_does_not_poison_all_zero_round():
     late_ctx = FLContext()
     late_ctx.put(ReservedKey.ENGINE, Mock(), private=True, sticky=False)
     assert gatherer.gather("site-1", late, late_ctx).get_return_code() == ReturnCode.OK
-    assert late_ctx.get_prop(AppConstants.IS_UNKNOWN_TASK) is None
 
     for site in ("site-1", "site-2"):
         zero = DXO(
@@ -487,3 +486,42 @@ def test_late_result_does_not_poison_all_zero_round():
     aggr_result = gatherer.aggregate()
     assert aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
     assert from_shareable(aggr_result).data == {}
+
+
+def test_end_gather_reports_error_when_all_zero_round_has_failed_reply():
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.model import make_model_learnable
+    from nvflare.app_common.ccwf.comps.simple_model_shareable_generator import SimpleModelShareableGenerator
+
+    aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+    aggregator.handle_event(EventType.START_RUN, FLContext())
+    gatherer = _make_gatherer(aggregator=aggregator)
+    initial_model = make_model_learnable({"weight": np.array([7.0])}, {})
+    gatherer.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, initial_model, private=True, sticky=True)
+
+    failed = Shareable()
+    failed.set_return_code(ReturnCode.EXECUTION_EXCEPTION)
+    failed.set_header(AppConstants.CURRENT_ROUND, 0)
+    assert gatherer.gather("site-1", failed, FLContext()).get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+
+    zero = DXO(DataKind.WEIGHTS, {"weight": np.array([99.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}).to_shareable()
+    zero.set_header(AppConstants.CURRENT_ROUND, 0)
+    zero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+    zero.set_peer_props({ReservedKey.IDENTITY_NAME: "site-2"})
+    fl_ctx = FLContext()
+    fl_ctx.put(ReservedKey.ENGINE, Mock(), private=True, sticky=False)
+    assert gatherer.gather("site-2", zero, fl_ctx).get_return_code() == ReturnCode.OK
+
+    ctl = SwarmClientController()
+    ctl.shareable_generator = SimpleModelShareableGenerator()
+    ctl.update_status = Mock()
+    ctl.record_last_result = Mock()
+    ctl._scatter = Mock()
+
+    ctl._end_gather(gatherer)
+
+    ctl.update_status.assert_called_once_with(action="aggregate", error=ReturnCode.EXECUTION_EXCEPTION)
+    ctl.record_last_result.assert_not_called()
+    ctl._scatter.assert_not_called()

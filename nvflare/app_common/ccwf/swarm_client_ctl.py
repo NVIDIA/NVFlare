@@ -101,6 +101,7 @@ class Gatherer(FLComponent):
         self.min_resps_received_time = None
         self.lock = threading.Lock()
         self.closed = False
+        self.num_failed_results = 0
         self.perm_lock = threading.Lock()
         self.current_best_client = task_data.get_header(Constant.CLIENT)
         self.current_best_global_metric = task_data.get_header(Constant.METRIC)
@@ -219,20 +220,14 @@ class Gatherer(FLComponent):
         rc = result.get_return_code(ReturnCode.OK)
         if rc != ReturnCode.OK:
             self.log_error(fl_ctx, f"Bad result from {client_name} for round {result_round}: {rc}.")
+            self.num_failed_results += 1
             return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 
         fl_ctx.set_prop(AppConstants.CURRENT_ROUND, self.for_round, private=True, sticky=True)
         fl_ctx.set_prop(AppConstants.TRAINING_RESULT, result, private=True, sticky=False)
         self.fire_event(AppEventType.BEFORE_CONTRIBUTION_ACCEPT, fl_ctx)
 
-        is_late = result_round < self.for_round
-        if is_late:
-            fl_ctx.set_prop(AppConstants.IS_UNKNOWN_TASK, True, private=True, sticky=False)
-        try:
-            accepted = self.aggregator.accept(result, fl_ctx)
-        finally:
-            if is_late:
-                fl_ctx.remove_prop(AppConstants.IS_UNKNOWN_TASK)
+        accepted = self.aggregator.accept(result, fl_ctx)
         accepted_msg = "ACCEPTED" if accepted else "REJECTED"
         self.log_info(
             fl_ctx, f"Contribution from {client_name} {accepted_msg} by the aggregator at round {result_round}."
@@ -722,6 +717,13 @@ class SwarmClientController(ClientSideController):
         # need to call shareable_to_learnable to get full weights.
         self.log_debug(fl_ctx, f"aggr result: {aggr_result}")
         if aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+            if gatherer.num_failed_results:
+                self.log_error(
+                    fl_ctx,
+                    f"Aggregation failed: {gatherer.num_failed_results} failed result(s) and all remaining results reported 0 steps.",
+                )
+                self.update_status(action="aggregate", error=ReturnCode.EXECUTION_EXCEPTION)
+                return
             global_weights = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL)
             if not global_weights:
                 self.log_error(fl_ctx, "All results reported 0 steps and no global model is available.")

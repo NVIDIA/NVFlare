@@ -12,22 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import math
 import re
 import threading
 from typing import Any, Callable, Dict, Optional, Set
-
-import numpy as np
-
-
-def is_zero_step_count(value: Any) -> bool:
-    if value is None or isinstance(value, (bool, np.bool_)):
-        return False
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return False
-    return math.isfinite(numeric) and numeric == 0
 
 
 def _is_aggregatable_metric_value(v: Any) -> bool:
@@ -154,6 +141,7 @@ class WeightedAggregationHelper(object):
         self.key_contribution_counts = dict()
         self.skipped_keys = set()
         self.last_aggregation_stats = None
+        self.last_all_zero_weight = False
 
     def reset_stats(self):
         self.total = dict()
@@ -161,6 +149,7 @@ class WeightedAggregationHelper(object):
         self.history = list()
         self.key_contribution_counts = dict()
         self.skipped_keys = set()
+        self.zero_weight_count = 0
 
     @staticmethod
     def _is_pytorch_tensor(tensor):
@@ -219,6 +208,9 @@ class WeightedAggregationHelper(object):
         """
         with self.lock:
             self._validate_shapes(data, contributor_name, contribution_round)
+            if weight == 0:
+                self.zero_weight_count += 1
+                return
             for k, v in data.items():
                 if self.exclude_vars is not None and self.exclude_vars.search(k):
                     self.skipped_keys.add(k)
@@ -295,6 +287,7 @@ class WeightedAggregationHelper(object):
                     aggregated_dict[k] = v * (1.0 / self.counts[k])
 
             self.last_aggregation_stats = self._compute_aggregation_stats()
+            self.last_all_zero_weight = len(self.history) == 0 and self.zero_weight_count > 0
             self.reset_stats()
             return aggregated_dict
 

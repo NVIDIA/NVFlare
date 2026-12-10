@@ -198,7 +198,11 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
-                if not aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+                if (
+                    not aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False)
+                    and not dxo_aggr_result.get_meta_prop(AppConstants.ALL_ZERO_STEPS, False)
+                    and dxo_aggr_result.data
+                ):
                     # update global model using shareable generator
                     self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
                     self._global_weights = self.shareable_gen.shareable_to_learnable(

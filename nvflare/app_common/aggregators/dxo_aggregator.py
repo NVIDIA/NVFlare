@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from enum import Enum
 from typing import Any, Dict, Optional
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
@@ -22,16 +21,9 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationShapeError,
     AggregationStatsKey,
     WeightedAggregationHelper,
-    is_zero_step_count,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.fuel.utils.log_utils import get_module_logger
-
-
-class _AcceptStatus(Enum):
-    OK = "ok"
-    ZERO_STEPS = "zero_steps"
-    REJECTED = "rejected"
 
 
 class DXOAggregator(FLComponent):
@@ -80,18 +72,19 @@ class DXOAggregator(FLComponent):
         if self.aggregation_helper:
             self.aggregation_helper.reset_stats()
 
-    def _check_accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> _AcceptStatus:
+    def can_accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
+        """Check DXO eligibility and exposed shapes without accumulating or committing algorithm metadata."""
         if not isinstance(dxo, DXO):
             self.log_error(fl_ctx, f"Expected DXO but got {type(dxo)}")
-            return _AcceptStatus.REJECTED
+            return False
 
         if dxo.data_kind not in (DataKind.WEIGHT_DIFF, DataKind.WEIGHTS, DataKind.METRICS):
             self.log_error(fl_ctx, "cannot handle data kind {}".format(dxo.data_kind))
-            return _AcceptStatus.REJECTED
+            return False
 
         if dxo.data_kind != self.expected_data_kind:
             self.log_error(fl_ctx, "expected {} but got {}".format(self.expected_data_kind, dxo.data_kind))
-            return _AcceptStatus.REJECTED
+            return False
 
         processed_algorithm = dxo.get_meta_prop(MetaKey.PROCESSED_ALGORITHM)
         if (
@@ -104,7 +97,7 @@ class DXOAggregator(FLComponent):
                 f"Only supports aggregation of data processed with the same algorithm ({self.processed_algorithm}) "
                 f"but got algorithm: {processed_algorithm}",
             )
-            return _AcceptStatus.REJECTED
+            return False
 
         current_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
         if contribution_round != current_round:
@@ -113,13 +106,13 @@ class DXOAggregator(FLComponent):
                 f"discarding DXO from {contributor_name} at round: "
                 f"{contribution_round}. Current round is: {current_round}",
             )
-            return _AcceptStatus.REJECTED
+            return False
         self.log_debug(fl_ctx, f"current_round: {current_round}")
 
         data = dxo.data
         if data is None:
             self.log_error(fl_ctx, "no data to aggregate")
-            return _AcceptStatus.REJECTED
+            return False
 
         for item in self.aggregation_helper.get_history():
             if contributor_name == item["contributor_name"]:
@@ -129,22 +122,14 @@ class DXOAggregator(FLComponent):
                     f"discarding DXO from {contributor_name} at round: "
                     f"{contribution_round} as {prev_round} accepted already",
                 )
-                return _AcceptStatus.REJECTED
-
-        if is_zero_step_count(dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND)):
-            self.log_warning(fl_ctx, f"Skipping DXO from {contributor_name} at round {contribution_round}: 0 steps.")
-            return _AcceptStatus.ZERO_STEPS
+                return False
 
         try:
             self.aggregation_helper.validate_shapes(data, contributor_name, contribution_round)
         except AggregationShapeError as e:
             self.log_warning(fl_ctx, f"Discarding DXO: {e}")
-            return _AcceptStatus.REJECTED
-        return _AcceptStatus.OK
-
-    def can_accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
-        """Check DXO eligibility and exposed shapes without accumulating or committing algorithm metadata."""
-        return self._check_accept(dxo, contributor_name, contribution_round, fl_ctx) == _AcceptStatus.OK
+            return False
+        return True
 
     def accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
         """Store DXO and update aggregator's internal state.
@@ -222,5 +207,7 @@ class DXOAggregator(FLComponent):
         if self.processed_algorithm is not None:
             dxo.set_meta_prop(MetaKey.PROCESSED_ALGORITHM, self.processed_algorithm)
             self.processed_algorithm = None
+        if self.aggregation_helper.last_all_zero_weight:
+            dxo.set_meta_prop(AppConstants.ALL_ZERO_STEPS, True)
 
         return dxo

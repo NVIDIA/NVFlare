@@ -16,8 +16,6 @@ import math
 from threading import Lock
 from typing import Any, Dict, List, Optional
 
-import numpy as np
-
 from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
@@ -26,7 +24,6 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     compute_key_match_stats,
     filter_aggregatable_metrics,
-    is_zero_step_count,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -97,22 +94,21 @@ def _get_client_name(result: FLModel) -> str:
 def _get_num_steps_weight(result: FLModel) -> float:
     meta = result.meta or {}
     value = meta.get(FLMetaKey.NUM_STEPS_CURRENT_ROUND)
-    if is_zero_step_count(value):
-        return 0.0
-    if value is None or isinstance(value, (bool, np.bool_)):
+    if value is None or isinstance(value, bool):
         return 1.0
     try:
         weight = float(value)
     except (TypeError, ValueError, OverflowError):
         return 1.0
+    if weight == 0:
+        return 0.0
     if not math.isfinite(weight) or weight <= 0:
         return 1.0
     return weight
 
 
 def _is_zero_step_result(result: FLModel) -> bool:
-    meta = result.meta or {}
-    return is_zero_step_count(meta.get(FLMetaKey.NUM_STEPS_CURRENT_ROUND))
+    return _get_num_steps_weight(result) == 0.0
 
 
 def _release_params(result: FLModel):

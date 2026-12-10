@@ -908,9 +908,13 @@ def test_multi_round_sag_with_zero_step_round(monkeypatch, data_kind):
     "rejection_source",
     ["tolerated_error", "non_dxo", "wrong_data_kind", "wrong_round"],
 )
-def test_mixed_rejected_and_zero_step_round_panics_and_resets(monkeypatch, rejection_source):
+def test_mixed_rejected_and_zero_step_round_preserves_model(monkeypatch, rejection_source):
     clients, fl_ctx, aggregator, persistor, controller, comm, panic = _setup_sag_controller(
         monkeypatch, expected_data_kind=DataKind.WEIGHT_DIFF, num_rounds=1, ignore_result_error=True
+    )
+    saved = []
+    persistor.save.side_effect = lambda learnable, ctx: saved.append(
+        copy.deepcopy(learnable[ModelLearnableKey.WEIGHTS])
     )
 
     def broadcast(task, fl_ctx, min_responses, wait_time_after_min_received, **kwargs):
@@ -947,20 +951,9 @@ def test_mixed_rejected_and_zero_step_round_panics_and_resets(monkeypatch, rejec
     monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
     controller.control_flow(Signal(), fl_ctx)
 
-    panic.assert_called_once()
-    assert "no accepted contributions" in panic.call_args.args[0]
-    persistor.save.assert_not_called()
-
-    fl_ctx.set_prop(AppConstants.NUM_REJECTED_RESULTS, 0, private=True, sticky=False)
-    for client in clients:
-        zero_dxo = DXO(
-            DataKind.WEIGHT_DIFF, {"w": np.array([1.0, 2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
-        ).to_shareable()
-        zero_dxo.set_peer_props({ReservedKey.IDENTITY_NAME: client.name})
-        zero_dxo.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
-        assert aggregator.accept(zero_dxo, fl_ctx) is False
-    result = aggregator.aggregate(fl_ctx)
-    assert result["DXO"]["data"] == {}
+    panic.assert_not_called()
+    assert len(saved) == 1
+    np.testing.assert_allclose(saved[0]["w"], [10.0, 20.0])
 
 
 def test_late_reply_from_retired_task_does_not_fail_all_zero_round(monkeypatch):
