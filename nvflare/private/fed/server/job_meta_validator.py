@@ -14,7 +14,9 @@
 
 import collections
 import logging
+import os
 from io import BytesIO
+from pathlib import PureWindowsPath
 from typing import Optional, Set, Tuple
 from zipfile import ZipFile
 
@@ -41,14 +43,32 @@ class JobMetaValidator(JobMetaValidatorSpec):
 
     @staticmethod
     def _validate_archive_member_paths(zf: ZipFile):
+        windows = os.name == "nt"
+        members = {}
         for entry in zf.infolist():
-            # Validate the stored name before extraction can rewrite its components.
+            # Reject path components that ZIP extraction can rewrite.
             parts = entry.orig_filename.removesuffix("/").split("/")
-            if any(
-                part in ("", ".", "..") or part.endswith((".", " ")) or any(char in '\\:*?"<>|\x00' for char in part)
-                for part in parts
-            ):
-                raise ValueError("Job archive has a noncanonical member path")
+            for part in parts:
+                if part in ("", ".", "..") or "\\" in part or "\x00" in part:
+                    raise ValueError("Job archive has a noncanonical member path")
+                if windows and (
+                    part.endswith((".", " "))
+                    or any(char in ':*?"<>|' or ord(char) < 32 for char in part)
+                    or PureWindowsPath(part).is_reserved()
+                ):
+                    raise ValueError("Job archive has a noncanonical member path")
+
+            path = tuple(os.path.normcase(part) for part in parts)
+            if path in members:
+                raise ValueError("Job archive has conflicting member paths")
+            members[path] = entry.is_dir()
+
+        # A file and its first descendant sort next to one another.
+        previous = ()
+        for path in sorted(members):
+            if previous and not members[previous] and path[: len(previous)] == previous:
+                raise ValueError("Job archive has conflicting member paths")
+            previous = path
 
     def _validate_zf(self, job_name, zf):
         self._validate_archive_member_paths(zf)

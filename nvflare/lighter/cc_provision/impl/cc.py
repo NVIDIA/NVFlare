@@ -131,6 +131,28 @@ class CCBuilder(Builder):
             if existing != authorizer and AZURE_CVM_AUTHORIZER_PATH in (existing["path"], authorizer["path"]):
                 raise ValueError(f"Conflicting Azure CVM verifier configuration for issuer {issuer_id}")
 
+        azure_namespaces = {}
+        for issuer_id, authorizer in configured.items():
+            if authorizer["path"] != AZURE_CVM_AUTHORIZER_PATH:
+                continue
+
+            from nvflare.app_opt.confidential_computing.az_cvm_authorizer import (
+                AZ_CVM_NAMESPACE,
+                validate_expected_host_data,
+            )
+
+            args = authorizer["args"]
+            validate_expected_host_data(args.get("expected_host_data"))
+            namespace = args.get("namespace", AZ_CVM_NAMESPACE)
+            if not isinstance(namespace, str) or not namespace:
+                raise ValueError("Azure CVM verifier namespace must be a non-empty string")
+            if namespace in azure_namespaces:
+                existing_id = azure_namespaces[namespace]
+                raise ValueError(
+                    f"Duplicate Azure CVM verifier namespace {namespace!r} for issuers {existing_id!r} and {issuer_id!r}"
+                )
+            azure_namespaces[namespace] = issuer_id
+
         # Initialize each builder type once
         for builder in self._cc_builders.values():
             builder.initialize(project, ctx)

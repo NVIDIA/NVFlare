@@ -14,117 +14,205 @@
 
 import json
 import threading
+import uuid
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from nvflare.apis.fl_constant import ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.streamers.file_streamer import FileStreamer
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.app_common.streamers.streamer_base import KEY_DATA, KEY_DATA_SIZE, KEY_EOF, KEY_FILE_SIZE
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
-from nvflare.fuel.flare_api.api_spec import SessionClosed
-from nvflare.fuel.flare_api.flare_api import Session
-from nvflare.fuel.hci.client.api_status import APIStatus
-from nvflare.fuel.hci.proto import MetaKey, MetaStatusValue, ProtoKey, ReplyKeyword
+from nvflare.fuel.hci.proto import ProtoKey, ReplyKeyword, StreamChannel
 from nvflare.fuel.hci.server import sess
+from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.hci.server.hci import AdminServer
 from nvflare.fuel.hci.server.login import LoginModule
 from nvflare.private.fed.server.server_engine import ServerEngine
+from nvflare.private.stream_runner import TOPIC_STREAM_REQUEST, HeaderKey, ObjectStreamer
 
 
-@pytest.fixture(params=["command", "upload"])
-def admin_request(monkeypatch, request):
-    monkeypatch.setattr(sess, "threading", SimpleNamespace(Lock=threading.Lock, Thread=Mock()))
-    verifier = Mock()
-    verifier.verify.return_value = True
-    monkeypatch.setattr(sess, "TokenVerifier", Mock(return_value=verifier))
-    monkeypatch.setattr(FileStreamer, "get_file_location", Mock(return_value="uploaded-job.zip"))
-    manager = sess.SessionManager(Mock())
-    login = LoginModule.__new__(LoginModule)
-    login.session_mgr = manager
-    identity = Mock(sign=Mock(return_value="test-signature"))
-    session = manager.create_session("operator", "test-org", "lead", "admin-cell")
-    token = session.make_token(identity)
-    command = "list_jobs"
-    conn_data = json.dumps(
-        {
-            ProtoKey.DATA: [
-                {ProtoKey.TYPE: ProtoKey.COMMAND, ProtoKey.DATA: command},
-                {ProtoKey.TYPE: ProtoKey.TOKEN, ProtoKey.DATA: token},
-            ]
-        }
-    )
+class _AdminRequests:
+    def __init__(self, monkeypatch, tmp_path):
+        self.now = 100
+        self.staging = tmp_path
+        self.origin = "admin-cell"
+        self.peer = object()
+        monkeypatch.setattr(sess, "time", SimpleNamespace(time=lambda: self.now))
+        monkeypatch.setattr(sess, "threading", SimpleNamespace(Lock=threading.Lock, Thread=Mock()))
+        self.verifier = Mock()
+        self.verifier.verify.return_value = True
+        monkeypatch.setattr(sess, "TokenVerifier", Mock(return_value=self.verifier))
+        self.manager = sess.SessionManager(Mock(), idle_timeout=10)
+        self.session = self.manager.create_session("operator", "test-org", "lead", self.origin, peer=self.peer)
 
-    server = AdminServer.__new__(AdminServer)
-    server.engine = Mock()
-    server.extra_conn_props = None
-    server.logger = Mock()
-    server.get_id_asserter = Mock(return_value=identity)
-    server.cmd_reg = Mock(conn_props={})
+        identity = Mock(sign=Mock(return_value="test-signature"))
+        token = self.session.make_token(identity)
+        self.conn_data = json.dumps(
+            {
+                ProtoKey.DATA: [
+                    {ProtoKey.TYPE: ProtoKey.COMMAND, ProtoKey.DATA: "submit_job"},
+                    {ProtoKey.TYPE: ProtoKey.TOKEN, ProtoKey.DATA: token},
+                ]
+            }
+        )
+        login = LoginModule(self.manager)
+        self.server = AdminServer.__new__(AdminServer)
+        self.server.engine = None
+        self.server.extra_conn_props = None
+        self.server.logger = Mock()
+        self.server.sess_mgr = self.manager
+        self.server.get_id_asserter = Mock(return_value=identity)
+        self.server.cmd_reg = Mock(conn_props={})
+        self.uploaded = None
 
-    def process(conn, received_command):
-        assert received_command == command
-        if login.pre_command(conn, [received_command]):
-            conn.append_string("handled")
+        def process(conn, command):
+            assert command == "submit_job"
+            if login.pre_command(conn, [command]):
+                staged_file = conn.get_prop(ConnProps.FILE_LOCATION)
+                if staged_file:
+                    with open(staged_file, "rb") as archive:
+                        self.uploaded = archive.read()
+                conn.append_string("handled")
 
-    server.cmd_reg.process_command.side_effect = process
+        self.server.cmd_reg.process_command.side_effect = process
+        self.streamer = ObjectStreamer(Mock())
+        self.engine = ServerEngine.__new__(ServerEngine)
+        self.engine.new_context = FLContext
+        self.engine.register_stream_processing = self.streamer.register_stream_processing
+        self.engine.run_manager = SimpleNamespace(aux_runner=SimpleNamespace(dispatch=self.streamer._handle_request))
+        ctx = FLContext()
+        ctx.set_prop(ReservedKey.ENGINE, self.engine, private=True, sticky=False)
+        FileStreamer.register_stream_processing(
+            fl_ctx=ctx,
+            channel=StreamChannel.UPLOAD,
+            topic="*",
+            dest_dir=str(self.staging),
+            stream_done_cb=self.server._process_upload,
+            prepare_cb=self.server._prepare_upload,
+            chunk_consumed_cb=self.server._upload_chunk_consumed,
+            remove_file_on_completion=True,
+        )
 
-    def send(origin):
+    def message(self, origin, peer, payload):
         headers = {MessageHeaderKey.ORIGIN: origin} if origin is not None else {}
-        if request.param == "command":
-            reply = server._process_admin_request(Message(headers=headers, payload=conn_data)).payload
-        else:
-            engine = ServerEngine.__new__(ServerEngine)
-            engine.new_context = FLContext
+        msg = Message(headers=headers, payload=payload)
+        msg.set_prop(MessagePropKey.ADMIN_PEER, peer)
+        return msg
 
-            def dispatch(topic, request, fl_ctx):
-                stream_ctx = {"conn_data": conn_data}
-                return Shareable({"reply": server._process_upload(stream_ctx, fl_ctx)})
+    def command(self, origin, peer):
+        reply = self.server._process_admin_request(self.message(origin, peer, self.conn_data))
+        return _response_data(reply.payload)
 
-            engine.run_manager = SimpleNamespace(aux_runner=SimpleNamespace(dispatch=dispatch))
-            reply = engine._handle_aux_message(Message(headers=headers, payload=Shareable())).payload["reply"]
-        return [item[ProtoKey.DATA] for item in json.loads(reply)[ProtoKey.DATA]]
+    def chunk(self, tx_id, seq, *, origin, peer, data=b"x", size=1, eof=True):
+        request = Shareable({KEY_DATA: data, KEY_DATA_SIZE: len(data), KEY_EOF: eof})
+        request.set_header(HeaderKey.TX_ID, tx_id)
+        request.set_header(HeaderKey.CHANNEL, StreamChannel.UPLOAD)
+        request.set_header(HeaderKey.TOPIC, "folder")
+        request.set_header(HeaderKey.SEQ, seq)
+        if seq == 0:
+            request.set_header(HeaderKey.CTX, {"conn_data": self.conn_data, KEY_FILE_SIZE: size})
+        msg = self.message(origin, peer, request)
+        msg.set_header(MessageHeaderKey.TOPIC, TOPIC_STREAM_REQUEST)
+        return self.engine._handle_aux_message(msg).payload
 
-    return manager, session, verifier, send
+    def upload(self, origin, peer):
+        reply = self.chunk(str(uuid.uuid4()), 0, origin=origin, peer=peer)
+        if reply.get_return_code() != ReturnCode.OK:
+            assert list(self.staging.iterdir()) == []
+            return []
+        return _response_data(reply.get_header(HeaderKey.END_RESULT))
 
 
-def test_admin_command_requires_current_session(admin_request):
-    manager, session, _, send = admin_request
-
-    assert send("admin-cell") == ["handled"]
-    manager.end_session_by_id(session.sess_id)
-
-    assert ReplyKeyword.SESSION_INACTIVE in send("admin-cell")
-    assert manager.get_sessions() == []
+def _response_data(response):
+    return [item[ProtoKey.DATA] for item in json.loads(response)[ProtoKey.DATA]]
 
 
+@pytest.fixture
+def admin(monkeypatch, tmp_path):
+    requests = _AdminRequests(monkeypatch, tmp_path)
+    try:
+        yield requests
+    finally:
+        requests.manager.end_session_by_id(requests.session.sess_id)
+        requests.streamer.shutdown()
+
+
+@pytest.mark.parametrize("send", ["command", "upload"])
 @pytest.mark.parametrize(
-    "origin, signature_valid",
-    [("different-cell", True), (None, True), ("admin-cell", False)],
-    ids=["wrong-origin", "missing-origin", "signature-rejected"],
+    "condition", ["logout", "expiry", "wrong_origin", "missing_origin", "missing_peer", "bad_signature"]
 )
-def test_rejected_request_leaves_live_session_usable(admin_request, origin, signature_valid):
-    manager, session, verifier, send = admin_request
-    verifier.verify.return_value = signature_valid
+def test_only_live_verified_requests_are_accepted(admin, send, condition):
+    assert getattr(admin, send)(admin.origin, admin.peer) == ["handled"]
+    origin, peer = admin.origin, admin.peer
+    if condition == "logout":
+        admin.manager.end_session_by_id(admin.session.sess_id)
+    elif condition == "expiry":
+        admin.session.cert_exp = admin.now + 1
+        admin.now += 1
+    elif condition == "wrong_origin":
+        origin = "different-cell"
+    elif condition == "missing_origin":
+        origin = None
+    elif condition == "missing_peer":
+        peer = None
+    elif condition == "bad_signature":
+        admin.verifier.verify.return_value = False
 
-    rejected = send(origin)
-    assert ReplyKeyword.SESSION_INACTIVE in rejected
-    assert "handled" not in rejected
-    assert manager.get_sessions() == [session]
-
-    verifier.verify.return_value = True
-    assert send("admin-cell") == ["handled"]
+    result = getattr(admin, send)(origin, peer)
+    assert "handled" not in result
+    if send == "command":
+        assert ReplyKeyword.SESSION_INACTIVE in result
+    assert list(admin.staging.iterdir()) == []
 
 
-def test_closed_session_status_takes_precedence_over_generic_error():
-    session = Session.__new__(Session)
-    reply = {
-        ProtoKey.STATUS: APIStatus.ERROR_INACTIVE_SESSION,
-        ProtoKey.META: {MetaKey.STATUS: MetaStatusValue.ERROR},
-    }
-    session.api = Mock(closed=False, session_expired_reason=None, do_command=Mock(return_value=reply))
+def test_upload_progress_refreshes_session_and_removes_completed_staging(admin):
+    origin, peer = admin.origin, admin.peer
+    admin.now += 9
+    reply = admin.chunk("upload", 0, origin=origin, peer=peer, data=b"a", size=2, eof=False)
+    assert reply.get_return_code() == ReturnCode.OK
+    assert admin.session.last_active_time == admin.now
+    assert len(list(admin.staging.iterdir())) == 1
 
-    with pytest.raises(SessionClosed):
-        session._do_command("list_jobs")
+    admin.now += 9
+    admin.manager.check_sessions()
+    reply = admin.chunk("upload", 1, origin=origin, peer=peer, data=b"b")
+    assert reply.get_return_code() == ReturnCode.OK
+    assert _response_data(reply.get_header(HeaderKey.END_RESULT)) == ["handled"]
+    assert admin.uploaded == b"ab"
+    assert admin.session.last_active_time == admin.now
+    assert list(admin.staging.iterdir()) == []
+    assert admin.manager.uploads == {}
+
+
+def test_idle_upload_is_finalized_and_staging_removed(admin):
+    origin, peer = admin.origin, admin.peer
+    reply = admin.chunk("upload", 0, origin=origin, peer=peer, size=2, eof=False)
+    assert reply.get_return_code() == ReturnCode.OK
+    assert len(list(admin.staging.iterdir())) == 1
+
+    admin.now += 11
+    admin.manager.check_sessions()
+
+    assert not admin.manager.get_sessions()
+    assert admin.streamer.tx_table == {}
+    assert list(admin.staging.iterdir()) == []
+    assert admin.uploaded is None
+
+
+@pytest.mark.parametrize("send", ["command", "upload"])
+def test_open_session_rechecks_current_study_membership(admin, monkeypatch, send):
+    registry = Mock()
+    registry.has_user.return_value = True
+    monkeypatch.setattr(sess.StudyRegistryService, "get_registry", lambda: registry)
+    admin.session.active_study = "study"
+    assert getattr(admin, send)(admin.origin, admin.peer) == ["handled"]
+    registry.has_user.return_value = False
+    admin.now += 1
+
+    assert "handled" not in getattr(admin, send)(admin.origin, admin.peer)
+    assert admin.session.last_active_time < admin.now

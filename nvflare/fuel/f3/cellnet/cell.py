@@ -93,6 +93,7 @@ class Adapter:
         result = future.result()
         self.logger.debug(f"{stream_req_id=}: {headers=}, incoming data={result}")
         request = Message(headers, result)
+        request.set_prop(MessagePropKey.ADMIN_PEER, future.admin_peer)
 
         # PASS_THROUGH can be requested per-message (sender stamps
         # MessageHeaderKey.PASS_THROUGH) or per-channel (receiver adds the
@@ -135,6 +136,8 @@ class Adapter:
             self.logger.debug("Do not send reply because there is no stream_req_id!")
             return
 
+        if future.admin_peer is not None:
+            response.set_prop(MessagePropKey.TARGET_ADMIN_PEER, future.admin_peer)
         response.add_headers(
             {
                 MessageHeaderKey.REQ_ID: req_id,

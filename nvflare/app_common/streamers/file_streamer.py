@@ -76,11 +76,24 @@ class _ChunkConsumer(BaseChunkConsumer):
 
 
 class _ChunkConsumerFactory(ConsumerFactory):
-    def __init__(self, dest_dir: str):
+    def __init__(self, dest_dir: str, prepare_cb=None, remove_file_on_completion=False):
         self.dest_dir = dest_dir
+        self.prepare_cb = prepare_cb
+        self.remove_file_on_completion = remove_file_on_completion
 
     def get_consumer(self, stream_ctx: StreamContext, fl_ctx: FLContext) -> ObjectConsumer:
+        if self.prepare_cb and not self.prepare_cb(stream_ctx, fl_ctx):
+            return None
         return _ChunkConsumer(stream_ctx, self.dest_dir)
+
+    def return_consumer(self, consumer, stream_ctx: StreamContext, fl_ctx: FLContext):
+        if self.remove_file_on_completion:
+            path = FileStreamer.get_file_location(stream_ctx)
+            if path:
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
 
 
 class _ChunkProducer(BaseChunkProducer):
@@ -120,6 +133,9 @@ class FileStreamer(StreamerBase):
         dest_dir: str = None,
         stream_done_cb=None,
         chunk_consumed_cb=None,
+        *,
+        prepare_cb=None,
+        remove_file_on_completion=False,
         **cb_kwargs,
     ):
         """Register for stream processing on the receiving side.
@@ -131,6 +147,8 @@ class FileStreamer(StreamerBase):
             dest_dir: the destination dir for received file. If not specified, system temp dir is used
             stream_done_cb: if specified, the callback to be called when the file is completely received
             chunk_consumed_cb: if specified, the callback to be called when a chunk is processed
+            prepare_cb: authorize the stream before creating its temporary file
+            remove_file_on_completion: remove the temporary file after the completion callback
             **cb_kwargs: the kwargs for the stream_done_cb
 
         Returns: None
@@ -151,7 +169,7 @@ class FileStreamer(StreamerBase):
         engine.register_stream_processing(
             channel=channel,
             topic=topic,
-            factory=_ChunkConsumerFactory(dest_dir),
+            factory=_ChunkConsumerFactory(dest_dir, prepare_cb, remove_file_on_completion),
             stream_done_cb=stream_done_cb,
             consumed_cb=chunk_consumed_cb,
             **cb_kwargs,
