@@ -27,8 +27,8 @@ from nvflare.private.fed.runner import Runner
 from nvflare.private.fed.server.admin import FedAdminServer
 from nvflare.private.fed.server.fed_server import FederatedServer
 
-_MIN_PYTHON_VERSION = (3, 10)
-_MAX_PYTHON_VERSION = (3, 14)
+_MIN_PYTHON_VERSION = (3, 11)
+_MAX_PYTHON_VERSION = (3, 15)
 
 
 def _format_python_version(version):

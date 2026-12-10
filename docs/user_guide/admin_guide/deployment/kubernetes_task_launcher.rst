@@ -2,7 +2,8 @@ Kubernetes task execution: deployment and operations
 ====================================================
 
 This guide configures a Kubernetes site to run each assignment in a fresh CPU or
-GPU worker Pod. The Client Parent (CP) starts and monitors Client Jobs (CJs).
+GPU worker Pod. For the researcher workflow, see :ref:`task_scoped_execution`.
+The Client Parent (CP) starts and monitors Client Jobs (CJs).
 Each task-mode CJ keeps federation communication, filters and result submission
 resident; CP creates and cleans up its compute workers. Existing job mode keeps
 compute inside CJ and remains the default.
@@ -329,7 +330,7 @@ for example::
        "@default": {"num_of_cpus": 0.5, "memory": "1Gi", "num_of_gpus": 0}
      },
      "launcher_spec": {
-       "default": {"k8s": {"image": "site-approved-cj:reviewed-source"}}
+       "site-1": {"k8s": {"image": "site-approved-cj:reviewed-source"}}
      }
    }
 
@@ -342,11 +343,14 @@ can set the new field through ``meta_props`` or
 without a task-lifetime client must omit ``cj_resource_spec``; job mode keeps
 its existing resource semantics.
 
-To pick a different CJ image, a submitter can set ``launcher_spec.default.k8s.image``
-in ``meta.json`` and override it for a particular site with
-``launcher_spec.<site>.k8s.image``. A recipe can set the same metadata with
+To pick a different CJ image, set ``launcher_spec.<site>.k8s.image`` in
+``meta.json`` for each Kubernetes client site that needs an override.
+The example sets the image for ``site-1``. A shared image in
+``launcher_spec.default.k8s.image`` also applies to Kubernetes server jobs.
+A recipe can set the same metadata with
 ``set_recipe_meta(recipe, JobMetaKey.JOB_LAUNCHER_SPEC, launcher_spec)``.
-When the job omits the image, the CJ uses the study's ``container.image``.
+When the job omits the image for a site, the CJ uses that site's
+study ``container.image``.
 If neither source specifies a CJ image, the launcher reports a configuration
 error. Images must contain the same reviewed framework source and the required
 application dependencies.

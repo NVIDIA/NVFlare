@@ -339,13 +339,15 @@ azure_start_common_sh: |
       report_status "$?" "launching container"
   else
     echo "Installing packages in $VM_NAME, may take a few minutes."
+    native_runtime=/opt/nvflare-cloud
     az vm run-command invoke \
       --output json \
       --resource-group $RESOURCE_GROUP \
       --command-id RunShellScript \
       --name $VM_NAME \
       --scripts \
-      "echo ${DEST_FOLDER} && wget -q https://bootstrap.pypa.io/get-pip.py && python3 get-pip.py && python3 -m pip install --ignore-installed nvflare && touch ${DEST_FOLDER}/startup/requirements.txt && python3 -m pip install -r ${DEST_FOLDER}/startup/requirements.txt && ${DEST_FOLDER}/startup/start.sh && sleep 20 && cat ${DEST_FOLDER}/log.txt" > /tmp/vm_create.json
+      "$(native_cloud_setup_script "$native_runtime" "$DEST_FOLDER") && \
+      '${native_runtime}/start.sh' && sleep 20 && cat $(printf '%q' "${DEST_FOLDER}/log.txt")" > /tmp/vm_create.json
     report_status "$?" "installing packages"
   fi
   echo "System was provisioned"
@@ -362,6 +364,7 @@ azure_start_dsb_sh: |
   ADMIN_USERNAME=nvflare
   PASSWORD="NVFl@r3_P@88"$RANDOM"w0rd"
   DEST_FOLDER=/var/tmp/cloud
+  DASHBOARD_DIR=/opt/nvflare-dashboard
   LOCATION=westus2
   NIC_NAME=${VM_NAME}VMNic
 
@@ -484,7 +487,13 @@ azure_start_dsb_sh: |
     --command-id RunShellScript \
     --name $VM_NAME \
     --scripts \
-    "echo ${DEST_FOLDER} && wget -q https://bootstrap.pypa.io/get-pip.py && python3 get-pip.py && python3 -m pip install --ignore-installed {~~NVFLARE~~} && mkdir -p ${DEST_FOLDER}/cert && chown -R ${ADMIN_USERNAME} ${DEST_FOLDER}" > /tmp/nvflare.json
+    "mkdir -p '${DASHBOARD_DIR}' && \
+    curl -fsSL https://astral.sh/uv/0.13.13/install.sh -o '${DASHBOARD_DIR}/install-uv.sh' && \
+    UV_UNMANAGED_INSTALL='${DASHBOARD_DIR}' sh '${DASHBOARD_DIR}/install-uv.sh' && \
+    rm '${DASHBOARD_DIR}/install-uv.sh' && \
+    UV_PYTHON_INSTALL_DIR='${DASHBOARD_DIR}/python' '${DASHBOARD_DIR}/uv' venv --managed-python --python 3.12 '${DASHBOARD_DIR}/venv' && \
+    '${DASHBOARD_DIR}/uv' pip install --python '${DASHBOARD_DIR}/venv/bin/python' '{~~NVFLARE~~}' && \
+    mkdir -p '${DEST_FOLDER}/cert' && chown -R ${ADMIN_USERNAME} '${DEST_FOLDER}'" > /tmp/nvflare.json
   report_status "$?" "installing nvflare"
 
   echo "Checking if certificate (web.crt) and private key (web.key) are available"
@@ -506,7 +515,7 @@ azure_start_dsb_sh: |
     --command-id RunShellScript \
     --name $VM_NAME \
     --scripts \
-    "cd ${DEST_FOLDER} && python3 -m nvflare.dashboard.cli --start -f ${DEST_FOLDER} --cred ${credential} {~~START_OPT~~}" > /tmp/dashboard.json
+    "cd ${DEST_FOLDER} && '${DASHBOARD_DIR}/venv/bin/python' -m nvflare.dashboard.cli --start -f ${DEST_FOLDER} --cred ${credential} {~~START_OPT~~}" > /tmp/dashboard.json
 
   # credential=$(jq -r .value[0].message /tmp/dashboard.json | grep "Project admin")
   # echo "The VM was created with user: ${ADMIN_USERNAME} and password: ${PASSWORD}"
