@@ -46,7 +46,6 @@ def main():
         per_device_eval_batch_size=4,
         save_strategy="no",
         report_to=[],
-        use_cpu=True,
     )
     trainer = Trainer(
         model=model,
