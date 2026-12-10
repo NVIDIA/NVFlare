@@ -712,18 +712,68 @@ sub_start_sh: |
   lst=-400
   restart_count=0
 
-  start_python() {
-    if [[ "{~~type~~}" == "server" ]]; then
-      local stderr_log="$WORKSPACE/server-stderr.log"
-      # Preserve native gRPC diagnostics alongside the Python logs and keep
-      # forwarding them to the console or its existing collector.
-      if [[ -e "$stderr_log" && ! -f "$stderr_log" ]]; then
-        echo "Cannot capture server stderr: '$stderr_log' is not a regular file." >&2
-      elif (umask 077; : >> "$stderr_log"); then
-        exec 2> >(trap '' PIPE; tee -a "$stderr_log" >&2)
-      fi
+  stderr_log="$WORKSPACE/server-stderr.log"
+  prepare_server_stderr() {
+    [[ "{~~type~~}" == "server" ]] || return 1
+    if [[ -e "$stderr_log" && ! -f "$stderr_log" ]]; then
+      echo "Cannot capture server stderr: '$stderr_log' is not a regular file." >&2
+      return 1
     fi
+    (umask 077; : >> "$stderr_log")
+  }
+
+  copy_server_stderr() {
+    trap '' PIPE INT TERM
+    exec tee -a "$stderr_log" >&2
+  }
+
+  start_python() {
     exec python3 -u -m nvflare.private.fed.app.{~~type~~}.{~~app_name~~} -m "$WORKSPACE" -s fed_{~~type~~}.json --set secure_train=true {~~cln_uid~~} org={~~org_name~~} config_folder={~~config_folder~~}
+  }
+
+  start_once() {
+    if ! prepare_server_stderr; then
+      start_python
+      return $?
+    fi
+    # Keep the shell alive as container PID 1 until the native stderr pipe
+    # has drained. The child retains the original Python exit status.
+    local pipe_dir copier_pid server_pid server_status interrupted
+    pipe_dir=$(mktemp -d "$WORKSPACE/.server-stderr.XXXXXXXX") || { start_python; return $?; }
+    if ! mkfifo "$pipe_dir/stderr"; then
+      rmdir "$pipe_dir"
+      start_python
+      return $?
+    fi
+    interrupted=false
+    trap 'interrupted=true; [[ -z "$server_pid" ]] || kill -TERM "$server_pid" 2>/dev/null || true' TERM INT
+    copy_server_stderr < "$pipe_dir/stderr" &
+    copier_pid=$!
+    exec 3> "$pipe_dir/stderr"
+    rm -f "$pipe_dir/stderr"
+    rmdir "$pipe_dir"
+    start_python 2>&3 3>&- &
+    server_pid=$!
+    exec 3>&-
+    if [[ "$interrupted" == "true" ]]; then
+      kill -TERM "$server_pid" 2>/dev/null || true
+    fi
+    while true; do
+      interrupted=false
+      wait "$server_pid"
+      server_status=$?
+      [[ "$interrupted" == "true" ]] || break
+    done
+    trap '' TERM INT
+    wait "$copier_pid"
+    return "$server_status"
+  }
+
+  start_supervised_python() {
+    if prepare_server_stderr; then
+      exec 2> >(copy_server_stderr)
+    fi
+    start_python
   }
 
   start_fl() {
@@ -741,7 +791,7 @@ sub_start_sh: |
       exit
     fi
     lst=$SECONDS
-    start_python 2>&1 &
+    start_supervised_python 2>&1 &
     pid=$!
     printf '%s\n' "$pid" > "$WORKSPACE/pid.fl"
     echo "new pid ${pid}"
@@ -781,7 +831,7 @@ sub_start_sh: |
   if [[ "$doOnce" == "true" ]]; then
     echo "Start NVFlare directly"
     rm -f "$WORKSPACE/pid.fl" "$WORKSPACE/shutdown.fl" "$WORKSPACE/restart.fl" 2> /dev/null 1>&2
-    start_python
+    start_once
     exit $?
   fi
 

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -51,13 +52,18 @@ def server_kit(tmp_path):
     child = tools / "python3"
     child.write_text(
         f"#!{sys.executable}\n"
-        "import os, time\n"
+        "import os, signal, time\n"
         "from pathlib import Path\n"
+        "def terminate(*_):\n"
+        "    os.write(2, b'server received TERM\\n')\n"
+        "    raise SystemExit(42)\n"
+        "signal.signal(signal.SIGTERM, terminate)\n"
         "os.write(2, f'native stderr {os.getpid()}\\n'.encode())\n"
         "print(f'server stdout {os.getpid()}', flush=True)\n"
         "exit_signal = os.getenv('SERVER_STUB_EXIT_FILE')\n"
         "while not exit_signal or not Path(exit_signal).exists():\n"
         "    time.sleep(0.05)\n"
+        "raise SystemExit(int(os.getenv('SERVER_STUB_EXIT_STATUS', '0')))\n"
     )
     child.chmod(0o755)
     workspace = tmp_path / "runtime workspace"
@@ -124,3 +130,56 @@ def test_server_once_preserves_stderr(server_kit, tmp_path, destination):
         assert path.read_text() == stderr_path.read_text()
     else:
         assert "server-stderr.log" in stderr_path.read_text()
+
+
+@pytest.mark.parametrize("terminate", [False, True])
+def test_server_once_waits_for_stderr_copy(server_kit, tmp_path, terminate):
+    startup, workspace, env = server_kit
+    tee = tmp_path / "bin" / "tee"
+    tee.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "first_line = sys.stdin.buffer.readline()\n"
+        "Path(os.environ['COPIER_READY']).touch()\n"
+        "data = first_line + sys.stdin.buffer.read()\n"
+        "Path(os.environ['COPIER_EOF']).touch()\n"
+        "while not Path(os.environ['COPIER_RELEASE']).exists():\n"
+        "    time.sleep(0.05)\n"
+        "with open(sys.argv[2], 'ab') as output:\n"
+        "    output.write(data)\n"
+        "sys.stdout.buffer.write(data)\n"
+    )
+    tee.chmod(0o755)
+    ready, eof, release, exit_signal = (tmp_path / name for name in ("ready", "eof", "release", "exit"))
+    console_path = tmp_path / "stderr"
+    with OwnedProcesses() as owner, console_path.open("w") as console:
+        process = owner.start(
+            [str(startup / "sub_start.sh"), "--once"],
+            env={
+                **env,
+                "COPIER_READY": str(ready),
+                "COPIER_EOF": str(eof),
+                "COPIER_RELEASE": str(release),
+                "SERVER_STUB_EXIT_FILE": str(exit_signal),
+                "SERVER_STUB_EXIT_STATUS": "23",
+            },
+            stdout=subprocess.DEVNULL,
+            stderr=console,
+        )
+        try:
+            wait_for(ready.exists, timeout=10, message="stderr copier did not receive the first line")
+            if terminate:
+                process.send_signal(signal.SIGTERM)
+            else:
+                exit_signal.touch()
+            wait_for(eof.exists, timeout=10, message="stderr copier did not see the server exit")
+            assert process.poll() is None
+        finally:
+            release.touch()
+        assert process.wait(timeout=10) == (42 if terminate else 23)
+
+    captured = (workspace / "server-stderr.log").read_text()
+    assert "native stderr" in captured
+    assert ("server received TERM" in captured) is terminate
+    assert captured == console_path.read_text()
