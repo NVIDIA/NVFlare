@@ -305,8 +305,9 @@ materialization increases client-runtime memory/transfer use. Sample counts,
 frequency, device and cooperative deadlines must be set for the deployment.
 
 The [Hugging Face adoption example](https://github.com/NVIDIA/NVFlare/tree/main/research/memorization-reduction/huggingface)
-provides reference preparation, completion cohorts, likelihood/TRA attacks, final
-global-checkpoint evaluation, and an expected site/round coverage checker. Its
+provides reference preparation, completion cohorts, likelihood/TRA attacks,
+validation-selected global-checkpoint evaluation, and an expected site/round
+coverage checker. Its
 [GB300 validation report](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/SDK_VALIDATION_GB300.md)
 records numerical parity and measured memory/runtime scope for the actual SDK at
 `6270840c1`, plus a separate full probe at `28c5defc4`. The

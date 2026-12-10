@@ -14,8 +14,11 @@ For a first run, start with the [walkthrough README](README.md). This guide hold
 
 ## Tested scope
 
-The standard-component workflow passed at
-[`f3ff7d3aa`](https://github.com/holgerroth/NVFlare/commit/f3ff7d3aabfa32b29735baa3bbe9146784b0b51b).
+The standard-component workflow passed at pre-merge revision
+`f3ff7d3aabfa32b29735baa3bbe9146784b0b51b` in
+[NVIDIA/NVFlare#5987](https://github.com/NVIDIA/NVFlare/pull/5987).
+The checked-in [validation summary](figures/validation.json) preserves that exact
+tested SHA and its acceptance hashes across a squash merge.
 All **87 focused tests passed with zero CUDA skips**, including the native
 checkpoint-loader regression. Both workflows below prepared a fresh reference;
 the five measured variants shared their workflow's reference and initialization.
@@ -39,8 +42,9 @@ reference selected epoch 6 and completed 9 epochs within its ten-epoch budget.
 The [validation summary](figures/validation.json) records the exact tested revision,
 acceptance and asset hashes, verification counts, numerical limits, resources and
 figure hashes. The [aggregate CSV](figures/audit-example.csv) binds each row to its
-checkpoint and audit report. The original 525-fit benchmark and older SDK H100
-measurements remain separate in the [research results](../TRAP_DP_RESULTS.md).
+checkpoint and audit report. The [original 525-fit benchmark](../TRAP_DP_RESULTS.md)
+and [24-workflow GB300 SDK validation](../SDK_VALIDATION_GB300.md) are documented
+separately from this December 9 H100 run.
 
 ## Training protocol
 
@@ -429,8 +433,9 @@ recipe.add_client_output_filter(
 
 The snapshot lives in a process-local attribute on the task's `FLContext`, outside
 its serializable properties. Both filters must see that same context object in the
-same process. It is not relayed to MultiProcessExecutor workers. A missing baseline
-reports `unsupported / missing_baseline`; it is never treated as zero leakage.
+same process. `get_serializable_data`, the FOBS context decomposer and
+`FLContext.clone()` omit the snapshot attribute. A missing baseline reports
+`unsupported / missing_baseline`; it is never treated as zero leakage.
 
 `DossierAuditor` reconstructs an independent evaluation model from **complete model
 state**, including buffers. Adapter-only updates require application-specific

@@ -149,7 +149,7 @@ The runnable `Hugging Face workflow
 <https://github.com/NVIDIA/NVFlare/tree/main/research/memorization-reduction/huggingface>`_
 prepares a pinned Pythia-70M reference on disjoint synthetic records, trains two
 clients with the SDK loss/scorer, performs paired likelihood/TRA audits, and
-separately evaluates the saved final global checkpoint on fixed final cohorts.
+separately evaluates the validation-selected global checkpoint on fixed final cohorts.
 The GB300 validation reran the complete two-client, two-round workflow at
 ``6270840c1`` and, separately, the inference-mask fix at ``28c5defc4``. Both
 passed numerical parity, all four paired audits, coverage checking, job export
@@ -176,11 +176,14 @@ and blocked CUDA calls already in progress can outlive them. Hard resource/deadl
 limits require a separate supervised worker and explicit cleanup. The audit filter remains report-only: failure does not prevent
 transmission, and this example adds no release-approval mechanism.
 
-The example's ``check_coverage.py`` checks expected site/round identities, completed
-status, model/baseline fingerprints and both attack cohort counts. It exits nonzero
-on missing, duplicate, skipped, failed, unsupported or incomplete reports. Adapt
-expected identities to the task schedule and run it after the observation window
-closes. Intentionally unscheduled rounds remain unobserved, not zero leakage.
+The example's ``check_coverage.py`` requires exactly one report per expected
+site/round identity. Scheduled audit rounds require completed status,
+model/baseline fingerprints and both attack cohort counts. Other rounds require
+``status="skipped"`` with ``reason="schedule"``. It exits nonzero on missing,
+duplicate or unexpected identities, failed/unsupported or incomplete audits,
+and skips that do not match the schedule. Match the expected identities and audit
+frequency to the task schedule and run it after the observation window closes.
+Intentionally unscheduled rounds remain unobserved, not zero leakage.
 Monitor report/log write failures as well as metrics: configured scalar analytics
 emit only for completed audits and cannot expose missing reports by themselves.
 Deployments requiring release approval must enforce coverage/provenance/policy in a
