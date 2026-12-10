@@ -47,8 +47,19 @@ class _RecognizedReceiver:
     dependencies: tuple[Dependency, ...]
 
 
+@dataclass(frozen=True)
+class _ModuleShape:
+    """Module-wide facts that decide whether instance members can be tracked."""
+
+    attribute_stores: dict[str, int] = field(default_factory=dict)
+    base_names: frozenset[str] = frozenset()
+    dynamic_attributes: bool = True
+
+
 @dataclass
 class Bindings:
+    module: _ModuleShape = field(default_factory=_ModuleShape)
+    self_name: str | None = None
     path: str = "."
     redact: bool = True
     findings: list[dict] = field(default_factory=list)
@@ -70,6 +81,7 @@ class Bindings:
 
     def child_scope(self) -> Bindings:
         return Bindings(
+            module=self.module,
             path=self.path,
             redact=self.redact,
             findings=self.findings,
@@ -87,6 +99,7 @@ class Bindings:
             outer_symbols.pop(name, None)
         outer_symbols.update(self.symbols)
         return Bindings(
+            module=self.module,
             path=self.path,
             redact=self.redact,
             findings=self.findings,
@@ -97,6 +110,7 @@ class Bindings:
 
     def branch_copy(self) -> Bindings:
         return Bindings(
+            module=self.module,
             path=self.path,
             redact=self.redact,
             findings=self.findings,
@@ -115,6 +129,7 @@ class Bindings:
             outer_symbols=dict(self.outer_symbols),
             outer_symbol_kills=set(self.outer_symbol_kills),
             outer_names=self.outer_names,
+            self_name=self.self_name,
         )
 
     def rebind(self, name: str) -> None:
@@ -129,6 +144,10 @@ class Bindings:
         self.dependencies.pop(name, None)
         self.inherited_names.discard(name)
         self.uncertain_client_names.discard(name)
+        prefix = f"{name}."
+        for members in (self.factories, self.instances, self.dependencies):
+            for key in [key for key in members if key.startswith(prefix)]:
+                del members[key]
 
 
 def analyze_tree(
@@ -140,7 +159,7 @@ def analyze_tree(
     redact: bool = True,
 ) -> FileFacts:
     facts = FileFacts(path=path, is_job_py=is_job_py)
-    bindings = Bindings(path=path, redact=redact, findings=findings)
+    bindings = Bindings(module=_module_shape(tree), path=path, redact=redact, findings=findings)
     _analyze_body(tree.body, bindings, facts, function_depth=0)
     _remove_changed_module_records(facts, bindings)
     return facts
@@ -255,9 +274,12 @@ def _analyze_body(
             _record_class(statement, bindings, facts)
             bound_names.add(statement.name)
             static_bindings = bindings.branch_copy()
+            method_factories, attributes = _class_members(statement, module_bindings)
+            for method, receiver in method_factories.items():
+                bindings.factories[f"{statement.name}.{method}"] = receiver
             for item in statement.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    _analyze_direct_method(item, module_bindings, facts)
+                    _analyze_direct_method(item, module_bindings, facts, method_factories, attributes)
                 else:
                     _record_class_body_facts(item, static_bindings, facts)
             if statement.decorator_list:
@@ -427,7 +449,11 @@ def _analyze_body(
 
 
 def _analyze_direct_method(
-    method: ast.FunctionDef | ast.AsyncFunctionDef, module_bindings: Bindings, facts: FileFacts
+    method: ast.FunctionDef | ast.AsyncFunctionDef,
+    module_bindings: Bindings,
+    facts: FileFacts,
+    method_factories: dict[str, _RecognizedReceiver] | None = None,
+    attributes: dict[str, _RecognizedReceiver] | None = None,
 ) -> None:
     scratch: set[str] = set()
     definition_bindings = module_bindings.branch_copy()
@@ -440,6 +466,7 @@ def _analyze_direct_method(
     child = module_bindings.child_scope()
     _invalidate(child, _argument_names(method.args), remember_framework=False)
     _record_parameter_bindings(method.args, child)
+    _bind_self_members(method, child, method_factories or {}, attributes or {})
     contains_yield, bound_names = _analyze_body(
         method.body,
         child,
@@ -583,9 +610,10 @@ def _record_call(call: ast.Call, bindings: Bindings, facts: FileFacts) -> None:
         return
     method = call.func.attr
     receiver = call.func.value
-    if isinstance(receiver, ast.Name) and receiver.id in bindings.instances:
-        framework = bindings.instances[receiver.id]
-        dependencies = bindings.dependencies.get(receiver.id, ())
+    instance = _member_key(receiver) if isinstance(receiver, ast.Attribute) else getattr(receiver, "id", None)
+    if instance in bindings.instances:
+        framework = bindings.instances[instance]
+        dependencies = bindings.dependencies.get(instance, ())
         if method in OWNER_METHODS[framework]:
             facts.owners.append((framework, call.lineno, dependencies))
         elif method in SUPPORTING_METHODS[framework]:
@@ -596,11 +624,9 @@ def _record_call(call: ast.Call, bindings: Bindings, facts: FileFacts) -> None:
         if factory and factory.kind == "trainer" and method in OWNER_METHODS[factory.framework]:
             facts.owners.append((factory.framework, call.lineno, factory.dependencies))
             return
-        if (
-            method in OWNER_METHODS["lightning"]
-            and _trainer_framework(_resolve_expr(receiver.func, bindings)) == "lightning"
-        ):
-            facts.owners.append(("lightning", call.lineno, _inherited_dependencies(receiver.func, bindings)))
+        constructed = _classify_constructor(receiver.func, bindings)
+        if constructed and constructed.kind == "trainer" and method in OWNER_METHODS[constructed.framework]:
+            facts.owners.append((constructed.framework, call.lineno, constructed.dependencies))
             return
     if isinstance(receiver, ast.Name) and receiver.id in bindings.optimizers and method == "step":
         facts.owners.append(("pytorch", call.lineno, bindings.dependencies.get(receiver.id, ())))
@@ -866,14 +892,20 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
     if not function.body or not isinstance(function.body[-1], ast.Return):
         return None
     returns = _scope_returns(function.body)
-    if len(returns) != 1 or returns[0] is not function.body[-1]:
-        return None
-    value = returns[0].value
-    receiver = None
-    if isinstance(value, ast.Call):
-        receiver = _classify_constructor(value.func, bindings)
-    elif isinstance(value, ast.Name):
-        receiver = _classify_bound_receiver(value.id, bindings)
+    if len(returns) == 1:
+        receiver = _return_receiver(returns[0].value, bindings)
+    else:
+        # Several returns resolve only when each directly constructs the same
+        # kind of trainer; a returned name may be bound differently per branch.
+        receivers = [
+            _classify_constructor(r.value.func, bindings) if isinstance(r.value, ast.Call) else None for r in returns
+        ]
+        kinds = {(r.framework, r.kind) for r in receivers if r}
+        receiver = None
+        if all(receivers) and len(kinds) == 1:
+            framework, kind = next(iter(kinds))
+            dependencies = tuple(sorted({d for r in receivers for d in r.dependencies}))
+            receiver = _RecognizedReceiver(framework=framework, kind=kind, dependencies=dependencies)
     chained_factory = receiver and any(
         not suffix and name in bindings.factories for name, suffix in receiver.dependencies
     )
@@ -889,17 +921,163 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
     return None
 
 
+def _module_shape(tree: ast.Module) -> _ModuleShape:
+    stores: dict[str, int] = {}
+    bases: set[str] = set()
+    dynamic = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                stores[node.attr] = stores.get(node.attr, 0) + 1
+            dynamic |= node.attr in {"__dict__", "__setattr__", "__delattr__"}
+        elif isinstance(node, ast.Name):
+            dynamic |= node.id in {"setattr", "delattr", "vars"}
+        elif isinstance(node, ast.ClassDef):
+            bases.update(name for base in node.bases if (name := _terminal_name(base)))
+    return _ModuleShape(attribute_stores=stores, base_names=frozenset(bases), dynamic_attributes=dynamic)
+
+
+def _class_members(
+    node: ast.ClassDef, module_bindings: Bindings
+) -> tuple[dict[str, _RecognizedReceiver], dict[str, _RecognizedReceiver]]:
+    """Method factories and trainer attributes of a class whose members are statically fixed.
+
+    A member is tracked only when nothing else can replace it: the class is
+    undecorated and is never subclassed in this file, the module sets no
+    attributes dynamically, a method factory is an undecorated method whose
+    returns all construct one trainer kind, and every store to an attribute
+    anywhere in the module assigns that kind of trainer to ``self`` in one of
+    this class's undecorated methods.
+    """
+    shape = module_bindings.module
+    if node.decorator_list or node.name in shape.base_names or shape.dynamic_attributes:
+        return {}, {}
+    methods = [
+        (item, self_name)
+        for item in node.body
+        if isinstance(item, ast.FunctionDef)
+        and not item.decorator_list
+        and (self_name := _self_parameter(item))
+        and self_name not in _scope_stores(item.body)
+    ]
+    factories: dict[str, _RecognizedReceiver] = {}
+    for method, _ in methods:
+        scratch = module_bindings.child_scope()
+        scratch.findings = []
+        _invalidate(scratch, _argument_names(method.args), remember_framework=False)
+        _analyze_body(method.body, scratch, FileFacts(path=scratch.path), function_depth=1)
+        receiver = _factory_result(method, scratch)
+        if receiver and receiver.kind == "trainer":
+            factories[method.name] = receiver
+    names = [item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    if len(set(names)) != len(names):
+        factories = {}
+
+    assigned: dict[str, list[_RecognizedReceiver | None]] = {}
+    for method, self_name in methods:
+        scope = module_bindings.child_scope()
+        scope.self_name = self_name
+        local = _scope_stores(method.body) | _argument_names(method.args)
+        for name, receiver in factories.items():
+            scope.factories[f"{self_name}.{name}"] = receiver
+        for statement in _scope_nodes(method.body):
+            if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
+                continue
+            target = statement.targets[0]
+            if not (isinstance(target, ast.Attribute) and _root_name(target) == self_name and _member_key(target)):
+                continue
+            value, receiver = statement.value, None
+            root = _root_name(value.func) if isinstance(value, ast.Call) else None
+            if root and (root not in local or (root == self_name and _member_key(value.func))):
+                receiver = _resolve_factory_call(value, scope) or _classify_constructor(value.func, scope)
+            assigned.setdefault(target.attr, []).append(receiver)
+    attributes: dict[str, _RecognizedReceiver] = {}
+    for attr, receivers in assigned.items():
+        kinds = {(r.framework, r.kind) for r in receivers if r}
+        if all(receivers) and len(kinds) == 1 and len(receivers) == shape.attribute_stores.get(attr, 0):
+            framework, kind = next(iter(kinds))
+            if kind == "trainer":
+                dependencies = tuple(sorted({d for r in receivers for d in r.dependencies}))
+                attributes[attr] = _RecognizedReceiver(framework=framework, kind=kind, dependencies=dependencies)
+    return factories, attributes
+
+
+def _bind_self_members(
+    method: ast.FunctionDef | ast.AsyncFunctionDef,
+    bindings: Bindings,
+    method_factories: dict[str, _RecognizedReceiver],
+    attributes: dict[str, _RecognizedReceiver],
+) -> None:
+    self_name = _self_parameter(method)
+    if method.decorator_list or not self_name or self_name in _scope_stores(method.body):
+        return
+    bindings.self_name = self_name
+    for name, receiver in method_factories.items():
+        bindings.factories[f"{self_name}.{name}"] = receiver
+    for attr, receiver in attributes.items():
+        bindings.instances[f"{self_name}.{attr}"] = receiver.framework
+        bindings.dependencies[f"{self_name}.{attr}"] = receiver.dependencies
+
+
+def _self_parameter(method: ast.FunctionDef | ast.AsyncFunctionDef) -> str | None:
+    parameters = (*method.args.posonlyargs, *method.args.args)
+    return parameters[0].arg if parameters else None
+
+
+def _member_key(node: ast.Attribute) -> str | None:
+    """``name.attr`` for a one-level attribute of a plain name."""
+    return f"{node.value.id}.{node.attr}" if isinstance(node.value, ast.Name) else None
+
+
+def _scope_nodes(body: list[ast.stmt]):
+    """Nodes of one function scope, excluding nested functions, classes, and lambdas."""
+    pending: list[ast.AST] = list(reversed(body))
+    while pending:
+        node = pending.pop()
+        yield node
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _scope_stores(body: list[ast.stmt]) -> set[str]:
+    names: set[str] = set()
+    for node in _scope_nodes(body):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(_import_names(node))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            names.update(node.names)
+    return names
+
+
+def _return_receiver(value: ast.expr | None, bindings: Bindings) -> _RecognizedReceiver | None:
+    if isinstance(value, ast.Call):
+        return _classify_constructor(value.func, bindings)
+    if isinstance(value, ast.Name):
+        return _classify_bound_receiver(value.id, bindings)
+    return None
+
+
 def _resolve_factory_call(call: ast.Call, bindings: Bindings) -> _RecognizedReceiver | None:
-    if not isinstance(call.func, ast.Name):
+    func = call.func
+    if isinstance(func, ast.Name):
+        key, dependency = func.id, (func.id, ())
+    elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Call) and isinstance(func.value.func, ast.Name):
+        # ClassName(...).method(): the class's own method factory.
+        key, dependency = f"{func.value.func.id}.{func.attr}", (func.value.func.id, (func.attr,))
+    elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == bindings.self_name:
+        # self.method() inside the class's own methods.
+        key, dependency = _member_key(func), None
+    else:
         return None
-    factory = bindings.factories.get(call.func.id)
+    factory = bindings.factories.get(key or "")
     if factory is None:
         return None
-    return _RecognizedReceiver(
-        framework=factory.framework,
-        kind=factory.kind,
-        dependencies=tuple(sorted({*factory.dependencies, (call.func.id, ())})),
-    )
+    dependencies = {*factory.dependencies, dependency} if dependency else set(factory.dependencies)
+    return _RecognizedReceiver(framework=factory.framework, kind=factory.kind, dependencies=tuple(sorted(dependencies)))
 
 
 def _classify_constructor(
@@ -967,7 +1145,7 @@ def _inherited_dependencies(node: ast.AST, bindings: Bindings) -> tuple[Dependen
 
 
 def _shadowed_names(parent: Bindings, child: Bindings, bound_names: set[str]) -> set[str]:
-    inherited = set(parent.symbols) | set(parent.subclasses) | set(parent.factories)
+    inherited = set(parent.symbols) | set(parent.subclasses) | {name.split(".")[0] for name in parent.factories}
     return (bound_names - child.outer_names) & inherited
 
 
@@ -1011,8 +1189,9 @@ def _constructor_framework(node: ast.AST, bindings: Bindings) -> str | None:
 
 
 def _dependency_framework(name: str, suffix: tuple[str, ...], bindings: Bindings) -> str | None:
-    if not suffix and name in bindings.factories:
-        return bindings.factories[name].framework
+    member = ".".join((name, *suffix))
+    if member in bindings.factories:
+        return bindings.factories[member].framework
     if not suffix and name in bindings.subclasses:
         return bindings.subclasses[name]
     canonical = bindings.symbols.get(name)

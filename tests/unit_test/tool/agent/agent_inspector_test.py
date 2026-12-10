@@ -863,6 +863,21 @@ def test_supported_hf_factory_return_forms(tmp_path, source):
             "nvflare-convert-lightning",
         ),
         (
+            "from transformers import Trainer\nTrainer(model=model).train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "import trl\ntrl.SFTTrainer(model=model).train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from transformers import Trainer\nclass MyTrainer(Trainer):\n    pass\nMyTrainer(model=model).train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
             "from lightning.pytorch import Trainer as PLTrainer\n"
             "def build_trainer():\n"
             "    return PLTrainer()\n"
@@ -1108,13 +1123,36 @@ def test_factory_support_stays_top_level_same_file_without_value_aliasing(tmp_pa
             "nvflare-convert-huggingface",
         ),
         (
-            "    if use_first:\n        return Trainer()\n" "    return Trainer()\n",
+            "    if use_first:\n        return Trainer(a)\n" "    return Trainer(b)\n",
+            "clear",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "    if use_first:\n        trainer = Trainer()\n        return trainer\n" "    return Trainer()\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
+        (
+            "    if use_first:\n        return Trainer()\n"
+            "    from lightning import Trainer as PL\n    return PL()\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
+        (
+            "    if use_first:\n        Trainer = replacement\n        return Trainer()\n" "    return Trainer()\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
+        (
+            "    if use_first:\n        return\n" "    return Trainer()\n",
             "unresolved",
             "nvflare-orient",
         ),
     ],
 )
-def test_factory_conditional_setup_but_not_conditional_return_is_supported(tmp_path, factory_body, state, skill):
+def test_factory_returns_resolve_only_when_every_return_constructs_one_trainer_kind(
+    tmp_path, factory_body, state, skill
+):
     write_project(
         tmp_path,
         {
@@ -2127,15 +2165,81 @@ def test_branch_framework_context_is_retained_without_object_identity(tmp_path, 
     assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
-def test_class_methods_do_not_share_runtime_trainer_identity(tmp_path):
+@pytest.mark.parametrize(
+    "class_body",
+    [
+        "    def build(self):\n        self.trainer = Trainer()\n" "    def run(self):\n        self.trainer.train()\n",
+        "    def __init__(self, args):\n        self.trainer = Trainer(args=args)\n"
+        "    def run(self):\n        self.trainer.train()\n",
+        "    def build_trainer(self):\n        return Trainer()\n"
+        "    def run(self):\n        trainer = self.build_trainer()\n        trainer.train()\n",
+        "    def build_trainer(self):\n        return Trainer()\n"
+        "    def __init__(self):\n        self.trainer = self.build_trainer()\n"
+        "    def run(self):\n        self.trainer.train()\n",
+        "    def build_trainer(self):\n        return Trainer()\n"
+        "    def run(self):\n        self.build_trainer().train()\n",
+    ],
+)
+def test_statically_fixed_class_members_resolve_trainer_ownership(tmp_path, class_body):
+    write_project(tmp_path, {"train.py": f"from transformers import Trainer\nclass Runner:\n{class_body}"})
+
+    result = inspect_source(tmp_path)
+
+    assert result["ownership"]["state"] == "clear"
+    assert result["routing"]["recommended_skill"] == "nvflare-convert-huggingface"
+
+
+def test_class_method_factory_called_on_a_new_instance_resolves(tmp_path):
     write_project(
         tmp_path,
         {
             "train.py": "from transformers import Trainer\nclass Runner:\n"
-            "    def build(self):\n        self.trainer = Trainer()\n"
-            "    def run(self):\n        self.trainer.train()\n"
+            "    def build(self):\n        return Trainer()\n"
+            "def main():\n    trainer = Runner().build()\n    trainer.train()\n"
         },
     )
+
+    result = inspect_source(tmp_path)
+
+    assert result["ownership"]["state"] == "clear"
+    assert result["routing"]["recommended_skill"] == "nvflare-convert-huggingface"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # Another store to the attribute, inside or outside the class.
+        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
+        "    def swap(self, other):\n        self.trainer = other\n"
+        "    def run(self):\n        self.trainer.train()\n",
+        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
+        "    def run(self):\n        self.trainer.train()\n"
+        "runner = Runner()\nrunner.trainer = replacement\n",
+        # Dynamic attribute writes.
+        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
+        "    def run(self):\n        setattr(self, 'trainer', other)\n        self.trainer.train()\n",
+        # A subclass in the file may override the factory or the attribute.
+        "class Runner:\n    def build_trainer(self):\n        return Trainer()\n"
+        "    def run(self):\n        self.build_trainer().train()\n"
+        "class Custom(Runner):\n    pass\n",
+        # Decorated class or method.
+        "@decorate\nclass Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
+        "    def run(self):\n        self.trainer.train()\n",
+        "class Runner:\n    @staticmethod\n    def build_trainer():\n        return Trainer()\n"
+        "    def run(self):\n        self.build_trainer().train()\n",
+        # The constructor name is rebound locally, or self is rebound.
+        "class Runner:\n    def build(self, Trainer):\n        self.trainer = Trainer()\n"
+        "    def run(self):\n        self.trainer.train()\n",
+        "class Runner:\n    def build(self):\n        self.trainer = Trainer()\n"
+        "    def run(self):\n        self = other\n        self.trainer.train()\n",
+        # A redefined method name.
+        "class Runner:\n    def build_trainer(self):\n        return Trainer()\n"
+        "    def build_trainer(self):\n        return other\n"
+        "    def run(self):\n        self.build_trainer().train()\n",
+    ],
+)
+def test_replaceable_class_members_stay_unresolved(tmp_path, source):
+    write_project(tmp_path, {"train.py": f"from transformers import Trainer\n{source}"})
 
     result = inspect_source(tmp_path)
 
