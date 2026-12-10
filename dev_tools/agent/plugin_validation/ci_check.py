@@ -22,7 +22,9 @@ These checks do not establish security-scan completeness or publication approval
 
 import argparse
 import hashlib
+import io
 import json
+import mimetypes
 import posixpath
 import stat
 import subprocess
@@ -32,7 +34,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from jsonschema import Draft202012Validator
-from PIL import Image
+from PIL import Image, ImageFont
 
 from ci.check_relative_doc_links import check_relative_doc_links
 from dev_tools.agent import package_plugin
@@ -47,6 +49,16 @@ LAUNCH_CASE_IDS = (
     "fedstats-image-dicom-dependency-v2",
     "orient-global-negative-web-app",
 )
+LIGHTNING_EVAL_CHECKPOINT = "evals/files/lightning-eval-only/litnet-eval.pt"
+DICOM_EVAL_DIR = "evals/files/fedstats-image-dicom-dependency"
+DICOM_EVAL_FILES = tuple(f"{DICOM_EVAL_DIR}/site-{site}/synthetic.dcm" for site in range(1, 4))
+FIXTURE_HASHES = {
+    LIGHTNING_EVAL_CHECKPOINT: "77967a8a70e1ca63c6b72b6ea4a71b03ea6d0c1ef1f74be90b30fc148d6cfb0a",
+    DICOM_EVAL_FILES[0]: "7d180968d3c442651848926983aec8211505d2f011d20db0471fcc61628933b1",
+    DICOM_EVAL_FILES[1]: "948151c13bcf64502a9228e74839b7c64cd2c7ce1ae7fd51ec1dc379def7f362",
+    DICOM_EVAL_FILES[2]: "27009f31c8f7b5f22db5206eb7539f84b5f540f2db1655a4d41ca8af6a425dda",
+}
+TEXT_LIMIT = 256 * 1024
 
 
 def require(condition, message):
@@ -54,8 +66,18 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def validate_evaluation_cases(files):
-    """Verify the plugin projection, including the versioned plugin evaluation cases."""
+def validate_evaluation_cases(root, files):
+    """Verify both externally selected suites against the shipped member skills and repository fixtures."""
+    for suite, dataset in (("launch", "evals.json"), ("regression", "../regression-evals.json")):
+        operator = json.loads(package_plugin.read_file(root, f"evals/{suite}-operator.json")[0])
+        bindings = [{"target_relative_path": "../plugins/nvidia-nvflare", "dataset_path": dataset}]
+        require(
+            operator.get("schema_version") == 1 and operator.get("target_bindings") == bindings,
+            f"Incorrect {suite} evaluation binding",
+        )
+    for fixture, digest in FIXTURE_HASHES.items():
+        data, _ = package_plugin.read_file(root, fixture)
+        require(hashlib.sha256(data).hexdigest() == digest, f"Unexpected evaluation fixture contents: {fixture}")
     expected = []
     for skill in package_plugin.SKILLS:
         suite_path = f"skills/{skill}/evals/evals.json"
@@ -83,13 +105,7 @@ def validate_evaluation_cases(files):
             if row["files"]:
                 directory = posixpath.commonpath([posixpath.dirname(name) for name in row["files"]])
                 if skill == "nvflare-convert-lightning" and row["id"] == "lightning-eval-only":
-                    checkpoint = package_plugin.LIGHTNING_EVAL_CHECKPOINT
-                    require(checkpoint in files, f"Missing Lightning checkpoint fixture: {checkpoint}")
-                    require(
-                        hashlib.sha256(files[checkpoint][0]).hexdigest()
-                        == "77967a8a70e1ca63c6b72b6ea4a71b03ea6d0c1ef1f74be90b30fc148d6cfb0a",
-                        "Unexpected Lightning checkpoint fixture contents",
-                    )
+                    checkpoint = LIGHTNING_EVAL_CHECKPOINT
                     row["id"] = "lightning-eval-only-v2"
                     row["files"].append(checkpoint)
                     row["prompt"] += (
@@ -107,25 +123,63 @@ def validate_evaluation_cases(files):
                     row["setup"] = {"workspace_writable": True}
             elif skill == "nvflare-fed-stats" and row["id"] == "fedstats-image-dicom-dependency":
                 row["id"] = "fedstats-image-dicom-dependency-v2"
-                row["files"] = list(package_plugin.DICOM_EVAL_FILES)
+                row["files"] = list(DICOM_EVAL_FILES)
                 row["prompt"] = row["prompt"].replace(
                     "/data/xray/site-{1,2,3}",
-                    f"`{package_plugin.DICOM_EVAL_DIR}/site-{{1,2,3}}` in the evaluation workspace",
+                    f"`{DICOM_EVAL_DIR}/site-{{1,2,3}}` in the evaluation workspace",
                 )
             for name in row["files"]:
-                require(name in files, f"Missing plugin evaluation fixture: {name}")
+                if name.startswith("skills/"):
+                    require(
+                        package_plugin.read_file(root, name) == files.get(name), f"Regression fixture differs: {name}"
+                    )
             expected.append(row)
-    regression = json.loads(files["regression-evals.json"][0])["evals"]
+    regression = json.loads(package_plugin.read_file(root, "regression-evals.json")[0])["evals"]
     require(len({row["id"] for row in expected}) == len(expected), "Member case IDs must be globally unique")
     require(regression == expected, "Regression suite differs from the expected versioned member projection")
-    launch = json.loads(files["evals/evals.json"][0])["evals"]
+    launch = json.loads(package_plugin.read_file(root, "evals/evals.json")[0])["evals"]
     require(tuple(row["id"] for row in launch) == LAUNCH_CASE_IDS, "Launch suite case inventory differs")
     require(launch == [row for row in expected if row["id"] in LAUNCH_CASE_IDS], "Launch suite cases differ")
     for row in launch:
         for fixture in row["files"]:
             if fixture.startswith("skills/"):
-                require(files.get(f"evals/{fixture}") == files[fixture], f"Launch fixture differs: {fixture}")
+                require(
+                    package_plugin.read_file(root, f"evals/{fixture}") == files[fixture],
+                    f"Launch fixture differs: {fixture}",
+                )
     return len(launch)
+
+
+def validate_marketplace_files(files):
+    """Keep the install archive within the marketplace's file type and text size limits."""
+    require(
+        "evals.json" not in files
+        and "regression-evals.json" not in files
+        and {name for name in files if name.startswith("evals/")} == {"evals/config.json"},
+        "Only the evaluator configuration belongs under the installable plugin's top-level evaluation paths",
+    )
+    for name, (data, _) in files.items():
+        suffix = Path(name).suffix.lower()
+        media_type = mimetypes.guess_type(name)[0] or ""
+        if suffix in {".ttf", ".otf", ".ttc", ".woff", ".woff2"}:
+            try:
+                ImageFont.truetype(io.BytesIO(data), size=12)
+            except OSError as exc:
+                raise ValueError(f"Invalid font: {name}") from exc
+        elif media_type.startswith("image/") and media_type != "image/svg+xml":
+            with Image.open(io.BytesIO(data)) as image:
+                image.verify()
+        else:
+            require(
+                not data.startswith(b"%PDF-") and not zipfile.is_zipfile(io.BytesIO(data)),
+                f"Unsupported marketplace file: {name}",
+            )
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Unsupported marketplace file: {name}") from exc
+            require(not any(b < 32 and b not in (9, 10, 12, 13) for b in data), f"Unsupported marketplace file: {name}")
+            require(len(data) <= TEXT_LIMIT, f"Marketplace text exceeds 256 KiB: {name}")
 
 
 def validate_png_icon(icon, min_side, max_side, max_bytes):
@@ -193,7 +247,7 @@ def validate_contained_package(package, schema):
         if path.is_file()
     }
     count = package_plugin.verify_resources(files)
-    case_count = validate_evaluation_cases(files)
+    validate_marketplace_files(files)
     docs = [path for path in paths if path.suffix in (".md", ".html") and path.is_file()]
     problems = check_relative_doc_links(docs, package)
     require(not problems, "Broken package links: " + "; ".join(f"{p.file_path}:{p.line}: {p.target}" for p in problems))
@@ -201,7 +255,6 @@ def validate_contained_package(package, schema):
         "component_count": len(inventory),
         "matched_resource_hashes": count,
         "documents_checked": len(docs),
-        "canonical_evaluation_cases": case_count,
     }
 
 
@@ -232,6 +285,7 @@ def run(output, schema_path):
         zipped.extractall(output / "extracted")
     package = output / "extracted" / metadata["plugin"]
     details = validate_contained_package(package, schema)
+    details["canonical_evaluation_cases"] = validate_evaluation_cases(ROOT, files)
     command = [sys.executable, "-m", "dev_tools.agent.skills.checks", "--skills-root", str(package / "skills")]
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=120)
     (output / "skill-lint.log").write_text(result.stdout + result.stderr)
