@@ -1158,6 +1158,20 @@ def test_factory_support_stays_top_level_same_file_without_value_aliasing(tmp_pa
             "unresolved",
             "nvflare-orient",
         ),
+        (
+            "    import transformers as hf\n"
+            "    if use_first:\n        return hf.Trainer()\n"
+            "    hf.Trainer = replacement\n    return hf.Trainer()\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
+        (
+            "    import transformers as hf\n"
+            "    if use_first:\n        return hf.Trainer()\n"
+            "    del hf.Trainer\n    return hf.Trainer()\n",
+            "unresolved",
+            "nvflare-orient",
+        ),
     ],
 )
 def test_factory_returns_resolve_only_when_every_return_constructs_one_trainer_kind(
