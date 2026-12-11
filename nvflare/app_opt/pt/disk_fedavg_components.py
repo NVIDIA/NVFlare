@@ -84,7 +84,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self.aggregation_weights = aggregation_weights or {}
         self.exclude_vars = exclude_vars
         self._exclude_vars = re.compile(exclude_vars) if exclude_vars else None
-        self._metrics = WeightedAggregationHelper()
+        self._metrics = WeightedAggregationHelper(metrics=True)
         self._warned_metrics = set()
         self._warned_non_finite = set()
         self.reset_stats()
@@ -153,15 +153,8 @@ class DiskFedAvgAggregator(ModelAggregator):
 
         contributor = _get_client_name(model)
         weight = self.aggregation_weights.get(contributor, 1.0) * _get_num_steps_weight(model)
-        # Validate the complete contribution before changing accepted state.
-        self._contributions.append((model.params, weight, contributor))
-        self._metadata.update(metadata)
-        self._skipped.update(skipped)
-        self._params_type = model.params_type
-        if model.metrics is None:
-            self._all_metrics = False
+        metrics, non_finite_keys = None, set()
         if self._all_metrics and model.metrics:
-            non_finite_keys = set()
             metrics = filter_aggregatable_metrics(
                 model.metrics,
                 warn_skipped=lambda key, type_name: self.warning(
@@ -170,6 +163,17 @@ class DiskFedAvgAggregator(ModelAggregator):
                 warned_metric_keys=self._warned_metrics,
                 non_finite_keys=non_finite_keys,
             )
+            if metrics:
+                self._metrics.validate_shapes(metrics, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+
+        # Validate the complete contribution before changing accepted state.
+        self._contributions.append((model.params, weight, contributor))
+        self._metadata.update(metadata)
+        self._skipped.update(skipped)
+        self._params_type = model.params_type
+        if model.metrics is None:
+            self._all_metrics = False
+        if self._all_metrics and model.metrics:
             self._non_finite_keys.update(non_finite_keys)
             warn_non_finite_metrics(self, contributor, non_finite_keys, self._warned_non_finite)
             if metrics:

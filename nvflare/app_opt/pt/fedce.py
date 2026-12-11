@@ -212,7 +212,7 @@ class FedCEModelAggregator(ModelAggregator):
         self._contribution_weights.update(zip(clients, normalized))
 
         params_helper = WeightedAggregationHelper()
-        metrics_helper = WeightedAggregationHelper()
+        metrics_helper = WeightedAggregationHelper(metrics=True)
         all_metrics = True
         non_finite_keys = set()
         current_round = None

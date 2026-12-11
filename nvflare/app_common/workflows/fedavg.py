@@ -230,7 +230,7 @@ class FedAvg(BaseFedAvg):
                 else:
                     # Use built-in InTime aggregation
                     self._aggr_helper = WeightedAggregationHelper(exclude_vars=self.exclude_vars)
-                    self._aggr_metrics_helper = WeightedAggregationHelper()
+                    self._aggr_metrics_helper = WeightedAggregationHelper(metrics=True)
                     self._all_metrics = True  # Only used by built-in aggregation
                     self._non_finite_metric_keys = set()
                 # Shared state for both aggregator types
