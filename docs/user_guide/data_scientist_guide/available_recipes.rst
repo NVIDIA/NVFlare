@@ -181,8 +181,8 @@ NVFlare can stage the unchanged result by linking its input file, without
 materializing the tensor or writing a second copy. If linking fails, the
 worker reads the original file and writes a new result file.
 
-This option requires a task-lifetime Client API executor with native PyTorch
-exchange on both ends and full-weight results. For PyTorch FedAvg, select
+This option requires a task-lifetime in-process Client API executor with native
+PyTorch exchange on both ends and full-weight results. For PyTorch FedAvg, select
 ``server_expected_format=ExchangeFormat.PYTORCH`` and keep
 ``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
 

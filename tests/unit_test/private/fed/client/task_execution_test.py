@@ -133,6 +133,19 @@ def test_lazy_task_input_rejects_non_client_api_executor():
         prepare_task_execution(config)
 
 
+def test_lazy_task_input_rejects_external_client_api_executor():
+    config = _config(
+        execution_mode="external_process",
+        launch_once=False,
+        params_exchange_format="pytorch",
+        server_expected_format="pytorch",
+    )
+    assert not prepare_task_execution(config).enable_task_input_disk_offload
+    config["enable_task_input_disk_offload"] = True
+    with pytest.raises(ValueError, match="enable_task_input_disk_offload requires an in_process Client API executor"):
+        prepare_task_execution(config)
+
+
 @pytest.mark.parametrize(
     "mode, message", [("external_process", "launch_once=False"), ("attach", "attach uses job lifetime")]
 )

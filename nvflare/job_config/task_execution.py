@@ -196,6 +196,8 @@ def prepare_task_execution(client_config):
         if disk_inputs:
             if path != CLIENT_API_EXECUTOR_PATH:
                 raise ValueError("enable_task_input_disk_offload requires a ClientAPIExecutor")
+            if args.get("execution_mode") != "in_process":
+                raise ValueError("enable_task_input_disk_offload requires an in_process Client API executor")
             if (
                 args.get("params_exchange_format") != ExchangeFormat.PYTORCH
                 or args.get("server_expected_format") != ExchangeFormat.PYTORCH

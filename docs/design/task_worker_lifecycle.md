@@ -376,7 +376,7 @@ byte sizes, rather than tensors supporting arithmetic. If input filters apply,
 CJ resolves inputs eagerly before task-data events. Workers receive mapped
 tensors by default. An application making a single pass can remove each
 tensor from the received model and release its storage when finished. A
-task-lifetime Client API application with native PyTorch exchange and
+task-lifetime in-process Client API application with native PyTorch exchange and
 full-weight results can enable `enable_task_input_disk_offload` to receive
 verified references in place of tensors in model parameters and metadata.
 These references borrow the attempt's files through worker settlement. The
