@@ -48,7 +48,7 @@ class CyclicController(Controller):
         persistor_id="persistor",
         shareable_generator_id="shareable_generator",
         task_name="train",
-        task_check_period: float = 0.5,
+        task_check_period: float = 0.2,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
         order: Union[str, List[str]] = RelayOrder.FIXED,
@@ -65,7 +65,7 @@ class CyclicController(Controller):
                 Defaults to "persistor".
             shareable_generator_id (str, optional): id of shareable generator. Defaults to "shareable_generator".
             task_name (str, optional): the task name that clients know how to handle. Defaults to "train".
-            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.5.
+            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
             persist_every_n_rounds (int, optional): persist the global model every n rounds. Defaults to 1.
                 If n is 0 then no persist.
             snapshot_every_n_rounds (int, optional): persist the server state every n rounds. Defaults to 1.

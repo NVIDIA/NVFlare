@@ -92,7 +92,7 @@ class EdgeJob(FedJob):
             assessor_id=assessor_id,
             num_rounds=num_rounds,
             task_name=task_name,
-            task_check_period=0.5,
+            task_check_period=0.2,
             assess_interval=assess_interval,
             update_interval=update_interval,
         )

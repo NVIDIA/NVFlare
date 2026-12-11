@@ -50,7 +50,7 @@ class BaseModelController(Controller, FLComponentWrapper, ABC):
         persistor_id: str = AppConstants.DEFAULT_PERSISTOR_ID,
         ignore_result_error: Optional[bool] = None,
         allow_empty_global_weights: bool = False,
-        task_check_period: float = 0.5,
+        task_check_period: float = 0.2,
         sampling_seed: Optional[int] = None,
     ):
         """FLModel based controller.
@@ -64,7 +64,7 @@ class BaseModelController(Controller, FLComponentWrapper, ABC):
             allow_empty_global_weights (bool, optional): whether to allow empty global weights. Some pipelines can have
                 empty global weights at first round, such that clients start training from scratch without any global info.
                 Defaults to False.
-            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.5.
+            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
             sampling_seed (int, optional): seed for client sampling in `sample_clients`. When set, sampling uses
                 its own random generator and sorts the available client names before drawing, so the sequence of
                 sampled subsets is the same on every run with the same seed and the same available clients. It

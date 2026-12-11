@@ -225,7 +225,7 @@ class CyclicRecipe(Recipe):
                 "persistor_id": persistor_id,
                 "shareable_generator_id": "shareable_generator",
                 "task_name": "train",
-                "task_check_period": 0.5,
+                "task_check_period": 0.2,
                 "memory_gc_rounds": self.server_memory_gc_rounds,
             },
             self.server_config_overrides,

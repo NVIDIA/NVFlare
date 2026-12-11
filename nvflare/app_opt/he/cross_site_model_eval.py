@@ -28,7 +28,7 @@ class HECrossSiteModelEval(CrossSiteModelEval):
     def __init__(
         self,
         tenseal_context_file="server_context.tenseal",
-        task_check_period=0.5,
+        task_check_period=0.2,
         cross_val_dir=AppConstants.CROSS_VAL_DIR,
         submit_model_timeout=600,
         validation_timeout: int = 6000,

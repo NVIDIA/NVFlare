@@ -130,6 +130,14 @@ class WFCommServer(FLComponent, WFCommSpec):
         # make sure check_tasks, process_task_request, process_submission does not interfere with each other
         self._controller_lock = Lock()
 
+    @property
+    def task_check_period(self):
+        return self._task_check_period
+
+    @task_check_period.setter
+    def task_check_period(self, value):
+        self._task_check_period = value
+
     def initialize_run(self, fl_ctx: FLContext):
         """Called by runners to initialize controller with information in fl_ctx.
 

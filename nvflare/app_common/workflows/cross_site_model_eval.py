@@ -46,7 +46,7 @@ _MAX_RESULT_STORAGE_OBSERVATIONS = 64
 class CrossSiteModelEval(Controller):
     def __init__(
         self,
-        task_check_period=0.5,
+        task_check_period=0.2,
         cross_val_dir=AppConstants.CROSS_VAL_DIR,
         submit_model_timeout=600,
         validation_timeout: int = 6000,

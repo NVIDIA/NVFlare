@@ -50,7 +50,7 @@ class ScatterAndGatherForEdge(Controller):
         num_rounds: int = 5,
         assessor_id: str = "assessor",
         task_name=AppConstants.TASK_TRAIN,
-        task_check_period: float = 0.5,
+        task_check_period: float = 0.2,
         assess_interval: float = 0.5,
         update_interval: float = 1.0,
     ):
@@ -65,7 +65,7 @@ class ScatterAndGatherForEdge(Controller):
             num_rounds (int, optional): The total number of training rounds. Defaults to 5.
             assessor_id (str): ID of the assessor component.
             task_name (str): Name of the train task. Defaults to "train".
-            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.5.
+            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
             assess_interval: how often to invoke the assessor during task execution
             update_interval: how often for children to send updates
 

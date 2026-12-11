@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -729,3 +730,21 @@ class TestJobPolicyViolated:
         clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
         wf = _make_wf_comm(clients, dead_names=["site-1"], min_sites=1, required_sites=["site-1"])
         assert wf._job_policy_violated() is True
+
+
+@pytest.mark.parametrize("controller_args, expected_period", [({"task_check_period": 0.05}, 0.05), ({}, 0.2)])
+def test_wait_for_task_polls_at_controller_task_check_period(monkeypatch, controller_args, expected_period):
+    controller = ScatterAndGather(**controller_args)
+    communicator = WFCommServer()
+    controller.set_communicator(communicator)
+    task = Task(name="train", data=Shareable())
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        task.completion_status = TaskCompletionStatus.OK
+
+    monkeypatch.setattr("nvflare.apis.impl.wf_comm_server.time", SimpleNamespace(sleep=fake_sleep))
+    communicator.wait_for_task(task, abort_signal=None)
+
+    assert sleeps == [expected_period]
