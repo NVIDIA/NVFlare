@@ -1200,6 +1200,89 @@ class TestInit:
         assert signals == [(1234, process_signal.SIGTERM), (1234, process_signal.SIGKILL)]
         assert exits == [1]
 
+    def test_init_shuts_down_when_the_script_returns(self, bootstrap_path, env, monkeypatch):
+        hooks = []
+        monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+        monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+        monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+        api = _init_api(bootstrap_path, env)
+        try:
+            assert len(hooks) == 1
+            assert api in cell_api._active_launched_apis
+        finally:
+            api.shutdown()
+        assert api not in cell_api._active_launched_apis
+
+    def test_explicit_shutdown_prevents_atexit_reshutdown(self, bootstrap_path, env, monkeypatch):
+        hooks = []
+        shutdown_calls = []
+        monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+        monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+        monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+        monkeypatch.setattr(cell_api, "_shutdown_f3_streaming", lambda: shutdown_calls.append("streaming"))
+        api1 = _init_api(bootstrap_path, env)
+        api2 = _init_api(bootstrap_path, env)
+        assert len(hooks) == 1
+        assert cell_api._active_launched_apis == {api1, api2}
+
+        api1.shutdown()
+        assert cell_api._active_launched_apis == {api2}
+        assert len(shutdown_calls) == 1
+
+        hooks[0]()
+        assert cell_api._active_launched_apis == set()
+        assert len(shutdown_calls) == 2
+
+        hooks[0]()
+        assert len(shutdown_calls) == 2
+
+    def test_atexit_hook_isolates_shutdown_errors(self, bootstrap_path, env, monkeypatch):
+        hooks = []
+        monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+        monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+        monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+        api1 = _init_api(bootstrap_path, env)
+        api2 = _init_api(bootstrap_path, env)
+        monkeypatch.setattr(api1, "shutdown", MagicMock(side_effect=RuntimeError("boom")))
+        try:
+            hooks[0]()
+            assert api2._closed is True
+            assert cell_api._active_launched_apis == set()
+        finally:
+            api2.shutdown()
+
+    def test_attach_mode_does_not_register_atexit_hook(self, attach_bootstrap_path, attach_env, monkeypatch):
+        hooks = []
+        monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+        monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+        monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+        api = _init_api(attach_bootstrap_path, attach_env)
+        try:
+            assert hooks == []
+            assert cell_api._active_launched_apis == set()
+        finally:
+            api.shutdown()
+
+    def test_atexit_cleanup_skips_inherited_registry_in_child_pid(self, bootstrap_path, env, monkeypatch):
+        hooks = []
+        parent_pid = os.getpid()
+        monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+        monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+        monkeypatch.setattr(cell_api, "_active_launched_apis_owner_pid", parent_pid)
+        monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+        api = _init_api(bootstrap_path, env)
+        shutdown_spy = MagicMock()
+        monkeypatch.setattr(api, "shutdown", shutdown_spy)
+        try:
+            monkeypatch.setattr(cell_api.os, "getpid", lambda: parent_pid + 1)
+            hooks[0]()
+            cell_api._unregister_launched_api(api)
+            shutdown_spy.assert_not_called()
+            assert api in cell_api._active_launched_apis
+        finally:
+            monkeypatch.setattr(cell_api.os, "getpid", lambda: parent_pid)
+            api.shutdown()
+
     def test_init_does_hello_handshake(self, bootstrap_path, env):
         api = _init_api(bootstrap_path, env)
         try:
@@ -2789,6 +2872,89 @@ class TestControlValidation:
             assert info[FLMetaKey.JOB_ID] == "job-1" and info[FLMetaKey.SITE_NAME] == "site-1"
         finally:
             api.shutdown()
+
+
+def test_shutdown_active_launched_apis_logs_exception(caplog, monkeypatch):
+    class FailingAPI:
+        def shutdown(self):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    failing = FailingAPI()
+    cell_api._register_launched_api(failing)
+    with caplog.at_level("ERROR"):
+        cell_api._shutdown_active_launched_apis()
+    assert "failed to shut down CellClientAPI during interpreter exit" in caplog.text
+
+
+def test_shutdown_active_launched_apis_warns_on_unsent_task(caplog, bootstrap_path, env, monkeypatch):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    hooks = []
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", hooks.append)
+    api = _init_api(bootstrap_path, env)
+    try:
+        api._current_task = {MsgKey.TASK_ID: "t1", MsgKey.TASK_NAME: "train"}
+        with caplog.at_level("WARNING"):
+            hooks[0]()
+        assert "train" in caplog.text
+        assert "has not been sent" in caplog.text
+        assert api._closed is True
+    finally:
+        api.shutdown()
+
+
+def test_shutdown_active_launched_apis_skips_warning_after_send_clear_cache_false(
+    caplog, bootstrap_path, env, monkeypatch
+):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", lambda _fn: None)
+    api = _init_api(bootstrap_path, env)
+    try:
+        _deliver_task(env, task_name="train")
+        assert api.receive() is not None
+        api.send(FLModel(params={"w": [2.0]}, params_type=ParamsType.FULL), clear_cache=False)
+        assert api._current_task is not None
+        with caplog.at_level("WARNING"):
+            cell_api._shutdown_active_launched_apis()
+        assert "has not been sent" not in caplog.text
+        assert api._closed is True
+    finally:
+        api.shutdown()
+
+
+def test_shutdown_active_launched_apis_warns_after_receive_without_send(caplog, bootstrap_path, env, monkeypatch):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", lambda _fn: None)
+    api = _init_api(bootstrap_path, env)
+    try:
+        _deliver_task(env, task_name="train")
+        assert api.receive() is not None
+        with caplog.at_level("WARNING"):
+            cell_api._shutdown_active_launched_apis()
+        assert "train" in caplog.text
+        assert "has not been sent" in caplog.text
+        assert api._closed is True
+    finally:
+        api.shutdown()
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("can't register atexit after shutdown"), AttributeError("missing")])
+def test_register_launched_api_handles_exit_hook_registration_error(caplog, bootstrap_path, env, monkeypatch, exc):
+    monkeypatch.setattr(cell_api, "_active_launched_apis", set())
+    monkeypatch.setattr(cell_api, "_atexit_hook_registered", False)
+    monkeypatch.setattr(cell_api, "_call_before_thread_join", MagicMock(side_effect=exc))
+    with caplog.at_level("WARNING"):
+        api = _init_api(bootstrap_path, env)
+    try:
+        assert api._initialized is True
+        assert api not in cell_api._active_launched_apis
+        assert cell_api._atexit_hook_registered is False
+        assert "failed to register CellClientAPI exit hook" in caplog.text
+    finally:
+        api.shutdown()
 
 
 @pytest.fixture(autouse=True)

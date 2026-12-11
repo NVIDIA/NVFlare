@@ -1630,7 +1630,7 @@ def test_job_completion_retires_parent_peers_after_archive_and_status(aborted):
 
 
 @pytest.mark.parametrize("queued", [True, False])
-def test_job_completion_captures_server_handoff_after_abort_cleanup(tmp_path, queued):
+def test_job_completion_captures_server_handoff_after_abort_settles(tmp_path, queued):
     job_id, generation, launch_id = "job-1", "epoch", "current"
     observations = {
         "resource_capacity": {},
@@ -1649,7 +1649,8 @@ def test_job_completion_captures_server_handoff_after_abort_cleanup(tmp_path, qu
     engine = MagicMock()
     engine.lock = Lock()
     handle = MagicMock()
-    engine.run_processes = {job_id: {RunProcessKey.JOB_HANDLE: handle}}
+    engine.run_processes = {job_id: {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}}
+    engine.job_completion_times = {}
     completion_ctx = FLContextManager(engine=engine).new_context()
     engine.get_workspace.return_value.get_run_dir.return_value = str(tmp_path)
     engine.new_context.return_value = nullcontext(completion_ctx)
@@ -1668,7 +1669,22 @@ def test_job_completion_captures_server_handoff_after_abort_cleanup(tmp_path, qu
     runner._save_workspace = MagicMock(side_effect=assert_captured_before_archive)
     with patch("nvflare.private.fed.server.server_engine.time", SimpleNamespace(time=lambda: 0)):
         ServerEngine._remove_run_processes(engine, job_id, handle, max_wait=0)
+    handle.terminate.assert_called_once()
+    assert job_id in engine.run_processes
+    with _patch_job_runner_sleep(lambda _: runner.stop()):
+        runner._job_complete_process(engine)
+    engine.queue_server_resource_report.assert_not_called()
+    runner._save_workspace.assert_not_called()
+    manager.set_status.assert_not_called()
+    assert handoff.exists()
+
+    with (
+        patch("nvflare.private.fed.server.server_engine.glob.glob", return_value=[]),
+        patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=0),
+    ):
+        ServerEngine.wait_for_complete(engine, str(tmp_path), job_id, handle)
     assert not engine.run_processes
+    runner.ask_to_stop = False
     with _patch_job_runner_sleep(lambda _: runner.stop()):
         runner._job_complete_process(engine)
 

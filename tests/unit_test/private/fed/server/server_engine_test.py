@@ -38,17 +38,21 @@ from nvflare.apis.shareable import ReturnCode, Shareable
 from nvflare.apis.workspace import Workspace
 from nvflare.app_common.utils.tensor_disk_offload_context import setup_tensor_disk_offload
 from nvflare.fuel.common.exit_codes import ProcessExitCode
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.private.admin_defs import Message, MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.aux_runner import AuxMsgTarget
-from nvflare.private.defs import CellChannel
+from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, new_cell_message
 from nvflare.private.fed.resource_stats.handoff import launch_generation_from_options
+from nvflare.private.fed.server import fed_server as server_module
+from nvflare.private.fed.server import job_runner as runner_module
+from nvflare.private.fed.server import server_engine as engine_module
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.server.server_engine import ServerEngine, server_shutdown
 from nvflare.private.fed.server.server_status import ServerStatus
-from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup
+from tests.timing_utils import WAIT_TIMEOUT, ManualClock, ObservedLock, ThreadGroup, isolate_time
 
 
 def test_overlapping_shutdown_schedules_once_and_late_retry_succeeds(tmp_path):
@@ -612,7 +616,7 @@ def test_remove_run_processes_terminates_job_handle_when_graceful_wait_expires()
     engine._remove_run_processes("job-1", max_wait=0.0)
 
     job_handle.terminate.assert_called_once()
-    assert "job-1" not in engine.run_processes
+    assert engine.run_processes["job-1"] is run_process_info
 
 
 def test_remove_run_processes_terminates_captured_handle_when_run_exits_gracefully():
@@ -638,8 +642,7 @@ def test_remove_run_processes_has_nothing_to_terminate_without_run_or_handle():
 
 def test_remove_run_processes_tolerates_terminate_failure():
     """A failure to delete the launcher resource (e.g. K8s API error) must not crash
-    abort cleanup; the run_processes entry is still popped so the engine state
-    stays consistent.
+    abort cleanup; the completion monitor retains the registration for reconciliation.
     """
     job_handle = MagicMock()
     job_handle.terminate.side_effect = RuntimeError("k8s api down")
@@ -649,7 +652,7 @@ def test_remove_run_processes_tolerates_terminate_failure():
     engine._remove_run_processes("job-1", max_wait=0.0)
 
     job_handle.terminate.assert_called_once()
-    assert "job-1" not in engine.run_processes
+    assert engine.run_processes["job-1"] is run_process_info
 
 
 def _basic_engine():
@@ -978,13 +981,6 @@ def test_launcher_return_code_io_does_not_hold_engine_lock():
 
 @pytest.mark.parametrize("report_first", [False, True])
 def test_first_completion_timestamp_survives_later_reports_exit_and_slow_cleanup(monkeypatch, report_first):
-    from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
-    from nvflare.private.defs import CellMessageHeaderKeys, new_cell_message
-    from nvflare.private.fed.server import fed_server as server_module
-    from nvflare.private.fed.server import job_runner as runner_module
-    from nvflare.private.fed.server import server_engine as engine_module
-    from tests.timing_utils import ManualClock
-
     clock = ManualClock(now=0)
     monkeypatch.setattr(server_module, "time", clock)
     monkeypatch.setattr(engine_module, "time", clock)
@@ -1057,3 +1053,60 @@ def test_paused_run_does_not_recreate_completion_timestamp_from_late_waiter():
         engine.wait_for_complete("/tmp", "job-1", MagicMock())
     assert not engine.job_completion_times
     assert not engine.run_processes
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [TimeoutError("pending"), ConnectionError("private-backend-detail"), RuntimeError("private-custom-detail")],
+)
+def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monkeypatch, failure):
+    isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+    info = {RunProcessKey.PROCESS_FINISHED: True}
+    engine = _make_wait_engine(info, {})
+    process = MagicMock()
+    attempts = []
+
+    def wait():
+        assert engine.run_processes["job-1"] is info
+        assert not info.get(RunProcessKey.PROCESS_EXITED, False)
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise failure
+
+    process.wait.side_effect = wait
+    with (
+        patch("nvflare.private.fed.server.server_engine.time.sleep") as sleep,
+        patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=0) as result,
+    ):
+        sleep.side_effect = lambda _seconds: result.assert_not_called()
+        engine.wait_for_complete("/tmp", "job-1", process)
+    assert len(attempts) == 2
+    sleep.assert_called_once_with(1.0)
+    assert "job-1" not in engine.run_processes
+    assert info[RunProcessKey.PROCESS_EXITED] is True
+    assert "private-backend-detail" not in str(engine.logger.mock_calls)
+    assert "private-custom-detail" not in str(engine.logger.mock_calls)
+
+
+def test_wait_for_complete_retries_result_query_errors(monkeypatch):
+    isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
+    info = {RunProcessKey.PROCESS_FINISHED: True}
+    engine = _make_wait_engine(info, {})
+    process = MagicMock()
+
+    def still_owned(_seconds):
+        assert engine.run_processes["job-1"] is info
+        assert info[RunProcessKey.PROCESS_EXITED] is True
+
+    with (
+        patch("nvflare.private.fed.server.server_engine.time.sleep", side_effect=still_owned) as sleep,
+        patch(
+            "nvflare.private.fed.server.server_engine.get_return_code",
+            side_effect=[ConnectionError("private-result-detail"), 0],
+        ),
+    ):
+        engine.wait_for_complete("/tmp", "job-1", process)
+    process.wait.assert_called_once()
+    sleep.assert_called_once_with(1.0)
+    assert "job-1" not in engine.run_processes
+    assert "private-result-detail" not in str(engine.logger.mock_calls)
