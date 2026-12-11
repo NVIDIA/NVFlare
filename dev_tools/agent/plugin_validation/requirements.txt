@@ -1,0 +1,5 @@
+jsonschema==4.25.1
+Pillow==12.2.0
+pydantic-core==2.41.5
+pytest==9.2.0
+PyYAML==6.0.3

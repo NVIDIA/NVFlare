@@ -81,12 +81,12 @@ Use a dedicated documentation environment to preserve training dependencies.
 From the repository root, create and activate a new environment, then build:
 
 ```bash
-python3.10 -m venv .venv-docs
+python3.11 -m venv .venv-docs
 source .venv-docs/bin/activate
 ./build_doc.sh --html
 ```
 
-The script installs the documentation dependencies. Linux x86_64 with Python 3.10
+The script installs the documentation dependencies. Linux x86_64 with Python 3.11
 uses the same pinned CPU framework environment as Read the Docs; other supported
 environments use the documentation extra. Keep this environment separate from
 the development or training environment.
@@ -210,7 +210,7 @@ Link existing design documents where useful and summarize the key decisions in t
 - **Complex bug fix:** Include a reproduction scenario, root cause, overall fix approach, changes across affected modules, compatibility risks, and regression coverage.
 - **Feature enhancement:** Explain the motivation, design, workflow, risks, validation, and documentation updates. Include architecture and alternatives considered with their tradeoffs where relevant.
 - **FL algorithm implementation:** Include paper references where applicable, the main research idea, implementation design and workflow, and deviations from the paper. Apply the relevant feature enhancement guidance, including architecture, alternatives, and risks. Describe the experiment setup, results, and limitations, and provide a runnable example and User Guide.
-- **FL algorithm / research example:** Include paper references where applicable, the main research idea, and experiment approach. Provide a README covering dependencies, setup, data preparation, execution commands, expected results, and limitations. For examples under `examples/`, follow the [Example README Guidelines](examples/EXAMPLE_README_GUIDELINES.md); for research projects, follow [research/CONTRIBUTING.md](research/CONTRIBUTING.md).
+- **FL algorithm / research example:** Include paper references where applicable, the main research idea, and experiment approach. Provide a README covering dependencies, setup, data preparation, execution commands, expected results, and limitations. For examples under `examples/`, follow the [Example README Guidelines](https://github.com/NVIDIA/NVFlare/blob/main/examples/EXAMPLE_README_GUIDELINES.md); for research projects, follow [research/CONTRIBUTING.md](https://github.com/NVIDIA/NVFlare/blob/main/research/CONTRIBUTING.md).
 - **Documentation, refactoring, dependency, or tooling change:** Briefly describe the purpose, affected areas, and relevant validation. Explain behavior or compatibility changes, if any.
 
 Benchmarks are optional for algorithm implementations and research examples unless needed to support performance claims.

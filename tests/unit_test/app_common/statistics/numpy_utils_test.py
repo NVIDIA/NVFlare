@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest.mock import patch
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -63,6 +65,96 @@ class TestDtypeToDataType:
     def test_pandas_nullable_bool_dtype(self):
         # pd.BooleanDtype is a nullable ExtensionDtype — must map to INT, not STRING
         assert dtype_to_data_type(pd.BooleanDtype()) == DataType.INT
+
+
+class TestSharedHistogramGrid:
+    @pytest.mark.parametrize(
+        "num_bins,br",
+        [
+            (1, BinRange(-1, 1)),
+            (3, BinRange(-1, 1)),
+            (64, BinRange(-1, 1)),
+            (64, BinRange(0, 64 * np.finfo(float).tiny)),
+        ],
+    )
+    def test_float64_uses_equal_width_counting(self, num_bins, br):
+        edges = np.histogram_bin_edges(np.empty(0), bins=num_bins, range=br)
+        nums = np.concatenate((np.nextafter(edges, -np.inf), edges, np.nextafter(edges, np.inf)))
+        counts, _ = np.histogram(nums, bins=edges)
+
+        with patch.object(np, "histogram", wraps=np.histogram) as histogram:
+            buckets = get_std_histogram_buckets(nums, num_bins, br)
+        histogram.assert_called_once()
+        kwargs = histogram.call_args.kwargs
+        assert isinstance(kwargs["bins"], (int, np.integer)) and kwargs["bins"] == num_bins
+        assert kwargs["range"] == br
+        assert all(type(bound) is float for bound in kwargs["range"])
+        np.testing.assert_array_equal([b.sample_count for b in buckets], counts)
+        assert np.asarray([b.low_value for b in buckets]).tobytes() == edges[:-1].tobytes()
+        assert np.asarray([b.high_value for b in buckets]).tobytes() == edges[1:].tobytes()
+
+    def test_sample_position_underflow_preserves_histogram(self):
+        nums = np.array([0.0, 1e-300, 1.0, 1e100])
+        stats = DFStatisticsCore()
+        stats.data = {"train": pd.DataFrame({"value": nums})}
+        with np.errstate(under="raise"):
+            policy = np.geterr()
+            edges = np.histogram_bin_edges(np.empty(0), bins=2, range=(0.0, 1e100))
+            counts, _ = np.histogram(nums, bins=edges)
+            buckets = stats.histogram("train", "value", 2, 0.0, 1e100).bins
+            assert np.geterr() == policy
+        np.testing.assert_array_equal([b.sample_count for b in buckets], counts)
+        assert np.asarray([b.low_value for b in buckets]).tobytes() == edges[:-1].tobytes()
+        assert np.asarray([b.high_value for b in buckets]).tobytes() == edges[1:].tobytes()
+
+    @pytest.mark.parametrize(
+        "dtype,br,num_bins",
+        [
+            (np.float32, BinRange(-1, 1), 3),
+            (np.int64, BinRange(-1, 1), 3),
+            (np.dtype("f8").newbyteorder("S"), BinRange(-1, 1), 3),
+            (np.float64, BinRange(1, 1), 3),
+            (np.float64, BinRange(-1e308, 1e308), 1),
+            (np.float64, BinRange(1, np.nextafter(1.0, np.inf)), 3),
+            (np.float64, BinRange(0, 90 * np.nextafter(0.0, 1.0)), 64),
+        ],
+    )
+    def test_explicit_grid_fallback(self, dtype, br, num_bins):
+        nums = np.array([br.min_value, -1 / 3, 0, br.max_value], dtype=dtype)
+        with np.errstate(over="ignore", invalid="ignore"):
+            try:
+                edges = np.histogram_bin_edges(np.empty(0), bins=num_bins, range=br)
+            except ValueError:
+                # Newer NumPy rejects repeated edges during grid construction.
+                with patch.object(np, "histogram", wraps=np.histogram) as histogram, pytest.raises(ValueError):
+                    get_std_histogram_buckets(nums, num_bins, br)
+                histogram.assert_not_called()
+                return
+            counts, _ = np.histogram(nums, bins=edges)
+            with patch.object(np, "histogram", wraps=np.histogram) as histogram:
+                buckets = get_std_histogram_buckets(nums, num_bins, br)
+        histogram.assert_called_once()
+        np.testing.assert_array_equal(histogram.call_args.kwargs["bins"], edges)
+        np.testing.assert_array_equal([b.sample_count for b in buckets], counts)
+        np.testing.assert_array_equal([b.low_value for b in buckets], edges[:-1])
+        np.testing.assert_array_equal([b.high_value for b in buckets], edges[1:])
+
+    def test_float32_bounds_preserve_shared_grid(self):
+        br = BinRange(np.float32(-1), np.float32(1))
+        edges = np.histogram_bin_edges(np.empty(0), bins=3, range=br)
+        nums = np.nextafter(edges, -np.inf)
+        counts, _ = np.histogram(nums, bins=edges)
+        buckets = get_std_histogram_buckets(nums, 3, br)
+        np.testing.assert_array_equal([b.sample_count for b in buckets], counts)
+        np.testing.assert_array_equal([b.high_value for b in buckets], edges[1:])
+
+    @pytest.mark.parametrize(
+        "br,num_bins", [(BinRange(-np.inf, 1), 3), (BinRange(0, np.nan), 3), (BinRange(2, 1), 3), (BinRange(0, 1), 0)]
+    )
+    def test_invalid_shared_grid_rejected_before_counting(self, br, num_bins):
+        with patch.object(np, "histogram", wraps=np.histogram) as histogram, pytest.raises(ValueError):
+            get_std_histogram_buckets(np.empty(0), num_bins, br)
+        histogram.assert_not_called()
 
 
 class TestHistogramInfinityCounts:

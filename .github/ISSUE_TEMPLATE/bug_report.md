@@ -25,7 +25,7 @@ If applicable, add screenshots to help explain your problem.
 
 **Desktop (please complete the following information):**
  - OS: [e.g. ubuntu 22.04]
- - Python Version [e.g. 3.10]
+ - Python Version [e.g. 3.11]
  - NVFlare Version [e.g. 2.5]
 
 **Additional context**

@@ -383,6 +383,19 @@ class TestSimulatorRunClientValidation:
         with patch.object(job.job, "simulator_run", return_value=0):
             job.simulator_run(str(tmp_path), clients=["site-1", "site-2"])
 
+    def test_simulator_client_override_preserves_configured_clients(self, tmp_path):
+        job = self._make_job()
+        job.clients = ["site-1", "site-2"]
+        with patch.object(job.job, "simulator_run") as simulator:
+            job.simulator_run(str(tmp_path), clients=["site-2"])
+            job.simulator_run(str(tmp_path))
+
+        assert [(call.kwargs["clients"], call.kwargs["threads"]) for call in simulator.call_args_list] == [
+            ("site-2", 1),
+            ("site-1,site-2", 2),
+        ]
+        assert job.clients == ["site-1", "site-2"]
+
     def test_simulator_run_returns_process_status(self, tmp_path):
         """FedJob.simulator_run() should surface the lower simulator status."""
         job = self._make_job()

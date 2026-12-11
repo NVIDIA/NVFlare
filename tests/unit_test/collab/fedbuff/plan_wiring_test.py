@@ -132,11 +132,24 @@ def test_live_run_ignores_an_inherited_plan_variable(monkeypatch, tmp_path):
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(FIXED_PLAN))
     monkeypatch.setenv("NVFLARE_FEDBUFF_SIMULATION_PLAN", str(plan_file))
-    recipe = _recipe(monkeypatch)
+    recipe = _recipe(monkeypatch, buffer_size=1)
+    job = recipe.finalize()
     seen = []
-    _run(recipe, _env(tmp_path / "planned"), lambda job: seen.append(_plan_prop(job)))
-    _run(recipe, SimEnv(num_clients=1, workspace_root=str(tmp_path / "live")), lambda job: seen.append(_plan_prop(job)))
+
+    def launch(*_args, **_kwargs):
+        seen.append(_plan_prop(job))
+        return 0
+
+    # Keep FedJob.simulator_run in the call path and replace only the lower-level simulator launch.
+    with patch.object(job.job, "simulator_run", side_effect=launch) as simulator:
+        recipe.run(_env(tmp_path / "planned", num_clients=2))
+        recipe.run(SimEnv(num_clients=2, workspace_root=str(tmp_path / "live")))
+
     assert seen[0] is not None and seen[1] is None
+    assert [(call.kwargs["clients"], call.kwargs["n_clients"]) for call in simulator.call_args_list] == [
+        ("site-1,site-2", 2),
+        ("site-1,site-2", 2),
+    ]
 
 
 @pytest.mark.parametrize("num_clients,explicit,expected", [(1, None, 1), (4, None, 2), (4, 1, 1)])

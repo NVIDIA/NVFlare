@@ -100,7 +100,13 @@ was previously called the Admin Client before NVIDIA FLARE 2.2.
 .. figure:: ../../../resources/dashboard_download_pin.png
     :height: 200px
 
-    PIN for unzipping the download.
+    PIN for opening the encrypted download.
+
+All Dashboard downloads (server, site, and FLARE Console kits) use AES-256 encrypted ZIP files.
+Copy the 32-character PIN from the download dialog, then open the ZIP with an AES-capable
+extractor such as 7-Zip or WinZip and enter the PIN when prompted. The standard Info-ZIP
+command-line ``unzip`` tool and Python's ``zipfile`` module cannot extract these files.
+Keep the PIN separate from the archive when sharing a kit with its intended recipient.
 
 Org Admin User Experience
 ===============================
@@ -190,7 +196,7 @@ made public, the Project Admin will be directed to the Users Dashboard).
 
 On the Project Configuration page, the Project Admin can set:
 
-  - Short Name: a short name with a maximum of 16 characters that is shown at the top left of the website and also used in certificates
+  - Short Name: 1 to 16 ASCII letters, digits, hyphens, or underscores. It is shown at the top left of the website and used in certificates.
   - Title: the title of the project displayed on the Project Home Page
   - Description: the description for the project displayed on the Project Home Page
   - Docker Download Link: the application image location displayed on the Downloads page for ``Org Admin`` and ``Project Admin`` users when configured
@@ -198,6 +204,9 @@ On the Project Configuration page, the Project Admin can set:
   - End date: the end date for the project
 
 The page also provides a ``Make Project Public`` action. Making the project public enables the Sign Up flow in the Dashboard web interface.
+
+If an older frozen project has an invalid short name, work with the Dashboard operator to
+provision a project with a valid identifier before distributing new kits.
 
 .. tip::
 

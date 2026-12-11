@@ -26,6 +26,9 @@ from nvflare.edge.updater import Updater
 
 class AggregatorFactory(ABC):
 
+    # Opt in only for workflows allowing one contribution per device per model.
+    unique_devices_per_model = False
+
     @abstractmethod
     def get_aggregator(self) -> Aggregator:
         pass
@@ -69,6 +72,14 @@ class EdgeModelUpdater(Updater):
         self.max_model_versions = max_model_versions
         self.aggr_factory = None
         self.aggr_states: Dict[int, ModelAggrState] = {}  # model_version => ModelAggrState
+        # Keep identity history for the task, independently of pending reports and
+        # aggregator pruning: late results can recreate a pruned model bucket.
+        self._seen_devices: Dict[int, set] = {}
+        # Keep numeric leaf contributions and their upstream routes for this task.
+        # A relay may acknowledge a report before its own parent rejects it.
+        self._local_updates: Dict[int, Dict[str, ModelUpdate]] = {}
+        self._child_origins: Dict[int, Dict[str, str]] = {}
+        self._child_retries: Dict[str, Dict[int, set]] = {}
         self.available_devices: Dict[str, Device] = {}  # device_id => Device
         self._update_lock = threading.Lock()
         self.register_event_handler(EventType.START_RUN, self._emu_handle_start_run)
@@ -137,6 +148,26 @@ class EdgeModelUpdater(Updater):
             # make a new state based on current state.
             # then make changes to the new state, only when necessary
             new_state = copy.copy(self.current_state)
+            if self.aggr_factory.unique_devices_per_model:
+                for version, devices in (update_reply.retry_devices or {}).items():
+                    # Seen IDs not currently pending were previously forwarded. A retry
+                    # can arrive via a relay after intervening availability-only replies.
+                    seen = self._seen_devices.get(version, set())
+                    retry = seen.intersection(devices)
+                    pending = self.aggr_states.get(version)
+                    if pending:
+                        retry.difference_update(pending.devices)
+                    seen.difference_update(retry)
+                    for device in sorted(retry):
+                        local = self._local_updates.get(version, {}).get(device)
+                        if local is not None:
+                            # The device already received its result acknowledgement.
+                            # Recover the original payload without asking it to train again.
+                            self._update_one_model(local, fl_ctx)
+                        else:
+                            child = self._child_origins.get(version, {}).get(device)
+                            if child:
+                                self._child_retries.setdefault(child, {}).setdefault(version, set()).add(device)
 
         if update_reply.model_version != new_state.model_version:
             # model has changed.
@@ -180,15 +211,29 @@ class EdgeModelUpdater(Updater):
                 self.log_info(fl_ctx, f"current total number of active aggregator versions: {len(self.aggr_states)}")
 
     def _update_one_model(self, mu: ModelUpdate, fl_ctx: FLContext):
+        assert isinstance(self.aggr_factory, AggregatorFactory)
+        if self.aggr_factory.unique_devices_per_model:
+            seen = self._seen_devices.get(mu.model_version, set())
+            overlap = seen.intersection(mu.devices)
+            if overlap:
+                if overlap != mu.devices.keys():
+                    self.log_warning(
+                        fl_ctx,
+                        f"partial overlap in model V{mu.model_version}: "
+                        "cannot separate already accepted devices from a preaggregated update",
+                    )
+                return False
+
         mas = self.aggr_states.get(mu.model_version)
 
         if not mas:
-            assert isinstance(self.aggr_factory, AggregatorFactory)
             aggr = self.aggr_factory.get_aggregator()
             mas = ModelAggrState(aggr, mu.model_version)
             self.aggr_states[mu.model_version] = mas
 
         accepted = mas.accept(mu.update, mu.devices, fl_ctx)
+        if accepted and self.aggr_factory.unique_devices_per_model:
+            self._seen_devices.setdefault(mu.model_version, set()).update(mu.devices)
         self.log_info(fl_ctx, f"updated one model V{mu.model_version} with {len(mu.devices)} devices: {accepted=}")
         return accepted
 
@@ -198,20 +243,44 @@ class EdgeModelUpdater(Updater):
             if report.available_devices:
                 self.available_devices.update(report.available_devices)
 
+            accepted = True
+            retry_devices = {}
+            # Local device results use model version zero in the report envelope.
+            # Remote reports identify their immediate sender through the peer context.
+            peer_ctx = fl_ctx.get_peer_context()
+            child = peer_ctx.get_identity_name() if peer_ctx and report.current_model_version else None
             if report.model_updates:
                 for mu in report.model_updates.values():
-                    self._update_one_model(mu, fl_ctx)
+                    if self.aggr_factory.unique_devices_per_model:
+                        seen = self._seen_devices.get(mu.model_version, set())
+                        overlap = seen.intersection(mu.devices)
+                        fresh = mu.devices.keys() - overlap
+                        if overlap and fresh:
+                            retry_devices.setdefault(mu.model_version, set()).update(fresh)
+                    update_accepted = self._update_one_model(mu, fl_ctx)
+                    accepted = update_accepted and accepted
+                    if update_accepted and self.aggr_factory.unique_devices_per_model:
+                        version = mu.model_version
+                        if report.current_model_version == 0 and len(mu.devices) == 1:
+                            device = next(iter(mu.devices))
+                            self._local_updates.setdefault(version, {})[device] = mu
+                            self._child_origins.get(version, {}).pop(device, None)
+                        elif child:
+                            self._child_origins.setdefault(version, {}).update({device: child for device in mu.devices})
+                            for device in mu.devices:
+                                self._local_updates.get(version, {}).pop(device, None)
+                            self._child_retries.get(child, {}).get(version, set()).difference_update(mu.devices)
 
             if report.current_model_version is None:
                 # local report
-                return True, None
+                return accepted, None
 
             # send base state back
             state = self.current_state
 
             if not state:
                 # no current state data
-                return True, None
+                return accepted, None
 
             assert isinstance(state, BaseState)
             model = state.model if state.model_version != report.current_model_version else None
@@ -219,11 +288,17 @@ class EdgeModelUpdater(Updater):
             if state.device_selection_version == report.current_device_selection_version:
                 dev_selection = None
 
+            if child:
+                for version, devices in self._child_retries.pop(child, {}).items():
+                    if devices:
+                        retry_devices.setdefault(version, set()).update(devices)
+
             reply = StateUpdateReply(
                 model_version=state.model_version,
                 model=model,
                 device_selection_version=state.device_selection_version,
                 device_selection=dev_selection,
+                retry_devices={version: sorted(devices) for version, devices in retry_devices.items()},
             )
 
             self.log_debug(
@@ -232,10 +307,14 @@ class EdgeModelUpdater(Updater):
                 f"total available devices is now {len(self.available_devices)}",
             )
 
-            return True, reply.to_shareable()
+            return accepted, reply.to_shareable()
 
     def end_task(self, fl_ctx: FLContext):
         super().end_task(fl_ctx)
         for a in self.aggr_states.values():
             a.reset(fl_ctx)
         self.aggr_states = {}
+        self._seen_devices = {}
+        self._local_updates = {}
+        self._child_origins = {}
+        self._child_retries = {}

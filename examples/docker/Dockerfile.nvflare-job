@@ -1,4 +1,4 @@
-FROM python:3.10
+FROM python:3.11
 ARG NVFL_BASE_VERSION
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y install zip
 

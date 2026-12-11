@@ -19,6 +19,7 @@ import weakref
 from typing import Optional
 
 from nvflare.fuel.f3 import drivers
+from nvflare.fuel.f3.cellnet.defs import MessagePropKey
 from nvflare.fuel.f3.cellnet.identity import CellIdentityResolver
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.comm_error import CommError
@@ -127,19 +128,37 @@ class Communicator:
         """
         return self.conn_manager.remove_endpoint(name)
 
-    def send(self, endpoint: Endpoint, app_id: int, message: Message):
+    def send(
+        self,
+        endpoint: Endpoint,
+        app_id: int,
+        message: Message,
+        *,
+        connector_handle: Optional[str] = None,
+        require_passive_mtls: bool = False,
+    ):
         """Send a message to endpoint for app_id, no response is expected
 
         Args:
             endpoint: An endpoint to send the request to
             app_id: Application ID
             message: Message to send
+            connector_handle: restrict delivery to a specific locally configured connector
+            require_passive_mtls: require a connection accepted by an mTLS listener
 
         Raises:
             CommError: If any error happens while sending the data
         """
 
-        self.conn_manager.send_message(endpoint, app_id, message.headers, message.payload)
+        self.conn_manager.send_message(
+            endpoint,
+            app_id,
+            message.headers,
+            message.payload,
+            connector_handle=connector_handle,
+            target_peer=message.get_prop(MessagePropKey.TARGET_AUTH_PEER),
+            require_passive_mtls=require_passive_mtls,
+        )
 
     def register_message_receiver(self, app_id: int, receiver: MessageReceiver):
         """Register a receiver to process FCI message for the app

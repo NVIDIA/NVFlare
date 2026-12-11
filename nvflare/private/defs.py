@@ -173,6 +173,7 @@ class ClientType:
 
 
 AUTH_CLIENT_NAME_FOR_SJ = "server_job"
+ADMIN_TRANSPORT_TOKEN_PREFIX = "|admin|"
 
 
 class JobOutcomeMsgKey:
@@ -194,6 +195,10 @@ class InternalFLContextKey:
 
     AUX_MESSAGE_ORIGIN = "aux_message_origin"
     CLIENT_REG_SESSION = "client_reg_session"
+    VERIFIED_ADMIN_CERT = "verified_admin_cert"
+    ADMIN_TRANSPORT_GRANT = "admin_transport_grant"
+    ADMIN_UPLOAD_OWNER = "admin_upload_owner"
+    TRUSTED_AUX_ORIGIN = "trusted_aux_origin"
 
 
 class ClientRegSession:

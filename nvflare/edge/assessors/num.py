@@ -32,9 +32,11 @@ class _ModelState:
         self.last_update_time = None
 
     def accept(self, model_update: ModelUpdate, fl_ctx: FLContext):
-        self.last_update_time = time.time()
-        self.devices.update(model_update.devices)
-        return self.aggregator.accept(model_update.update, fl_ctx)
+        accepted = self.aggregator.accept(model_update.update, fl_ctx)
+        if accepted:
+            self.last_update_time = time.time()
+            self.devices.update(model_update.devices)
+        return accepted
 
 
 class NumAssessor(Assessor):
@@ -120,6 +122,8 @@ class NumAssessor(Assessor):
             )
 
         accepted = True
+        selection_changed = False
+        retry_devices = {}
         if report.model_updates:
             self.log_info(fl_ctx, f"got reported {len(report.model_updates)} model versions")
             for model_version, model_update in report.model_updates.items():
@@ -143,17 +147,53 @@ class NumAssessor(Assessor):
                     self.log_error(fl_ctx, f"No model state for version {model_version}")
                     continue
 
-                accepted = model_state.accept(model_update, fl_ctx)
+                overlap = model_state.devices.keys() & model_update.devices.keys()
+                if overlap:
+                    # Reject the indivisible aggregate without losing other versions in this report.
+                    fresh = model_update.devices.keys() - overlap
+                    if fresh:
+                        retry_devices[model_version] = sorted(fresh)
+                        # Release completed selections only for the reported model or older.
+                        # Keep the attempt history so this version is not immediately reselected.
+                        for device in fresh:
+                            selected_model = self.used_devices.get(device)
+                            if (
+                                device in self.current_selection
+                                and selected_model is not None
+                                and selected_model <= model_version
+                            ):
+                                self.current_selection.pop(device)
+                                self.used_devices[device] = model_version
+                                selection_changed = True
+                        self.log_warning(
+                            fl_ctx,
+                            f"partial overlap in model V{model_version}: "
+                            "cannot separate already accepted devices from a preaggregated update",
+                        )
+                    update_accepted = False
+                else:
+                    update_accepted = model_state.accept(model_update, fl_ctx)
+                accepted = update_accepted and accepted
                 self.log_info(
                     fl_ctx,
-                    f"processed child update V{model_version} with {len(model_update.devices)} devices: {accepted=}",
+                    f"processed child update V{model_version} with {len(model_update.devices)} devices: {update_accepted=}",
                 )
+                if not update_accepted:
+                    continue
 
-                # remove reported devices from selection
+                # Remove completed devices from selection; retain selection history.
                 for k in model_update.devices.keys():
+                    # A late result may complete an older model while this device
+                    # already holds a newer selection.
+                    if self.used_devices.get(k, model_version) > model_version:
+                        continue
                     if k not in self.current_selection:
-                        self.log_error(fl_ctx, f"got update from device {k} but it's not in device selection")
-                    self.current_selection.pop(k, None)
+                        self.log_error(
+                            fl_ctx,
+                            f"got update from device {k} but it's not in device selection",
+                        )
+                    if self.current_selection.pop(k, None) is not None:
+                        selection_changed = True
 
             current_model_state = self.updates.get(self.current_model_version)
             if not isinstance(current_model_state, _ModelState):
@@ -171,10 +211,20 @@ class NumAssessor(Assessor):
 
             # recompute selection
             num_holes = self.device_selection_size - len(self.current_selection)
-            if num_holes >= self.min_hole_to_fill:
+            if num_holes >= self.min_hole_to_fill and (selection_changed or self._usable_devices()):
                 self._fill_selection(fl_ctx)
+            elif selection_changed:
+                # Publish completed selections even when too few slots need refilling.
+                self.current_selection_version += 1
         else:
             self.log_debug(fl_ctx, "no model updates")
+            if (
+                self.current_model_version > 0
+                and report.available_devices
+                and self.device_selection_size - len(self.current_selection) >= self.min_hole_to_fill
+                and self._usable_devices()
+            ):
+                self._fill_selection(fl_ctx)
 
         # reply
         if self.current_model_version == 0:
@@ -193,22 +243,29 @@ class NumAssessor(Assessor):
             model=model,
             device_selection_version=self.current_selection_version,
             device_selection=self.current_selection,
+            retry_devices=retry_devices,
         )
         return accepted, reply.to_shareable()
+
+    def _usable_devices(self):
+        usable_devices = set(self.available_devices) - set(self.current_selection)
+        if not self.device_reuse:
+            return usable_devices - set(self.used_devices)
+
+        # Selection may have preceded the actual model assigned at task request.
+        # Exclude both devices selected for this version and actual contributors.
+        usable_devices.difference_update(k for k, v in self.used_devices.items() if v == self.current_model_version)
+        state = self.updates.get(self.current_model_version)
+        if isinstance(state, _ModelState):
+            usable_devices.difference_update(state.devices)
+        return usable_devices
 
     def _fill_selection(self, fl_ctx: FLContext):
         num_holes = self.device_selection_size - len(self.current_selection)
         self.log_info(fl_ctx, f"filling {num_holes} holes in selection list")
         if num_holes > 0:
             self.current_selection_version += 1
-            if not self.device_reuse:
-                # remove all used devices from available devices
-                usable_devices = set(self.available_devices.keys()) - set(self.used_devices.keys())
-            else:
-                # remove only the devices that are associated with the current model version
-                usable_devices = set(self.available_devices.keys()) - set(
-                    k for k, v in self.used_devices.items() if v == self.current_model_version
-                )
+            usable_devices = self._usable_devices()
 
             if usable_devices:
                 for _ in range(num_holes):

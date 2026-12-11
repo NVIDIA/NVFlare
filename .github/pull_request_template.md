@@ -10,17 +10,19 @@ Fixes #ISSUE_NUMBER
 
 ### Approach
 
-<!-- Describe the design or implementation and how it addresses the problem or delivers the improvement.
+<!-- Summarize the proposed design or implementation and how it addresses the problem or delivers the improvement.
 Link any relevant design documents and summarize the key decisions here. -->
 
 ### Alternative Approach
 
-<!-- Summarize the alternatives you considered and the trade-offs that led to the chosen approach.
+<!-- List the alternatives considered and explain why each was not chosen.
 Use "None considered" when applicable. -->
 
 ### Risks
 
-<!-- Describe affected users or components, likely failure modes, compatibility impact, and any mitigations. -->
+<!-- Describe the risks of the proposed approach, and any mitigations. Cover the factors that apply, such as:
+impact on user experience, complexity, system reliability (failure modes), memory usage, compatibility,
+maintainability, and affected users or components. -->
 
 ### Types of changes
 <!--- Put an `x` in all the boxes that apply, and remove the not applicable items -->

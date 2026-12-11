@@ -56,7 +56,7 @@ from nvflare.apis.utils.fl_context_utils import gen_new_peer_ctx
 from nvflare.apis.workspace import Workspace
 from nvflare.app_common.utils.tensor_disk_offload_context import server_root_dir_prefix
 from nvflare.fuel.f3.cellnet.cell import Cell
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellMsgReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.message import Message as CellMessage
@@ -148,6 +148,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
 
         self.executor = ThreadPoolExecutor(max_workers=workers)
         self.lock = Lock()
+        self._server_stop = None
         self.resource_query_lock = Lock()
         self.logger = get_obj_logger(self)
 
@@ -232,7 +233,17 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 self.exception_run_processes.pop(job_id)
 
     def wait_for_complete(self, workspace, job_id, process):
-        process.wait()
+        while True:
+            try:
+                process.wait()
+                break
+            except Exception as error:
+                self.logger.warning(
+                    "Job %s: completion unconfirmed (%s); retaining runtime ownership and retrying cleanup",
+                    job_id,
+                    type(error).__name__,
+                )
+                time.sleep(1.0)
         with self.lock:
             run_process_info = self.run_processes.get(job_id)
             if run_process_info is not None:
@@ -257,7 +268,17 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     break
                 time.sleep(0.1)
             # Polling a launcher or reading its return-code file can block.
-            return_code = get_return_code(process, job_id, workspace, self.logger)
+            while True:
+                try:
+                    return_code = get_return_code(process, job_id, workspace, self.logger)
+                    break
+                except Exception as error:
+                    self.logger.warning(
+                        "Job %s: result query unconfirmed (%s); retaining registration and retrying",
+                        job_id,
+                        type(error).__name__,
+                    )
+                    time.sleep(1.0)
             with self.lock:
                 if run_process_info.get(RunProcessKey.STARTUP_FAILED):
                     self.exception_run_processes.pop(job_id, None)
@@ -466,11 +487,11 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         if job_handle is not None:
             try:
                 job_handle.terminate()
-                self.logger.debug(f"job {job_id}: terminated job handle after abort cleanup")
+                self.logger.debug(f"job {job_id}: requested job termination after abort cleanup")
             except Exception as e:
                 self.logger.error(f"job {job_id}: failed to terminate job handle: {secure_format_exception(e)}")
-        with self.lock:
-            self.run_processes.pop(job_id, None)
+        # The completion monitor retires registration only after backend settlement.
+        # A cancellation request or exception cannot authorize another run.
 
     def check_app_start_readiness(self, job_id: str) -> str:
         if job_id not in self.run_processes.keys():
@@ -478,41 +499,40 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         return ""
 
     def shutdown_server(self) -> str:
-        status = self.server.status
-        if status == ServerStatus.STARTING:
-            _record_admin_control("server.shutdown.rejected", reason="starting")
-            return "Server app is starting, please wait for started before shutdown."
-
-        self.logger.info("FL server shutdown.")
-
-        touch_file = os.path.join(self.args.workspace, "shutdown.fl")
-        try:
-            _ = self.executor.submit(lambda p: server_shutdown(*p), [self.server, touch_file])
-        except Exception:
-            _record_admin_control("server.shutdown.error", reason="scheduling_failed")
-            raise
-        _record_admin_control("server.shutdown.scheduled", reason="submitted")
-        # while self.server.status != ServerStatus.SHUTDOWN:
-        #     time.sleep(1.0)
-        return ""
+        return self._schedule_server_stop("shutdown", "Server app")
 
     def restart_server(self) -> str:
-        status = self.server.status
-        if status == ServerStatus.STARTING:
-            _record_admin_control("server.restart.rejected", reason="starting")
-            return "Server is starting, please wait for started before restart."
+        return self._schedule_server_stop("restart", "Server")
 
-        self.logger.info("FL server restart.")
+    def _schedule_server_stop(self, action: str, server_label: str) -> str:
+        with self.lock:
+            if self._server_stop:
+                scheduled_action, future = self._server_stop
+                failed = future.done() and (future.cancelled() or future.exception() is not None)
+                if not failed or self.server.status == ServerStatus.SHUTDOWN:
+                    if scheduled_action == action:
+                        return ""
+                    _record_admin_control(f"server.{action}.rejected", reason="stop_already_scheduled")
+                    return f"Server {scheduled_action} has already been scheduled."
+            if self.server.status == ServerStatus.SHUTDOWN:
+                if action == "shutdown":
+                    return ""
+                _record_admin_control("server.restart.rejected", reason="already_shut_down")
+                return "Server has already shut down."
+            if self.server.status == ServerStatus.STARTING:
+                _record_admin_control(f"server.{action}.rejected", reason="starting")
+                return f"{server_label} is starting, please wait for started before {action}."
 
-        touch_file = os.path.join(self.args.workspace, "restart.fl")
-        try:
-            _ = self.executor.submit(lambda p: server_shutdown(*p), [self.server, touch_file])
-        except Exception:
-            _record_admin_control("server.restart.error", reason="scheduling_failed")
-            raise
-        _record_admin_control("server.restart.scheduled", reason="submitted")
-        # while self.server.status != ServerStatus.SHUTDOWN:
-        #     time.sleep(1.0)
+            self.logger.info(f"FL server {action}.")
+            touch_file = os.path.join(self.args.workspace, f"{action}.fl")
+            try:
+                future = self.executor.submit(server_shutdown, self.server, touch_file)
+            except Exception:
+                _record_admin_control(f"server.{action}.error", reason="scheduling_failed")
+                raise
+            self._server_stop = (action, future)
+
+        _record_admin_control(f"server.{action}.scheduled", reason="submitted")
         return ""
 
     def get_widget(self, widget_id: str) -> Widget:
@@ -622,6 +642,14 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 private=True,
                 sticky=False,
             )
+            grant = request.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT)
+            if grant:
+                manager = self.server.admin_server.sess_mgr
+                session = manager.get_transport_session(grant)
+                if not session:
+                    return new_cell_message({MessageHeaderKey.RETURN_CODE: CellMsgReturnCode.INVALID_SESSION}, None)
+                fl_ctx.set_prop(InternalFLContextKey.ADMIN_TRANSPORT_GRANT, grant, private=True, sticky=False)
+                fl_ctx.set_prop(InternalFLContextKey.ADMIN_UPLOAD_OWNER, (manager, session), private=True, sticky=False)
             reply = self.run_manager.aux_runner.dispatch(topic=topic, request=data, fl_ctx=fl_ctx)
             shared_fl_ctx = gen_new_peer_ctx(fl_ctx)
             reply.set_peer_context(shared_fl_ctx)
