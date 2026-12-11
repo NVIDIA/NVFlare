@@ -560,6 +560,8 @@ Note: Docker exposes the actual exit code (same as subprocess), so `EXECUTION_ER
 
 Mirrors `K8sJobHandle`. Once a container exits or is removed, `terminal_state` is set and all subsequent `poll()` / `wait()` calls return immediately without querying Docker.
 
+During execution, successful live-container observations renew a 60-second completion-observation window. An API outage or unconfirmed cancellation makes `wait()` yield `TimeoutError` after that window, plus an in-flight Docker request's configured timeout. A pending exit watcher does not suppress these observations. The parent retains the same handle and registration, logs pending cleanup and retries; a timeout never sets a terminal result or authorizes resource release. Backend recovery can complete reconciliation automatically.
+
 ### Known Issue: Job Container May Linger After Job Completion
 
 There is a pre-existing NVFlare shutdown issue where non-daemon threads can keep the SJ/CJ process alive after the job has logically finished. In Docker mode this is especially visible because the job process is PID 1 in the container: if PID 1 does not exit, the container stays running.

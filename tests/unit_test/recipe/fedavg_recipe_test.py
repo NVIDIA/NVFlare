@@ -220,6 +220,24 @@ class TestFedAvgRecipe:
         assert BaseFedAvgRecipe.__doc__
         assert FedAvgRecipe.__doc__
 
+    def test_export_keeps_local_torch_helper_and_omits_installed_torch(self, tmp_path):
+        train_script = tmp_path / "train.py"
+        train_script.write_text("from torch import LOCAL_VALUE\n")
+        helper = tmp_path / "torch.py"
+        helper.write_text("LOCAL_VALUE = 1\n")
+        recipe = FedAvgRecipe(model=nn.Linear(2, 1), min_clients=2, train_script=str(train_script))
+        export_dir = tmp_path / "export"
+
+        recipe.export(str(export_dir))
+
+        app = export_dir / recipe.name / "app"
+        custom = app / "custom"
+        assert (custom / "torch.py").read_text() == helper.read_text()
+        assert {path.name for path in custom.iterdir()} == {"train.py", "torch.py"}
+        config = json.loads((app / "config" / "config_fed_server.json").read_text())
+        persistor = next(component for component in config["components"] if component["id"] == "persistor")
+        assert persistor["args"]["model"]["path"] == "torch.nn.modules.linear.Linear"
+
     @pytest.mark.parametrize(
         "command",
         [

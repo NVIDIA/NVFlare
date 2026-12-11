@@ -93,11 +93,11 @@ From the repository root, create and activate a new environment, then build:
 
 .. code:: bash
 
-   python3.10 -m venv .venv-docs
+   python3.11 -m venv .venv-docs
    source .venv-docs/bin/activate
    ./build_doc.sh --html
 
-The script installs the documentation dependencies. Linux x86_64 with Python 3.10
+The script installs the documentation dependencies. Linux x86_64 with Python 3.11
 uses the same pinned CPU framework environment as Read the Docs; other supported
 environments use the documentation extra. Keep this environment separate from
 the development or training environment.
@@ -128,6 +128,9 @@ Signing your work
 NVIDIA FLARE enforces the `Developer Certificate of
 Origin <https://developercertificate.org/>`__ (DCO) on all pull
 requests.
+
+Use your own name and email for your DCO sign-off.
+Do not add a sign-off on behalf of an AI tool.
 
 For a detailed guide on signing commits, please see `Signing
 commits <https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits>`__
