@@ -43,11 +43,12 @@ def main(config_file):
     started = []
 
     class DeferredProcess:
-        def __init__(self, **kwargs):
-            pass
+        def __init__(self, target, args):
+            self.target = target
+            self.args = args
 
         def start(self):
-            started.append(True)
+            started.append(self)
 
     # Exercise production initialization and queue processing separately in this
     # interpreter. W&B's own SDK runtime and its HTTP requests remain real.
@@ -74,7 +75,8 @@ def main(config_file):
         queue.put(subject.WandBTask("site-1", "stop", {}, 0))
         try:
             if not config.get("preflight_only"):
-                receiver._process_queue_tasks(queue)
+                worker = started[0]
+                worker.target(*worker.args)
             result["status"] = "finished"
             result["mode"] = receiver.mode
         except Exception as error:
