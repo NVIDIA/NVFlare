@@ -16,15 +16,21 @@ them before constructing `job.py`. This file covers only the plain-PyTorch
 
 ## Standard FedAvg Fast Path
 
-For a normal PyTorch-to-FedAvg conversion, keep the `job.py` recipe construction
-small and portable. Run `recipe show fedavg-pt --format json` first and follow
-`../../nvflare-shared/references/pytorch-family-recipe-construction.md`. The
-example packages a `client.py` already adapted using the
-[Client API conversion workflow](pytorch-client-api-conversion.md) and shows
-how to run it locally. Add optional recipe keywords and decomposers only as
-directed by the selected recipe's capabilities.
+Run `nvflare recipe show fedavg-pt --format json` and follow
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
+Use the [Client API conversion workflow](pytorch-client-api-conversion.md) to
+adapt [the client template](../assets/client_with_eval.py) into `client.py`.
+Reuse the source model and data loaders. Call the source training and any
+evaluation functions inside the template's model-exchange loop.
+
+Use this `job.py` excerpt to package the adapted `client.py`. Run the completed
+job when local simulation is the selected validation target. Add optional
+recipe keywords and decomposers only as directed by the selected recipe's
+capabilities.
 
 ```python
+# job.py packages client.py, adapted from assets/client_with_eval.py.
+# The client reuses the source training loop between flare.receive() and flare.send().
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe.sim_env import SimEnv
 
@@ -36,7 +42,7 @@ recipe_kwargs = dict(
     min_clients=num_clients,
     num_rounds=num_rounds,
     model=recipe_model,
-    train_script="client.py",
+    train_script="client.py",  # Package the adapted Client API entry point.
     train_args=train_args,
 )
 # Add only capability-gated keywords confirmed by recipe show, including
