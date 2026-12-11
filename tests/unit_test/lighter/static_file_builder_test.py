@@ -457,3 +457,24 @@ class TestStaticFileBuilder:
                     "package prefix covering it, to class_allow_list; list the corresponding *_locator "
                     "component instead."
                 )
+
+    @pytest.mark.parametrize(
+        "host_name, host_names, valid",
+        [
+            ("node7.cluster.example.com", ["*.cluster.example.com"], True),
+            ("node7.cluster.example.com", "*.cluster.example.com", True),
+            ("alias.example.com", ["*.cluster.example.com", "alias.example.com"], True),
+            ("server.example.com", ["*.cluster.example.com"], True),  # the default host
+            ("node7.other.example.com", ["*.cluster.example.com"], False),
+            ("a.b.cluster.example.com", ["*.cluster.example.com"], False),
+            ("node7.cluster.example.com", None, False),
+        ],
+    )
+    def test_connect_host_is_validated_against_wildcard_host_names(self, host_name, host_names, valid):
+        err = StaticFileBuilder._validate_host_name_against_listener(
+            host_name=host_name,
+            listener_name="server",
+            listener_default_host="server.example.com",
+            listener_available_host_names=host_names,
+        )
+        assert (err == "") is valid
