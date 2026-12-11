@@ -58,11 +58,11 @@ actively contains both Lightning and Hugging Face Trainer entrypoints, route to
 `nvflare-orient`. Out of conversion scope: production deployment, Kubernetes,
 POC lifecycle, deployment privacy/security policy design, custom distributed
 launch policies not expressible by product APIs, experiment tracking redesign,
-and experiment search across recipes. Privacy-protection requests — homomorphic encryption (HE) /
-encrypted aggregation, differential privacy, and privacy filters — are not
-supported: they require provisioning or deployment policy beyond conversion
-scope, so report such a request as unsupported and route it to
-provisioning/deployment, never substituting an unprotected recipe or disclaimer.
+and experiment search across recipes. Before choosing a recipe, check whether the user requires
+homomorphic encryption (HE), encrypted or secure aggregation, differential privacy (DP), or privacy filters.
+Also recognize intent such as "the server may see only the aggregate" or "add noise to protect individual records."
+Read acronyms and exclusions in context, including DP meaning DataParallel. Ask if the required protection is unclear.
+Report required protections as unsupported and route to provisioning/deployment. Never substitute an unprotected recipe or disclaimer.
 If a request combines federated statistics and model-training conversion,
 treat it as two independent jobs and workflows: do not merge or automatically
 chain them, do not route the combination to `nvflare-orient`, and ask which
