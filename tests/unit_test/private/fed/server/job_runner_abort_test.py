@@ -20,11 +20,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.fl_constant import FLContextKey, RunProcessKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_scheduler_spec import DispatchInfo
 from nvflare.app_common.resource_managers.gpu_resource_manager import GPUResourceManager
+from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import MetaStatusValue
 from nvflare.private.fed.server import job_runner as runner_module
@@ -371,9 +372,6 @@ def test_start_failure_releases_pending_gpu_reservations(admission, monkeypatch,
     [RunStatus.FINISHED_COMPLETED, RunStatus.FINISHED_ABORTED, RunStatus.FINISHED_EXECUTION_EXCEPTION],
 )
 def test_short_job_cannot_finish_before_running_status_is_persisted(admission, monkeypatch, terminal_status):
-    from nvflare.apis.fl_constant import RunProcessKey
-    from nvflare.fuel.common.exit_codes import ProcessExitCode
-
     a = admission
     writes, archived, pending_write_verdicts = [], [], []
     # Drive completion passes at the fake store boundary; no background worker
