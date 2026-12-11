@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+from copy import copy
 from typing import Tuple
 
 import xgboost as xgb
@@ -102,6 +103,17 @@ def _check_ctx(ctx: dict):
             raise RuntimeError(f"Missing {k} in context.")
 
 
+def _get_federated_plugin_params() -> dict:
+    name = ConfigService.get_str_var(name="xgb_plugin_name", conf=SystemConfigs.RESOURCES_CONF, default=None)
+    path = ConfigService.get_str_var(name="xgb_plugin_path", conf=SystemConfigs.RESOURCES_CONF, default=None)
+    params = dict(ConfigService.get_dict_var(name=PLUGIN_PARAM_KEY, conf=SystemConfigs.RESOURCES_CONF, default={}))
+    params[PLUGIN_KEY_NAME] = name or params.get(PLUGIN_KEY_NAME) or "cuda_paillier"
+    params[PLUGIN_KEY_PATH] = (
+        path or params.get(PLUGIN_KEY_PATH) or str(get_package_root() / "libs" / f"lib{params[PLUGIN_KEY_NAME]}.so")
+    )
+    return params
+
+
 class XGBClientRunner(AppRunner, FLComponent):
     def __init__(
         self,
@@ -113,7 +125,8 @@ class XGBClientRunner(AppRunner, FLComponent):
         self.model_file_name = model_file_name
         self.data_loader_id = data_loader_id
         self.logger = get_obj_logger(self)
-        self.fl_ctx = None
+        self._pretrained_model_path = None
+        self._federated_plugin_params = None
 
         self._client_name = None
         self._rank = None
@@ -131,8 +144,10 @@ class XGBClientRunner(AppRunner, FLComponent):
         self._metrics_writer = None
 
     def initialize(self, fl_ctx: FLContext):
-        self.fl_ctx = fl_ctx
         engine = fl_ctx.get_engine()
+        workspace = fl_ctx.get_prop(FLContextKey.WORKSPACE_OBJECT) or engine.get_workspace()
+        job_id = fl_ctx.get_prop(FLContextKey.CURRENT_JOB_ID) or fl_ctx.get_job_id()
+        self._pretrained_model_path = os.path.join(workspace.get_app_custom_dir(job_id), MODEL_FILE_NAME)
         self._data_loader = engine.get_component(self.data_loader_id)
         if not isinstance(self._data_loader, XGBDataLoader):
             self.system_panic(f"data_loader should be type XGBDataLoader but got {type(self._data_loader)}", fl_ctx)
@@ -141,6 +156,19 @@ class XGBClientRunner(AppRunner, FLComponent):
             self._metrics_writer = engine.get_component(self._metrics_writer_id)
             if not isinstance(self._metrics_writer, LogWriter):
                 self.system_panic("writer should be type LogWriter", fl_ctx)
+
+    @property
+    def metrics_writer(self):
+        return self._metrics_writer
+
+    def for_subprocess(self, metrics_writer, secure_training: bool):
+        """Capture child configuration without carrying the client job's metrics writer."""
+        runner = copy(self)
+        runner._metrics_writer = metrics_writer
+        if secure_training:
+            # Spawn and forkserver children do not inherit the job's ConfigService settings.
+            runner._federated_plugin_params = _get_federated_plugin_params()
+        return runner
 
     def _get_model_path(self) -> str:
         return resolve_path_under_root(self._model_dir, self.model_file_name, "model_file_name")
@@ -168,12 +196,8 @@ class XGBClientRunner(AppRunner, FLComponent):
         early_stopping_rounds = xgb_options.get("early_stopping_rounds", 0)
         verbose_eval = xgb_options.get("verbose_eval", False)
 
-        # Check for pre-trained model
-        job_id = self.fl_ctx.get_prop(FLContextKey.CURRENT_JOB_ID)
-        workspace = self.fl_ctx.get_prop(FLContextKey.WORKSPACE_OBJECT)
-        custom_dir = workspace.get_app_custom_dir(job_id)
-        model_file = os.path.join(custom_dir, MODEL_FILE_NAME)
-        if os.path.isfile(model_file):
+        model_file = self._pretrained_model_path
+        if model_file and os.path.isfile(model_file):
             self.logger.info(f"Pre-trained model is used: {model_file}")
             xgb_model = model_file
         else:
@@ -231,32 +255,7 @@ class XGBClientRunner(AppRunner, FLComponent):
         if not self._secure_training:
             self.logger.info("XGBoost non-secure training")
         else:
-            xgb_plugin_name = ConfigService.get_str_var(
-                name="xgb_plugin_name", conf=SystemConfigs.RESOURCES_CONF, default=None
-            )
-            xgb_plugin_path = ConfigService.get_str_var(
-                name="xgb_plugin_path", conf=SystemConfigs.RESOURCES_CONF, default=None
-            )
-            xgb_plugin_params: dict = ConfigService.get_dict_var(
-                name=PLUGIN_PARAM_KEY, conf=SystemConfigs.RESOURCES_CONF, default={}
-            )
-
-            # path and name can be overwritten by scalar configuration
-            if xgb_plugin_name:
-                xgb_plugin_params[PLUGIN_KEY_NAME] = xgb_plugin_name
-
-            if xgb_plugin_path:
-                xgb_plugin_params[PLUGIN_KEY_PATH] = xgb_plugin_path
-
-            # Set default plugin name
-            if not xgb_plugin_params.get(PLUGIN_KEY_NAME):
-                xgb_plugin_params[PLUGIN_KEY_NAME] = "cuda_paillier"
-
-            if not xgb_plugin_params.get(PLUGIN_KEY_PATH):
-                # This only works on Linux. Need to support other platforms
-                lib_ext = "so"
-                lib_name = f"lib{xgb_plugin_params[PLUGIN_KEY_NAME]}.{lib_ext}"
-                xgb_plugin_params[PLUGIN_KEY_PATH] = str(get_package_root() / "libs" / lib_name)
+            xgb_plugin_params = self._federated_plugin_params or _get_federated_plugin_params()
 
             communicator_env[PLUGIN_PARAM_KEY] = xgb_plugin_params
 
