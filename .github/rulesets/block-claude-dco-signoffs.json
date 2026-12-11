@@ -1,0 +1,24 @@
+{
+  "name": "Block Claude DCO sign-offs on main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/heads/main"
+      ],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "commit_message_pattern",
+      "parameters": {
+        "name": "Claude DCO sign-off",
+        "operator": "regex",
+        "pattern": "(?im)^Signed-off-by:[ \\t]*[^\\r\\n]*<noreply@anthropic\\.com>[ \\t\\r]*$",
+        "negate": true
+      }
+    }
+  ]
+}
