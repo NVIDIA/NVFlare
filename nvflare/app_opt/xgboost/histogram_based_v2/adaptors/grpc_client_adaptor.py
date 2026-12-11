@@ -152,7 +152,7 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
     def _forward_metrics(self, connection, writer):
         # The configured LogWriter belongs to the client job and may hold its engine.
         with connection:
-            while True:
+            while not self._training_stopped:
                 try:
                     record = connection.recv()
                 except EOFError:
@@ -160,6 +160,8 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
                 except OSError as error:
                     self.logger.warning("Could not read XGBoost metrics: %s", secure_format_exception(error))
                     self._metrics_failed = True
+                    return
+                if self._training_stopped:
                     return
                 try:
                     writer.write(**record)
