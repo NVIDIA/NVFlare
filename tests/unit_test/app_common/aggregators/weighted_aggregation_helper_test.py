@@ -66,6 +66,16 @@ FINITE_OR_MULTI_ELEMENT_VALUES = [
     pytest.param(torch.tensor(3), id="tensor-0d-int"),
 ]
 
+
+def optional_dtype_param(dtype_name, make, *args, id=None):
+    """Build a param from torch.<dtype_name>, or a skipped param when this torch build lacks that dtype."""
+    dtype = getattr(torch, dtype_name, None)
+    if dtype is None:
+        reason = f"torch {torch.__version__} has no torch.{dtype_name}"
+        return pytest.param(None, *args, id=id or dtype_name, marks=pytest.mark.skip(reason=reason))
+    return pytest.param(make(dtype), *args, id=id)
+
+
 requires_extended_longdouble = pytest.mark.skipif(
     np.finfo(np.longdouble).max <= np.finfo(np.float64).max,
     reason="np.longdouble has no range beyond float64 on this platform (for example Windows), "
@@ -863,12 +873,18 @@ class TestOneElementMetricScalars:
             pytest.param(torch.tensor(0.5, dtype=torch.float64), 0.5, float, id="fp64"),
             pytest.param(torch.tensor(3), 3, int, id="int64"),
             pytest.param(torch.tensor([True]), True, bool, id="bool"),
-            pytest.param(torch.tensor(7, dtype=torch.uint16), 7, int, id="uint16"),
-            pytest.param(torch.tensor(7, dtype=torch.uint32), 7, int, id="uint32"),
-            pytest.param(torch.tensor(7, dtype=torch.uint64), 7, int, id="uint64"),
-            pytest.param(torch.tensor(0.5).to(torch.float8_e4m3fn), 0.5, float, id="float8-e4m3fn"),
-            pytest.param(torch.tensor(0.5).to(torch.float8_e5m2), 0.5, float, id="float8-e5m2"),
-            pytest.param(torch.tensor(0.5).to(torch.float8_e8m0fnu), 0.5, float, id="float8-e8m0fnu"),
+            *[
+                optional_dtype_param(name, lambda dtype: torch.tensor(7, dtype=dtype), 7, int, id=name)
+                for name in ("uint16", "uint32", "uint64")
+            ],
+            *[
+                optional_dtype_param(name, lambda dtype: torch.tensor(0.5).to(dtype), 0.5, float, id=id)
+                for name, id in (
+                    ("float8_e4m3fn", "float8-e4m3fn"),
+                    ("float8_e5m2", "float8-e5m2"),
+                    ("float8_e8m0fnu", "float8-e8m0fnu"),
+                )
+            ],
             pytest.param(np.array(0.5), 0.5, float, id="numpy-0d"),
             pytest.param(np.array([0.5], dtype=np.float32), 0.5, float, id="numpy-1"),
             pytest.param(np.array([3]), 3, int, id="numpy-int"),
@@ -922,7 +938,14 @@ class TestOneElementMetricScalars:
         assert isinstance(result["m"], numbers.Number)  # a tensor would compare equal to 0.5 as well
         assert result == {"m": 0.5}
 
-    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.uint16, torch.float8_e4m3fn])
+    @pytest.mark.parametrize(
+        "dtype",
+        [
+            torch.float16,
+            torch.bfloat16,
+            *(optional_dtype_param(name, lambda dtype: dtype) for name in ("uint16", "float8_e4m3fn")),
+        ],
+    )
     def test_large_weights_apply_in_python_precision(self, dtype):
         helper = WeightedAggregationHelper(metrics=True)
         for site in ("site-1", "site-2"):
