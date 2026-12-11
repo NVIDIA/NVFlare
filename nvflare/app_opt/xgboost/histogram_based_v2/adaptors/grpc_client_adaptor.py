@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import multiprocessing
 import threading
 import time
 from typing import Tuple
@@ -21,14 +22,33 @@ import grpc
 import nvflare.app_opt.xgboost.histogram_based_v2.proto.federated_pb2 as pb2
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContext
+from nvflare.app_common.tracking.log_writer import LogWriter
 from nvflare.app_opt.xgboost.histogram_based_v2.adaptors.xgb_adaptor import XGBClientAdaptor
 from nvflare.app_opt.xgboost.histogram_based_v2.defs import Constant
 from nvflare.app_opt.xgboost.histogram_based_v2.grpc_server import GrpcServer
 from nvflare.app_opt.xgboost.histogram_based_v2.proto.federated_pb2_grpc import FederatedServicer
+from nvflare.app_opt.xgboost.histogram_based_v2.runners.xgb_client_runner import XGBClientRunner
 from nvflare.fuel.f3.drivers.net_utils import get_open_tcp_port
 from nvflare.security.logging import secure_format_exception
 
 DUPLICATE_REQ_MAX_HOLD_TIME = 3600.0
+
+
+class _ProcessMetricsWriter(LogWriter):
+    def __init__(self, connection, writer_name, data_type):
+        super().__init__()
+        self._connection = connection
+        self._writer_name = writer_name
+        self._data_type = data_type
+
+    def get_writer_name(self):
+        return self._writer_name
+
+    def get_default_metric_data_type(self):
+        return self._data_type
+
+    def write(self, tag, value, data_type, global_step=None, **kwargs):
+        self._connection.send(dict(tag=tag, value=value, data_type=data_type, global_step=global_step, **kwargs))
 
 
 class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
@@ -72,6 +92,8 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
         self._run_dir = None
         self._lock = threading.Lock()
         self._pending_req = {}
+        self._metrics_thread = None
+        self._metrics_failed = False
 
     def initialize(self, fl_ctx: FLContext):
         self._client_name = fl_ctx.get_identity_name()
@@ -82,9 +104,8 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
 
     def _start_client(self, server_addr: str, fl_ctx: FLContext):
         """Start the XGB client runner in a separate thread or separate process based on config.
-        Note that when starting runner in a separate process, we must not call a method defined in this
-        class since the self object contains a sender that contains a Core Cell which cannot be sent to
-        the new process. Instead, we use a small _ClientStarter object to run the process.
+        The process launcher receives only the runner and its configuration. The adaptor owns the
+        live client engine and stays in the client job process.
 
         Args:
             server_addr: the internal gRPC server address that the XGB client will connect to
@@ -104,7 +125,48 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
             Constant.RUNNER_CTX_XGB_OPTIONS: self.xgb_options,
             Constant.RUNNER_CTX_MODEL_DIR: self._run_dir,
         }
-        self.start_runner(runner_ctx, fl_ctx)
+        if self.in_process or not isinstance(self.app_runner, XGBClientRunner):
+            self.start_runner(runner_ctx, fl_ctx)
+            return
+        self._start_client_process(runner_ctx, fl_ctx)
+
+    def _start_client_process(self, runner_ctx, fl_ctx):
+        writer = self.app_runner.metrics_writer
+        if writer is None:
+            runner = self.app_runner.for_subprocess(None, self.secure_training)
+            self.start_runner(runner_ctx, fl_ctx, runner=runner)
+            return
+
+        receive, send = multiprocessing.Pipe(duplex=False)
+        try:
+            with send:
+                proxy = _ProcessMetricsWriter(send, writer.get_writer_name(), writer.get_default_metric_data_type())
+                runner = self.app_runner.for_subprocess(proxy, self.secure_training)
+                self.start_runner(runner_ctx, fl_ctx, runner=runner)
+            self._metrics_thread = threading.Thread(target=self._forward_metrics, args=(receive, writer), daemon=True)
+            self._metrics_thread.start()
+        except BaseException:
+            receive.close()
+            raise
+
+    def _forward_metrics(self, connection, writer):
+        # The configured LogWriter belongs to the client job and may hold its engine.
+        with connection:
+            while True:
+                try:
+                    record = connection.recv()
+                except EOFError:
+                    return
+                except OSError as error:
+                    self.logger.warning("Could not read XGBoost metrics: %s", secure_format_exception(error))
+                    self._metrics_failed = True
+                    return
+                try:
+                    writer.write(**record)
+                except Exception as error:
+                    self.logger.warning("Could not write XGBoost metrics: %s", secure_format_exception(error))
+                    self._metrics_failed = True
+                    return
 
     def _stop_client(self):
         self._training_stopped = True
@@ -112,7 +174,13 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
 
     def _is_stopped(self) -> Tuple[bool, int]:
         runner_stopped, ec = self.is_runner_stopped()
+        if self._metrics_failed:
+            with self.engine.new_context() as fl_ctx:
+                self.stop(fl_ctx)
+            return True, ec or Constant.EXIT_CODE_CANT_START
         if runner_stopped:
+            if ec == 0 and self._metrics_thread is not None and self._metrics_thread.is_alive():
+                return False, 0
             return runner_stopped, ec
 
         if self._training_stopped:
@@ -133,7 +201,11 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
         self.internal_xgb_server = GrpcServer(self.internal_server_addr, 10, self, self.int_server_grpc_options)
         self.internal_xgb_server.start(no_blocking=True)
         self.log_info(fl_ctx, f"Started internal server at {self.internal_server_addr}")
-        self._start_client(self.internal_server_addr, fl_ctx)
+        try:
+            self._start_client(self.internal_server_addr, fl_ctx)
+        except Exception:
+            self.stop(fl_ctx)
+            raise
         self.log_info(fl_ctx, "Started external XGB Client")
 
     def stop(self, fl_ctx: FLContext):

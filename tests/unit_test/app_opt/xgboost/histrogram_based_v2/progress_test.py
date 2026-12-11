@@ -15,6 +15,7 @@
 from unittest.mock import MagicMock, patch
 
 from nvflare.apis.fl_constant import FLContextKey
+from nvflare.app_opt.xgboost.histogram_based_v2.csv_data_loader import CSVDataLoader
 from nvflare.app_opt.xgboost.histogram_based_v2.runners.xgb_client_runner import XGBClientRunner, _ProgressCallback
 
 
@@ -48,13 +49,16 @@ def test_collective_xgboost_nonzero_rank_does_not_duplicate_progress():
 def test_collective_xgboost_training_does_not_install_raw_evaluation_monitor(tmp_path):
     runner = XGBClientRunner(data_loader_id="data_loader", model_file_name="model.json")
     runner._rank = 0
-    runner.fl_ctx = MagicMock()
+    fl_ctx = MagicMock()
     workspace = MagicMock()
     workspace.get_app_custom_dir.return_value = str(tmp_path)
-    runner.fl_ctx.get_prop.side_effect = lambda key: {
+    fl_ctx.get_engine.return_value.get_component.return_value = CSVDataLoader(str(tmp_path))
+    fl_ctx.get_prop.side_effect = lambda key: {
         FLContextKey.CURRENT_JOB_ID: "job-1",
         FLContextKey.WORKSPACE_OBJECT: workspace,
     }[key]
+    runner.initialize(fl_ctx)
+    (tmp_path / "model.json").touch()
     booster = MagicMock()
 
     with (
@@ -77,3 +81,18 @@ def test_collective_xgboost_training_does_not_install_raw_evaluation_monitor(tmp
     assert len(callbacks) == 1
     assert isinstance(callbacks[0], _ProgressCallback)
     assert train.call_args.kwargs["verbose_eval"] is False
+    assert train.call_args.kwargs["xgb_model"] == str(tmp_path / "model.json")
+
+
+def test_subprocess_runner_resolves_secure_plugin_settings_in_parent():
+    runner = XGBClientRunner(data_loader_id="data_loader", model_file_name="model.json")
+    module = "nvflare.app_opt.xgboost.histogram_based_v2.runners.xgb_client_runner"
+    configured = {"name": "configured", "path": "/site/configured.so", "option": 3}
+    with (
+        patch(f"{module}.ConfigService.get_str_var", side_effect=["override", "/site/override.so"]),
+        patch(f"{module}.ConfigService.get_dict_var", return_value=configured),
+    ):
+        child = runner.for_subprocess(None, secure_training=True)
+
+    assert child._federated_plugin_params == {"name": "override", "path": "/site/override.so", "option": 3}
+    assert configured == {"name": "configured", "path": "/site/configured.so", "option": 3}
