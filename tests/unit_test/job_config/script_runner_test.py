@@ -15,6 +15,7 @@
 import json
 import os
 import sys
+import sysconfig
 import tempfile
 from unittest.mock import Mock, patch
 
@@ -577,6 +578,33 @@ class TestExecutionModeSelection:
             assert executor_args["task_script_path"] == "src/client.py"
         assert (job_dir / "app" / "custom" / "src" / "client.py").is_file()
         assert not (job_dir / "app" / "custom" / "client.py").exists()
+
+    def test_script_from_site_packages_exports_its_sibling_import(self, tmp_path, monkeypatch):
+        from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
+        from nvflare.job_config.api import FedJob
+
+        site_packages = tmp_path / "site-packages"
+        site_packages.mkdir()
+        script = site_packages / "train.py"
+        script.write_text("from helper import VALUE\n")
+        helper = site_packages / "helper.py"
+        helper.write_text("VALUE = 1\n")
+        monkeypatch.syspath_prepend(str(site_packages))
+        get_path = sysconfig.get_path
+
+        def get_test_path(name, *args, **kwargs):
+            return str(site_packages) if name in ("purelib", "platlib") else get_path(name, *args, **kwargs)
+
+        monkeypatch.setattr(sysconfig, "get_path", get_test_path)
+        job = FedJob(name="installed-script")
+        job.to_server(ScatterAndGather(min_clients=1, num_rounds=1))
+        job.to_clients(ScriptRunner(script=str(script)))
+        export_dir = tmp_path / "export"
+        job.export_job(str(export_dir))
+
+        custom_dir = export_dir / job.name / "app" / "custom"
+        assert (custom_dir / script.name).read_text() == script.read_text()
+        assert (custom_dir / helper.name).read_text() == helper.read_text()
 
     def test_missing_absolute_in_process_script_remains_a_production_client_path(self, tmp_path):
         from nvflare.app_common.executors.client_api_executor import ClientAPIExecutor

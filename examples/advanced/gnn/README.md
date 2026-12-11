@@ -46,7 +46,7 @@ Both tasks use **GraphSAGE** (Graph SAmple and aggreGatE), an inductive represen
 - **Protein Classification**: 
   - Unsupervised learning approach
   - Based on [PyG's unsupervised PPI example](https://github.com/pyg-team/pytorch_geometric/blob/master/examples/graph_sage_unsup_ppi.py)
-  - Multi-layer GraphSAGE with mean aggregation
+  - Multi-layer GraphSAGE with mean aggregation, defined in `protein/model.py`
   
 - **Financial Transaction Classification**:
   - Supervised learning approach
@@ -140,7 +140,8 @@ gnn/
 ├── protein/                        # Protein classification task
 │   ├── job.py                      # Job creation and execution
 │   ├── client.py                   # FL client script
-│   └── local_train.py              # Local training baseline
+│   ├── local_train.py              # Local training baseline
+│   └── model.py                    # GraphSAGE model for the server
 └── finance/                        # Financial transaction classification task
     ├── job.py                      # Job creation and execution
     ├── client.py                   # FL client script

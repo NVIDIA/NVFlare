@@ -54,6 +54,42 @@ The normal job handle observes CJ lifecycle. A separate ten-second CJ observer
 backs it up without using the shorter worker polling interval. CJ shutdown makes
 bounded cleanup calls; CP keeps responsibility for unresolved workers.
 
+CJ Pods also carry ``nvflare.nvidia.com/cj-settlement``. Both client and server
+Kubernetes job handles use UID-preconditioned, graceful deletion and require
+shutdown evidence for every admitted container and the sandbox. A DELETE reply
+or API outage cannot complete cleanup. Disappearance of a Pod whose settlement
+finalizer was verified is an explicit operator-release exception described below;
+it is not shutdown evidence and cannot authorize automatic CJ restart. Each cleanup observation
+wait is bounded to 60 seconds, with API requests bounded to at most 10 seconds;
+the parent retains the handle and retries after that bound. Kubernetes SDK
+transport retries are disabled so a request spends its timeout once. Healthy
+execution can continue beyond this observation budget. Application return codes remain
+separate from cleanup: successful completion stays successful while cleanup is
+pending. Failed credential Secret deletion retains its exact name and UID for
+retry; parent registration, admission resources and workspace-transfer authority
+are released only after cleanup succeeds. A credential Secret write that
+Kubernetes definitively rejects (for example 403 or 422) leaves no Secret to
+clean up, so that launch fails and is released at once. Ordinary completion
+retains the inert Pod for diagnostics after removing only the CJ settlement finalizer. Existing
+server deployments must grant the parent service account ``patch`` on Pods; the
+shipped server Helm Role includes it.
+
+Admission must preserve the CJ settlement finalizer. The launcher checks the
+created Pod response, including a Pod recovered after a lost create reply. If
+admission stripped the finalizer, the launcher reports a launch failure, closes
+task admission and requests UID-preconditioned cancellation. It retains the
+handle, credentials and resources until shutdown and cleanup can be observed;
+the admitted Pod may already have started before its create response arrived.
+
+A Secret DELETE acknowledgement also does not finish credential cleanup: a
+follow-up GET must show that the captured Secret UID is gone. A Secret finalizer
+can keep cleanup pending. After observing the original Pod's shutdown and
+releasing its settlement finalizer, the parent continues credential reconciliation
+independently of any same-name replacement Pod, which it does not modify.
+Deletion requests and observed Kubernetes state do not guarantee physical release;
+missing or ambiguous shutdown evidence retains ownership for reconciliation
+unless the protected Pod record is administratively released as described below.
+
 CP retains attempt identities to fence delayed requests and lost replies. The
 trusted task launcher ``max_attempts`` setting (positive integer, default 10,000)
 bounds all retained identities per job, including locally rejected launches.
@@ -355,12 +391,12 @@ If neither source specifies a CJ image, the launcher reports a configuration
 error. Images must contain the same reviewed framework source and the required
 application dependencies.
 
-Task cleanup and CJ recovery require kubelet ``PodReadyToStartContainers`` teardown
+Task cleanup, CJ completion and CJ recovery require kubelet ``PodReadyToStartContainers`` teardown
 evidence and terminal container statuses. The condition is
 `enabled by default since Kubernetes 1.29 <https://kubernetes.io/blog/2023/12/19/pod-ready-to-start-containers-condition-now-in-beta/>`_.
 If it is absent or disabled, cleanup cannot be confirmed and CJ recovery stops
-after its cleanup timeout (60 seconds by default). Unsettled workers remain
-owned by CP. Disable admission-injected long-lived containers for the
+after its cleanup timeout (60 seconds by default). Unsettled CJs and workers
+remain owned by the parent for reconciliation. Disable admission-injected long-lived containers for the
 qualified worker profile; the handle nevertheless checks every admitted main,
 init and ephemeral container before cleanup. No force deletion, in-place
 worker retry, Job controller or TTL deletion is used. See Kubernetes
@@ -724,11 +760,25 @@ exists raises ``ValueError`` and preserves the files; use a new job identity or
 complete operator cleanup before reusing that identity.
 
 A failed pre-create preparation or definitive API rejection (for example quota
-403 or invalid manifest 422) releases only the freshly reserved empty directory,
-after checking that its inode has not changed. Nonempty directories and replaced
-paths remain untouched. A transport error, server error or name conflict can
-hide an admitted Pod, so its subtree stays fenced for operator reconciliation.
-A subsequent 404 alone does not authorize deleting that fence.
+403, name conflict 409 or invalid manifest 422) releases only the freshly reserved
+empty directory, after checking that its inode has not changed. Nonempty directories
+and replaced paths remain untouched.
+
+A transport or server error during Pod creation starts a 60-second reconciliation
+window while the handle retains ownership, reservations and credentials. A matching
+launch annotation captures the admitted Pod UID and requires that Pod's shutdown
+evidence. If no UID has been captured, a successful GET **started after the window**
+that returns 404 or a foreign launch annotation closes the launch as a launch
+exception, then retries normal credential cleanup before releasing ownership.
+An early read that finishes after the window and API/network errors do not count
+as absence. Each observation attempt remains bounded and the existing parent
+monitor continues retries; the window does not restart on each attempt.
+
+This finite reconciliation policy cannot rule out arbitrarily delayed admission.
+A Pod appearing after the launch was closed requires operator reconciliation by
+launch annotation and UID. The workspace subtree remains fenced, including after
+post-window absence, so a new launch cannot reuse it automatically. A timeout or
+404 never establishes shutdown of a Pod whose UID was already captured.
 
 Persistent files and CJ resume
 ------------------------------
@@ -749,14 +799,51 @@ unrelated launches still reject an existing job/site directory. The shutdown
 upload remains in place for CP's result archive. Abrupt CJ loss preserves the
 jobs-PVC files without depending on that upload running.
 
-Stop a job with the FLARE abort command, not by deleting its CJ Pod. A CJ Pod
-removed outside FLARE (``kubectl delete pod``, node drain, eviction or
-preemption) is reported as an infrastructure failure. CP replaces it only if it
-observed the Pod's confirmed shutdown before Kubernetes removed the Pod object;
-otherwise the job ends. Treat CJ resume after Pod removal as best effort, and
-keep CJ Pods on nodes that are not routinely drained or preempted. Task worker
-Pods are held by their finalizer until shutdown is confirmed, so their removal
-resumes through the normal CJ replacement path.
+Stop a job with the FLARE abort command. When the owned Pod's shutdown evidence
+is available, external CJ deletion, node drain, eviction or preemption is treated
+as lost infrastructure rather than a user abort. The CJ finalizer preserves the
+record while the parent observes shutdown; a replacement still requires confirmed
+shutdown and the existing durable-workspace and task-settlement checks. External
+disruption is recognized from a deletion timestamp, ``DisruptionTarget=True`` or
+``Evicted``. Known application outcomes, including success, are preserved.
+
+For hard node loss without kubelet shutdown evidence, a Kubernetes/node operator
+can release the existing job without restarting the parent. This is the person
+with cluster and node/runtime access, not a FLARE admin-console role. Preserve
+the namespace, Pod name and exact UID, launch annotation, task owners and workspace
+evidence. Independently verify that every container and sandbox for that UID has
+stopped using the node's container runtime. If the node cannot be inspected, fence
+it through the infrastructure provider (for example power it off) so the old
+execution cannot continue. An unreachable node, timeout, DELETE reply, 404 or
+empty GPU process listing alone does not provide that assurance.
+
+After that verification, request deletion of the exact Pod UID and remove only
+``nvflare.nvidia.com/cj-settlement`` from its finalizers. Use UID-preconditioned
+deletion and a JSON Patch that tests ``metadata.uid`` and ``metadata.resourceVersion``
+before replacing the finalizer list; retain every other finalizer. Re-read and
+revalidate identity on conflict. Removing the finalizer while the original Pod
+record still exists does not release the NVFlare job. Force-deletion alone does
+not normally bypass finalizers.
+
+If the live parent previously verified that finalizer on the owned UID, a later
+404 or same-name replacement UID is accepted as administrative release. The
+parent closes task admission, retries cleanup of the captured credential Secret
+UID, and releases job ownership only after that Secret UID is gone. Failed
+credential deletion retains ownership for retry. An unknown outcome becomes
+``INFRASTRUCTURE_ERROR``, including after an abort request; an already observed
+application outcome is preserved. Automatic CJ restart is disabled for this path.
+CP continues to own and reconcile unsettled task workers independently. A
+same-name replacement Pod or Secret is never modified. Workspaces and outstanding
+result/checkpoint readers remain subject to the retention policy above.
+
+This trusts finalizer removal as an operator decision; NVFlare cannot distinguish
+deliberate release from accidental removal or prove physical CPU/GPU release.
+Restrict finalizer mutation to trusted cluster administrators. If admission never
+preserved the finalizer and protection was never verified, disappearance remains
+unresolved and retains ownership. Automatic adoption after parent restart is
+unsupported: after parent loss, operators must reconcile exact runtime and
+credential identities themselves. There is no new FLARE release command or
+confirmation API, and no elapsed-time release of a still-present protected Pod.
 
 Local reproduction and deployment qualification
 --------------------------------------------------

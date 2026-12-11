@@ -48,7 +48,7 @@ from nvflare.apis.fl_constant import (
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_snapshot import RunSnapshot
 from nvflare.apis.impl.job_def_manager import JobDefManagerSpec
-from nvflare.apis.job_def import Job
+from nvflare.apis.job_def import Job, JobMetaKey
 from nvflare.apis.job_launcher_spec import JobLauncherSpec, JobProcessArgs
 from nvflare.apis.shareable import ReturnCode, Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectProducer, StreamableEngine, StreamContext
@@ -75,8 +75,11 @@ from nvflare.private.defs import (
     TrainingTopic,
     new_cell_message,
 )
+from nvflare.private.fed.resource_stats.coordinator import RESOURCE_REPORT_SERVER_ERROR
 from nvflare.private.fed.resource_stats.handoff import LAUNCH_GENERATION_OPTION
+from nvflare.private.fed.resource_stats.outbox import ReportOutbox
 from nvflare.private.fed.server.server_json_config import ServerJsonConfigurator
+from nvflare.private.fed.server.server_state import HotState
 from nvflare.private.fed.utils.fed_utils import (
     get_job_launcher,
     get_return_code,
@@ -131,6 +134,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         self.args = args
         self.run_processes = {}
         self.exception_run_processes = {}
+        self.job_completion_times = {}  # Guarded by self.lock; retained until job retirement.
         self.run_manager = None
         self.conf = None
         self.cell = None
@@ -156,6 +160,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         self.snapshot_persistor = snapshot_persistor
         self.job_runner = None
         self.job_def_manager = None
+        self._resource_reports = None
 
         self.kv_list = parse_vars(args.set)
 
@@ -231,20 +236,33 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         with self.lock:
             if job_id in self.exception_run_processes:
                 self.exception_run_processes.pop(job_id)
+            self.job_completion_times.pop(job_id, None)
 
     def wait_for_complete(self, workspace, job_id, process):
-        process.wait()
+        while True:
+            try:
+                process.wait()
+                break
+            except Exception as error:
+                self.logger.warning(
+                    "Job %s: completion unconfirmed (%s); retaining runtime ownership and retrying cleanup",
+                    job_id,
+                    type(error).__name__,
+                )
+                time.sleep(1.0)
         with self.lock:
             run_process_info = self.run_processes.get(job_id)
             if run_process_info is not None:
+                if run_process_info.get(RunProcessKey.JOB_HANDLE, process) is not process:
+                    return
                 # Close client failure authority before cleanup or the status-report grace.
                 run_process_info[RunProcessKey.PROCESS_EXITED] = True
+                run_process_info.setdefault(RunProcessKey.COMPLETION_OBSERVED_AT, time.monotonic())
         # A killed or fail-fast job process skips its own tensor offload cleanup.
         leftover = glob.escape(os.path.join(tempfile.gettempdir(), server_root_dir_prefix(workspace, job_id))) + "*"
         for root_dir in glob.glob(leftover):
             self.logger.warning(f"Job: {job_id} exited without removing tensor offload dir {root_dir}; removing it")
             shutil.rmtree(root_dir, ignore_errors=True)
-        run_process_info = self.run_processes.get(job_id)
         if run_process_info:
             # Wait for the job process to finish UPDATE_RUN_STATUS process
             start_time = time.time()
@@ -258,9 +276,22 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     break
                 time.sleep(0.1)
             # Polling a launcher or reading its return-code file can block.
-            return_code = get_return_code(process, job_id, workspace, self.logger)
+            while True:
+                try:
+                    return_code = get_return_code(process, job_id, workspace, self.logger)
+                    break
+                except Exception as error:
+                    self.logger.warning(
+                        "Job %s: result query unconfirmed (%s); retaining registration and retrying",
+                        job_id,
+                        type(error).__name__,
+                    )
+                    time.sleep(1.0)
             with self.lock:
+                if self.run_processes.get(job_id) is not run_process_info:
+                    return
                 if run_process_info.get(RunProcessKey.STARTUP_FAILED):
+                    self.job_completion_times.pop(job_id, None)
                     self.exception_run_processes.pop(job_id, None)
                     self.run_processes.pop(job_id, None)
                     self.engine_info.status = MachineStatus.STOPPED
@@ -278,8 +309,23 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                     else:
                         run_process_info[RunProcessKey.PROCESS_RETURN_CODE] = return_code
                         self.exception_run_processes[job_id] = run_process_info
+                # Preserve the first report/exit observation after the live entry
+                # disappears, even if archival or the next heartbeat is delayed.
+                observed_at = run_process_info[RunProcessKey.COMPLETION_OBSERVED_AT]
+                if observed_at is not None:
+                    self.job_completion_times[job_id] = observed_at
                 self.run_processes.pop(job_id, None)
         self.engine_info.status = MachineStatus.STOPPED
+
+    def queue_server_resource_report(self, job_id, generation, report):
+        return self._resource_reports.put(job_id, generation, report)
+
+    def _deliver_server_resource_report(self, job_id, generation, report):
+        if not isinstance(self.server.server_state, HotState):
+            return False
+        with self.new_context() as fl_ctx:
+            status = self.job_def_manager.accept_resource_report(job_id, generation, SiteType.SERVER, report, fl_ctx)
+        return status != RESOURCE_REPORT_SERVER_ERROR
 
     def _start_runner_process(self, job, job_clients, snapshot, fl_ctx: FLContext, restored_attempt: bool = False):
         workspace_obj: Workspace = fl_ctx.get_prop(FLContextKey.WORKSPACE_OBJECT)
@@ -319,8 +365,10 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         parent_args = fl_ctx.get_prop(FLContextKey.ARGS)
         args = copy.deepcopy(parent_args)
         args.set = [option for option in args.set if not option.startswith(f"{LAUNCH_GENERATION_OPTION}=")]
-        generation = uuid.uuid4().hex
-        args.set.append(f"{LAUNCH_GENERATION_OPTION}={generation}")
+        generation = job_meta.get(JobMetaKey.RESOURCE_GENERATION)
+        launch_id = uuid.uuid4().hex if generation else None
+        if launch_id:
+            args.set.append(f"{LAUNCH_GENERATION_OPTION}={launch_id}")
         server = fl_ctx.get_prop(FLContextKey.SITE_OBJ)
         app_root = workspace_obj.get_app_dir(job_id)
         cell = server.cell
@@ -365,7 +413,6 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
                 job_args[JobProcessArgs.PARENT_CONN_SEC] = ("--parent_conn_sec", parent_conn_sec)
 
         fl_ctx.set_prop(key=FLContextKey.JOB_PROCESS_ARGS, value=job_args, private=True, sticky=False)
-        self.job_runner.bind_server_resource_generation(job_id, generation)
         # Override only this context, leaving the parent's sticky arguments intact.
         fl_ctx.remove_prop(FLContextKey.ARGS, force_removal=True)
         fl_ctx.set_prop(FLContextKey.ARGS, args, private=True, sticky=False)
@@ -373,14 +420,13 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
             job_handle = job_launcher.launch_job(job_meta, fl_ctx)
             if job_handle is None:
                 raise RuntimeError(f"job launcher returned no job handle for job '{job_id}'")
-        except BaseException:
-            self.job_runner.discard_server_resource_generation(job_id, generation)
-            raise
         finally:
             fl_ctx.set_prop(FLContextKey.ARGS, parent_args, private=True, sticky=False)
         self.logger.info(f"Launch job_id: {job.job_id}  with job launcher: {type(job_launcher)} ")
 
-        if not job_clients:
+        if launch_id:
+            self.job_runner.bind_server_resource_launch(job_id, generation, launch_id)
+        if job_clients is None:
             job_clients = self.client_manager.clients
 
         with self.lock:
@@ -467,11 +513,11 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         if job_handle is not None:
             try:
                 job_handle.terminate()
-                self.logger.debug(f"job {job_id}: terminated job handle after abort cleanup")
+                self.logger.debug(f"job {job_id}: requested job termination after abort cleanup")
             except Exception as e:
                 self.logger.error(f"job {job_id}: failed to terminate job handle: {secure_format_exception(e)}")
-        with self.lock:
-            self.run_processes.pop(job_id, None)
+        # The completion monitor retires registration only after backend settlement.
+        # A cancellation request or exception cannot authorize another run.
 
     def check_app_start_readiness(self, job_id: str) -> str:
         if job_id not in self.run_processes.keys():
@@ -644,6 +690,7 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
     def set_job_runner(self, job_runner: JobRunner, job_manager: JobDefManagerSpec):
         self.job_runner = job_runner
         self.job_def_manager = job_manager
+        self._resource_reports = ReportOutbox(self._deliver_server_resource_report)
 
     def set_configurator(self, conf: ServerJsonConfigurator):
         if not isinstance(conf, ServerJsonConfigurator):
@@ -1242,9 +1289,18 @@ class ServerEngine(ServerEngineInternalSpec, StreamableEngine):
         running_jobs = list(self.run_processes.keys())
         for job_id in running_jobs:
             self.job_runner.remove_running_job(job_id)
+            with self.lock:
+                run_process = self.run_processes.get(job_id)
+                if run_process is not None:
+                    # This run is no longer owned by completion processing. A
+                    # late waiter/report must not recreate retired timing state.
+                    run_process[RunProcessKey.COMPLETION_OBSERVED_AT] = None
+                self.job_completion_times.pop(job_id, None)
             self.abort_app_on_server(job_id, turn_to_cold=True)
 
     def close(self):
+        if self._resource_reports:
+            self._resource_reports.stop()
         self.executor.shutdown()
         self.shutdown_streamer()
 

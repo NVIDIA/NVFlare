@@ -150,6 +150,76 @@ must handle evaluation-only tasks. Cross-site evaluation that asks clients to
 submit their previous local models requires job-scoped execution. See
 :ref:`recipe_api` for evaluation helpers.
 
+.. _task_worker_input_offload:
+
+Disk-backed Task Worker Inputs
+------------------------------
+
+Workers receive memory-mapped PyTorch tensors by default. For a single pass,
+remove each tensor from the received model as you consume it and release other
+references to its storage. For example, if the script owns the input mapping
+and will consume each parameter once:
+
+.. code-block:: python
+
+    for name in tuple(model.params):
+        weight = model.params.pop(name)
+        # Process this weight before loading the next one.
+        del weight
+
+The Client Job (CJ) and task worker must see the same job workspace at the
+same filesystem path, even when they run on different hosts. This requirement
+applies to default memory-mapped inputs, disk-backed references, and
+:ref:`disk-backed result uploads <task_result_callbacks>`. The worker verifies
+the staged tensor files before starting the training script. Each call to
+``materialize()`` reopens the backing file.
+
+Enable disk-backed task worker inputs when the script needs to reread a tensor
+later in the same task without keeping a mapped tensor alive, or return an
+unchanged tensor from the input. On shared storage that supports hard links,
+NVFlare can stage the unchanged result by linking its input file, without
+materializing the tensor or writing a second copy. If linking fails, the
+worker reads the original file and writes a new result file.
+
+This option requires a task-lifetime Client API executor with native PyTorch
+exchange on both ends and full-weight results. For PyTorch FedAvg, select
+``server_expected_format=ExchangeFormat.PYTORCH`` and keep
+``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
+
+.. code-block:: python
+
+    recipe.add_client_config({"enable_task_input_disk_offload": True})
+
+The equivalent top-level client JSON field is
+``"enable_task_input_disk_offload": true``. It defaults to ``false`` and requires
+task lifetime. Upgrade the Client Parent, Client Job, and workers to a release
+with this option before enabling it. Format conversion and automatic parameter
+differences require concrete tensors. With this option enabled,
+``flare.receive()`` returns verified references in place of PyTorch tensors in
+both ``model.params`` and ``model.meta``. The supported script interface is
+``reference.materialize()`` to read a PyTorch tensor and passing the original
+reference as a result parameter to return its unchanged value. Use these
+operations directly. The reference class and its file details are internal.
+
+For example, after receiving a model with a parameter named ``weight``:
+
+.. code-block:: python
+
+    reference = model.params["weight"]
+    weight = reference.materialize()
+    # Use the tensor, then release it. The reference can be read again later.
+    del weight
+    flare.send(flare.FLModel(params=model.params))
+
+To return updated values, substitute the updated tensor for its reference in
+the result. References borrow files owned by the current task attempt. Save
+concrete values if the script needs them in a later task. Existing scripts
+that call tensor methods directly on received values should leave the option
+disabled unless adapted to this interface. Client Job input filters and
+result uploads have separate settings and behavior. See
+:ref:`task_result_callbacks` for disk-backed Client Job uploads after the
+worker has finished staging its result.
+
 .. _task_result_callbacks:
 
 Task Result Callbacks
@@ -169,8 +239,9 @@ The equivalent top-level client JSON field is
 ``"enable_task_result_disk_offload": true``. It defaults to ``false`` and is
 independent of server-side ``enable_tensor_disk_offload``. On the optimized path,
 the resident Client Job (CJ) uploads saved tensor bytes and its result callbacks
-receive local file references. Training scripts still use ordinary tensors, and
-the receiver gets the same tensor values, shapes and dtypes.
+receive local file references. The receiver gets the same tensor values, shapes
+and dtypes. Training inputs are configured independently as described in
+:ref:`task_worker_input_offload`.
 
 **Before opting in with custom client components:** if a resident callback reads
 or edits tensor values, add ``requires_materialized_task_result(task_name)`` to
@@ -1372,7 +1443,7 @@ Add experiment tracking (MLflow, TensorBoard, W&B) to any recipe.
 Add Cross-Site Evaluation
 -------------------------
 
-Add cross-site evaluation to any training recipe.
+Add cross-site evaluation to supported training recipes.
 
 .. code-block:: python
 
@@ -1381,3 +1452,10 @@ Add cross-site evaluation to any training recipe.
     add_cross_site_evaluation(recipe)
     # or limit evaluation to selected clients
     add_cross_site_evaluation(recipe, participating_clients=["site-1", "site-3"])
+
+.. note::
+
+    Disk-backed aggregation does not support model locators or model inventory.
+    Both ``add_cross_site_evaluation()`` and ``add_final_global_evaluation()``
+    raise ``ValueError`` when PyTorch ``FedAvgRecipe`` or ``FedProxRecipe`` is
+    configured with ``enable_disk_aggregation=True``.

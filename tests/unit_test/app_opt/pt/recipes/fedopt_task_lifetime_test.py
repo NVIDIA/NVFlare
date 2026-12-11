@@ -35,6 +35,20 @@ def _export(recipe, directory):
     return [json.loads((config_dir / f"config_fed_{side}.json").read_text()) for side in ("server", "client")]
 
 
+def test_fedopt_exports_torch_model_by_reference_and_bundles_training_script(tmp_path):
+    train_script = tmp_path / "train.py"
+    train_script.write_text("# Client training script\n")
+    recipe = FedOptRecipe(model=torch.nn.Linear(2, 1), min_clients=2, train_script=str(train_script))
+    server, _ = _export(recipe, tmp_path / "export")
+
+    model = next(component for component in server["components"] if component["id"] == "model")
+    assert model["path"] == "torch.nn.modules.linear.Linear"
+    assert model["args"]["in_features"] == 2
+    assert model["args"]["out_features"] == 1
+    custom_dir = tmp_path / "export" / recipe.name / "app" / "custom"
+    assert [path.name for path in custom_dir.iterdir()] == [train_script.name]
+
+
 def test_fedopt_lifetime_only_changes_client_lifetime_and_format(tmp_path):
     recipe = _recipe()
     add_final_global_evaluation(recipe)
