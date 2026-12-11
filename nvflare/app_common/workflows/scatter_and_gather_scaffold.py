@@ -175,6 +175,8 @@ class ScatterAndGatherScaffold(ScatterAndGather):
 
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
+                if self._abort_if_training_quorum_unreachable(train_task, fl_ctx):
+                    return
 
                 aggr_result = self._aggregate_train_results(fl_ctx, abort_signal)
                 if self._check_abort_signal(fl_ctx, abort_signal):
