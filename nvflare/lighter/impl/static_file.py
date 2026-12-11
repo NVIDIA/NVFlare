@@ -585,8 +585,13 @@ class StaticFileBuilder(Builder):
             # Use the default host - OK
             return ""
 
-        if listener_available_host_names and host_name in listener_available_host_names:
-            # use alternative host name - OK
+        if isinstance(listener_available_host_names, str):
+            listener_available_host_names = [listener_available_host_names]
+
+        if listener_available_host_names and any(
+            utils.host_name_matches(host_name, name) for name in listener_available_host_names
+        ):
+            # use alternative host name, or one covered by a wildcard name - OK
             return ""
 
         return f"host name '{host_name}' is not defined in '{listener_name}'"

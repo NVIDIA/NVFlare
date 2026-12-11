@@ -29,6 +29,8 @@ from nvflare.security.logging import secure_format_exception
 
 log = logging.getLogger(__name__)
 
+_hostname_check_off_logged = False
+
 LO_PORT = 1025
 HI_PORT = 65535
 MAX_ITER_SIZE = 10
@@ -109,12 +111,37 @@ def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
         raise CommError(CommError.BAD_CONFIG, f"{role} certificate parameters are missing for scheme {scheme}")
 
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.check_hostname = False
+    # A client checks that the server certificate is valid for the host it connects to when the site turns
+    # that on. Server-side contexts authenticate clients by certificate chain only.
+    ctx.check_hostname = not ssl_server and hostname_verification_enabled()
     ctx.load_verify_locations(ca_path)
     if cert_path:
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
 
     return ctx
+
+
+def hostname_verification_enabled() -> bool:
+    """Whether a TLS client checks that the server certificate is valid for the host it connects to.
+
+    The check is off unless the site sets "tls_verify_hostname" to true in comm_config.json: certificates in
+    existing deployments do not always carry the names their sites connect to, so turning it on needs
+    certificates provisioned with those names (host_names accepts wildcards such as *.example.com).
+    The certificate is verified against the CA either way. The setting applies to every driver.
+    """
+    global _hostname_check_off_logged
+    # imported here: comm_config imports this module
+    from nvflare.fuel.f3.comm_config import CommConfigurator
+
+    if CommConfigurator().get_tls_verify_hostname():
+        return True
+    if not _hostname_check_off_logged:
+        _hostname_check_off_logged = True
+        log.info(
+            "TLS hostname verification is off: server certificates are verified against the CA only. "
+            "Set 'tls_verify_hostname' to true in comm_config.json to turn it on."
+        )
+    return False
 
 
 def get_address(params: dict) -> str:

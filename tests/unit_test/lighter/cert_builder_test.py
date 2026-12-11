@@ -342,3 +342,41 @@ def test_reprovision_makes_legacy_certificate_state_owner_only(tmp_path, default
     assert stat.S_IMODE(os.stat(state_file).st_mode) == 0o600
     assert json.loads(state_file.read_text())[CtxKey.ROOT_PRI_KEY] == saved_root_key
     assert not os.path.exists(f"{state_file}.tmp")
+
+
+def test_provisioned_certificates_carry_wildcard_host_names(tmp_path):
+    project = Project(
+        name="test-project",
+        description="wildcard host names",
+        participants=[
+            Participant(
+                type=ParticipantType.SERVER,
+                name="server1",
+                org="test_org",
+                props={"host_names": ["*.fl.example.com", "10.1.2.3"]},
+            ),
+            Participant(
+                type=ParticipantType.CLIENT,
+                name="site-1",
+                org="test_org",
+                props={
+                    "listening_host": {
+                        "default_host": "node1.cluster.example.com",
+                        "host_names": ["*.cluster.example.com"],
+                        "port": 8102,
+                    }
+                },
+            ),
+        ],
+    )
+
+    Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()]).provision(project)
+
+    def dns_names(cert):
+        return cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(
+            x509.DNSName
+        )
+
+    assert dns_names(_server_cert(tmp_path)) == ["server1", "*.fl.example.com"]
+    listener_cert = load_crt(str(_kit_dir(tmp_path, "site-1") / "server.crt"))
+    assert dns_names(listener_cert) == ["node1.cluster.example.com", "*.cluster.example.com"]

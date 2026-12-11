@@ -47,6 +47,28 @@ class Identity:
         self.role = role
 
 
+WILDCARD_PREFIX = "*."
+
+
+def is_wildcard_host_name(name) -> bool:
+    """Whether the name is a wildcard certificate name such as *.example.com."""
+    return isinstance(name, str) and name.startswith(WILDCARD_PREFIX)
+
+
+def host_name_matches(host_name: str, cert_name: str) -> bool:
+    """Whether a host name is covered by a name in a certificate.
+
+    A wildcard name such as *.example.com covers exactly one leftmost label, as TLS clients match it:
+    node1.example.com, but neither example.com nor a.b.example.com.
+    """
+    if host_name == cert_name:
+        return True
+    if not is_wildcard_host_name(cert_name) or not isinstance(host_name, str):
+        return False
+    label, _, domain = host_name.partition(".")
+    return bool(label) and "*" not in label and domain.lower() == cert_name[len(WILDCARD_PREFIX) :].lower()
+
+
 def _host_to_subject_alt_name(host: str):
     try:
         return x509.IPAddress(ipaddress.ip_address(host))

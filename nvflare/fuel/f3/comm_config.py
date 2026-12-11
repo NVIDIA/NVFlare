@@ -63,6 +63,7 @@ class VarName:
     SFM_SEND_STALL_CONSECUTIVE_CHECKS = "sfm_send_stall_consecutive_checks"
     SFM_RECEIVE_IDLE_TIMEOUT = "sfm_receive_idle_timeout"
     TCP_NO_DELAY = "tcp_no_delay"
+    TLS_VERIFY_HOSTNAME = "tls_verify_hostname"
 
 
 class CommConfigurator:
@@ -183,6 +184,9 @@ class CommConfigurator:
 
     def get_tcp_no_delay(self, default=True):
         return ConfigService.get_bool_var(VarName.TCP_NO_DELAY, self.config, default=default)
+
+    def get_tls_verify_hostname(self, default=False):
+        return ConfigService.get_bool_var(VarName.TLS_VERIFY_HOSTNAME, self.config, default=default)
 
     def get_int_var(self, name: str, default=None):
         return ConfigService.get_int_var(name, self.config, default=default)
