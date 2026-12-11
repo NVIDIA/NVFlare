@@ -333,10 +333,7 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
         env[BOOTSTRAP_FILE_ENV_VAR] = path
         env[CLIENT_API_TYPE_KEY] = TASK_API_TYPE
         add_custom_dir_to_path(workspace.get_app_custom_dir(identity.job_id), env)
-        self._run_trainer(cmd, app_dir, env, abort_signal)
-        result = read_trainer_result(self._store, identity)
-        _mark_progress(self._store, identity, "script_finalized.json")
-        return result
+        return self._run_trainer(cmd, app_dir, env, abort_signal)
 
     def _run_trainer(self, cmd, app_dir, env, abort_signal):
         # Native launchers own cancellation of the enclosing allocation/Pod.
@@ -378,8 +375,12 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
             check_cancelled()
             if self._process_group_alive(trainer):
                 raise RuntimeError("external task trainer group did not exit after cleanup")
+            result = read_trainer_result(self._store, self._identity)
+            # Bound the remaining worker work with its execution deadline.
+            _mark_progress(self._store, self._identity, "script_finalized.json")
             drain_trainer_analytics(self._store, self._identity, self._on_log, check_cancelled)
             check_cancelled()
+            return result
         finally:
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)

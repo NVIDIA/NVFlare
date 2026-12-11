@@ -281,10 +281,12 @@ Metrics flow to the CJ over the [worker Cell session](task_worker_cellnet_sessio
 An external trainer writes metrics to individual attempt-local files that the
 worker forwards and removes during the run. The worker checks for cancellation
 between metric requests, including when it flushes the remaining files after
-the trainer group exits. An in-flight metric request can wait up to 30 seconds
-for the CJ to acknowledge it. Worker logs are replayed through CJ logging after
-settlement, bounded to 1 MiB and 4,096 lines. The complete file remains available
-for diagnosis.
+the trainer group exits. The script finalization deadline ends once the group
+exits successfully and the worker validates the staged result record. A configured
+worker deadline applies to the final metrics flush and result publication.
+An in-flight metric request can wait up to 30 seconds for the CJ to acknowledge
+it. Worker logs are replayed through CJ logging after settlement, bounded to
+1 MiB and 4,096 lines. The complete file remains available for diagnosis.
 
 ### Site policy
 

@@ -29,6 +29,7 @@ from nvflare.client.in_process.api import InProcessClientAPI
 from nvflare.client.rank import normalize_process_rank, resolve_process_rank
 from nvflare.fuel.utils import fobs
 from nvflare.private.fed.task_worker.artifacts import (
+    _RESULT_KIND,
     ArtifactReference,
     FileTaskArtifactStore,
     _read_json,
@@ -81,7 +82,10 @@ def read_trainer_result(store, identity):
     record = _read_json(os.path.join(store.attempt_dir(identity), _RESULT_RECORD))
     if set(record) != {"identity", "artifact"} or record["identity"] != identity.to_dict():
         raise ValueError("invalid task trainer result record")
-    return ArtifactReference.from_dict(record["artifact"])
+    reference = ArtifactReference.from_dict(record["artifact"])
+    if reference.kind != _RESULT_KIND:
+        raise ValueError("task trainer result record refers to the wrong artifact kind")
+    return reference
 
 
 def drain_trainer_analytics(store, identity, on_log, check_cancelled, *, max_records=None):

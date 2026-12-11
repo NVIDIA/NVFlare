@@ -13,15 +13,19 @@
 # limitations under the License.
 
 import signal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
+from nvflare.client import task_api
 from nvflare.fuel.utils import fobs
 from nvflare.private.fed.client import client_api_task_runner as task_runner
-from nvflare.private.fed.task_worker.protocol import TaskTrainerTerminationRequested
+from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore
+from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity, TaskTrainerTerminationRequested
 from tests.timing_utils import ManualClock
 
 
@@ -31,10 +35,11 @@ def external_trainer(monkeypatch, tmp_path):
     process.poll.return_value = None
     executor = Mock()
     executor._build_backend_context.return_value = SimpleNamespace(launch_timeout=1.0, stop_grace_period=2.0)
-    store = Mock()
-    store.attempt_dir.return_value = tmp_path
+    identity = TaskAttemptIdentity("job", "site", "task", "train", "attempt")
+    store = FileTaskArtifactStore(str(tmp_path))
+    store.create_attempt(identity)
     on_log = Mock()
-    runner = task_runner._ExternalClientAPITaskRunner(executor, store, Mock(), (), on_log)
+    runner = task_runner._ExternalClientAPITaskRunner(executor, store, identity, (), on_log)
     clock = ManualClock()
 
     def tick(seconds):
@@ -60,9 +65,10 @@ def external_trainer(monkeypatch, tmp_path):
         task_runner, "signal", SimpleNamespace(SIGTERM=signal.SIGTERM, SIGINT=signal.SIGINT, signal=handlers)
     )
     monkeypatch.setattr(task_runner, "time", clock)
+    monkeypatch.setattr(task_api, "time", clock)
     spawn = Mock(return_value=process)
     monkeypatch.setattr(task_runner, "popen_in_new_session", spawn)
-    progress = Mock(return_value=None)
+    progress = Mock(wraps=task_runner._read_progress)
     monkeypatch.setattr(task_runner, "_read_progress", progress)
     group_alive = Mock(return_value=True)
     terminate = Mock()
@@ -70,6 +76,8 @@ def external_trainer(monkeypatch, tmp_path):
     monkeypatch.setattr(runner, "_terminate_process_tree", terminate)
     return SimpleNamespace(
         run=lambda abort=None: runner._run_trainer(["python", "client.py"], "/job/app", {}, abort or Signal()),
+        store=store,
+        identity=identity,
         process=process,
         clock=clock,
         spawn=spawn,
@@ -114,15 +122,23 @@ def test_cancel_stops_the_launched_trainer_group(external_trainer, source, error
 
 
 @pytest.fixture
-def queued_metrics(tmp_path):
-    paths = [tmp_path / f"trainer_analytics_{i}.fobs" for i in range(3)]
+def queued_metrics(external_trainer):
+    directory = Path(external_trainer.store.attempt_dir(external_trainer.identity))
+    paths = [directory / f"trainer_analytics_{i}.fobs" for i in range(3)]
     for value, path in reversed(list(enumerate(paths))):
         path.write_bytes(fobs.dumps(value))
     return paths
 
 
+@pytest.fixture
+def staged_result(external_trainer):
+    return task_api._write_trainer_result(external_trainer.store, external_trainer.identity, Shareable({"value": 2}))
+
+
 @pytest.mark.parametrize("trainer_running", [True, False])
-def test_sigterm_during_analytics_skips_remaining_requests(external_trainer, queued_metrics, trainer_running):
+def test_sigterm_during_analytics_skips_remaining_requests(
+    external_trainer, queued_metrics, staged_result, trainer_running
+):
     trainer = external_trainer
     if not trainer_running:
         trainer.process.poll.return_value = 0
@@ -160,18 +176,59 @@ def test_trainer_exit_is_checked_between_analytics_requests(external_trainer, qu
     trainer.terminate.assert_called_once()
 
 
-def test_successful_trainer_flushes_remaining_analytics(external_trainer, queued_metrics):
+def test_successful_trainer_finalizes_before_flushing_remaining_analytics(
+    external_trainer, queued_metrics, staged_result
+):
     trainer = external_trainer
     trainer.process.poll.side_effect = [None, 0]
     trainer.group_alive.return_value = False
+    observed = {}
 
-    trainer.run()
+    def result_deadline():
+        return task_runner.result_wait_deadline(trainer.store, trainer.identity, None, observed_progress=observed)
 
+    deadline = result_deadline()
+    assert deadline == trainer.clock.monotonic() + 30
+
+    def deliver_metric(metric):
+        if metric == 0:
+            assert result_deadline() == deadline
+        else:
+            assert result_deadline() is None
+        trainer.clock.advance(15)
+
+    trainer.on_log.side_effect = deliver_metric
+    assert trainer.run() == staged_result
+
+    assert trainer.clock.monotonic() > deadline
     assert [call.args[0] for call in trainer.on_log.call_args_list] == [0, 1, 2]
     assert all(not path.exists() for path in queued_metrics)
 
 
-def test_trainer_sleeps_only_when_no_analytics_are_ready(external_trainer, queued_metrics):
+@pytest.mark.parametrize("wrong_artifact_kind", [False, True])
+def test_trainer_without_valid_staged_result_does_not_finalize(external_trainer, queued_metrics, wrong_artifact_kind):
+    trainer = external_trainer
+    trainer.process.poll.return_value = 0
+    trainer.group_alive.return_value = False
+    error_type, message = RuntimeError, "exited without sending a result"
+    if wrong_artifact_kind:
+        reference = trainer.store.write_input(trainer.identity, Shareable())
+        task_api._write_json_exclusive(
+            trainer.store.attempt_dir(trainer.identity),
+            "trainer_result.json",
+            {"identity": trainer.identity.to_dict(), "artifact": reference.to_dict()},
+        )
+        task_api._mark_progress(trainer.store, trainer.identity, "script_result_sent.json")
+        error_type, message = ValueError, "refers to the wrong artifact kind"
+
+    with pytest.raises(error_type, match=message):
+        trainer.run()
+
+    assert task_api._read_progress(trainer.store, trainer.identity, "script_finalized.json") is None
+    trainer.on_log.assert_not_called()
+
+
+def test_trainer_sleeps_only_when_no_analytics_are_ready(external_trainer, queued_metrics, staged_result):
     trainer = external_trainer
     trainer.process.poll.side_effect = [None, None, None, None, 0]
     trainer.group_alive.return_value = False
@@ -212,7 +269,7 @@ def test_trainer_without_ready_marker_is_terminated_at_launch_timeout(external_t
 
 
 @pytest.mark.parametrize("group_settles", [True, False])
-def test_successful_launcher_waits_for_straggler_cleanup(external_trainer, group_settles):
+def test_successful_launcher_waits_for_straggler_cleanup(external_trainer, staged_result, group_settles):
     trainer = external_trainer
     trainer.process.poll.return_value = 0
 
@@ -221,10 +278,11 @@ def test_successful_launcher_waits_for_straggler_cleanup(external_trainer, group
 
     trainer.terminate.side_effect = terminate
     if group_settles:
-        trainer.run()
+        assert trainer.run() == staged_result
     else:
         with pytest.raises(RuntimeError, match="trainer group did not exit after cleanup"):
             trainer.run()
+        assert task_api._read_progress(trainer.store, trainer.identity, "script_finalized.json") is None
 
     assert 1005.0 <= trainer.clock.monotonic() <= 1005.1 + 1e-8
     trainer.terminate.assert_called_once()
