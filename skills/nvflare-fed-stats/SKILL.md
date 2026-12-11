@@ -91,10 +91,10 @@ silently dropped or approximated.
    supported, noise-protected (min/max honored only through the default
    noise filter, reported as protected estimates, never true extremes), or
    unsupported (categorical `value_counts`/`nunique`, correlations, custom
-   aggregations — numeric features only). `count` is always included
-   because the privacy cleansers need it. Continue with the supported
-   subset, stating what was excluded and why; load
-   `references/statistics-mapping.md` when requests exceed the standard set.
+   aggregations — numeric features only). Always include `count` for the privacy cleansers.
+   For `stddev` or `var`, include and verify `count`, `sum`, and `mean` in `statistic_configs`.
+   Stop before job generation if any are missing and list the missing prerequisites.
+   Report unsupported selections and continue with the supported subset. Load `references/statistics-mapping.md` for requests beyond the standard set.
 5. Disclose which local data the job will read and where files will be written.
    Default to code beside the data and put the simulator workspace, logs, and
    result JSON in a host runtime or temporary directory. Generate `client.py` by modality.
