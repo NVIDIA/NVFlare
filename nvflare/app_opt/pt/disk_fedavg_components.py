@@ -75,6 +75,8 @@ class DiskFedAvgAggregator(ModelAggregator):
     FedAvg serializes result callbacks and closes the round before aggregation.
     Contributions must be disk-backed tensor refs. The current global model comes
     from GLOBAL_MODEL in the existing workflow context, not from a persistor API.
+    Streamed single-element tensor metrics arrive as refs too; they are loaded when a
+    contribution is accepted (see filter_aggregatable_metrics), while weights stay on disk.
     """
 
     def __init__(self, aggregation_weights: Optional[dict] = None, exclude_vars: Optional[str] = None):

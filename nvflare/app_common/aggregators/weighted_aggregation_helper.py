@@ -71,6 +71,30 @@ def _is_aggregatable_metric_value(v: Any) -> bool:
         return False
 
 
+def _resolve_single_element_ref(v: Any) -> Any:
+    """Return the loaded tensor of a disk-backed single-element tensor ref, or v unchanged.
+
+    With tensor disk offload, every streamed PyTorch tensor, scalar metrics included, arrives as a ref
+    with get_metadata() and materialize(). Only a ref whose metadata shape has exactly one element is
+    loaded, which reads only that ref's file. Other values, multi-element refs, and refs that cannot be
+    loaded or whose tensor does not support the arithmetic check (for example uint16 or float8) are
+    returned unchanged, so they are skipped as unsupported metric types, as before.
+    """
+    if not callable(getattr(v, "materialize", None)) or not callable(getattr(v, "get_metadata", None)):
+        return v
+    # Such refs come from nvflare.app_opt.pt, which has already imported safetensors.
+    from safetensors import SafetensorError
+
+    try:
+        if math.prod(v.get_metadata().shape) != 1:
+            return v
+        tensor = v.materialize()
+        _is_aggregatable_metric_value(tensor)  # dtypes without arithmetic raise NotImplementedError
+    except (OSError, ValueError, RuntimeError, SafetensorError, AttributeError, TypeError):
+        return v
+    return tensor
+
+
 def filter_aggregatable_metrics(
     metrics: Optional[Dict[str, Any]],
     warn_skipped: Optional[Callable[[str, str], None]] = None,
@@ -83,6 +107,9 @@ def filter_aggregatable_metrics(
         Boolean metric values are included and aggregate as binary rates.
         Non-finite scalars (NaN, +inf, -inf; see is_non_finite_number) are skipped without calling
         warn_skipped.
+        Disk-backed single-element tensor refs are loaded first and returned as tensors, so they aggregate
+        like in-memory tensors; model weights are never passed here and stay on disk. Other refs are
+        skipped as before (see _resolve_single_element_ref).
 
     Args:
         metrics: Dict of metric name -> value.
@@ -97,6 +124,7 @@ def filter_aggregatable_metrics(
 
     filtered = {}
     for key, value in metrics.items():
+        value = _resolve_single_element_ref(value)
         if _is_aggregatable_metric_value(value):
             filtered[key] = value
             continue
