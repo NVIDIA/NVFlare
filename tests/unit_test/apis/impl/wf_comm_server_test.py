@@ -766,22 +766,47 @@ def test_invalid_task_check_period_is_rejected(period):
     assert communicator.task_check_period == 0.05
 
 
-@pytest.mark.parametrize("elapsed, late", [(0.5, False), (1.25, True)])
-def test_result_after_task_deadline_is_late_before_monitor_scan(elapsed, late):
+@pytest.mark.parametrize(
+    "elapsed, task_exit, expected_status",
+    [
+        (0.5, (False, TaskCompletionStatus.IGNORED), None),
+        (1.25, (False, TaskCompletionStatus.IGNORED), TaskCompletionStatus.TIMEOUT),
+        (1.25, (True, TaskCompletionStatus.OK), TaskCompletionStatus.OK),
+    ],
+)
+def test_result_after_task_deadline_is_late_before_monitor_scan(elapsed, task_exit, expected_status):
     wf, client_task, fl_ctx = _assignment()
     client_task.task.timeout = 1
     client_task.task.schedule_time = time.time() - elapsed
+    client_task.task.props["___mgr"].check_task_exit.return_value = task_exit
     result = Shareable()
     result.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, client_task.attempt_id)
     wf.process_submission(client_task.client, "train", client_task.id, result, fl_ctx)
-    if late:
-        assert client_task.task.completion_status == TaskCompletionStatus.TIMEOUT
-        client_task.task.result_received_cb.assert_not_called()
-        wf.controller.process_result_of_unknown_task.assert_called_once()
-    else:
-        assert client_task.task.completion_status is None
+    assert client_task.task.completion_status == expected_status
+    if expected_status is None:
         client_task.task.result_received_cb.assert_called_once()
         wf.controller.process_result_of_unknown_task.assert_not_called()
+    else:
+        client_task.task.result_received_cb.assert_not_called()
+        wf.controller.process_result_of_unknown_task.assert_called_once()
+
+
+def test_duplicate_after_deadline_keeps_completed_task_ok():
+    wf, client_task, fl_ctx = _assignment()
+    task = client_task.task
+    task.timeout = 1
+    task.schedule_time = time.time() - 0.5
+    task.props["___mgr"].check_task_exit.return_value = (False, TaskCompletionStatus.IGNORED)
+    result = Shareable()
+    result.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, client_task.attempt_id)
+    wf.process_submission(client_task.client, "train", client_task.id, result, fl_ctx)
+    # The deadline passes with every result in, before the monitor scans; then a duplicate arrives.
+    task.schedule_time = time.time() - 1.25
+    task.props["___mgr"].check_task_exit.return_value = (True, TaskCompletionStatus.OK)
+    wf.process_submission(client_task.client, "train", client_task.id, result, fl_ctx)
+    assert task.completion_status == TaskCompletionStatus.OK
+    task.result_received_cb.assert_called_once()
+    assert fl_ctx.get_prop(FLContextKey.TASK_RESULT_RECEIPT) == TaskResultReceipt.RECEIVED
 
 
 @pytest.mark.parametrize(

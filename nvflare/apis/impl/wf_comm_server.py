@@ -694,10 +694,13 @@ class WFCommServer(FLComponent, WFCommSpec):
     @staticmethod
     def _expire_if_past_deadline(task: Task):
         # Apply the task deadline when a result arrives, not only at the next monitor scan, so a result
-        # that arrives after the deadline is treated as late however long task_check_period is.
+        # that arrives after the deadline is treated as late however long task_check_period is. Like the
+        # monitor, check the task's exit condition first: a task whose results were all in by the
+        # deadline completes with its exit status, not TIMEOUT.
         if task.completion_status is None and task.timeout and task.schedule_time is not None:
             if time.time() - task.schedule_time >= task.timeout:
-                task.completion_status = TaskCompletionStatus.TIMEOUT
+                should_exit, exit_status = task.props[_TASK_KEY_MANAGER].check_task_exit(task)
+                task.completion_status = exit_status if should_exit else TaskCompletionStatus.TIMEOUT
 
     @collect_events
     def claim_submission(
