@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Use to adapt Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE. Follow the templates and validation steps. Hub downloads are anonymous, commit-pinned, and require user approval."
+description: "Use to adapt Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -121,10 +121,10 @@ Use `run_script()` only during the validation phase after loading `references/hu
    Resolve required artifacts with the maintained resolver before the first preflight or import that loads them.
    If resolution fails, report that validation step as blocked with the unresolved artifact and any partial artifacts.
    Stop validation and keep the generated job as a draft. Resume the conversion only after resolving the required artifact.
+   Run local validation with the host's ordinary training permissions for script execution and workspace writes.
    Follow the shared compile, construction, simulation, and terminal-evidence ladder.
-   Inspect export/package evidence only for an exported final target. For a local
-   target, inspect materialized evidence after its run. Apply only the standard HF Trainer
-   checks and stop at the first failed rung. Exercise the maintained assets directly.
+   Inspect export/package evidence only for an exported final target. For a local target, inspect materialized evidence after its run.
+   Apply only the standard HF Trainer checks and stop at the first failed rung. Exercise the maintained assets directly.
    Do not inspect NVFLARE implementation source, improvise Recipe API probes, or write one-off AST programs to re-prove them.
 8. Report the recipe, source facts, parameter scope, data partition, changed
    files, validation status, and exact artifact paths. At a failed rung, report

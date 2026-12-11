@@ -10,8 +10,10 @@ through the Recipe API. For validation that requires model or dataset snapshots,
 resolve them first with ``scripts/resolve_model_snapshot.py`` as described in
 ``references/huggingface-validation.md``.
 
-The simulator workspace holds logs and results. The job temporarily uses the
-job directory as its working directory and restores the original afterward.
+Simulation runs the packaged client training script with the current user's host
+permissions and retains logs and results. The template creates a private temporary
+workspace when no workspace is specified. The job temporarily uses the job
+directory as its working directory and restores the original afterward.
 
 Copy this file beside ``client.py``, ``server_model.py``, and packaged
 project-local modules such as ``model.py``. Adapt the client argument names and
