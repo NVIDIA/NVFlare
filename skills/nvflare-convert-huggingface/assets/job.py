@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Runnable Hugging Face Trainer FedAvg job template for local validation.
+"""Package an adapted Hugging Face Trainer client as a FedAvg job.
 
-This component packages the adapted Trainer client and server model and runs
-the local federated simulation. When the source requires model or dataset
-snapshots, resolve them with the separate ``scripts/resolve_model_snapshot.py``
-CLI before launching the job.
+Use this template after adapting ``assets/client_with_eval.py`` into ``client.py``
+with ``flare.patch(trainer)`` and adapting ``assets/server_model.py`` into
+``server_model.py``. This job packages those files for local simulation or export
+through the Recipe API. For validation that requires model or dataset snapshots,
+resolve them first with ``scripts/resolve_model_snapshot.py`` as described in
+``references/huggingface-validation.md``.
 
 The simulator workspace holds logs and results. The job temporarily uses the
 job directory as its working directory and restores the original afterward.
