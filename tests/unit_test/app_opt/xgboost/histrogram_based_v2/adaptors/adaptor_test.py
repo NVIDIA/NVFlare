@@ -18,6 +18,8 @@ from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
+import pytest
+
 from nvflare.apis.fl_constant import ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
@@ -73,7 +75,8 @@ class TestAppAdaptor:
         pickle.dumps((process.call_args.kwargs["target"], process.call_args.kwargs["args"]))
 
 
-def test_metrics_writer_failure_stops_the_running_process():
+@pytest.mark.parametrize("runner_stopped", [False, True], ids=["runner-active", "runner-exited"])
+def test_metrics_writer_failure_fails_the_client(runner_stopped):
     adaptor = GrpcClientAdaptor(in_process=False)
     adaptor.engine = SimpleNamespace(new_context=lambda: nullcontext(FLContext()))
     process = Mock()
@@ -84,9 +87,18 @@ def test_metrics_writer_failure_stops_the_running_process():
     writer = Mock()
     writer.write.side_effect = OSError("metric backend unavailable")
 
-    adaptor._forward_metrics(connection, writer)
+    def finish_forwarding():
+        adaptor._forward_metrics(connection, writer)
+        return False
 
-    with patch.object(adaptor, "is_runner_stopped", return_value=(False, 0)):
+    if runner_stopped:
+        # The final write fails while the monitor checks whether forwarding has finished.
+        adaptor._metrics_thread = Mock()
+        adaptor._metrics_thread.is_alive.side_effect = finish_forwarding
+    else:
+        finish_forwarding()
+
+    with patch.object(adaptor, "is_runner_stopped", return_value=(runner_stopped, 0)):
         assert adaptor._is_stopped() == (True, Constant.EXIT_CODE_CANT_START)
     process.kill.assert_called_once_with()
     adaptor.internal_xgb_server.shutdown.assert_called_once_with()

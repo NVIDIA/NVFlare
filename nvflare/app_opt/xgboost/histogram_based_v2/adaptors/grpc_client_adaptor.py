@@ -174,13 +174,14 @@ class GrpcClientAdaptor(XGBClientAdaptor, FederatedServicer):
 
     def _is_stopped(self) -> Tuple[bool, int]:
         runner_stopped, ec = self.is_runner_stopped()
+        # A successful child exit still needs the final metrics writer result.
+        if runner_stopped and ec == 0 and self._metrics_thread is not None and self._metrics_thread.is_alive():
+            return False, 0
         if self._metrics_failed:
             with self.engine.new_context() as fl_ctx:
                 self.stop(fl_ctx)
             return True, ec or Constant.EXIT_CODE_CANT_START
         if runner_stopped:
-            if ec == 0 and self._metrics_thread is not None and self._metrics_thread.is_alive():
-                return False, 0
             return runner_stopped, ec
 
         if self._training_stopped:
