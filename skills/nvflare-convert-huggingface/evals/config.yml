@@ -6,11 +6,12 @@ schema_version: 1
 harbor:
   pre_agent_setup:
     - >-
+      : "${NVFLARE_SOURCE_SHA:?Set this to the NVFLARE checkout SHA when staging Harbor setup}" &&
       python3 -m venv --without-pip "$HOME/.nvflare-venv" &&
       NVFL_BASE_VERSION=2.10.0 python3 -m pip
       --python "$HOME/.nvflare-venv/bin/python" install --no-input
       --index-url https://artifactory.nvidia.com/artifactory/api/pypi/nv-shared-pypi/simple
-      "nvflare @ https://artifactory.nvidia.com/artifactory/github-remote/NVIDIA/NVFlare/archive/refs/heads/skills/security-description-fixes.tar.gz"
+      "nvflare @ https://artifactory.nvidia.com/artifactory/github-remote/NVIDIA/NVFlare/archive/${NVFLARE_SOURCE_SHA}.tar.gz"
       "numpy==2.4.6" &&
       mkdir -p "$HOME/.local/bin" &&
       ln -sfn "$HOME/.nvflare-venv/bin/nvflare" "$HOME/.local/bin/nvflare"
