@@ -1,5 +1,5 @@
 ## Description: <br>
-Use to adapt Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE. Follow the templates and validation steps. Hub downloads are anonymous, commit-pinned, and require user approval. <br>
+Use to adapt Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
