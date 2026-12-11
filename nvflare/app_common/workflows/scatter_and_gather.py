@@ -18,7 +18,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskOperatorKey
 from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.aggregator import Aggregator
@@ -56,7 +56,7 @@ class ScatterAndGather(Controller):
         train_timeout: int = 0,
         ignore_result_error: bool = None,
         allow_empty_global_weights: bool = False,
-        task_check_period: float = 0.2,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
         memory_gc_rounds: int = 1,

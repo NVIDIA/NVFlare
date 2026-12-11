@@ -19,7 +19,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
 from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.learnable_persistor import LearnablePersistor
@@ -48,7 +48,7 @@ class CyclicController(Controller):
         persistor_id="persistor",
         shareable_generator_id="shareable_generator",
         task_name="train",
-        task_check_period: float = 0.2,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
         order: Union[str, List[str]] = RelayOrder.FIXED,

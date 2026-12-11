@@ -20,7 +20,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task
 from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.app_constant import AppConstants
@@ -50,7 +50,7 @@ class ScatterAndGatherForEdge(Controller):
         num_rounds: int = 5,
         assessor_id: str = "assessor",
         task_name=AppConstants.TASK_TRAIN,
-        task_check_period: float = 0.2,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         assess_interval: float = 0.5,
         update_interval: float = 1.0,
     ):

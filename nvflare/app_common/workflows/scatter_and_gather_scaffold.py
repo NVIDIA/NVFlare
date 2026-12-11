@@ -19,7 +19,7 @@ import numpy as np
 
 from nvflare.apis.dxo import DXO, DataKind, from_shareable
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Task
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Task
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.model import model_learnable_to_dxo
 from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
@@ -41,7 +41,7 @@ class ScatterAndGatherScaffold(ScatterAndGather):
         train_task_name=AppConstants.TASK_TRAIN,
         train_timeout: int = 0,
         ignore_result_error: bool = None,
-        task_check_period: float = 0.2,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
     ):

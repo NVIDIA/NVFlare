@@ -245,6 +245,16 @@ A site can instead add ``PTFileModelPersistor`` and the model class to its
 because it loads checkpoints with ``torch.load``; read
 :ref:`unsafe_component_detection` before allowing it.
 
+Configured Task Check Periods Apply
+-----------------------------------
+
+Controllers now check task status at their configured ``task_check_period``;
+earlier versions always used 0.2 seconds. Built-in controllers that defaulted
+to 0.5 seconds now default to 0.2, so jobs that use the defaults are unchanged.
+A job that sets ``task_check_period`` now gets that period. A job with a shorter
+period and ``wait_time_after_min_received=0``, such as XGBoost bagging, can now
+end a round sooner and include fewer results beyond ``min_clients``.
+
 Upgrading from 2.7.2 to 2.8.0
 =============================
 

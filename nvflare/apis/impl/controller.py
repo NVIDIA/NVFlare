@@ -21,9 +21,11 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
 from nvflare.apis.wf_comm_spec import WFCommSpec
 
+DEFAULT_TASK_CHECK_PERIOD = 0.2
+
 
 class Controller(FLComponent, ControllerSpec, ABC):
-    def __init__(self, task_check_period=0.2):
+    def __init__(self, task_check_period=DEFAULT_TASK_CHECK_PERIOD):
         """Controller logic for tasks and their destinations.
 
         Must set_communicator() to access communication related function implementations.

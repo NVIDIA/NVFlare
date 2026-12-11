@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib
+import inspect
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -24,6 +27,7 @@ from nvflare.apis.dxo import DXO, DataKind, from_file
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReturnCode, TaskResultReceipt
 from nvflare.apis.fl_context import FLContextManager
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
 from nvflare.apis.impl.task_manager import TaskCheckStatus
 from nvflare.apis.impl.wf_comm_server import WFCommServer, _DeadClientStatus
 from nvflare.apis.job_def import JobMetaKey
@@ -748,3 +752,55 @@ def test_wait_for_task_polls_at_controller_task_check_period(monkeypatch, contro
     communicator.wait_for_task(task, abort_signal=None)
 
     assert sleeps == [expected_period]
+
+
+@pytest.mark.parametrize("period", [0, -1, float("nan"), float("inf"), True, "0.2", None])
+def test_invalid_task_check_period_is_rejected(period):
+    with pytest.raises((TypeError, ValueError), match="task_check_period"):
+        WFCommServer(task_check_period=period)
+    communicator = WFCommServer(task_check_period=0.05)
+    with pytest.raises((TypeError, ValueError), match="task_check_period"):
+        communicator.task_check_period = period
+    assert communicator.task_check_period == 0.05
+
+
+@pytest.mark.parametrize("elapsed, late", [(0.5, False), (1.25, True)])
+def test_result_after_task_deadline_is_late_before_monitor_scan(elapsed, late):
+    wf, client_task, fl_ctx = _assignment()
+    client_task.task.timeout = 1
+    client_task.task.schedule_time = time.time() - elapsed
+    result = Shareable()
+    result.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, client_task.attempt_id)
+    wf.process_submission(client_task.client, "train", client_task.id, result, fl_ctx)
+    if late:
+        assert client_task.task.completion_status == TaskCompletionStatus.TIMEOUT
+        client_task.task.result_received_cb.assert_not_called()
+        wf.controller.process_result_of_unknown_task.assert_called_once()
+    else:
+        assert client_task.task.completion_status is None
+        client_task.task.result_received_cb.assert_called_once()
+        wf.controller.process_result_of_unknown_task.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "module, class_name",
+    [
+        ("nvflare.app_common.workflows.scatter_and_gather", "ScatterAndGather"),
+        ("nvflare.app_common.workflows.scatter_and_gather_scaffold", "ScatterAndGatherScaffold"),
+        ("nvflare.app_common.workflows.cyclic_ctl", "CyclicController"),
+        ("nvflare.app_common.workflows.base_model_controller", "BaseModelController"),
+        ("nvflare.app_common.workflows.cross_site_model_eval", "CrossSiteModelEval"),
+        ("nvflare.app_common.workflows.global_model_eval", "GlobalModelEval"),
+        ("nvflare.app_opt.he.cross_site_model_eval", "HECrossSiteModelEval"),
+        ("nvflare.edge.controllers.sage", "ScatterAndGatherForEdge"),
+        ("nvflare.app_common.ccwf.swarm_server_ctl", "SwarmServerController"),
+        ("nvflare.app_common.ccwf.cyclic_server_ctl", "CyclicServerController"),
+        ("nvflare.app_common.ccwf.cse_server_ctl", "CrossSiteEvalServerController"),
+    ],
+)
+def test_builtin_controllers_default_to_shared_task_check_period(module, class_name):
+    if module.startswith("nvflare.app_opt.he."):
+        pytest.importorskip("tenseal")
+    controller_class = getattr(importlib.import_module(module), class_name)
+    default = inspect.signature(controller_class.__init__).parameters["task_check_period"].default
+    assert default == DEFAULT_TASK_CHECK_PERIOD

@@ -23,6 +23,7 @@ from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_constant import ConfigVarName, FLContextKey, ReservedKey, SystemConfigs, TaskResultReceipt
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
 from nvflare.apis.job_def import job_from_meta
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_copy
 from nvflare.apis.signal import Signal
@@ -38,6 +39,7 @@ from nvflare.fuel.sec.task_audit import (
 )
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.msg_root_utils import delete_msg_root
+from nvflare.fuel.utils.validation_utils import check_positive_finite_number
 from nvflare.security.logging import secure_format_exception
 from nvflare.widgets.info_collector import GroupInfoCollector, InfoCollector
 
@@ -106,12 +108,13 @@ class _CompletedClientTaskInfo:
 
 
 class WFCommServer(FLComponent, WFCommSpec):
-    def __init__(self, task_check_period=0.2):
+    def __init__(self, task_check_period=DEFAULT_TASK_CHECK_PERIOD):
         """Manage life cycles of tasks and their destinations.
 
         Args:
             task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
         """
+        check_positive_finite_number("task_check_period", task_check_period)
         super().__init__()
         self.controller = None
         self._engine = None
@@ -136,6 +139,7 @@ class WFCommServer(FLComponent, WFCommSpec):
 
     @task_check_period.setter
     def task_check_period(self, value):
+        check_positive_finite_number("task_check_period", value)
         self._task_check_period = value
 
     def initialize_run(self, fl_ctx: FLContext):
@@ -642,6 +646,7 @@ class WFCommServer(FLComponent, WFCommSpec):
                     )
                     return False
                 approved = self._audit_assignment_context(fl_ctx, client_task=client_task, refine=True)
+                self._expire_if_past_deadline(client_task.task)
                 if client_task.task.completion_status is not None:
                     completed = self._remember_completed_client_task(client_task)
                 else:
@@ -681,6 +686,14 @@ class WFCommServer(FLComponent, WFCommSpec):
                 )
                 return False
             return True  # Established unfenced unknown-task hooks.
+
+    @staticmethod
+    def _expire_if_past_deadline(task: Task):
+        # Apply the task deadline when a result arrives, not only at the next monitor scan, so a result
+        # that arrives after the deadline is treated as late however long task_check_period is.
+        if task.completion_status is None and task.timeout and task.schedule_time is not None:
+            if time.time() - task.schedule_time >= task.timeout:
+                task.completion_status = TaskCompletionStatus.TIMEOUT
 
     @collect_events
     def claim_submission(

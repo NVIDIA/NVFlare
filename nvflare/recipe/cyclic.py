@@ -214,7 +214,6 @@ class CyclicRecipe(Recipe):
         from nvflare.fuel.utils.validation_utils import (
             check_non_negative_int,
             check_non_negative_number,
-            check_positive_number,
         )
         from nvflare.recipe.utils import merge_config_overrides
 
@@ -225,14 +224,12 @@ class CyclicRecipe(Recipe):
                 "persistor_id": persistor_id,
                 "shareable_generator_id": "shareable_generator",
                 "task_name": "train",
-                "task_check_period": 0.2,
                 "memory_gc_rounds": self.server_memory_gc_rounds,
             },
             self.server_config_overrides,
             "server_config_overrides",
         )
         check_non_negative_int("task_assignment_timeout", server_config.get("task_assignment_timeout"))
-        check_positive_number("task_check_period", server_config.get("task_check_period"))
         controller = CyclicController(**server_config)
         job.to(controller, "server")
         job.to_server(MetricsArtifactWriter(), id="metrics_artifact_writer")

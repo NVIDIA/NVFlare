@@ -17,6 +17,7 @@ from typing import Union
 
 from nvflare.apis.dxo import DXO, from_file
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.app_opt.he.homomorphic_encrypt import load_tenseal_context_from_workspace, serialize_nested_dict
@@ -28,7 +29,7 @@ class HECrossSiteModelEval(CrossSiteModelEval):
     def __init__(
         self,
         tenseal_context_file="server_context.tenseal",
-        task_check_period=0.2,
+        task_check_period=DEFAULT_TASK_CHECK_PERIOD,
         cross_val_dir=AppConstants.CROSS_VAL_DIR,
         submit_model_timeout=600,
         validation_timeout: int = 6000,

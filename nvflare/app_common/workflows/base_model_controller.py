@@ -20,7 +20,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskOperatorKey
 from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
@@ -50,7 +50,7 @@ class BaseModelController(Controller, FLComponentWrapper, ABC):
         persistor_id: str = AppConstants.DEFAULT_PERSISTOR_ID,
         ignore_result_error: Optional[bool] = None,
         allow_empty_global_weights: bool = False,
-        task_check_period: float = 0.2,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         sampling_seed: Optional[int] = None,
     ):
         """FLModel based controller.
