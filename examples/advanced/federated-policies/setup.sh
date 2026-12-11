@@ -4,8 +4,8 @@ cd $DIR
 rm -rf workspace
 nvflare provision -p project.yml
 WORKSPACE="${DIR}/workspace/fed_policy/prod_00"
-cp -r policies/site_a/* $WORKSPACE/site_a/local
-cp -r policies/site_b/* $WORKSPACE/site_b/local
+cp -R policies/site_a/* $WORKSPACE/site_a/local
+cp -R policies/site_b/* $WORKSPACE/site_b/local
 
 echo Your workspace is "$WORKSPACE"
 
