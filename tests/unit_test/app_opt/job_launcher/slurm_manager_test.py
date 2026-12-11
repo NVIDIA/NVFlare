@@ -901,6 +901,7 @@ def test_server_monitor_reports_pending_slurm_cleanup_then_retires(bounded_slurm
     engine = ServerEngine.__new__(ServerEngine)
     engine.lock, engine.logger, engine.engine_info = threading.Lock(), MagicMock(), MagicMock()
     engine.run_processes, engine.exception_run_processes = {"job-1": info}, {}
+    engine.job_completion_times = {}
     engine._remove_run_processes("job-1", max_wait=0)
 
     def recover(_interval):

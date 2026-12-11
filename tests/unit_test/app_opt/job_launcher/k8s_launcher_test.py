@@ -5727,6 +5727,7 @@ def test_server_abort_keeps_real_cj_registration_until_late_settlement(tmp_path,
     engine.logger = Mock()
     engine.engine_info = Mock()
     engine.exception_run_processes = {}
+    engine.job_completion_times = {}
     info = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}
     engine.run_processes = {"job-1": info}
     engine._remove_run_processes("job-1", max_wait=0)
@@ -6263,6 +6264,7 @@ def test_server_monitor_retires_never_admitted_job_after_abort(tmp_path, monkeyp
         engine.logger = Mock()
         engine.engine_info = Mock()
         engine.exception_run_processes = {}
+        engine.job_completion_times = {}
         info = {RunProcessKey.JOB_HANDLE: handle, RunProcessKey.PROCESS_FINISHED: True}
         engine.run_processes = {"job-1": info}
         engine._remove_run_processes("job-1", max_wait=0)

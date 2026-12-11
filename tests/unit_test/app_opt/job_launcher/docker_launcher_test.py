@@ -833,6 +833,7 @@ class TestDockerJobHandleWait:
         engine = ServerEngine.__new__(ServerEngine)
         engine.lock, engine.logger, engine.engine_info = threading.Lock(), MagicMock(), MagicMock()
         engine.run_processes, engine.exception_run_processes = {"job-1": info}, {}
+        engine.job_completion_times = {}
         if failure_kind == "observation-timeout":
             engine._remove_run_processes("job-1", max_wait=0)
 
