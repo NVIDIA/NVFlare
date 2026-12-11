@@ -16,3 +16,8 @@ harbor:
       mkdir -p "$HOME/.local/bin" &&
       ln -sfn "$HOME/.nvflare-venv/bin/nvflare" "$HOME/.local/bin/nvflare"
     - '"$HOME/.nvflare-venv/bin/nvflare" --version'
+
+skill_workspace:
+  mode: group
+  include:
+    - ../nvflare-shared
