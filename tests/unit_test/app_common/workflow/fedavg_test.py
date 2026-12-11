@@ -822,7 +822,7 @@ class TestFedAvgAggregation:
         from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
 
         controller._aggr_helper = WeightedAggregationHelper()
-        controller._aggr_metrics_helper = WeightedAggregationHelper()
+        controller._aggr_metrics_helper = WeightedAggregationHelper(metrics=True)
         controller._all_metrics = True
         controller._non_finite_metric_keys = set()
         controller._received_count = 0
@@ -877,6 +877,76 @@ class TestFedAvgAggregation:
             "Skipping non-finite value of metric 'accuracy' from client 'site-2'.",
             "Skipping non-finite value of metric 'loss' from client 'site-2'.",
         ]
+
+    @pytest.mark.parametrize(
+        "muted_metrics, active_metrics, expected_metrics",
+        [
+            pytest.param({"accuracy": 0.8}, {"accuracy": math.nan}, None, id="reviewer-case"),
+            pytest.param(
+                {"accuracy": 0.8, "loss": 0.5}, {"accuracy": math.nan, "loss": 0.25}, {"loss": 0.25}, id="other-key"
+            ),
+        ],
+    )
+    def test_builtin_metric_with_only_zero_weight_finite_values_is_omitted(
+        self, muted_metrics, active_metrics, expected_metrics
+    ):
+        """Test a key whose only finite values have zero weight is omitted and counts as non-finite for patience."""
+        controller = FedAvg(num_clients=2, aggregation_weights={"muted": 0.0}, stop_cond="accuracy >= 0.9", patience=1)
+        self._start_builtin_round(controller, 0)
+        for client, w, metrics in (("muted", 10.0, muted_metrics), ("active", 2.0, active_metrics)):
+            result = FLModel(
+                params={"w": w},
+                params_type=ParamsType.FULL,
+                metrics=metrics,
+                meta={"client_name": client, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+            )
+            assert controller._aggregate_one_result(result) is True
+
+        aggr_result = controller._get_aggregated_result()
+
+        assert aggr_result.params == {"w": 2.0}  # model aggregation keeps the zero weight
+        assert aggr_result.metrics == expected_metrics
+        assert aggr_result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == ["accuracy"]
+        controller.best_target_metric_value = 0.5
+        model = FLModel(params={"w": 2.0}, metrics=aggr_result.metrics, meta=aggr_result.meta)
+        assert controller.is_curr_model_better(model) is False
+        assert controller.num_fl_rounds_without_improvement == 1
+        assert controller.should_stop(model.metrics) is True
+
+    @pytest.mark.parametrize("first_shape, second_shape", [((), (1,)), ((1,), ()), ((1, 1), ())])
+    def test_builtin_one_element_metrics_of_different_shapes_aggregate(self, first_shape, second_shape):
+        """Test one-element tensor metrics of different shapes aggregate to a Python scalar, keeping both clients."""
+        torch = pytest.importorskip("torch")
+        controller = FedAvg(num_clients=2)
+        with patch.object(controller, "warning") as mock_warning:
+            self._start_builtin_round(controller, 0)
+            for client, shape, value in (("site-1", first_shape, 0.25), ("site-2", second_shape, 0.75)):
+                accepted = controller._aggregate_one_result(
+                    self._client_result(client, {"accuracy": torch.full(shape, value)})
+                )
+                assert accepted is True
+            aggr_result = controller._get_aggregated_result()
+        assert aggr_result.metrics == {"accuracy": 0.5}
+        assert type(aggr_result.metrics["accuracy"]) is float
+        mock_warning.assert_not_called()
+
+    @pytest.mark.parametrize("dtype_name", ["float16", "bfloat16"])
+    def test_builtin_low_precision_metric_at_many_steps_aggregates_in_scalar_precision(self, dtype_name):
+        """Test FP16/BF16 loss 10.0 at 5,000 steps per site aggregates to 10.0, not inf or a rounded value."""
+        torch = pytest.importorskip("torch")
+        controller = FedAvg(num_clients=2)
+        self._start_builtin_round(controller, 0)
+        for client in ("site-1", "site-2"):
+            result = FLModel(
+                params={"w": 1.0},
+                params_type=ParamsType.FULL,
+                metrics={"loss": torch.tensor(10.0, dtype=getattr(torch, dtype_name))},
+                meta={"client_name": client, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 5000},
+            )
+            controller._aggregate_one_result(result)
+        metrics = controller._get_aggregated_result().metrics
+        assert type(metrics["loss"]) is float
+        assert metrics == {"loss": 10.0}
 
     def test_base_fedavg_aggregate_fn_filters_non_aggregatable_metrics(self):
         """Test BaseFedAvg.aggregate_fn skips unsupported metrics without failing."""

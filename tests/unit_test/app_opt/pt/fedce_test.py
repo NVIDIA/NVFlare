@@ -276,7 +276,7 @@ def test_fedce_aggregates_disk_backed_single_element_metrics(tmp_path):
         result.metrics = {**safetensors_refs(str(path)), "loss": 0.2}
         aggregator.accept_model(result)
     result = aggregator.aggregate_model()
-    assert result.metrics["accuracy"].item() == 0.25
+    assert result.metrics["accuracy"] == 0.25
     assert result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == ["target"]
     assert sorted(c.args[0] for c in aggregator.warning.call_args_list) == [
         "Skipping non-finite value of metric 'accuracy' from client 'site-2'.",
@@ -285,30 +285,28 @@ def test_fedce_aggregates_disk_backed_single_element_metrics(tmp_path):
     ]
 
 
-@pytest.mark.parametrize(
-    "first, second", [(torch.tensor(0.25), torch.tensor([0.75])), (torch.tensor([0.25]), torch.tensor(0.75))]
-)
-def test_fedce_disk_backed_scalar_shape_mismatch_matches_in_memory(tmp_path, first, second):
+@pytest.mark.parametrize("disk_backed", [False, True], ids=["memory", "disk-backed"])
+@pytest.mark.parametrize("first_shape, second_shape", [((), (1,)), ((1,), ()), ((1, 1), ())])
+def test_fedce_one_element_metrics_of_different_shapes_aggregate(tmp_path, disk_backed, first_shape, second_shape):
     from safetensors.torch import save_file
 
-    from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError
     from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
 
-    def outcome(disk_backed):
-        aggregator = FedCEModelAggregator(mode="plus")
-        for client, accuracy in (("site-1", first), ("site-2", second)):
-            if disk_backed:
-                path = tmp_path / f"{client}.safetensors"
-                save_file({"accuracy": accuracy}, path)
-                accuracy = safetensors_refs(str(path))["accuracy"]
-            result = _result(client, [1.0, 0.0] if client == "site-1" else [0.0, 1.0], 0.5)
-            result.metrics = {"accuracy": accuracy}
-            aggregator.accept_model(result)
-        with pytest.raises(AggregationShapeError) as error:
-            aggregator.aggregate_model()
-        return str(error.value)
-
-    assert outcome(disk_backed=True) == outcome(disk_backed=False)
+    aggregator = FedCEModelAggregator(mode="plus")
+    for client, shape, value in (("site-1", first_shape, 0.25), ("site-2", second_shape, 0.75)):
+        accuracy = torch.full(shape, value)
+        if disk_backed:
+            path = tmp_path / f"{client}.safetensors"
+            save_file({"accuracy": accuracy}, path)
+            accuracy = safetensors_refs(str(path))["accuracy"]
+        result = _result(client, [1.0, 0.0] if client == "site-1" else [0.0, 1.0], 0.5)
+        result.metrics = {"accuracy": accuracy}
+        aggregator.accept_model(result)
+    result = aggregator.aggregate_model()
+    weights = result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
+    expected = (0.25 * weights["site-1"] + 0.75 * weights["site-2"]) / (weights["site-1"] + weights["site-2"])
+    assert type(result.metrics["accuracy"]) is float
+    assert result.metrics["accuracy"] == pytest.approx(expected, rel=1e-12)
 
 
 def test_fedce_rejects_updates_without_common_trainable_parameters():

@@ -14,6 +14,7 @@
 
 import copy
 import math
+import numbers
 
 import numpy as np
 import pytest
@@ -846,6 +847,133 @@ def test_filter_skips_ref_like_value_without_usable_shape(metadata):
     assert filtered == {"loss": 1.0}
     assert skipped == [("accuracy", "RefLike")]
     assert RefLike.materialize_calls == 0
+
+
+class TestOneElementMetricScalars:
+    """One-element tensor and array metrics aggregate as Python scalars, whatever their shape or dtype."""
+
+    @pytest.mark.parametrize(
+        "value, expected, expected_type",
+        [
+            pytest.param(torch.tensor(0.5), 0.5, float, id="torch-0d"),
+            pytest.param(torch.tensor([0.5]), 0.5, float, id="torch-1"),
+            pytest.param(torch.tensor([[0.5]]), 0.5, float, id="torch-1x1"),
+            pytest.param(torch.tensor(0.5, dtype=torch.float16), 0.5, float, id="fp16"),
+            pytest.param(torch.tensor(0.5, dtype=torch.bfloat16), 0.5, float, id="bf16"),
+            pytest.param(torch.tensor(0.5, dtype=torch.float64), 0.5, float, id="fp64"),
+            pytest.param(torch.tensor(3), 3, int, id="int64"),
+            pytest.param(torch.tensor([True]), True, bool, id="bool"),
+            pytest.param(torch.tensor(7, dtype=torch.uint16), 7, int, id="uint16"),
+            pytest.param(torch.tensor(7, dtype=torch.uint32), 7, int, id="uint32"),
+            pytest.param(torch.tensor(7, dtype=torch.uint64), 7, int, id="uint64"),
+            pytest.param(torch.tensor(0.5).to(torch.float8_e4m3fn), 0.5, float, id="float8-e4m3fn"),
+            pytest.param(torch.tensor(0.5).to(torch.float8_e5m2), 0.5, float, id="float8-e5m2"),
+            pytest.param(torch.tensor(0.5).to(torch.float8_e8m0fnu), 0.5, float, id="float8-e8m0fnu"),
+            pytest.param(np.array(0.5), 0.5, float, id="numpy-0d"),
+            pytest.param(np.array([0.5], dtype=np.float32), 0.5, float, id="numpy-1"),
+            pytest.param(np.array([3]), 3, int, id="numpy-int"),
+            pytest.param(np.array(True), True, bool, id="numpy-bool"),
+        ],
+    )
+    def test_one_element_values_become_python_scalars(self, value, expected, expected_type):
+        filtered = filter_aggregatable_metrics({"m": value})
+        assert type(filtered["m"]) is expected_type
+        assert filtered["m"] == expected
+
+    def test_longdouble_array_keeps_its_precision_type(self):
+        assert type(filter_aggregatable_metrics({"m": np.array([1.5], dtype=np.longdouble)})["m"]) is np.longdouble
+
+    @pytest.mark.skipif(
+        np.finfo(np.longdouble).max <= np.finfo(np.float64).max, reason="longdouble is no wider than float64 here"
+    )
+    def test_longdouble_beyond_float64_range_stays_finite(self):
+        big = np.array([np.longdouble(np.finfo(np.float64).max) * 4])
+        assert filter_aggregatable_metrics({"m": big})["m"] == big[0]
+
+    @pytest.mark.parametrize("value", [torch.ones(3), np.ones(3), torch.ones(0)], ids=["torch-3", "numpy-3", "empty"])
+    def test_multi_element_values_are_unchanged(self, value):
+        assert filter_aggregatable_metrics({"m": value})["m"] is value
+
+    @pytest.mark.parametrize("value", [np.array(["a"]), np.array([{"x": 1}], dtype=object)], ids=["str", "object"])
+    def test_one_element_arrays_of_non_numbers_are_skipped_as_before(self, value):
+        skipped = []
+        assert filter_aggregatable_metrics({"m": value}, warn_skipped=lambda k, t: skipped.append((k, t))) == {}
+        assert skipped == [("m", "ndarray")]
+
+    def test_tensor_whose_item_fails_stays_on_existing_path(self):
+        value = torch.empty(1, device="meta")
+        assert filter_aggregatable_metrics({"m": value})["m"] is value
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            (torch.tensor(0.25), torch.tensor([0.75])),
+            (torch.tensor([[0.25]]), 0.75),
+            (np.array(0.25), torch.tensor([0.75])),
+            (np.array([0.25], dtype=np.float32), np.float64(0.75)),
+        ],
+        ids=["0d-and-1", "1x1-and-float", "numpy-and-torch", "numpy-array-and-scalar"],
+    )
+    def test_mixed_one_element_shapes_and_types_aggregate(self, values):
+        helper = WeightedAggregationHelper(metrics=True)
+        for index, value in enumerate(values):
+            helper.add(filter_aggregatable_metrics({"m": value}), 1.0, f"site-{index}", 0)
+        result = helper.get_result()
+        assert isinstance(result["m"], numbers.Number)  # a tensor would compare equal to 0.5 as well
+        assert result == {"m": 0.5}
+
+    @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.uint16, torch.float8_e4m3fn])
+    def test_large_weights_apply_in_python_precision(self, dtype):
+        helper = WeightedAggregationHelper(metrics=True)
+        for site in ("site-1", "site-2"):
+            helper.add(filter_aggregatable_metrics({"loss": torch.tensor(10.0).to(dtype)}), 5000.0, site, 0)
+        result = helper.get_result()
+        assert type(result["loss"]) is float
+        assert result == {"loss": 10.0}
+
+
+class TestMetricsHelper:
+    """With metrics=True, numbers have shape () and keys without positive weight are omitted."""
+
+    @pytest.mark.parametrize("first, second", [(torch.ones(2), torch.ones(1)), (torch.ones(1), torch.ones(2))])
+    def test_one_element_metric_cannot_mix_with_multi_element_metric(self, first, second):
+        helper = WeightedAggregationHelper(metrics=True)
+        helper.add(filter_aggregatable_metrics({"m": first}), 1.0, "site-1", 0)
+        with pytest.raises(AggregationShapeError, match="Shape mismatch for parameter 'm' from contributor 'site-2'"):
+            helper.add(filter_aggregatable_metrics({"m": second}), 1.0, "site-2", 0)
+
+    def test_parameters_keep_number_and_tensor_behavior(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": 1.0}, 1.0, "site-1", 0)
+        helper.add({"w": torch.ones(2)}, 1.0, "site-2", 0)
+        assert torch.equal(helper.get_result()["w"], torch.ones(2))
+
+    def test_zero_weight_only_key_is_omitted(self):
+        helper = WeightedAggregationHelper(metrics=True)
+        helper.add({"accuracy": 0.8, "loss": 0.5}, 0.0, "muted", 0)
+        helper.add({"loss": 0.25}, 2.0, "active", 0)
+        assert helper.get_result() == {"loss": 0.25}
+
+    def test_all_zero_weights_omit_every_key(self):
+        helper = WeightedAggregationHelper(metrics=True)
+        helper.add({"accuracy": 0.8}, 0.0, "a", 0)
+        helper.add({"accuracy": 0.6}, 0.0, "b", 0)
+        assert helper.get_result() == {}
+
+    def test_positive_weights_are_unchanged(self):
+        expected, actual = WeightedAggregationHelper(), WeightedAggregationHelper(metrics=True)
+        for helper in (expected, actual):
+            helper.add({"a": 0.8, "t": torch.ones(2)}, 0.0, "muted", 0)
+            helper.add({"a": 0.2, "t": torch.zeros(2)}, 3.0, "active", 0)
+        default = expected.get_result()
+        omitted = actual.get_result()  # metrics=True
+        assert omitted["a"] == default["a"]
+        assert torch.equal(omitted["t"], default["t"])
+
+    def test_default_result_keeps_zero_weight_division(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": torch.ones(1)}, 0.0, "muted", 0)
+        assert torch.isnan(helper.get_result()["w"]).all()
 
 
 if __name__ == "__main__":
