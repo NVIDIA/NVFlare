@@ -125,3 +125,4 @@ and both sides of the wiring without launching a job or writing files.
 | Shared path is missing | Skills were installed separately or incompletely. | Install the complete NVFLARE skill set together. |
 | Guidance conflicts with a consuming skill | A shared rule was copied or loaded outside its stated phase. | Use the canonical shared file and apply the consuming skill's documented framework-specific delta. |
 | A public capability is unavailable | The installed NVFLARE version does not expose the required interface. | Report the version/capability mismatch; do not infer a replacement from private source. |
+| Strict step weighting raises `ValueError` | A contribution lacks a finite positive `NUM_STEPS_CURRENT_ROUND`. | Stop simulation validation at aggregation and follow the [custom aggregation recovery guidance](references/conversion-workflow.md#custom-aggregation). |

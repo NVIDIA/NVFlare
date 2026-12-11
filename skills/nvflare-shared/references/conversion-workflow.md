@@ -392,6 +392,13 @@ Verify the weight unit separately and fail weighted validation with the reason
 if the units differ, the weights are unverifiable, or strict mode rejects a
 contribution.
 
+If strict mode raises a weight validation error during simulation, stop
+validation at aggregation. FedAvg fails the round before publishing an
+aggregate. Preserve the server log and report the weight error, with the
+affected site and round when available. Check the client's round counter and
+metadata override. Rerun only after correcting and verifying the weight, with
+strict mode and the configured sites intact.
+
 Adapt the runnable aggregator to the requested method. Weighted, robust,
 FedOpt-style, or adapter-aware variants are acceptable when they fit this
 `FLModel` exchange contract. An algorithm that needs new
