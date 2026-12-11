@@ -101,6 +101,8 @@ def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_stor
     assert isinstance(weight, _LazyRef)
     assert isinstance(scale, _LazyRef)
     assert restored.meta["note"] == "test"
+    assert weight.get_metadata().shape == tuple(expected.shape)
+    assert weight.nbytes == expected.numel() * expected.element_size()
     assert torch.equal(scale.materialize(), inputs.meta["scale"])
     first_read = weight.materialize()
     assert torch.equal(first_read, expected)
@@ -113,6 +115,49 @@ def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_stor
     result, _ = lazy_store.read_result(identity)
     assert isinstance(result["w"], torch.Tensor)
     assert torch.equal(result["w"], expected)
+
+
+def test_verified_tensor_opener_rejects_a_different_file(tmp_path):
+    verified = tmp_path / "verified"
+    unrelated = tmp_path / "unrelated"
+    verified.touch()
+    unrelated.touch()
+
+    with pytest.raises(ValueError, match="verified task tensor file was replaced or modified"):
+        with artifacts._open_verified_tensor(unrelated, verified_stat=verified.stat()):
+            pytest.fail("the opener must reject an unrelated file")
+
+
+def test_lazy_input_checks_the_verified_file_for_reads_and_staging(payload_store, monkeypatch):
+    store, identity, directory = payload_store
+    store.write_input(identity, Shareable({"w": torch.ones(3)}))
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    ref = lazy_store.read_input(identity)["w"]
+    assert ref.get_metadata().shape == (3,)
+
+    def reject_file(*args):
+        raise ValueError("task tensor file failed identity validation")
+
+    monkeypatch.setattr(artifacts, "_verified_tensor_path", reject_file)
+    for read in (ref.materialize, ref.get_metadata):
+        with pytest.raises(ValueError, match="failed identity validation"):
+            read()
+    with pytest.raises(RuntimeError, match="failed identity validation"):
+        lazy_store.commit_result(identity, Shareable({"w": ref}))
+    assert not (directory / "completion.json").exists()
+
+
+def test_staging_rejects_an_input_ref_with_a_mismatched_checksum(payload_store, monkeypatch):
+    store, identity, directory = payload_store
+    store.write_input(identity, Shareable({"w": torch.ones(3)}))
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    ref = lazy_store.read_input(identity)["w"]
+
+    monkeypatch.setattr(artifacts, "_fingerprint", lambda stream, _: (os.fstat(stream.fileno()).st_size, "0" * 64))
+    with pytest.raises(RuntimeError, match="verified task tensor size or checksum changed before staging"):
+        lazy_store.commit_result(identity, Shareable({"w": ref}))
+    assert not (directory / "result.T0.safetensors").exists()
+    assert not (directory / "completion.json").exists()
 
 
 def test_lazy_input_rejects_tensor_artifact_with_extra_keys(payload_store, monkeypatch):

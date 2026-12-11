@@ -23,11 +23,13 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import Any, Mapping, Optional
 
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable
@@ -73,6 +75,26 @@ def _open_regular(path: str):
         raise IncompleteTaskArtifactError(f"artifact is incomplete: missing {os.path.basename(path)}") from e
 
 
+def _verified_tensor_path(stream, verified_stat):
+    fd = stream.fileno()
+    current = os.fstat(fd)
+    if not os.path.samestat(current, verified_stat) or (current.st_size, current.st_mtime_ns) != (
+        verified_stat.st_size,
+        verified_stat.st_mtime_ns,
+    ):
+        raise ValueError("verified task tensor file was replaced or modified")
+    # safetensors needs a path for mmap. Keep the checked descriptor open so
+    # safetensors maps that file even if the attempt's directory entry changes.
+    fd_dir = "/proc/self/fd" if sys.platform == "linux" else "/dev/fd"
+    return f"{fd_dir}/{fd}"
+
+
+@contextmanager
+def _open_verified_tensor(path, *, verified_stat):
+    with _open_regular(path) as stream:
+        yield _verified_tensor_path(stream, verified_stat)
+
+
 class _PayloadWriter:
     """Hash the append-only FOBS stream while enforcing optional site policy."""
 
@@ -113,6 +135,8 @@ class _TensorFileSink:
                 if set(tensors.keys()) == {value.key}:
                     with _open_protocol_file(value.file_path) as stream:
                         size, digest = _fingerprint(stream, remaining)
+                        if value.verified_fingerprint is not None and (size, digest) != value.verified_fingerprint:
+                            raise ValueError("verified task tensor size or checksum changed before staging")
                         destination = os.path.join(self.directory, file_name)
                         try:
                             _link_regular(value.file_path, destination, stream)
@@ -172,8 +196,10 @@ class _TensorFileSource:
             raise ValueError("invalid tensor artifact descriptor")
         path = os.path.join(self.directory, entry["file"])
         remaining = None if self.max_payload_bytes is None else self.max_payload_bytes - self.size
+        fingerprint = (entry["size"], entry["sha256"])
         with _open_regular(path) as stream:
-            if _fingerprint(stream, remaining) != (entry["size"], entry["sha256"]):
+            input_stat = os.fstat(stream.fileno()) if self.lazy_input_tensors else None
+            if _fingerprint(stream, remaining) != fingerprint:
                 raise ValueError("tensor artifact size or checksum mismatch")
             if self.lazy_tensors:
                 from nvflare.app_opt.pt.lazy_tensor_dict import _TempDirRef
@@ -202,7 +228,7 @@ class _TensorFileSource:
                     def copy(output):
                         writer = _PayloadWriter(output, remaining)
                         shutil.copyfileobj(stream, writer, _CHUNK_SIZE)
-                        if (writer.size, writer.digest.hexdigest()) != (entry["size"], entry["sha256"]):
+                        if (writer.size, writer.digest.hexdigest()) != fingerprint:
                             raise ValueError("tensor artifact changed while copying")
 
                     _publish_exclusive(self._upload_owner.path, name, copy)
@@ -214,16 +240,23 @@ class _TensorFileSource:
                     result = _TensorFileRef(pinned_stream, entry["key"], pinned, self._upload_owner)
                 self.size += entry["size"]
                 return result
-        self.size += entry["size"]
-        with safe_open(path, framework="pt") as tensors:
-            if self.lazy_input_tensors:
+            if input_stat is not None:
                 from nvflare.app_opt.pt.lazy_tensor_dict import _MODEL_ID, _LazyRef
 
-                # The supervisor keeps the attempt alive through worker settlement.
-                # The worker can borrow this input file without making upload pins.
-                if set(tensors.keys()) != {entry["key"]}:
-                    raise ValueError("task tensor artifact has unexpected keys")
-                return _LazyRef(path, entry["key"], model_id=(tensors.metadata() or {}).get(_MODEL_ID))
+                with safe_open(_verified_tensor_path(stream, input_stat), framework="pt") as tensors:
+                    if set(tensors.keys()) != {entry["key"]}:
+                        raise ValueError("task tensor artifact has unexpected keys")
+                    model_id = (tensors.metadata() or {}).get(_MODEL_ID)
+                self.size += entry["size"]
+                return _LazyRef(
+                    path,
+                    entry["key"],
+                    model_id=model_id,
+                    open_path=partial(_open_verified_tensor, verified_stat=input_stat),
+                    verified_fingerprint=fingerprint,
+                )
+        self.size += entry["size"]
+        with safe_open(path, framework="pt") as tensors:
             return tensors.get_tensor(entry["key"])
 
 
