@@ -169,7 +169,7 @@ def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, An
     such as AUROC, this is not the same as computing the metric from pooled
     predictions across all clients.
     """
-    aggr_metrics_helper = WeightedAggregationHelper()
+    aggr_metrics_helper = WeightedAggregationHelper(metrics=True)
     for _result in results:
         if _is_zero_step_result(_result):
             continue

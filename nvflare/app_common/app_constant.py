@@ -80,6 +80,9 @@ class AppConstants(object):
     JOB_STATS_CLIENT_TELEMETRY = "_job_stats_client_telemetry"
     METRICS_AGGREGATION_INFO = "metrics_aggregation_info"
     METRICS_SELECTION_INFO = "metrics_selection_info"
+    # Aggregated-model meta: sorted metric keys that accepted contributions reported only with
+    # non-finite values, so they are missing from the aggregated metrics. Set only when non-empty.
+    NON_FINITE_METRIC_KEYS = "non_finite_metric_keys"
     AGGREGATION_TRIGGERED = "_aggregation_triggered"
     AGGREGATION_ACCEPTED = "_aggregation_accepted"
     NUM_REJECTED_RESULTS = "_num_rejected_results"

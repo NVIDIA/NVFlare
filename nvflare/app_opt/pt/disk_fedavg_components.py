@@ -34,6 +34,8 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    set_non_finite_metric_keys,
+    warn_non_finite_metrics,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -73,6 +75,8 @@ class DiskFedAvgAggregator(ModelAggregator):
     FedAvg serializes result callbacks and closes the round before aggregation.
     Contributions must be disk-backed tensor refs. The current global model comes
     from GLOBAL_MODEL in the existing workflow context, not from a persistor API.
+    Streamed single-element tensor metrics arrive as refs too; they are loaded when a
+    contribution is accepted (see filter_aggregatable_metrics), while weights stay on disk.
     """
 
     def __init__(self, aggregation_weights: Optional[dict] = None, exclude_vars: Optional[str] = None):
@@ -80,8 +84,9 @@ class DiskFedAvgAggregator(ModelAggregator):
         self.aggregation_weights = aggregation_weights or {}
         self.exclude_vars = exclude_vars
         self._exclude_vars = re.compile(exclude_vars) if exclude_vars else None
-        self._metrics = WeightedAggregationHelper()
+        self._metrics = WeightedAggregationHelper(metrics=True)
         self._warned_metrics = set()
+        self._warned_non_finite = set()
         self.reset_stats()
 
     def handle_event(self, event_type, fl_ctx):
@@ -98,6 +103,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self._contributions = []
         self._metadata = {}
         self._skipped = set()
+        self._non_finite_keys = set()
         self._params_type = None
         self._zero_step_skipped = False
         self._rejected_nonzero = False
@@ -147,6 +153,19 @@ class DiskFedAvgAggregator(ModelAggregator):
 
         contributor = _get_client_name(model)
         weight = self.aggregation_weights.get(contributor, 1.0) * _get_num_steps_weight(model)
+        metrics, non_finite_keys = None, set()
+        if self._all_metrics and model.metrics:
+            metrics = filter_aggregatable_metrics(
+                model.metrics,
+                warn_skipped=lambda key, type_name: self.warning(
+                    f"Metric '{key}' ({type_name}) skipped for aggregation."
+                ),
+                warned_metric_keys=self._warned_metrics,
+                non_finite_keys=non_finite_keys,
+            )
+            if metrics:
+                self._metrics.validate_shapes(metrics, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+
         # Validate the complete contribution before changing accepted state.
         self._contributions.append((model.params, weight, contributor))
         self._metadata.update(metadata)
@@ -155,13 +174,8 @@ class DiskFedAvgAggregator(ModelAggregator):
         if model.metrics is None:
             self._all_metrics = False
         if self._all_metrics and model.metrics:
-            metrics = filter_aggregatable_metrics(
-                model.metrics,
-                warn_skipped=lambda key, type_name: self.warning(
-                    f"Metric '{key}' ({type_name}) skipped for aggregation."
-                ),
-                warned_metric_keys=self._warned_metrics,
-            )
+            self._non_finite_keys.update(non_finite_keys)
+            warn_non_finite_metrics(self, contributor, non_finite_keys, self._warned_non_finite)
             if metrics:
                 self._metrics.add(metrics, weight, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
 
@@ -243,12 +257,16 @@ class DiskFedAvgAggregator(ModelAggregator):
                     for _, weight, client in self._contributions
                 ],
             )
+            metrics = (self._metrics.get_result() or None) if self._all_metrics else None
+            meta = {AppConstants.METRICS_AGGREGATION_INFO: info}
+            if self._all_metrics:
+                set_non_finite_metric_keys(meta, self._non_finite_keys, metrics)
             return FLModel(
                 params=safetensors_refs(current),
                 params_type=ParamsType.FULL,
-                metrics=(self._metrics.get_result() or None) if self._all_metrics else None,
+                metrics=metrics,
                 current_round=stats[AggregationStatsKey.ROUND],
-                meta={AppConstants.METRICS_AGGREGATION_INFO: info},
+                meta=meta,
             )
         finally:
             Path(next_path).unlink(missing_ok=True)

@@ -15,6 +15,7 @@
 import copy
 import errno
 import json
+import os
 import weakref
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -34,13 +35,19 @@ from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
+from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.app_common.utils.tensor_disk_offload_context import (
+    _TENSOR_DISK_OFFLOAD_CONTEXT,
+    _TENSOR_DISK_OFFLOAD_ROOT_DIR,
+)
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
-from nvflare.app_opt.pt.lazy_tensor_dict import _TempDirRef, safetensors_refs
+from nvflare.app_opt.pt.decomposers import TensorDecomposer
+from nvflare.app_opt.pt.lazy_tensor_dict import _LazyRef, _TempDirRef, safetensors_refs
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.app_opt.pt.recipes.fedprox import FedProxRecipe
 from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable, download_tensors_to_disk
@@ -49,9 +56,11 @@ from nvflare.client.converter_utils import convert_params
 from nvflare.fuel.f3.cellnet.defs import ReturnCode
 from nvflare.fuel.f3.cellnet.utils import make_reply
 from nvflare.fuel.f3.streaming.download_service import ProduceRC
+from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.class_utils import instantiate_class
 from nvflare.fuel.utils.constants import FrameworkType
-from nvflare.fuel.utils.fobs import FOBSContextKey
+from nvflare.fuel.utils.fobs import FOBSContextKey, dots
+from nvflare.fuel.utils.fobs.decomposers.via_downloader import LazyDownloadRef, LazyDownloadRefDecomposer
 
 
 class Cell:
@@ -245,6 +254,34 @@ def test_missing_and_non_scalar_metrics_follow_fedavg(tmp_path, metrics):
     aggr.accept_model(model(refs(tmp_path, "one", {"w": torch.ones(1)}), metrics={"loss": 2.0}))
     aggr.accept_model(model(refs(tmp_path, "two", {"w": torch.ones(1)}), client="site-2", metrics=metrics))
     assert aggr.aggregate_model().metrics == (None if metrics is None else {"loss": 3.0})
+
+
+@pytest.mark.parametrize(
+    "second, expected",
+    [
+        ({"accuracy": float("inf"), "loss": 4.0}, ["accuracy"]),
+        ({"loss": 4.0}, ["accuracy"]),
+        ({"accuracy": 0.5, "loss": 4.0}, None),
+    ],
+)
+def test_non_finite_metric_keys_meta_and_warning_once_per_client_and_key(tmp_path, second, expected):
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    for current_round in range(2):
+        aggr.reset_stats()
+        first = {"accuracy": float("nan"), "loss": 2.0}
+        aggr.accept_model(model(refs(tmp_path, f"one-{current_round}", {"w": torch.ones(1)}), metrics=first))
+        params = refs(tmp_path, f"two-{current_round}", {"w": torch.ones(1)})
+        aggr.accept_model(model(params, client="site-2", metrics=second))
+        result = aggr.aggregate_model()
+        assert result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == expected
+        assert result.metrics["loss"] == 3.0
+
+    warned = sorted(c.args[0] for c in aggr.warning.call_args_list)
+    expected_warnings = ["Skipping non-finite value of metric 'accuracy' from client 'site-1'."]
+    if second.get("accuracy") == float("inf"):
+        expected_warnings.append("Skipping non-finite value of metric 'accuracy' from client 'site-2'.")
+    assert warned == expected_warnings
 
 
 @pytest.mark.parametrize("failure", ["abort", "enospc", "corrupt", "diff"])
@@ -804,3 +841,402 @@ def test_scatter_and_gather_fails_round_with_tolerated_execution_error(tmp_path,
 
     sag.system_panic.assert_called_once()
     assert "no accepted contributions" in sag.system_panic.call_args.args[0]
+
+
+def streamed_update(root, client, params, metrics, steps=1, kind=ParamsType.FULL):
+    """Return the Shareable a disk-offload server decodes from a client update.
+
+    Encoding, decoding, tensor streaming and the disk consumer are real; only network replies are
+    fed from the sender's own TensorDownloadable. Every tensor, metric or not, arrives as a _LazyRef.
+    """
+    fobs.register(TensorDecomposer)
+    fobs.register(LazyDownloadRefDecomposer)
+    tensors = {}
+
+    def wire(prefix, values):
+        out = {}
+        for key, value in values.items():
+            if isinstance(value, torch.Tensor):
+                tensors[prefix + key] = value
+                value = LazyDownloadRef(f"{client}.job", "update", prefix + key, dots.TENSOR_DOWNLOAD)
+            out[key] = value
+        return out
+
+    sent = model(wire("p.", params), client, steps, None if metrics is None else wire("m.", metrics), kind)
+    payload = fobs.dumps(FLModelUtils.to_shareable(sent))
+    source = TensorDownloadable(tensors, max_chunk_size=1)
+    cell = MagicMock()
+    cell.send_request.side_effect = [
+        make_reply(
+            ReturnCode.OK, body={"status": ProduceRC.OK, "state": {"i": i + 1}, "data": [source.produce_item(i)]}
+        )
+        for i in range(len(tensors))
+    ] + [make_reply(ReturnCode.OK, body={"status": ProduceRC.EOF})]
+    ctx = {
+        FOBSContextKey.CELL: cell,
+        FOBSContextKey.TENSOR_DISK_OFFLOAD: True,
+        _TENSOR_DISK_OFFLOAD_ROOT_DIR: str(root),
+        _TENSOR_DISK_OFFLOAD_CONTEXT: None,
+    }
+    cell.get_fobs_context.side_effect = lambda props=None: {**ctx, **(props or {})}
+    return fobs.loads(payload, fobs_ctx=ctx)
+
+
+def streamed_model(root, client, params, metrics, **kwargs):
+    return FLModelUtils.from_shareable(streamed_update(root, client, params, metrics, **kwargs))
+
+
+def comparable(metrics):
+    """Metrics as plain data, keeping the type and dtype that distinguish a tensor from a float."""
+    if metrics is None:
+        return None
+    return {
+        key: (type(value).__name__, str(value.dtype), value.tolist()) if isinstance(value, torch.Tensor) else value
+        for key, value in metrics.items()
+    }
+
+
+@pytest.mark.parametrize("shape", [(), (1,), (1, 1)])
+def test_streamed_single_element_metric_is_aggregated(tmp_path, shape):
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    for client, accuracy, loss in (("site-1", 0.25, 2.0), ("site-2", 0.75, 4.0)):
+        metrics = {"accuracy": torch.full(shape, accuracy), "loss": loss}
+        update = streamed_model(tmp_path, client, {"w": torch.ones(2)}, metrics)
+        assert isinstance(update.metrics["accuracy"], _LazyRef)
+        aggr.accept_model(update)
+    result = aggr.aggregate_model()
+    assert result.metrics == {"accuracy": 0.5, "loss": 3.0}
+    assert type(result.metrics["accuracy"]) is float
+    assert AppConstants.NON_FINITE_METRIC_KEYS not in result.meta
+    aggr.warning.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_streamed_non_finite_only_target_sets_non_finite_metric_keys(tmp_path, value):
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    for current_round in range(2):
+        aggr.reset_stats()
+        for client in ("site-1", "site-2"):
+            metrics = {"accuracy": torch.tensor(value), "loss": 1.0}
+            aggr.accept_model(streamed_model(tmp_path, client, {"w": torch.ones(1)}, metrics))
+        result = aggr.aggregate_model()
+        assert "accuracy" not in result.metrics
+        assert result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == ["accuracy"]
+    assert [c.args[0] for c in aggr.warning.call_args_list] == [
+        "Skipping non-finite value of metric 'accuracy' from client 'site-1'.",
+        "Skipping non-finite value of metric 'accuracy' from client 'site-2'.",
+    ]
+
+
+def _aggregate_metrics(root, mode, client_metrics, steps=1, **aggregator_kwargs):
+    """Aggregate the same client metrics with every client in memory, streamed, or only the first streamed."""
+    root.mkdir()
+    aggr = aggregator(root, **aggregator_kwargs)
+    warnings = []
+    aggr.warning = warnings.append
+    for index, (client, metrics) in enumerate(client_metrics):
+        if mode == "streamed" or (mode == "mixed" and index == 0):
+            update = streamed_model(root, client, {"w": torch.ones(1)}, metrics, steps=steps)
+        else:
+            params = refs(root, f"{mode}-{client}", {"w": torch.ones(1)})
+            update = model(params, client=client, steps=steps, metrics=metrics)
+        aggr.accept_model(update)
+    result = aggr.aggregate_model()
+    return comparable(result.metrics), result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS), warnings
+
+
+@pytest.mark.parametrize("mode", ["streamed", "mixed"])
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (torch.tensor(0.25), torch.tensor(0.75)),
+        (torch.tensor([0.25]), torch.tensor([0.75])),
+        (torch.tensor(0.25, dtype=torch.float16), torch.tensor(0.75, dtype=torch.float16)),
+        (torch.tensor(0.25, dtype=torch.bfloat16), torch.tensor(0.75, dtype=torch.bfloat16)),
+        (torch.tensor(0.25, dtype=torch.float64), torch.tensor(0.75, dtype=torch.float64)),
+        (torch.tensor(3), torch.tensor(6)),
+        (torch.tensor(True), torch.tensor(False)),
+        (torch.tensor(float("nan")), torch.tensor(0.5)),
+        (torch.tensor(0.5), torch.tensor(float("inf"))),
+        (torch.tensor(float("nan")), torch.tensor(float("nan"))),
+        (torch.tensor(float("inf")), torch.tensor(float("-inf"))),
+        (torch.tensor(float("nan")), 0.5),
+    ],
+)
+def test_streamed_metrics_match_in_memory_aggregation(tmp_path, mode, first, second):
+    client_metrics = [("site-1", {"accuracy": first, "loss": 2.0}), ("site-2", {"accuracy": second, "loss": 4.0})]
+    expected = _aggregate_metrics(tmp_path / "memory", "memory", client_metrics)
+    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics) == expected
+
+
+def _run_controller(root, mode, rounds, stop_cond, patience, aggregation_weights=None):
+    """Run FedAvg on the given per-round client accuracies; record what drives selection and stopping.
+
+    memory: built-in aggregation of in-memory updates. offload: built-in aggregation of streamed updates.
+    disk: DiskFedAvgAggregator on streamed updates.
+    """
+    root.mkdir()
+    save_file({"w": torch.zeros(1)}, root / "initial.safetensors")
+    ctx = context(root)
+    aggr = disk.DiskFedAvgAggregator(aggregation_weights=aggregation_weights) if mode == "disk" else None
+    ctl = FedAvg(
+        num_clients=2,
+        num_rounds=len(rounds),
+        aggregator=aggr,
+        stop_cond=stop_cond,
+        patience=patience,
+        enable_tensor_disk_offload=mode != "memory",
+        aggregation_weights=aggregation_weights,
+    )
+    if aggr:
+        aggr.fl_ctx = ctx
+        ctl.persistor = disk.DiskFedAvgPersistor(str(root / "initial.safetensors"))
+    else:
+        ctl.model = {"w": torch.zeros(1)}
+    ctl.engine = ctx.get_engine()
+    ctl.fl_ctx = ctx
+    ctl.abort_signal = ctx.get_run_abort_signal()
+    ctl.event = lambda event: None
+    ctl.fire_event_with_data = lambda *args: None
+    ctl.info = lambda *_: None
+    warnings = []
+    ctl.warning = warnings.append
+    if aggr:
+        aggr.warning = warnings.append
+    ctl.sample_clients = lambda _: ["site-1", "site-2"]
+    ctl.get_num_standing_tasks = lambda: 0
+    ctl._accept_train_result = lambda **_: True
+    record = {"sent": [], "saved": [], "aggregates": [], "warnings": warnings}
+    ctl.save_model = lambda _: record["saved"].append(ctl.current_round)
+    get_aggregated = ctl._get_aggregated_result
+
+    def recorded_aggregate():
+        result = get_aggregated()
+        record["aggregates"].append((comparable(result.metrics), result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS)))
+        return result
+
+    ctl._get_aggregated_result = recorded_aggregate
+
+    def send(task_name, targets, data, callback):
+        record["sent"].append(ctl.current_round)
+        task = Task(task_name, Shareable())
+        task.set_prop(AppConstants.TASK_PROP_CALLBACK, callback)
+        task.set_prop(AppConstants.META_DATA, {})
+        for client, accuracy in zip(targets, rounds[ctl.current_round]):
+            metrics = {"accuracy": torch.as_tensor(accuracy), "loss": 1.0}
+            params = {"w": torch.full((1,), float(ctl.current_round + 1))}
+            if mode == "memory":
+                update = FLModelUtils.to_shareable(model(params, client=client, metrics=metrics))
+            else:
+                update = streamed_update(root, client, params, metrics)
+            ct = ClientTask(Client(client, client), task)
+            ct.result = update
+            ctl._process_result(ct, ctx)
+
+    ctl.send_model = send
+    ctl.run()
+    record["best"] = ctl.best_target_metric_value
+    record["rounds_without_improvement"] = ctl.num_fl_rounds_without_improvement
+    if isinstance(record["best"], torch.Tensor):
+        record["best"] = record["best"].tolist()
+    return record
+
+
+nan, inf = float("nan"), float("inf")
+
+
+@pytest.mark.parametrize("mode", ["offload", "disk"])
+@pytest.mark.parametrize(
+    "rounds, stop_cond, patience, stopped_after",
+    [
+        # Reviewer scenario: a finite best, then a NaN-only target round exhausts patience=1.
+        ([(0.5, 0.7), (nan, nan), (0.9, 0.9)], "accuracy >= 0.95", 1, 1),
+        ([(inf, inf), (0.5, 0.5)], "accuracy >= 0.95", 1, 0),
+        ([(0.5, 0.7), (nan, 0.8), (0.97, 0.99)], "accuracy >= 0.95", 2, 2),
+        # Equal means, exactly representable in float32, are not an improvement.
+        ([(0.5, 0.75), (0.625, 0.625), (0.625, 0.625)], "accuracy >= 0.95", 1, 1),
+        ([(0.5, 0.7), (nan, nan), (-inf, -inf), (0.9, 0.9)], "accuracy >= 0.95", 3, 3),
+    ],
+)
+def test_streamed_metrics_match_in_memory_selection_and_stopping(
+    tmp_path, mode, rounds, stop_cond, patience, stopped_after
+):
+    expected = _run_controller(tmp_path / "memory", "memory", rounds, stop_cond, patience)
+    assert expected["sent"] == list(range(stopped_after + 1))
+    assert _run_controller(tmp_path / mode, mode, rounds, stop_cond, patience) == expected
+
+
+def test_resolving_metrics_never_loads_model_weights(tmp_path, monkeypatch):
+    loaded = []
+    materialize = _LazyRef.materialize
+
+    def recording_materialize(ref):
+        loaded.append(ref.key)
+        return materialize(ref)
+
+    monkeypatch.setattr(_LazyRef, "materialize", recording_materialize)
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    for client in ("site-1", "site-2"):
+        params = {"w": torch.ones(4), "b": torch.ones(1)}
+        metrics = {"accuracy": torch.tensor(0.5), "histogram": torch.ones(3)}
+        aggr.accept_model(streamed_model(tmp_path, client, params, metrics))
+    # A one-element weight ("b") is not a metric: only metric refs are read while accepting.
+    assert loaded == ["m.accuracy", "m.accuracy"]
+    result = aggr.aggregate_model()
+    assert sorted(loaded[2:]) == ["p.b", "p.b", "p.w", "p.w"]
+    assert result.metrics["accuracy"] == 0.5
+    # Multi-element metric refs are never loaded and are skipped as before.
+    assert "histogram" not in result.metrics
+    aggr.warning.assert_called_once_with("Metric 'histogram' (_LazyRef) skipped for aggregation.")
+    # Released refs leave no offload directories, although resolved metric tensors are still alive.
+    assert not list(tmp_path.glob("nvflare_tensors_*"))
+
+
+def test_unresolved_metric_refs_keep_previous_skip_behavior(tmp_path):
+    """Refs that cannot be loaded, or that hold no element, are skipped; uint16 and float8 now aggregate."""
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    metrics = {
+        "missing": torch.tensor(0.5),
+        "corrupt": torch.tensor(0.5),
+        "empty": torch.ones(0),
+        "unsigned": torch.tensor(7, dtype=torch.uint16),
+        "float8": torch.tensor(0.5).to(torch.float8_e4m3fn),
+        "loss": 1.0,
+    }
+    update = streamed_model(tmp_path, "site-1", {"w": torch.ones(1)}, metrics)
+    os.remove(update.metrics["missing"].file_path)
+    with open(update.metrics["corrupt"].file_path, "wb") as corrupt:
+        corrupt.write(b"\x08\x00\x00\x00\x00\x00\x00\x00{garbage")
+    aggr.accept_model(update)
+    result = aggr.aggregate_model()
+    assert torch.equal(result.params["w"].materialize(), torch.ones(1))
+    assert result.metrics == {"unsigned": 7.0, "float8": 0.5, "loss": 1.0}
+    assert sorted(c.args[0] for c in aggr.warning.call_args_list) == [
+        f"Metric '{key}' (_LazyRef) skipped for aggregation." for key in ("corrupt", "empty", "missing")
+    ]
+
+
+def test_base_fedavg_aggregate_fn_aggregates_streamed_metrics(tmp_path):
+    results = [
+        streamed_model(tmp_path, client, {"w": torch.ones(1)}, {"accuracy": torch.tensor(accuracy)})
+        for client, accuracy in (("site-1", 0.25), ("site-2", 0.75))
+    ]
+    assert FedAvg.aggregate_fn(results).metrics == {"accuracy": 0.5}
+
+
+# One client reports a one-element metric with shape () and the other with (1,) or (1, 1), in both orders.
+ONE_ELEMENT_SHAPES = [((), (1,)), ((1,), ()), ((1, 1), ())]
+
+
+@pytest.mark.parametrize("mode", ["memory", "streamed", "mixed"])
+@pytest.mark.parametrize("first_shape, second_shape", ONE_ELEMENT_SHAPES)
+def test_one_element_metrics_of_different_shapes_aggregate_in_disk_aggregation(
+    tmp_path, mode, first_shape, second_shape
+):
+    client_metrics = [
+        ("site-1", {"accuracy": torch.full(first_shape, 0.25)}),
+        ("site-2", {"accuracy": torch.full(second_shape, 0.75)}),
+    ]
+    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics) == ({"accuracy": 0.5}, None, [])
+
+
+@pytest.mark.parametrize("mode", ["memory", "offload"])
+@pytest.mark.parametrize("first_shape, second_shape", ONE_ELEMENT_SHAPES)
+def test_one_element_metrics_of_different_shapes_aggregate_in_builtin_fedavg(tmp_path, mode, first_shape, second_shape):
+    accuracies = (torch.full(first_shape, 0.25), torch.full(second_shape, 0.75))
+    record = _run_controller(tmp_path / mode, mode, [accuracies], None, None)
+    assert record["aggregates"] == [({"accuracy": 0.5, "loss": 1.0}, None)]
+    assert record["warnings"] == []
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["memory", "streamed"])
+@pytest.mark.parametrize("first_shape, second_shape", ONE_ELEMENT_SHAPES)
+def test_one_element_metrics_of_different_shapes_aggregate_in_aggregate_fn(
+    tmp_path, streamed, first_shape, second_shape
+):
+    results = []
+    for client, shape, value in (("site-1", first_shape, 0.25), ("site-2", second_shape, 0.75)):
+        metrics = {"accuracy": torch.full(shape, value)}
+        if streamed:
+            results.append(streamed_model(tmp_path, client, {"w": torch.ones(1)}, metrics))
+        else:
+            results.append(model({"w": torch.ones(1)}, client, metrics=metrics))
+    assert comparable(FedAvg.aggregate_fn(results).metrics) == {"accuracy": 0.5}
+
+
+@pytest.mark.parametrize("mode", ["memory", "streamed", "mixed"])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+def test_low_precision_metric_at_many_steps_aggregates_in_scalar_precision(tmp_path, mode, dtype):
+    client_metrics = [(client, {"loss": torch.tensor(10.0, dtype=dtype)}) for client in ("site-1", "site-2")]
+    assert _aggregate_metrics(tmp_path / mode, mode, client_metrics, steps=5000) == ({"loss": 10.0}, None, [])
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16], ids=["fp16", "bf16"])
+def test_low_precision_streamed_metric_at_many_steps_aggregates_in_aggregate_fn(tmp_path, dtype):
+    results = [
+        streamed_model(tmp_path, client, {"w": torch.ones(1)}, {"loss": torch.tensor(10.0, dtype=dtype)}, steps=5000)
+        for client in ("site-1", "site-2")
+    ]
+    assert comparable(FedAvg.aggregate_fn(results).metrics) == {"loss": 10.0}
+
+
+@pytest.mark.parametrize("mode", ["memory", "streamed", "mixed"])
+@pytest.mark.parametrize(
+    "muted, active, expected_metrics",
+    [
+        ({"accuracy": 0.8}, {"accuracy": float("nan")}, None),
+        (
+            {"accuracy": torch.tensor(0.75), "loss": 0.5},
+            {"accuracy": torch.tensor(float("nan")), "loss": 0.25},
+            {"loss": 0.25},
+        ),
+    ],
+    ids=["reviewer-case", "tensor-metrics"],
+)
+def test_metric_with_only_zero_weight_finite_values_is_omitted_in_disk_aggregation(
+    tmp_path, mode, muted, active, expected_metrics
+):
+    client_metrics = [("muted", muted), ("active", active)]
+    metrics, non_finite, warnings = _aggregate_metrics(
+        tmp_path / mode, mode, client_metrics, aggregation_weights={"muted": 0.0}
+    )
+    assert (metrics, non_finite) == (expected_metrics, ["accuracy"])
+    assert warnings == ["Skipping non-finite value of metric 'accuracy' from client 'active'."]
+
+
+def test_zero_weight_client_does_not_change_disk_model_aggregation(tmp_path):
+    aggr = aggregator(tmp_path, aggregation_weights={"muted": 0.0})
+    aggr.accept_model(model(refs(tmp_path, "muted", {"w": torch.full((1,), 10.0)}), "muted", metrics={"a": 0.8}))
+    aggr.accept_model(
+        model(refs(tmp_path, "active", {"w": torch.full((1,), 2.0)}), "active", metrics={"a": float("nan")})
+    )
+    result = aggr.aggregate_model()
+    assert result.params["w"].materialize().item() == 2.0
+    assert result.metrics is None
+
+
+@pytest.mark.parametrize("first, second", [(0.5, torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])
+def test_metric_shape_rejection_leaves_accepted_contributions_unchanged(tmp_path, first, second):
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    aggr.accept_model(model(refs(tmp_path, "site-1", {"w": torch.full((1,), 2.0)}), "site-1", metrics={"m": first}))
+    rejected = model(refs(tmp_path, "site-2", {"w": torch.full((1,), 8.0)}), "site-2", metrics={"m": second})
+    with pytest.raises(AggregationShapeError):
+        aggr.accept_model(rejected)
+    assert [contributor for _, _, contributor in aggr._contributions] == ["site-1"]
+    assert aggr.aggregate_model().params["w"].materialize().item() == 2.0
+
+
+@pytest.mark.parametrize("mode", ["memory", "offload", "disk"])
+def test_zero_weight_finite_target_with_weighted_nan_counts_toward_patience(tmp_path, mode):
+    """With patience=1 and a finite best, a round whose target has only zero-weight finite values stops training."""
+    rounds = [(0.875, 0.5), (0.75, nan), (0.875, 0.96875)]
+    record = _run_controller(tmp_path / mode, mode, rounds, "accuracy >= 0.95", 1, {"site-1": 0.0})
+    assert record["sent"] == [0, 1]
+    assert record["aggregates"] == [({"accuracy": 0.5, "loss": 1.0}, None), ({"loss": 1.0}, ["accuracy"])]
+    assert record["best"] == 0.5
+    assert record["rounds_without_improvement"] == 1
