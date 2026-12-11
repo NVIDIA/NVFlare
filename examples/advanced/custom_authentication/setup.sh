@@ -4,6 +4,6 @@ cd $DIR
 rm -rf workspace
 nvflare poc prepare -i project.yml -c site_a
 WORKSPACE="/tmp/nvflare/poc/custom_authentication/prod_00"
-cp -r security/server/* $WORKSPACE/server1/local
+cp -R security/server/* $WORKSPACE/server1/local
 
 echo Your workspace is "$WORKSPACE"
