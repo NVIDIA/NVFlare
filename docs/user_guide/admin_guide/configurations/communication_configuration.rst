@@ -356,6 +356,7 @@ are intentionally omitted.
     "comm_driver_path": "",
     "heartbeat_interval": 60,
     "tcp_no_delay": true,
+    "tls_verify_hostname": false,
     "streaming_chunk_size": 1048576,
     "streaming_max_blob_size": 4294967296,
     "streaming_read_timeout": 300,
@@ -456,6 +457,13 @@ delayed by the peer's delayed-ACK timer, adding tens to hundreds of milliseconds
 streaming chunks are large, so disabling Nagle does not increase small-packet load on the data path. Set to ``false`` to
 restore the previous behavior. This setting only affects the tcp/stcp drivers; the gRPC and asyncio-based drivers already
 disable Nagle by default.
+
+tls_verify_hostname
+-------------------
+
+Whether a TLS client checks that the server certificate is valid for the host it connects to. The default is ``false``:
+the certificate is verified against the CA only. Set to ``true`` once the certificates of the listeners that this site
+connects to carry the names it connects to. See :ref:`Communication Security <communication_security>`.
 
 ``"heartbeat_interval": 30``
 

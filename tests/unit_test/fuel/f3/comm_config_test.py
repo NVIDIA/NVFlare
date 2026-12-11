@@ -81,3 +81,19 @@ def test_reload_reads_only_the_top_level_site_file(tmp_path, monkeypatch, site_f
     CommConfigurator.reload_from_dir(str(tmp_path))
 
     assert CommConfigurator().get_config() == (site_data if site_file else None)
+
+
+def test_tls_verify_hostname_is_off_by_default(configurator):
+    assert configurator.get_tls_verify_hostname() is False
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_tls_verify_hostname_reads_the_site_setting(tmp_path, configured):
+    (tmp_path / "comm_config.json").write_text('{"tls_verify_hostname": %s}' % str(configured).lower())
+    ConfigService.reset()
+    CommConfigurator.reload_from_dir(str(tmp_path))
+    try:
+        assert CommConfigurator().get_tls_verify_hostname() is configured
+    finally:
+        ConfigService.reset()
+        CommConfigurator.reset()

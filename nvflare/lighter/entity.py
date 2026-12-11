@@ -17,6 +17,7 @@ from typing import Any, List, Optional, Union
 from nvflare.apis.utils.format_check import name_check
 
 from .constants import DEFINED_PARTICIPANT_TYPES, DEFINED_ROLES, ConnSecurity, ParticipantType, PropKey
+from .utils import WILDCARD_PREFIX, is_wildcard_host_name
 
 _logger = logging.getLogger(__name__)
 
@@ -65,12 +66,31 @@ def _check_host_name(scope: str, prop_key: str, value):
         raise ValueError(f"bad value for {prop_key} '{value}' in {scope}: {reason}")
 
 
+def _check_cert_host_name(scope: str, prop_key: str, value):
+    """Check a name that goes into a certificate: a host name, an IP address, or a wildcard such as *.example.com.
+
+    TLS clients accept a wildcard only as the whole leftmost label, in front of a domain of two or more labels.
+    """
+    if not (isinstance(value, str) and "*" in value):
+        _check_host_name(scope, prop_key, value)
+        return
+
+    domain = value[len(WILDCARD_PREFIX) :] if is_wildcard_host_name(value) else ""
+    err, _ = name_check(domain, "host_name")
+    # an all-numeric last label is an IP address, not a domain
+    if err or "." not in domain or domain.rsplit(".", 1)[-1].isdigit():
+        raise ValueError(
+            f"bad value for {prop_key} '{value}' in {scope}: a wildcard host name must be '*.' followed by "
+            f"a domain of two or more labels, such as *.example.com"
+        )
+
+
 def _check_host_names(scope: str, prop_key: str, value):
     if isinstance(value, str):
-        _check_host_name(scope, prop_key, value)
+        _check_cert_host_name(scope, prop_key, value)
     elif isinstance(value, list):
         for v in value:
-            _check_host_name(scope, prop_key, v)
+            _check_cert_host_name(scope, prop_key, v)
 
 
 def _check_admin_role(scope: str, prop_key: str, value):

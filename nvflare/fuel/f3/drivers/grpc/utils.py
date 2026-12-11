@@ -14,11 +14,13 @@
 import asyncio
 import base64
 import ipaddress
+import logging
 import os
 import socket
 import ssl
 import threading
 import time
+from typing import Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 import grpc
@@ -27,8 +29,16 @@ from cryptography import x509
 from nvflare.apis.fl_constant import ConnectionSecurity
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
+from nvflare.fuel.f3.drivers.net_utils import hostname_verification_enabled
+from nvflare.security.logging import secure_format_exception
+
+log = logging.getLogger(__name__)
 
 _HAPPY_EYEBALLS_DELAY = 0.25
+_NAME_OVERRIDE = "grpc.ssl_target_name_override"
+_DEFAULT_AUTHORITY = "grpc.default_authority"
+# OpenSSL verify codes for a certificate that is valid, but not for the name or address that was dialed
+_NAME_MISMATCH = (62, 64)
 
 
 def use_aio_grpc():
@@ -202,7 +212,7 @@ def _connect_raw(host, port, deadline, pending):
     raise last_error or OSError("gRPC listener address was not found")
 
 
-def _probe_config(params: dict, options):
+def _probe_config(params: dict, options, check_hostname: bool = True):
     host = params[DriverParams.HOST.value].strip("[]")
     port = int(params[DriverParams.PORT.value])
     opts = dict(options or ())
@@ -219,10 +229,16 @@ def _probe_config(params: dict, options):
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
-    context.load_verify_locations(cafile=params[DriverParams.CA_CERT.value])
-    context.load_cert_chain(
-        certfile=params[DriverParams.CLIENT_CERT.value], keyfile=params[DriverParams.CLIENT_KEY.value]
-    )
+    context.check_hostname = check_hostname
+    if params.get(DriverParams.CONNECTION_SECURITY.value, ConnectionSecurity.MTLS) == ConnectionSecurity.TLS:
+        # One-way TLS: the CA the channel trusts, and no client certificate.
+        ca_cert = params.get(DriverParams.CUSTOM_CA_CERT.value) or params[DriverParams.CA_CERT.value]
+        context.load_verify_locations(cafile=ca_cert)
+    else:
+        context.load_verify_locations(cafile=params[DriverParams.CA_CERT.value])
+        context.load_cert_chain(
+            certfile=params[DriverParams.CLIENT_CERT.value], keyfile=params[DriverParams.CLIENT_KEY.value]
+        )
     context.set_alpn_protocols(["h2"])
 
     timeout = params.get(DriverParams.CONNECT_TIMEOUT.value, 60.0)
@@ -252,14 +268,18 @@ def _verified_peer_cert(tls) -> bytes:
     return peer_cert
 
 
-def probe_grpc_peer_cert(params: dict, options=None, pending: PendingProbeSockets = None) -> bytes:
+def probe_grpc_peer_cert(
+    params: dict, options=None, pending: PendingProbeSockets = None, check_hostname: bool = True
+) -> bytes:
     """Verify the mTLS listener and return its leaf certificate for channel pinning.
 
     Python gRPC does not expose the server certificate of a client-side RPC. A
     separate TLS handshake is safe only if the subsequent gRPC channel trusts
     exactly the certificate observed here, rather than the whole CA again.
+
+    With check_hostname off, the certificate is still verified against the CA.
     """
-    context, host, port, target_name, timeout, proxy = _probe_config(params, options)
+    context, host, port, target_name, timeout, proxy = _probe_config(params, options, check_hostname)
     pending = pending or PendingProbeSockets()
     deadline = None if timeout is None else time.monotonic() + timeout
     raw = _connect_raw(proxy[0] if proxy else host, proxy[1] if proxy else port, deadline, pending)
@@ -287,8 +307,8 @@ def probe_grpc_peer_cert(params: dict, options=None, pending: PendingProbeSocket
         active.close()
 
 
-async def probe_grpc_peer_cert_aio(params: dict, options=None) -> bytes:
-    context, host, port, target_name, timeout, proxy = _probe_config(params, options)
+async def probe_grpc_peer_cert_aio(params: dict, options=None, check_hostname: bool = True) -> bytes:
+    context, host, port, target_name, timeout, proxy = _probe_config(params, options, check_hostname)
     return await asyncio.wait_for(_probe_async(context, host, port, target_name, proxy), timeout=timeout)
 
 
@@ -347,6 +367,99 @@ def get_grpc_client_credentials(params: dict, peer_cert: bytes = None):
         return grpc.ssl_channel_credentials(
             certificate_chain=cert_chain, private_key=private_key, root_certificates=root_cert
         )
+
+
+def _name_check_is_off(ex: ssl.SSLCertVerificationError) -> bool:
+    """Whether the probe failed only on the host name while the site has that check off."""
+    return ex.verify_code in _NAME_MISMATCH and not hostname_verification_enabled()
+
+
+def _cert_host_name(peer_cert: bytes) -> str:
+    """A host name that gRPC accepts the certificate for."""
+    cert = x509.load_der_x509_certificate(peer_cert)
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        # gRPC goes by the common name only when the certificate has no subject alternative names
+        common_names = cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
+        if common_names and common_names[0].value:
+            return str(common_names[0].value)
+        raise ValueError("gRPC listener certificate has no subject alternative name and no common name")
+    dns_names = san.get_values_for_type(x509.DNSName)
+    for name in dns_names:
+        if "*" not in name:
+            return name
+    addresses = san.get_values_for_type(x509.IPAddress)
+    if addresses:
+        return str(addresses[0])
+    if dns_names:
+        # "*.example.com" is valid for any one label in its place
+        return "host" + dns_names[0][1:]
+    raise ValueError("gRPC listener certificate has no DNS name and no IP address")
+
+
+def probe_grpc_listener(params: dict, options=None, pending: PendingProbeSockets = None) -> Tuple[bytes, Optional[str]]:
+    """Verify the listener and return its leaf certificate and the name the channel has to check it against.
+
+    The name is None when the certificate is valid for the host being connected to: nothing changes then.
+    gRPC always checks the certificate against a name and has no switch for that. So when the certificate is
+    not valid for the host, and the site has not set tls_verify_hostname to true, the name is one the
+    certificate itself carries, and the channel's check passes for any certificate the CA issued, as it does
+    in the other drivers. With tls_verify_hostname true, such a certificate is rejected here.
+    """
+    try:
+        return probe_grpc_peer_cert(params, options, pending), None
+    except ssl.SSLCertVerificationError as ex:
+        if not _name_check_is_off(ex):
+            raise
+    peer_cert = probe_grpc_peer_cert(params, options, pending, check_hostname=False)
+    return peer_cert, _cert_host_name(peer_cert)
+
+
+async def probe_grpc_listener_aio(params: dict, options=None) -> Tuple[bytes, Optional[str]]:
+    try:
+        return await probe_grpc_peer_cert_aio(params, options), None
+    except ssl.SSLCertVerificationError as ex:
+        if not _name_check_is_off(ex):
+            raise
+    peer_cert = await probe_grpc_peer_cert_aio(params, options, check_hostname=False)
+    return peer_cert, _cert_host_name(peer_cert)
+
+
+def probe_grpc_tls_name(params: dict, options=None, pending: PendingProbeSockets = None) -> Optional[str]:
+    """One-way TLS: the name the channel has to check the listener certificate against, as probe_grpc_listener.
+
+    The drivers probe a one-way TLS listener only for this, and only while the host name check is off. If
+    the probe fails, the name is None and gRPC checks the host it connects to.
+    """
+    if hostname_verification_enabled():
+        return None
+    try:
+        return probe_grpc_listener(params, options, pending)[1]
+    except Exception as ex:
+        log.debug(f"gRPC checks the host name: the listener could not be probed: {secure_format_exception(ex)}")
+        return None
+
+
+async def probe_grpc_tls_name_aio(params: dict, options=None) -> Optional[str]:
+    if hostname_verification_enabled():
+        return None
+    try:
+        return (await probe_grpc_listener_aio(params, options))[1]
+    except Exception as ex:
+        log.debug(f"gRPC checks the host name: the listener could not be probed: {secure_format_exception(ex)}")
+        return None
+
+
+def get_grpc_client_options(base_options=None, cert_name: str = None) -> list:
+    """Channel options for a secure client channel that checks the listener certificate against cert_name."""
+    options = list(base_options or [])
+    if cert_name:
+        # gRPC also refuses a call whose authority the certificate is not valid for, so a configured
+        # authority goes too: the channel then uses cert_name for both.
+        options = [option for option in options if option[0] not in (_NAME_OVERRIDE, _DEFAULT_AUTHORITY)]
+        options.append((_NAME_OVERRIDE, cert_name))
+    return options
 
 
 def get_grpc_server_credentials(params: dict):
