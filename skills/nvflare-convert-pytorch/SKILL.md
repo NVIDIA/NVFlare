@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Guide adaptation of existing plain PyTorch training loops to NVFLARE using a Client API template. A separate FedAvg recipe example shows how to package the adapted client and run a local federated simulation. Use when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Excludes Lightning, Hugging Face Trainer, other frameworks, deployment, and experiments."
+description: "Use to convert plain PyTorch training to NVFLARE when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Guides Client API adaptation and job validation."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
