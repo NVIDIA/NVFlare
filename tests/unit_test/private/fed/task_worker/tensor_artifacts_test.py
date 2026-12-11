@@ -19,6 +19,7 @@ import io
 import os
 import tracemalloc
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -89,7 +90,11 @@ def test_tensor_bytes_stay_out_of_fobs_and_nested_payload_round_trips(payload_st
     assert all(torch.equal(a, b) for a, b in zip(tensors, restored["params"]["weights"]))
 
 
-def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_store, monkeypatch):
+@pytest.mark.parametrize("has_descriptor_path", [True, False], ids=["descriptor", "hard-link-pin"])
+def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_store, monkeypatch, has_descriptor_path):
+    if not has_descriptor_path:
+        monkeypatch.setattr(artifacts, "_tensor_fd_path", lambda fd: None)
+
     store, identity, directory = payload_store
     expected = torch.arange(5)
     inputs = DXO(DataKind.WEIGHTS, {"w": expected}, meta={"scale": torch.ones(1), "note": "test"})
@@ -115,6 +120,7 @@ def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_stor
     result, _ = lazy_store.read_result(identity)
     assert isinstance(result["w"], torch.Tensor)
     assert torch.equal(result["w"], expected)
+    assert not list(directory.glob(".*.safetensors.read-*"))
 
 
 def test_verified_tensor_opener_rejects_a_different_file(tmp_path):
@@ -128,22 +134,53 @@ def test_verified_tensor_opener_rejects_a_different_file(tmp_path):
             pytest.fail("the opener must reject an unrelated file")
 
 
-def test_lazy_input_checks_the_verified_file_for_reads_and_staging(payload_store, monkeypatch):
+def test_verified_tensor_opener_pins_and_cleans_up_without_a_descriptor_path(tmp_path, monkeypatch):
+    source = tmp_path / "tensor.safetensors"
+    source.touch()
+    monkeypatch.setattr(artifacts, "_tensor_fd_path", lambda fd: None)
+
+    with artifacts._open_verified_tensor(source, verified_stat=source.stat()) as opened:
+        pin = Path(opened)
+        assert pin != source
+        assert pin.samefile(source)
+
+    assert not pin.exists()
+    assert source.exists()
+
+
+@pytest.mark.parametrize("changed_field", ["st_dev", "st_ino", "st_size", "st_mtime_ns"])
+def test_lazy_input_checks_the_verified_file_for_reads_and_staging(payload_store, monkeypatch, changed_field):
     store, identity, directory = payload_store
     store.write_input(identity, Shareable({"w": torch.ones(3)}))
     lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
     ref = lazy_store.read_input(identity)["w"]
     assert ref.get_metadata().shape == (3,)
+    verified = os.stat(ref.file_path)
+    fstat = os.fstat
 
-    def reject_file(*args):
-        raise ValueError("task tensor file failed identity validation")
+    def changed_file_stat(fd):
+        info = fstat(fd)
+        if not os.path.samestat(info, verified):
+            return info
+        # Change exactly one field at the I/O boundary so another check cannot
+        # hide a missing comparison.
+        observed = SimpleNamespace(
+            st_mode=info.st_mode,
+            st_dev=info.st_dev,
+            st_ino=info.st_ino,
+            st_size=info.st_size,
+            st_mtime_ns=info.st_mtime_ns,
+        )
+        setattr(observed, changed_field, getattr(observed, changed_field) + 1)
+        return observed
 
-    monkeypatch.setattr(artifacts, "_verified_tensor_path", reject_file)
+    monkeypatch.setattr(artifacts.os, "fstat", changed_file_stat)
     for read in (ref.materialize, ref.get_metadata):
-        with pytest.raises(ValueError, match="failed identity validation"):
+        with pytest.raises(ValueError, match="verified task tensor file was replaced or modified"):
             read()
-    with pytest.raises(RuntimeError, match="failed identity validation"):
+    with pytest.raises(RuntimeError, match="verified task tensor file was replaced or modified"):
         lazy_store.commit_result(identity, Shareable({"w": ref}))
+    assert not (directory / "result.T0.safetensors").exists()
     assert not (directory / "completion.json").exists()
 
 
@@ -259,7 +296,7 @@ def test_linked_checkpoint_keeps_original_model_when_source_slot_advances(payloa
     assert torch.equal(store.read_input(identity)["w"], torch.ones(3))
 
 
-def test_mapped_result_edits_upload_after_artifact_names_are_removed(payload_store):
+def test_mapped_result_edits_upload_after_artifact_names_are_removed(payload_store, monkeypatch):
     store, identity, directory = payload_store
     store.commit_result(identity, Shareable({"w": torch.arange(6.0)}))
     result, completion = store.read_result(identity)
@@ -268,9 +305,15 @@ def test_mapped_result_edits_upload_after_artifact_names_are_removed(payload_sto
     sender = TensorDownloadable({"w": result["w"]}, 1024 * 1024)
     try:
         (directory / ".result.T9.safetensors.interrupted").write_bytes(b"partial")
+        artifact = directory / "result.T0.safetensors"
+        monkeypatch.setattr(artifacts, "_tensor_fd_path", lambda fd: None)
+        with artifacts._open_verified_tensor(artifact, verified_stat=artifact.stat()) as opened:
+            orphaned_read_pin = Path(opened)
+        os.link(artifact, orphaned_read_pin)  # Model a worker interrupted before unlinking the pin.
         store.release_payloads(identity)
         store.release_payloads(identity)
         assert not list(directory.glob("result.T*.safetensors"))
+        assert not orphaned_read_pin.exists()
         assert torch.equal(load(sender.produce_item(0))["w"], torch.arange(6.0) + 4)
     finally:
         sender.release()

@@ -75,7 +75,14 @@ def _open_regular(path: str):
         raise IncompleteTaskArtifactError(f"artifact is incomplete: missing {os.path.basename(path)}") from e
 
 
-def _verified_tensor_path(stream, verified_stat):
+def _tensor_fd_path(fd):
+    fd_dir = "/proc/self/fd" if sys.platform == "linux" else "/dev/fd"
+    path = f"{fd_dir}/{fd}"
+    return path if os.path.exists(path) else None
+
+
+@contextmanager
+def _verified_tensor_path(path, stream, verified_stat):
     fd = stream.fileno()
     current = os.fstat(fd)
     if not os.path.samestat(current, verified_stat) or (current.st_size, current.st_mtime_ns) != (
@@ -85,14 +92,26 @@ def _verified_tensor_path(stream, verified_stat):
         raise ValueError("verified task tensor file was replaced or modified")
     # safetensors needs a path for mmap. Keep the checked descriptor open so
     # safetensors maps that file even if the attempt's directory entry changes.
-    fd_dir = "/proc/self/fd" if sys.platform == "linux" else "/dev/fd"
-    return f"{fd_dir}/{fd}"
+    fd_path = _tensor_fd_path(fd)
+    if fd_path is not None:
+        yield fd_path
+    else:
+        # Some worker environments hide descriptor paths. Pin the inode on the
+        # same filesystem. The temporary artifact prefix lets payload cleanup
+        # reap the pin if the worker exits while it is open.
+        directory, name = os.path.split(path)
+        pinned = os.path.join(directory, f".{name}.read-{uuid.uuid4().hex}")
+        _link_regular(path, pinned, stream, durable=False)
+        try:
+            yield pinned
+        finally:
+            os.unlink(pinned)
 
 
 @contextmanager
 def _open_verified_tensor(path, *, verified_stat):
-    with _open_regular(path) as stream:
-        yield _verified_tensor_path(stream, verified_stat)
+    with _open_regular(path) as stream, _verified_tensor_path(path, stream, verified_stat) as opened_path:
+        yield opened_path
 
 
 class _PayloadWriter:
@@ -243,7 +262,10 @@ class _TensorFileSource:
             if input_stat is not None:
                 from nvflare.app_opt.pt.lazy_tensor_dict import _MODEL_ID, _LazyRef
 
-                with safe_open(_verified_tensor_path(stream, input_stat), framework="pt") as tensors:
+                with (
+                    _verified_tensor_path(path, stream, input_stat) as opened_path,
+                    safe_open(opened_path, framework="pt") as tensors,
+                ):
                     if set(tensors.keys()) != {entry["key"]}:
                         raise ValueError("task tensor artifact has unexpected keys")
                     model_id = (tensors.metadata() or {}).get(_MODEL_ID)
@@ -323,7 +345,7 @@ def _checkpoint_payload_path(path, reference):
 
 
 def _link_regular(source, destination, stream, *, durable=True):
-    """Pin the verified inode; only transient upload pins may skip directory sync."""
+    """Pin the verified inode; transient tensor pins may skip directory sync."""
     source_fd = _open_directory(os.path.dirname(source))
     try:
         target_fd = _open_directory(os.path.dirname(destination), create=True)
