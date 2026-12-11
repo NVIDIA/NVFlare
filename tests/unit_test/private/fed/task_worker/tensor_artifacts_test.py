@@ -90,11 +90,7 @@ def test_tensor_bytes_stay_out_of_fobs_and_nested_payload_round_trips(payload_st
     assert all(torch.equal(a, b) for a, b in zip(tensors, restored["params"]["weights"]))
 
 
-@pytest.mark.parametrize("has_descriptor_path", [True, False], ids=["descriptor", "hard-link-pin"])
-def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_store, monkeypatch, has_descriptor_path):
-    if not has_descriptor_path:
-        monkeypatch.setattr(artifacts, "_tensor_fd_path", lambda fd: None)
-
+def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_store, monkeypatch):
     store, identity, directory = payload_store
     expected = torch.arange(5)
     inputs = DXO(DataKind.WEIGHTS, {"w": expected}, meta={"scale": torch.ones(1), "note": "test"})
@@ -120,7 +116,6 @@ def test_lazy_input_tensors_can_be_reread_and_returned_by_reference(payload_stor
     result, _ = lazy_store.read_result(identity)
     assert isinstance(result["w"], torch.Tensor)
     assert torch.equal(result["w"], expected)
-    assert not list(directory.glob(".*.safetensors.read-*"))
 
 
 def test_verified_tensor_opener_rejects_a_different_file(tmp_path):
@@ -134,18 +129,23 @@ def test_verified_tensor_opener_rejects_a_different_file(tmp_path):
             pytest.fail("the opener must reject an unrelated file")
 
 
-def test_verified_tensor_opener_pins_and_cleans_up_without_a_descriptor_path(tmp_path, monkeypatch):
-    source = tmp_path / "tensor.safetensors"
-    source.touch()
-    monkeypatch.setattr(artifacts, "_tensor_fd_path", lambda fd: None)
+def test_lazy_input_reports_an_unavailable_descriptor_path(payload_store, monkeypatch):
+    store, identity, _ = payload_store
+    expected = torch.ones(3)
+    store.write_input(identity, Shareable({"w": expected}))
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    exists = os.path.exists
 
-    with artifacts._open_verified_tensor(source, verified_stat=source.stat()) as opened:
-        pin = Path(opened)
-        assert pin != source
-        assert pin.samefile(source)
+    def exists_without_descriptor_paths(path):
+        return not os.fspath(path).startswith(("/proc/self/fd/", "/dev/fd/")) and exists(path)
 
-    assert not pin.exists()
-    assert source.exists()
+    monkeypatch.setattr(artifacts.os.path, "exists", exists_without_descriptor_paths)
+    with pytest.raises(
+        artifacts.TaskInputDescriptorUnavailableError,
+        match=r"task input disk offload requires access to /(?:proc/self|dev)/fd",
+    ):
+        lazy_store.read_input(identity)
+    assert torch.equal(store.read_input(identity)["w"], expected)
 
 
 @pytest.mark.parametrize("changed_field", ["st_dev", "st_ino", "st_size", "st_mtime_ns"])
@@ -296,7 +296,7 @@ def test_linked_checkpoint_keeps_original_model_when_source_slot_advances(payloa
     assert torch.equal(store.read_input(identity)["w"], torch.ones(3))
 
 
-def test_mapped_result_edits_upload_after_artifact_names_are_removed(payload_store, monkeypatch):
+def test_mapped_result_edits_upload_after_artifact_names_are_removed(payload_store):
     store, identity, directory = payload_store
     store.commit_result(identity, Shareable({"w": torch.arange(6.0)}))
     result, completion = store.read_result(identity)
@@ -305,15 +305,9 @@ def test_mapped_result_edits_upload_after_artifact_names_are_removed(payload_sto
     sender = TensorDownloadable({"w": result["w"]}, 1024 * 1024)
     try:
         (directory / ".result.T9.safetensors.interrupted").write_bytes(b"partial")
-        artifact = directory / "result.T0.safetensors"
-        monkeypatch.setattr(artifacts, "_tensor_fd_path", lambda fd: None)
-        with artifacts._open_verified_tensor(artifact, verified_stat=artifact.stat()) as opened:
-            orphaned_read_pin = Path(opened)
-        os.link(artifact, orphaned_read_pin)  # Model a worker interrupted before unlinking the pin.
         store.release_payloads(identity)
         store.release_payloads(identity)
         assert not list(directory.glob("result.T*.safetensors"))
-        assert not orphaned_read_pin.exists()
         assert torch.equal(load(sender.produce_item(0))["w"], torch.arange(6.0) + 4)
     finally:
         sender.release()
