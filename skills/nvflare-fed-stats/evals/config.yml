@@ -6,7 +6,7 @@ schema_version: 1
 harbor:
   pre_agent_setup:
     - >-
-      NVFL_BASE_VERSION=2.10.0 python3 -m pip install --no-input
+      NVFL_BASE_VERSION=2.10.0 python3 -m pip install --user --no-input
       "nvflare @ https://github.com/NVIDIA/NVFlare/archive/c39eb6d7b3265d8d364c0b1a165e25b0ace9794b.tar.gz"
       "numpy==2.4.6" "pandas==2.3.3" "Pillow==13.0.0"
-    - nvflare --version
+    - '"$(python3 -m site --user-base)/bin/nvflare" --version'
