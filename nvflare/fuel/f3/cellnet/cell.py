@@ -98,7 +98,7 @@ class Adapter:
         stream_req_id = headers.get(StreamHeaderKey.STREAM_REQ_ID, "")
         origin = headers.get(MessageHeaderKey.ORIGIN, None)
         result = future.result()
-        self.logger.debug(f"{stream_req_id=}: {headers=}, incoming data={result}")
+        self.logger.debug(f"{stream_req_id=}: {headers=}, incoming data type={type(result).__name__}")
         request = Message(headers, result)
         request.set_prop(MessagePropKey.ENDPOINT, future.receiving_endpoint)
         request.set_prop(MessagePropKey.CONNECTION, getattr(future, "receiving_connection", None))
