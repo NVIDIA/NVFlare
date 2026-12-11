@@ -25,7 +25,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.x509.oid import NameOID
 
-from nvflare.fuel.f3.drivers import aio_grpc_driver, grpc_driver
+from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3.drivers import aio_grpc_driver, grpc_driver, net_utils
 from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.grpc import utils as grpc_utils
@@ -287,6 +288,26 @@ def test_grpc_channel_is_unchanged_when_the_certificate_is_valid_for_the_host(si
         assert grpc_utils.probe_grpc_listener({}, [("grpc.keepalive_time_ms", 1)]) == (cert, None)
 
     assert probe.call_count == 1
+
+
+@pytest.mark.parametrize("aio", [False, True])
+def test_grpc_process_reports_that_the_host_check_is_off_when_its_certificates_are_valid(aio, monkeypatch):
+    # the notice is how an operator learns of the default: it must not wait for a certificate that fails
+    monkeypatch.setattr(net_utils, "_hostname_check_off_logged", False)
+    monkeypatch.setattr(CommConfigurator, "get_tls_verify_hostname", lambda self, default=False: False)
+    cert = _listener_cert(["localhost"])
+    with (
+        patch.object(net_utils, "log") as log,
+        patch.object(grpc_utils, "probe_grpc_peer_cert", return_value=cert),
+        patch.object(grpc_utils, "probe_grpc_peer_cert_aio", AsyncMock(return_value=cert)),
+    ):
+        for _ in range(2):
+            if aio:
+                assert asyncio.run(grpc_utils.probe_grpc_listener_aio({})) == (cert, None)
+            else:
+                assert grpc_utils.probe_grpc_listener({}) == (cert, None)
+
+    assert [call.args[0].split(":")[0] for call in log.info.call_args_list] == ["TLS hostname verification is off"]
 
 
 @pytest.mark.parametrize("mismatch", [HOSTNAME_MISMATCH, IP_ADDRESS_MISMATCH])

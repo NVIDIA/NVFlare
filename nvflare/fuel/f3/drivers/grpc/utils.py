@@ -369,9 +369,9 @@ def get_grpc_client_credentials(params: dict, peer_cert: bytes = None):
         )
 
 
-def _name_check_is_off(ex: ssl.SSLCertVerificationError) -> bool:
-    """Whether the probe failed only on the host name while the site has that check off."""
-    return ex.verify_code in _NAME_MISMATCH and not hostname_verification_enabled()
+def _only_the_name_failed(ex: ssl.SSLCertVerificationError) -> bool:
+    """Whether the probe found the certificate valid, but not for the name or address that was dialed."""
+    return ex.verify_code in _NAME_MISMATCH
 
 
 def _cert_host_name(peer_cert: bytes) -> str:
@@ -407,20 +407,23 @@ def probe_grpc_listener(params: dict, options=None, pending: PendingProbeSockets
     certificate itself carries, and the channel's check passes for any certificate the CA issued, as it does
     in the other drivers. With tls_verify_hostname true, such a certificate is rejected here.
     """
+    # read first, whatever the probe finds: a process reports once that the check is off
+    check_host = hostname_verification_enabled()
     try:
         return probe_grpc_peer_cert(params, options, pending), None
     except ssl.SSLCertVerificationError as ex:
-        if not _name_check_is_off(ex):
+        if check_host or not _only_the_name_failed(ex):
             raise
     peer_cert = probe_grpc_peer_cert(params, options, pending, check_hostname=False)
     return peer_cert, _cert_host_name(peer_cert)
 
 
 async def probe_grpc_listener_aio(params: dict, options=None) -> Tuple[bytes, Optional[str]]:
+    check_host = hostname_verification_enabled()
     try:
         return await probe_grpc_peer_cert_aio(params, options), None
     except ssl.SSLCertVerificationError as ex:
-        if not _name_check_is_off(ex):
+        if check_host or not _only_the_name_failed(ex):
             raise
     peer_cert = await probe_grpc_peer_cert_aio(params, options, check_hostname=False)
     return peer_cert, _cert_host_name(peer_cert)
