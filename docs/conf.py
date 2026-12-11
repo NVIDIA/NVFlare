@@ -126,6 +126,10 @@ extlinks = {"github_nvflare_link": (f"https://github.com/NVIDIA/NVFlare/tree/{bu
 
 # -- Options for HTML output -------------------------------------------------
 
+# Read the Docs supplies the canonical host, language, and version for this build.
+# Leave local builds without a production canonical URL.
+html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "")
+
 # The theme to use for HTML and HTML Help pages.  See the documentation for
 # a list of builtin themes.
 #

@@ -2,6 +2,13 @@
 Federated Learning for XGBoost
 ######################################
 
+.. deprecated:: 2.10
+
+   NVFlare's integration with custom XGBoost federated features is deprecated
+   as of NVFlare 2.10. This covers horizontal/vertical federated histogram
+   training and encryption plugins. Existing APIs remain available in 2.10.
+   Tree-based bagging/cyclic with standard XGBoost remains supported.
+
 Overview
 ========
 This guide demonstrates how to use NVIDIA FLARE (NVFlare) to train XGBoost models in a federated learning environment. It showcases multiple collaboration strategies with varying levels of security.

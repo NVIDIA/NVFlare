@@ -27,6 +27,20 @@ Verify with ``nvflare system version``. Leftover 2.9 peers are rejected before
 endpoint attachment and cannot replace a 2.10 connection. This procedure
 includes a server outage and does not resume running jobs across the upgrade.
 
+Python Version
+--------------
+
+FLARE 2.10 supports Python 3.11 through 3.15. Create new virtual environments and
+rebuild any FLARE container images that use Python 3.10 before upgrading.
+
+XGBoost Deprecation
+-------------------
+
+NVFlare's integration with custom XGBoost federated features is deprecated
+as of NVFlare 2.10. This covers horizontal/vertical federated histogram
+training and encryption plugins. Existing APIs remain available in 2.10.
+Tree-based bagging/cyclic with standard XGBoost remains supported.
+
 MLflow Tracking Backend by Study
 --------------------------------
 
@@ -64,6 +78,24 @@ environment. A configured backend controls its artifact destination.
 
 See :doc:`programming_guide/experiment_tracking/experiment_tracking_apis` for
 operator configuration and job-local storage rules.
+
+Kubernetes Job Cleanup Requirements
+-----------------------------------
+
+All jobs launched through ``ClientK8sJobLauncher`` or ``ServerK8sJobLauncher``
+now require kubelet ``PodReadyToStartContainers`` shutdown evidence. This
+applies to both client jobs (CJs) and server jobs (SJs), in resident job mode
+and task mode. The condition is enabled by default since Kubernetes 1.29;
+verify that the cluster reports it before upgrading. If it is missing or
+disabled, job completion remains unconfirmed and the parent retains cleanup
+ownership, resources and credentials while retrying bounded observations.
+
+Existing parent service accounts also need ``patch`` permission on ``pods``
+to release the job settlement finalizer. Upgrade the generated server Helm
+Role or grant the permission in the job namespace when managing RBAC
+separately. Finalizer-release warnings include the HTTP status and Pod identity;
+on ``HTTP 403``, check the parent's Pod patch grant. See :ref:`helm_chart` for
+deployment prerequisites.
 
 Weights & Biases Backend Approval
 ---------------------------------
@@ -137,6 +169,81 @@ Update any code that uses the removed rank context keys or message protocol.
 - ``CellChannel`` loses ``CLIENT_SUB_WORKER_COMMAND`` and
   ``MULTI_PROCESS_EXECUTOR``.
 - ``CellChannelTopic`` loses ``EXECUTE_RESULT`` and ``FIRE_EVENT``.
+
+Client API External-Process Shutdown
+------------------------------------
+
+Launched external-process ``CellClientAPI`` sessions now shut down when the
+main thread returns, before Python joins non-daemon worker threads. Scripts
+that call ``flare`` from worker threads should join those threads before main
+returns.
+
+.. _installed_package_export_migration:
+
+Installed Component Classes No Longer Copied into Jobs
+------------------------------------------------------
+
+Before 2.10, job export copied the source of every component class from outside
+NVFlare into the app's ``custom`` folder and followed that file's imports. For
+a class from an installed package this copied the library into the job. A
+recipe given ``model=torch.nn.Linear(2, 1)`` exported about 1,500 files from
+PyTorch and other installed packages.
+
+In 2.10, a component class from the Python standard library or
+``site-packages`` is written to the job configuration by class path, and
+nothing is copied. Classes defined in your project and packages installed in
+editable mode are packaged as before. So are scripts and files that you add to
+the job explicitly, wherever they are located. See
+:ref:`fed_job_component_source_packaging`.
+
+Check two things when you upgrade:
+
+- **Every site must have the package installed.** Export no longer copies an
+  installed package for a component class, so a package that is installed only
+  on the submitting machine does not reach the sites that way. Install it at
+  each site, or keep it as project source, for example with an editable
+  install.
+- **An app that held only installed-package classes is no longer BYOC.** The
+  copied files gave the app a ``custom`` folder, which made it BYOC at the
+  site that received it. Without them, the site checks the app's components
+  against its ``class_allow_list``.
+
+The second change affects a job with per-site apps and a library model, such
+as a recipe that uses ``set_per_site_config`` with
+``model=torch.nn.Linear(2, 1)``. The server app holds only the model, so in POC
+and production the server now rejects the job when it starts::
+
+    Component 'nvflare.app_opt.pt.file_model_persistor.PTFileModelPersistor' at config path ... is not in allow_list
+
+The same applies to a job whose training script is installed at the sites and
+is not bundled with the job. A job with one shared app that carries a local
+training script, a job whose model class is defined in your project, and
+simulator runs are not affected.
+
+To run an affected job, define the model in your own module. Export copies the
+module to the server app, which makes the app BYOC as before, and the submitter
+needs the BYOC right on the server:
+
+.. code-block:: python
+
+  # model.py
+  import torch.nn as nn
+
+
+  class Net(nn.Linear):
+      def __init__(self):
+          super().__init__(in_features=2, out_features=1)
+
+.. code-block:: python
+
+  from model import Net
+
+  recipe = FedAvgRecipe(model=Net(), train_script="train.py", min_clients=2)
+
+A site can instead add ``PTFileModelPersistor`` and the model class to its
+``class_allow_list``. ``PTFileModelPersistor`` is left out of the default list
+because it loads checkpoints with ``torch.load``; read
+:ref:`unsafe_component_detection` before allowing it.
 
 Upgrading from 2.7.2 to 2.8.0
 =============================

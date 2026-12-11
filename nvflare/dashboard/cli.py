@@ -215,12 +215,15 @@ def cloud(args):
         exe=True,
     )
     print(f"Dashboard launch script for cloud is written at {dest}.  Now running it.")
+    command = [dest]
     if args.vpc_id and args.subnet_id:
         option = [f"--vpc-id={args.vpc_id}", f"--subnet-id={args.subnet_id}"]
         print(f"Option of the script: {option}")
-        dest = [dest] + option
-    _ = subprocess.run(dest)
-    os.remove(dest)
+        command.extend(option)
+    try:
+        return subprocess.run(command).returncode
+    finally:
+        os.remove(dest)
 
 
 def has_no_arguments() -> bool:
@@ -285,7 +288,9 @@ def handle_dashboard(args):
     elif args.cloud:
         if args.cloud in supported_csp:
             _require_image(args)
-            cloud(args)
+            status = cloud(args)
+            if status:
+                raise SystemExit(status)
         else:
             print(
                 f"Currently --cloud support the following options: {support_csp_string}.  However, {args.cloud} is requested."

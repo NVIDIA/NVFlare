@@ -59,7 +59,7 @@ def _zip_job_with_meta(folder_name: str, meta: str) -> bytes:
 
 
 def _zip_minimal_job(
-    folder_name: str, meta: dict, server_config: dict, client_config=None, client_extension="json"
+    folder_name: str, meta: dict, server_config: dict, client_config=None, client_extension="json", app_member=None
 ) -> bytes:
     bio = io.BytesIO()
     with ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED) as z:
@@ -73,6 +73,8 @@ def _zip_minimal_job(
             f"{folder_name}/app/config/config_fed_client.{client_extension}",
             json.dumps(client_config if client_config is not None else {"format_version": 2, "executors": []}),
         )
+        if app_member is not None:
+            z.writestr(f"{folder_name}/app/{app_member}", "")
     return bio.getvalue()
 
 
@@ -365,6 +367,28 @@ class TestJobMetaValidator:
         assert valid
         assert error == ""
         assert FlowerConstant.FLOWER_PREDEPLOYED not in meta
+
+    @pytest.mark.parametrize(
+        "app_member, expected",
+        [
+            ("custom/", True),
+            ("custom/resources/labels.txt", True),
+            ("custom_resources/labels.txt", False),
+        ],
+    )
+    def test_derives_byoc_from_app_archive_members(self, app_member, expected):
+        job_name = "archive_job"
+        data = _zip_minimal_job(
+            job_name,
+            {"name": job_name, "deploy_map": {"app": ["@ALL"]}, "min_clients": 1},
+            {"format_version": 2, "workflows": []},
+            app_member=app_member,
+        )
+
+        valid, error, meta = self.validator.validate(job_name, data)
+
+        assert valid, error
+        assert (AppValidationKey.BYOC in meta) is expected
 
     def test_ignores_user_byoc_true_without_custom_folder(self):
         meta = """

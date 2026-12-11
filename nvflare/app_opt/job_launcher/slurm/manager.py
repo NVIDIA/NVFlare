@@ -59,6 +59,7 @@ from nvflare.private.fed.utils.job_cert_utils import stage_job_startup_dir
 _HEALTHY_MISSES = 5
 _ACCOUNTING_RETRY_INTERVAL = 6.0
 _CANCEL_FAST_POLL_WINDOW = 10.0
+_COMPLETION_OBSERVATION_TIMEOUT = 60.0
 _JOB_NAME_SITE_LENGTH = 32
 
 
@@ -384,6 +385,7 @@ class SlurmJobManager:
     def _poll_handle(self, handle: "SlurmJobHandle") -> int:
         self._require_initialized()
         with handle.operation_lock:
+            handle.last_observed_live = False
             if handle.terminal_result is not None:
                 return handle.terminal_result
             active = self.adapter.active_by_id(
@@ -400,6 +402,8 @@ class SlurmJobManager:
             handle.accounting_misses = 0
             if _is_terminal(record.state):
                 return self._poll_accounting(handle)
+            handle.last_live_observation = self._monotonic()
+            handle.last_observed_live = True
             if handle.cancel_requested:
                 self._cancel_handle_once(handle)
                 return JobReturnCode.UNKNOWN
@@ -469,6 +473,8 @@ class SlurmJobHandle(JobHandleSpec):
         self.pending_started_at = None
         self.accounting_last_query = float("-inf")
         self.accounting_misses = 0
+        self.last_live_observation = None
+        self.last_observed_live = False
 
     def _request_cancel(self, user_abort: bool = False) -> None:
         with self.condition:
@@ -491,6 +497,9 @@ class SlurmJobHandle(JobHandleSpec):
     def can_restart(self):
         return self.exit_confirmed and not self.cancel_requested
 
+    def last_observation_is_live(self) -> bool:
+        return self.last_observed_live and not self.cancel_requested and self.terminal_result is None
+
     def _terminate_for_heartbeat_cleanup(self):
         if self.terminal_result is None:
             self.manager._abort_handle(self, user_abort=False)
@@ -503,7 +512,15 @@ class SlurmJobHandle(JobHandleSpec):
             return JobReturnCode.UNKNOWN
 
     def wait(self):
+        # Yield after uncertainty/cancellation so parents can report and retry.
+        # An in-flight scheduler RPC still uses its configured bounded timeout.
+        deadline = self.manager._monotonic() + _COMPLETION_OBSERVATION_TIMEOUT
         while self.poll() == JobReturnCode.UNKNOWN:
+            if not self.cancel_requested and self.last_live_observation is not None:
+                deadline = max(deadline, self.last_live_observation + _COMPLETION_OBSERVATION_TIMEOUT)
+            remaining_observation = deadline - self.manager._monotonic()
+            if remaining_observation <= 0:
+                raise TimeoutError(f"Slurm job {self.job_id}: completion unconfirmed; retaining ownership")
             with self.condition:
                 if self.terminal_result is None:
                     # Observe cancellation promptly during the parent's default
@@ -513,5 +530,5 @@ class SlurmJobHandle(JobHandleSpec):
                         remaining = _CANCEL_FAST_POLL_WINDOW - (self.manager._monotonic() - self._cancel_requested_at)
                         if remaining > 0:
                             interval = min(interval, 1.0, remaining)
-                    self.condition.wait(timeout=interval)
+                    self.condition.wait(timeout=min(interval, remaining_observation))
         return None
