@@ -13,13 +13,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resolve the artifacts needed to validate an NVFLARE Hugging Face conversion.
+"""Resolve artifacts before validating the converted Trainer client and FedAvg job.
 
-The CLI checks local model or dataset paths and cached Hub repositories.
-With --allow-download, it can send the repository ID, type, and revision to
-the configured Hugging Face Hub. It never sends a Hub token, local source
-root, or cache directory. HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE each
-disable downloads and metadata lookups when enabled.
+Usage
+    python resolve_model_snapshot.py --source {local,hub} IDENTIFIER
+
+Arguments
+    Select a local path or a Hub repository ID explicitly. Relative local paths
+    require --source-root. Hub resolution is cache-only by default. After user
+    approval, --allow-download permits anonymous metadata requests and downloads
+    pinned to a full commit SHA. HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE each
+    block those requests when enabled. Hub requests exclude tokens and local paths.
+
+Output
+    JSON on stdout reports availability and the resolved local path when present.
+
+Exit codes
+    A completed lookup exits 0, including a missing local path or cache entry.
+    Argument errors and lookup failures exit nonzero.
 """
 
 from __future__ import annotations
@@ -160,7 +171,9 @@ def resolve_model_snapshot(
 
 
 def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False
+    )
     parser.add_argument("identifier", help="Local artifact path or Hugging Face Hub repository ID")
     parser.add_argument("--source", choices=("local", "hub"), required=True, help="Identifier source type")
     parser.add_argument(

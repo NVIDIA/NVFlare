@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Guide NVFLARE conversion of Hugging Face Transformers Trainer or TRL SFTTrainer training. Includes a flare.patch(trainer) client template, a server-model template, and a runnable FedAvg job for local simulation and export. A standalone model and dataset snapshot CLI defaults to local paths or cache. With user approval, it can query the Hub anonymously and cache commit-pinned snapshots. Use when the request names Hugging Face or preliminary source inspection identifies one Hugging Face owner. Excludes manual PyTorch, Lightning, inference, deployment, and experiments."
+description: "Use to adapt Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE. Follow the templates and validation steps. Hub downloads are anonymous, commit-pinned, and require user approval."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -47,7 +47,7 @@ user's purpose is to understand data distribution; handle conversion later as a 
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/resolve_model_snapshot.py` | Resolve model or dataset artifacts as local paths or Hub snapshots and emit JSON evidence. The Hub branch uses the local cache by default. | Identifier, required `--source`, and optional source-root, download, revision, cache, and repository-type flags. |
+| `scripts/resolve_model_snapshot.py` | Resolve the model or dataset artifacts needed to validate the converted job and emit JSON evidence. Hub lookups are cache-only unless the user authorizes a download. | Required identifier and `--source local` or `--source hub`. See the validation reference for source-root, download, revision, cache, and repository-type options. |
 
 Use `run_script()` only during the validation phase after loading `references/huggingface-validation.md`. For example:
 
