@@ -426,13 +426,24 @@ async def probe_grpc_listener_aio(params: dict, options=None) -> Tuple[bytes, Op
     return peer_cert, _cert_host_name(peer_cert)
 
 
+def _one_way_tls_checks_the_host(params: dict) -> bool:
+    """Whether a one-way TLS channel is left with gRPC's own check of the host it connects to.
+
+    It is when the site turns the host name check on. It also is when the channel trusts a custom CA,
+    whatever the site setting: such a CA may issue certificates outside the project, so the host name is
+    what tells the server's certificate from any other certificate of that CA.
+    """
+    return bool(params.get(DriverParams.CUSTOM_CA_CERT.value)) or hostname_verification_enabled()
+
+
 def probe_grpc_tls_name(params: dict, options=None, pending: PendingProbeSockets = None) -> Optional[str]:
     """One-way TLS: the name the channel has to check the listener certificate against, as probe_grpc_listener.
 
-    The drivers probe a one-way TLS listener only for this, and only while the host name check is off. If
-    the probe fails, the name is None and gRPC checks the host it connects to.
+    The drivers probe a one-way TLS listener only for this, and only while the host name check is off and
+    the channel trusts the project CA. If the probe fails, the name is None and gRPC checks the host it
+    connects to.
     """
-    if hostname_verification_enabled():
+    if _one_way_tls_checks_the_host(params):
         return None
     try:
         return probe_grpc_listener(params, options, pending)[1]
@@ -442,7 +453,7 @@ def probe_grpc_tls_name(params: dict, options=None, pending: PendingProbeSockets
 
 
 async def probe_grpc_tls_name_aio(params: dict, options=None) -> Optional[str]:
-    if hostname_verification_enabled():
+    if _one_way_tls_checks_the_host(params):
         return None
     try:
         return (await probe_grpc_listener_aio(params, options))[1]

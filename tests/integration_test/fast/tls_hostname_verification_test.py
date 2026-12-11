@@ -22,7 +22,9 @@ one that names the host.
 """
 
 import asyncio
+import socket
 import ssl
+import time
 from threading import Event
 from unittest.mock import MagicMock, patch
 
@@ -111,6 +113,21 @@ def pki(tmp_path):
     return _Pki(tmp_path)
 
 
+def _wait_until_listening(url: str, timeout: float = 10.0):
+    """A listener starts in the background: return once it accepts connections, so that a refused
+    connection is never mistaken for a refused certificate."""
+    params = parse_url(url)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            socket.create_connection((params["host"], int(params["port"])), timeout=1.0).close()
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 @pytest.fixture
 def start_listener(pki):
     """Start live TLS listeners at localhost, as a parent process opens for its job processes.
@@ -125,6 +142,7 @@ def start_listener(pki):
         owner.start()
         resources = {"host": "localhost", "connection_security": security}
         _, connect_url, _ = owner.start_listener(LISTENER_SCHEME[driver], resources)
+        _wait_until_listening(connect_url)
         return f"{driver}://{connect_url.split('://')[1]}"
 
     try:
@@ -257,6 +275,19 @@ def test_one_way_tls_grpc_site_option_rejects_a_certificate_without_the_host_nam
         cert_name = probe_grpc_tls_name(params)
         assert cert_name == asyncio.run(probe_grpc_tls_name_aio(params)) == "site-1"
         assert _grpc_call_status(params, cert_name) == grpc.StatusCode.UNIMPLEMENTED
+
+
+def test_one_way_tls_grpc_that_trusts_a_custom_ca_checks_the_host_name_whatever_the_site_option(start_listener, pki):
+    """A custom CA may issue certificates outside the project, so the host name is what identifies the server."""
+    credentials = {**pki.credentials("job"), "custom_ca_cert": str(pki.ca_path)}
+    unnamed = _grpc_params(start_listener("site-1", driver="grpcs", security="tls"), credentials, "tls")
+    named = start_listener("site-2", cert_host="localhost", driver="grpcs", security="tls")
+    with _site_option(False):
+        # the drivers give the channel no name, and gRPC rejects the certificate
+        assert probe_grpc_tls_name(unnamed) is None
+        assert asyncio.run(probe_grpc_tls_name_aio(unnamed)) is None
+        assert _grpc_call_status(unnamed) == grpc.StatusCode.UNAVAILABLE
+        assert _grpc_call_status(_grpc_params(named, credentials, "tls")) == grpc.StatusCode.UNIMPLEMENTED
 
 
 def test_grpc_with_the_check_off_still_verifies_the_ca(start_listener, pki, tmp_path_factory):

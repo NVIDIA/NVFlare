@@ -155,17 +155,20 @@ A TLS client always verifies that the server certificate was issued by the CA it
       "tls_verify_hostname": true
     }
 
-* Not set or `false` (default): no driver checks the host name, so a certificate that the CA issued to any party is accepted. The TCP and HTTP drivers behave as in earlier releases. The gRPC drivers refused a certificate that is not valid for the host in earlier releases, and now accept it.
+* Not set or `false` (default): no driver checks the host name, so a certificate that the CA issued to any party is accepted. The TCP and HTTP drivers behave as in earlier releases. The gRPC drivers refused a certificate that is not valid for the host in earlier releases, and now accept it, except on a connection that uses `custom_ca_cert` (see below).
 * `true`: every driver checks the host name. Every address that a site connects to must then be a name in the certificate of the listener at that address: its `default_host`, or an entry of `host_names`, which can be a wildcard. A connection to any other address is refused with a hostname mismatch.
 
 Provision and deploy certificates that carry the needed names before turning the check on.
 
-Set `tls_verify_hostname` to `true` when `custom_ca_cert` is a CA that also issues certificates outside the project, such as a public CA: the host name is then the only thing that tells the proxy's certificate from any other certificate of that CA.
+A CA given as `custom_ca_cert` may also issue certificates outside the project, as a public CA does. The host name is then the only thing that tells the proxy's certificate from any other certificate of that CA:
 
-gRPC always checks the server certificate against a name. While the check is off, a gRPC driver that finds the certificate not valid for the host checks it against a name the certificate carries instead:
+* The gRPC drivers always check the host name on a connection that uses `custom_ca_cert`, whatever this setting is, as in earlier releases.
+* The TCP and HTTP drivers check it only when this setting is `true`. Set it at a site that uses `custom_ca_cert` with those drivers.
+
+gRPC always checks the server certificate against a name. While the check is off, a gRPC driver that finds a certificate of the project CA not valid for the host checks it against a name the certificate carries instead:
 
 * The channel then sends that name, not the host name, as the TLS server name and the HTTP/2 authority. A proxy or load balancer that routes on either must know that name. A ``grpc.default_authority`` channel option is not used for such a connection.
-* To see whether the certificate is valid for the host, the driver opens a TLS connection to the server before each connection, and a second one when it is not valid. With mTLS the driver already opens the first. With one-way TLS it is new; if it cannot be made, the driver checks the host name as in earlier releases.
+* To see whether the certificate is valid for the host, the driver opens a TLS connection to the server before each connection, and a second one when it is not valid. With mTLS the driver already opens the first. With one-way TLS that trusts the project CA it is new; if it cannot be made, the driver checks the host name as in earlier releases.
 
 Connection Security and secure_train Flag
 -----------------------------------------
