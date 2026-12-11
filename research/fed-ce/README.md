@@ -48,6 +48,12 @@ example with task lifetime, each participating client site needs a Kubernetes
 or Slurm task launcher. Call `recipe.add_client_config({"execution_lifetime": "task"})`
 before exporting the recipe, then submit the exported job to the FL server.
 
+When building the task-lifetime recipe, pass a common absolute path visible
+inside every task worker as `--data-root`, such as `/mnt/fedce-data`. The
+recipe resolves the path on the build machine and embeds it in the exported
+job. Make each site's own `datalist_2D/<client-name>.json` and `dataset_2D/`
+available under that resolved path inside its workers.
+
 With task lifetime, the training program saves and restores the previous local
 model, minus-model score history, Adam optimizer, and random-number state through
 `flare.system_info()["task_checkpoint"]`. Custom FedCE training programs must
