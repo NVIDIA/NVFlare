@@ -2586,6 +2586,109 @@ def test_job_runner_run_survives_get_jobs_to_schedule_exception(tmp_path):
     runner.scheduler.schedule_job.assert_called_once()
 
 
+def test_job_runner_run_survives_deploy_failure_status_write_error(tmp_path):
+    from nvflare.apis.storage import StorageException
+    from nvflare.private.fed.server.server_state import HotState
+
+    runner = JobRunner(workspace_root=str(tmp_path))
+    runner.scheduler = MagicMock()
+    runner.log_error = MagicMock()
+    runner.log_info = MagicMock()
+    runner.log_debug = MagicMock()
+    runner._deploy_job = MagicMock(side_effect=RuntimeError("deploy boom"))
+    runner._cancel_pending_client_resources = MagicMock()
+    runner._fire_job_lifecycle_event = MagicMock()
+
+    ready_job = MagicMock()
+    ready_job.job_id = "job-1"
+    ready_job.meta = {JobMetaKey.STATUS: RunStatus.SUBMITTED}
+
+    job_manager = MagicMock()
+    job_manager.get_job.return_value = ready_job
+    job_manager.set_status.side_effect = StorageException("read-only filesystem")
+
+    tick = 0
+
+    def get_jobs(_fl_ctx):
+        nonlocal tick
+        tick += 1
+        if tick == 1:
+            return [ready_job]
+        runner.ask_to_stop = True
+        return []
+
+    job_manager.get_jobs_to_schedule.side_effect = get_jobs
+    runner.scheduler.schedule_job.side_effect = lambda job_candidates, **_: (
+        (job_candidates[0], {"site-1": MagicMock()}) if job_candidates else (None, {})
+    )
+
+    engine = MagicMock()
+    engine.get_component.return_value = job_manager
+    engine.server.server_state = HotState(host="localhost", port=8002, ssid="test")
+    engine.get_clients.return_value = [MagicMock()]
+
+    fl_ctx = MagicMock()
+    fl_ctx.get_engine.return_value = engine
+
+    with (
+        _patch_job_runner_sleep(None),
+        patch.object(runner, "_job_complete_process"),
+    ):
+        runner.run(fl_ctx)
+
+    assert tick == 2
+    assert "job-1" not in runner._starting_jobs
+    runner._fire_job_lifecycle_event.assert_called_once_with(EventType.JOB_ABORTED, "job-1", fl_ctx)
+    assert runner.log_error.call_count == 2
+
+
+def test_job_runner_run_survives_corrupt_meta_in_check_job_status(tmp_path):
+    from nvflare.private.fed.server.server_state import HotState
+
+    runner = JobRunner(workspace_root=str(tmp_path))
+    runner.scheduler = MagicMock()
+    runner.log_error = MagicMock()
+    runner.log_debug = MagicMock()
+
+    ready_job = MagicMock()
+    ready_job.job_id = "job-corrupt"
+
+    job_manager = MagicMock()
+    job_manager.get_job.side_effect = json.JSONDecodeError("Expecting value", "{bad", 1)
+
+    tick = 0
+
+    def get_jobs(_fl_ctx):
+        nonlocal tick
+        tick += 1
+        if tick == 1:
+            return [ready_job]
+        runner.ask_to_stop = True
+        return []
+
+    job_manager.get_jobs_to_schedule.side_effect = get_jobs
+    runner.scheduler.schedule_job.side_effect = lambda job_candidates, **_: (
+        (job_candidates[0], {"site-1": MagicMock()}) if job_candidates else (None, {})
+    )
+
+    engine = MagicMock()
+    engine.get_component.return_value = job_manager
+    engine.server.server_state = HotState(host="localhost", port=8002, ssid="test")
+    engine.get_clients.return_value = [MagicMock()]
+
+    fl_ctx = MagicMock()
+    fl_ctx.get_engine.return_value = engine
+
+    with (
+        _patch_job_runner_sleep(None),
+        patch.object(runner, "_job_complete_process"),
+    ):
+        runner.run(fl_ctx)
+
+    assert tick == 2
+    runner.log_error.assert_called_once()
+
+
 @pytest.mark.parametrize("failure_code", [ProcessExitCode.EXCEPTION, ProcessExitCode.INFRASTRUCTURE_ERROR])
 def test_accepted_startup_abort_survives_client_teardown_failure(failure_code):
     runner, ctx, engine, job, _ = _make_runner_inputs()
