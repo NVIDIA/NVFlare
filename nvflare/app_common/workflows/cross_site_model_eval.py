@@ -64,7 +64,7 @@ class CrossSiteModelEval(Controller):
 
         Args:
             task_check_period (float, optional): How often to check for new tasks or tasks being finished.
-                Defaults to 0.5.
+                Defaults to 0.2.
             cross_val_dir (str, optional): Path to cross site validation directory relative to run directory.
                 Defaults to "cross_site_val".
             submit_model_timeout (int, optional): Timeout of submit_model_task. Defaults to 600 secs.
