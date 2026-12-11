@@ -27,7 +27,7 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.job_def_manager import SimpleJobDefManager
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_def_manager_spec import JobDefManagerSpec
-from nvflare.apis.storage import OUTPUTS, RESOURCE_STATS, WORKSPACE, StorageException
+from nvflare.apis.storage import OUTPUTS, RESOURCE_STATS, WORKSPACE, StorageException, StorageSpec
 from nvflare.app_common.storages.filesystem_storage import FilesystemStorage
 from nvflare.private.fed.resource_stats import archive_reader, coordinator
 from nvflare.private.fed.resource_stats.archive_reader import read_job_resource_summary
@@ -181,6 +181,26 @@ def test_saved_report_reads_and_duplicate_retries(job_store, monkeypatch):
     clone = restarted.clone(job_id, {JobMetaKey.RESOURCE_GENERATION: "untrusted"}, ctx)
     assert JobMetaKey.RESOURCE_GENERATION not in clone
     assert restarted.get_resource_summary(clone[JobMetaKey.JOB_ID], ctx) is None
+
+
+def test_reports_work_without_authoritative_presence_check(job_store, monkeypatch):
+    manager, store, job_id, ctx = job_store
+    object_exists = store.object_exists
+    monkeypatch.setattr(FilesystemStorage, "object_exists", StorageSpec.object_exists)
+
+    manager.start_resource_run(job_id, "epoch", ["site-1"], ctx)
+    report = _report(job_id, "site-1")
+    assert manager.accept_resource_report(job_id, "epoch", "site-1", report, ctx) == "accepted"
+    assert coordinator.project_participant(manager.get_resource_summary(job_id, ctx), "site-1") == _participant_summary(
+        job_id
+    )
+
+    manager.delete(job_id, ctx)
+    with pytest.raises(StorageException, match="does not exist"):
+        manager.accept_resource_report(job_id, "epoch", "site-1", report, ctx)
+    monkeypatch.setattr(store, "list_components_of_object", lambda _: None)
+    assert manager.accept_resource_report(job_id, "epoch", "site-1", report, ctx) == "not_expected"
+    assert not object_exists(manager.job_uri(job_id))
 
 
 def test_wrong_generation_and_sender_cannot_write_report(job_store):

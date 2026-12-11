@@ -114,8 +114,17 @@ class ResourceReportStore:
             yield
 
     @staticmethod
+    def _job_is_missing(store: StorageSpec, uri):
+        try:
+            return not store.object_exists(uri)
+        except NotImplementedError:
+            # The required component operations handle absent objects.
+            return False
+
+    @staticmethod
     def _manifest(store: StorageSpec, uri, job_id):
-        if RESOURCE_STATS not in store.list_components_of_object(uri):
+        components = store.list_components_of_object(uri)
+        if components is None or RESOURCE_STATS not in components:
             return None
         data = store.get_data(uri, RESOURCE_STATS)
         if not isinstance(data, bytes) or len(data) > MAX_RESOURCE_SUMMARY_BYTES:
@@ -142,7 +151,7 @@ class ResourceReportStore:
         disabled = sorted(set(disabled_names) & (roster.keys() - {"server"}))
         summary_bytes = len(canonical_json_bytes(_summary(job_id, [_reserved_gap(*item) for item in roster.items()])))
         with self.guard(uri):
-            if not store.object_exists(uri):
+            if self._job_is_missing(store, uri):
                 raise StorageException("job is no longer retained")
             self._write_manifest(
                 store,
@@ -160,7 +169,7 @@ class ResourceReportStore:
 
     def accept(self, store: StorageSpec, uri, job_id, generation, name, resource_report):
         with self.guard(uri):
-            if not store.object_exists(uri):
+            if self._job_is_missing(store, uri):
                 return RESOURCE_REPORT_NOT_EXPECTED
             manifest = self._manifest(store, uri, job_id)
             if manifest is None or generation != manifest["generation"]:

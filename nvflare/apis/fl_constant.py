@@ -597,7 +597,7 @@ class ConfigVarName:
     # server: require prior positive job observation before reporting "missing job on client" as dead-job
     SYNC_CLIENT_JOBS_REQUIRE_PREVIOUS_REPORT = "sync_client_jobs_require_previous_report"
 
-    # Deprecated: no longer controls completion or resource-report collection.
+    # server: seconds to allow client cleanup after a successful server job before heartbeat cancellation
     CLIENT_OUTCOME_WAIT_TIMEOUT = "client_outcome_wait_timeout"
 
     # server: validity in days of the per-job certificates issued at job deploy
