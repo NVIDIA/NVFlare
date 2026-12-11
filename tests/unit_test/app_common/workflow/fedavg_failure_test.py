@@ -259,3 +259,25 @@ def _isolate_module_clocks(monkeypatch):
         monkeypatch,
         "nvflare.app_common.workflows.fedavg",
     )
+
+
+def test_simulator_broadcast_below_required_replies_keeps_model(monkeypatch):
+    model = FLModel(params={"a": 0.0, "b": 0.0})
+    controller = prepare_controller(monkeypatch, model)
+    controller.fl_ctx.set_prop(FLContextKey.SIMULATE_MODE, True)
+    save = Mock()
+    update = Mock()
+    monkeypatch.setattr(controller, "save_model", save)
+    monkeypatch.setattr(controller, "update_model", update)
+
+    def broadcast(task, **kwargs):
+        assert deliver(controller, task, {"a": 2.0, "b": 4.0}, "good")
+        task.completion_status = TaskCompletionStatus.CLIENT_DEAD
+
+    monkeypatch.setattr(controller, "broadcast", broadcast)
+    with pytest.raises(RuntimeError, match="response minimum unreachable"):
+        controller.run()
+
+    update.assert_not_called()
+    save.assert_not_called()
+    assert model.params == {"a": 0.0, "b": 0.0}

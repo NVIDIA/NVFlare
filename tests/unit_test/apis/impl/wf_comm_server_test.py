@@ -17,7 +17,7 @@ import inspect
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -27,6 +27,7 @@ from nvflare.apis.dxo import DXO, DataKind, from_file
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, ReservedKey, ReturnCode, TaskResultReceipt
 from nvflare.apis.fl_context import FLContextManager
+from nvflare.apis.impl import bcast_manager, wf_comm_server
 from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
 from nvflare.apis.impl.task_manager import TaskCheckStatus
 from nvflare.apis.impl.wf_comm_server import WFCommServer, _DeadClientStatus
@@ -38,6 +39,7 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
+from tests.timing_utils import ManualClock, isolate_time
 
 
 def _make_wf_comm(clients, dead_names, min_sites=1, required_sites=None):
@@ -804,3 +806,174 @@ def test_builtin_controllers_default_to_shared_task_check_period(module, class_n
     controller_class = getattr(importlib.import_module(module), class_name)
     default = inspect.signature(controller_class.__init__).parameters["task_check_period"].default
     assert default == DEFAULT_TASK_CHECK_PERIOD
+
+
+@pytest.mark.parametrize(
+    "minimum, failed_has_result, timeout, unreachable",
+    [
+        (2, False, 0, True),
+        (0, False, 0, True),
+        (1, False, 0, False),
+        (2, True, 0, False),
+        (3, True, 0, False),
+        (2, False, 60, False),
+    ],
+)
+def test_simulator_broadcast_quorum_counts_received_results(minimum, failed_has_result, timeout, unreachable):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    wf._simulate_mode = True
+    task = Task("train", Shareable(), timeout=timeout)
+    wf.broadcast(task, fl_ctx, min_responses=minimum)
+    if failed_has_result:
+        completed = ClientTask(clients[0], task)
+        completed.result_received_time = 1.0
+        task.client_tasks.append(completed)
+        wf._client_task_map[completed.id] = completed
+
+    wf._check_dead_clients()
+    wf.check_tasks()
+
+    assert wf.get_client_disconnect_time("site-1") is not None
+    assert task.completion_status == (TaskCompletionStatus.CLIENT_DEAD if unreachable else None)
+
+
+def test_simulator_monitor_retires_only_the_unreachable_broadcast(monkeypatch):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[], min_sites=1)
+    fl_ctx = wf._engine.new_context()
+    optional = Task("optional", Shareable(), task_done_cb=Mock())
+    required = Task("required", Shareable())
+    wf.broadcast(optional, fl_ctx, targets=["site-1"])
+    wf.broadcast(required, fl_ctx, targets=["site-2"])
+    wf._simulate_mode = True
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    clock = isolate_time(monkeypatch, wf_comm_server)
+    clock.sleep = lambda _: setattr(wf, "_all_done", True)
+    panic = Mock()
+    monkeypatch.setattr(wf, "system_panic", panic)
+
+    wf._monitor_tasks()
+
+    panic.assert_not_called()
+    assert optional.completion_status == TaskCompletionStatus.CLIENT_DEAD
+    optional.task_done_cb.assert_called_once_with(task=optional, fl_ctx=fl_ctx)
+    assert wf.get_num_standing_tasks() == 1
+    assert required.completion_status is None
+    name, task_id, data = wf.process_task_request(clients[1], fl_ctx)
+    assert name == required.name
+    reply = Shareable()
+    reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+    wf.process_submission(clients[1], name, task_id, reply, fl_ctx)
+    wf.check_tasks()
+    assert required.completion_status == TaskCompletionStatus.OK
+    assert wf.get_num_standing_tasks() == 0
+
+
+@pytest.mark.parametrize("dispatch", ["broadcast", "send", "relay"])
+def test_simulator_monitor_keeps_claimed_result_until_filtering_finishes(monkeypatch, dispatch):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[], min_sites=1)
+    fl_ctx = wf._engine.new_context()
+    wf._simulate_mode = True
+    task = Task("train", Shareable(), result_received_cb=Mock())
+    if dispatch == "broadcast":
+        wf.broadcast(task, fl_ctx, min_responses=2)
+        replying_clients = list(reversed(clients))
+    else:
+        getattr(wf, dispatch)(task, fl_ctx, targets=["site-1"])
+        replying_clients = clients[:1]
+
+    submissions = []
+    for client in replying_clients:
+        name, task_id, data = wf.process_task_request(client, fl_ctx)
+        assert name == task.name
+        reply = Shareable()
+        reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+        submissions.append((client, name, task_id, reply, fl_ctx))
+    filtering = submissions[-1]
+    for received in submissions[:-1]:
+        wf.process_submission(*received)
+    assert wf.claim_submission(*filtering)
+    assert task.last_client_task_map["site-1"].result_received_time is None
+
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    clock = isolate_time(monkeypatch, wf_comm_server)
+    clock.sleep = lambda _: setattr(wf, "_all_done", True)
+    panic = Mock()
+    monkeypatch.setattr(wf, "system_panic", panic)
+    wf._monitor_tasks()
+
+    panic.assert_not_called()
+    assert task.completion_status is None
+    assert task.result_received_cb.call_count == len(submissions) - 1
+    wf.process_submission(*filtering)
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+    assert task.result_received_cb.call_count == len(submissions)
+
+
+def test_simulator_abort_also_unblocks_late_task_without_an_abort_signal(monkeypatch):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[], min_sites=2)
+    fl_ctx = wf._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    wf._simulate_mode = True
+    clock = isolate_time(monkeypatch, wf_comm_server)
+    clock.sleep = Mock(side_effect=AssertionError("task waited after the simulator monitor stopped"))
+    monkeypatch.setattr(wf, "system_panic", Mock())
+    wf._monitor_tasks()
+
+    task = Task("train", Shareable())
+    wf.broadcast_and_wait(task, fl_ctx)
+
+    assert task.completion_status == TaskCompletionStatus.ABORTED
+    assert not task.is_standing
+    assert not wf._tasks
+
+
+@pytest.mark.parametrize("timeout", [0, 60])
+def test_simulator_broadcast_keeps_grace_period_after_reaching_quorum(monkeypatch, timeout):
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = wf._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    wf._simulate_mode = True
+    clock = ManualClock()
+    monkeypatch.setattr(wf_comm_server, "time", clock)
+    monkeypatch.setattr(bcast_manager, "time", clock)
+    task = Task("train", Shareable(), timeout=timeout)
+    wf.broadcast(task, fl_ctx, min_responses=1, wait_time_after_min_received=10)
+    completed = ClientTask(clients[1], task)
+    completed.result_received_time = clock.time()
+    task.client_tasks.append(completed)
+    wf._client_task_map[completed.id] = completed
+
+    wf._check_dead_clients()
+    wf.check_tasks()
+    assert task.completion_status is None
+
+    clock.advance(10)
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+
+
+def test_simulator_client_failure_survives_workflow_transition_and_delayed_activity():
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    first = _make_wf_comm(clients, dead_names=[])
+    fl_ctx = first._engine.new_context()
+    fl_ctx.set_prop(FLContextKey.SIMULATE_MODE, True)
+    fl_ctx.set_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset({"site-1"}))
+    second = WFCommServer()
+
+    for wf in (first, second):
+        with patch.object(wf._task_monitor, "start"):
+            wf.initialize_run(fl_ctx)
+        wf._check_dead_clients()
+        disconnected = wf.get_client_disconnect_time("site-1")
+        assert disconnected is not None
+        wf.client_is_active("site-1", "queued task check", fl_ctx)
+        wf._check_dead_clients()
+        assert wf.get_client_disconnect_time("site-1") == disconnected

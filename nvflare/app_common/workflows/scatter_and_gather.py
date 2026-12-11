@@ -15,8 +15,8 @@
 from threading import RLock
 
 from nvflare.apis.client import Client
-from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskOperatorKey
-from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskCompletionStatus, TaskOperatorKey
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
@@ -310,6 +310,9 @@ class ScatterAndGather(Controller):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
+                if self._abort_if_training_quorum_unreachable(train_task, fl_ctx):
+                    return
+
                 self.log_info(fl_ctx, "Start aggregation.")
                 aggr_result = self._aggregate_train_results(fl_ctx, abort_signal)
                 if self._check_abort_signal(fl_ctx, abort_signal):
@@ -529,6 +532,16 @@ class ScatterAndGather(Controller):
         self.fire_event(AppEventType.AFTER_CONTRIBUTION_ACCEPT, fl_ctx)
 
         return accepted
+
+    def _abort_if_training_quorum_unreachable(self, task: Task, fl_ctx: FLContext) -> bool:
+        if (
+            task.completion_status == TaskCompletionStatus.CLIENT_DEAD
+            and not task.timeout
+            and fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False)
+        ):
+            self.system_panic(f"Aborting job: response minimum unreachable for {task.name}", fl_ctx)
+            return True
+        return False
 
     def _check_abort_signal(self, fl_ctx, abort_signal: Signal):
         if self._phase == AppConstants.PHASE_FINISHED or (abort_signal and abort_signal.triggered):
