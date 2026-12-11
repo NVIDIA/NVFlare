@@ -63,10 +63,10 @@ Output is filtered to the configured statistics: a statistic absent from
 
 Dependency expansion: `stddev` and `var` are second-round statistics whose
 global values are computed around the global mean, which the server derives
-from sum and count. Selecting `stddev` or `var` therefore REQUIRES `count`,
-`sum`, and `mean` in `statistic_configs` as computational prerequisites —
-without them the second round silently produces no variance/stddev values.
-Expand the config automatically and state the expansion in the report.
+from sum and count. When selecting `stddev` or `var`, add `count`, `sum`, and
+`mean` to `statistic_configs` and state the expansion in the report. Verify all
+three keys before generating the job. If any are missing, stop and report the
+missing keys as prerequisites for the second round.
 
 - `histogram`: `"*"` sets the default for all features; a feature-name key
   overrides it. `bins` is the bin count; `range` is `[min, max]` for the
