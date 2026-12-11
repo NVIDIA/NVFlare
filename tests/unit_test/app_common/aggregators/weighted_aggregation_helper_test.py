@@ -823,5 +823,30 @@ class TestAggregationStats:
         assert stats[AggregationStatsKey.SKIPPED_KEYS] == 0
 
 
+@pytest.mark.parametrize(
+    "metadata", [object(), type("Metadata", (), {"shape": None})()], ids=["no-shape", "shape-none"]
+)
+def test_filter_skips_ref_like_value_without_usable_shape(metadata):
+    """A value with materialize() and get_metadata() but no usable shape is skipped as before, never loaded."""
+
+    class RefLike:
+        materialize_calls = 0
+
+        def get_metadata(self):
+            return metadata
+
+        def materialize(self):
+            RefLike.materialize_calls += 1
+            return 0.5
+
+    skipped = []
+    filtered = filter_aggregatable_metrics(
+        {"accuracy": RefLike(), "loss": 1.0}, warn_skipped=lambda key, type_name: skipped.append((key, type_name))
+    )
+    assert filtered == {"loss": 1.0}
+    assert skipped == [("accuracy", "RefLike")]
+    assert RefLike.materialize_calls == 0
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
