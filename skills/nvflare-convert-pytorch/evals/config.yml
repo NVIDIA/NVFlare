@@ -7,7 +7,7 @@ harbor:
   pre_agent_setup:
     - >-
       NVFL_BASE_VERSION=2.10.0 python -m pip install --no-input
-      "nvflare @ https://github.com/NVIDIA/NVFlare/archive/refs/heads/skills/security-description-fixes.tar.gz"
+      "nvflare @ https://github.com/NVIDIA/NVFlare/archive/refs/heads/main.tar.gz"
       "numpy==2.4.6"
     - python -m nvflare.cli --version
 
