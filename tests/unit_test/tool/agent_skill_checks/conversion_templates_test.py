@@ -88,28 +88,38 @@ def test_fedstats_tabular_client_rejects_csv_alias_excluded_by_inspection(tmp_pa
         client.load_data(context)
 
 
-def test_fedstats_tabular_client_requires_a_regular_csv_within_the_site(tmp_path):
+@pytest.mark.parametrize("link_root", [False, True], ids=["direct-root", "symlink-root"])
+def test_fedstats_tabular_client_requires_a_regular_csv_within_the_site(tmp_path, link_root):
     from nvflare.apis.fl_constant import ReservedKey
     from nvflare.apis.fl_context import FLContext
 
     module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
-    site = tmp_path / "site-1"
+    root = tmp_path / "dataset"
+    site = root / "site-1"
     nested = site / "nested"
     nested.mkdir(parents=True)
     (nested / "data.csv").write_text("value\n23\n", encoding="utf-8")
     (site / "directory.csv").mkdir()
+    if link_root:
+        mount = tmp_path / "mount"
+        try:
+            mount.symlink_to(root, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            pytest.skip(f"Symlink creation is unavailable: {error}")
+        root = mount
     context = FLContext()
     context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
 
-    data = module.TabularStatistics("nested/data.csv", str(tmp_path)).load_data(context)
+    data = module.TabularStatistics("nested/data.csv", str(root)).load_data(context)
     assert data["data"]["value"].tolist() == [23]
     with pytest.raises(ValueError, match="relative to"):
-        module.TabularStatistics("../site-1/nested/data.csv", str(tmp_path)).load_data(context)
+        module.TabularStatistics("../site-1/nested/data.csv", str(root)).load_data(context)
     with pytest.raises(FileNotFoundError, match="regular file"):
-        module.TabularStatistics("directory.csv", str(tmp_path)).load_data(context)
+        module.TabularStatistics("directory.csv", str(root)).load_data(context)
 
 
-def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatch):
+@pytest.mark.parametrize("link_root", [False, True], ids=["direct-root", "symlink-root"])
+def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatch, link_root):
     import numpy as np
 
     from nvflare.apis.fl_constant import ReservedKey
@@ -127,7 +137,10 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
     outside_image = outside / "outside.png"
     for path in (image, nested, outside_image):
         path.touch()
+    mount = tmp_path / "mount" if link_root else root
     try:
+        if link_root:
+            mount.symlink_to(root, target_is_directory=True)
         (site / "alias.png").symlink_to(image)
         (site / "outside.png").symlink_to(outside_image)
         (site / "outside-dir").symlink_to(outside, target_is_directory=True)
@@ -136,7 +149,7 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
 
     context = FLContext()
     context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
-    client = module.ImageIntensityStatistics(str(root))
+    client = module.ImageIntensityStatistics(str(mount))
     decoded = []
 
     def load_image(path):
@@ -144,7 +157,7 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
         return np.array([1], dtype=np.uint8)
 
     monkeypatch.setattr(client, "_load_image", load_image)
-    inspected = inspect_data(root)["dataset"]["sites"][0]["image_files"]
+    inspected = inspect_data(mount.resolve())["dataset"]["sites"][0]["image_files"]
     client.initialize(context)
     assert client.count("data", "intensity") == inspected == 2
     assert decoded == [image, nested]
