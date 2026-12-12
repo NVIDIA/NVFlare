@@ -18,7 +18,7 @@ from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskCompletionStatus, TaskOperatorKey
 from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.aggregator import Aggregator
@@ -56,7 +56,7 @@ class ScatterAndGather(Controller):
         train_timeout: int = 0,
         ignore_result_error: bool = None,
         allow_empty_global_weights: bool = False,
-        task_check_period: float = 0.5,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
         memory_gc_rounds: int = 1,
@@ -90,7 +90,7 @@ class ScatterAndGather(Controller):
             allow_empty_global_weights (bool, optional): whether to allow empty global weights. Some pipelines can have
                 empty global weights at first round, such that clients start training from scratch without any global info.
                 Defaults to False.
-            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.5.
+            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
             persist_every_n_rounds (int, optional): persist the global model every n rounds. Defaults to 1.
                 If n is 0 then no persist.
             snapshot_every_n_rounds (int, optional): persist the server state every n rounds. Defaults to 1.

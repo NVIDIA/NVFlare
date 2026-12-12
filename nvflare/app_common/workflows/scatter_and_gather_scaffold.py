@@ -19,7 +19,7 @@ import numpy as np
 
 from nvflare.apis.dxo import DXO, DataKind, from_shareable
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Task
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Task
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.model import model_learnable_to_dxo
 from nvflare.app_common.app_constant import AlgorithmConstants, AppConstants
@@ -41,7 +41,7 @@ class ScatterAndGatherScaffold(ScatterAndGather):
         train_task_name=AppConstants.TASK_TRAIN,
         train_timeout: int = 0,
         ignore_result_error: bool = None,
-        task_check_period: float = 0.5,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
     ):
@@ -69,7 +69,7 @@ class ScatterAndGatherScaffold(ScatterAndGather):
                 - None: Dynamic mode (default) - ignore errors if min_clients still reachable, panic otherwise.
                 - False: Strict mode - panic on any client error.
                 - True: Resilient mode - always ignore client errors.
-            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.5.
+            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
             persist_every_n_rounds (int, optional): persist the global model every n rounds. Defaults to 1.
                 If n is 0 then no persist.
             snapshot_every_n_rounds (int, optional): persist the server state every n rounds. Defaults to 1.

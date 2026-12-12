@@ -1560,7 +1560,7 @@ Server-side controller for hierarchical edge FL (edge/controllers/sage.py):
      - 1.0
      - Interval for children to send updates
    * - task_check_period
-     - 0.5
+     - 0.2
      - Interval for checking status of tasks
 
 HierarchicalUpdateGatherer (HUG) Executor
@@ -1607,7 +1607,7 @@ Edge task executor for leaf nodes (edge/executors/ete.py):
        num_rounds=5,
        assess_interval=0.5,
        update_interval=1.0,
-       task_check_period=0.5,
+       task_check_period=0.2,
    )
 
    # Client-side executor

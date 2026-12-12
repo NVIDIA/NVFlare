@@ -22,7 +22,7 @@ from nvflare.apis.controller_spec import ClientTask, Task
 from nvflare.apis.dxo import DXO, from_file, from_shareable, get_leaf_dxos
 from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.apis.workspace import Workspace
@@ -46,7 +46,7 @@ _MAX_RESULT_STORAGE_OBSERVATIONS = 64
 class CrossSiteModelEval(Controller):
     def __init__(
         self,
-        task_check_period=0.5,
+        task_check_period=DEFAULT_TASK_CHECK_PERIOD,
         cross_val_dir=AppConstants.CROSS_VAL_DIR,
         submit_model_timeout=600,
         validation_timeout: int = 6000,
@@ -64,7 +64,7 @@ class CrossSiteModelEval(Controller):
 
         Args:
             task_check_period (float, optional): How often to check for new tasks or tasks being finished.
-                Defaults to 0.5.
+                Defaults to 0.2.
             cross_val_dir (str, optional): Path to cross site validation directory relative to run directory.
                 Defaults to "cross_site_val".
             submit_model_timeout (int, optional): Timeout of submit_model_task. Defaults to 600 secs.
