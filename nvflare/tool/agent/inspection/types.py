@@ -37,6 +37,7 @@ class FileFacts:
     complete: bool = True
     is_job_py: bool = False
     owners: list[FactRecord] = field(default_factory=list)
+    single_invocation_owners: list[FactRecord] = field(default_factory=list)
     supporting: list[FactRecord] = field(default_factory=list)
     unresolved: list[FactRecord] = field(default_factory=list)
     local_imports: list[tuple[str | None, int, tuple[str, ...]]] = field(default_factory=list)
