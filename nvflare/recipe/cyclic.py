@@ -211,10 +211,7 @@ class CyclicRecipe(Recipe):
             )
 
         # Define the controller workflow and send to server
-        from nvflare.fuel.utils.validation_utils import (
-            check_non_negative_int,
-            check_non_negative_number,
-        )
+        from nvflare.fuel.utils.validation_utils import check_non_negative_int, check_non_negative_number
         from nvflare.recipe.utils import merge_config_overrides
 
         server_config = merge_config_overrides(
