@@ -30,6 +30,7 @@ from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import get_ssl_context
 from nvflare.fuel.f3.drivers.tcp_driver import TcpDriver
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
+from nvflare.fuel.f3.sfm.constants import HandshakeKeys
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 from nvflare.private.fed.client import fed_client_base, upgrade
 from nvflare.private.fed.client.fed_client_base import FederatedClientBase
@@ -258,6 +259,16 @@ def test_upgrade_probe_through_relay(monkeypatch, probe_credentials, security, u
     server_credentials[DriverParams.CONNECTION_SECURITY] = security
     relay = Communicator(Endpoint("relay-a", conn_props=server_credentials), CellIdentityResolver("relay-a"))
     connections = []
+    handshake_names = []
+    update_endpoint = relay.conn_manager.update_endpoint
+
+    def track_handshake(sfm_conn, data):
+        # The probe can close as soon as it receives READY, before attachment.
+        name = data[HandshakeKeys.ENDPOINT_NAME]
+        update_endpoint(sfm_conn, data)
+        handshake_names.append(name)
+
+    monkeypatch.setattr(relay.conn_manager, "update_endpoint", track_handshake)
     try:
         scheme = "atcp" if use_aio else "tcp"
         if security == ConnectionSecurity.MTLS:
@@ -303,11 +314,11 @@ def test_upgrade_probe_through_relay(monkeypatch, probe_credentials, security, u
             finally:
                 signal.trigger(True)
         wait_for(
-            lambda: relay.find_endpoint("relay-a.site-1.upgrade-probe"),
+            lambda: "relay-a.site-1.upgrade-probe" in handshake_names,
             timeout=5,
             message="relay did not see the probe",
         )
-        assert relay.find_endpoint("relay-a.site-1") is None
+        assert "relay-a.site-1" not in handshake_names
     finally:
         # Async listener teardown also needs writers already removed from the connection registry.
         for connection in connections:

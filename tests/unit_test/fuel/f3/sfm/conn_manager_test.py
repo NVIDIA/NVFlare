@@ -19,9 +19,12 @@ from unittest.mock import Mock
 import pytest
 
 from nvflare.fuel.f3.comm_error import CommError
+from nvflare.fuel.f3.connection import ConnState
+from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.sfm.conn_manager import ConnManager
+from nvflare.fuel.f3.sfm.constants import HandshakeKeys
 
 
 @pytest.mark.parametrize("binding", ["certificate", "connection"])
@@ -55,3 +58,90 @@ def test_pinned_reply_is_only_sent_to_the_authenticated_peer(binding):
     with pytest.raises(CommError, match="Authenticated peer changed"):
         manager.send_message(endpoint, 1, {}, b"reply", target_peer=peer)
     replacement.send_data.assert_not_called()
+
+
+def _register_connection(manager, name):
+    conn = Mock(connector=SimpleNamespace(mode=Mode.PASSIVE, params={}), state=ConnState.CONNECTED)
+    conn.name = name
+    conn.get_conn_properties.return_value = {}
+    manager.handle_new_connection(conn)
+    return manager.sfm_conns[name]
+
+
+def test_replacement_is_ready_before_evicted_transport_closes(monkeypatch):
+    manager = ConnManager(Endpoint("server"))
+    original = _register_connection(manager, "CN1")
+    manager.update_endpoint(original, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+    replacement = _register_connection(manager, "CN2")
+    notifications = []
+    route = original.sfm_endpoint
+    add_connection = route.add_connection
+
+    def check_attachment(link):
+        assert manager.lock.locked(), "attachment must share the teardown lock"
+        return add_connection(link)
+
+    def check_eviction():
+        assert replacement.sfm_endpoint is route
+        assert not manager.lock.locked()
+        assert not route.lock.locked()
+        assert manager.find_endpoint("site-1").state == EndpointState.READY
+        assert route.get_connection(0) is replacement
+
+    def check_notification(endpoint):
+        original.conn.close.assert_called_once_with()
+        notifications.append(endpoint.state)
+
+    monkeypatch.setattr(route, "add_connection", check_attachment)
+    original.conn.close.side_effect = check_eviction
+    monitor = Mock()
+    monitor.state_change.side_effect = check_notification
+    manager.add_endpoint_monitor(monitor)
+    manager.update_endpoint(replacement, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+    assert notifications == [EndpointState.READY]
+
+    manager.close_connection(original.conn)
+    assert manager.find_endpoint("site-1").state == EndpointState.READY
+    manager.close_connection(replacement.conn)
+    assert manager.find_endpoint("site-1").state == EndpointState.DISCONNECTED
+    assert notifications == [EndpointState.READY, EndpointState.DISCONNECTED]
+
+
+def test_closed_connection_does_not_replace_ready_endpoint():
+    manager = ConnManager(Endpoint("server"))
+    original = _register_connection(manager, "CN1")
+    manager.update_endpoint(original, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+    replacement = _register_connection(manager, "CN2")
+    replacement.conn.state = ConnState.CLOSED
+    manager.close_connection(replacement.conn)
+
+    manager.update_endpoint(replacement, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+
+    assert replacement.sfm_endpoint is None
+    assert manager.find_endpoint("site-1").state == EndpointState.READY
+    assert manager.get_connections("site-1") == [original]
+    original.conn.close.assert_not_called()
+
+
+def test_superseded_handshake_does_not_republish_endpoint():
+    manager = ConnManager(Endpoint("server"))
+    original = _register_connection(manager, "CN1")
+    manager.update_endpoint(original, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+    replacement = _register_connection(manager, "CN2")
+    latest = _register_connection(manager, "CN3")
+    notifications = []
+    monitor = Mock()
+    monitor.state_change.side_effect = lambda endpoint: notifications.append(endpoint.state)
+    manager.add_endpoint_monitor(monitor)
+
+    def complete_newer_handshake():
+        assert not manager.lock.locked()
+        assert not original.sfm_endpoint.lock.locked()
+        manager.update_endpoint(latest, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+        manager.close_connection(latest.conn)
+
+    original.conn.close.side_effect = complete_newer_handshake
+    manager.update_endpoint(replacement, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+
+    assert manager.find_endpoint("site-1").state == EndpointState.DISCONNECTED
+    assert notifications == [EndpointState.READY, EndpointState.DISCONNECTED]

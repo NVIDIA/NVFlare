@@ -347,6 +347,7 @@ def test_server_job_sends_requests_only_on_trusted_connections(replacement, rout
 
     manager = ConnManager.__new__(ConnManager)
     manager.local_endpoint = Endpoint(cell.get_fqcn())
+    manager.lock = threading.Lock()
     manager.sfm_endpoints = {}
     manager.monitors = []
     manager.identity_resolver = CellIdentityResolver(

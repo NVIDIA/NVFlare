@@ -34,19 +34,21 @@ class SfmEndpoint:
         self.lock = threading.Lock()
         self.connections: List[SfmConnection] = []
 
-    def add_connection(self, sfm_conn: SfmConnection):
+    def add_connection(self, sfm_conn: SfmConnection) -> List[SfmConnection]:
+        """Install the connection and return any evictions for the caller to close."""
 
+        evicted = []
         with self.lock:
             while len(self.connections) >= MAX_CONN_PER_ENDPOINT:
-                first_conn = self.connections[0]
-                first_conn.conn.close()
-                self.connections.pop(0)
+                first_conn = self.connections.pop(0)
+                evicted.append(first_conn)
                 log.info(
                     f"Connection {first_conn.get_name()} is evicted for {sfm_conn.get_name()} "
                     f"from endpoint {self.endpoint.name} for exceeding limit {MAX_CONN_PER_ENDPOINT}"
                 )
 
             self.connections.append(sfm_conn)
+        return evicted
 
     def remove_connection(self, sfm_conn: SfmConnection):
 
