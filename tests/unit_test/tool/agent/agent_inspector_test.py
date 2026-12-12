@@ -1061,6 +1061,43 @@ def test_earlier_function_invocation_can_replace_trainer(tmp_path, invocations):
     assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def run():\n"
+            "    for train in (False, True):\n"
+            "        from transformers import Trainer\n"
+            "        if train:\n"
+            "            Trainer(1, 1).train()\n"
+            "        else:\n"
+            "            transformers.Trainer = torch.nn.Linear\n"
+            "run()\n"
+        },
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def run(train):\n"
+            "    from transformers import Trainer\n"
+            "    if train:\n"
+            "        Trainer(1, 1).train()\n"
+            "    else:\n"
+            "        transformers.Trainer = torch.nn.Linear\n"
+            "run(False)\n",
+            "driver.py": "from train import run\nrun(True)\n",
+        },
+    ],
+    ids=["loop-inside-function", "sibling-caller"],
+)
+def test_trainer_construction_can_repeat_after_rebind(tmp_path, files):
+    write_project(tmp_path, files)
+
+    result = inspect_source(tmp_path)
+
+    assert result["ownership"]["state"] == "unresolved"
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
+
+
 def test_factory_qualified_constructor_write_in_caller_prevents_owner(tmp_path):
     write_project(
         tmp_path,
