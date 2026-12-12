@@ -119,10 +119,10 @@ Use `run_script()` only during the validation phase after loading `references/hu
    not use `parse_known_args()`.
 7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md` and `references/huggingface-validation.md`.
    Resolve required artifacts with the maintained resolver before the first preflight or import that loads them.
-   If resolution fails, report that validation step as blocked with the unresolved artifact and any partial artifacts.
-   Stop validation and keep the generated job as a draft. Resume the conversion only after resolving the required artifact.
-   Run local validation with the host's ordinary training permissions for script execution and workspace writes.
-   Follow the shared compile, construction, simulation, and terminal-evidence ladder.
+   If resolution fails, report that validation step as blocked, stop validation, and keep the generated files in the project as an unvalidated draft.
+   Give the user a handoff to save from the final report with absolute draft file paths, the job entry point, blocked check, unresolved artifact ID or path and revision if applicable, and partial artifacts.
+   When the user provides that handoff in a later session, reopen the draft and check it against current source. Resolve the required artifact, then restart validation at the compile check.
+   Follow the shared compile, construction, simulation, and terminal-evidence ladder with the host's ordinary training permissions for execution and workspace writes.
    Inspect export/package evidence only for an exported final target. For a local target, inspect materialized evidence after its run.
    Apply only the standard HF Trainer checks and stop at the first failed rung. Exercise the maintained assets directly.
    Do not inspect NVFLARE implementation source, improvise Recipe API probes, or write one-off AST programs to re-prove them.
