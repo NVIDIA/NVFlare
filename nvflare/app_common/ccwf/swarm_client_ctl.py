@@ -101,6 +101,7 @@ class Gatherer(FLComponent):
         self.min_resps_received_time = None
         self.lock = threading.Lock()
         self.closed = False
+        self.num_failed_results = 0
         self.perm_lock = threading.Lock()
         self.current_best_client = task_data.get_header(Constant.CLIENT)
         self.current_best_global_metric = task_data.get_header(Constant.METRIC)
@@ -219,6 +220,7 @@ class Gatherer(FLComponent):
         rc = result.get_return_code(ReturnCode.OK)
         if rc != ReturnCode.OK:
             self.log_error(fl_ctx, f"Bad result from {client_name} for round {result_round}: {rc}.")
+            self.num_failed_results += 1
             return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 
         fl_ctx.set_prop(AppConstants.CURRENT_ROUND, self.for_round, private=True, sticky=True)
@@ -714,7 +716,21 @@ class SwarmClientController(ClientSideController):
         # aggr_result could be just weight diffs, not full weights!
         # need to call shareable_to_learnable to get full weights.
         self.log_debug(fl_ctx, f"aggr result: {aggr_result}")
-        global_weights = self.shareable_generator.shareable_to_learnable(aggr_result, fl_ctx)
+        if aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+            if gatherer.num_failed_results:
+                self.log_error(
+                    fl_ctx,
+                    f"Aggregation failed: {gatherer.num_failed_results} failed result(s) and all remaining results reported 0 steps.",
+                )
+                self.update_status(action="aggregate", error=ReturnCode.EXECUTION_EXCEPTION)
+                return
+            global_weights = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL)
+            if not global_weights:
+                self.log_error(fl_ctx, "All results reported 0 steps and no global model is available.")
+                self.update_status(action="aggregate", error=ReturnCode.EXECUTION_EXCEPTION)
+                return
+        else:
+            global_weights = self.shareable_generator.shareable_to_learnable(aggr_result, fl_ctx)
         self.record_last_result(fl_ctx, gatherer.for_round, global_weights)
 
         # are we done with training?

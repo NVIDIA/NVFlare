@@ -67,4 +67,4 @@ class HEInTimeAccumulateWeightedAggregator(InTimeAccumulateWeightedAggregator):
                 encrypted_layers[k] = False
         dxo.set_meta_prop(MetaKey.PROCESSED_KEYS, encrypted_layers)
 
-        return dxo.to_shareable()
+        return dxo.update_shareable(shareable)

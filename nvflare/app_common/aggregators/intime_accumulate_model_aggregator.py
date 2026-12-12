@@ -254,13 +254,19 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             aggregated_dxo = self.dxo_aggregators[key].aggregate(fl_ctx)
             if key == self._single_dxo_key:  # return single DXO with aggregation results
                 self._publish_aggregation_stats(fl_ctx)
-                return aggregated_dxo.to_shareable()
+                shareable = aggregated_dxo.to_shareable()
+                if aggregated_dxo.get_meta_prop(AppConstants.ALL_ZERO_STEPS, False):
+                    shareable.set_header(AppConstants.ALL_ZERO_STEPS, True)
+                return shareable
             self.log_info(fl_ctx, f"Aggregated contributions matching key '{key}'.")
             result_dxo_dict.update({key: aggregated_dxo})
         # return collection of DXOs with aggregation results
         self._publish_aggregation_stats(fl_ctx)
         collection_dxo = DXO(data_kind=DataKind.COLLECTION, data=result_dxo_dict)
-        return collection_dxo.to_shareable()
+        shareable = collection_dxo.to_shareable()
+        if all(dxo.get_meta_prop(AppConstants.ALL_ZERO_STEPS, False) for dxo in result_dxo_dict.values()):
+            shareable.set_header(AppConstants.ALL_ZERO_STEPS, True)
+        return shareable
 
     def _publish_aggregation_stats(self, fl_ctx: FLContext):
         """Combine the per-DXO aggregation stats of this round and post them to the FLContext.

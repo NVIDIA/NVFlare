@@ -141,6 +141,7 @@ class WeightedAggregationHelper(object):
         self.key_contribution_counts = dict()
         self.skipped_keys = set()
         self.last_aggregation_stats = None
+        self.last_all_zero_weight = False
 
     def reset_stats(self):
         self.total = dict()
@@ -148,6 +149,7 @@ class WeightedAggregationHelper(object):
         self.history = list()
         self.key_contribution_counts = dict()
         self.skipped_keys = set()
+        self.zero_weight_count = 0
 
     @staticmethod
     def _is_pytorch_tensor(tensor):
@@ -206,6 +208,9 @@ class WeightedAggregationHelper(object):
         """
         with self.lock:
             self._validate_shapes(data, contributor_name, contribution_round)
+            if weight == 0:
+                self.zero_weight_count += 1
+                return
             for k, v in data.items():
                 if self.exclude_vars is not None and self.exclude_vars.search(k):
                     self.skipped_keys.add(k)
@@ -282,6 +287,7 @@ class WeightedAggregationHelper(object):
                     aggregated_dict[k] = v * (1.0 / self.counts[k])
 
             self.last_aggregation_stats = self._compute_aggregation_stats()
+            self.last_all_zero_weight = len(self.history) == 0 and self.zero_weight_count > 0
             self.reset_stats()
             return aggregated_dict
 

@@ -207,5 +207,7 @@ class DXOAggregator(FLComponent):
         if self.processed_algorithm is not None:
             dxo.set_meta_prop(MetaKey.PROCESSED_ALGORITHM, self.processed_algorithm)
             self.processed_algorithm = None
+        if self.aggregation_helper.last_all_zero_weight:
+            dxo.set_meta_prop(AppConstants.ALL_ZERO_STEPS, True)
 
         return dxo
