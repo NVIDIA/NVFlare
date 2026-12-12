@@ -13,11 +13,16 @@
 # limitations under the License.
 
 
+import ctypes
 import io
 import json
 import os
+import stat
+import struct
 import sys
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,21 +54,163 @@ def test_structured_write_preserves_existing_file_when_temporary_write_fails(
     config_path = tmp_path / file_name
     original = b"existing: valid\n"
     config_path.write_bytes(original)
-    original_write_bytes = Path.write_bytes
+    original_fdopen = os.fdopen
 
-    def fail_temporary_write(path, data):
-        if path.name.startswith(f".{file_name}.tmp-"):
-            original_write_bytes(path, b"partial")
-            raise OSError("simulated temporary write failure")
-        return original_write_bytes(path, data)
+    @contextmanager
+    def fail_temporary_write(fd, mode):
+        with original_fdopen(fd, mode) as stream:
 
-    monkeypatch.setattr(Path, "write_bytes", fail_temporary_write)
+            def write_partial(data):
+                stream.write(data[:1])
+                raise OSError("simulated temporary write failure")
+
+            yield SimpleNamespace(write=write_partial)
+
+    monkeypatch.setattr(runner.os, "fdopen", fail_temporary_write)
 
     with pytest.raises(OSError, match="simulated temporary write failure"):
         getattr(runner, writer_name)(config_path, replacement)
 
     assert config_path.read_bytes() == original
     assert not list(tmp_path.glob(f".{file_name}.tmp-*"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX file permissions")
+@pytest.mark.parametrize("mode", [0o600, 0o750])
+def test_rollback_restores_captured_permissions_and_contents(tmp_path, monkeypatch, mode):
+    runner = _load_runner()
+    path = tmp_path / "client.py"
+    path.write_bytes(b"original")
+    path.chmod(mode)
+    versions = runner.capture_file_versions([path])
+    path.chmod(0o644)
+    path.write_bytes(b"changed")
+    original_fdopen = os.fdopen
+    staged_modes = []
+
+    def inspect_staging_mode(fd, access):
+        staged_modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return original_fdopen(fd, access)
+
+    monkeypatch.setattr(runner.os, "fdopen", inspect_staging_mode)
+    runner.restore_file_versions(versions)
+
+    assert path.read_bytes() == b"original"
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    assert staged_modes and all(permissions & 0o077 == 0 for permissions in staged_modes)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" and not sys.platform.startswith("linux"), reason="requires POSIX ACLs")
+def test_copy_and_snapshot_preserve_source_with_extended_acl(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])
+
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_from_text.restype = ctypes.c_void_p
+        # A deny-read ACE for the standard nobody account, despite world-readable mode bits.
+        acl = libc.acl_from_text(b"!#acl 1\nuser:FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE:nobody:-2:deny:read\n")
+        assert acl
+        try:
+            assert libc.acl_set_file(os.fsencode(live), 0x100, ctypes.c_void_p(acl)) == 0
+        finally:
+            libc.acl_free(ctypes.c_void_p(acl))
+    else:
+        # Linux POSIX ACL xattr v2: owner rw, named UID 65534 denied, group r, mask r, other r.
+        entries = [(1, 6, -1), (2, 0, 65534), (4, 4, -1), (16, 4, -1), (32, 4, -1)]
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+        os.setxattr(live, "system.posix_acl_access", acl)
+
+    inode = live.stat().st_ino
+    with pytest.raises(ValueError, match="ACL"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="ACL"):
+        runner.capture_file_versions([live])
+    with pytest.raises(ValueError, match="ACL"):
+        runner.restore_file_versions(captured)
+    assert live.stat().st_ino == inode
+    assert live.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(sys.platform != "darwin" and not sys.platform.startswith("linux"), reason="requires file xattrs")
+def test_copy_and_rollback_preserve_live_file_with_extended_attribute(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])
+    live.write_bytes(b"operator edit")
+    inode = live.stat().st_ino
+
+    tag = b"label\0with binary data"
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        name = b"org.nvflare.test-tag"
+        assert libc.setxattr(os.fsencode(live), name, tag, len(tag), 0, 0) == 0
+    else:
+        name = b"user.nvflare_test_tag"
+        os.setxattr(live, name, tag)
+
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.restore_file_versions(captured)
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.copy_relative_file(tmp_path, draft, "client.py")
+    assert live.stat().st_ino == inode
+    assert live.read_bytes() == b"operator edit"
+    assert (draft / "client.py").read_bytes() == b"candidate"
+    if sys.platform == "darwin":
+        buffer = ctypes.create_string_buffer(len(tag))
+        assert libc.getxattr(os.fsencode(live), name, buffer, len(buffer), 0, 0) == len(tag)
+        assert buffer.raw == tag
+    else:
+        assert os.getxattr(live, name) == tag
+
+
+def test_source_hard_links_are_preserved_when_copy_is_rejected(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    alias = tmp_path / "alias.py"
+    os.link(live, alias)
+
+    with pytest.raises(ValueError, match="hard links"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="hard links"):
+        runner.capture_file_versions([live])
+    assert live.samefile(alias)
+    assert alias.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(not hasattr(os, "fchown"), reason="requires POSIX file ownership")
+def test_failed_group_restoration_preserves_live_file(tmp_path, monkeypatch):
+    runner = _load_runner()
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])[live]
+    captured = replace(captured, access=replace(captured.access, gid=captured.access.gid + 1))
+
+    def deny_chown(fd, uid, gid):
+        assert gid == captured.access.gid
+        raise PermissionError("group unavailable")
+
+    monkeypatch.setattr(runner.os, "fchown", deny_chown)
+    live.write_bytes(b"changed")
+    with pytest.raises(PermissionError, match="group unavailable"):
+        runner.restore_file_versions({live: captured})
+    assert live.read_bytes() == b"changed"
+    assert not list(tmp_path.glob(".client.py.tmp-*"))
 
 
 def test_candidate_args_respect_mutation_schema_bounds():
@@ -1641,6 +1788,78 @@ def test_run_job_uses_a_fresh_simulator_workspace_for_each_trial(tmp_path, monke
     assert all(not workspace.exists() for workspace in workspaces)
 
 
+@pytest.mark.parametrize("existing_link", [False, True], ids=["existing-directory", "symlink"])
+def test_retry_preserves_existing_run_and_writes_to_new_directory(tmp_path, monkeypatch, existing_link):
+    runner = _load_runner()
+    output_root = tmp_path / "runs"
+    output_root.mkdir()
+    previous = output_root / "candidate"
+    if existing_link:
+        target = tmp_path / "other-project"
+        target.mkdir()
+        previous.symlink_to(target, target_is_directory=True)
+    (previous / "simulation").mkdir(parents=True)
+    (previous / "simulation" / "keep.txt").write_text("unrelated")
+    (previous / "run.log").write_text("prior log")
+
+    def fake_run(python, arguments, **kwargs):
+        kwargs["log_path"].write_text("new log")
+        result = Path(kwargs["env"][runner.SIMULATOR_WORKSPACE_ROOT_ENV_VAR]) / "fixed-job"
+        result.mkdir()
+        (result / "metrics_summary.json").write_text('{"accuracy": 0.75}')
+        return _fake_python_result(python, arguments)
+
+    monkeypatch.setattr(runner, "run_python", fake_run)
+    record = runner.run_job(
+        runner.JobRun("candidate", [], "retry"),
+        python=sys.executable,
+        job=tmp_path / "job.py",
+        cwd=tmp_path,
+        help_text="",
+        fixed_args=[],
+        base_args=[],
+        output_root=output_root,
+        timeout=10,
+        simulator_no_progress_timeout=0,
+        metrics=["accuracy"],
+        config={"job": {"recipe_args": {"name": {"value": "fixed-job", "confidence": "high"}}}},
+    )
+
+    destination = Path(record.artifacts)
+    assert destination.parent.parent == output_root
+    assert destination.parent != previous
+    assert record.score == pytest.approx(0.75)
+    assert (destination.parent / "run.log").read_text() == "new log"
+    assert (previous / "run.log").read_text() == "prior log"
+    assert (previous / "simulation" / "keep.txt").read_text() == "unrelated"
+
+
+def test_copy_simulator_artifacts_limits_links_to_files_in_the_trial_result(tmp_path):
+    runner = _load_runner()
+    trial = tmp_path / "trial"
+    result = trial / "result"
+    result.mkdir(parents=True)
+    checkpoint = result / "model.pt"
+    checkpoint.write_bytes(b"checkpoint")
+    (result / "latest.pt").symlink_to(checkpoint.name)
+    destination = tmp_path / "first"
+    runner.copy_simulator_artifacts(result, destination, trial)
+    assert (destination / "latest.pt").read_bytes() == b"checkpoint"
+
+    private = tmp_path / "unrelated"
+    private.write_bytes(b"private")
+    (result / "foreign").symlink_to(private)
+    with pytest.raises(ValueError, match="simulator artifact link"):
+        runner.copy_simulator_artifacts(result, tmp_path / "second", trial)
+    assert not (tmp_path / "second" / "foreign").exists()
+    assert private.read_bytes() == b"private"
+
+    (trial / "redirect").symlink_to(destination, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside its trial workspace"):
+        runner.copy_simulator_artifacts(trial / "redirect", tmp_path / "third", trial)
+    assert not (tmp_path / "third").exists()
+
+
 def test_runner_state_routes_plateau_to_literature_checkpoint(tmp_path):
     runner = _load_runner()
     records = [
@@ -2254,6 +2473,62 @@ def test_code_candidate_keeps_improvement_and_restores_discard_without_git(tmp_p
     assert [record.status for record in records] == ["baseline", "keep", "discard"]
     assert records[1].changed_files == "client.py,new_algorithm.py"
     assert records[1].candidate_manifest.endswith("candidate_manifest.json")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX file permissions")
+def test_candidate_permission_only_drift_restores_live_permissions(tmp_path, monkeypatch):
+    runner = _load_runner()
+    job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    client.chmod(0o600)
+    assert runner.main(["prepare", str(job), "--name", "mode_drift", "--hypothesis", "try a new algorithm"]) == 0
+    candidate_dir = tmp_path / ".nvflare/autofl/candidates/mode_drift"
+    draft = candidate_dir / "source/client.py"
+    draft.write_text("ALGORITHM = 'changed'\n", encoding="utf-8")
+    draft.chmod(0o644)
+
+    def change_mode(run_def, **kwargs):
+        assert stat.S_IMODE(client.stat().st_mode) == 0o600
+        client.chmod(0o644)
+        return runner.RunRecord("candidate", run_def.name, 1.0, 0.1, "none", "", "python job.py", "artifacts")
+
+    monkeypatch.setattr(runner, "run_job", change_mode)
+    assert runner.main(["evaluate", str(job)]) == 0
+    manifest = runner.read_json(candidate_dir / "candidate_manifest.json")
+    assert manifest["status"] == "crash"
+    assert "client.py" in manifest["result"]["failure_reason"]
+    assert stat.S_IMODE(client.stat().st_mode) == 0o600
+    assert client.read_text() == "ALGORITHM = 'baseline'\n"
+
+
+def test_candidate_rollback_restores_siblings_and_preserves_unexpected_directory(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    baseline_job = job.read_bytes()
+    assert runner.main(["prepare", str(job), "--name", "collision", "--hypothesis", "try a new algorithm"]) == 0
+    candidate_dir = tmp_path / ".nvflare/autofl/candidates/collision"
+    (candidate_dir / "source/client.py").write_text("ALGORITHM = 'changed'\n", encoding="utf-8")
+    candidate_job = baseline_job + b"# candidate change\n"
+    (candidate_dir / "source/job.py").write_bytes(candidate_job)
+
+    def replace_file_with_directory(run_def, **kwargs):
+        assert job.read_bytes() == candidate_job
+        client.unlink()
+        client.mkdir()
+        (client / "notes.txt").write_text("unrelated notes")
+        (client / "new.py").write_text("unrelated code")
+        return runner.RunRecord("candidate", run_def.name, 1.0, 0.1, "none", "", "python job.py", "artifacts")
+
+    monkeypatch.setattr(runner, "run_job", replace_file_with_directory)
+    assert runner.main(["evaluate", str(job)]) == 2
+    error = capsys.readouterr().err
+    assert "unexpected directory" in error
+    assert str(client) in error
+    assert job.read_bytes() == baseline_job
+    assert (client / "notes.txt").read_text() == "unrelated notes"
+    assert (client / "new.py").read_text() == "unrelated code"
+    manifest = runner.read_json(candidate_dir / "candidate_manifest.json")
+    assert manifest["status"] == "prepared"
+    assert [record.status for record in runner.load_results(tmp_path / "results.tsv")] == ["baseline"]
 
 
 def test_candidate_runtime_source_drift_is_rejected_and_fully_restored(tmp_path, monkeypatch):
@@ -3366,7 +3641,7 @@ def test_resuming_legacy_minimization_campaign_requires_fresh_initialization(tmp
     assert runner.main(["initialize", str(job)]) == 2
     stderr = capsys.readouterr().err
     assert "native metric-direction provenance" in stderr
-    assert ".nvflare/autofl" in stderr
+    assert "Keep the existing .nvflare/autofl history" in stderr
     assert "fresh workspace" in stderr
 
     # The campaign never silently flips to maximization: no state was rewritten.
@@ -3438,6 +3713,161 @@ def test_native_minimization_campaign_resumes_and_reports_direction(tmp_path, mo
         runner.campaign_paths(raw_status_args, job),
     )
     assert refreshed["mode"] == "min"
+
+
+@pytest.mark.parametrize("collision", ["root-link", "ancestor-link", "existing-log", "log-link", "dangling-log"])
+def test_initialize_preserves_existing_import_outputs_before_writing_campaign(tmp_path, monkeypatch, capsys, collision):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job = workspace / "job.py"
+    job.write_text("print('job')\n")
+    outside = tmp_path / "other-project"
+    outside.mkdir()
+    sentinel = outside / "import.log"
+    sentinel.write_text("keep")
+    output = workspace / "autofl_runs"
+    options = []
+    if collision == "root-link":
+        output.symlink_to(outside, target_is_directory=True)
+    elif collision == "ancestor-link":
+        (workspace / "linked").symlink_to(outside, target_is_directory=True)
+        options = ["--output-root", "linked/runs"]
+    else:
+        output.mkdir()
+        log = output / "import.log"
+        if collision == "existing-log":
+            log.write_text("keep this local log")
+        else:
+            log.symlink_to(sentinel if collision == "log-link" else outside / "missing")
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    monkeypatch.setattr(runner, "run_job", lambda *args, **kwargs: pytest.fail("baseline started"))
+
+    assert runner.main(["initialize", str(job), *options]) == 2
+    expected_error = "symlink" if collision in {"root-link", "ancestor-link"} else "existing import.log"
+    assert expected_error in capsys.readouterr().err
+    assert sentinel.read_text() == "keep"
+    assert list(outside.iterdir()) == [sentinel]
+    assert not (workspace / ".nvflare").exists()
+    assert not (workspace / "autofl.yaml").exists()
+    if collision == "existing-log":
+        assert (output / "import.log").read_text() == "keep this local log"
+    if collision in {"log-link", "dangling-log"}:
+        assert (output / "import.log").is_symlink()
+
+
+@pytest.mark.parametrize("same_receipt", [True, False], ids=["same-import", "different-job"])
+def test_initialize_retries_after_snapshot_failure_only_with_its_own_receipt(
+    tmp_path, monkeypatch, capsys, same_receipt
+):
+    runner = _load_runner()
+    job = tmp_path / "job.py"
+    job.write_text("print('job')\n")
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+
+    def fail_snapshot(*args):
+        raise OSError("snapshot write interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "create_best_snapshot", fail_snapshot)
+        assert runner.main(["initialize", str(job)]) == 2
+    assert "snapshot write interrupted" in capsys.readouterr().err
+    metadata = tmp_path / runner.CAMPAIGN_METADATA_PATH
+    assert not metadata.exists()
+    receipt = tmp_path / "autofl_runs/import.log"
+    if not same_receipt:
+        content = json.loads(receipt.read_bytes())
+        content["job"] = str(tmp_path / "another.py")
+        receipt.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n")
+    before = receipt.read_bytes()
+    info = receipt.stat()
+
+    if same_receipt:
+        assert runner.main(["initialize", str(job)]) == 0
+        assert runner.read_json(metadata)["best_score"] == 0.5
+    else:
+        assert runner.main(["initialize", str(job)]) == 2
+        assert "existing import.log" in capsys.readouterr().err
+        assert not metadata.exists()
+    assert receipt.read_bytes() == before
+    assert receipt.stat().st_ino == info.st_ino
+    assert receipt.stat().st_mtime_ns == info.st_mtime_ns
+
+
+def test_initialize_revalidates_saved_external_output_root_before_writing(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job = workspace / "job.py"
+    job.write_text("print('job')\n")
+    external = tmp_path / "external"
+    root = external / "runs"
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+    assert runner.main(["initialize", str(job), "--output-root", str(root)]) == 0
+    assert (root / "import.log").is_file()
+    assert runner.main(["initialize", str(job)]) == 0
+
+    external.rename(tmp_path / "original")
+    outside = tmp_path / "other-project"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep")
+    external.symlink_to(outside, target_is_directory=True)
+    lock = workspace / runner.CAMPAIGN_LOCK_PATH
+    lock.write_text("prior lock contents")
+    metadata = workspace / runner.CAMPAIGN_METADATA_PATH
+    original = metadata.read_bytes()
+    assert runner.main(["initialize", str(job), "--max-candidates", "3"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert metadata.read_bytes() == original
+    assert lock.read_text() == "prior lock contents"
+    assert list(outside.iterdir()) == [sentinel]
+    assert sentinel.read_text() == "keep"
+
+
+def test_status_refreshes_local_state_with_a_linked_run_directory(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job, _, _ = _initialize_fake_campaign(runner, workspace, monkeypatch)
+    capsys.readouterr()
+    runs = workspace / "autofl_runs"
+    archived_runs = tmp_path / "archived-runs"
+    runs.rename(archived_runs)
+    runs.symlink_to(archived_runs, target_is_directory=True)
+    receipt = archived_runs / "import.log"
+    original_receipt = receipt.read_bytes()
+    state = workspace / ".nvflare/autofl/campaign_state.json"
+    state.unlink()
+
+    assert runner.main(["status", str(job)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["baseline_score"] == 0.5
+    assert runner.read_json(state)["baseline_score"] == 0.5
+    assert runner.main(["prepare", str(job), "--name", "trial", "--hypothesis", "edit"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert list(archived_runs.iterdir()) == [receipt]
+    assert receipt.read_bytes() == original_receipt
+
+
+def test_status_refuses_to_refresh_state_through_a_linked_directory(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    job, _, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    state_dir = tmp_path / "saved-state"
+    state_dir.mkdir()
+    (tmp_path / "state-link").symlink_to(state_dir, target_is_directory=True)
+    metadata_path = tmp_path / runner.CAMPAIGN_METADATA_PATH
+    metadata = runner.read_json(metadata_path)
+    metadata["settings"]["state"] = "state-link/state.json"
+    runner.write_json(metadata_path, metadata)
+    original = metadata_path.read_bytes()
+
+    assert runner.main(["status", str(job), "--max-candidates", "3"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert list(state_dir.iterdir()) == []
+    assert metadata_path.read_bytes() == original
 
 
 def test_initialize_revalidates_source_after_in_memory_admission(tmp_path, monkeypatch):
@@ -4198,7 +4628,8 @@ def test_legacy_campaign_without_mode_still_rejects_candidate_direction_change()
     with pytest.raises(ValueError, match="objective metric invariants: mode") as exc:
         runner.candidate_campaign_config(candidate, current, SimpleNamespace(metric="accuracy"), {})
 
-    assert "delete the campaign's .nvflare/autofl directory" in str(exc.value)
+    assert "Keep the existing .nvflare/autofl history" in str(exc.value)
+    assert "fresh workspace" in str(exc.value)
 
 
 def test_evaluate_resumes_legacy_max_campaign_without_job_key_metric(tmp_path, monkeypatch):

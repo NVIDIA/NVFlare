@@ -177,8 +177,30 @@ Missing plotting dependencies or an invalid existing PNG produce warnings and
 report. The invalid or failed plot artifact is preserved and is not embedded
 in Markdown.
 
-All relative helper path arguments, including `--plotter`, resolve from the
-campaign directory rather than the invoking shell's current working directory.
+Relative helper paths resolve from the campaign directory. The optional
+`--plotter` argument must identify the installed `nvflare-autofl` plotter.
+Custom Markdown, summary, and plot exports use `.md`, `.json`, and `.png`
+respectively. Each destination can be inside the campaign or in a separate
+export directory. Use the physical path to that directory. The helper rejects
+symbolic links in output paths except for the standard macOS `/tmp` and
+`/var` aliases. To refresh a custom PNG, use the same summary and plot paths
+as the previous report or the progress path recorded by the campaign runner.
+The runner's missing-Pillow placeholder can also be refreshed. To refresh an
+existing Markdown report or JSON summary, its recorded ledger, campaign state,
+and destination must match the current export. Use fresh filenames for a
+different campaign or if a previous summary exceeds the 16 MiB verification limit.
+New exports require a writable directory on a filesystem that supports hard
+links. The summary records the file identity and checksum of the exported PNG.
+Each refresh records both the existing and staged plots until it finishes, so
+an interrupted export can be retried with the same paths. If someone replaces
+the PNG, or a custom export has an older summary without a file receipt, choose
+a fresh plot filename. The campaign runner's own progress path can still be
+refreshed using its recorded settings. After copying or moving a campaign,
+the helper recognizes the runner plot and previous Markdown and JSON reports
+at their original positions within the copied directory. Use fresh destinations
+for exports that were stored outside that directory. If copying changed the
+file identity of a report-generated runner plot, the report can still display
+the copy when its checksum matches. Use a fresh plot filename to render it again.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
 plotter, campaign lock, candidate manifests, `job.py`, or files listed in
