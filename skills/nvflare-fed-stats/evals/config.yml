@@ -7,8 +7,7 @@ harbor:
   pre_agent_setup:
     - >-
       NVFL_BASE_VERSION=2.10.0 python -m pip install --no-input
-      --index-url https://artifactory.nvidia.com/artifactory/api/pypi/nv-shared-pypi/simple
-      "nvflare @ https://artifactory.nvidia.com/artifactory/github-remote/NVIDIA/NVFlare/archive/db21873e95187c1c76b60b72cee11caec5d182fa.tar.gz"
+      "nvflare @ https://github.com/NVIDIA/NVFlare/archive/694ee88ecc3a6715a4283d3309fe869437938ff9.tar.gz"
       "numpy==2.4.6" "pandas==2.3.3" "Pillow==13.0.0"
     - python -m nvflare.cli --version
 
