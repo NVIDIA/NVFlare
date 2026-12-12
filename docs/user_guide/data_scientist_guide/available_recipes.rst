@@ -110,10 +110,12 @@ Export recipes with task-scoped execution using ``--export`` or
 :doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>`.
 Local simulation uses job-scoped execution. Process and Docker CJs can use Slurm
 workers when Site IT enables the corresponding Slurm task profile.
-Client API recipes with task-scoped execution must use in-process script
-execution (``launch_external_process=False``). Attach execution and custom or
-legacy Learner executors require job-scoped execution, as do Collab, Flower,
-PSI, and edge recipes.
+Client API recipes support in-process scripts with task-scoped execution.
+Recipes that expose ``launch_once`` also support external trainers with
+``launch_external_process=True`` and ``launch_once=False``. You can also configure
+a per-task external trainer with ``ScriptRunner`` in a ``FedJob``. Attach execution,
+job-long external trainers, custom or legacy Learner executors, and Collab,
+Flower, PSI, and edge recipes require job-scoped execution.
 
 Application State And Evaluation
 --------------------------------
@@ -179,8 +181,8 @@ NVFlare can stage the unchanged result by linking its input file, without
 materializing the tensor or writing a second copy. If linking fails, the
 worker reads the original file and writes a new result file.
 
-This option requires a task-lifetime Client API executor with native PyTorch
-exchange on both ends and full-weight results. For PyTorch FedAvg, select
+This option requires a task-lifetime in-process Client API executor with native
+PyTorch exchange on both ends and full-weight results. For PyTorch FedAvg, select
 ``server_expected_format=ExchangeFormat.PYTORCH`` and keep
 ``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
 

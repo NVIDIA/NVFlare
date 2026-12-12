@@ -22,6 +22,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
@@ -29,15 +30,17 @@ import numpy as np
 import pytest
 
 from nvflare.apis.dxo import DXO, DataKind
-from nvflare.apis.fl_constant import FLContextKey, FLMetaKey, ReservedKey
+from nvflare.apis.fl_constant import FLContextKey, FLMetaKey, ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
 from nvflare.apis.utils.decomposers import flare_decomposers
+from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.decomposers import common_decomposers
 from nvflare.app_common.executors.client_api.backend_spec import ClientAPIBackendContext
 from nvflare.app_common.executors.client_api.external_process_backend import ExternalProcessBackend
 from nvflare.app_common.np.constants import NPConstants
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.client.config import ExchangeFormat
 from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.cellnet.cell import Cell
@@ -92,7 +95,10 @@ def _wait_for_listener(cell: Cell, timeout=10.0):
 
 
 @pytest.fixture
-def external_process_env(tmp_path, monkeypatch):
+def external_process_env(tmp_path, monkeypatch, request):
+    ddp = getattr(request, "param", None) == "ddp"
+    if ddp:
+        pytest.importorskip("torch")
     flare_decomposers.register()
     common_decomposers.register()
     # Keep the payload modest while guaranteeing enough pulls for the test to
@@ -150,10 +156,22 @@ def external_process_env(tmp_path, monkeypatch):
     fl_ctx.put(FLContextKey.CURRENT_JOB_ID, job_id, private=False, sticky=False)
     fl_ctx.put(FLContextKey.WORKSPACE_OBJECT, workspace, private=True, sticky=False)
 
+    command = [sys.executable, "-u", str(trainer_script)]
+    if ddp:
+        trainer_script = Path(__file__).resolve().parents[1] / "data" / "task_ddp" / "client.py"
+        command = [
+            sys.executable,
+            "-m",
+            "torch.distributed.run",
+            "--standalone",
+            "--local-addr=127.0.0.1",
+            "--nproc-per-node=2",
+            str(trainer_script),
+        ]
     context = ClientAPIBackendContext(
         executor=executor,
-        command=f"{sys.executable} -u {trainer_script}",
-        launch_once=False,
+        command=command,
+        launch_once=ddp,
         launch_timeout=PROCESS_STARTUP_TIMEOUT,
         heartbeat_interval=0.1,
         # These cases detect explicit abort and process death. A heartbeat
@@ -163,7 +181,7 @@ def external_process_env(tmp_path, monkeypatch):
         result_wait_timeout=10.0,
         shutdown_timeout=1.0,
         stop_grace_period=0.2,
-        params_exchange_format=ExchangeFormat.NUMPY,
+        params_exchange_format=ExchangeFormat.PYTORCH if ddp else ExchangeFormat.NUMPY,
         server_expected_format=ExchangeFormat.NUMPY,
     )
     backend = ExternalProcessBackend()
@@ -318,3 +336,24 @@ def test_real_trainer_death_interrupts_exact_accepted_result_download(external_p
     assert (env.run_dir / FLMetaKey.PROCESS_RC_FILE).read_text() == str(ProcessExitCode.EXCEPTION)
 
     env.backend.finalize(env.fl_ctx)
+
+
+@pytest.mark.parametrize("external_process_env", ["ddp"], indirect=True)
+def test_job_scoped_torchrun_uses_the_same_ddp_client(external_process_env):
+    env = external_process_env
+    results = []
+    for index, weight in enumerate((1.0, 4.0), start=1):
+        data = FLModelUtils.to_shareable(FLModel(params={"weight": np.array([[weight]], dtype=np.float32)}))
+        data.set_header(AppConstants.CURRENT_ROUND, index)
+        data.set_header(FOBSContextKey.RECEIVER_IDS, [env.site.get_fqcn()])
+        result = env.backend.execute("train", data, env.fl_ctx, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        result = materialize_lazy_download_refs(result, env.site)
+        results.append(FLModelUtils.from_shareable(result))
+    first, second = results
+    assert len(first.metrics["ranks"]) == 2
+    assert first.metrics["ranks"] == second.metrics["ranks"]
+    assert first.metrics["before"] == 1.0 and second.metrics["before"] == 4.0
+    assert first.metrics["lr"] == 0.1 and second.metrics["lr"] == 0.05
+    np.testing.assert_allclose(first.params["weight"], [[0.5]])
+    np.testing.assert_allclose(second.params["weight"], [[2.775]])

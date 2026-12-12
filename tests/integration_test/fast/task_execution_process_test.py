@@ -53,6 +53,33 @@ from tests.timing_utils import PROCESS_STARTUP_TIMEOUT, WAIT_TIMEOUT, ThreadGrou
 native_task = _native_task
 
 
+def test_direct_python_task_preserves_diff_metadata_and_arguments(native_task):
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+
+    _, custom, context, policy = native_task
+    adapter, data = _adapter(
+        custom,
+        context,
+        policy,
+        execution_mode="external_process",
+        task_script_path=None,
+        command=[sys.executable, "-u", "custom/train.py", "--label", "two words", "${secret:TASK_TEST_SECRET}"],
+        launch_once=False,
+        params_transfer_type="DIFF",
+    )
+    try:
+        result = adapter.execute("train", data, context, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        assert result.get_header(AppConstants.CURRENT_ROUND) == 3
+        np.testing.assert_array_equal(from_shareable(result).data["w"], [1, 1])
+        metrics = FLModelUtils.from_shareable(result).metrics
+        assert metrics["argv"] == ["--label", "two words", "local-placeholder"]
+        assert (metrics["site"], metrics["job"]) == ("site-1", "job-1")
+        assert context.get_engine().fire_event.call_count == 2
+    finally:
+        adapter.handle_event(EventType.END_RUN, context)
+
+
 def test_parent_owned_result_and_checkpoint_survive_unconfirmed_cleanup(native_task, monkeypatch, caplog):
     from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 

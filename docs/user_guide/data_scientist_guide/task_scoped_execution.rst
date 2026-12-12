@@ -56,8 +56,12 @@ Researcher opts in to task-scoped execution
 
 1. Check :ref:`recipe_execution_lifetime` for supported recipes. Task workers
    support ``ClientAPIExecutor``, ``StatisticsExecutor``, and ``NPTrainer``.
-   Client API scripts must use in-process execution
-   (``launch_external_process=False`` when constructing a recipe).
+   Client API scripts can run in process or as one external trainer per task.
+   For a recipe that exposes ``launch_once``, set ``launch_external_process=True``
+   and ``launch_once=False`` to use an external trainer. A ``FedJob`` can configure
+   the same options through ``ScriptRunner``. External trainers support single-node
+   PyTorch DDP with ``torchrun``. Request GPUs in the worker's compute requirements
+   and use rank 0 to receive the assignment and send the result.
 2. For an existing recipe, select task-scoped execution before exporting.
 
    .. code-block:: python

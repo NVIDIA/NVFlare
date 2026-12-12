@@ -69,9 +69,9 @@ def test_invalid_lifetime_is_rejected(recipe_class):
 
 
 @pytest.mark.parametrize("recipe_class", RECIPE_CLASSES)
-def test_external_task_launch_still_rejected(tmp_path, recipe_class):
+def test_job_long_external_trainer_is_rejected_for_task_lifetime(tmp_path, recipe_class):
     recipe = _recipe(recipe_class, execution_lifetime="task", launch_external_process=True)
-    with pytest.raises(ValueError, match="requires in_process"):
+    with pytest.raises(ValueError, match="requires launch_once=False"):
         recipe.export(str(tmp_path))
 
 
