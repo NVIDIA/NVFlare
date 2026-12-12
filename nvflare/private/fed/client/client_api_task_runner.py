@@ -22,6 +22,7 @@ import signal
 import subprocess
 import threading
 import time
+from concurrent.futures import Future
 from functools import partial
 
 from nvflare.apis.dxo import DataKind, from_shareable
@@ -207,7 +208,8 @@ def bind_client_task_context(fl_ctx, identity, store, log, codecs=()):
 
     def on_log(message):
         message["tag"] = message.pop("key")
-        capture_analytics(create_analytic_dxo(**message))
+        # The external runner reports delivery failures on its supervising thread.
+        log(create_analytic_dxo(**message).to_shareable())
 
     def save_result(shareable):
         with fl_ctx.get_engine().operation():
@@ -339,6 +341,9 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
         # Native launchers own cancellation of the enclosing allocation/Pod.
         # When the worker receives TERM, also unwind its local trainer group.
         termination_requested = False
+        stop_analytics = threading.Event()
+        trainer_finalized = threading.Event()
+        analytics_done = Future()
 
         def request_termination(_signum, _frame):
             nonlocal termination_requested
@@ -349,6 +354,22 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                 raise RuntimeError("external task trainer assignment was aborted")
             if termination_requested:
                 raise TaskTrainerTerminationRequested("external task trainer was cancelled")
+
+        def analytics_stopped():
+            return stop_analytics.is_set() or termination_requested or abort_signal.triggered
+
+        def forward_analytics():
+            try:
+                self._forward_analytics(analytics_stopped, trainer_finalized)
+            except BaseException as error:
+                analytics_done.set_exception(error)
+            else:
+                analytics_done.set_result(None)
+
+        def check_active():
+            check_cancelled()
+            if analytics_done.done():
+                analytics_done.result()
 
         handlers = {}
         trainer = TrainerProcess()
@@ -364,7 +385,12 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                 trainer.process, trainer.pgid = process, process.pid
                 log_thread = threading.Thread(target=log_subprocess_output, args=(process, self.logger), daemon=True)
                 log_thread.start()
-                self._wait_for_trainer(trainer, check_cancelled)
+                analytics_thread = threading.Thread(target=forward_analytics, name="task-analytics", daemon=True)
+                analytics_thread.start()
+                self._wait_for_trainer(trainer, check_active)
+            except BaseException:
+                stop_analytics.set()
+                raise
             finally:
                 if trainer.process is not None:
                     self._terminate_process_tree(trainer, self._context.stop_grace_period)
@@ -372,26 +398,41 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                     log_thread.join(timeout=2.0)
                     if not log_thread.is_alive():
                         trainer.process.stdout.close()
-            check_cancelled()
+            check_active()
             if self._process_group_alive(trainer):
                 raise RuntimeError("external task trainer group did not exit after cleanup")
             result = read_trainer_result(self._store, self._identity)
             # Bound the remaining worker work with its execution deadline.
             _mark_progress(self._store, self._identity, "script_finalized.json")
-            drain_trainer_analytics(self._store, self._identity, self._on_log, check_cancelled)
-            check_cancelled()
+            trainer_finalized.set()
+            while not analytics_done.done():
+                check_cancelled()
+                analytics_thread.join(timeout=0.1)
+            check_active()
             return result
         finally:
+            # An in-flight request may still be waiting for its bounded Cell
+            # reply on failure. Stop queued sends and let worker teardown close the session.
+            stop_analytics.set()
+            trainer_finalized.set()
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)
 
-    def _wait_for_trainer(self, trainer, check_cancelled):
+    def _forward_analytics(self, stopped, trainer_finalized):
+        while not trainer_finalized.is_set() and not stopped():
+            if not drain_trainer_analytics(self._store, self._identity, self._on_log, stopped):
+                trainer_finalized.wait(0.1)
+        if not stopped():
+            # Snapshot the queue again after the producer group has exited.
+            drain_trainer_analytics(self._store, self._identity, self._on_log, stopped)
+
+    def _wait_for_trainer(self, trainer, check_active):
         deadline = None
         if self._context.launch_timeout is not None:
             deadline = time.monotonic() + self._context.launch_timeout
         exit_deadline = None
         while True:
-            check_cancelled()
+            check_active()
             return_code = trainer.process.poll()
             if return_code is not None:
                 if return_code:
@@ -411,6 +452,4 @@ class _ExternalClientAPITaskRunner(TrainerProcessGroup):
                     deadline = None
                 elif time.monotonic() >= deadline:
                     raise TimeoutError("external task trainer did not initialize before launch_timeout")
-            # A metric waits for a Client Job reply. Poll the trainer between requests.
-            if not drain_trainer_analytics(self._store, self._identity, self._on_log, check_cancelled, max_records=1):
-                time.sleep(0.1)
+            time.sleep(0.1)

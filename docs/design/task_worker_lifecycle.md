@@ -279,9 +279,10 @@ settlement steps. Job-long trainers can keep the same state in memory.
 
 Metrics flow to the CJ over the [worker Cell session](task_worker_cellnet_session.md).
 An external trainer writes metrics to individual attempt-local files that the
-worker forwards and removes during the run. The worker checks for cancellation
-between metric requests, including when it flushes the remaining files after
-the trainer group exits. The script finalization deadline ends once the group
+worker forwards and removes during the run. A separate thread forwards the
+metrics so an in-flight acknowledgement cannot delay trainer exit detection.
+It stops issuing requests on cancellation and flushes the queue on successful
+trainer exit. The script finalization deadline ends once the group
 exits successfully and the worker validates the staged result record. A configured
 worker deadline applies to the final metrics flush and result publication.
 An in-flight metric request can wait up to 30 seconds for the CJ to acknowledge

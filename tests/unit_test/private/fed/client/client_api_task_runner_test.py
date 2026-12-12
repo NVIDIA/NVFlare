@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import signal
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -26,7 +27,7 @@ from nvflare.fuel.utils import fobs
 from nvflare.private.fed.client import client_api_task_runner as task_runner
 from nvflare.private.fed.task_worker.artifacts import FileTaskArtifactStore
 from nvflare.private.fed.task_worker.protocol import TaskAttemptIdentity, TaskTrainerTerminationRequested
-from tests.timing_utils import ManualClock
+from tests.timing_utils import ManualClock, ThreadGroup, join_thread, wait_for
 
 
 @pytest.fixture
@@ -51,13 +52,23 @@ def external_trainer(monkeypatch, tmp_path):
     log_thread = Mock()
     log_thread.is_alive.return_value = False
     current_thread = object()
+    analytics_threads = []
+
+    def make_thread(target, **kwargs):
+        if target is task_runner.log_subprocess_output:
+            return log_thread
+        thread = threading.Thread(target=target, **kwargs)
+        analytics_threads.append(thread)
+        return thread
+
     monkeypatch.setattr(
         task_runner,
         "threading",
         SimpleNamespace(
             current_thread=lambda: current_thread,
             main_thread=lambda: current_thread,
-            Thread=Mock(return_value=log_thread),
+            Event=threading.Event,
+            Thread=make_thread,
         ),
     )
     handlers = Mock()
@@ -74,7 +85,7 @@ def external_trainer(monkeypatch, tmp_path):
     terminate = Mock()
     monkeypatch.setattr(runner, "_process_group_alive", group_alive)
     monkeypatch.setattr(runner, "_terminate_process_tree", terminate)
-    return SimpleNamespace(
+    yield SimpleNamespace(
         run=lambda abort=None: runner._run_trainer(["python", "client.py"], "/job/app", {}, abort or Signal()),
         store=store,
         identity=identity,
@@ -87,6 +98,9 @@ def external_trainer(monkeypatch, tmp_path):
         on_log=on_log,
         handlers=handlers,
     )
+    for thread in analytics_threads:
+        if thread.ident is not None:
+            join_thread(thread)
 
 
 @pytest.mark.parametrize(
@@ -135,78 +149,104 @@ def staged_result(external_trainer):
     return task_api._write_trainer_result(external_trainer.store, external_trainer.identity, Shareable({"value": 2}))
 
 
-@pytest.mark.parametrize("trainer_running", [True, False])
-def test_sigterm_during_analytics_skips_remaining_requests(
-    external_trainer, queued_metrics, staged_result, trainer_running
-):
+@pytest.mark.parametrize("cause", ["sigterm_while_running", "sigterm_while_flushing", "rank_failure"])
+def test_blocked_analytics_does_not_delay_trainer_cleanup(external_trainer, queued_metrics, staged_result, cause):
     trainer = external_trainer
-    if not trainer_running:
+    flushing = cause == "sigterm_while_flushing"
+    if flushing:
         trainer.process.poll.return_value = 0
         trainer.group_alive.return_value = False
+    metric_started, release_ack, poll_again, task_returned = (threading.Event() for _ in range(4))
+    trainer.clock.sleep.side_effect = poll_again.wait
 
-    def cancel_on_first_request(metric):
+    def hold_first_ack(metric):
         assert metric == 0
-        assert trainer.terminate.called is not trainer_running
-        assert trainer.handlers.call_count == 2  # Worker cancellation handlers still installed.
-        sigterm_handler = trainer.handlers.call_args_list[0].args[1]
-        sigterm_handler(signal.SIGTERM, None)
+        metric_started.set()
+        release_ack.wait()
 
-    trainer.on_log.side_effect = cancel_on_first_request
+    def run():
+        if cause == "rank_failure":
+            error_type, message = RuntimeError, r"trainer group failed \(exit code 3\)"
+        else:
+            error_type, message = TaskTrainerTerminationRequested, "external task trainer was cancelled"
+        with pytest.raises(error_type, match=message) as raised:
+            trainer.run()
+        assert type(raised.value) is error_type
+        task_returned.set()
 
-    with pytest.raises(TaskTrainerTerminationRequested, match="external task trainer was cancelled"):
-        trainer.run()
+    trainer.on_log.side_effect = hold_first_ack
+    with ThreadGroup(release_ack, poll_again) as workers:
+        workers.start(run)
+        assert metric_started.wait(5), "metric request never started"
+        if flushing:
+            wait_for(lambda: _trainer_finalized(trainer), timeout=2)
+        assert trainer.terminate.called is flushing
+        if cause == "rank_failure":
+            trainer.process.poll.return_value = 3
+        else:
+            assert trainer.handlers.call_count == 2
+            sigterm_handler = trainer.handlers.call_args_list[0].args[1]
+            sigterm_handler(signal.SIGTERM, None)
+        poll_again.set()
+        assert task_returned.wait(2), "trainer cleanup waited for the metric acknowledgement"
+        trainer.terminate.assert_called_once()
+        assert queued_metrics[0].exists(), "test released the metric acknowledgement too early"
 
+    wait_for(lambda: not queued_metrics[0].exists())
     trainer.on_log.assert_called_once_with(0)
-    assert not queued_metrics[0].exists()
     assert all(path.exists() for path in queued_metrics[1:])
-    trainer.terminate.assert_called_once()
+    assert (_trainer_finalized(trainer) is not None) is flushing
 
 
-def test_trainer_exit_is_checked_between_analytics_requests(external_trainer, queued_metrics):
-    trainer = external_trainer
-    trainer.process.poll.side_effect = [None, 3]
-    trainer.progress.return_value = 1000.0
-
-    with pytest.raises(RuntimeError, match=r"trainer group failed \(exit code 3\)") as raised:
-        trainer.run()
-    assert type(raised.value) is RuntimeError
-
-    trainer.on_log.assert_called_once_with(0)
-    assert all(path.exists() for path in queued_metrics[1:])
-    trainer.terminate.assert_called_once()
+def _trainer_finalized(trainer):
+    return task_api._read_progress(trainer.store, trainer.identity, "script_finalized.json")
 
 
-def test_successful_trainer_finalizes_before_flushing_remaining_analytics(
+def test_successful_trainer_finalizes_while_metric_acknowledgement_is_blocked(
     external_trainer, queued_metrics, staged_result
 ):
     trainer = external_trainer
-    trainer.process.poll.side_effect = [None, 0]
     trainer.group_alive.return_value = False
+    late_metrics = [(path, path.read_bytes()) for path in queued_metrics[1:]]
+    for path, _ in late_metrics:
+        path.unlink()
+    metric_started, release_ack, poll_again = (threading.Event() for _ in range(3))
+    trainer.clock.sleep.side_effect = poll_again.wait
     observed = {}
+    results = []
 
     def result_deadline():
-        return task_runner.result_wait_deadline(trainer.store, trainer.identity, None, observed_progress=observed)
+        return task_runner.result_wait_deadline(trainer.store, trainer.identity, None, 1.0, observed_progress=observed)
 
     deadline = result_deadline()
-    assert deadline == trainer.clock.monotonic() + 30
+    assert deadline == trainer.clock.monotonic() + 1
 
     def deliver_metric(metric):
         if metric == 0:
-            assert result_deadline() == deadline
-        else:
-            assert result_deadline() is None
-        trainer.clock.advance(15)
+            metric_started.set()
+            release_ack.wait()
 
     trainer.on_log.side_effect = deliver_metric
-    assert trainer.run() == staged_result
+    with ThreadGroup(release_ack, poll_again) as workers:
+        workers.start(lambda: results.append(trainer.run()))
+        assert metric_started.wait(5), "metric request never started"
+        for path, payload in late_metrics:
+            path.write_bytes(payload)
+        trainer.process.poll.return_value = 0
+        poll_again.set()
+        wait_for(lambda: result_deadline() is None, timeout=2, message="trainer did not finalize during the request")
+        trainer.clock.advance(2)
+        assert result_deadline() is None
+        trainer.on_log.assert_called_once_with(0)
+        assert not results
 
-    assert trainer.clock.monotonic() > deadline
+    assert results == [staged_result]
     assert [call.args[0] for call in trainer.on_log.call_args_list] == [0, 1, 2]
     assert all(not path.exists() for path in queued_metrics)
 
 
 @pytest.mark.parametrize("wrong_artifact_kind", [False, True])
-def test_trainer_without_valid_staged_result_does_not_finalize(external_trainer, queued_metrics, wrong_artifact_kind):
+def test_trainer_without_valid_staged_result_does_not_finalize(external_trainer, wrong_artifact_kind):
     trainer = external_trainer
     trainer.process.poll.return_value = 0
     trainer.group_alive.return_value = False
@@ -224,26 +264,27 @@ def test_trainer_without_valid_staged_result_does_not_finalize(external_trainer,
     with pytest.raises(error_type, match=message):
         trainer.run()
 
-    assert task_api._read_progress(trainer.store, trainer.identity, "script_finalized.json") is None
+    assert _trainer_finalized(trainer) is None
     trainer.on_log.assert_not_called()
 
 
-def test_trainer_sleeps_only_when_no_analytics_are_ready(external_trainer, queued_metrics, staged_result):
+def test_rejected_metric_stops_the_trainer(external_trainer, queued_metrics):
     trainer = external_trainer
-    trainer.process.poll.side_effect = [None, None, None, None, 0]
-    trainer.group_alive.return_value = False
-    trainer.progress.return_value = trainer.clock.monotonic()
+    idle = threading.Event()
 
-    def check_delivery(metric):
-        assert trainer.process.poll.call_count == metric + 1
-        trainer.clock.sleep.assert_not_called()
+    def poll_again(seconds):
+        assert trainer.clock.sleep.call_count <= 20, "worker never noticed the rejected metric"
+        idle.wait(seconds)
 
-    trainer.on_log.side_effect = check_delivery
+    trainer.clock.sleep.side_effect = poll_again
+    trainer.on_log.side_effect = RuntimeError("analytics rejected")
 
-    trainer.run()
-
-    assert [call.args[0] for call in trainer.on_log.call_args_list] == [0, 1, 2]
-    trainer.clock.sleep.assert_called_once_with(0.1)
+    with pytest.raises(RuntimeError, match="analytics rejected"):
+        trainer.run()
+    trainer.terminate.assert_called_once()
+    trainer.on_log.assert_called_once_with(0)
+    assert _trainer_finalized(trainer) is None
+    assert all(path.exists() for path in queued_metrics)
 
 
 def test_trainer_nonzero_exit_fails_after_initialization(external_trainer):
