@@ -6,15 +6,11 @@ schema_version: 1
 harbor:
   pre_agent_setup:
     - >-
-      python3 -m venv --without-pip "$HOME/.nvflare-venv" &&
-      NVFL_BASE_VERSION=2.10.0 python3 -m pip
-      --python "$HOME/.nvflare-venv/bin/python" install --no-input
+      NVFL_BASE_VERSION=2.10.0 python -m pip install --no-input
       --index-url https://artifactory.nvidia.com/artifactory/api/pypi/nv-shared-pypi/simple
       "nvflare @ https://artifactory.nvidia.com/artifactory/github-remote/NVIDIA/NVFlare/archive/db21873e95187c1c76b60b72cee11caec5d182fa.tar.gz"
-      "numpy==2.4.6" "pandas==2.3.3" "Pillow==13.0.0" &&
-      mkdir -p "$HOME/.local/bin" &&
-      ln -sfn "$HOME/.nvflare-venv/bin/nvflare" "$HOME/.local/bin/nvflare"
-    - '"$HOME/.nvflare-venv/bin/nvflare" --version'
+      "numpy==2.4.6" "pandas==2.3.3" "Pillow==13.0.0"
+    - python -m nvflare.cli --version
 
 skill_workspace:
   mode: group
