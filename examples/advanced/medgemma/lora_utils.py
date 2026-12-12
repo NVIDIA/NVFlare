@@ -14,9 +14,23 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import torch
+
+
+def normalize_modules_to_save(modules_to_save: Sequence[str] | str | None) -> list[str] | None:
+    """Normalize optional ``modules_to_save`` entries into a deduplicated list or ``None``."""
+    if modules_to_save is None:
+        return None
+    raw_items = [modules_to_save] if isinstance(modules_to_save, str) else list(modules_to_save)
+    normalized: list[str] = []
+    for item in raw_items:
+        for part in str(item).split(","):
+            name = part.strip()
+            if name and name not in normalized:
+                normalized.append(name)
+    return normalized or None
 
 
 def is_lora_a_key(key: str) -> bool:

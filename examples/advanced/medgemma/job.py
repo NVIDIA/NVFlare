@@ -24,12 +24,13 @@ import shlex
 
 from custom_aggregators import HLoRAMaxRankAggregator, NaiveMaxRankAggregator
 from data_utils import DEFAULT_MODEL_NAME_OR_PATH
+from lora_utils import normalize_modules_to_save
 
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe import SimEnv, add_experiment_tracking, set_per_site_config
 
 
-def define_parser():
+def define_parser(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Federated MedGemma QLoRA fine-tuning with FedAvg.")
     parser.add_argument("--n_clients", type=int, default=3, help="Number of federated clients (default: 3).")
     parser.add_argument("--num_rounds", type=int, default=3, help="Federated rounds (default: 3).")
@@ -114,12 +115,22 @@ def define_parser():
         ),
     )
     parser.add_argument(
+        "--modules_to_save",
+        nargs="*",
+        default=None,
+        help=(
+            "Optional base modules to train and exchange in full alongside LoRA adapters "
+            "(e.g. --modules_to_save lm_head embed_tokens). Defaults to LoRA-only (empty) to avoid "
+            "exchanging dense embedding/head weights every round."
+        ),
+    )
+    parser.add_argument(
         "--workspace",
         type=str,
         default="/tmp/nvflare/simulation",
         help="Simulation workspace root (default: /tmp/nvflare/simulation).",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def _parse_gpu_string(gpu_str: str) -> list[str]:
@@ -204,7 +215,14 @@ def _parse_site_lora_ranks(site_lora_ranks: str | None, n_clients: int, global_l
     return ranks
 
 
-def _build_train_args(args, site_data_path: str, image_root: str, report_to: str, local_lora_rank: int) -> str:
+def _build_train_args(
+    args,
+    site_data_path: str,
+    image_root: str,
+    report_to: str,
+    local_lora_rank: int,
+    modules_to_save: list[str] | None = None,
+) -> str:
     train_args = [
         "--data_path",
         site_data_path,
@@ -215,6 +233,8 @@ def _build_train_args(args, site_data_path: str, image_root: str, report_to: str
         "--lora_rank",
         str(local_lora_rank),
     ]
+    if modules_to_save:
+        train_args.extend(["--modules_to_save", *modules_to_save])
     if args.max_steps is not None:
         train_args.extend(["--max_steps", str(args.max_steps)])
     else:
@@ -243,9 +263,11 @@ def main():
     data_dir = os.path.abspath(args.data_dir)
     image_root = os.path.abspath(args.image_root)
     site_lora_ranks = _parse_site_lora_ranks(args.site_lora_ranks, n_clients, args.global_lora_rank)
+    modules_to_save = normalize_modules_to_save(args.modules_to_save)
     job_name = "medgemma" if args.lora_aggregation == "naive" else "medgemma-hlora"
     rank_summary = ", ".join(f"{site_name}={rank}" for site_name, rank in zip(client_names, site_lora_ranks))
     print(f"Client LoRA ranks: {rank_summary}")
+    print(f"Modules to save: {', '.join(modules_to_save) if modules_to_save else 'none (LoRA-only)'}")
 
     per_site_config = {}
     report_to = "wandb" if args.wandb else "none"
@@ -257,12 +279,16 @@ def main():
             image_root=image_root,
             report_to=report_to,
             local_lora_rank=local_lora_rank,
+            modules_to_save=modules_to_save,
         )
         per_site_config[site_name] = {"train_args": train_args}
 
+    model_args = {"model_name_or_path": args.model_name_or_path, "lora_rank": args.global_lora_rank}
+    if modules_to_save:
+        model_args["modules_to_save"] = modules_to_save
     model = {
         "class_path": "model.MedGemmaLoRAModel",
-        "args": {"model_name_or_path": args.model_name_or_path, "lora_rank": args.global_lora_rank},
+        "args": model_args,
     }
 
     recipe = FedAvgRecipe(
