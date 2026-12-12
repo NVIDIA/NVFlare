@@ -14,4 +14,4 @@ harbor:
 skill_workspace:
   mode: group
   include:
-    - ../nvflare-shared
+    - nvflare-shared
