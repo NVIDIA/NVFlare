@@ -570,20 +570,32 @@ class ConnManager(ConnMonitor):
         if conn_props:
             endpoint.conn_props.update(conn_props)
 
-        sfm_endpoint = self.sfm_endpoints.get(endpoint_name)
-        if sfm_endpoint:
+        with self.lock:
+            if sfm_conn.conn.state is ConnState.CLOSED:
+                return
+
+            sfm_endpoint = self.sfm_endpoints.get(endpoint_name)
+            if sfm_endpoint is None:
+                sfm_endpoint = SfmEndpoint(endpoint)
+
+            evicted = sfm_endpoint.add_connection(sfm_conn)
             sfm_endpoint.endpoint = endpoint
-        else:
-            sfm_endpoint = SfmEndpoint(endpoint)
+            sfm_conn.sfm_endpoint = sfm_endpoint
+            self.sfm_endpoints[endpoint_name] = sfm_endpoint
 
-        sfm_endpoint.add_connection(sfm_conn)
-        sfm_conn.sfm_endpoint = sfm_endpoint
-        self.sfm_endpoints[endpoint_name] = sfm_endpoint
-
-        # A goodbye can remove the Cell route before the old transport reports
-        # DISCONNECTED. A replacement's handshake must republish its endpoint
-        # even when the previous connection still appeared READY.
-        self.notify_monitors(endpoint)
+        try:
+            # A driver may report CLOSED synchronously from close().
+            for old_conn in evicted:
+                old_conn.conn.close()
+        finally:
+            # A slow eviction can overlap another replacement or disconnect.
+            with self.lock:
+                ready = self.find_endpoint(endpoint_name) is endpoint and endpoint.state is EndpointState.READY
+            # A goodbye can remove the Cell route before the old transport reports
+            # DISCONNECTED. The handshake must republish the route even if the
+            # previous connection still appeared READY.
+            if ready:
+                self.notify_monitors(endpoint)
 
     def notify_monitors(self, endpoint: Endpoint):
 
