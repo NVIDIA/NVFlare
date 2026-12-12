@@ -2674,8 +2674,11 @@ def test_patch_rejects_step_sync_with_train_with_evaluation():
     config = {ConfigKey.TASK_EXCHANGE: {ConfigKey.TRAIN_WITH_EVAL: True}}
     with _flare(_FakeFlare([]), config=config):
         trainer = _pl_trainer(max_epochs=1)
-        with pytest.raises(ValueError, match="train_with_evaluation"):
+        with pytest.raises(ValueError, match="train_with_evaluation") as exc_info:
             lightning_patch(trainer, sync_every_n_steps=2)
+        msg = str(exc_info.value)
+        assert "on_fl_model_loaded" in msg
+        assert "on_fl_before_send" in msg
 
 
 _ROUND_HOOKS = ["on_fl_receive", "on_fl_model_loaded", "on_fl_before_send"]
@@ -2962,3 +2965,70 @@ def test_fl_callback_fit_per_round_early_stop_caps_next_round_steps():
     # Round 0 stops after 2 steps; round 1 has budget 2 + 4 = 6 so executes at most 4 steps.
     assert fake.steps() == [2, 4]
     assert trainer.global_step == 6
+
+
+def test_step_sync_global_model_eval_hook_pattern():
+    import nvflare.client as flare
+
+    val_loader = _loader(4)
+
+    def _expected_loss(round_idx):
+        net = RecordingNet()
+        net.load_state_dict(_round_model(round_idx).params)
+        net.eval()
+        total_loss, total = 0.0, 0
+        with torch.no_grad():
+            for x, y in val_loader:
+                loss = torch.nn.functional.cross_entropy(net.fc(x), y, reduction="sum")
+                total_loss += loss.item()
+                total += y.size(0)
+        return total_loss / total
+
+    class GlobalModelEval(pl.Callback):
+        def __init__(self, loader):
+            self.val_loader = loader
+            self._metrics = None
+            self.seen_at_eval = []
+            self.mode_history = []
+
+        def on_fl_model_loaded(self, trainer, pl_module, fl_model):
+            self._metrics = None
+            if trainer.global_rank != 0 or not flare.is_train():
+                return
+            self.seen_at_eval.append(len(pl_module.seen))
+            training_modes = {m: m.training for m in pl_module.modules()}
+            pl_module.eval()
+            try:
+                with torch.no_grad(), torch.random.fork_rng(devices=[]):
+                    _ = torch.rand(4)
+                    self.mode_history.append((training_modes[pl_module], pl_module.training))
+                    total_loss, total = 0.0, 0
+                    for x, y in self.val_loader:
+                        x, y = x.to(pl_module.device), y.to(pl_module.device)
+                        loss = torch.nn.functional.cross_entropy(pl_module.fc(x), y, reduction="sum")
+                        total_loss += loss.item()
+                        total += y.size(0)
+                self._metrics = {"val_loss": total_loss / total} if total else None
+            finally:
+                for m, mode in training_modes.items():
+                    m.train(mode)
+                self.mode_history.append((pl_module.training, pl_module.frozen.training))
+
+        def on_fl_before_send(self, trainer, pl_module, fl_model):
+            if fl_model is not None and self._metrics is not None:
+                fl_model.metrics = self._metrics
+                self._metrics = None
+
+    fake = _FakeFlare(_train_tasks(2))
+    net = RecordingNet()
+    net.frozen = torch.nn.Dropout(0.5)
+    net.frozen.eval()
+    eval_cb = GlobalModelEval(_loader(4))
+    with patch("nvflare.client.is_train", new=fake.is_train):
+        _fit_with_step_sync(fake, net, _loader(4), sync_every_n_steps=2, max_epochs=1, callbacks=[eval_cb])
+
+    assert eval_cb.seen_at_eval == [0, 2]
+    assert eval_cb.mode_history == [(True, False), (True, False), (True, False), (True, False)]
+    assert len(fake.sent) == 2
+    assert [m.metrics["val_loss"] for m in fake.sent] == pytest.approx([_expected_loss(0), _expected_loss(1)])
+    assert all(m.params is not None for m in fake.sent)

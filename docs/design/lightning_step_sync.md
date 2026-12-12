@@ -113,7 +113,8 @@ In step mode:
   default `shutdown_timeout=0`, END_RUN terminates the trainer process group without waiting for an orderly exit, so
   DataLoader workers are killed and a traceback is logged. With `shutdown_timeout` set, the SHUTDOWN request makes the
   receive return no task, `fit()` returns and the script ends normally. In-process mode is not affected.
-- `train_with_evaluation=True` in the job config raises `ValueError` when `patch()` runs.
+- `train_with_evaluation=True` in the job config raises `ValueError` when `patch()` runs, pointing users to the FL
+  hooks (`on_fl_model_loaded` and `on_fl_before_send`) for evaluating the received global model.
 - A site that stops on its own (`EarlyStopping`, `max_time`, `trainer.should_stop`) sends its open round, which may be
   shorter than N steps, and leaves. A round with no optimizer step yet is not sent: it would carry the received model
   unchanged, which FedAvg would skip anyway, and SCAFFOLD cannot compute a control update from zero steps. The
@@ -296,12 +297,61 @@ The hooks expose the same points that `_AlgorithmHandlerManager` already uses in
 ## `train_with_evaluation`
 
 With `train_with_evaluation`, the server expects each update to carry the metrics of the received global model on
-local data and uses them for model selection. In fit-per-round mode they come from `trainer.validate()` before
-`fit()`. Step mode has no such call: in-fit validation evaluates the local model, and `FLCallback` already keeps in-fit
-metrics out of these metrics. Validating the global model after each receive would mean running Lightning's
-validation loop from inside `fit()`, which `trainer.validate()` does not support, and would delay training by one
-validation pass per sync. Step mode therefore raises `ValueError` for `train_with_evaluation=True`; a global-model
-validation per sync can follow if there is demand.
+local data and uses them for model selection (`IntimeModelSelector` reads them as `INITIAL_METRICS`). In fit-per-round
+mode they come from `trainer.validate()` before `fit()`. Step mode has no such call: in-fit validation evaluates the
+local model, and `FLCallback` already keeps in-fit metrics out of these metrics. Running Lightning's validation loop
+from inside `fit()` would rely on private Lightning internals and delay training by one validation pass per sync. Step
+mode therefore raises `ValueError` for `train_with_evaluation=True`, directing users to evaluate the received global
+model via the existing FL hooks (`on_fl_model_loaded` and `on_fl_before_send`).
+
+For single-device and replicated DDP training (using a full, unsharded evaluation loader and a forward pass free of
+distributed collectives), a `GlobalModelEval(pl.Callback)` can score the received global model on rank 0:
+
+```python
+class GlobalModelEval(pl.Callback):
+    def __init__(self, val_loader):
+        self.val_loader = val_loader  # independent dataset/loader from scheduled val_dataloaders
+        self._metrics = None
+
+    def on_fl_model_loaded(self, trainer, pl_module, fl_model):
+        self._metrics = None
+        if trainer.global_rank != 0 or not flare.is_train():
+            return
+        devices = [pl_module.device] if pl_module.device.type == "cuda" else []
+        training_modes = {m: m.training for m in pl_module.modules()}
+        pl_module.eval()
+        try:
+            with torch.no_grad(), torch.random.fork_rng(devices=devices):
+                # Also save/restore Python, NumPy, MPS, or custom DataLoader generator RNGs if used,
+                # and wrap the forward pass in torch.autocast(...) if matching mixed-precision training.
+                total_loss, total = 0.0, 0
+                for x, y in self.val_loader:
+                    x, y = x.to(pl_module.device), y.to(pl_module.device)
+                    loss = F.cross_entropy(pl_module(x), y, reduction="sum")
+                    total_loss += loss.item()
+                    total += y.size(0)
+            self._metrics = {"val_loss": total_loss / total} if total else None
+        finally:
+            for m, mode in training_modes.items():
+                m.train(mode)
+
+    def on_fl_before_send(self, trainer, pl_module, fl_model):
+        if fl_model is not None and self._metrics is not None:
+            fl_model.metrics = self._metrics
+            self._metrics = None
+```
+
+Key considerations for this pattern:
+
+- Check `flare.is_train()` on rank 0, since `on_fl_model_loaded` also fires for evaluate tasks and a pre-fit
+  `validate()` can load the first training model before `fit()` starts.
+- Preserve per-submodule training modes (`training_modes = {m: m.training for m in pl_module.modules()}` before
+  `pl_module.eval()`, restoring each in `finally:`), use `torch.no_grad()`, preserve shared RNG streams (`torch.random.fork_rng(...)`, plus CUDA/MPS/Python/NumPy/DataLoader generator state if
+  applicable), and use an independent validation dataset/loader instance so stateful datasets do not perturb scheduled
+  validation.
+- Wrap the forward pass in `torch.autocast(...)` if matching mixed-precision training.
+- Scoring time inside `on_fl_model_loaded` counts toward time-based `val_check_interval`; use batch- or epoch-based
+  validation to keep cadence tied to training progress.
 
 ## Code Structure
 
@@ -416,6 +466,7 @@ enforces NVFlare's exchange order: a send without a preceding receive fails.
 | SCAFFOLD and FedProx produce per-sync metadata | existing algorithm fixtures in step mode |
 | Hooks are called in order, once per received model, in both modes; edits take effect | recording callback; a hook that adds to `meta` and one that edits the received params |
 | Invalid `sync_every_n_steps`, `train_with_evaluation` in step mode, and a conflicting existing callback are rejected | `ValueError` from `patch()` |
+| `GlobalModelEval` hook pattern scores the received global weights before training and attaches `fl_model.metrics` | `on_fl_model_loaded` + `on_fl_before_send` unit test |
 | Fit-per-round mode is unchanged | the existing tests; a test pins `FLCallback`'s constructor and methods |
 | Under DDP, all ranks pause at the same step, hold identical weights after each sync, only rank 0 sends, no hang | 2-rank test in `tests/integration_test/fast/lightning_step_sync_ddp_test.py`: CPU with gloo, and GPU with NCCL when two GPUs are available |
 | Under DDP, the evaluate loop after `fit()` validates on all ranks and leaves on any other task | the same test, with a pending evaluate task and then a `submit_model` task |
@@ -425,10 +476,12 @@ enforces NVFlare's exchange order: a send without a preceding receive fails.
 
 - A `--sync_every_n_steps` flag in `examples/advanced/multi-gpu/lightning/client.py`, and a simulator run that records
   peak GPU memory per sync.
-- Global-model validation per sync, to support `train_with_evaluation` in step mode, if there is demand.
 - A warning in the fit-per-round docs that `max_steps` rounds without per-epoch reshuffling train on the same first
   N batches every round.
-- Fit-per-round sends a round without optimizer steps, which FedAvg weights as 1 (#5748).
+- In fit-per-round mode, a fit that reaches `on_train_end` with zero optimizer steps sends the module's current
+  state with `NUM_STEPS_CURRENT_ROUND=0` and no generated algorithm update (buffers such as BatchNorm running
+  statistics may have changed, and FedAvg-family aggregation skips the reply); with settings such as
+  `limit_train_batches=0`, Lightning bypasses both training hooks and the task can remain pending (#5748).
 - A supported way for a callback to skip the current batch (Lightning-AI/pytorch-lightning#22151).
 - Strategies with a separate master copy of the weights (FSDP, DeepSpeed, Megatron): load the global model through
   the strategy.
