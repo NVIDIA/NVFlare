@@ -60,6 +60,7 @@ class Bindings:
     scalers: set[str] = field(default_factory=set)
     dependencies: dict[str, tuple[Dependency, ...]] = field(default_factory=dict)
     inherited_names: set[str] = field(default_factory=set)
+    function_line: int | None = None
     client_names_seen: dict[str, str | None] = field(default_factory=dict)
     uncertain_client_names: set[str] = field(default_factory=set)
     hf_config_constructed: bool = False
@@ -67,8 +68,10 @@ class Bindings:
     outer_symbols: dict[str, str] = field(default_factory=dict)
     outer_symbol_kills: set[str] = field(default_factory=set)
     outer_names: set[str] = field(default_factory=set)
+    # Share within a file because imported module aliases see attribute writes.
+    rebound_trainer_attributes: dict[str, set[int | None]] = field(default_factory=dict)
 
-    def child_scope(self) -> Bindings:
+    def child_scope(self, function_line: int) -> Bindings:
         return Bindings(
             path=self.path,
             redact=self.redact,
@@ -79,9 +82,11 @@ class Bindings:
             client_names_seen=dict(self.client_names_seen),
             uncertain_client_names=set(self.uncertain_client_names),
             inherited_names=set(self.symbols) | set(self.subclasses),
+            function_line=function_line,
+            rebound_trainer_attributes=self.rebound_trainer_attributes,
         )
 
-    def nested_scope(self) -> Bindings:
+    def nested_scope(self, function_line: int) -> Bindings:
         outer_symbols = dict(self.outer_symbols)
         for name in self.outer_symbol_kills:
             outer_symbols.pop(name, None)
@@ -91,8 +96,10 @@ class Bindings:
             redact=self.redact,
             findings=self.findings,
             outer_symbols=outer_symbols,
+            function_line=function_line,
             client_names_seen=dict(self.client_names_seen),
             uncertain_client_names=set(self.uncertain_client_names),
+            rebound_trainer_attributes=self.rebound_trainer_attributes,
         )
 
     def branch_copy(self) -> Bindings:
@@ -108,6 +115,7 @@ class Bindings:
             scalers=set(self.scalers),
             dependencies=dict(self.dependencies),
             inherited_names=set(self.inherited_names),
+            function_line=self.function_line,
             client_names_seen=dict(self.client_names_seen),
             uncertain_client_names=set(self.uncertain_client_names),
             hf_config_constructed=self.hf_config_constructed,
@@ -115,6 +123,7 @@ class Bindings:
             outer_symbols=dict(self.outer_symbols),
             outer_symbol_kills=set(self.outer_symbol_kills),
             outer_names=self.outer_names,
+            rebound_trainer_attributes=self.rebound_trainer_attributes,
         )
 
     def rebind(self, name: str) -> None:
@@ -222,7 +231,11 @@ def _analyze_body(
                     contains_yield |= _record_expression_calls(expression, bindings, facts, bound_names)
             bindings.rebind(statement.name)
             bound_names.add(statement.name)
-            child = bindings.child_scope() if function_depth == 0 else bindings.nested_scope()
+            child = (
+                bindings.child_scope(statement.lineno)
+                if function_depth == 0
+                else bindings.nested_scope(statement.lineno)
+            )
             _invalidate(child, _argument_names(statement.args), remember_framework=False)
             _record_parameter_bindings(statement.args, child)
             child_yield, child_bound_names = _analyze_body(
@@ -266,10 +279,13 @@ def _analyze_body(
             contains_yield |= _record_assignment(statement, bindings, facts, bound_names)
         elif isinstance(statement, ast.AugAssign):
             contains_yield |= _record_expression_calls(statement.value, bindings, facts, bound_names)
+            _record_trainer_attribute_rebind(statement.target, bindings)
             names = _target_names(statement.target)
             _invalidate(bindings, names, remember_framework=False)
             bound_names.update(names)
         elif isinstance(statement, ast.Delete):
+            for target in statement.targets:
+                _record_trainer_attribute_rebind(target, bindings)
             names = set().union(*(_target_names(target) for target in statement.targets))
             _invalidate(bindings, names, remember_framework=False)
             bound_names.update(names)
@@ -437,7 +453,7 @@ def _analyze_direct_method(
     for expression in (*method.decorator_list, *method.args.defaults, *method.args.kw_defaults):
         if expression is not None:
             _record_expression_calls(expression, definition_bindings, facts, scratch)
-    child = module_bindings.child_scope()
+    child = module_bindings.child_scope(method.lineno)
     _invalidate(child, _argument_names(method.args), remember_framework=False)
     _record_parameter_bindings(method.args, child)
     contains_yield, bound_names = _analyze_body(
@@ -519,7 +535,9 @@ def _record_import(
         local = alias.asname or alias.name
         canonical = f"{full_module}.{alias.name}"
         bindings.rebind(local)
-        bindings.symbols[local] = canonical
+        # A from-import captures the attribute as it exists at this point.
+        if canonical not in bindings.rebound_trainer_attributes:
+            bindings.symbols[local] = canonical
         _remember_client_name(local, canonical, bindings)
         if uncertain and _is_client_import(canonical):
             bindings.uncertain_client_names.add(local)
@@ -555,20 +573,16 @@ def _record_assignment(
     receiver = None
     factory = None
     if isinstance(value, ast.Call):
-        receiver = _classify_constructor(
+        factory = _resolve_factory_call(value, bindings)
+        receiver = factory or _classify_constructor(
             value.func,
             bindings,
             allow_outer=bool(names & bindings.outer_names),
         )
-        factory_name = value.func.id if isinstance(value.func, ast.Name) else None
-        factory = bindings.factories.get(factory_name or "")
-        if factory and factory_name:
-            receiver = _RecognizedReceiver(
-                framework=factory.framework,
-                kind=factory.kind,
-                dependencies=tuple(sorted({*factory.dependencies, (factory_name, ())})),
-            )
     contains_yield = _record_expression_calls(value, bindings, facts, bound_names) if value is not None else False
+    if value is not None:
+        for target in targets:
+            _record_trainer_attribute_rebind(target, bindings)
     _invalidate(bindings, names, remember_framework=False)
     bound_names.update(names)
     if simple_name is None or receiver is None:
@@ -598,9 +612,14 @@ def _record_call(call: ast.Call, bindings: Bindings, facts: FileFacts) -> None:
         elif method in SUPPORTING_METHODS[framework]:
             facts.supporting.append((framework, call.lineno, dependencies))
         return
-    if isinstance(receiver, ast.Call) and method in OWNER_METHODS["lightning"]:
-        if _trainer_framework(_resolve_expr(receiver.func, bindings)) == "lightning":
-            facts.owners.append(("lightning", call.lineno, _inherited_dependencies(receiver.func, bindings)))
+    if isinstance(receiver, ast.Call):
+        factory = _resolve_factory_call(receiver, bindings)
+        if factory and factory.kind == "trainer" and method in OWNER_METHODS[factory.framework]:
+            facts.owners.append((factory.framework, call.lineno, factory.dependencies))
+            return
+        constructed = _classify_constructor(receiver.func, bindings)
+        if constructed and constructed.kind == "trainer" and method in OWNER_METHODS[constructed.framework]:
+            facts.owners.append((constructed.framework, call.lineno, constructed.dependencies))
             return
     if isinstance(receiver, ast.Name) and receiver.id in bindings.optimizers and method == "step":
         facts.owners.append(("pytorch", call.lineno, bindings.dependencies.get(receiver.id, ())))
@@ -674,7 +693,10 @@ def _resolve_expr(node: ast.AST, bindings: Bindings, *, allow_outer: bool = Fals
             return bindings.outer_symbols.get(node.id)
     elif isinstance(node, ast.Attribute):
         base = _resolve_expr(node.value, bindings, allow_outer=allow_outer)
-        return f"{base}.{node.attr}" if base else None
+        if base:
+            canonical = f"{base}.{node.attr}"
+            if canonical not in bindings.rebound_trainer_attributes:
+                return canonical
     return None
 
 
@@ -875,18 +897,30 @@ def _factory_result(function: ast.FunctionDef, bindings: Bindings) -> _Recognize
     elif isinstance(value, ast.Name):
         receiver = _classify_bound_receiver(value.id, bindings)
     chained_factory = receiver and any(
-        not suffix and name in bindings.factories for name, suffix in receiver.dependencies
+        not dependency.suffix and dependency.name in bindings.factories for dependency in receiver.dependencies
     )
     if (
         receiver
         and not chained_factory
         and all(
-            _dependency_framework(name, suffix, bindings) == receiver.framework
-            for name, suffix in receiver.dependencies
+            _constructor_dependency_framework(dependency, bindings) == receiver.framework
+            for dependency in receiver.dependencies
         )
     ):
         return receiver
     return None
+
+
+def _resolve_factory_call(call: ast.Call, bindings: Bindings) -> _RecognizedReceiver | None:
+    if not isinstance(call.func, ast.Name):
+        return None
+    factory = bindings.factories.get(call.func.id)
+    if factory is None:
+        return None
+    # The factory's own dependencies belong to its scope, not the caller's: a
+    # caller's local rebinding of those names must not shadow them. They are
+    # checked against the final module bindings through the factory name.
+    return _RecognizedReceiver(framework=factory.framework, kind=factory.kind, dependencies=(Dependency(call.func.id),))
 
 
 def _classify_constructor(
@@ -901,11 +935,12 @@ def _classify_constructor(
         framework, kind = "pytorch", "scaler"
     if not framework:
         return None
-    return _RecognizedReceiver(
-        framework=framework,
-        kind=kind,
-        dependencies=_inherited_dependencies(constructor, bindings),
-    )
+    dependencies = _inherited_dependencies(constructor, bindings)
+    if bindings.function_line is not None and not dependencies and canonical and _trainer_framework(canonical):
+        # A local import resolves when the function runs. Keep the qualified
+        # constructor so the final check can catch a later module attribute write.
+        dependencies = (Dependency(canonical, function_line=bindings.function_line),)
+    return _RecognizedReceiver(framework=framework, kind=kind, dependencies=dependencies)
 
 
 def _classify_bound_receiver(name: str, bindings: Bindings) -> _RecognizedReceiver | None:
@@ -950,7 +985,7 @@ def _inherited_dependencies(node: ast.AST, bindings: Bindings) -> tuple[Dependen
     root = _root_name(node)
     suffix = _attribute_suffix(node)
     framework = _constructor_framework(node, bindings)
-    return ((root, suffix),) if root in bindings.inherited_names and framework else ()
+    return (Dependency(root, suffix, bindings.function_line),) if root in bindings.inherited_names and framework else ()
 
 
 def _shadowed_names(parent: Bindings, child: Bindings, bound_names: set[str]) -> set[str]:
@@ -969,23 +1004,38 @@ def _remove_shadowed_records(
     if not names:
         return
     facts.owners[owner_start:] = [
-        item for item in facts.owners[owner_start:] if not names.intersection(name for name, _ in item[2])
+        item for item in facts.owners[owner_start:] if not names.intersection(dependency.name for dependency in item[2])
     ]
     facts.supporting[supporting_start:] = [
-        item for item in facts.supporting[supporting_start:] if not names.intersection(name for name, _ in item[2])
+        item
+        for item in facts.supporting[supporting_start:]
+        if not names.intersection(dependency.name for dependency in item[2])
     ]
     facts.unresolved[unresolved_start:] = [
-        item for item in facts.unresolved[unresolved_start:] if not names.intersection(name for name, _ in item[2])
+        item
+        for item in facts.unresolved[unresolved_start:]
+        if not names.intersection(dependency.name for dependency in item[2])
     ]
 
 
 def _remove_changed_module_records(facts: FileFacts, bindings: Bindings) -> None:
-    def unchanged(record: FactRecord) -> bool:
-        return all(_dependency_framework(name, suffix, bindings) == record[0] for name, suffix in record[2])
+    def unchanged(record: FactRecord, *, allow_local_rebind: bool = False) -> bool:
+        return all(
+            _dependency_framework(dependency, bindings, allow_local_rebind=allow_local_rebind) == record[0]
+            for dependency in record[2]
+        )
 
-    facts.owners[:] = filter(unchanged, facts.owners)
-    facts.supporting[:] = filter(unchanged, facts.supporting)
-    facts.unresolved[:] = filter(unchanged, facts.unresolved)
+    facts.supporting[:] = [record for record in facts.supporting if unchanged(record, allow_local_rebind=True)]
+    facts.unresolved[:] = [record for record in facts.unresolved if unchanged(record, allow_local_rebind=True)]
+    owners = []
+    for record in facts.owners:
+        if unchanged(record):
+            owners.append(record)
+        elif unchanged(record, allow_local_rebind=True):
+            # Construction before a write in this invocation is still evidence
+            # of a possible owner. A later invocation may see the replacement.
+            facts.unresolved.append(record)
+    facts.owners[:] = owners
 
 
 def _constructor_framework(node: ast.AST, bindings: Bindings) -> str | None:
@@ -997,19 +1047,49 @@ def _constructor_framework(node: ast.AST, bindings: Bindings) -> str | None:
     return _trainer_framework(canonical)
 
 
-def _dependency_framework(name: str, suffix: tuple[str, ...], bindings: Bindings) -> str | None:
-    if not suffix and name in bindings.factories:
-        return bindings.factories[name].framework
+def _dependency_framework(dependency: Dependency, bindings: Bindings, *, allow_local_rebind: bool) -> str | None:
+    if not dependency.suffix and dependency.name in bindings.factories:
+        factory = bindings.factories[dependency.name]
+        unchanged = all(
+            _constructor_dependency_framework(constructor, bindings) == factory.framework
+            for constructor in factory.dependencies
+        )
+        return factory.framework if unchanged else None
+    return _constructor_dependency_framework(dependency, bindings, allow_local_rebind=allow_local_rebind)
+
+
+def _constructor_dependency_framework(
+    dependency: Dependency, bindings: Bindings, *, allow_local_rebind: bool = False
+) -> str | None:
+    name, suffix, function_line = dependency
     if not suffix and name in bindings.subclasses:
         return bindings.subclasses[name]
-    canonical = bindings.symbols.get(name)
+    deferred_import = "." in name
+    canonical = name if deferred_import else bindings.symbols.get(name)
     if not canonical:
         return None
     if suffix:
         canonical = ".".join((canonical, *suffix))
+    if deferred_import or suffix:
+        writes = bindings.rebound_trainer_attributes.get(canonical)
+        if writes and (not allow_local_rebind or function_line is None or writes != {function_line}):
+            return None
     if _is_optimizer(canonical) or _is_scaler(canonical):
         return "pytorch"
     return _trainer_framework(canonical)
+
+
+def _record_trainer_attribute_rebind(target: ast.AST, bindings: Bindings) -> None:
+    if isinstance(target, ast.Attribute):
+        base = _resolve_expr(target.value, bindings)
+        canonical = f"{base}.{target.attr}" if base else None
+        if canonical and _trainer_framework(canonical):
+            bindings.rebound_trainer_attributes.setdefault(canonical, set()).add(bindings.function_line)
+    elif isinstance(target, (ast.Tuple, ast.List)):
+        for item in target.elts:
+            _record_trainer_attribute_rebind(item, bindings)
+    elif isinstance(target, ast.Starred):
+        _record_trainer_attribute_rebind(target.value, bindings)
 
 
 def _attribute_suffix(node: ast.AST) -> tuple[str, ...]:

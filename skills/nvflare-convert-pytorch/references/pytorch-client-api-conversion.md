@@ -121,9 +121,17 @@ Training and evaluation are a pair: every converted training loop that has
 source evaluation evidence must also convert that evaluation, and its metrics
 must reach the server through `FLModel.metrics`. Adapt the user's existing
 evaluation code into this template. Do not synthesize metric semantics,
-validation loaders, label mappings, or averaging denominators from scratch
-without source evidence; when evaluation is required but the source has none,
-ask in interactive mode or fail closed in unattended mode.
+validation loaders, label mappings, or averaging denominators from scratch.
+When the user asks for global-model evaluation or metric-based selection, or
+the selected workflow requires evaluation, identify any missing evaluation
+inputs. Ask for missing inputs in interactive mode. For an unattended run
+missing required inputs, stop before generating or running the job and report
+which evaluation inputs are missing.
+
+If the source has no evaluation and the request and workflow allow train-only
+conversion, adapt the template's initialization, receive, train, and send path.
+Send updated parameters with the completed optimizer-step count. Use the disabled
+model-selection state when the recipe supports it.
 
 Follow the "Best-Model Metric" contract in
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`. It owns

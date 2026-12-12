@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Convert existing plain or manual PyTorch training code into an NVFLARE federated job using Client API model exchange, local validation, and job export; use when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner, and not for Lightning, other frameworks, deployment, POC/production lifecycle, or experiment workflows."
+description: "Use to convert plain PyTorch training to NVFLARE when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Guides Client API adaptation and job validation."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -20,8 +20,12 @@ metadata:
 
 Use when converting an existing plain PyTorch training script, `torch.nn.Module`,
 manual training loop, `state_dict` workflow, data loader, checkpoint, or metric loop
-into an NVFLARE federated training job. Supports horizontal FL, Client API model
-exchange with `FLModel`, recipe `aggregator=` hooks, validation, and export.
+into an NVFLARE federated training job. For horizontal FL, the workflow guides
+source inspection, adaptation of `assets/client_with_eval.py` for model exchange
+with `FLModel`, and configuration of requested recipe `aggregator=` hooks.
+The [FedAvg example](references/recipe-selection.md#standard-fedavg-fast-path)
+packages the adapted client for simulation. The validation workflow covers local
+simulation and job export when requested.
 
 ## Do Not Use When
 
@@ -76,13 +80,17 @@ distribution; handle conversion later as a separate request.
    derive the recipe's construction capabilities. Load
    `references/recipe-selection.md` only when non-FedAvg or execution-mode
    details are needed.
-5. Convert training and evaluation as a pair using
+5. Convert training and any source evaluation using
    `references/pytorch-client-api-conversion.md`: initialize FLARE, receive an
-   `FLModel`, load `params`, evaluate the received global model, train, and
-   send an `FLModel` with updated `params`, `metrics`, and the actual completed
-   local optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
-   evaluation code into the packaged evaluation template; if evaluation is
-   required but missing, ask or fail closed. Apply the step-1 data-location
+   `FLModel`, load `params`, run any required evaluation before training, and
+   send updated `params`, available `metrics`, and the actual completed local
+   optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
+   evaluation code into the packaged template. If the source has no evaluation
+   and the request and workflow allow training alone, preserve the train-only
+   loop and use the disabled model-selection configuration. If required
+   evaluation inputs are missing, ask for them in interactive mode. For an
+   unattended run missing those inputs, stop before generating or running the
+   job and report which inputs are missing. Apply the step-1 data-location
    rules to the generated client's data argument.
 6. Add or update `job.py` under the shared constructor-serialization rule:
    use explicit `class_path` (or documented `path` alias) plus complete `args`

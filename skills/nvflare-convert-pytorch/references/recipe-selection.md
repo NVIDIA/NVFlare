@@ -16,14 +16,21 @@ them before constructing `job.py`. This file covers only the plain-PyTorch
 
 ## Standard FedAvg Fast Path
 
-For a normal PyTorch-to-FedAvg conversion, keep the `job.py` recipe construction
-small and portable. Run `recipe show fedavg-pt --format json` first and follow
-`../../nvflare-shared/references/pytorch-family-recipe-construction.md`. The
-example below contains only the workflow-specific constructor values; add
-optional recipe keywords and decomposers only as directed by that capability
-profile:
+Run `nvflare recipe show fedavg-pt --format json` and follow
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
+Use the [Client API conversion workflow](pytorch-client-api-conversion.md) to
+adapt [the client template](../assets/client_with_eval.py) into `client.py`.
+Reuse the source model and data loaders. Call the source training and any
+evaluation functions inside the template's model-exchange loop.
+
+Use this `job.py` excerpt to package the adapted `client.py`. Run the completed
+job when local simulation is the selected validation target. Add optional
+recipe keywords and decomposers only as directed by the selected recipe's
+capabilities.
 
 ```python
+# job.py packages client.py, adapted from assets/client_with_eval.py.
+# The client reuses the source training loop between flare.receive() and flare.send().
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
 from nvflare.recipe.sim_env import SimEnv
 
@@ -35,7 +42,7 @@ recipe_kwargs = dict(
     min_clients=num_clients,
     num_rounds=num_rounds,
     model=recipe_model,
-    train_script="client.py",
+    train_script="client.py",  # Package the adapted Client API entry point.
     train_args=train_args,
 )
 # Add only capability-gated keywords confirmed by recipe show, including
@@ -47,12 +54,9 @@ env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)
 ```
 
-Use a recipe model dict with the same constructor arguments used by the
-client-side model whenever reconstruction depends on any constructor value:
-
-```python
-model={"class_path": "model.ModelClass", "args": model_args}
-```
+The example runs federated training and produces logs and results under the
+simulator workspace. Use the same constructor arguments in `recipe_model` and
+the client-side model whenever reconstruction depends on them.
 
 Prefer `class_path` at recipe construction time; `path` is the normalized key
 used in exported job config, and recipes accept it as an alias.
@@ -73,13 +77,13 @@ explicit `train_args` values over hard-coded divergent defaults.
 Follow the shared construction reference for `key_metric` capability, exact
 client-metric matching, and lower-is-better metric direction.
 
-Use these portable imports when writing custom Job API code:
+Use the public Job API imports below when writing a custom PyTorch job.
 
-```python
-from nvflare.job_config.api import FedJob
-from nvflare.job_config.script_runner import ScriptRunner
-from nvflare.recipe.sim_env import SimEnv
-```
+| Public import | Role in the converted job |
+| --- | --- |
+| `from nvflare.job_config.api import FedJob` | Define the job and configure its server and clients. |
+| `from nvflare.job_config.script_runner import ScriptRunner` | Package and run the converted Client API training script on each client. |
+| `from nvflare.recipe.sim_env import SimEnv` | Configure the local simulation used to validate the job. |
 
 Do not inspect large NVFLARE modules to recover these imports unless validation
 shows that the installed version differs.
@@ -105,6 +109,7 @@ do not copy the FedAvg constructor above to a non-FedAvg recipe.
 
 ## Export Behavior
 
-Export handling is shared across algorithms and frameworks. Follow
-`../../nvflare-shared/references/conversion-workflow.md` for `--export`, `--export-dir`, and
-local command-line parser behavior.
+For a requested job export, run the generated `job.py` with the Recipe CLI's
+`--export` and `--export-dir` options as described in the
+[validation workflow](../../nvflare-shared/references/validation-evidence.md).
+Follow `../../nvflare-shared/references/conversion-workflow.md` for parser behavior.

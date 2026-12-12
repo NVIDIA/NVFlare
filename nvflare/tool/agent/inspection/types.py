@@ -18,8 +18,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
-Dependency = tuple[str, tuple[str, ...]]
+
+class Dependency(NamedTuple):
+    # A lexical name, or a qualified path for a function-local import.
+    name: str
+    suffix: tuple[str, ...] = ()
+    function_line: int | None = None
+
+
 FactRecord = tuple[str, int, tuple[Dependency, ...]]
 
 

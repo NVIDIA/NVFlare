@@ -1,5 +1,5 @@
 ## Description: <br>
-Convert existing plain or manual PyTorch training code into an NVFLARE federated job using Client API model exchange, local validation, and job export. <br>
+Use to convert plain PyTorch training to NVFLARE when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Guides Client API adaptation and job validation. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

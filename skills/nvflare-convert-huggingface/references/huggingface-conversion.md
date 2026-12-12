@@ -186,6 +186,32 @@ involved. Pass data roots through client arguments or per-site configuration —
 never a path hardcoded in the generated client, and never copy private site data
 into the job.
 
+Apply a generated site partition in `client.py`, never by changing source
+functions. Do not add partition parameters or hooks to source functions such as
+the dataset loader or the Trainer factory. For a positional split, derive
+`site_positions` as integer indices into the training dataset using the shared
+seeded partitioning rule. Use `dataset.select(site_positions)` for a Hugging
+Face `Dataset`. For a PyTorch map-style dataset, use its existing subset
+interface or `torch.utils.data.Subset(dataset, site_positions)` when compatible
+with the source loader and sampler. For an iterable dataset, use an existing
+site split or a partitioning method supported by the source. Report a blocker if
+a site split is required and neither option is available.
+
+- When the source builds a `Trainer` in a factory and neither the Trainer class
+  nor the factory builds or caches the training loader (no override of
+  `get_train_dataloader`, no DataLoader built before return), call the factory
+  unchanged, then assign the site's subset to `trainer.train_dataset` before
+  `flare.patch(trainer)`.
+- Otherwise, including when the loader uses the wrong subset or the source has
+  no factory, build the Trainer in `client.py` from the source's own model,
+  dataset, and metric helpers, passing the site's subset as `train_dataset` at
+  construction.
+
+Before training, verify that the actual loader uses the assigned site subset
+regardless of how the Trainer was built. For a positional split, check the loader's
+dataset size against `len(site_positions)` and check sample membership when
+stable sample identifiers are available.
+
 Prefer preserving source metric names in the client metrics output. If the
 generated evaluation call emits `accuracy`, configure `key_metric="accuracy"`.
 Trainer commonly prefixes `compute_metrics` output, so `{"accuracy": ...}` can
@@ -193,16 +219,21 @@ become `eval_accuracy`; when that is the returned client key, configure the
 server with `key_metric="eval_accuracy"` and report the mapping from source
 metric name to server metric key.
 
-`FedAvgRecipe` does not expose a lower-is-better direction flag, so the shared
-rule in `../../nvflare-shared/references/pytorch-family-recipe-construction.md`
-applies unchanged: when best-model selection is requested, every
-lower-is-better metric is delivered as an explicitly negated companion and
-selected by that key. This holds for loss exactly as it does for any other
-metric.
+For lower-is-better metrics, the shared rule in
+`../../nvflare-shared/references/pytorch-family-recipe-construction.md`
+applies unchanged. When best-model selection is requested and the
+`nvflare recipe show` output exposes `key_metric_mode`, use the delivered key with
+`key_metric_mode="min"`. For WER, use `key_metric="eval_wer"` when Trainer
+delivers that key. For loss-only evaluation, use the Trainer-generated
+`key_metric="eval_loss"` directly, with no loss-selection callback required.
+When adapting the job template, pass the supported mode through
+`recipe_options={"key_metric_mode": "min"}`.
 
-- For a metric returned by `compute_metrics`, preserve the original and add the
-  negated companion in the same dict — `{"wer": wer, "neg_wer": -wer}` — then
-  select the prefixed key `eval_neg_wer`.
+If the recipe lacks the direction option, deliver and select a negated
+compatibility metric:
+
+- For WER, preserve the original metric and add `neg_wer = -wer` in
+  `compute_metrics`, then select the delivered key `eval_neg_wer`.
 - For Trainer-generated `eval_loss`, which `compute_metrics` never sees, add the
   companion with a small `TrainerCallback` whose `on_evaluate` inserts
   `metrics["eval_neg_loss"] = -metrics["eval_loss"]`, then select

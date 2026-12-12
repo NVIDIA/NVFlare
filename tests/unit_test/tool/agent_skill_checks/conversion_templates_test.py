@@ -52,6 +52,156 @@ class _FloatOverflow:
         raise OverflowError("step count too large")
 
 
+@pytest.mark.parametrize("link_directory", [False, True], ids=["file-symlink", "directory-symlink"])
+def test_fedstats_tabular_client_rejects_csv_alias_excluded_by_inspection(tmp_path, monkeypatch, link_directory):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.tool.agent.inspector import inspect_data
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site_1 = tmp_path / "site-1"
+    site_2 = tmp_path / "site-2"
+    for site in (site_1, site_2):
+        site.mkdir()
+        (site / "data.csv").write_text("value\n1\n", encoding="utf-8")
+    try:
+        if link_directory:
+            (site_1 / "alias").symlink_to(site_2, target_is_directory=True)
+            filename = "alias/data.csv"
+        else:
+            (site_1 / "alias.csv").symlink_to(site_2 / "data.csv")
+            filename = "alias.csv"
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Symlink creation is unavailable: {error}")
+
+    sites = inspect_data(tmp_path)["dataset"]["sites"]
+    assert {site["name"]: site["tabular_files"] for site in sites} == {"site-1": 1, "site-2": 1}
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.TabularStatistics(filename, str(tmp_path))
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("CSV loading followed a symlink excluded by inspection")
+
+    monkeypatch.setattr(module.pd, "read_csv", unexpected_read)
+    with pytest.raises(ValueError, match="without symlinks"):
+        client.load_data(context)
+
+
+@pytest.mark.parametrize("link_root", [False, True], ids=["direct-root", "symlink-root"])
+def test_fedstats_tabular_client_requires_a_regular_csv_within_the_site(tmp_path, link_root):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    root = tmp_path / "dataset"
+    site = root / "site-1"
+    nested = site / "nested"
+    nested.mkdir(parents=True)
+    (nested / "data.csv").write_text("value\n23\n", encoding="utf-8")
+    (site / "directory.csv").mkdir()
+    if link_root:
+        mount = tmp_path / "mount"
+        try:
+            mount.symlink_to(root, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            pytest.skip(f"Symlink creation is unavailable: {error}")
+        root = mount
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+
+    data = module.TabularStatistics("nested/data.csv", str(root)).load_data(context)
+    assert data["data"]["value"].tolist() == [23]
+    with pytest.raises(ValueError, match="relative to"):
+        module.TabularStatistics("../site-1/nested/data.csv", str(root)).load_data(context)
+    with pytest.raises(FileNotFoundError, match="regular file"):
+        module.TabularStatistics("directory.csv", str(root)).load_data(context)
+
+
+@pytest.mark.parametrize("link_root", [False, True], ids=["direct-root", "symlink-root"])
+def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatch, link_root):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.tool.agent.inspector import inspect_data
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve() / "dataset"
+    site = root / "site-1"
+    image = site / "image.png"
+    nested = site / "nested" / "second.png"
+    nested.parent.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_image = outside / "outside.png"
+    for path in (image, nested, outside_image):
+        path.touch()
+    mount = tmp_path / "mount" if link_root else root
+    try:
+        if link_root:
+            mount.symlink_to(root, target_is_directory=True)
+        (site / "alias.png").symlink_to(image)
+        (site / "outside.png").symlink_to(outside_image)
+        (site / "outside-dir").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Symlink creation is unavailable: {error}")
+
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(mount))
+    decoded = []
+
+    def load_image(path):
+        decoded.append(path)
+        return np.array([1], dtype=np.uint8)
+
+    monkeypatch.setattr(client, "_load_image", load_image)
+    inspected = inspect_data(mount.resolve())["dataset"]["sites"][0]["image_files"]
+    client.initialize(context)
+    assert client.count("data", "intensity") == inspected == 2
+    assert decoded == [image, nested]
+
+    nested.unlink()
+    nested.symlink_to(outside_image)
+    decoded.clear()
+    histogram = client.histogram("data", "intensity", 2, 0, 256)
+    assert decoded == [image]
+    assert [bucket.sample_count for bucket in histogram.bins] == [1, 0]
+    assert client.failure_count("data", "intensity") == 1
+
+
+def test_fedstats_image_client_rejects_incomplete_site_traversal(tmp_path, monkeypatch):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve()
+    site = root / "site-1"
+    unreadable = site / "nested"
+    unreadable.mkdir(parents=True)
+    (site / "first.png").touch()
+    (unreadable / "second.png").touch()
+    scandir = module.os.scandir
+
+    def scan_directory(path):
+        if path in (unreadable, str(unreadable)):
+            raise PermissionError("Cannot enumerate nested image directory")
+        return scandir(path)
+
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(root))
+    decoded = []
+    monkeypatch.setattr(client, "_read_image", decoded.append)
+    monkeypatch.setattr(module.os, "scandir", scan_directory)
+
+    with pytest.raises(PermissionError, match="Cannot enumerate nested image directory"):
+        client.initialize(context)
+    assert client.image_paths is None
+    assert not decoded
+
+
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"
@@ -182,6 +332,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/model",
             "revision": None,
         }
@@ -193,6 +344,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
 
 def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypatch, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     calls = []
 
     class _CacheMiss(Exception):
@@ -211,6 +363,7 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/model",
             "revision": None,
         }
@@ -227,8 +380,32 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
     }
 
 
+@pytest.mark.parametrize(
+    "hub_offline,transformers_offline,revision",
+    [("0", "1", None), ("1", "0", "a" * 40)],
+    ids=["transformers-offline-metadata", "hub-offline-pinned"],
+)
+def test_huggingface_model_resolver_blocks_download_when_offline(
+    monkeypatch, hub_offline, transformers_offline, revision
+):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", hub_offline)
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", transformers_offline)
+
+    def unexpected_hub_call(*args, **kwargs):
+        pytest.fail("Offline mode must block before Hub metadata lookup or snapshot loading")
+
+    monkeypatch.setattr(module, "_resolve_hub_revision", unexpected_hub_call)
+    monkeypatch.setattr(module, "_load_huggingface_hub", unexpected_hub_call)
+
+    with pytest.raises(ValueError, match="blocked by Hugging Face offline mode"):
+        module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
+
+
 def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "a" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
     snapshot_dir.mkdir(parents=True)
@@ -255,6 +432,7 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
         {
             "cache_dir": str(tmp_path),
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/model",
             "revision": revision,
         }
@@ -272,6 +450,8 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
 
 def test_huggingface_model_resolver_resolves_revision_for_authorized_download(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "b" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
     snapshot_dir.mkdir(parents=True)
@@ -293,6 +473,7 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
         {
             "cache_dir": None,
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/model",
             "revision": revision,
         }
@@ -307,8 +488,9 @@ def test_huggingface_model_resolver_uses_public_api_for_revision_lookup(monkeypa
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def model_info(self, *, repo_id):
+        def model_info(self, *, repo_id, token):
             assert repo_id == "org/model"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -339,6 +521,7 @@ def test_huggingface_model_resolver_uses_dataset_repo_type_for_cache_only_lookup
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/data",
             "repo_type": "dataset",
             "revision": None,
@@ -354,8 +537,9 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def dataset_info(self, *, repo_id):
+        def dataset_info(self, *, repo_id, token):
             assert repo_id == "org/data"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -366,6 +550,8 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
 
 def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "f" * 40
     dataset_snapshot = tmp_path / "datasets--org--data" / "snapshots" / revision
     dataset_snapshot.mkdir(parents=True)
@@ -396,6 +582,7 @@ def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorize
         {
             "cache_dir": None,
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/data",
             "repo_type": "dataset",
             "revision": revision,
@@ -421,6 +608,8 @@ def test_huggingface_model_resolver_requires_immutable_revision_for_download(mon
 
 def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(monkeypatch):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
 
     class _CacheMiss(Exception):
         pass
@@ -1186,18 +1375,24 @@ def test_lightning_local_persistent_state_filters_both_directions_across_rounds(
         assert client.site_local.item() == pytest.approx(41.0)
 
 
-def test_custom_aggregator_template_step_weighted_average():
+def test_custom_aggregator_template_strict_weights_use_fedavg_zero_step_handling():
     import numpy as np
 
     from nvflare.apis.dxo import MetaKey
     from nvflare.app_common.abstract.fl_model import FLModel
+    from nvflare.app_common.workflows.fedavg import FedAvg
 
     module = _load_module(SHARED_TEMPLATES / "aggregator.py")
-    aggregator = module.WeightedAggregator()
+    aggregator = module.WeightedAggregator(strict_step_weights=True)
+    controller = FedAvg(num_clients=3, aggregator=aggregator)
 
-    aggregator.accept_model(FLModel(params={"w": np.array([2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
-    aggregator.accept_model(FLModel(params={"w": np.array([4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: "3"}))
-    result = aggregator.aggregate_model()
+    zero_steps = FLModel(params={"w": np.array([100.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+    assert controller._aggregate_one_result(zero_steps) is False
+    controller._aggregate_one_result(FLModel(params={"w": np.array([2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    controller._aggregate_one_result(
+        FLModel(params={"w": np.array([4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: "3"})
+    )
+    result = controller._get_aggregated_result()
 
     # (2*1 + 4*3) / (1 + 3) = 14 / 4 = 3.5
     assert result.params["w"][0] == pytest.approx(3.5)
@@ -1415,7 +1610,7 @@ def test_custom_aggregator_template_averages_per_key_with_mismatched_keys():
         pytest.param(_FloatOverflow(), id="overflow"),
     ],
 )
-def test_custom_aggregator_template_falls_back_to_unit_weight_for_bad_step_counts(bad_steps):
+def test_custom_aggregator_template_handles_bad_step_counts_by_mode(bad_steps):
     # Negative / non-finite / non-numeric / bool / missing / overflowing step
     # metadata must fall back to weight 1.0 (never corrupt or crash the average).
     import numpy as np
@@ -1433,6 +1628,12 @@ def test_custom_aggregator_template_falls_back_to_unit_weight_for_bad_step_count
 
     # Both weights coerced to 1.0 -> plain mean (2 + 4) / 2 = 3.0.
     assert result.params["w"][0] == pytest.approx(3.0)
+
+    strict = module.WeightedAggregator(strict_step_weights=True)
+    strict.accept_model(FLModel(params={"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    with pytest.raises(ValueError, match="finite positive NUM_STEPS_CURRENT_ROUND"):
+        strict.accept_model(FLModel(params={"w": np.array([4.0])}, meta=meta))
+    assert strict.aggregate_model().params["w"][0] == pytest.approx(1.0)
 
 
 def test_custom_aggregator_template_resets_between_rounds():

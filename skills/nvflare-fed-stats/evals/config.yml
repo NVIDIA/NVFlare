@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 1
+
+harbor:
+  pre_agent_setup:
+    - >-
+      NVFL_BASE_VERSION=2.10.0 python -m pip install --no-input
+      "nvflare @ https://github.com/NVIDIA/NVFlare/archive/refs/heads/main.tar.gz"
+      "numpy==2.4.6" "pandas==2.3.3" "Pillow==13.0.0"
+    - python -m nvflare.cli --version
+
+skill_workspace:
+  mode: group
+  include:
+    - nvflare-shared

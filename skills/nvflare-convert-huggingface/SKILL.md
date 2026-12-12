@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Convert existing Hugging Face Transformers Trainer or TRL SFTTrainer training code into an NVFLARE federated job using flare.patch(trainer), local validation, and job export; use when the user names Hugging Face or preliminary source inspection identifies one Hugging Face owner, and not for manual PyTorch loops, Lightning, inference-only pipelines, deployment, or experiment workflows."
+description: "Use to adapt Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -47,7 +47,7 @@ user's purpose is to understand data distribution; handle conversion later as a 
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/resolve_model_snapshot.py` | Resolve a local or Hub model/dataset snapshot and emit JSON evidence. | Identifier; required `--source`; optional source-root, download, revision, cache, and repository-type flags. |
+| `scripts/resolve_model_snapshot.py` | Resolve the model or dataset artifacts needed to validate the converted job and emit JSON evidence. Hub lookups are cache-only unless the user authorizes a download. | Required identifier and `--source local` or `--source hub`. See the validation reference for source-root, download, revision, cache, and repository-type options. |
 
 Use `run_script()` only during the validation phase after loading `references/huggingface-validation.md`. For example:
 
@@ -56,24 +56,24 @@ Use `run_script()` only during the validation phase after loading `references/hu
 
 ## Workflow
 
-1. Load `../nvflare-shared/references/conversion-common.md` and apply it for the
-   whole conversion; this SKILL.md states only the framework-specific deltas.
+1. Use only bundled local references. If a required reference is missing, report
+   an incomplete NVFLARE skill installation and stop until the bundle is complete.
+   Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
-   rerun, authorization, or missing-semantics case; it no longer holds the
-   data-location or partitioning contracts, whose invariants `conversion-common.md`
-   owns. Load `../nvflare-shared/references/site-data-and-paths.md` for generated
+   rerun, authorization, or missing-semantics case, since it no longer holds the
+   data-location or partitioning contracts, which `conversion-common.md` owns.
+   Load `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
-2. Inspect before editing with `nvflare agent inspect source <path> --format json`
-   plus direct source reading. Load `references/huggingface-detection.md` during
-   this phase. If inspect recommends `nvflare-orient` for unresolved Trainer
+2. Inspect before editing. Select the host CLI in `references/huggingface-detection.md`, then run
+   `nvflare agent inspect source <path> --format json` plus direct source reading.
+   If inspect recommends `nvflare-orient` for unresolved Trainer
    ownership or active Lightning/Hugging Face owners, stop before editing.
-   Extract the entrypoint, Trainer subclass, model constructor, tokenizer or
-   processor, datasets and collator, Trainer arguments, `compute_metrics`,
-   callbacks, checkpoint and PEFT settings, precision, local budget,
-   distributed launcher, site/round counts, data location, and aggregation
-   intent. Do not import or execute user training modules to discover them.
-3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` before any Python command imports user, framework, NVFLARE, or declared dependencies. Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
-   Defer model and dataset availability checks to the maintained resolver during validation. If an optional path must be inspected, run it separately and report a missing directory with exit code zero.
+   Record Trainer settings, component references, data paths, and FL intent from the request, source, configs, and launcher.
+   Use documented defaults where they apply. Do not import or execute user training modules during inspection.
+   If a required decision remains unresolved, ask one focused question for the missing value or effective configuration.
+   If no answer is available, report the blocker and stop the affected conversion.
+3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` before import preflight, recipe construction, export, or simulation. Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
+   For a separate optional path probe, report `optional_path_missing` and exit zero when the directory is absent. If dependency setup is blocked, use the detection reference's draft path.
 4. Select the recipe from FL intent. For explicit FedAvg, run `nvflare recipe
    show fedavg-pt --format json`, then immediately load
    `../nvflare-shared/references/pytorch-family-recipe-construction.md` and use
@@ -86,8 +86,12 @@ Use `run_script()` only during the validation phase after loading `references/hu
    sites genuinely differ. Load
    `../nvflare-shared/references/pytorch-family-recipe-selection.md` only for
    ambiguous, evaluation-only, or non-FedAvg requests.
-5. Convert with `references/huggingface-conversion.md` and adapt
-   `assets/client_with_eval.py` rather than drafting a new round loop. Preserve
+5. Convert with `references/huggingface-conversion.md`. Before generating files,
+   load `references/huggingface-state-and-distributed.md` when inspection found
+   PEFT, a distributed multi-process launch, checkpoint/restore overrides,
+   auxiliary trainable models, or another non-default patch setting. Then adapt
+   `assets/client_with_eval.py` rather than drafting a new round loop.
+   Bound FedAvg with `FedAvgRecipe(num_rounds=...)` in `job.py`. Preserve
    model, tokenizer/processor, datasets, collator, Trainer arguments,
    callbacks, and metrics. Apply the step-1 data-location rules to the client's
    data argument. Import the Client API as `import nvflare.client.hf as flare`,
@@ -113,20 +117,19 @@ Use `run_script()` only during the validation phase after loading `references/hu
    the construction reference. Preserve the job asset's recipe-before-parser
    ordering, `ArgumentParser(allow_abbrev=False)`, and strict `parse_args()`; do
    not use `parse_known_args()`.
-7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md`
-   and `references/huggingface-validation.md`. Follow the shared compile,
-   construction, simulation, and terminal-evidence ladder. Inspect export/package
-   evidence only for an exported final target;
-   inspect a local target's materialized evidence after its run. Apply only the
-   standard HF Trainer checks and stop at the first failed rung. Review and exercise
-   the maintained assets directly; do not inspect NVFLARE implementation source,
-   improvise Recipe API probes, or write one-off AST programs to re-prove them. Use
-   `references/huggingface-state-and-distributed.md`
-   only when inspection found PEFT, DDP, checkpoint/restore overrides,
-   auxiliary trainable models, or another non-default patch setting.
+7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md` and `references/huggingface-validation.md`.
+   Resolve required artifacts with the maintained resolver before the first preflight or import that loads them.
+   If resolution fails, report that validation step as blocked, stop validation, and keep the generated files in the project as an unvalidated draft.
+   Give the user a handoff to save from the final report with absolute draft file paths, the job entry point, blocked check, unresolved artifact ID or path and revision if applicable, and partial artifacts.
+   When the user provides that handoff in a later session, reopen the draft and check it against current source. Resolve the required artifact, then restart validation at the compile check.
+   Follow the shared compile, construction, simulation, and terminal-evidence ladder with the host's ordinary training permissions for execution and workspace writes.
+   Inspect export/package evidence only for an exported final target. For a local target, inspect materialized evidence after its run.
+   Apply only the standard HF Trainer checks and stop at the first failed rung. Exercise the maintained assets directly.
+   Do not inspect NVFLARE implementation source, improvise Recipe API probes, or write one-off AST programs to re-prove them.
 8. Report the recipe, source facts, parameter scope, data partition, changed
-   files, validation status, and exact artifact paths. When validation produces
-   metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`
+   files, validation status, and exact artifact paths. At a failed rung, report
+   the check, redacted command, exit status if available, and partial artifacts.
+   When validation produces metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`
    before the final response and report each observed primary scalar with its
    metric name, numeric value, and artifact or bounded-log source.
 
@@ -138,8 +141,7 @@ Use `run_script()` only during the validation phase after loading `references/hu
 - Must follow the Client API initialization and conditional rank contract in
   `../nvflare-shared/references/conversion-common.md`. Keep the generated client
   rankless; the public Client API owns distributed-rank resolution and
-  rejection. Load `references/huggingface-state-and-distributed.md` only for a
-  distributed multi-process source path.
+  rejection.
 - Must preserve source evaluation. When per-round global-model evaluation is
   required, call `trainer.evaluate()` before `trainer.train()` on every rank.
   Do not invent `compute_metrics`, label mappings, averaging denominators, or
@@ -150,11 +152,10 @@ Use `run_script()` only during the validation phase after loading `references/hu
   preserve source metric names when practical: if the generated
   `trainer.evaluate()` emits `accuracy`, set `key_metric="accuracy"`; if Trainer
   emits a prefixed key such as `eval_accuracy`, set the server to that exact key
-  and report the source-to-server mapping. When best-model selection is
-  requested, every lower-is-better metric, including Trainer-generated
-  `eval_loss`, is delivered as an explicitly negated companion and selected by
-  that key — never as raw loss. When selection is not requested, use
-  `key_metric=""`; do not omit it and accidentally activate the recipe default.
+  and report the source-to-server mapping. For lower-is-better selection, use
+  the delivered metric key with `key_metric_mode="min"` when the recipe exposes
+  that option, and use a negated companion only when the option is unavailable.
+  When selection is not requested, use `key_metric=""` to disable the recipe default.
 - Must preserve PEFT configuration exactly and verify adapter key compatibility
   between the server model and patched Trainer. Do not infer LoRA target
   modules, silently switch adapter/full-model scope, or solve key mismatches

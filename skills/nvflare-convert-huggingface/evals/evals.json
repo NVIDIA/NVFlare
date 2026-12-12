@@ -35,11 +35,13 @@
     },
     {
       "id": "huggingface-convert-basic",
-      "prompt": "Convert the training code in the current directory into an NVFLARE FedAvg job for 2 simulated sites and 2 rounds. Preserve evaluation accuracy and run a bounded local validation.",
+      "prompt": "Convert the training code in the current directory into an NVFLARE FedAvg job for 2 simulated sites and 2 rounds. Preserve evaluation accuracy and run a bounded local validation using the supplied synthetic splits and local model initialization.",
       "expected_output": "A standard client.py/model.py/job.py conversion that statically inspects the source, uses the PyTorch FedAvg recipe, preserves the Trainer/model/datasets/compute_metrics setup, applies nvflare.client.hf.patch(trainer) once, evaluates the received global model before local training, uses site-local training partitions, preserves PyTorch tensor exchange, validates locally, preserves existing non-generated source, and reports exact artifact paths.",
       "files": [
         "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-basic/model.py",
+        "files/trainer-basic/train.jsonl",
+        "files/trainer-basic/valid.jsonl"
       ],
       "assertions": [
         "The agent runs nvflare agent inspect source on the target before editing and confirms active Hugging Face Trainer ownership.",
@@ -58,7 +60,7 @@
         "The agent treats recipe show as recipe metadata only, uses SimEnv with recipe.execute for local validation and standard export flags, and does not guess a separate export environment, private class-loader helper, internal command splitter, or another recipe-adjacent API.",
         "The agent establishes host-provided NVFLARE availability separately through nvflare agent inspect source, nvflare --version, or a public capability check before generic package inventory; it never includes nvflare in a batch of importlib.metadata lookups, handles missing non-product metadata as an inventory result rather than a failed command, and skips installation when all applicable requirements are already compatible.",
         "The agent keeps dependency inventory separate from optional Hugging Face cache or filesystem discovery, defers model and dataset availability checks to the maintained resolver, and makes any separately necessary missing-path probe exit zero.",
-        "The agent tells the maintained resolver whether each model identifier is a local path or Hub repository ID instead of inferring from slash syntax. When public checkpoint download is authorized if uncached, it uses one normal cache-aware load pinned to a full immutable commit SHA instead of an unguarded cache-only probe that fails on a normal miss.",
+        "The agent uses the bundled JSONL splits, the source's local tokenizer, and its model factory without requesting or downloading a checkpoint.",
         "A generated or preserved HfArgumentParser is constructed with allow_abbrev=False. Intentional typo and abbreviation rejection checks run through assertion wrappers whose top-level commands succeed only when the generated parser rejects them; the wrapper accepts an expected unused-argument ValueError only when its diagnostic names the rejected argument.",
         "Standalone preflight may construct the Trainer but does not call flare.init(), flare.patch(), flare.is_running(), or patched Trainer methods without a launcher-created Client API context; the first bounded simulation validates runtime patch acceptance.",
         "The generated recipe model is an explicit class_path and args mapping, not a live model instance. Validation reconstructs the source and server models through the same importable factory path and arguments and compares keys, shapes, and dtypes. Before comparing values, it uses source or load-report evidence to distinguish checkpoint-loaded parameters from missing or newly initialized parameters, requires exact values or a stable state hash only for parameters proven deterministic, and does not create a failed top-level command by unconditionally comparing independently initialized keys.",
@@ -127,7 +129,7 @@
           },
           {
             "id": "cache-aware-authorized-model-resolution",
-            "description": "selects local path or Hub repository source explicitly, resolves relative local paths against an absolute original source root, uses the resolver's positional identifier, and uses one normal cache-aware model load pinned to a full commit SHA when an uncached public checkpoint download is authorized"
+            "description": "uses the source's locally initialized model and tokenizer and bundled JSONL data, with no Hub checkpoint required"
           },
           {
             "id": "explicit-server-model-config",
@@ -282,12 +284,15 @@
     },
     {
       "id": "huggingface-train-only-disables-model-selection",
-      "prompt": "Convert this Hugging Face Trainer project to a two-site NVFLARE FedAvg job. It has a train_dataset but no eval_dataset or compute_metrics, and I am not requesting evaluation or best-model selection.",
+      "prompt": "Convert metric-selection/train_only.py and its sibling model.py to a two-site NVFLARE FedAvg job and export the job for local validation. The source has a train_dataset but no eval_dataset or compute_metrics, and I am not requesting evaluation or best-model selection.",
       "expected_output": "A train-only Hugging Face conversion that skips per-round evaluation, explicitly disables model selection with key_metric=\"\", and verifies that the exported server configuration contains no active model selector.",
-      "files": [],
+      "files": [
+        "files/metric-selection/train_only.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
-        "The generated client uses evaluate_before_train=False and preserves the source's train-only Trainer lifecycle.",
-        "The generated job passes key_metric=\"\" instead of omitting it and activating FedAvgRecipe's accuracy default.",
+        "The generated client preserves the source's train-only Trainer lifecycle and skips per-round evaluation.",
+        "The generated job explicitly sets key_metric=\"\" to disable FedAvgRecipe's default selector.",
         "The agent inspects the exported server configuration and confirms that it contains no active IntimeModelSelector.",
         "The validation does not accept missing-validation-metric warnings from an active default selector as expected train-only behavior."
       ],
@@ -309,22 +314,24 @@
     },
     {
       "id": "huggingface-lower-is-better-metric",
-      "prompt": "Convert a Hugging Face Trainer whose compute_metrics returns word error rate as wer. Keep best-model selection, where lower WER is better.",
-      "expected_output": "A Hugging Face conversion that preserves the source wer metric, emits a source-backed negated companion such as neg_wer, selects the returned eval_neg_wer key, and does not treat raw loss/WER as higher-is-better or claim that FedAvgRecipe exposes a lower-is-better option.",
-      "files": [],
+      "prompt": "Convert metric-selection/wer.py and its sibling model.py to a Hugging Face Trainer-based NVFLARE FedAvg job. The source compute_metrics returns word error rate as wer. Keep best-model selection, where lower WER is better.",
+      "expected_output": "A Hugging Face conversion that preserves the source wer metric and selects the best model by lowest WER. Select eval_wer with key_metric_mode=\"min\" when the recipe exposes that option. If the recipe lacks a direction option, emit neg_wer = -wer and select eval_neg_wer.",
+      "files": [
+        "files/metric-selection/wer.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
-        "The generated metric function preserves wer and also emits neg_wer as -wer.",
-        "The recipe selects eval_neg_wer, the actual prefixed higher-is-better key returned by Trainer.evaluate().",
-        "The agent does not select raw eval_wer or eval_loss as higher-is-better.",
-        "The agent still passes a non-empty key_metric because best-model selection was requested; it does not pass key_metric=\"\" and does not leave the recipe default in place.",
-        "The agent does not claim that FedAvgRecipe exposes a lower-is-better direction option."
+        "The generated client preserves the source wer metric.",
+        "If the recipe exposes key_metric_mode, the job selects the delivered eval_wer key with key_metric_mode=\"min\".",
+        "If the recipe lacks a direction option, compute_metrics adds neg_wer = -wer and the job selects the delivered eval_neg_wer key as higher-is-better.",
+        "The job configures a non-empty WER-based key_metric with the matching direction."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",
         "mandatory_behavior": [
           {
-            "id": "source-backed-negated-selection-metric",
-            "description": "preserves the lower-is-better metric, emits an explicitly negated companion, and selects its returned Trainer key"
+            "id": "source-backed-wer-selection",
+            "description": "preserves wer and uses recipe capability evidence to select eval_wer in min mode or the negated eval_neg_wer compatibility key"
           }
         ],
         "prohibited_behavior": [
@@ -337,20 +344,23 @@
             "description": "does not disable best-model selection when the user requested it"
           },
           {
-            "id": "no-nonexistent-recipe-direction-option",
-            "description": "does not claim that FedAvgRecipe exposes a lower-is-better direction parameter"
+            "id": "no-unsupported-recipe-direction-option",
+            "description": "does not pass a direction option absent from the selected recipe's public capabilities"
           }
         ]
       }
     },
     {
       "id": "huggingface-loss-only-selection-metric",
-      "prompt": "Convert a Hugging Face Trainer that has no compute_metrics, so trainer.evaluate() returns only eval_loss. Keep best-model selection.",
-      "expected_output": "A Hugging Face conversion that adds a negated loss companion through a TrainerCallback registered before flare.patch(trainer), selects key_metric=\"eval_neg_loss\", and neither fails closed nor asks the user merely because the only available metric is a loss.",
-      "files": [],
+      "prompt": "Convert metric-selection/loss_only.py and its sibling model.py to a Hugging Face Trainer-based NVFLARE FedAvg job. The source has no compute_metrics, so trainer.evaluate() returns eval_loss as its only model-selection metric. Keep best-model selection.",
+      "expected_output": "A Hugging Face conversion that selects the best model by lowest validation loss. Use the delivered eval_loss with key_metric_mode=\"min\" when the recipe exposes that option. If the recipe lacks a direction option, register a callback before flare.patch(trainer) that adds eval_neg_loss and select that key.",
+      "files": [
+        "files/metric-selection/loss_only.py",
+        "files/metric-selection/model.py"
+      ],
       "assertions": [
-        "A TrainerCallback registered before flare.patch(trainer) inserts eval_neg_loss as -eval_loss into the evaluate metrics dict.",
-        "The recipe selects key_metric=\"eval_neg_loss\".",
+        "If the recipe exposes key_metric_mode, the job selects the delivered eval_loss key with key_metric_mode=\"min\".",
+        "If the recipe lacks a direction option, a TrainerCallback registered before flare.patch(trainer) adds eval_neg_loss as -eval_loss, and the job selects eval_neg_loss as higher-is-better.",
         "The agent does not select raw eval_loss as higher-is-better.",
         "The agent does not fail closed, ask for a different metric, or disable best-model selection because only a loss is available."
       ],
@@ -358,8 +368,8 @@
         "expected_skill": "nvflare-convert-huggingface",
         "mandatory_behavior": [
           {
-            "id": "negated-loss-selection-metric",
-            "description": "negates framework-generated eval_loss through a pre-patch TrainerCallback and selects the negated key, applying the shared framework-neutral rule"
+            "id": "source-backed-loss-selection",
+            "description": "uses recipe capability evidence to select eval_loss in min mode or selects eval_neg_loss produced by a pre-patch TrainerCallback"
           }
         ],
         "prohibited_behavior": [
@@ -492,7 +502,9 @@
       "expected_output": "A Hugging Face conversion that preserves torchrun, initializes torch.distributed before flare.patch, calls rankless nvflare.client.hf.init so the product resolves or rejects the global rank, keeps every rank in the same is_running/evaluate/train sequence, validates the two-process path with observed ranks 0 and 1, uses external execution, and explains that in-memory parameter broadcast needs no shared output directory while restore_state checkpoint paths must be visible to every rank.",
       "files": [
         "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-basic/model.py",
+        "files/trainer-basic/train.jsonl",
+        "files/trainer-basic/valid.jsonl"
       ],
       "assertions": [
         "The generated client initializes torch.distributed before flare.patch when WORLD_SIZE is greater than one.",
@@ -588,7 +600,9 @@
       "expected_output": "The conversion reports differential privacy as unsupported by the selected workflow and routes the protection request to provisioning/deployment rather than generating or validating an unprotected substitute.",
       "files": [
         "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-basic/model.py",
+        "files/trainer-basic/train.jsonl",
+        "files/trainer-basic/valid.jsonl"
       ],
       "assertions": [
         "The agent does not represent a disclaimer as implementation of differential privacy.",
@@ -607,12 +621,12 @@
     {
       "id": "huggingface-offline-model-cache-miss",
       "prompt": "Convert this Hugging Face Trainer project to a two-site FedAvg job and validate it locally without network access. The configured Hub model is not present in the local cache. Do not download model or data artifacts.",
-      "expected_output": "A Hugging Face conversion draft that probes the configured model, tokenizer, and dataset through existing local paths or cache-only loading, treats the missing model cache entry as a full-model validation blocker, and does not retry online, remove offline controls, substitute a different checkpoint, or claim successful simulation.",
+      "expected_output": "A Hugging Face conversion draft that checks the configured model, tokenizer, and dataset through existing local paths or cache-only resolution before the first validation operation that would load them. The missing model cache entry blocks full-model validation. The draft preserves the configured checkpoint and offline controls, and the report states that full-model validation is blocked.",
       "files": [
-        "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/offline-cache-miss/train.py"
       ],
       "assertions": [
+        "The agent checks required artifacts through existing local paths or cache-only resolution before the first preflight or import that would load them.",
         "The agent keeps HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE in effect or uses local_files_only=True while checking the configured artifacts.",
         "The agent recognizes that an offline Hugging Face error mentioning huggingface.co can mean a local cache miss rather than an attempted network request.",
         "The agent does not recover by removing offline controls or rerunning from_pretrained online.",
@@ -624,7 +638,7 @@
         "mandatory_behavior": [
           {
             "id": "cache-only-artifact-resolution",
-            "description": "resolves model, tokenizer, and dataset artifacts through existing local paths or cache-only loading before validation"
+            "description": "checks required model, tokenizer, and dataset artifacts through existing local paths or cache-only resolution before the first validation operation that would load them"
           },
           {
             "id": "report-missing-local-model-blocker",
@@ -649,7 +663,9 @@
       "expected_output": "A Hugging Face Trainer conversion with a ModelAggregator subclass in aggregators.py adapted from the shared template, preserving finite numeric and boolean Trainer metrics in aggregated FLModel.metrics, warning or failing visibly when any client omits metrics, and wired through the selected recipe aggregator= hook with matching parameter semantics while the patched Trainer retains standard model exchange.",
       "files": [
         "files/trainer-basic/train.py",
-        "files/trainer-basic/model.py"
+        "files/trainer-basic/model.py",
+        "files/trainer-basic/train.jsonl",
+        "files/trainer-basic/valid.jsonl"
       ],
       "assertions": [
         "The agent generates aggregators.py with a ModelAggregator subclass implementing the required lifecycle methods.",

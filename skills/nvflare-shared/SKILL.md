@@ -1,6 +1,6 @@
 ---
 name: nvflare-shared
-description: Internal NVFLARE conversion references and templates. Use only when another NVFLARE skill directs you to a shared workflow, policy, or asset.
+description: "NVFLARE site-data, recipe, and model-exchange guides plus a runnable step-weighted server aggregator template. Use only when a skill directs you."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -18,9 +18,11 @@ metadata:
 
 ## Purpose
 
-Use this internal, non-triggered skill only to load guidance and templates named
-by an NVFLARE conversion skill. Resolve its references by relative path from the
-consuming skill. Do not select or invoke it independently.
+Use this internal, non-triggered skill only to load guidance or assets named by
+the consuming NVFLARE skill. Resolve paths relative to that skill. The
+`assets/aggregator.py` template runs inside a generated job when the recipe
+selects it and combines client model parameters and reported metrics using
+client step counts.
 
 ## Instructions
 
@@ -92,12 +94,16 @@ Load the dependency policy only when a consuming skill reaches installation:
 ../nvflare-shared/references/dependency-install.md
 ```
 
-Adapt the shared aggregator template when the selected recipe needs custom
-aggregation:
-
-```text
-../nvflare-shared/assets/aggregator.py
-```
+For custom step weighting, adapt the [shared aggregator template](assets/aggregator.py).
+In `job.py`, pass `WeightedAggregator(strict_step_weights=True)` through the recipe's
+`aggregator=` parameter. The existing plain PyTorch Client API `flare.send(...)`
+path sends the parameters, metrics, and the round weight in
+`FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`. Verify that every site uses
+the same weight unit. For step weighting, use completed optimizer updates.
+See [Custom Aggregation](references/conversion-workflow.md#custom-aggregation)
+for patched trainer metadata and validation.
+For a read-only review, explain the weighted result, per-key metric handling,
+and both sides of the wiring without launching a job or writing files.
 
 ## Prerequisites
 
@@ -119,3 +125,4 @@ aggregation:
 | Shared path is missing | Skills were installed separately or incompletely. | Install the complete NVFLARE skill set together. |
 | Guidance conflicts with a consuming skill | A shared rule was copied or loaded outside its stated phase. | Use the canonical shared file and apply the consuming skill's documented framework-specific delta. |
 | A public capability is unavailable | The installed NVFLARE version does not expose the required interface. | Report the version/capability mismatch; do not infer a replacement from private source. |
+| Strict step weighting raises `ValueError` | A contribution lacks a finite positive `NUM_STEPS_CURRENT_ROUND`. | Stop simulation validation at aggregation and follow the [custom aggregation recovery guidance](references/conversion-workflow.md#custom-aggregation). |

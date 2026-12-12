@@ -17,9 +17,15 @@ discovery extensions and swap `_load_image` for the preflighted loader.
 Select the image/tabular path from `dataset.modality` rather than re-deriving
 it; `counts_approximate:
 true` means the walk hit its file limit — verify site counts directly
-before bin-cap decisions. Datalist-JSON layouts may return `dataset: null`;
-read the datalist as declared layout evidence in that case. Companion tabular
-metadata (a `labels.csv` beside the scans) keeps
+before bin-cap decisions. Datalist-JSON layouts may return `dataset: null`.
+Count and decode the same image files admitted by inspection and authorized
+for each site. For folder layouts, walk each site's directory recursively and
+skip symlinks and non-regular files. Adapt the extension filter and loader
+together for the formats in the inspected inventory. Read a datalist only
+when the user designates it for layout. Use its selected regular files within
+the authorized site directories and exclude symlink files and directories.
+Verify that each site's count reflects that same selection before simulation.
+Companion tabular metadata (a `labels.csv` beside the scans) keeps
 the dataset `image` and appears per site as `tabular_companions`: mention
 it in the report, never treat it as a statistics target — but offer a
 follow-up tabular statistics run over the labels (label shift across
@@ -66,7 +72,8 @@ statistic_configs = {
 - The intensity range comes from the pixel dtype/bit depth, which is
   legitimate static evidence: `[0, 256]` for 8-bit, `[0, 65536]` for
   16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
-  `pixel_depth` and state the choice; a user/README declaration overrides.
+  `pixel_depth` and state the choice. Use an explicit user range or a range
+  from settings designated for that purpose when supplied.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count
@@ -82,9 +89,9 @@ statistic_configs = {
   grayscale conversion before histogramming — state that policy in the
   report; per-channel statistics are not supported in this version.
 - DICOM requires `pydicom` (or MONAI's ITK reader); NIfTI requires
-  `nibabel`. Preflight the import for the format actually present before
-  generating the job, exactly like the fastdigest rule: on failure, fail
-  closed with the product error, never silently skip files. Any format
+  `nibabel`. Use the workflow's non-raising dependency probe for the
+  loader of the format present before generating the job. If the loader
+  is unavailable, stop and report the product error. Any format
   whose loader yields a pixel array is supported — the loader is the only
   gate.
 - CT DICOM correctness: stored values become Hounsfield Units only after
@@ -120,6 +127,8 @@ The statistics rungs:
 - **Failure reporting** — nonzero `failure_count` at a site is a data-quality
   finding to report (corrupt or unreadable files), not a run failure; the
   affected images are simply absent from that site's histogram.
+  If a directory cannot be enumerated, the site fails initialization because
+  its image inventory is incomplete. Restore access before rerunning.
 
 Report shape follows the tabular path (aggregates only — bin counts and
 file counts, never pixel data or file-name listings that could identify

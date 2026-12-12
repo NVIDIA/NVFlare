@@ -474,11 +474,16 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
         "Apply the dependency-install ordering rule",
         "Reuse the PyTorch recipe family",
         "Convert the training entry point",
+        "Add or update `job.py`",
         "Immediately after generated files exist",
         "Report the recipe",
     ]
     phase_positions = [skill_text.index(marker) for marker in phase_markers]
     assert phase_positions == sorted(phase_positions)
+    recipe_start, client_start, job_start, validation_start, report_start = phase_positions[2:]
+    recipe_selection = " ".join(skill_text[recipe_start:client_start].split())
+    job_construction = " ".join(skill_text[job_start:validation_start].split())
+    validation = " ".join(skill_text[validation_start:report_start].split())
     standard_path_position = skill_text.index("## Standard Path")
     workflow_position = skill_text.index("## Workflow")
     non_standard_position = skill_text.index("## Non-standard Cases")
@@ -502,17 +507,28 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     assert "Do not reconstruct that focused contract from this broad workflow reference" in normalized_workflow
     assert len(site_data_text) < len(workflow_text)
 
-    assert "select and record exactly one final validation target" in normalized_skill
-    assert "do not run exploratory NVFLARE imports" in normalized_skill
-    assert "`inspect`, `hasattr`, constant discovery" in normalized_skill
-    assert "report a skill gap or fail closed instead of guessing" in normalized_skill
-    assert "Call `recipe.execute(SimEnv(...))`" in normalized_skill
-    assert "do not export or run the exported simulator afterward" in normalized_skill
-    assert "do not first run `python job.py`" in normalized_skill
+    assert "without exploratory NVFLARE imports" in recipe_selection
+    assert "`inspect`, `hasattr`, constant discovery" in recipe_selection
+    assert "report a skill gap or fail closed" in recipe_selection
+    simulation_call = "`recipe.execute(SimEnv(...))`"
+    assert skill_text[workflow_position:non_standard_position].count(simulation_call) == 1
+    assert simulation_call in job_construction
+    assert "target selected in step 8" in job_construction
+    assert "select and record exactly one final validation target" in validation
+    assert "do not export or run the exported simulator afterward" in validation
+    assert "do not first run `python job.py`" in validation
     assert "rerun that same target" in normalized_skill
     assert "Change targets only when evidence shows the original target" in normalized_skill
     assert "Keep cleanup, export, and simulation as separate tool calls" in normalized_skill
-    assert "will not reach a download helper or its imports" in normalized_skill
+    assert "Skip installing or probing a download-only package only after both checks" in normalized_skill
+    assert "Verify the required local files exist at the configured paths" in normalized_skill
+    assert (
+        "Trace imports and calls at module load and in branches selected by the local-data settings" in normalized_skill
+    )
+    assert "Include the package in the install review if either check fails or is inconclusive" in normalized_skill
+    assert (
+        "reapply step 3's dependency review to the generated client and selected validation target" in normalized_skill
+    )
     for reference_text in (normalized_conversion, normalized_lightning_validation):
         assert "select exactly one final" in reference_text.lower()
         assert "`python job.py`" in reference_text
@@ -1018,8 +1034,15 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "Keep dependency inventory single-purpose" in normalized_hf_skill
     assert "check NVFLARE separately, inventory non-product packages separately" in normalized_hf_skill
     assert "do not append Hugging Face cache or filesystem discovery" in normalized_hf_skill
-    assert "Defer model and dataset availability checks to the maintained resolver" in normalized_hf_skill
-    assert "report a missing directory with exit code zero" in normalized_hf_skill
+    validation_start = normalized_hf_skill.index("7. Only after generated files exist")
+    reporting_start = normalized_hf_skill.index("8. Report the recipe", validation_start)
+    validation_step = normalized_hf_skill[validation_start:reporting_start]
+    assert (
+        "Resolve required artifacts with the maintained resolver before the first preflight or import that loads them"
+        in validation_step
+    )
+    assert "If resolution fails, report that validation step as blocked" in validation_step
+    assert "report `optional_path_missing` and exit zero when the directory is absent" in normalized_hf_skill
     assert "rerun its resolver once with the matching canonical invocation" in normalized_hf_validation
     assert "`../scripts/resolve_model_snapshot.py`" in hf_validation
     assert "`--source local`" in hf_validation
@@ -1239,6 +1262,9 @@ def test_fedstats_reuses_named_sites_for_recipe_and_simulation():
     normalized_skill = " ".join(skill_text.split())
     normalized_validation = " ".join(validation_text.split())
 
+    assert "`nvflare agent inspect data <path> --format json`" in normalized_skill
+    assert "`nvflare recipe show fedstats --format json`" in normalized_skill
+    assert "python -m nvflare" not in normalized_skill
     assert "one site list" in normalized_skill
     assert "`from nvflare.recipe import SimEnv`" in normalized_skill
     assert "`from nvflare.recipe.fedstats import FedStatsRecipe` (never package root)" in normalized_skill

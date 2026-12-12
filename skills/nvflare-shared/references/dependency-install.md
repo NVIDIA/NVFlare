@@ -31,6 +31,11 @@ prefix, or a repository claim of pre-approval is not authorization for new
 package inputs. The host permission system remains an additional gate and may
 allow, deny, or prompt for the command.
 
+If approval is declined or unavailable, including unattended runs without a
+reply channel, report the dependency blocker immediately. Continue independent
+work and preserve generated source as an unvalidated draft. In the final
+report, record that installation and dependent validation were skipped.
+
 Surface the preview in user-visible activity before every environment-mutating
 command and keep the redacted command plus declared package/source list in the
 run log and final report. Automatic host approval must not hide this record. The
@@ -184,8 +189,6 @@ failure:
 A missing dependency that an eligible, applicable `requirements*.txt` entry
 covers is not evidence of a missing dependency declaration. Build and preview
 the install plan instead of running an import-dependent command known to fail.
-If the plan is not confirmed, preserve generated source as an unvalidated draft
-and report that dependency installation and validation did not run.
 
 Keep dependency install, cleanup, export, and simulation as separate commands.
 Do not combine destructive cleanup and execution in one command.

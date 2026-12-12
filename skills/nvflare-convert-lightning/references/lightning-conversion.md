@@ -39,6 +39,9 @@ FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
   `trainer.test` as the workflow requires.
 
 ```python
+# Client-side round loop for a single process per site.
+# See lightning-ddp-and-tracking.md for DDP rank synchronization.
+# job.py owns recipe filters and the local simulation or export entry point.
 import nvflare.client.lightning as flare
 
 flare.init()  # required before get_site_name(), get_config(), receive(), or other pre-patch context
@@ -165,6 +168,8 @@ establishes that lower `val_loss` is better, preserve its existing epoch-level
 log:
 
 ```python
+# Inside validation_step of the LightningModule used by the NVFLARE-patched Trainer.
+# The patched callback forwards this exact epoch metric for server model selection.
 self.log("val_loss", loss, on_step=False, on_epoch=True)
 ```
 

@@ -13,12 +13,17 @@ harnesses, not performed by the skill.
 2. **Import preflight** — use the public paths
    `from nvflare.recipe import SimEnv` and
    `from nvflare.recipe.fedstats import FedStatsRecipe`; never import
-   `FedStatsRecipe` from `nvflare.recipe`. Import pandas, and re-verify
-   `fastdigest` only when quantiles are configured.
-3. **Recipe construction** — construct `FedStatsRecipe` with the generated
-   arguments without executing the job. The constructor returning without
-   error IS the pass signal; do not probe attributes of the recipe object
-   (it exposes no `name` and needs no inspection).
+   `FedStatsRecipe` from `nvflare.recipe`. Apply the workflow's non-raising
+   probes for the selected dependencies: pandas for tabular data, the selected
+   loader for images, and `fastdigest` only for configured quantiles. An
+   accepted companion-labels follow-up also needs pandas.
+3. **Recipe construction** — check the generated `statistic_configs` passed
+   to `FedStatsRecipe`. If `stddev` or `var` is configured, verify that
+   `count`, `sum`, and `mean` are all present. Report any missing keys and
+   stop validation before simulation. Then construct `FedStatsRecipe` with
+   the generated arguments without executing the job. The constructor
+   returning without error IS the pass signal; do not probe attributes of
+   the recipe object (it exposes no `name` and needs no inspection).
 4. **Site-ownership preflight** — before execution, verify that one
    nonempty canonical `sites` list is passed unchanged to both
    `FedStatsRecipe(sites=sites)` and `SimEnv(clients=sites)`.
@@ -42,10 +47,10 @@ harnesses, not performed by the skill.
    `{feature: {statistic: {site: {dataset: value}}}}`: every expected numeric
    feature appears at the top level; under each feature every configured
    statistic appears; under each statistic every site plus `Global` appears;
-   and each site entry covers every dataset name. A value missing at one site
-   with a small partition may be the `min_count` cleanser working as designed
-   — check the site's count before calling it a failure, and report the
-   withholding either way.
+   and each site entry covers every dataset name. Check counts and cleanser
+   evidence for missing results at small sites. Report confirmed `min_count`
+   or histogram bin-cap withholding and treat unexplained omissions as
+   validation failures.
 
 ## Offline Parity Verification (harness-owned)
 
@@ -117,10 +122,9 @@ manual verification.
   them around the global mean; confirm `count`, `sum`, and `mean` were all
   configured as prerequisites (see the dependency-expansion rule in
   statistics-mapping.md).
-- **Histogram withheld at a site** — the bin-cap cleanser requires bins to
-  be under round(`max_bins_percent`% of the site's effective row count);
-  with defaults, 20 bins first passes at 206 rows. Reduce the bin count and
-  rerun, or report the withholding.
+- **Histogram withheld at a site** — verify it against the
+  [small-site histogram rule](statistics-mapping.md#small-site-histogram-sizing).
+  Report the withholding and check the other statistics for that site.
 - **Schema mismatch across sites** — pre-split site files must share one
   schema; on differing headers or column counts, fail closed and report the
   differing sites instead of intersecting columns silently.
