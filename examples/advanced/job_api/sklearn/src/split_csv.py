@@ -65,7 +65,7 @@ def define_args_parser():
     parser.add_argument("--site_name_prefix", type=str, default="site-", help="Site name prefix")
     parser.add_argument("--output_dir", type=str, default="/tmp/nvflare/dataset/output", help="Output directory")
     parser.add_argument(
-        "--sample_rate", type=float, default="1.0", help="percent of the data will be used. default 1.0 for 100%"
+        "--sample_rate", type=float, default="1.0", help="percent of the data will be used. default 1.0 for 100%%"
     )
     return parser
 

@@ -32,6 +32,7 @@ from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.private.defs import CellMessageHeaderKeys, JobOutcomeMsgKey, new_cell_message
 from nvflare.private.fed.app import job_process_cleanup
 from nvflare.private.fed.app.server import runner_process
+from nvflare.private.fed.resource_stats.handoff import LAUNCH_GENERATION_OPTION
 from nvflare.private.fed.server import job_runner, server_app_runner, server_engine
 from nvflare.private.fed.server.fed_server import FederatedServer
 from nvflare.private.fed.server.server_engine import ServerEngine
@@ -50,7 +51,7 @@ def test_sj_failure_exit_status_survives_terminal_report_loss(
     (tmp_path / "startup").mkdir()
     (tmp_path / "local").mkdir()
     args = SimpleNamespace(
-        set=[],
+        set=[f"{LAUNCH_GENERATION_OPTION}=test-launch"],
         workspace=str(tmp_path),
         job_id="job-1",
         app_root=str(tmp_path),
@@ -66,6 +67,7 @@ def test_sj_failure_exit_status_survives_terminal_report_loss(
     info = {RunProcessKey.PARTICIPANTS: {}}
     parent_engine.run_processes = {"job-1": info}
     parent_engine.exception_run_processes = {}
+    parent_engine.job_completion_times = {}
     parent_engine.engine_info = MagicMock()
     parent_engine.logger = MagicMock()
     client = SimpleNamespace(name="site-1")
@@ -176,13 +178,15 @@ def test_sj_failure_exit_status_survives_terminal_report_loss(
     assert events.index("upload") < events.index("streams-stop") < events.index("cell-stop")
     assert events.index("cell-stop") < events.index("security-close") < events.index("mpm-shutdown")
     config.deployer.close.assert_called_once()
+    collector.finish.assert_called_once()
 
     process = MagicMock()
     process.poll.return_value = process_exit_code
     process.wait.side_effect = lambda: events.append("process-exit")
     # The missing-report reconciliation has a finite two-read clock budget.
     reads = iter((0.0, 3.0))
-    monkeypatch.setattr(server_engine, "time", SimpleNamespace(time=lambda: next(reads)))
+    monkeypatch.setattr(server_engine, "time", SimpleNamespace(time=lambda: next(reads), monotonic=lambda: 0.0))
+    monkeypatch.setattr(server_engine, "tempfile", SimpleNamespace(gettempdir=lambda: str(tmp_path)))
     parent_engine.wait_for_complete(str(tmp_path), "job-1", process)
     reply = parent.process_job_outcome(
         new_cell_message(
@@ -195,7 +199,7 @@ def test_sj_failure_exit_status_survives_terminal_report_loss(
     runner._save_workspace = MagicMock(side_effect=lambda *_: events.append("parent-archive"))
     runner.abort_client_run = MagicMock()
     runner._fire_job_lifecycle_event = MagicMock()
-    monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=lambda _: runner.stop()))
+    monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=lambda _: runner.stop(), monotonic=lambda: 0.0))
     runner._job_complete_process(parent_engine)
     expected = RunStatus.FINISHED_EXECUTION_EXCEPTION if failure else RunStatus.FINISHED_COMPLETED
     manager.set_status.assert_called_once_with("job-1", expected, ANY)

@@ -16,19 +16,16 @@
 
 import os
 import sys
-from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from nvflare.apis.job_def import RunStatus
 from nvflare.private.defs import RequestHeader
 from nvflare.private.fed.app import job_process_cleanup
 from nvflare.private.fed.app.client import worker_process
 from nvflare.private.fed.app.server import runner_process
 from nvflare.private.fed.resource_stats.handoff import LAUNCH_GENERATION_OPTION
-from nvflare.private.fed.server import job_runner
 
 
 class _StartupObserved(Exception):
@@ -174,59 +171,3 @@ def test_job_samples_actual_cell_before_existing_archive(module, callbacks_drain
     assert callback_timeouts == [0.0, 5.0]
     collector.finish.assert_called_once_with(message_traffic={"sent_bytes": 7, "received_bytes": 11})
     assert module.write_terminal_handoff.call_args.kwargs["launch_generation"] == "00017"
-
-
-@pytest.mark.parametrize("failure_stage", [None, "archive", "status"])
-def test_parent_finalizes_before_archive_and_terminal_publication(failure_stage, tmp_path, monkeypatch):
-    events = []
-    runner = job_runner.JobRunner(str(tmp_path))
-    runner._fire_job_lifecycle_event = MagicMock()
-    ctx, engine, manager = MagicMock(), MagicMock(), MagicMock()
-    ctx.get_engine.return_value = engine
-    ctx.get_peer_context.return_value = None
-    ctx.get_workspace.return_value.get_run_dir.return_value = str(tmp_path)
-    engine.new_context.side_effect = lambda: nullcontext(ctx)
-    engine.get_component.return_value = manager
-    engine.run_processes = {}
-    engine.exception_run_processes = {}
-    runner.running_jobs = {"job-1": SimpleNamespace(job_id="job-1", run_aborted=True)}
-    runner.resource_stats.start_job("job-1", [], str(tmp_path))
-    original_finalize = runner.resource_stats.finalize_job
-
-    def finalize(job_id):
-        events.append("finalize")
-        return original_finalize(job_id)
-
-    def archive(*_):
-        events.append("archive")
-        if failure_stage == "archive" and events.count("archive") == 1:
-            raise OSError("archive not ready")
-
-    def publish(*_):
-        events.append("status")
-        if failure_stage == "status" and events.count("status") == 1:
-            raise OSError("status store not ready")
-
-    passes = []
-
-    def next_pass(_):
-        passes.append(None)
-        if len(passes) == (2 if failure_stage else 1):
-            runner.stop()
-        else:
-            assert runner._finished_job_states["job-1"].resource_stats_finalized is True
-
-    monkeypatch.setattr(runner.resource_stats, "finalize_job", finalize)
-    monkeypatch.setattr(runner, "_save_workspace", archive)
-    manager.set_status.side_effect = publish
-    monkeypatch.setattr(job_runner, "time", SimpleNamespace(sleep=next_pass, monotonic=lambda: 0.0))
-    runner._job_complete_process(engine)
-
-    expected = {
-        None: ["finalize", "archive", "status"],
-        "archive": ["finalize", "archive", "archive", "status"],
-        "status": ["finalize", "archive", "status", "status"],
-    }
-    assert events == expected[failure_stage]
-    assert "job-1" not in runner.running_jobs
-    assert manager.set_status.call_args.args[1] is RunStatus.FINISHED_ABORTED

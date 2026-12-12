@@ -43,7 +43,7 @@ from nvflare.private.fed.server import job_cmds as job_cmds_module
 from nvflare.private.fed.server.job_cmds import JobCommandModule
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
 from nvflare.security.security import FLAuthorizer
-from tests.resource_stats_report_test_utils import _accepted_entry, _resource_archive, _resource_summary
+from tests.resource_stats_report_test_utils import _accepted_entry, _resource_summary
 
 
 @pytest.fixture
@@ -108,14 +108,12 @@ def _connection(jobs, *, role="owner", unavailable=(), study="default"):
     manager.get_all_jobs.return_value = jobs
     manager.get_job.side_effect = lambda jid, fl_ctx: next((job for job in jobs if job.job_id == jid), None)
 
-    def stage(jid, download_dir, component, download_file, fl_ctx):
+    def read_summary(jid, fl_ctx):
         if jid in unavailable:
-            raise StorageException("workspace not retained")
-        archive_path = Path(download_dir) / jid / download_file
-        archive_path.parent.mkdir(parents=True)
-        archive_path.write_bytes(_resource_archive(_summary(jid)))
+            raise StorageException("resource reports not retained")
+        return _summary(jid)
 
-    manager.get_storage_for_download.side_effect = stage
+    manager.get_resource_summary.side_effect = read_summary
     engine = SimpleNamespace(job_def_manager=manager, new_context=FLContext, resource_query_lock=threading.Lock())
     conn = Connection(
         app_ctx=engine,
@@ -163,7 +161,7 @@ def test_study_applies_single_job_policy_before_reading_or_exposing_denied_jobs(
 
     assert [row["job_id"] for row in result["jobs"]] == [allowed.job_id]
     assert result["coverage"] == {"selected_jobs": 1, "included_jobs": 1, "unavailable_jobs": 0, "nonterminal_jobs": 0}
-    assert [call.kwargs["jid"] for call in conn.app_ctx.job_def_manager.get_storage_for_download.call_args_list] == [
+    assert [call.args[0] for call in conn.app_ctx.job_def_manager.get_resource_summary.call_args_list] == [
         allowed.job_id
     ]
     for job in denied:
@@ -191,7 +189,7 @@ def test_registered_single_job_command_matches_study_policy(policy, command, sub
     conn = _connection([job])
     output = _dispatch(conn, f"{command} {job.job_id}")
     assert (output[ProtoKey.META][MetaKey.STATUS] == MetaStatusValue.OK) is authorized
-    assert conn.app_ctx.job_def_manager.get_storage_for_download.call_count == int(authorized)
+    assert conn.app_ctx.job_def_manager.get_resource_summary.call_count == int(authorized)
 
 
 @pytest.mark.parametrize(
@@ -203,9 +201,9 @@ def test_registered_single_job_command_matches_study_policy(policy, command, sub
         ("--until 2026-10-01T00:00:00", 1, 0),
     ],
 )
-def test_study_bounds_select_whole_authorized_jobs_before_staging(policy, options, matching, running_count):
+def test_study_bounds_select_whole_authorized_jobs_before_reading(policy, options, matching, running_count):
     jobs = [_job(1), _job(2), _job(3, status=RunStatus.RUNNING), _job(4, submitter="bob"), _job(5), _job(6), _job(7)]
-    # Job 1's one second of work spans midnight. Only its start selects the archive.
+    # Job 1's one second of work spans midnight. Only its start selects the report.
     starts = [
         "2026-09-30T23:59:59.5Z",
         "2026-10-01T02:00:00+02:00",
@@ -233,9 +231,7 @@ def test_study_bounds_select_whole_authorized_jobs_before_staging(policy, option
     assert (
         result["selection"].get("since") if matching == 2 else result["selection"]["until"]
     ) == "2026-10-01T00:00:00+00:00"
-    assert [call.kwargs["jid"] for call in conn.app_ctx.job_def_manager.get_storage_for_download.call_args_list] == [
-        included_id
-    ]
+    assert [call.args[0] for call in conn.app_ctx.job_def_manager.get_resource_summary.call_args_list] == [included_id]
 
 
 def test_invalid_study_period_is_rejected_before_listing_jobs(policy):
@@ -254,14 +250,14 @@ def test_all_denied_is_indistinguishable_from_an_empty_study(policy):
     empty.pop("generated_at")
     assert result == empty
     assert result["jobs"] == []
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
 
 
 def test_study_permission_does_not_grant_single_job_access(policy):
     conn = _connection([_job(1)], role="study_only")
     result = _result(_dispatch(conn))
     assert result["coverage"]["selected_jobs"] == 0
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
 
 
 def test_missing_submitter_metadata_does_not_default_to_the_callers_identity(policy):
@@ -270,7 +266,7 @@ def test_missing_submitter_metadata_does_not_default_to_the_callers_identity(pol
         job.meta.pop(key.value)
     conn = _connection([job])
     assert _result(_dispatch(conn))["coverage"]["selected_jobs"] == 0
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
 
 
 def test_single_job_permission_does_not_bypass_study_command_gate(policy):
@@ -278,7 +274,7 @@ def test_single_job_permission_does_not_bypass_study_command_gate(policy):
     output = _dispatch(conn)
     assert output[ProtoKey.META][MetaKey.STATUS] == MetaStatusValue.NOT_AUTHORIZED
     conn.app_ctx.job_def_manager.get_all_jobs.assert_not_called()
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
 
 
 def test_accessible_running_and_missing_reports_keep_their_existing_coverage(policy):
@@ -288,7 +284,7 @@ def test_accessible_running_and_missing_reports_keep_their_existing_coverage(pol
     result = _result(_dispatch(conn))
     assert [row["resource_data"] for row in result["jobs"]] == ["nonterminal", "unavailable"]
     assert result["coverage"] == {"selected_jobs": 2, "included_jobs": 0, "unavailable_jobs": 1, "nonterminal_jobs": 1}
-    assert conn.app_ctx.job_def_manager.get_storage_for_download.call_count == 1
+    assert conn.app_ctx.job_def_manager.get_resource_summary.call_count == 1
 
 
 def test_other_study_jobs_are_not_authorized_or_read(policy, monkeypatch):
@@ -308,7 +304,7 @@ def test_other_study_jobs_are_not_authorized_or_read(policy, monkeypatch):
     assert checked == ["alice"]
     assert len(result["jobs"]) == 1
     assert other_study.job_id not in json.dumps(conn.buffer.output)
-    assert conn.app_ctx.job_def_manager.get_storage_for_download.call_count == 1
+    assert conn.app_ctx.job_def_manager.get_resource_summary.call_count == 1
 
 
 def test_denied_jobs_do_not_affect_limits(policy, monkeypatch):
@@ -322,7 +318,7 @@ def test_denied_jobs_do_not_affect_limits(policy, monkeypatch):
     output = _dispatch(conn)
     assert output[ProtoKey.META][MetaKey.STATUS] == MetaStatusValue.ERROR
     assert output[ProtoKey.DATA][0][ProtoKey.DATA] == "study contains more than 1 accessible retained jobs"
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
 
 
 @pytest.mark.parametrize("permission", [(True, "error"), (False, ""), (False, "denied")])
@@ -331,7 +327,7 @@ def test_only_an_explicit_error_free_permission_grants_access(monkeypatch, permi
     conn = _connection([_job(1)])
     JobCommandModule().get_study_resources(conn, [AdminCommandNames.GET_STUDY_RESOURCES])
     assert _result(conn.buffer.output)["coverage"]["selected_jobs"] == 0
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -361,10 +357,10 @@ def test_malformed_permission_results_fail_closed_without_details(monkeypatch, p
     assert output[ProtoKey.DATA] == [
         {ProtoKey.TYPE: ProtoKey.ERROR, ProtoKey.DATA: "unable to authorize study resource statistics"}
     ]
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
 
 
-def test_policy_exception_checks_every_job_before_any_archive_read(policy, monkeypatch):
+def test_policy_exception_checks_every_job_before_any_report_read(policy, monkeypatch):
     allowed, failed = _job(1), _job(2, submitter="bob")
     original = policy.authorize
 
@@ -380,7 +376,7 @@ def test_policy_exception_checks_every_job_before_any_archive_read(policy, monke
     assert output[ProtoKey.DATA] == [
         {ProtoKey.TYPE: ProtoKey.ERROR, ProtoKey.DATA: "unable to authorize study resource statistics"}
     ]
-    conn.app_ctx.job_def_manager.get_storage_for_download.assert_not_called()
+    conn.app_ctx.job_def_manager.get_resource_summary.assert_not_called()
     assert allowed.job_id not in json.dumps(output)
     assert failed.job_id not in json.dumps(output)
 
@@ -404,15 +400,13 @@ def test_shipped_policies_match_download_access_before_reading_reports(shipped_p
     allowed_ids = [jobs[number - 1].job_id for number in expected]
     assert [row["job_id"] for row in result["jobs"]] == allowed_ids
     assert result["coverage"]["selected_jobs"] == len(expected)
-    assert [
-        call.kwargs["jid"] for call in conn.app_ctx.job_def_manager.get_storage_for_download.call_args_list
-    ] == allowed_ids
+    assert [call.args[0] for call in conn.app_ctx.job_def_manager.get_resource_summary.call_args_list] == allowed_ids
     for job in jobs:
         conn = _connection(jobs, role=role)
         output = _dispatch(conn, f"get_job_resources {job.job_id}")
         allowed = job.job_id in allowed_ids
         assert (output[ProtoKey.META][MetaKey.STATUS] == MetaStatusValue.OK) is allowed
-        assert conn.app_ctx.job_def_manager.get_storage_for_download.call_count == int(allowed)
+        assert conn.app_ctx.job_def_manager.get_resource_summary.call_count == int(allowed)
         if not allowed:
             assert job.meta[JobMetaKey.JOB_NAME.value] not in json.dumps(output)
             assert job.job_id not in json.dumps(result)
@@ -489,9 +483,7 @@ def test_invalid_lifecycle_metadata_is_not_fabricated_as_terminal(policy, status
     }
     assert result["coverage"]["included_jobs"] == 1
     assert result["coverage"]["nonterminal_jobs"] == 1
-    assert [call.kwargs["jid"] for call in conn.app_ctx.job_def_manager.get_storage_for_download.call_args_list] == [
-        valid.job_id
-    ]
+    assert [call.args[0] for call in conn.app_ctx.job_def_manager.get_resource_summary.call_args_list] == [valid.job_id]
 
 
 def test_invalid_job_totals_leave_one_unavailable_row_and_preserve_neighbor(policy, monkeypatch):
