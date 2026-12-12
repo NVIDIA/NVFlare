@@ -940,13 +940,31 @@ def test_conversion_hello_world_prompts_authorize_required_public_model_artifact
     examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
 
     for example_name in ("pytorch-conversion", "lightning-conversion", "huggingface-conversion"):
-        readme = examples_root / example_name / "README.md"
-        normalized = " ".join(readme.read_text(encoding="utf-8").split())
+        for file_name in ("PROMPT.md", "README.md"):
+            normalized = " ".join((examples_root / example_name / file_name).read_text(encoding="utf-8").split())
 
-        assert "You may download any required public model artifacts" in normalized
-        assert "including tokenizer and configuration files" in normalized
-        assert "if they are not already cached" in normalized
-        assert "Proceed without asking for additional confirmation" in normalized
+            assert "You may download any required public model artifacts" in normalized, (example_name, file_name)
+            assert "including tokenizer and configuration files" in normalized, (example_name, file_name)
+            assert "if they are not already cached" in normalized, (example_name, file_name)
+            assert "Proceed without asking for additional confirmation" in normalized, (example_name, file_name)
+
+
+def test_hello_world_readmes_show_their_prompt_file_verbatim():
+    repo_root = Path(__file__).resolve().parents[4]
+    examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
+
+    for example_name in (
+        "pytorch-conversion",
+        "lightning-conversion",
+        "huggingface-conversion",
+        "fedstats-tabular",
+        "fedstats-image",
+    ):
+        prompt = (examples_root / example_name / "PROMPT.md").read_text(encoding="utf-8").strip()
+        readme = (examples_root / example_name / "README.md").read_text(encoding="utf-8")
+
+        assert prompt, example_name
+        assert f"```text\n{prompt}\n```" in readme, f"{example_name}/README.md does not show PROMPT.md verbatim"
 
 
 def test_skills_readme_frontmatter_example_includes_required_author():

@@ -31,9 +31,16 @@ while IFS= read -r changed_path || [ -n "$changed_path" ]; do
         # Docs read by unit tests; keep this list in sync with their inputs.
         integration/nemo/examples/peft/README.md | \
             docs/user_guide/data_scientist_guide/available_recipes.rst | \
+            examples/hello-world/agent-skills/pytorch-conversion/PROMPT.md | \
             examples/hello-world/agent-skills/pytorch-conversion/README.md | \
+            examples/hello-world/agent-skills/lightning-conversion/PROMPT.md | \
             examples/hello-world/agent-skills/lightning-conversion/README.md | \
-            examples/hello-world/agent-skills/huggingface-conversion/README.md)
+            examples/hello-world/agent-skills/huggingface-conversion/PROMPT.md | \
+            examples/hello-world/agent-skills/huggingface-conversion/README.md | \
+            examples/hello-world/agent-skills/fedstats-tabular/PROMPT.md | \
+            examples/hello-world/agent-skills/fedstats-tabular/README.md | \
+            examples/hello-world/agent-skills/fedstats-image/PROMPT.md | \
+            examples/hello-world/agent-skills/fedstats-image/README.md)
             echo true
             exit 0
             ;;
