@@ -13,10 +13,11 @@
 # limitations under the License.
 
 import json
+import pickle
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -211,6 +212,38 @@ def test_offline_mode_preserves_no_login_behavior(context, monkeypatch):
     subject.WandBReceiver(args(), mode="offline").initialize(context)
     login.assert_not_called()
     assert queues[0].put.call_args.args[0].task_data["mode"] == "offline"
+
+
+def test_worker_targets_can_be_pickled(context, monkeypatch):
+    process = MagicMock()
+    monkeypatch.setattr(subject, "Queue", MagicMock())
+    monkeypatch.setattr(subject, "Process", process)
+
+    subject.WandBReceiver(args()).initialize(context)
+
+    assert process.call_count == 2
+    for process_call in process.call_args_list:
+        pickle.dumps(process_call.kwargs["target"])
+
+
+def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch):
+    queue = MagicMock()
+    queue.get.side_effect = [
+        subject.WandBTask("site-1", "init", {}, 0),
+        subject.WandBTask("site-1", "log", {"loss": 0.25}, 0),
+        subject.WandBTask("site-1", "log", {"accuracy": 0.75}, None),
+        subject.WandBTask("site-1", "log", {"loss": 0.125}, 1),
+        subject.WandBTask("site-1", "stop", {}, 0),
+    ]
+    run = MagicMock()
+    log = MagicMock()
+    monkeypatch.setattr(wandb, "init", MagicMock(return_value=run))
+    monkeypatch.setattr(wandb, "log", log)
+
+    subject._process_queue_tasks(queue, "[site=site-1]")
+
+    assert log.call_args_list == [call({"loss": 0.25, "accuracy": 0.75}, 0), call({"loss": 0.125}, 1)]
+    run.finish.assert_called_once_with()
 
 
 def test_settings_object_without_explicit_backend_inherits_site_default(context, monkeypatch):

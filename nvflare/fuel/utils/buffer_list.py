@@ -16,6 +16,9 @@
 class ConsumableBufferList(list):
     """Buffer list whose owner permits readers to release consumed entries."""
 
+    def __repr__(self):
+        return f"<{type(self).__name__}: {len(self)} chunks>"
+
 
 class BufferList:
     """A buffer list that can be treated as a single buffer"""

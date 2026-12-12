@@ -166,6 +166,7 @@ def test_final_handoff_preserves_partial_traffic_without_merging_parent_values(m
 
 def test_handoff_reader_rejects_symlink(make_handoff, tmp_path):
     target_run = tmp_path / "target"
+    target_run.mkdir()
     target = write_terminal_handoff(target_run, make_handoff(), launch_generation="test-launch")
     link_run = tmp_path / "link"
     link = terminal_handoff_path(link_run, launch_generation="test-launch")
@@ -180,6 +181,7 @@ def test_handoff_reader_rejects_symlink(make_handoff, tmp_path):
 
 def test_handoff_parent_does_not_follow_run_directory_symlink(make_handoff, tmp_path):
     outside_run = tmp_path / "outside"
+    outside_run.mkdir()
     outside_handoff = write_terminal_handoff(outside_run, make_handoff(), launch_generation="test-launch")
     run_dir = tmp_path / "run"
     try:

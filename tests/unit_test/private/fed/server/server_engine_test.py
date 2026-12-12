@@ -13,7 +13,6 @@
 # limitations under the License.
 import json
 import shlex
-import tempfile
 import threading
 from concurrent.futures import Future
 from pathlib import Path
@@ -33,21 +32,27 @@ from nvflare.apis.fl_constant import (
     SiteType,
 )
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.job_launcher_spec import JobProcessArgs, JobReturnCode
 from nvflare.apis.shareable import ReturnCode, Shareable
 from nvflare.apis.workspace import Workspace
 from nvflare.app_common.utils.tensor_disk_offload_context import setup_tensor_disk_offload
 from nvflare.fuel.common.exit_codes import ProcessExitCode
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.private.admin_defs import Message, MsgHeader
 from nvflare.private.admin_defs import ReturnCode as AdminReturnCode
 from nvflare.private.aux_runner import AuxMsgTarget
-from nvflare.private.defs import CellChannel
+from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, new_cell_message
+from nvflare.private.fed.resource_stats.handoff import launch_generation_from_options
+from nvflare.private.fed.server import fed_server as server_module
+from nvflare.private.fed.server import job_runner as runner_module
+from nvflare.private.fed.server import server_engine as engine_module
 from nvflare.private.fed.server.job_runner import JobRunner
 from nvflare.private.fed.server.message_send import ClientReply
 from nvflare.private.fed.server.server_engine import ServerEngine, server_shutdown
 from nvflare.private.fed.server.server_status import ServerStatus
-from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup
+from tests.timing_utils import WAIT_TIMEOUT, ManualClock, ObservedLock, ThreadGroup, isolate_time
 
 
 def test_overlapping_shutdown_schedules_once_and_late_retry_succeeds(tmp_path):
@@ -114,12 +119,18 @@ def test_stopped_server_does_not_submit_another_shutdown_or_restart(tmp_path):
     submit.assert_not_called()
 
 
+@pytest.fixture(autouse=True)
+def isolate_tensor_offload_cleanup(tmp_path, monkeypatch):
+    temp = SimpleNamespace(gettempdir=lambda: str(tmp_path))
+    monkeypatch.setattr("nvflare.private.fed.server.server_engine.tempfile", temp)
+
+
 @pytest.mark.parametrize(
     ("stored_byoc", "deployed_byoc", "expected_byoc"),
     [(None, True, True), (True, False, False)],
 )
 @pytest.mark.parametrize("restored_attempt", [False, True])
-@pytest.mark.parametrize("launch_failure", [None, "error", "stale-error", "no-handle"])
+@pytest.mark.parametrize("launch_failure", [None, "error", "no-handle"])
 def test_start_runner_process_uses_deployed_byoc_decision(
     tmp_path, stored_byoc, deployed_byoc, expected_byoc, restored_attempt, launch_failure
 ):
@@ -132,7 +143,10 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     with open(workspace.get_job_meta_path(job_id), "w") as f:
         json.dump({AppValidationKey.BYOC: deployed_byoc}, f)
 
-    job_meta = {"launcher_spec": {"default": {"docker": {"entrypoint": "/bin/sh"}}}}
+    job_meta = {
+        "launcher_spec": {"default": {"docker": {"entrypoint": "/bin/sh"}}},
+        JobMetaKey.RESOURCE_GENERATION: "a" * 32,
+    }
     if stored_byoc is not None:
         job_meta[AppValidationKey.BYOC] = stored_byoc
     job = SimpleNamespace(job_id=job_id, meta=job_meta)
@@ -160,14 +174,8 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     engine = ServerEngine.__new__(ServerEngine)
     engine.server = MagicMock()
     engine.server.sign_auth_token.return_value = "signature"
-    engine.job_runner = JobRunner(str(tmp_path))
-    engine.job_runner.bind_server_resource_generation = MagicMock(
-        wraps=engine.job_runner.bind_server_resource_generation
-    )
-    engine.job_runner.discard_server_resource_generation = MagicMock(
-        wraps=engine.job_runner.discard_server_resource_generation
-    )
-    engine.client_manager = SimpleNamespace(clients={})
+    engine.client_manager = SimpleNamespace(clients={"token-1": MagicMock()})
+    engine.job_runner = MagicMock()
     engine.lock = threading.Lock()
     engine.run_processes = {}
     engine.logger = MagicMock()
@@ -176,14 +184,10 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     launcher.launch_job.return_value = MagicMock()
 
     def check_generation_binding(*_):
-        engine.job_runner.bind_server_resource_generation.assert_called_once()
-        _, generation = engine.job_runner.bind_server_resource_generation.call_args.args
-        assert f"resource_launch_generation={generation}" in fl_ctx.get_prop(FLContextKey.ARGS).set
+        assert launch_generation_from_options(fl_ctx.get_prop(FLContextKey.ARGS).set)
         assert "resource_launch_generation=stale" not in fl_ctx.get_prop(FLContextKey.ARGS).set
         assert context_manager.new_context().get_prop(FLContextKey.ARGS) is args
-        if launch_failure == "stale-error":
-            engine.job_runner.bind_server_resource_generation(job_id, "newer-launch")
-        if launch_failure in {"error", "stale-error"}:
+        if launch_failure == "error":
             raise RuntimeError("launch failed")
         if launch_failure == "no-handle":
             return None
@@ -205,15 +209,11 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     assert fl_ctx.get_prop(FLContextKey.ARGS) is args
     assert args.set == original_options
     if launch_failure:
-        bound_job, generation = engine.job_runner.bind_server_resource_generation.call_args_list[0].args
-        engine.job_runner.discard_server_resource_generation.assert_called_once_with(bound_job, generation)
-        assert engine.job_runner._server_resource_generations == (
-            {job_id: "newer-launch"} if launch_failure == "stale-error" else {}
-        )
         assert engine.run_processes == {}
+        engine.job_runner.bind_server_resource_launch.assert_not_called()
         thread_cls.return_value.start.assert_not_called()
         return
-    engine.job_runner.discard_server_resource_generation.assert_not_called()
+    assert engine.run_processes[job_id][RunProcessKey.PARTICIPANTS] == {}
     launch_meta = launcher.launch_job.call_args.args[0]
     assert launch_meta.get(AppValidationKey.BYOC, False) is expected_byoc
     assert get_launcher.call_args.args[0] == launch_meta
@@ -223,9 +223,11 @@ def test_start_runner_process_uses_deployed_byoc_decision(
     options = job_args[JobProcessArgs.OPTIONS][1]
     assert shlex.split(options, comments=False)[:3] == original_options[1:]
     assert ("resource_prior_attempt_incomplete=True" in options) is restored_attempt
-    bound_job, generation = engine.job_runner.bind_server_resource_generation.call_args.args
-    assert bound_job == job_id
-    assert f"resource_launch_generation={generation}" in options
+    assert thread_cls.call_args.kwargs["args"] == [str(tmp_path), job_id, launcher.launch_job.return_value]
+    generation = launch_generation_from_options(shlex.split(options))
+    engine.job_runner.bind_server_resource_launch.assert_called_once_with(
+        job_id, job.meta[JobMetaKey.RESOURCE_GENERATION], generation
+    )
     assert "resource_launch_generation=stale" not in options
 
 
@@ -416,6 +418,7 @@ def _make_wait_engine(run_process_info, exception_run_processes):
     engine.lock = threading.Lock()
     engine.run_processes = {"job-1": run_process_info}
     engine.exception_run_processes = exception_run_processes
+    engine.job_completion_times = {}
     engine.engine_info = MagicMock()
     engine.logger = MagicMock()
     return engine
@@ -520,16 +523,15 @@ def _job_engine(workspace_root):
     return SimpleNamespace(run_manager=None, get_cell=lambda: cell, get_workspace=lambda: workspace)
 
 
-def test_wait_for_complete_removes_tensor_offload_root_left_by_exited_job(tmp_path, monkeypatch):
+def test_wait_for_complete_removes_tensor_offload_root_left_by_exited_job(tmp_path):
     """A killed or fail-fast job process never runs its own cleanup; its parent reclaims the root."""
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     this_server, other_server = _job_engine(tmp_path / "server_a"), _job_engine(tmp_path / "server_b")
-    root_dir = Path(setup_tensor_disk_offload(engine=this_server, enabled=True, job_id="job-1").root_dir)
+    root_dir = Path(setup_tensor_disk_offload(this_server, True, "job-1", root_dir=str(tmp_path)).root_dir)
     (root_dir / "chunk_0.safetensors").write_bytes(b"accepted update")
     # Custom job ids can start with another job's id.
-    other_job_root = Path(setup_tensor_disk_offload(engine=this_server, enabled=True, job_id="job-1_retry").root_dir)
+    other_job_root = Path(setup_tensor_disk_offload(this_server, True, "job-1_retry", root_dir=str(tmp_path)).root_dir)
     # Another server sharing this host and temp dir can run a job with the same custom id.
-    other_server_root = Path(setup_tensor_disk_offload(engine=other_server, enabled=True, job_id="job-1").root_dir)
+    other_server_root = Path(setup_tensor_disk_offload(other_server, True, "job-1", root_dir=str(tmp_path)).root_dir)
     # A Swarm client of the same job can share this host and temp dir.
     client_root = tmp_path / "nvflare_tensor_offload_job-1_abc"
     client_root.mkdir()
@@ -949,15 +951,16 @@ def test_blocked_child_command_does_not_block_authenticated_sj_failure(timeout):
 def test_failed_start_waiter_does_not_recreate_exception_entry(return_code):
     info = {RunProcessKey.PARTICIPANTS: {}, RunProcessKey.PROCESS_FINISHED: True}
     engine = _make_wait_engine(info, {})
+    engine.job_completion_times["job-1"] = 12
     runner = JobRunner("/tmp")
-    runner._pending_client_outcomes["job-1"] = {"site-1"}
     engine.exception_run_processes["job-1"] = info
     info[RunProcessKey.ABORT_REQUESTED] = True
     assert runner._discard_failed_start("job-1", engine)
+    assert not engine.job_completion_times
     assert not engine.exception_run_processes
-    assert not runner._pending_client_outcomes
     with patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=return_code):
         engine.wait_for_complete("/tmp", "job-1", MagicMock())
+    assert not engine.job_completion_times
     assert not engine.exception_run_processes
     assert not engine.run_processes
 
@@ -976,13 +979,87 @@ def test_launcher_return_code_io_does_not_hold_engine_lock():
     assert not engine.run_processes
 
 
+@pytest.mark.parametrize("report_first", [False, True])
+def test_first_completion_timestamp_survives_later_reports_exit_and_slow_cleanup(monkeypatch, report_first):
+    clock = ManualClock(now=0)
+    monkeypatch.setattr(server_module, "time", clock)
+    monkeypatch.setattr(engine_module, "time", clock)
+    monkeypatch.setattr(runner_module, "time", clock)
+    info = {RunProcessKey.PARTICIPANTS: {}}
+    engine = _make_wait_engine(info, {})
+    server = server_module.FederatedServer.__new__(server_module.FederatedServer)
+    server.engine = engine
+    request = new_cell_message(
+        {
+            MessageHeaderKey.ORIGIN: "server.job-1",
+            MessageHeaderKey.TOPIC: ServerCommandNames.UPDATE_RUN_STATUS,
+            CellMessageHeaderKeys.JOB_ID: "job-1",
+        },
+        {"execution_error": False},
+    )
+    request.set_prop(MessagePropKey.ENDPOINT, SimpleNamespace(name="server.job-1"))
+    if report_first:
+        server._listen_command(request)
+        assert info[RunProcessKey.COMPLETION_OBSERVED_AT] == 0
+        clock.advance(10)
+        server._listen_command(request)
+
+    def cleanup(_pattern):
+        # The exit observer must have recorded time before any cleanup I/O.
+        assert info[RunProcessKey.COMPLETION_OBSERVED_AT] == 0
+        clock.advance(20)
+        server._listen_command(request)
+        clock.advance(5)
+        server._listen_command(request)
+        return []
+
+    def read_return_code(*_args):
+        clock.advance(70)
+        return 0
+
+    monkeypatch.setattr(engine_module.glob, "glob", cleanup)
+    monkeypatch.setattr(engine_module, "get_return_code", read_return_code)
+    engine.wait_for_complete("/tmp", "job-1", MagicMock())
+    assert engine.job_completion_times == {"job-1": 0}
+    assert not engine.run_processes
+    runner = JobRunner("/tmp")
+    runner.running_jobs["job-1"] = SimpleNamespace(run_aborted=False)
+    assert runner.get_client_cleanup_jobs(engine) == set()
+    clock.advance(5)
+    server._listen_command(request)  # A late report after process retirement must not reset the time.
+    assert engine.job_completion_times == {"job-1": 0}
+    engine.remove_exception_process("job-1")
+    assert not engine.job_completion_times
+
+
+def test_paused_run_does_not_recreate_completion_timestamp_from_late_waiter():
+    info = {
+        RunProcessKey.PARTICIPANTS: {},
+        RunProcessKey.PROCESS_FINISHED: True,
+        RunProcessKey.COMPLETION_OBSERVED_AT: 0,
+    }
+    engine = _make_wait_engine(info, {})
+    engine.job_completion_times["job-1"] = 0
+    engine.job_runner = SimpleNamespace(remove_running_job=MagicMock())
+    engine.abort_app_on_server = MagicMock()
+    engine.pause_server_jobs()
+    assert not engine.job_completion_times
+    engine.job_runner.remove_running_job.assert_called_once_with("job-1")
+    engine.abort_app_on_server.assert_called_once_with("job-1", turn_to_cold=True)
+    with (
+        patch("nvflare.private.fed.server.server_engine.get_return_code", return_value=0),
+        patch("nvflare.private.fed.server.server_engine.glob.glob", return_value=[]),
+    ):
+        engine.wait_for_complete("/tmp", "job-1", MagicMock())
+    assert not engine.job_completion_times
+    assert not engine.run_processes
+
+
 @pytest.mark.parametrize(
     "failure",
     [TimeoutError("pending"), ConnectionError("private-backend-detail"), RuntimeError("private-custom-detail")],
 )
 def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monkeypatch, failure):
-    from tests.timing_utils import isolate_time
-
     isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
     info = {RunProcessKey.PROCESS_FINISHED: True}
     engine = _make_wait_engine(info, {})
@@ -1012,8 +1089,6 @@ def test_wait_for_complete_retains_server_run_until_late_backend_settlement(monk
 
 
 def test_wait_for_complete_retries_result_query_errors(monkeypatch):
-    from tests.timing_utils import isolate_time
-
     isolate_time(monkeypatch, "nvflare.private.fed.server.server_engine")
     info = {RunProcessKey.PROCESS_FINISHED: True}
     engine = _make_wait_engine(info, {})
