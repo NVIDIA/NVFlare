@@ -68,16 +68,21 @@ def _register_connection(manager, name):
     return manager.sfm_conns[name]
 
 
-def test_replacement_is_ready_before_evicted_transport_closes():
+def test_replacement_is_ready_before_evicted_transport_closes(monkeypatch):
     manager = ConnManager(Endpoint("server"))
     original = _register_connection(manager, "CN1")
     manager.update_endpoint(original, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
     replacement = _register_connection(manager, "CN2")
     notifications = []
+    route = original.sfm_endpoint
+    add_connection = route.add_connection
+
+    def check_attachment(link):
+        assert manager.lock.locked(), "attachment must share the teardown lock"
+        return add_connection(link)
 
     def check_eviction():
-        route = replacement.sfm_endpoint
-        assert route is original.sfm_endpoint
+        assert replacement.sfm_endpoint is route
         assert not manager.lock.locked()
         assert not route.lock.locked()
         assert manager.find_endpoint("site-1").state == EndpointState.READY
@@ -87,6 +92,7 @@ def test_replacement_is_ready_before_evicted_transport_closes():
         original.conn.close.assert_called_once_with()
         notifications.append(endpoint.state)
 
+    monkeypatch.setattr(route, "add_connection", check_attachment)
     original.conn.close.side_effect = check_eviction
     monitor = Mock()
     monitor.state_change.side_effect = check_notification
