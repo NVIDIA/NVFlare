@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 from nvflare.tool.agent.inspection.types import Dependency, FactRecord, FileFacts, SourceScan
@@ -151,7 +152,7 @@ def analyze_tree(
     facts = FileFacts(path=path, is_job_py=is_job_py)
     bindings = Bindings(path=path, redact=redact, findings=findings)
     _analyze_body(tree.body, bindings, facts, function_depth=0)
-    _remove_changed_module_records(facts, bindings)
+    _remove_changed_module_records(facts, bindings, tree)
     return facts
 
 
@@ -1018,13 +1019,61 @@ def _remove_shadowed_records(
     ]
 
 
-def _remove_changed_module_records(facts: FileFacts, bindings: Bindings) -> None:
+def _remove_changed_module_records(facts: FileFacts, bindings: Bindings, tree: ast.Module) -> None:
     def unchanged(record: FactRecord) -> bool:
         return all(_dependency_framework(dependency, bindings) == record[0] for dependency in record[2])
 
     facts.owners[:] = filter(unchanged, facts.owners)
     facts.supporting[:] = filter(unchanged, facts.supporting)
     facts.unresolved[:] = filter(unchanged, facts.unresolved)
+    if not bindings.rebound_trainer_attributes:
+        return
+
+    # A later write cannot change an existing instance, but it can change
+    # what a subsequent invocation constructs.
+    single_invocations = _single_invocation_lines(tree)
+    owners = []
+    for record in facts.owners:
+        framework, _, dependencies = record
+        if all(
+            _dependency_framework(dependency, bindings, captured=dependency.function_line in single_invocations)
+            == framework
+            for dependency in dependencies
+        ):
+            owners.append(record)
+        else:
+            facts.unresolved.append(record)
+    facts.owners[:] = owners
+
+
+def _single_invocation_lines(tree: ast.Module) -> set[int]:
+    # Require one definition and one standalone call outside a loop or function.
+    # Any other reference could invoke the function again or let it escape.
+    references: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            references[node.id] += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            references[node.name] += 1
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            references.update(_import_names(node))
+
+    calls = {}
+    for node in tree.body:
+        statements = node.body + node.orelse if isinstance(node, ast.If) else [node]
+        for statement in statements:
+            if (
+                isinstance(statement, ast.Expr)
+                and isinstance(statement.value, ast.Call)
+                and isinstance(statement.value.func, ast.Name)
+            ):
+                calls[statement.value.func.id] = statement.lineno
+
+    return {
+        node.lineno
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and references[node.name] == 2 and calls.get(node.name, 0) > node.lineno
+    }
 
 
 def _constructor_framework(node: ast.AST, bindings: Bindings) -> str | None:
@@ -1036,7 +1085,7 @@ def _constructor_framework(node: ast.AST, bindings: Bindings) -> str | None:
     return _trainer_framework(canonical)
 
 
-def _dependency_framework(dependency: Dependency, bindings: Bindings) -> str | None:
+def _dependency_framework(dependency: Dependency, bindings: Bindings, *, captured: bool = True) -> str | None:
     if not dependency.suffix and dependency.name in bindings.factories:
         factory = bindings.factories[dependency.name]
         unchanged = all(
@@ -1044,7 +1093,7 @@ def _dependency_framework(dependency: Dependency, bindings: Bindings) -> str | N
             for constructor in factory.dependencies
         )
         return factory.framework if unchanged else None
-    return _constructor_dependency_framework(dependency, bindings, captured=True)
+    return _constructor_dependency_framework(dependency, bindings, captured=captured)
 
 
 def _constructor_dependency_framework(
