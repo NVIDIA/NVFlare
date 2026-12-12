@@ -772,7 +772,7 @@ def test_invalid_task_check_period_is_rejected(period):
     [
         (0.5, (False, TaskCompletionStatus.IGNORED), False, None),
         (1.25, (False, TaskCompletionStatus.IGNORED), True, TaskCompletionStatus.TIMEOUT),
-        (1.25, (True, TaskCompletionStatus.OK), False, TaskCompletionStatus.OK),
+        (1.25, (True, TaskCompletionStatus.OK), True, TaskCompletionStatus.OK),
     ],
 )
 def test_result_after_task_deadline_is_late_before_monitor_scan(elapsed, task_exit, late, expected_status):
@@ -856,6 +856,32 @@ def test_task_done_cb_runs_before_finalize_after_a_post_deadline_submission(firs
     task_done_cb.assert_called_once()
     expected = TaskCompletionStatus.TIMEOUT if first_reply_late else TaskCompletionStatus.OK
     assert task.completion_status == expected
+
+
+def test_first_result_after_deadline_is_late_when_minimum_is_met():
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    wf.controller = Mock()
+    fl_ctx = wf._engine.new_context()
+    task = Task("train", Shareable(), timeout=1, result_received_cb=Mock(), task_done_cb=Mock())
+    wf.broadcast(task, fl_ctx, min_responses=1)
+    replies = []
+    for client in clients:
+        name, task_id, data = wf.process_task_request(client, fl_ctx)
+        reply = Shareable()
+        reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+        replies.append((client, name, task_id, reply))
+    fl_ctx.set_peer_context(FLContextManager(identity_name="site-1", job_id="job_1").new_context())
+    wf.process_submission(*replies[0], fl_ctx)
+    # The minimum is met; site-2's first result arrives after the deadline, before the monitor scans.
+    task.schedule_time = time.time() - 1.25
+    fl_ctx.set_peer_context(FLContextManager(identity_name="site-2", job_id="job_1").new_context())
+    wf.process_submission(*replies[1], fl_ctx)
+    task.result_received_cb.assert_called_once()
+    wf.controller.process_result_of_unknown_task.assert_called_once()
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+    task.task_done_cb.assert_called_once()
 
 
 @pytest.mark.parametrize(

@@ -695,15 +695,12 @@ class WFCommServer(FLComponent, WFCommSpec):
     @staticmethod
     def _expire_if_past_deadline(task: Task):
         # Apply the task deadline when a result arrives, not only at the next monitor scan, so a result
-        # that arrives after the deadline is treated as late however long task_check_period is. Like the
-        # monitor, check the task's exit condition first: a task whose results were all in by the
-        # deadline is left as it is. The task is only marked: the monitor still completes it and runs
-        # task_done_cb, so the workflow cannot finish the task before its callback has run.
+        # that arrives after the deadline is treated as late however long task_check_period is. The task
+        # is only marked: the monitor still decides its completion status and runs task_done_cb, so the
+        # workflow cannot finish the task before its callback has run.
         if task.completion_status is None and task.timeout and task.schedule_time is not None:
             if time.time() - task.schedule_time >= task.timeout:
-                should_exit, _ = task.props[_TASK_KEY_MANAGER].check_task_exit(task)
-                if not should_exit:
-                    task.props[_TASK_KEY_EXPIRED] = True
+                task.props[_TASK_KEY_EXPIRED] = True
 
     @staticmethod
     def _is_closed(task: Task) -> bool:
