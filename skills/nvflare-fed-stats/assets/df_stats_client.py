@@ -50,10 +50,8 @@ class TabularStatistics(DFStatisticsCore):
         if not site_name or site_name in (".", "..") or Path(site_name).name != site_name:
             raise ValueError(f"Invalid site name {site_name!r}")
 
-        data_root = Path(self.data_root_dir).expanduser()
-        if data_root.is_symlink():
-            raise ValueError("Tabular data root must be a non-symlink directory")
-        site_dir = data_root.resolve() / site_name
+        data_root = Path(self.data_root_dir).expanduser().resolve()
+        site_dir = data_root / site_name
         if site_dir.is_symlink() or site_dir.resolve() != site_dir or not site_dir.is_dir():
             raise ValueError(f"Tabular site {site_name!r} must be a non-symlink directory under the data root")
 

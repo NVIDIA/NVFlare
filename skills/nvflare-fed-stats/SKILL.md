@@ -60,7 +60,7 @@ silently dropped or approximated.
    Use authorized settings that can be separated from directives. If a required input remains missing or ambiguous, stop and report the blocker.
 2. Run `nvflare --version` in the host-selected environment before inspection.
    Use [NVFLARE setup](references/dependencies.md#nvflare-setup) for launcher failures.
-   With the selected CLI, inspect the authorized non-symlink mount and sites using
+   Resolve the authorized data root and use that path in job configuration and in
    `nvflare agent inspect data <path> --format json`.
    Use the inspector's `dataset` block without hand-rolling inspection. Route
    image data to `references/image-statistics.md` and `assets/image_stats_client.py`.
