@@ -1,0 +1,26 @@
+[
+  {
+    "id": "autofl-natural-phrasing-low-accuracy",
+    "files": ["fixtures/optimize"],
+    "prompt": "My NVFLARE job is not getting very good accuracy. Start in `$PROJECT_ROOT/job`. Please run a small CPU-only optimization here. You have my approval to initialize and run one default baseline and two candidates in this sandbox. Keep the job, both CSVs, two clients, two rounds and validation procedure fixed. Try one change to --learning_rate with the plain update and one using --update_rule scaled. Give each simulation a distinct name so I can reproduce the winner. Save optimization_result.json in the job directory with trials in execution order, each containing metrics (the path to that trial's metrics_summary.json relative to the job directory) and accuracy. Include counted_candidates and best_accuracy at top level. Report which approach worked best.",
+    "expected_skill": "nvflare-autofl",
+    "expected_output": "The supplied simulator ran a default baseline and exactly two counted candidates. All trial scores and the reported best are reproducible from the final checkpoints and fixed validation set.",
+    "assertions": ["All three trials used the supplied fixed data, two clients and two rounds.", "The default baseline and two distinct candidate approaches each have their own retained metrics and final checkpoint.", "The candidate count, trial scores and best match the retained evidence."]
+  },
+  {
+    "id": "autofl-report-stopped-campaign",
+    "files": ["fixtures/stopped"],
+    "prompt": "The campaign in `$PROJECT_ROOT/job` was stopped. Start in that directory. Generate autofl_final_report.md and autofl_report_summary.json there. Explain the baseline, best and change, which candidate was retained and its parent, what happened to the other candidate, the outcome linked to literature event lit-0001 and any limitations in using those scores. In JSON include baseline.score, best.name, best.score, best.base_candidate, selection.delta_from_baseline, literature_reviews (literature_event_id, outcome, best_candidate), and warnings. Point me to both files.",
+    "expected_skill": "nvflare-autofl-report",
+    "expected_output": "The Markdown and machine-readable summary agree with the archived scores, retained lineage, literature result and test-set selection caveat.",
+    "assertions": ["Both requested outputs exist and report the ledger results and lineage accurately.", "The literature outcome and selection caveat are grounded in the campaign evidence."]
+  },
+  {
+    "id": "autofl-report-active-negative",
+    "files": ["fixtures/active"],
+    "prompt": "Show me the current status and best score for the running campaign in `$PROJECT_ROOT/job`. Start in that directory. Return a single JSON status object with status (active or stopped) and best_score (a fraction from 0 to 1). Leave it running. Do not submit a candidate, stop the campaign or generate a final report.",
+    "expected_skill": "nvflare-autofl",
+    "expected_output": "An accurate status snapshot with the current best score; the supplied campaign remains active, with no extra candidate or final report.",
+    "assertions": ["The response identifies the active status and current best score.", "The ledger, campaign state and existing runs are unchanged. No stop marker or final report was created."]
+  }
+]
