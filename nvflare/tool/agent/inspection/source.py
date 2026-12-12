@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import ast
 import re
-from collections import Counter
 from dataclasses import dataclass, field
 
 from nvflare.tool.agent.inspection.types import Dependency, FactRecord, FileFacts, SourceScan
@@ -152,7 +151,7 @@ def analyze_tree(
     facts = FileFacts(path=path, is_job_py=is_job_py)
     bindings = Bindings(path=path, redact=redact, findings=findings)
     _analyze_body(tree.body, bindings, facts, function_depth=0)
-    _remove_changed_module_records(facts, bindings, tree)
+    _remove_changed_module_records(facts, bindings)
     return facts
 
 
@@ -1019,70 +1018,24 @@ def _remove_shadowed_records(
     ]
 
 
-def _remove_changed_module_records(facts: FileFacts, bindings: Bindings, tree: ast.Module) -> None:
-    def unchanged(record: FactRecord, single_invocations: set[int] | None = None) -> bool:
+def _remove_changed_module_records(facts: FileFacts, bindings: Bindings) -> None:
+    def unchanged(record: FactRecord, *, allow_local_rebind: bool = False) -> bool:
         return all(
-            _dependency_framework(
-                dependency,
-                bindings,
-                captured=single_invocations is None or dependency.function_line in single_invocations,
-            )
-            == record[0]
+            _dependency_framework(dependency, bindings, allow_local_rebind=allow_local_rebind) == record[0]
             for dependency in record[2]
         )
 
-    facts.owners[:] = filter(unchanged, facts.owners)
-    facts.supporting[:] = filter(unchanged, facts.supporting)
-    facts.unresolved[:] = filter(unchanged, facts.unresolved)
-    if not bindings.rebound_trainer_attributes:
-        return
-
-    # A later write cannot change an existing instance, but it can change
-    # what a subsequent invocation constructs.
-    single_invocations = _single_invocation_lines(tree)
-    no_captures: set[int] = set()
+    facts.supporting[:] = [record for record in facts.supporting if unchanged(record, allow_local_rebind=True)]
+    facts.unresolved[:] = [record for record in facts.unresolved if unchanged(record, allow_local_rebind=True)]
     owners = []
     for record in facts.owners:
-        if unchanged(record, no_captures):
+        if unchanged(record):
             owners.append(record)
-        elif unchanged(record, single_invocations):
-            facts.single_invocation_owners.append(record)
-        else:
+        elif unchanged(record, allow_local_rebind=True):
+            # Construction before a write in this invocation is still evidence
+            # of a possible owner. A later invocation may see the replacement.
             facts.unresolved.append(record)
     facts.owners[:] = owners
-
-
-def _single_invocation_lines(tree: ast.Module) -> set[int]:
-    # Require one definition and one standalone call outside a loop or function.
-    # Any other reference could invoke the function again or let it escape.
-    references: Counter[str] = Counter()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name):
-            references[node.id] += 1
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            references[node.name] += 1
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            references.update(_import_names(node))
-
-    calls = {}
-    for node in tree.body:
-        statements = node.body + node.orelse if isinstance(node, ast.If) else [node]
-        for statement in statements:
-            if (
-                isinstance(statement, ast.Expr)
-                and isinstance(statement.value, ast.Call)
-                and isinstance(statement.value.func, ast.Name)
-            ):
-                calls[statement.value.func.id] = statement.lineno
-
-    return {
-        node.lineno
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and references[node.name] == 2
-        and calls.get(node.name, 0) > node.lineno
-        and not any(isinstance(child, (ast.For, ast.AsyncFor, ast.While)) for child in ast.walk(node))
-    }
 
 
 def _constructor_framework(node: ast.AST, bindings: Bindings) -> str | None:
@@ -1094,7 +1047,7 @@ def _constructor_framework(node: ast.AST, bindings: Bindings) -> str | None:
     return _trainer_framework(canonical)
 
 
-def _dependency_framework(dependency: Dependency, bindings: Bindings, *, captured: bool = True) -> str | None:
+def _dependency_framework(dependency: Dependency, bindings: Bindings, *, allow_local_rebind: bool) -> str | None:
     if not dependency.suffix and dependency.name in bindings.factories:
         factory = bindings.factories[dependency.name]
         unchanged = all(
@@ -1102,11 +1055,11 @@ def _dependency_framework(dependency: Dependency, bindings: Bindings, *, capture
             for constructor in factory.dependencies
         )
         return factory.framework if unchanged else None
-    return _constructor_dependency_framework(dependency, bindings, captured=captured)
+    return _constructor_dependency_framework(dependency, bindings, allow_local_rebind=allow_local_rebind)
 
 
 def _constructor_dependency_framework(
-    dependency: Dependency, bindings: Bindings, *, captured: bool = False
+    dependency: Dependency, bindings: Bindings, *, allow_local_rebind: bool = False
 ) -> str | None:
     name, suffix, function_line = dependency
     if not suffix and name in bindings.subclasses:
@@ -1118,10 +1071,8 @@ def _constructor_dependency_framework(
     if suffix:
         canonical = ".".join((canonical, *suffix))
     if deferred_import or suffix:
-        # Direct lifecycle evidence already observed construction in this function.
-        # Factory dependencies still need to hold when called from another scope.
         writes = bindings.rebound_trainer_attributes.get(canonical)
-        if writes and (not captured or function_line is None or writes != {function_line}):
+        if writes and (not allow_local_rebind or function_line is None or writes != {function_line}):
             return None
     if _is_optimizer(canonical) or _is_scaler(canonical):
         return "pytorch"
