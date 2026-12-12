@@ -1035,6 +1035,32 @@ def test_function_local_trainer_instance_survives_later_local_rebind(
     assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
 
 
+@pytest.mark.parametrize(
+    "invocations",
+    ["run(False)\nrun(True)\n", "for train in (False, True):\n    run(train)\n"],
+    ids=["repeated-calls", "loop"],
+)
+def test_earlier_function_invocation_can_replace_trainer(tmp_path, invocations):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def run(train):\n"
+            "    from transformers import Trainer\n"
+            "    if train:\n"
+            "        Trainer(1, 1).train()\n"
+            "    else:\n"
+            "        transformers.Trainer = torch.nn.Linear\n"
+            f"{invocations}"
+        },
+    )
+
+    result = inspect_source(tmp_path)
+
+    assert result["ownership"]["state"] == "unresolved"
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
+
+
 def test_factory_qualified_constructor_write_in_caller_prevents_owner(tmp_path):
     write_project(
         tmp_path,
