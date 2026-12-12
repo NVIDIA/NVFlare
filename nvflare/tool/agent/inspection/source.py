@@ -1020,8 +1020,16 @@ def _remove_shadowed_records(
 
 
 def _remove_changed_module_records(facts: FileFacts, bindings: Bindings, tree: ast.Module) -> None:
-    def unchanged(record: FactRecord) -> bool:
-        return all(_dependency_framework(dependency, bindings) == record[0] for dependency in record[2])
+    def unchanged(record: FactRecord, single_invocations: set[int] | None = None) -> bool:
+        return all(
+            _dependency_framework(
+                dependency,
+                bindings,
+                captured=single_invocations is None or dependency.function_line in single_invocations,
+            )
+            == record[0]
+            for dependency in record[2]
+        )
 
     facts.owners[:] = filter(unchanged, facts.owners)
     facts.supporting[:] = filter(unchanged, facts.supporting)
@@ -1032,15 +1040,13 @@ def _remove_changed_module_records(facts: FileFacts, bindings: Bindings, tree: a
     # A later write cannot change an existing instance, but it can change
     # what a subsequent invocation constructs.
     single_invocations = _single_invocation_lines(tree)
+    no_captures: set[int] = set()
     owners = []
     for record in facts.owners:
-        framework, _, dependencies = record
-        if all(
-            _dependency_framework(dependency, bindings, captured=dependency.function_line in single_invocations)
-            == framework
-            for dependency in dependencies
-        ):
+        if unchanged(record, no_captures):
             owners.append(record)
+        elif unchanged(record, single_invocations):
+            facts.single_invocation_owners.append(record)
         else:
             facts.unresolved.append(record)
     facts.owners[:] = owners
@@ -1072,7 +1078,10 @@ def _single_invocation_lines(tree: ast.Module) -> set[int]:
     return {
         node.lineno
         for node in tree.body
-        if isinstance(node, ast.FunctionDef) and references[node.name] == 2 and calls.get(node.name, 0) > node.lineno
+        if isinstance(node, ast.FunctionDef)
+        and references[node.name] == 2
+        and calls.get(node.name, 0) > node.lineno
+        and not any(isinstance(child, (ast.For, ast.AsyncFor, ast.While)) for child in ast.walk(node))
     }
 
 
