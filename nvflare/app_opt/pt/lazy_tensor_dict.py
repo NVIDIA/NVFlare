@@ -215,6 +215,8 @@ class _LazyRef:
         with self._open_path(path) as opened_path, safe_open(opened_path, framework="pt") as f:
             if (f.metadata() or {}).get(_MODEL_ID) != self._model_id:
                 raise RuntimeError("disk-backed model was replaced before tensor read")
+            if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:
+                raise ValueError("verified task tensor has unexpected keys")
             yield f
 
     def materialize(self):

@@ -18,6 +18,7 @@ import gc
 import io
 import os
 import tracemalloc
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,7 @@ from safetensors.torch import load, save_file
 from nvflare.apis.dxo import DXO, DataKind, from_shareable
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
+from nvflare.app_opt.pt import lazy_tensor_dict
 from nvflare.app_opt.pt.decomposers import TensorDecomposer
 from nvflare.app_opt.pt.lazy_tensor_dict import LazyTensorDict, _LazyRef, safetensors_refs
 from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
@@ -195,6 +197,52 @@ def test_staging_rejects_an_input_ref_with_a_mismatched_checksum(payload_store, 
         lazy_store.commit_result(identity, Shareable({"w": ref}))
     assert not (directory / "result.T0.safetensors").exists()
     assert not (directory / "completion.json").exists()
+
+
+def test_verified_input_ref_rejects_an_unexpected_header(payload_store, monkeypatch):
+    store, identity, directory = payload_store
+    store.write_input(identity, Shareable({"w": torch.ones(3)}))
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    ref = lazy_store.read_input(identity)["w"]
+    header = SimpleNamespace(keys=lambda: [ref.key, "extra"], metadata=lambda: None)
+    monkeypatch.setattr(lazy_tensor_dict, "safe_open", lambda *args, **kwargs: nullcontext(header))
+
+    with pytest.raises(ValueError, match="verified task tensor has unexpected keys"):
+        ref.materialize()
+    with pytest.raises(RuntimeError, match="verified task tensor has unexpected keys"):
+        lazy_store.commit_result(identity, Shareable({"w": ref}))
+    assert not (directory / "result.T0.safetensors").exists()
+    assert not (directory / "completion.json").exists()
+
+
+@pytest.mark.parametrize("intact_copy", [True, False], ids=["verified-copy", "copy-checksum-mismatch"])
+def test_verified_input_copy_fallback_validates_bytes_before_publication(payload_store, monkeypatch, intact_copy):
+    store, identity, directory = payload_store
+    expected = torch.arange(5)
+    store.write_input(identity, Shareable({"w": expected}))
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    ref = lazy_store.read_input(identity)["w"]
+    source = Path(ref.file_path)
+    destination = directory / "result.T0.safetensors"
+
+    def no_links(*args):
+        raise OSError(errno.EXDEV, "test filesystem cannot link")
+
+    monkeypatch.setattr(artifacts, "_link_regular", no_links)
+    monkeypatch.setattr(ref, "materialize", lambda: pytest.fail("copying a verified input must preserve its bytes"))
+    if intact_copy:
+        lazy_store.commit_result(identity, Shareable({"w": ref}))
+        assert not destination.samefile(source)
+        assert destination.read_bytes() == source.read_bytes()
+        assert torch.equal(store.read_result(identity)[0]["w"], expected)
+    else:
+        monkeypatch.setattr(
+            artifacts.shutil, "copyfileobj", lambda src, dst, length: dst.write(bytes(source.stat().st_size))
+        )
+        with pytest.raises(RuntimeError, match="tensor artifact changed while copying"):
+            lazy_store.commit_result(identity, Shareable({"w": ref}))
+        assert not destination.exists()
+        assert not (directory / "completion.json").exists()
 
 
 def test_lazy_input_rejects_tensor_artifact_with_extra_keys(payload_store, monkeypatch):

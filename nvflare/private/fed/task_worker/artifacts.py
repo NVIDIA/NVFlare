@@ -122,6 +122,19 @@ class _PayloadWriter:
         return written
 
 
+def _copy_verified_tensor(stream, directory, name, fingerprint, max_payload_bytes):
+    """Copy the checked artifact and verify the bytes before publication."""
+    stream.seek(0)
+
+    def copy(output):
+        writer = _PayloadWriter(output, max_payload_bytes)
+        shutil.copyfileobj(stream, writer, _CHUNK_SIZE)
+        if (writer.size, writer.digest.hexdigest()) != fingerprint:
+            raise ValueError("tensor artifact changed while copying")
+
+    _publish_exclusive(directory, name, copy)
+
+
 class _TensorFileSink:
     """Externalize tensor leaves as owned files without retaining serialized tensors."""
 
@@ -138,28 +151,7 @@ class _TensorFileSink:
         item_id = f"T{self.count}"
         file_name = f"{self.kind}.{item_id}.safetensors"
         remaining = None if self.max_payload_bytes is None else self.max_payload_bytes - self.size
-        entry = None
-        if isinstance(value, _LazyRef):
-            with value.open() as tensors:
-                if set(tensors.keys()) == {value.key}:
-                    with _open_protocol_file(value.file_path) as stream:
-                        size, digest = _fingerprint(stream, remaining)
-                        if value.verified_fingerprint is not None and (size, digest) != value.verified_fingerprint:
-                            raise ValueError("verified task tensor size or checksum changed before staging")
-                        destination = os.path.join(self.directory, file_name)
-                        try:
-                            _link_regular(value.file_path, destination, stream)
-                        except OSError as e:
-                            _LOGGER.warning("Cannot hard-link tensor %s; writing it instead: %s", file_name, e)
-                        else:
-                            try:
-                                # Validate the pinned inode, not the mutable checkpoint slot.
-                                with value.open(file_path=destination):
-                                    pass
-                            except BaseException:
-                                os.unlink(destination)
-                                raise
-                            entry = {"file": file_name, "key": value.key, "size": size, "sha256": digest}
+        entry = self._stage_lazy_ref(value, file_name, remaining) if isinstance(value, _LazyRef) else None
         if entry is None:
             tensor = value.materialize() if isinstance(value, _LazyRef) else value
             details = {}
@@ -174,6 +166,34 @@ class _TensorFileSink:
         self.count += 1
         self.size += entry["size"]
         return entry
+
+    def _stage_lazy_ref(self, value, file_name, remaining):
+        expected = value.verified_fingerprint
+        with value.open() as tensors:
+            if expected is None and set(tensors.keys()) != {value.key}:
+                return None
+
+            with _open_protocol_file(value.file_path) as stream:
+                size, digest = _fingerprint(stream, remaining)
+                if expected is not None and (size, digest) != expected:
+                    raise ValueError("verified task tensor size or checksum changed before staging")
+                destination = os.path.join(self.directory, file_name)
+                try:
+                    _link_regular(value.file_path, destination, stream)
+                except OSError as error:
+                    _LOGGER.warning("Cannot hard-link tensor %s; writing it instead: %s", file_name, error)
+                    if expected is None:
+                        return None
+                    _copy_verified_tensor(stream, self.directory, file_name, expected, remaining)
+                else:
+                    try:
+                        # Reopen the pinned inode after publication.
+                        with value.open(file_path=destination):
+                            pass
+                    except BaseException:
+                        os.unlink(destination)
+                        raise
+        return {"file": file_name, "key": value.key, "size": size, "sha256": digest}
 
 
 class _TensorFileSource:
@@ -232,15 +252,7 @@ class _TensorFileSource:
                         entry["file"],
                         error,
                     )
-                    stream.seek(0)
-
-                    def copy(output):
-                        writer = _PayloadWriter(output, remaining)
-                        shutil.copyfileobj(stream, writer, _CHUNK_SIZE)
-                        if (writer.size, writer.digest.hexdigest()) != fingerprint:
-                            raise ValueError("tensor artifact changed while copying")
-
-                    _publish_exclusive(self._upload_owner.path, name, copy)
+                    _copy_verified_tensor(stream, self._upload_owner.path, name, fingerprint, remaining)
                 # Validate the pinned inode's format without creating tensor views.
                 with safe_open(pinned, framework="pt") as tensors:
                     if set(tensors.keys()) != {entry["key"]}:
