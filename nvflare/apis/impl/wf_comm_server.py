@@ -52,6 +52,7 @@ from .task_manager import TaskCheckStatus, TaskManager
 _TASK_KEY_ENGINE = "___engine"
 _TASK_KEY_MANAGER = "___mgr"
 _TASK_KEY_DONE = "___done"
+_TASK_KEY_EXPIRED = "___expired"
 _CLIENT_TASK_RESULT_RECEIVED = "___result_received"
 _SUBMISSION_CLAIM = "__submission_claim"
 _CLIENT_TASK_JOB_ID = "___job_id"
@@ -265,7 +266,7 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             self.logger.debug("self._tasks: {}".format(self._tasks))
             for task in self._tasks:
-                if task.completion_status is not None:
+                if self._is_closed(task):
                     # this task is finished (and waiting for the monitor to exit it)
                     continue
 
@@ -465,7 +466,7 @@ class WFCommServer(FLComponent, WFCommSpec):
                     or peer.get_job_id() != job_id
                 ):
                     return None
-                if client_task.task.completion_status is None:
+                if not self._is_closed(client_task.task):
                     fl_ctx.set_prop(
                         FLContextKey.TASK_RESULT_RECEIPT,
                         (
@@ -651,7 +652,7 @@ class WFCommServer(FLComponent, WFCommSpec):
                     return False
                 approved = self._audit_assignment_context(fl_ctx, client_task=client_task, refine=True)
                 self._expire_if_past_deadline(client_task.task)
-                if client_task.task.completion_status is not None:
+                if self._is_closed(client_task.task):
                     completed = self._remember_completed_client_task(client_task)
                 else:
                     received = client_task.props.get(_CLIENT_TASK_RESULT_RECEIVED, False)
@@ -696,11 +697,18 @@ class WFCommServer(FLComponent, WFCommSpec):
         # Apply the task deadline when a result arrives, not only at the next monitor scan, so a result
         # that arrives after the deadline is treated as late however long task_check_period is. Like the
         # monitor, check the task's exit condition first: a task whose results were all in by the
-        # deadline completes with its exit status, not TIMEOUT.
+        # deadline is left as it is. The task is only marked: the monitor still completes it and runs
+        # task_done_cb, so the workflow cannot finish the task before its callback has run.
         if task.completion_status is None and task.timeout and task.schedule_time is not None:
             if time.time() - task.schedule_time >= task.timeout:
-                should_exit, exit_status = task.props[_TASK_KEY_MANAGER].check_task_exit(task)
-                task.completion_status = exit_status if should_exit else TaskCompletionStatus.TIMEOUT
+                should_exit, _ = task.props[_TASK_KEY_MANAGER].check_task_exit(task)
+                if not should_exit:
+                    task.props[_TASK_KEY_EXPIRED] = True
+
+    @staticmethod
+    def _is_closed(task: Task) -> bool:
+        """Whether the task takes no more results: completed, or expired and waiting for the monitor."""
+        return task.completion_status is not None or task.props.get(_TASK_KEY_EXPIRED, False)
 
     @collect_events
     def claim_submission(
@@ -749,8 +757,10 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             client_task = self._client_task_map.get(task_id)
             if client_task is not None:
-                client_task.result_received_time = time.time()
-                if client_task.task.completion_status is not None:
+                if not client_task.task.props.get(_TASK_KEY_EXPIRED, False):
+                    # A late result must not count toward the task's exit condition.
+                    client_task.result_received_time = time.time()
+                if self._is_closed(client_task.task):
                     self._remember_completed_client_task(client_task)
 
     @collect_events
@@ -781,7 +791,7 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             client_task = self._client_task_map.get(task_id)
             completed = None
-            if client_task is not None and client_task.task.completion_status is not None:
+            if client_task is not None and self._is_closed(client_task.task):
                 completed = self._remember_completed_client_task(client_task)
                 client_task = None
             elif client_task is None:
