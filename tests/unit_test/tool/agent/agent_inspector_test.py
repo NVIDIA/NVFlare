@@ -1014,12 +1014,12 @@ def test_direct_trainer_import_captures_current_constructor(tmp_path, constructo
 @pytest.mark.parametrize(
     ("local_rebind_first", "module_rebind", "expected_skill"),
     [
-        (False, False, "nvflare-convert-huggingface"),
+        (False, False, "nvflare-orient"),
         (True, False, None),
         (False, True, None),
     ],
 )
-def test_function_local_trainer_instance_survives_later_local_rebind(
+def test_function_local_trainer_rebind_does_not_confirm_owner(
     tmp_path, local_rebind_first, module_rebind, expected_skill
 ):
     rebind = "transformers.Trainer = torch.nn.Linear\n"
@@ -1036,13 +1036,19 @@ def test_function_local_trainer_instance_survives_later_local_rebind(
 
 
 @pytest.mark.parametrize(
-    "invocations",
-    ["run(False)\nrun(True)\n", "for train in (False, True):\n    run(train)\n"],
-    ids=["repeated-calls", "loop"],
+    ("invocations", "symlinked_driver"),
+    [
+        ("run(False)\nrun(True)\n", False),
+        ("for train in (False, True):\n    run(train)\n", False),
+        ("run(False)\nimport __main__ as entrypoint\nentrypoint.run(True)\n", False),
+        ("run(False)\n", True),
+    ],
+    ids=["repeated-calls", "loop", "module-alias", "symlinked-driver"],
 )
-def test_earlier_function_invocation_can_replace_trainer(tmp_path, invocations):
+def test_earlier_function_invocation_can_replace_trainer(tmp_path, invocations, symlinked_driver):
+    project = tmp_path / "project"
     write_project(
-        tmp_path,
+        project,
         {
             "train.py": "import torch\nimport transformers\n"
             "def run(train):\n"
@@ -1054,9 +1060,17 @@ def test_earlier_function_invocation_can_replace_trainer(tmp_path, invocations):
             f"{invocations}"
         },
     )
+    if symlinked_driver:
+        write_project(tmp_path, {"driver.py": "from train import run\nrun(True)\n"})
+        try:
+            (project / "driver.py").symlink_to(tmp_path / "driver.py")
+        except (OSError, NotImplementedError) as error:
+            pytest.skip(f"Symlink creation is unavailable: {error}")
 
-    result = inspect_source(tmp_path)
+    result = inspect_source(project)
 
+    if symlinked_driver:
+        assert {"file": "driver.py", "line": 0, "code": "SYMLINK_SKIPPED"} in result["scan"]["findings"]
     assert result["ownership"]["state"] == "unresolved"
     assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
 

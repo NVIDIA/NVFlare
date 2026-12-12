@@ -55,7 +55,7 @@ def scan_sources(target: Path, *, redact: bool, max_files: int, max_file_bytes: 
             _finding(scan, ".", "SENSITIVE_FILE_SKIPPED")
         elif target.suffix == ".py":
             _read_python(target, ".", scan, max_file_bytes, redact)
-        return _resolve_single_invocation_owners(scan)
+        return scan
 
     stack = [target]
     exhausted = False
@@ -107,16 +107,6 @@ def scan_sources(target: Path, *, redact: bool, max_files: int, max_file_bytes: 
             elif child.suffix == ".py":
                 _read_python(child, rel, scan, max_file_bytes, redact)
         stack.extend(reversed(directories))
-    return _resolve_single_invocation_owners(scan)
-
-
-def _resolve_single_invocation_owners(scan: SourceScan) -> SourceScan:
-    # A file-only scan cannot see sibling callers. Multiple modules can also
-    # call into one another beyond the standalone call recognized in one file.
-    single_module = scan.target.is_dir() and scan.complete and len(scan.facts) == 1
-    for facts in scan.facts.values():
-        records = facts.owners if single_module else facts.unresolved
-        records.extend(facts.single_invocation_owners)
     return scan
 
 
