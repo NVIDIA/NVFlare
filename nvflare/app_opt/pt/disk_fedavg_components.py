@@ -34,8 +34,8 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    record_non_finite_metrics,
     set_non_finite_metric_keys,
-    warn_non_finite_metrics,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -77,6 +77,8 @@ class DiskFedAvgAggregator(ModelAggregator):
     from GLOBAL_MODEL in the existing workflow context, not from a persistor API.
     Streamed single-element tensor metrics arrive as refs too; they are loaded when a
     contribution is accepted (see filter_aggregatable_metrics), while weights stay on disk.
+    A client whose effective weight is not positive cannot add metric keys to non_finite_metric_keys,
+    and a metric key whose total weight is not positive is left out of the aggregated metrics.
     """
 
     def __init__(self, aggregation_weights: Optional[dict] = None, exclude_vars: Optional[str] = None):
@@ -174,8 +176,9 @@ class DiskFedAvgAggregator(ModelAggregator):
         if model.metrics is None:
             self._all_metrics = False
         if self._all_metrics and model.metrics:
-            self._non_finite_keys.update(non_finite_keys)
-            warn_non_finite_metrics(self, contributor, non_finite_keys, self._warned_non_finite)
+            record_non_finite_metrics(
+                self, contributor, non_finite_keys, weight, self._non_finite_keys, self._warned_non_finite
+            )
             if metrics:
                 self._metrics.add(metrics, weight, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
 

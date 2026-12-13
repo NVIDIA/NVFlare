@@ -27,8 +27,8 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
     is_non_finite_number,
+    record_non_finite_metrics,
     set_non_finite_metric_keys,
-    warn_non_finite_metrics,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
@@ -108,6 +108,9 @@ class FedAvg(BaseFedAvg):
             aggregation. Defaults to None. Only used when no custom aggregator is provided.
         aggregation_weights (dict, optional): Per-client aggregation weights.
             Defaults to None (equal weights). Only used when no custom aggregator is provided.
+            A client whose effective weight (this weight times its step count) is not positive cannot
+            add metric keys to non_finite_metric_keys, and a metric key whose total weight is not
+            positive is left out of the aggregated metrics.
         enable_tensor_disk_offload (bool, optional): Download tensors to disk during FOBS streaming
             instead of deserializing into memory. Reduces peak server memory from ~N× to ~1×
             model size during aggregation. When used with a custom aggregator, lazy refs are
@@ -408,8 +411,9 @@ class FedAvg(BaseFedAvg):
                 if key not in self._warned_metric_keys:
                     self.warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
                     self._warned_metric_keys.add(key)
-            self._non_finite_metric_keys.update(non_finite_keys)
-            warn_non_finite_metrics(self, client_name, non_finite_keys, self._warned_non_finite)
+            record_non_finite_metrics(
+                self, client_name, non_finite_keys, weight, self._non_finite_metric_keys, self._warned_non_finite
+            )
 
         # Store only params_type from the first accepted result (not the full model).
         if self._params_type is None:

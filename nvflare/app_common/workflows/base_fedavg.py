@@ -24,15 +24,19 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     compute_key_match_stats,
     filter_aggregatable_metrics,
+    record_non_finite_metrics,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.fuel.utils.log_utils import get_module_logger
 from nvflare.fuel.utils.memory_utils import cleanup_memory
 from nvflare.fuel.utils.validation_utils import check_non_negative_int
 from nvflare.security.logging import secure_format_exception
 
 from .model_controller import ModelController
+
+_logger = get_module_logger(__name__)
 
 
 def make_fedavg_metrics_aggregation_info(
@@ -167,20 +171,24 @@ def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, An
 
     Metrics are weighted averages of client metric values. For non-linear metrics
     such as AUROC, this is not the same as computing the metric from pooled
-    predictions across all clients.
+    predictions across all clients. Non-finite values are skipped with a warning.
     """
-    aggr_metrics_helper = WeightedAggregationHelper(metrics=True)
+    aggr_metrics_helper = WeightedAggregationHelper()
+    warned = set()
     for _result in results:
         if _is_zero_step_result(_result):
             continue
         if _result.metrics is None:
             return None
-        aggregatable = filter_aggregatable_metrics(_result.metrics)
+        client, weight, non_finite_keys = _get_client_name(_result), _get_num_steps_weight(_result), set()
+        aggregatable = filter_aggregatable_metrics(_result.metrics, non_finite_keys=non_finite_keys)
+        # These callers have no early stopping, so skipped non-finite keys are only warned about, not kept.
+        record_non_finite_metrics(_logger, client, non_finite_keys, weight, set(), warned)
         if aggregatable:
             aggr_metrics_helper.add(
                 data=aggregatable,
-                weight=_get_num_steps_weight(_result),
-                contributor_name=_get_client_name(_result),
+                weight=weight,
+                contributor_name=client,
                 contribution_round=_result.current_round,
             )
 

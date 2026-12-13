@@ -18,17 +18,20 @@ import re
 import threading
 from typing import Any, Callable, Dict, Optional, Set, Tuple
 
+import numpy as np
+
 from nvflare.app_common.app_constant import AppConstants
 
 
-def _one_element_scalar(v: Any) -> Any:
+def _one_element_item(v: Any) -> Any:
     """Return the number held by a one-element tensor or array, or v unchanged.
 
     Any shape with exactly one element counts: (), (1,), (1, 1) and so on. .item() returns a Python int,
     float, bool or complex, or a NumPy scalar where Python has no equivalent type (np.longdouble), so
     precision is kept. Numbers, values with any other element count, values whose element count or
-    .item() fails (nested/jagged, sparse CSR or meta tensors raise NotImplementedError or RuntimeError),
-    and one-element arrays of non-numbers (str or object dtype) are returned unchanged.
+    .item() fails (nested/jagged, sparse CSR or meta tensors raise NotImplementedError or RuntimeError;
+    other objects may raise TypeError, ValueError or AttributeError), and one-element arrays of
+    non-numbers (str or object dtype) are returned unchanged.
     """
     if isinstance(v, numbers.Number) or not callable(getattr(v, "item", None)):
         return v
@@ -37,9 +40,24 @@ def _one_element_scalar(v: Any) -> Any:
         if numel != 1:
             return v
         item = v.item()
-    except RuntimeError:  # also covers NotImplementedError, a RuntimeError subclass
+    except (RuntimeError, TypeError, ValueError, AttributeError):  # RuntimeError covers NotImplementedError
         return v
     return item if isinstance(item, numbers.Number) else v
+
+
+def _one_element_scalar(v: Any) -> Any:
+    """Return a one-element tensor or array holding a bool, int or float as a NumPy scalar, or v unchanged.
+
+    The value goes through .item(), so low-precision floats (float16, bfloat16, float8) widen to float64
+    and integers to int64 (uint64 when too large); weighted, they aggregate to float64, which FOBS can
+    send. As a NumPy scalar it has shape (), so the weighted aggregation shape check lets one-element
+    values of any shape mix while still rejecting a multi-element value of the same key, and a plain
+    Python number, which has no shape, stays unchecked. One-element np.longdouble and complex values
+    have no such FOBS-safe scalar, so they stay unchanged with their own shape, as do all values that
+    _one_element_item returns unchanged.
+    """
+    item = _one_element_item(v)
+    return np.asarray(item)[()] if item is not v and type(item) in (bool, int, float) else v
 
 
 def is_non_finite_number(v: Any) -> bool:
@@ -55,7 +73,7 @@ def is_non_finite_number(v: Any) -> bool:
     The value is compared in its own type rather than converted to a Python float, so a finite
     extended-precision value (for example np.longdouble beyond the float64 range) stays finite.
     """
-    v = _one_element_scalar(v)
+    v = _one_element_item(v)
     if not isinstance(v, numbers.Real) or isinstance(v, numbers.Integral):
         return False
     return bool(v != v or v == math.inf or v == -math.inf)
@@ -92,9 +110,9 @@ def _resolve_single_element_ref(v: Any) -> Any:
 
     With tensor disk offload, every streamed PyTorch tensor, scalar metrics included, arrives as a ref
     with get_metadata() and materialize(). Only a ref whose metadata shape has exactly one element is
-    loaded, which reads only that ref's file, and its tensor becomes a scalar (see _one_element_scalar).
-    Other values, multi-element refs, and refs that cannot be loaded or whose value does not support the
-    arithmetic check are returned unchanged, so they are skipped as unsupported metric types, as before.
+    loaded, which reads only that ref's file, and its tensor is converted as in memory (see _one_element_scalar).
+    Other values, multi-element refs, and refs that cannot be loaded or have no usable metadata shape are
+    returned unchanged, so they are skipped as unsupported metric types, as before.
     """
     if not callable(getattr(v, "materialize", None)) or not callable(getattr(v, "get_metadata", None)):
         return v
@@ -105,7 +123,6 @@ def _resolve_single_element_ref(v: Any) -> Any:
         if math.prod(v.get_metadata().shape) != 1:
             return v
         value = _one_element_scalar(v.materialize())
-        _is_aggregatable_metric_value(value)  # a value without arithmetic support raises here
     except (OSError, ValueError, RuntimeError, SafetensorError, AttributeError, TypeError):
         return v
     return value
@@ -123,11 +140,11 @@ def filter_aggregatable_metrics(
         Boolean metric values are included and aggregate as binary rates.
         Non-finite scalars (NaN, +inf, -inf; see is_non_finite_number) are skipped without calling
         warn_skipped.
-        One-element tensors and arrays of any shape, in memory or as disk-backed refs, are converted to
-        scalars with .item() first (see _one_element_scalar and _resolve_single_element_ref), so shapes
-        such as () and (1,) of the same metric can be combined and weights are applied in Python
-        precision. Model weights are never passed here; disk-backed weights stay on disk. Multi-element
-        values and other refs are unchanged.
+        One-element tensors and arrays of any shape holding a bool, int or float, in memory or as
+        disk-backed refs, are converted to NumPy scalars first (see _one_element_scalar and
+        _resolve_single_element_ref), so shapes such as () and (1,) of the same metric can be combined
+        and weights are applied in at least float64 precision. Model weights are never passed here;
+        disk-backed weights stay on disk. Multi-element values and other refs are unchanged.
 
     Args:
         metrics: Dict of metric name -> value.
@@ -159,12 +176,26 @@ def filter_aggregatable_metrics(
     return filtered
 
 
-def warn_non_finite_metrics(component, client_name: str, keys: Set[str], warned: Set[Tuple[str, str]]):
-    """Warn through component.warning once per (client_name, key) pair not yet in warned, and record it."""
+def record_non_finite_metrics(
+    component,
+    client_name: str,
+    keys: Set[str],
+    weight: float,
+    round_keys: Set[str],
+    warned: Set[Tuple[str, str]],
+):
+    """Record a client's skipped non-finite metric keys for the round.
+
+    Warns through component.warning once per (client_name, key) pair not yet in warned, whatever the weight.
+    Adds keys to round_keys only when weight, the client's effective metric aggregation weight, is positive:
+    a client without positive weight cannot change the aggregated metrics, so it cannot mark a key non-finite.
+    """
     for key in sorted(keys):
         if (client_name, key) not in warned:
             warned.add((client_name, key))
             component.warning(f"Skipping non-finite value of metric '{key}' from client '{client_name}'.")
+    if weight > 0:
+        round_keys.update(keys)
 
 
 def set_non_finite_metric_keys(meta: Dict[str, Any], non_finite_keys: Set[str], metrics: Optional[Dict[str, Any]]):
@@ -235,11 +266,10 @@ class WeightedAggregationHelper(object):
                 the number of computations on encrypted ciphertext.
                 The aggregated sum will still be divided by the provided weights and `aggregation_weights` for the
                 resulting weighted sum to be valid.
-            metrics (bool, optional): aggregate metrics filtered by filter_aggregatable_metrics. Numbers then
-                have shape () in shape checks, so a one-element metric, which the filter turns into a number,
-                cannot be combined with a multi-element value of the same key. get_result() leaves out keys
-                whose sum of weights is not positive, such as a metric whose only finite values come from
-                zero-weight contributions, instead of dividing by zero. Defaults to `False`, for parameters.
+            metrics (bool, optional): aggregate metrics filtered by filter_aggregatable_metrics. get_result()
+                leaves out keys whose sum of weights is not positive, such as a metric whose only finite values
+                come from zero-weight contributions, instead of dividing by zero. Defaults to `False`, for
+                parameters.
         """
         super().__init__()
         self.lock = threading.Lock()
@@ -271,11 +301,6 @@ class WeightedAggregationHelper(object):
         with self.lock:
             self._validate_shapes(data, contributor_name, contribution_round)
 
-    def _get_shape(self, value):
-        if self.metrics and isinstance(value, numbers.Number):
-            return getattr(value, "shape", ())
-        return getattr(value, "shape", None)
-
     def _validate_shapes(self, data, contributor_name, contribution_round):
         """Check exposed shapes without materializing lazy values or changing round state."""
         # Materializing mappings can expose get_shape(key) to avoid reading tensor data here.
@@ -291,10 +316,10 @@ class WeightedAggregationHelper(object):
             if k not in self.total:
                 continue
 
-            expected_shape = self._get_shape(self.total[k])
+            expected_shape = getattr(self.total[k], "shape", None)
             if expected_shape is None:
                 continue
-            received_shape = get_shape_fn(k) if callable(get_shape_fn) else self._get_shape(v)
+            received_shape = get_shape_fn(k) if callable(get_shape_fn) else getattr(v, "shape", None)
             if received_shape is None:
                 continue
 

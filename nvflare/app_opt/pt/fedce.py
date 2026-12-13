@@ -25,8 +25,8 @@ from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
+    record_non_finite_metrics,
     set_non_finite_metric_keys,
-    warn_non_finite_metrics,
 )
 
 
@@ -231,8 +231,9 @@ class FedCEModelAggregator(ModelAggregator):
             elif all_metrics:
                 client_non_finite = set()
                 aggregatable_metrics = filter_aggregatable_metrics(result.metrics, non_finite_keys=client_non_finite)
-                non_finite_keys.update(client_non_finite)
-                warn_non_finite_metrics(self, client, client_non_finite, self._warned_non_finite)
+                record_non_finite_metrics(
+                    self, client, client_non_finite, weight, non_finite_keys, self._warned_non_finite
+                )
                 if aggregatable_metrics:
                     metrics_helper.add(
                         data=aggregatable_metrics,
