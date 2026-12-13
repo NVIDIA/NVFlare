@@ -884,6 +884,34 @@ def test_first_result_after_deadline_is_late_when_minimum_is_met():
     task.task_done_cb.assert_called_once()
 
 
+def test_result_claimed_before_deadline_stays_on_time_when_task_expires_during_filtering():
+    clients = [Client("site-1", "tok-1"), Client("site-2", "tok-2")]
+    wf = _make_wf_comm(clients, dead_names=[])
+    wf.controller = Mock()
+    fl_ctx = wf._engine.new_context()
+    task = Task("train", Shareable(), timeout=1, result_received_cb=Mock(), task_done_cb=Mock())
+    wf.broadcast(task, fl_ctx, min_responses=1)
+    submissions = []
+    for client in clients:
+        name, task_id, data = wf.process_task_request(client, fl_ctx)
+        reply = Shareable()
+        reply.set_header(ReservedHeaderKey.TASK_ATTEMPT_ID, data.get_task_attempt_id())
+        ctx = fl_ctx.clone()
+        ctx.set_peer_context(FLContextManager(identity_name=client.name, job_id="job_1").new_context())
+        submissions.append(((client, name, task_id, reply), ctx))
+    # site-1's result is claimed before the deadline; while its filters run, site-2's result arrives late.
+    assert wf.claim_submission(*submissions[0][0], submissions[0][1])
+    task.schedule_time = time.time() - 1.25
+    wf.process_submission(*submissions[1][0], submissions[1][1])
+    wf.controller.process_result_of_unknown_task.assert_called_once()
+    wf.process_submission(*submissions[0][0], submissions[0][1])
+    task.result_received_cb.assert_called_once()
+    assert wf.controller.process_result_of_unknown_task.call_count == 1
+    wf.check_tasks()
+    assert task.completion_status == TaskCompletionStatus.OK
+    task.task_done_cb.assert_called_once()
+
+
 @pytest.mark.parametrize(
     "module, class_name",
     [

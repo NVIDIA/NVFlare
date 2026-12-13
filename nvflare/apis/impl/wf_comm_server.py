@@ -54,6 +54,7 @@ _TASK_KEY_MANAGER = "___mgr"
 _TASK_KEY_DONE = "___done"
 _TASK_KEY_EXPIRED = "___expired"
 _CLIENT_TASK_RESULT_RECEIVED = "___result_received"
+_CLIENT_TASK_RESULT_IN_TIME = "___result_in_time"
 _SUBMISSION_CLAIM = "__submission_claim"
 _CLIENT_TASK_JOB_ID = "___job_id"
 _COMPLETED_CLIENT_TASK_CACHE_SIZE = 10000
@@ -707,6 +708,13 @@ class WFCommServer(FLComponent, WFCommSpec):
         """Whether the task takes no more results: completed, or expired and waiting for the monitor."""
         return task.completion_status is not None or task.props.get(_TASK_KEY_EXPIRED, False)
 
+    @staticmethod
+    def _expired_before_claim(client_task: ClientTask) -> bool:
+        """Whether the task expired before the client's result was claimed."""
+        return client_task.task.props.get(_TASK_KEY_EXPIRED, False) and not client_task.props.get(
+            _CLIENT_TASK_RESULT_IN_TIME, False
+        )
+
     @collect_events
     def claim_submission(
         self, client: Client, task_name: str, task_id: str, result: Shareable, fl_ctx: FLContext
@@ -721,6 +729,8 @@ class WFCommServer(FLComponent, WFCommSpec):
             client_task = self._client_task_map.get(task_id)
             if client_task is not None:
                 client_task.props[_CLIENT_TASK_RESULT_RECEIVED] = True
+                if not self._is_closed(client_task.task):
+                    client_task.props[_CLIENT_TASK_RESULT_IN_TIME] = True
                 completed = self._completed_client_task_map.get(task_id)
             else:
                 completed = self._get_completed_client_task_info(task_id)
@@ -754,7 +764,7 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             client_task = self._client_task_map.get(task_id)
             if client_task is not None:
-                if not client_task.task.props.get(_TASK_KEY_EXPIRED, False):
+                if not self._expired_before_claim(client_task):
                     # A late result must not count toward the task's exit condition.
                     client_task.result_received_time = time.time()
                 if self._is_closed(client_task.task):
@@ -788,7 +798,9 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             client_task = self._client_task_map.get(task_id)
             completed = None
-            if client_task is not None and self._is_closed(client_task.task):
+            if client_task is not None and (
+                client_task.task.completion_status is not None or self._expired_before_claim(client_task)
+            ):
                 completed = self._remember_completed_client_task(client_task)
                 client_task = None
             elif client_task is None:
