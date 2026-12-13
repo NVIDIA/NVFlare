@@ -34,7 +34,7 @@ import os
 import shutil
 import struct
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Iterable, Mapping, Optional, Tuple
@@ -182,8 +182,8 @@ class _TempDirRef:
 class _LazyRef:
     """Lightweight placeholder for an on-disk tensor.
 
-    Carries only file_path + key (~100 bytes). The tensor is loaded from disk
-    only when materialize() is called, keeping memory near zero until then.
+    The tensor is loaded from disk only when materialize() is called.
+    A path opener can bind reads to a verified task artifact.
 
     Holds a reference to _TempDirRef to prevent premature cleanup. Refs into
     files that are not owned by the job (a user checkpoint) have no temp_ref.
@@ -196,19 +196,27 @@ class _LazyRef:
         temp_ref: Optional[_TempDirRef] = None,
         metadata: Optional[TensorMetadata] = None,
         model_id: Optional[str] = None,
+        *,
+        open_path=nullcontext,
+        verified_fingerprint: Optional[tuple[int, str]] = None,
     ):
         self.file_path = file_path
         self.key = key
         self._temp_ref = temp_ref
         self._metadata = metadata
         self._model_id = model_id
+        self._open_path = open_path
+        self.verified_fingerprint = verified_fingerprint
 
     @contextmanager
     def open(self, file_path=None):
         """Open the backing file or a pinned hard link, rejecting a replaced model."""
-        with safe_open(self.file_path if file_path is None else file_path, framework="pt") as f:
+        path = self.file_path if file_path is None else file_path
+        with self._open_path(path) as opened_path, safe_open(opened_path, framework="pt") as f:
             if (f.metadata() or {}).get(_MODEL_ID) != self._model_id:
                 raise RuntimeError("disk-backed model was replaced before tensor read")
+            if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:
+                raise ValueError("verified task tensor has unexpected keys")
             yield f
 
     def materialize(self):
@@ -218,12 +226,13 @@ class _LazyRef:
 
     def get_metadata(self) -> TensorMetadata:
         """Read metadata once from the header when not supplied at creation."""
-        if self._metadata is None:
-            try:
-                self._metadata = read_safetensors_metadata(self.file_path)[self.key]
-            except KeyError as e:
-                raise ValueError(f"safetensors file '{self.file_path}' has no tensor '{self.key}'") from e
-        return self._metadata
+        with self._open_path(self.file_path) as path:
+            if self._metadata is None:
+                try:
+                    self._metadata = read_safetensors_metadata(path)[self.key]
+                except KeyError as e:
+                    raise ValueError(f"safetensors file '{self.file_path}' has no tensor '{self.key}'") from e
+            return self._metadata
 
     @property
     def nbytes(self) -> int:

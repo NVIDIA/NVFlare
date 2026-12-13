@@ -113,6 +113,13 @@ class TestLazyRef:
         assert all(refs[key].get_metadata() == tensor_metadata(tensor) for key, tensor in tensors.items())
         assert all(ref._temp_ref is None for ref in refs.values())
 
+    def test_metadata_reports_a_missing_tensor_key(self, tmp_path):
+        path = tmp_path / "tensor.safetensors"
+        save_file({"weight": torch.ones(1)}, str(path))
+
+        with pytest.raises(ValueError, match="has no tensor 'missing'"):
+            _LazyRef(str(path), "missing").get_metadata()
+
 
 class TestWriteSafetensors:
     def test_roundtrip_in_declared_order(self, tmp_path):

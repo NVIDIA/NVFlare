@@ -177,10 +177,13 @@ later in the same task without keeping a mapped tensor alive, or return an
 unchanged tensor from the input. On shared storage that supports hard links,
 NVFlare can stage the unchanged result by linking its input file, without
 materializing the tensor or writing a second copy. If linking fails, the
-worker reads the original file and writes a new result file.
+worker copies the original file and verifies the copy before publishing it.
 
 This option requires a task-lifetime Client API executor with native PyTorch
-exchange on both ends and full-weight results. For PyTorch FedAvg, select
+exchange on both ends and full-weight results. Workers need access to
+``/proc/self/fd`` on Linux or ``/dev/fd`` on macOS to open the verified file
+for memory mapping. If the path is unavailable, input decoding fails before
+the training script starts. For PyTorch FedAvg, select
 ``server_expected_format=ExchangeFormat.PYTORCH`` and keep
 ``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
 
