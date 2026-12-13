@@ -324,6 +324,30 @@ def test_fedce_one_element_metric_cannot_mix_with_multi_element_metric(first, se
         aggregator.aggregate_model()
 
 
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        pytest.param(np.array([0.25]), np.array([0.75], dtype=np.longdouble), id="f64-then-longdouble"),
+        pytest.param(np.array([0.25], dtype=np.longdouble), np.array([0.75]), id="longdouble-then-f64"),
+        pytest.param(np.array([0.25]), np.array([0.75 + 0j]), id="f64-then-complex"),
+        pytest.param(torch.tensor([0.25 + 0j]), torch.tensor([0.75]), id="torch-complex-then-f32"),
+    ],
+)
+def test_fedce_one_element_metrics_of_any_dtype_combine(first, second):
+    """A one-element float metric combines with a one-element np.longdouble or complex one, as on main."""
+    aggregator = FedCEModelAggregator(mode="plus")
+    for client, accuracy in (("site-1", first), ("site-2", second)):
+        result = _result(client, [1.0, 0.0] if client == "site-1" else [0.0, 1.0], 0.5)
+        result.metrics = {"accuracy": accuracy}
+        aggregator.accept_model(result)
+    result = aggregator.aggregate_model()
+    weights = result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
+    expected = (0.25 * weights["site-1"] + 0.75 * weights["site-2"]) / (weights["site-1"] + weights["site-2"])
+    accuracy = result.metrics["accuracy"]
+    accuracy = accuracy.numpy() if isinstance(accuracy, torch.Tensor) else np.asarray(accuracy)
+    assert complex(accuracy.item()) == pytest.approx(expected, rel=1e-6)
+
+
 @pytest.mark.parametrize("first, second", [(0.5, np.ones(2)), (np.ones(2), 0.5)])
 def test_fedce_plain_number_metric_mixes_with_multi_element_metric_as_on_main(first, second):
     aggregator = FedCEModelAggregator(mode="plus")

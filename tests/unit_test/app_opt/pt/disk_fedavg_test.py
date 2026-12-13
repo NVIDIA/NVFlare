@@ -947,6 +947,8 @@ def _aggregate_metrics(root, mode, client_metrics, steps=1, **aggregator_kwargs)
         (torch.tensor(float("nan")), torch.tensor(float("nan"))),
         (torch.tensor(float("inf")), torch.tensor(float("-inf"))),
         (torch.tensor(float("nan")), 0.5),
+        (torch.tensor(0.25), torch.tensor([0.75 + 0.5j])),
+        (torch.tensor([[0.25 + 0.5j]]), torch.tensor([0.75])),
     ],
 )
 def test_streamed_metrics_match_in_memory_aggregation(tmp_path, mode, first, second):
@@ -1220,6 +1222,43 @@ def test_disk_metric_aggregation_matches_main(tmp_path, client_metrics, weights,
     )
     assert np.allclose(metrics["acc"], expected)
     assert (non_finite, warnings) == (None, [])
+
+
+@pytest.mark.parametrize(
+    "other", [np.array([float("nan")]), torch.full((1, 1), float("inf"))], ids=["nan-array", "inf-tensor"]
+)
+def test_aggregate_fn_key_without_finite_value_leaves_out_disk_backed_ref_as_on_main(tmp_path, other):
+    """A key reported only as NaN/inf aggregates as on main: the disk-backed ref is skipped, the other value kept."""
+    save_file({"acc": torch.full((1,), float("nan"))}, tmp_path / "metric.safetensors")
+    ref = safetensors_refs(str(tmp_path / "metric.safetensors"))["acc"]
+    results = [
+        model({"w": torch.ones(1)}, client=c, metrics={"acc": v}) for c, v in (("site-1", ref), ("site-2", other))
+    ]
+    acc = FedAvg.aggregate_fn(results).metrics["acc"]
+    assert (type(acc), tuple(acc.shape)) == (type(other), tuple(other.shape))
+    assert np.array_equal(np.asarray(acc, dtype=float), np.asarray(other, dtype=float), equal_nan=True)
+
+
+# One-element metrics of different dtypes that combine on main: 0.5 and 0.75 at equal weight average to 0.625
+ONE_ELEMENT_DTYPE_PAIRS = [
+    pytest.param(np.array([0.5]), np.array([0.75], dtype=np.longdouble), id="f64-then-longdouble"),
+    pytest.param(np.array([0.75], dtype=np.longdouble), np.array([0.5]), id="longdouble-then-f64"),
+    pytest.param(np.array([0.5]), np.array([0.75 + 0j]), id="f64-then-complex"),
+    pytest.param(torch.tensor([0.75 + 0j]), torch.tensor([0.5]), id="torch-complex-then-f32"),
+]
+
+
+@pytest.mark.parametrize("first, second", ONE_ELEMENT_DTYPE_PAIRS)
+def test_in_memory_one_element_metrics_of_any_dtype_combine(tmp_path, first, second):
+    aggr = aggregator(tmp_path)
+    aggr.warning = MagicMock()
+    for client, value in (("site-1", first), ("site-2", second)):
+        params = refs(tmp_path, client, {"w": torch.ones(1)})
+        aggr.accept_model(model(params, client=client, metrics={"accuracy": value}))
+    value = aggr.aggregate_model().metrics["accuracy"]
+    value = value.numpy() if isinstance(value, torch.Tensor) else np.asarray(value)
+    assert complex(value.item()) == pytest.approx(0.625)
+    aggr.warning.assert_not_called()
 
 
 @pytest.mark.parametrize("first, second", [(torch.tensor([0.5]), torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])
