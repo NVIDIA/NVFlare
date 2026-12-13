@@ -46,18 +46,22 @@ def _one_element_item(v: Any) -> Any:
 
 
 def _one_element_scalar(v: Any) -> Any:
-    """Return a one-element tensor or array holding a bool, int or float as a NumPy scalar, or v unchanged.
+    """Return the number held by a one-element tensor or array as a NumPy scalar, or v unchanged.
 
-    The value goes through .item(), so low-precision floats (float16, bfloat16, float8) widen to float64
-    and integers to int64 (uint64 when too large); weighted, they aggregate to float64, which FOBS can
-    send. As a NumPy scalar it has shape (), so the weighted aggregation shape check lets one-element
-    values of any shape mix while still rejecting a multi-element value of the same key, and a plain
-    Python number, which has no shape, stays unchecked. One-element np.longdouble and complex values
-    have no such FOBS-safe scalar, so they stay unchanged with their own shape, as do all values that
-    _one_element_item returns unchanged.
+    The value goes through .item(), so low-precision floats (float16, bfloat16, float8) and bools widen to
+    float64, integers to int64 (uint64 when too large) and complex to complex128, while np.longdouble keeps
+    its precision. As a NumPy scalar it has shape (), so the weighted aggregation shape check lets one-element
+    values of any shape and dtype mix while still rejecting a multi-element value of the same key, and a
+    plain Python number, which has no shape, stays unchecked. Weighted, bool, int and float values
+    aggregate to float64, which FOBS can send; np.longdouble and complex results are returned as 0-d
+    arrays for FOBS (see WeightedAggregationHelper.get_result). Values that _one_element_item returns
+    unchanged are returned unchanged.
     """
     item = _one_element_item(v)
-    return np.asarray(item)[()] if item is not v and type(item) in (bool, int, float) else v
+    if item is v:
+        return v
+    # A bool becomes float64 (True=1.0): np.bool_ + np.bool_ is a logical or, so unweighted sums would be wrong.
+    return np.float64(item) if type(item) is bool else np.asarray(item)[()]
 
 
 def is_non_finite_number(v: Any) -> bool:
@@ -139,12 +143,13 @@ def filter_aggregatable_metrics(
     Note:
         Boolean metric values are included and aggregate as binary rates.
         Non-finite scalars (NaN, +inf, -inf; see is_non_finite_number) are skipped without calling
-        warn_skipped.
-        One-element tensors and arrays of any shape holding a bool, int or float, in memory or as
-        disk-backed refs, are converted to NumPy scalars first (see _one_element_scalar and
-        _resolve_single_element_ref), so shapes such as () and (1,) of the same metric can be combined
-        and weights are applied in at least float64 precision. Model weights are never passed here;
-        disk-backed weights stay on disk. Multi-element values and other refs are unchanged.
+        warn_skipped only when non_finite_keys is given; otherwise they are kept and aggregate as before
+        non-finite values were skipped (for example, NaN averages to NaN).
+        One-element tensors and arrays of any shape and numeric dtype, in memory or as disk-backed refs,
+        are converted to NumPy scalars first (see _one_element_scalar and _resolve_single_element_ref),
+        so shapes such as () and (1,) of the same metric can be combined and weights are applied in at
+        least float64 precision. Model weights are never passed here; disk-backed weights stay on disk.
+        Multi-element values and other refs are unchanged.
 
     Args:
         metrics: Dict of metric name -> value.
@@ -152,7 +157,7 @@ def filter_aggregatable_metrics(
             because their type does not support weighted aggregation.
         warned_metric_keys: Optional set of keys already warned about. If provided, warnings are emitted
             at most once per key and newly warned keys are added to this set.
-        non_finite_keys: Optional set to which the keys of skipped non-finite values are added.
+        non_finite_keys: Optional set. When given, non-finite values are skipped and their keys added to it.
     """
     if not metrics:
         return {}
@@ -164,7 +169,9 @@ def filter_aggregatable_metrics(
             filtered[key] = value
             continue
         if is_non_finite_number(value):
-            if non_finite_keys is not None:
+            if non_finite_keys is None:
+                filtered[key] = value  # callers that do not collect non-finite keys keep NaN/inf, as before
+            else:
                 non_finite_keys.add(key)
             continue
         if warn_skipped is None:
@@ -412,7 +419,11 @@ class WeightedAggregationHelper(object):
             )
 
     def get_result(self):
-        """Divide weighted sum by sum of weights; with metrics=True, keys without positive weight are omitted."""
+        """Divide weighted sum by sum of weights; with metrics=True, keys without positive weight are omitted.
+
+        An np.longdouble or complex NumPy scalar result, which FOBS cannot send, is returned as a 0-d array
+        of the same type.
+        """
         with self.lock:
             aggregated_dict = {}
             for k, v in self.total.items():
@@ -423,7 +434,9 @@ class WeightedAggregationHelper(object):
                     aggregated_dict[k] = v.div_(self.counts[k])
                 else:
                     # Fallback for non-PyTorch tensors (including encrypted tensors)
-                    aggregated_dict[k] = v * (1.0 / self.counts[k])
+                    result = v * (1.0 / self.counts[k])
+                    is_unsendable_scalar = isinstance(result, (np.longdouble, np.complexfloating))
+                    aggregated_dict[k] = np.asarray(result) if is_unsendable_scalar else result
 
             self.last_aggregation_stats = self._compute_aggregation_stats()
             self.reset_stats()
