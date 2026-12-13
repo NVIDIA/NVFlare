@@ -1,5 +1,6 @@
 numpy
-pandas~=2.3
+pandas~=2.3; python_version < "3.15"
+pandas>=3.0; python_version >= "3.15"
 matplotlib
 jupyterlab
 fastdigest==0.4.0

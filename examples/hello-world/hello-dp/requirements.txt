@@ -3,4 +3,5 @@ torch
 tensorboard
 scikit-learn
 opacus
-pandas~=2.3
+pandas~=2.3; python_version < "3.15"
+pandas>=3.0; python_version >= "3.15"

@@ -3,5 +3,6 @@ torch>=2.2.0
 torchvision
 tensorboard
 transformers>=4.40.0
-pandas~=2.3
+pandas~=2.3; python_version < "3.15"
+pandas>=3.0; python_version >= "3.15"
 seqeval
