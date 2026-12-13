@@ -14,6 +14,7 @@
 
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -305,8 +306,49 @@ def test_fedce_one_element_metrics_of_different_shapes_aggregate(tmp_path, disk_
     result = aggregator.aggregate_model()
     weights = result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
     expected = (0.25 * weights["site-1"] + 0.75 * weights["site-2"]) / (weights["site-1"] + weights["site-2"])
-    assert type(result.metrics["accuracy"]) is float
+    assert type(result.metrics["accuracy"]) is np.float64
     assert result.metrics["accuracy"] == pytest.approx(expected, rel=1e-12)
+
+
+@pytest.mark.parametrize("first, second", [(torch.tensor([0.5]), torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])
+def test_fedce_one_element_metric_cannot_mix_with_multi_element_metric(first, second):
+    """A one-element metric, aggregated as a number, still cannot mix with a multi-element metric."""
+    from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError
+
+    aggregator = FedCEModelAggregator(mode="plus")
+    for client, accuracy in (("site-1", first), ("site-2", second)):
+        result = _result(client, [1.0, 0.0] if client == "site-1" else [0.0, 1.0], 0.5)
+        result.metrics = {"accuracy": accuracy}
+        aggregator.accept_model(result)
+    with pytest.raises(AggregationShapeError, match="accuracy"):
+        aggregator.aggregate_model()
+
+
+@pytest.mark.parametrize("first, second", [(0.5, np.ones(2)), (np.ones(2), 0.5)])
+def test_fedce_plain_number_metric_mixes_with_multi_element_metric_as_on_main(first, second):
+    aggregator = FedCEModelAggregator(mode="plus")
+    for client, accuracy in (("site-1", first), ("site-2", second)):
+        result = _result(client, [1.0, 0.0] if client == "site-1" else [0.0, 1.0], 0.5)
+        result.metrics = {"accuracy": accuracy}
+        aggregator.accept_model(result)
+    assert aggregator.aggregate_model().metrics["accuracy"].shape == (2,)
+
+
+def test_fedce_zero_weight_client_cannot_fill_metric_of_all_nan_positive_weight_client():
+    # epsilon=nan passes the constructor check, so a 0 minus-model score gives site-1 a contribution weight of 0.
+    aggregator = FedCEModelAggregator(mode="times", epsilon=float("nan"))
+    site_1 = _result("site-1", [1.0, 0.0], 0.0)
+    site_1.metrics = {"accuracy": 0.3, "loss": 0.1}
+    site_2 = _result("site-2", [0.0, 1.0], 1.0)
+    site_2.metrics = {"accuracy": float("nan"), "loss": 0.4}
+    aggregator.accept_model(site_1)
+    aggregator.accept_model(site_2)
+
+    result = aggregator.aggregate_model()
+
+    assert result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] == {"site-1": 0.0, "site-2": 1.0}
+    assert result.metrics == {"loss": pytest.approx(0.4)}
+    assert result.meta[AppConstants.NON_FINITE_METRIC_KEYS] == ["accuracy"]
 
 
 def test_fedce_rejects_updates_without_common_trainable_parameters():

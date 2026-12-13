@@ -20,6 +20,7 @@ import weakref
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 import torch
 from safetensors.torch import load, load_file, save, save_file
@@ -890,7 +891,7 @@ def test_streamed_single_element_metric_is_aggregated(tmp_path, shape):
         aggr.accept_model(update)
     result = aggr.aggregate_model()
     assert result.metrics == {"accuracy": 0.5, "loss": 3.0}
-    assert type(result.metrics["accuracy"]) is float
+    assert type(result.metrics["accuracy"]) is np.float64
     assert AppConstants.NON_FINITE_METRIC_KEYS not in result.meta
     aggr.warning.assert_not_called()
 
@@ -1008,7 +1009,8 @@ def _run_controller(root, mode, rounds, stop_cond, patience, aggregation_weights
         task.set_prop(AppConstants.TASK_PROP_CALLBACK, callback)
         task.set_prop(AppConstants.META_DATA, {})
         for client, accuracy in zip(targets, rounds[ctl.current_round]):
-            metrics = {"accuracy": torch.as_tensor(accuracy), "loss": 1.0}
+            # An entry is the client's accuracy, or its whole metrics dict.
+            metrics = accuracy if isinstance(accuracy, dict) else {"accuracy": torch.as_tensor(accuracy), "loss": 1.0}
             params = {"w": torch.full((1,), float(ctl.current_round + 1))}
             if mode == "memory":
                 update = FLModelUtils.to_shareable(model(params, client=client, metrics=metrics))
@@ -1202,7 +1204,25 @@ def test_zero_weight_client_does_not_change_disk_model_aggregation(tmp_path):
     assert result.metrics is None
 
 
-@pytest.mark.parametrize("first, second", [(0.5, torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])
+@pytest.mark.parametrize(
+    "client_metrics, weights, expected",
+    [
+        # A plain Python number has no shape, so it aggregates with a multi-element value as on main.
+        ([("site-1", {"acc": 0.25}), ("site-2", {"acc": np.array([0.75, 1.0])})], {}, np.array([0.5, 0.625])),
+        # Non-positive weights are aggregated as on main while the key's total weight is positive.
+        ([("site-1", {"acc": 0.1}), ("site-2", {"acc": 0.9})], {"site-1": -0.5}, 1.7),
+    ],
+    ids=["float-plus-array", "w-0.5"],
+)
+def test_disk_metric_aggregation_matches_main(tmp_path, client_metrics, weights, expected):
+    metrics, non_finite, warnings = _aggregate_metrics(
+        tmp_path / "memory", "memory", client_metrics, aggregation_weights=weights
+    )
+    assert np.allclose(metrics["acc"], expected)
+    assert (non_finite, warnings) == (None, [])
+
+
+@pytest.mark.parametrize("first, second", [(torch.tensor([0.5]), torch.ones(2)), (torch.ones(2), torch.tensor([0.5]))])
 def test_metric_shape_rejection_leaves_accepted_contributions_unchanged(tmp_path, first, second):
     aggr = aggregator(tmp_path)
     aggr.warning = MagicMock()
@@ -1223,3 +1243,55 @@ def test_zero_weight_finite_target_with_weighted_nan_counts_toward_patience(tmp_
     assert record["aggregates"] == [({"accuracy": 0.5, "loss": 1.0}, None), ({"loss": 1.0}, ["accuracy"])]
     assert record["best"] == 0.5
     assert record["rounds_without_improvement"] == 1
+
+
+@pytest.mark.parametrize("mode", ["memory", "offload", "disk"])
+@pytest.mark.parametrize("tensor_metrics", [False, True], ids=["float-metrics", "tensor-metrics"])
+@pytest.mark.parametrize(
+    "positive_round_1, sent, saved, best",
+    [
+        # Reviewer scenario: only the zero-weight client reports the target, as NaN; the round must not count.
+        pytest.param({"loss": 1.0}, [0, 1, 2], [0, 2], 0.98, id="muted-nan"),
+        # Control: a positive-weight NaN target still counts toward patience=1 and stops before round 2.
+        pytest.param({"accuracy": nan, "loss": 1.0}, [0, 1], [0], 0.5, id="positive-nan"),
+    ],
+)
+def test_zero_weight_client_non_finite_target_does_not_count_toward_patience(
+    tmp_path, mode, tensor_metrics, positive_round_1, sent, saved, best
+):
+    """aggregation_weights={"site-1": 0.0}, patience=1: only positive-weight clients drive patience and selection.
+
+    disk runs DiskFedAvgAggregator; float metrics stay in memory, tensor metrics arrive as disk-backed refs.
+    """
+
+    def metrics(values):
+        # float64 keeps 0.98 exact through .item().
+        return {k: torch.tensor(v, dtype=torch.float64) if tensor_metrics else v for k, v in values.items()}
+
+    rounds = [
+        (metrics({"accuracy": 0.25, "loss": 1.0}), metrics({"accuracy": 0.5, "loss": 1.0})),
+        (metrics({"accuracy": nan, "loss": 1.0}), metrics(positive_round_1)),
+        (metrics({"accuracy": 0.25, "loss": 1.0}), metrics({"accuracy": 0.98, "loss": 1.0})),
+    ]
+    record = _run_controller(tmp_path / mode, mode, rounds, "accuracy >= 0.99", 1, {"site-1": 0.0})
+    assert record["sent"] == sent
+    assert record["saved"] == saved
+    assert record["best"] == best
+    expected_round_1 = ["accuracy"] if "accuracy" in positive_round_1 else None
+    assert record["aggregates"][1] == ({"loss": 1.0}, expected_round_1)
+    # The per-client warning still fires for every client that sent a non-finite value, whatever its weight.
+    expected = ["Skipping non-finite value of metric 'accuracy' from client 'site-1'."]
+    if "accuracy" in positive_round_1:
+        expected.append("Skipping non-finite value of metric 'accuracy' from client 'site-2'.")
+    assert [w for w in record["warnings"] if w.startswith("Skipping non-finite")] == expected
+
+
+@pytest.mark.parametrize("mode", ["memory", "offload", "disk"])
+def test_non_finite_target_round_does_not_carry_into_later_rounds(tmp_path, mode):
+    """Only the NaN round counts toward patience=2; later rounds omitting the target do not inherit its keys."""
+    by_round = [{"accuracy": 0.5}, {"accuracy": nan}, {"loss": 1.0}, {"loss": 1.0}, {"accuracy": 0.75}]
+    rounds = [({**metrics, "loss": 1.0}, {**metrics, "loss": 1.0}) for metrics in by_round]
+    record = _run_controller(tmp_path / mode, mode, rounds, "accuracy >= 0.99", 2)
+    assert record["sent"] == [0, 1, 2, 3, 4]
+    assert record["saved"] == [0, 4]
+    assert [non_finite for _, non_finite in record["aggregates"]] == [None, ["accuracy"], None, None, None]

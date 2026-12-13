@@ -913,6 +913,78 @@ class TestFedAvgAggregation:
         assert controller.num_fl_rounds_without_improvement == 1
         assert controller.should_stop(model.metrics) is True
 
+    @pytest.mark.parametrize(
+        "clients, accepted, metrics, non_finite",
+        [
+            # A plain Python number has no shape, so it aggregates with a multi-element value as on main.
+            pytest.param(
+                [("a", None, 0.25), ("b", None, np.array([0.75, 1.0]))],
+                [True, True],
+                {"acc": np.array([0.5, 0.625])},
+                None,
+                id="float-plus-array",
+            ),
+            pytest.param(
+                [("a", None, np.array([0.75, 1.0])), ("b", None, 0.25)],
+                [True, True],
+                {"acc": np.array([0.5, 0.625])},
+                None,
+                id="array-plus-float",
+            ),
+            # A NumPy scalar keeps its shape (), so the multi-element update is rejected as on main.
+            pytest.param(
+                [("a", None, np.float64(0.25)), ("b", None, np.array([0.75, 1.0]))],
+                [True, False],
+                {"acc": 0.25},
+                None,
+                id="numpy-scalar-plus-array",
+            ),
+            # Non-positive weights are aggregated as on main; keys without positive total weight are omitted.
+            pytest.param(
+                [("a", -0.5, 0.1), ("b", 1.0, 0.9)], [True, True], {"acc": pytest.approx(1.7)}, None, id="w-0.5"
+            ),
+            pytest.param([("a", -2.0, 0.1), ("b", 1.0, 0.9)], [True, True], None, None, id="negative-total"),
+            pytest.param(
+                [("a", 0.0, np.array([0.1, 0.2])), ("b", 1.0, 0.5)],
+                [True, True],
+                {"acc": np.array([0.5, 0.5])},
+                None,
+                id="w0-array-plus-float",
+            ),
+            # A non-positive-weight client's NaN cannot mark the key; a positive-weight client's NaN does.
+            pytest.param([("a", -0.5, math.nan), ("b", 1.0, None)], [True, True], None, None, id="w-0.5-nan"),
+            pytest.param([("a", 0.0, math.nan), ("b", 1.0, None)], [True, True], None, None, id="w0-nan"),
+            pytest.param([("a", 1.0, math.nan), ("b", 1.0, None)], [True, True], None, ["acc"], id="w1-nan"),
+        ],
+    )
+    def test_builtin_metric_aggregation_matches_main_except_reviewed_changes(
+        self, clients, accepted, metrics, non_finite
+    ):
+        """Test shape checks and weights follow main; only reviewed changes (here non_finite_metric_keys) differ."""
+        controller = FedAvg(num_clients=2, aggregation_weights={c: w for c, w, _ in clients if w is not None})
+        self._start_builtin_round(controller, 0)
+        with patch.object(controller, "warning"):
+            results = [
+                controller._aggregate_one_result(
+                    FLModel(
+                        params={"w": 1.0},
+                        params_type=ParamsType.FULL,
+                        metrics={} if acc is None else {"acc": acc},
+                        meta={"client_name": client, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1},
+                    )
+                )
+                for client, _, acc in clients
+            ]
+            aggr_result = controller._get_aggregated_result()
+        assert results == accepted
+        if metrics is None:
+            assert aggr_result.metrics is None
+        else:
+            assert aggr_result.metrics.keys() == metrics.keys()
+            for key, expected in metrics.items():
+                assert np.all(aggr_result.metrics[key] == expected)
+        assert aggr_result.meta.get(AppConstants.NON_FINITE_METRIC_KEYS) == non_finite
+
     @pytest.mark.parametrize("first_shape, second_shape", [((), (1,)), ((1,), ()), ((1, 1), ())])
     def test_builtin_one_element_metrics_of_different_shapes_aggregate(self, first_shape, second_shape):
         """Test one-element tensor metrics of different shapes aggregate to a Python scalar, keeping both clients."""
@@ -927,7 +999,7 @@ class TestFedAvgAggregation:
                 assert accepted is True
             aggr_result = controller._get_aggregated_result()
         assert aggr_result.metrics == {"accuracy": 0.5}
-        assert type(aggr_result.metrics["accuracy"]) is float
+        assert type(aggr_result.metrics["accuracy"]) is np.float64
         mock_warning.assert_not_called()
 
     @pytest.mark.parametrize("dtype_name", ["float16", "bfloat16"])
@@ -945,7 +1017,7 @@ class TestFedAvgAggregation:
             )
             controller._aggregate_one_result(result)
         metrics = controller._get_aggregated_result().metrics
-        assert type(metrics["loss"]) is float
+        assert type(metrics["loss"]) is np.float64
         assert metrics == {"loss": 10.0}
 
     def test_base_fedavg_aggregate_fn_filters_non_aggregatable_metrics(self):
@@ -1033,6 +1105,48 @@ class TestFedAvgAggregation:
         aggr_metrics = _aggregate_fl_model_metrics([result1, result2])
 
         assert aggr_metrics == {"loss": pytest.approx(0.6)}
+
+    def test_aggregate_fl_model_metrics_warns_about_skipped_non_finite_values(self, caplog):
+        """Test the shared metric helper used by aggregate_fn, Scaffold and LR FedAvg warns when it skips NaN/inf."""
+        from nvflare.app_common.workflows.base_fedavg import _aggregate_fl_model_metrics
+
+        results = [
+            FLModel(params={"w": 1.0}, metrics={"loss": value, "acc": 0.5}, meta={"client_name": client})
+            for client, value in (("site-1", math.nan), ("site-2", math.inf))
+        ]
+        with caplog.at_level("WARNING", logger="nvflare.app_common.workflows.base_fedavg"):
+            assert _aggregate_fl_model_metrics(results) == {"acc": 0.5}
+        assert [r.getMessage() for r in caplog.records if r.name == "nvflare.app_common.workflows.base_fedavg"] == [
+            "Skipping non-finite value of metric 'loss' from client 'site-1'.",
+            "Skipping non-finite value of metric 'loss' from client 'site-2'.",
+        ]
+
+    @pytest.mark.parametrize("first, second", [(0.5, np.ones(2)), (np.ones(2), 0.5)])
+    def test_aggregate_fl_model_metrics_plain_number_mixes_with_multi_element_as_on_main(self, first, second):
+        """Test a plain Python number is not shape-checked, so it aggregates with a multi-element metric as on main."""
+        from nvflare.app_common.workflows.base_fedavg import _aggregate_fl_model_metrics
+
+        results = [
+            FLModel(params={"w": 1.0}, metrics={"accuracy": value}, meta={"client_name": client})
+            for client, value in (("site-1", first), ("site-2", second))
+        ]
+        assert np.array_equal(_aggregate_fl_model_metrics(results)["accuracy"], np.full(2, 0.75))
+
+    @pytest.mark.parametrize(
+        "first, second",
+        [(np.array([0.5]), np.ones(2)), (np.ones(2), np.array([0.5])), (np.float64(0.5), np.ones(2))],
+    )
+    def test_aggregate_fl_model_metrics_rejects_one_element_mixed_with_multi_element(self, first, second):
+        """Test a one-element metric, aggregated as a number, still cannot mix with a multi-element metric."""
+        from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationShapeError
+        from nvflare.app_common.workflows.base_fedavg import _aggregate_fl_model_metrics
+
+        results = [
+            FLModel(params={"w": 1.0}, metrics={"accuracy": value}, meta={"client_name": client})
+            for client, value in (("site-1", first), ("site-2", second))
+        ]
+        with pytest.raises(AggregationShapeError, match="accuracy"):
+            _aggregate_fl_model_metrics(results)
 
     def test_aggregate_fl_model_metrics_uses_per_key_denominators(self):
         """Test missing metric keys do not dilute keys contributed by other clients."""
