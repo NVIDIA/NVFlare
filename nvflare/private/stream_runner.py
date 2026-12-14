@@ -22,6 +22,7 @@ from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectConsumer, ObjectProducer, StreamContext, StreamContextKey
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.f3.cellnet.registry import Registry
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.log_utils import get_obj_logger
@@ -275,7 +276,7 @@ class ObjectStreamer(FLComponent):
             info = self.tx_table.get(tx_id)
             if info:
                 if not info.accepts_peer(fl_ctx):
-                    return make_reply(ReturnCode.UNAUTHENTICATED)
+                    return make_reply(CellReturnCode.UNAUTHENTICATED)
                 if seq <= 0:
                     # if we already have processor for this tx_id, then the seq number must be > 0
                     self.error(request, f"sequence error: expect > 0 but got {seq}")

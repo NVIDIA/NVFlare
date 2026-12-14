@@ -31,6 +31,7 @@ from nvflare.app_common.streamers.file_streamer import _KEY_EOF as KEY_EOF
 from nvflare.app_common.streamers.file_streamer import _KEY_FILE_SIZE as KEY_FILE_SIZE
 from nvflare.app_common.streamers.file_streamer import FileStreamer, _ChunkProducer
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.flare_api.api_spec import AuthenticationError
 from nvflare.fuel.flare_api.flare_api import Session, new_session
@@ -248,6 +249,20 @@ def test_idle_upload_is_finalized_and_staging_removed(admin):
     assert admin.streamer.tx_table == {}
     assert list(admin.staging.iterdir()) == []
     assert admin.uploaded is None
+
+
+def test_later_upload_chunks_must_come_from_original_connection(admin):
+    first = admin.chunk("upload", 0, origin=admin.origin, peer=admin.peer, data=b"a", size=2, eof=False)
+    assert first.get_return_code() == ReturnCode.OK
+
+    rejected = admin.chunk("upload", 1, origin=admin.origin, peer=object(), data=b"x")
+    assert rejected.get_return_code() == CellReturnCode.UNAUTHENTICATED
+    admin.server.cmd_reg.process_command.assert_not_called()
+
+    last = admin.chunk("upload", 1, origin=admin.origin, peer=admin.peer, data=b"b")
+    assert last.get_return_code() == ReturnCode.OK
+    assert admin.uploaded == b"ab"
+    assert list(admin.staging.iterdir()) == []
 
 
 @pytest.fixture
