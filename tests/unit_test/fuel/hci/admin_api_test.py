@@ -25,6 +25,23 @@ from nvflare.fuel.hci.proto import MetaKey, ProtoKey
 from nvflare.tool import cli_output
 
 
+def test_admin_debug_omits_custom_requester_arguments():
+    api = Mock(spec=AdminAPI)
+    api._new_event_context.return_value.get_prop.return_value = None
+    ctx = CommandContext()
+    args = ["pull_binary_file", "server", "tx", "opaque-reference", "job", "result.bin"]
+    command = " ".join(args)
+    ctx.set_command(command)
+    ctx.set_command_args(args)
+    ctx.set_requester(Mock())
+
+    AdminAPI._try_command(api, ctx)
+
+    api.debug.assert_called_once_with("sending command 'pull_binary_file'")
+    api._send_to_cell.assert_called_once_with(ctx)
+    assert ctx.get_command() == command
+
+
 @pytest.mark.parametrize("output_format", ["txt", "json", "jsonl"])
 def test_admin_api_passes_server_identity_without_logging_registration_token(capsys, monkeypatch, output_format):
     monkeypatch.setattr(cli_output, "_output_format", output_format)

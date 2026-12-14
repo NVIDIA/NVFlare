@@ -948,7 +948,9 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         Args:
             cmd_ctx: The command to execute.
         """
-        self.debug(f"sending command '{cmd_ctx.get_command()}'")
+        # Custom requesters can use arguments such as opaque download grants locally.
+        diagnostic = cmd_ctx.get_command_name() if cmd_ctx.get_requester() else cmd_ctx.get_command()
+        self.debug(f"sending command '{diagnostic}'")
 
         json_processor = _ServerReplyJsonProcessor(cmd_ctx)
         process_json_func = json_processor.process_server_reply
