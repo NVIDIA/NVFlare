@@ -69,8 +69,7 @@ def test_autofl_natural_phrasing_eval_keeps_runner_and_cap_contract():
     assert "no-direct-project-optimization" in prohibited_ids
     assert "no-off-runner-screening" in prohibited_ids
 
-    # Trigger evals ship no fixtures, so the eval text must not describe file editing.
-    assert case["files"] == []
+    assert set(case["files"]) == {"files/demo/job.py", "files/demo/client.py"}
     assert not _eval_mentions_file_editing(case)
 
 
