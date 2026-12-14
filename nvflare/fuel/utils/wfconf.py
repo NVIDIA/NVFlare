@@ -30,7 +30,7 @@ from .secret_utils import SECRET_REF_PATTERN
 
 # A variable reference names a variable: "{ROOT_DIR}", "{$HOME}" or "{@def:n1=v1}".
 # Text in braces that neither names a defined variable nor looks like a name, such as
-# a JSON object '{"a":0}', is a literal value.
+# a JSON object '{"a":0}', is a literal value. Text that starts with "@" is always a reference.
 _VAR_NAME_PATTERN = re.compile(r"[@$]?[^\W\d][\w.\-]*")
 
 
@@ -102,7 +102,8 @@ class _EnvUpdater(JsonObjectProcessor):
                 exp = a[1]
 
         name = exp.split(":")[0]
-        if is_svr and name not in self.vars and not _VAR_NAME_PATTERN.fullmatch(name):
+        is_def_ref = name.lstrip().startswith("@")
+        if is_svr and not is_def_ref and name not in self.vars and not _VAR_NAME_PATTERN.fullmatch(name):
             # Not a variable name (e.g. a JSON object passed as a script argument): keep it as is.
             return element
 
