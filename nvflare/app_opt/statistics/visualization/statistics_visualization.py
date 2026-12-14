@@ -100,22 +100,23 @@ class Visualization:
         for feature in target_features:
             converted = convert_data(data[feature])
             xs = converted["histogram"]
-            hists = {}
-            feature_edges[feature] = []
-            for i, ds in enumerate(xs):
+            counts_by_dataset = {}
+            edges = set()
+            for ds in xs:
                 ds_hist = xs[ds]
-                ds_bucket_counts = []
-
+                sum_value = self.sum_counts_in_histogram(ds_hist)
+                counts = {}
                 for bucket in ds_hist:
-                    if i == 0:
-                        feature_edges[feature].append(bucket[0])
-                    if display_format == "percent":
-                        sum_value = self.sum_counts_in_histogram(ds_hist)
-                        ds_bucket_counts.append(bucket[2] / sum_value)
-                    else:
-                        ds_bucket_counts.append(bucket[2])
-                    hists[ds] = ds_bucket_counts
-            feature_hists[feature] = hists
+                    edges.add(bucket[0])
+                    counts[bucket[0]] = bucket[2] / sum_value if display_format == "percent" else bucket[2]
+                counts_by_dataset[ds] = counts
+
+            # datasets can report different ranges, so index on every edge seen
+            # and let a dataset contribute 0 where it has no bucket
+            feature_edges[feature] = sorted(edges)
+            feature_hists[feature] = {
+                ds: [counts.get(edge, 0) for edge in feature_edges[feature]] for ds, counts in counts_by_dataset.items()
+            }
 
         return feature_hists, feature_edges
 

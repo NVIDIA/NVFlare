@@ -1,0 +1,52 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from nvflare.app_opt.statistics.visualization.statistics_visualization import Visualization
+
+
+class TestHistogramDataframes:
+    def test_indexes_on_every_range_any_dataset_reported(self):
+        # sites bin their own data, so the global histogram can hold a range that
+        # the individual datasets never produced
+        data = {
+            "x": {
+                "histogram": {
+                    "site-1": {"train": [(0.0, 1.0, 2), (1.0, 2.0, 1)]},
+                    "site-2": {"train": [(1.0, 2.0, 3), (2.0, 3.0, 4)]},
+                    "GLOBAL": {"train": [(0.0, 1.0, 2), (1.0, 2.0, 4), (2.0, 3.0, 4)]},
+                }
+            }
+        }
+
+        df = Visualization().get_histogram_dataframes(data)["x"]
+
+        assert list(df.index) == [0.0, 1.0, 2.0]
+        assert list(df["site-1-train"]) == [2, 1, 0]
+        assert list(df["site-2-train"]) == [0, 3, 4]
+        assert list(df["GLOBAL-train"]) == [2, 4, 4]
+
+    def test_percent_format_leaves_missing_range_at_zero(self):
+        data = {
+            "x": {
+                "histogram": {
+                    "site-1": {"train": [(0.0, 1.0, 1), (1.0, 2.0, 1)]},
+                    "site-2": {"train": [(1.0, 2.0, 3), (2.0, 3.0, 1)]},
+                }
+            }
+        }
+
+        df = Visualization().get_histogram_dataframes(data, display_format="percent")["x"]
+
+        assert list(df["site-1-train"]) == [0.5, 0.5, 0.0]
+        assert list(df["site-2-train"]) == [0.0, 0.75, 0.25]
