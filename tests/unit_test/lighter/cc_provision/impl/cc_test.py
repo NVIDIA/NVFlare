@@ -56,3 +56,16 @@ def test_azure_cvm_namespace_cannot_match_aci_namespace(tmp_path):
     args = {"expected_host_data": "approved-reference", "namespace": "x-az-aci"}
     with pytest.raises(ValueError, match="Duplicate Azure CVM verifier namespace"):
         _initialize_builder(tmp_path, [("cvm", args)], [aci])
+
+
+@pytest.mark.parametrize("namespace", [None, "custom-verifier", "x-az-cvm"])
+def test_azure_provisioning_uses_custom_namespace_metadata_without_loading_verifier(tmp_path, namespace):
+    verifier = {"id": "custom", "path": "site_only.verifier.CustomVerifier", "args": {"policy_path": "/site/policy"}}
+    if namespace is not None:
+        verifier["namespace"] = namespace
+    args = {"expected_host_data": "approved-reference"}
+    if namespace == "x-az-cvm":
+        with pytest.raises(ValueError, match="Duplicate Azure CVM verifier namespace"):
+            _initialize_builder(tmp_path, [("cvm", args)], [verifier])
+    else:
+        _initialize_builder(tmp_path, [("cvm", args)], [verifier])

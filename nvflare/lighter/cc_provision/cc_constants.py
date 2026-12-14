@@ -53,3 +53,4 @@ class CCIssuerConfig:
     TOKEN_EXPIRATION = "token_expiration"
     PATH = "path"
     ARGS = "args"
+    NAMESPACE = "namespace"

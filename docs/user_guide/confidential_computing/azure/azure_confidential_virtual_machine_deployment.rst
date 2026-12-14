@@ -162,6 +162,12 @@ participants with the same reference. The default namespace is suitable for a pr
 with a single Azure CVM reference. Provisioning configures the peers to require
 each participant's own configured Azure CVM verifier.
 
+For a custom verifier in the same project, declare its runtime namespace as an
+optional ``namespace`` field alongside ``id``, ``path``, and ``args`` in
+``cc_issuers``. Provisioning can then detect collisions with Azure CVM verifiers
+before generating kits. The site also checks the namespaces reported by the
+configured verifiers at startup.
+
 .. code-block:: yaml
 
   compute_env: azure_cvm

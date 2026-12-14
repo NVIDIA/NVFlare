@@ -31,6 +31,10 @@ from nvflare.app_common.streamers.file_streamer import _KEY_FILE_SIZE as KEY_FIL
 from nvflare.app_common.streamers.file_streamer import FileStreamer, _ChunkProducer
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.flare_api.api_spec import AuthenticationError
+from nvflare.fuel.flare_api.flare_api import Session
+from nvflare.fuel.hci.client.api import AdminAPI, ResultKey
+from nvflare.fuel.hci.client.api_status import APIStatus
 from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import ProtoKey, ReplyKeyword, StreamChannel
 from nvflare.fuel.hci.server import sess
@@ -242,3 +246,44 @@ def test_idle_upload_is_finalized_and_staging_removed(admin):
     assert admin.streamer.tx_table == {}
     assert list(admin.staging.iterdir()) == []
     assert admin.uploaded is None
+
+
+def test_admin_reconnect_replaces_the_registered_cell():
+    api = AdminAPI.__new__(AdminAPI)
+    api.cell = old_cell = Mock()
+    api.object_streamer = None
+    api.aux_runner = None
+    api.token = "old-session"
+    api.server_sess_active = True
+    api._connect_cell = Mock()
+
+    api.connect(timeout=1.0)
+
+    old_cell.stop.assert_called_once_with()
+    api._connect_cell.assert_called_once_with(1.0)
+    assert api.cell is None
+    assert api.token is None
+    assert not api.is_ready()
+
+
+def test_failed_admin_login_clears_ready_state():
+    api = AdminAPI.__new__(AdminAPI)
+    api.server_sess_active = True
+    api.fire_session_event = Mock()
+    api.debug = Mock()
+    api._try_login = Mock(return_value={ResultKey.STATUS: APIStatus.ERROR_AUTHENTICATION})
+
+    assert api.login()[ResultKey.STATUS] == APIStatus.ERROR_AUTHENTICATION
+    assert not api.is_ready()
+
+
+def test_try_connect_propagates_login_rejection():
+    session = Session.__new__(Session)
+    session.api = Mock(closed=False)
+    session.api.login.return_value = {
+        ResultKey.STATUS: APIStatus.ERROR_AUTHENTICATION,
+        ResultKey.DETAILS: "certificate login rejected",
+    }
+
+    with pytest.raises(AuthenticationError, match="certificate login rejected"):
+        session.try_connect(1.0)

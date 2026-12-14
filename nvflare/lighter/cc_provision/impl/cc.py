@@ -16,7 +16,6 @@ import os
 from typing import Any, Dict, Optional, Type
 
 from nvflare.app_opt.confidential_computing.cc_manager import CC_ISSUER_ID, TOKEN_EXPIRATION
-from nvflare.fuel.utils.class_utils import instantiate_class
 from nvflare.lighter import utils
 from nvflare.lighter.constants import PropKey, TemplateSectionKey
 from nvflare.lighter.ctx import ProvisionContext
@@ -105,6 +104,7 @@ class CCBuilder(Builder):
                     "id": issuer.get(CCIssuerConfig.ID),
                     "path": issuer.get(CCIssuerConfig.PATH),
                     "args": issuer.get(CCIssuerConfig.ARGS, {}),
+                    CCIssuerConfig.NAMESPACE: issuer.get(CCIssuerConfig.NAMESPACE),
                 }
             )
         ctx[CC_AUTHORIZERS_KEY] = authorizers
@@ -168,7 +168,13 @@ class CCBuilder(Builder):
                     continue
                 namespace = _BUILTIN_VERIFIER_NAMESPACES.get(path)
                 if namespace is None:
-                    namespace = instantiate_class(path, authorizer["args"]).get_namespace()
+                    # Custom site components can declare their namespace without
+                    # loading site-local files or running constructors here.
+                    namespace = authorizer.get(CCIssuerConfig.NAMESPACE)
+                if namespace is None:
+                    continue  # runtime still validates undeclared namespaces
+                if not isinstance(namespace, str) or not namespace:
+                    raise ValueError(f"Verifier {issuer_id!r} namespace must be a non-empty string")
                 if namespace in azure_namespaces:
                     azure_id = azure_namespaces[namespace]
                     raise ValueError(
