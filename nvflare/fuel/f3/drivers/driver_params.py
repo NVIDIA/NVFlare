@@ -35,6 +35,7 @@ class DriverParams(str, Enum):
     CLIENT_KEY = "client_key"
     CONNECTION_SECURITY = "connection_security"
     TLS_VERIFY_HOSTNAME = "tls_verify_hostname"
+    GRPC_OPTIONS = "grpc_options"
     CONNECT_TIMEOUT = "connect_timeout"
     QUIET_RECONNECT = "quiet_reconnect"
     CUSTOM_CA_CERT = "custom_ca_cert"

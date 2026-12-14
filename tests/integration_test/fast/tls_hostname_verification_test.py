@@ -24,6 +24,7 @@ import json
 import socket
 import ssl
 import time
+from pathlib import Path
 from threading import Event
 from unittest.mock import MagicMock, patch
 
@@ -312,6 +313,30 @@ def test_grpc_preflight_uses_checked_kit_policy_and_requires_hostname_with_custo
     assert check_grpc_server_running(str(startup), target["host"], int(target["port"]))
     (startup / "customRootCA.pem").write_bytes(ca_pem)
     assert not check_grpc_server_running(str(startup), target["host"], int(target["port"]))
+
+
+@pytest.mark.parametrize("driver", ["grpcs", "agrpcs"])
+def test_grpc_preflight_and_runtime_verify_the_configured_certificate_name(start_listener, pki, tmp_path, driver):
+    listener = start_listener("site-1", driver=driver)
+    target = parse_url(listener)
+    credentials = pki.credentials("site-1.job")
+    startup = tmp_path / "kit" / "startup"
+    local = startup.parent / "local"
+    startup.mkdir(parents=True)
+    local.mkdir()
+    for key, filename in (("ca_cert", "rootCA.pem"), ("client_cert", "client.crt"), ("client_key", "client.key")):
+        (startup / filename).write_bytes(Path(credentials[key]).read_bytes())
+    (startup / "fed_admin.json").write_text(json.dumps({"admin": {"connection_security": "mtls"}}))
+    comm_config = local / "comm_config.json"
+    comm_config.write_text(json.dumps({"tls_verify_hostname": True}))
+
+    assert not check_grpc_server_running(str(startup), target["host"], int(target["port"]))
+    options = [["grpc.ssl_target_name_override", "site-1"]]
+    comm_config.write_text(json.dumps({"tls_verify_hostname": True, "grpc": {"options": options}}))
+    credentials.update(tls_verify_hostname=True, grpc_options=options)
+
+    assert _child_connects(listener, credentials)
+    assert check_grpc_server_running(str(startup), target["host"], int(target["port"]))
 
 
 def test_grpc_with_the_check_off_still_verifies_the_ca(start_listener, pki, tmp_path_factory):

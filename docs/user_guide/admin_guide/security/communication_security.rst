@@ -148,7 +148,7 @@ An entry of `host_names` can be a wildcard such as `*.cluster.example.com`. Use 
 Host Name Verification
 ----------------------
 
-A TLS client always verifies that the server certificate was issued by the CA it trusts: the project CA, or `custom_ca_cert` for a one-way TLS connection. Whether it also checks that the certificate is valid for the host it connected to is a site setting, `tls_verify_hostname` in `comm_config.json`:
+A TLS client always verifies that the server certificate was issued by the CA it trusts: the project CA, or `custom_ca_cert` for a one-way TLS connection. The site setting `tls_verify_hostname` in `comm_config.json` controls whether the client also checks the listener's expected name:
 
 .. code-block:: json
 
@@ -158,7 +158,10 @@ A TLS client always verifies that the server certificate was issued by the CA it
 
 * Omitted: gRPC and asynchronous gRPC verify the host name. TCP and HTTP leave the host name check off. These are the defaults from earlier releases.
 * `false`: the driver skips the host name check while still verifying the certificate against the trusted CA. gRPC connections that use `custom_ca_cert` still verify the host name.
-* `true`: every driver checks the host name. Every address that a site connects to must then be a name in the certificate of the listener at that address: its `default_host`, or an entry of `host_names`, which can be a wildcard. A connection to any other address is refused with a hostname mismatch.
+* `true`: every driver checks the expected host name. By default, the certificate must cover the address the site dials.
+  For gRPC through a proxy or alias, set `grpc.ssl_target_name_override` in `grpc.options` to verify a specific certificate
+  name. Runtime and preflight read the same kit setting. The certificate must cover the selected name through its
+  `default_host` or a `host_names` entry.
 
 Set `tls_verify_hostname` to `true` at sites using one-way TLS so the client verifies both the issuer and the listener's name. Provision and deploy certificates with the required names before turning the check on. Reprovisioning after changing the server's `host_names` reissues the server certificate under the existing project CA.
 

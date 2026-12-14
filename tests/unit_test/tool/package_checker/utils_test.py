@@ -60,7 +60,8 @@ def test_grpc_preflight_passes_kit_policy_and_cert_name_to_channel(tmp_path, sec
     (startup / "fed_admin.json").write_text(json.dumps({"admin": {"connection_security": security}}))
     local = tmp_path / "local"
     local.mkdir()
-    (local / "comm_config.json").write_text(json.dumps({"tls_verify_hostname": False}))
+    options = [["grpc.ssl_target_name_override", "configured.example"], ["grpc.default_authority", "old.example"]]
+    (local / "comm_config.json").write_text(json.dumps({"tls_verify_hostname": False, "grpc": {"options": options}}))
     cert_name = "server.internal"
     peer_cert = b"verified listener leaf"
 
@@ -79,6 +80,7 @@ def test_grpc_preflight_passes_kit_policy_and_cert_name_to_channel(tmp_path, sec
     probe.assert_called_once()
     other_probe.assert_not_called()
     params = probe.call_args.args[0]
+    assert probe.call_args.args[1] == options
     assert params["tls_verify_hostname"] is False
     assert (params["host"], params["port"]) == ("listener.example.com", 8002)
     credentials.assert_called_once_with(params, peer_cert=peer_cert if security == "mtls" else None)

@@ -25,7 +25,7 @@ from pathlib import Path
 import grpc
 
 from nvflare.apis.fl_constant import ConnectionSecurity, SecureTrainConst
-from nvflare.fuel.f3.comm_config import load_site_comm_config, read_tls_verify_hostname
+from nvflare.fuel.f3.comm_config import get_grpc_config_options, load_site_comm_config, read_tls_verify_hostname
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.grpc.utils import (
     get_grpc_client_credentials,
@@ -114,6 +114,7 @@ def _client_probe_params(startup: str):
         DriverParams.CONNECTION_SECURITY: security,
         DriverParams.SECURE: security != ConnectionSecurity.CLEAR,
         DriverParams.TLS_VERIFY_HOSTNAME: read_tls_verify_hostname(comm_config, site_only=True),
+        DriverParams.GRPC_OPTIONS: get_grpc_config_options(comm_config),
         DriverParams.CA_CERT: str(startup / config.get(ca_field, "rootCA.pem")),
         DriverParams.CLIENT_CERT: str(startup / config.get(cert_field, "client.crt")),
         DriverParams.CLIENT_KEY: str(startup / config.get(key_field, "client.key")),
@@ -124,14 +125,15 @@ def _client_probe_params(startup: str):
 
 def check_grpc_server_running(startup: str, host: str, port: int, token=None) -> bool:
     params = _client_probe_params(startup)
+    options = params[DriverParams.GRPC_OPTIONS]
     if params[DriverParams.SECURE]:
         params.update({DriverParams.HOST: host, DriverParams.PORT: port, DriverParams.CONNECT_TIMEOUT: 10.0})
         peer_cert = None
         try:
             if params[DriverParams.CONNECTION_SECURITY] == ConnectionSecurity.MTLS:
-                peer_cert, cert_name = probe_grpc_listener(params)
+                peer_cert, cert_name = probe_grpc_listener(params, options)
             else:
-                cert_name = probe_grpc_tls_name(params)
+                cert_name = probe_grpc_tls_name(params, options)
         except OSError:
             return False
         call_credentials = grpc.metadata_call_credentials(
@@ -142,10 +144,10 @@ def check_grpc_server_running(startup: str, host: str, port: int, token=None) ->
         channel = grpc.secure_channel(
             target=f"{host}:{port}",
             credentials=composite_credentials,
-            options=get_grpc_client_options(cert_name=cert_name),
+            options=get_grpc_client_options(options, cert_name),
         )
     else:
-        channel = grpc.insecure_channel(target=f"{host}:{port}")
+        channel = grpc.insecure_channel(target=f"{host}:{port}", options=options)
 
     try:
         grpc.channel_ready_future(channel).result(timeout=10)

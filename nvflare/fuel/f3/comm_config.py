@@ -28,6 +28,10 @@ def load_site_comm_config(site_config_dir: str) -> Optional[dict]:
     return None
 
 
+def get_grpc_config_options(config: Optional[dict]):
+    return ((config or {}).get("grpc") or {}).get("options")
+
+
 DEFAULT_MAX_MSG_SIZE = MAX_PAYLOAD_SIZE
 DEFAULT_STREAMING_MAX_BLOB_SIZE = 4 * 1024 * 1024 * 1024
 

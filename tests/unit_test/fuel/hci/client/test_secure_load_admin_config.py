@@ -61,9 +61,11 @@ def test_selected_admin_kit_keeps_its_own_hostname_policy(tmp_path, monkeypatch)
         "client_key": "client.key",
     }
     monkeypatch.delenv("NVFLARE_TLS_VERIFY_HOSTNAME", raising=False)
+    strict_options = [["grpc.ssl_target_name_override", "strict.example"]]
+    relaxed_options = [["grpc.ssl_target_name_override", "relaxed.example"]]
     for name, settings in (
-        ("strict", {"tls_verify_hostname": True}),
-        ("relaxed", {"tls_verify_hostname": False}),
+        ("strict", {"tls_verify_hostname": True, "grpc": {"options": strict_options}}),
+        ("relaxed", {"tls_verify_hostname": False, "grpc": {"options": relaxed_options}}),
         ("default", {}),
     ):
         kit = tmp_path / name
@@ -94,6 +96,7 @@ def test_selected_admin_kit_keeps_its_own_hostname_policy(tmp_path, monkeypatch)
         True,
     ]
     assert hostname_verification_enabled(default=False, params=credentials[-1]) is False
+    assert [params["grpc_options"] for params in credentials] == [strict_options, relaxed_options, None]
 
 
 class TestSecureLoadAdminConfig:

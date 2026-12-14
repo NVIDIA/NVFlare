@@ -356,6 +356,9 @@ class AioGrpcDriver(AioBaseDriver):
         self.connector = connector
         params = connector.params
         address = get_address(params)
+        options = params.get(DriverParams.GRPC_OPTIONS, self.options)
+        if options is None and DriverParams.GRPC_OPTIONS in params:
+            options = GRPC_DEFAULT_OPTIONS
 
         self.logger.debug(f"CLIENT: trying to connect {address}")
         connection = None
@@ -369,18 +372,18 @@ class AioGrpcDriver(AioBaseDriver):
                     params.get(DriverParams.CONNECTION_SECURITY.value, ConnectionSecurity.MTLS)
                     == ConnectionSecurity.MTLS
                 ):
-                    peer_cert, cert_name = await probe_grpc_listener_aio(params, self.options)
+                    peer_cert, cert_name = await probe_grpc_listener_aio(params, options)
                     Connection.record_peer(conn_props, peer_cert, secure=True)
                 else:
-                    cert_name = await probe_grpc_tls_name_aio(params, self.options)
+                    cert_name = await probe_grpc_tls_name_aio(params, options)
                 channel = grpc.aio.secure_channel(
                     address,
-                    options=get_grpc_client_options(self.options, cert_name),
+                    options=get_grpc_client_options(options, cert_name),
                     credentials=get_grpc_client_credentials(params, peer_cert=peer_cert),
                 )
                 self.logger.info(f"created secure channel at {address}")
             else:
-                channel = grpc.aio.insecure_channel(address, options=self.options)
+                channel = grpc.aio.insecure_channel(address, options=options)
                 self.logger.info(f"created insecure channel at {address}")
 
             self.logger.debug(f"CLIENT: connected to {address}")

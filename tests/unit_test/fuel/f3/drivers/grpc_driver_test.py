@@ -441,8 +441,15 @@ def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security):
     peer_cert = _listener_cert(dns_names=[cert_name]) if security == "mtls" else None
     probe_result = (peer_cert, cert_name) if security == "mtls" else cert_name
     session = "AioStreamSession" if aio else "StreamConnection"
+    kit_options = [("grpc.ssl_target_name_override", "kit.example"), ("grpc.keepalive_time_ms", 20000)]
     connector = MagicMock(
-        params={"scheme": "grpcs", "connection_security": security, "host": "listener.example.com", "port": 8002}
+        params={
+            "scheme": "grpcs",
+            "connection_security": security,
+            "host": "listener.example.com",
+            "port": 8002,
+            DriverParams.GRPC_OPTIONS.value: kit_options,
+        }
     )
     connector.stopped.is_set.return_value = False
     with (
@@ -460,9 +467,13 @@ def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security):
             driver.connect(connector)
 
     name_probe.assert_called_once()
+    assert name_probe.call_args.args[1] == kit_options
     credentials.assert_called_once_with(connector.params, peer_cert=peer_cert)
     assert channel.call_args.args == ("listener.example.com:8002",)
-    assert ("grpc.ssl_target_name_override", cert_name) in channel.call_args.kwargs["options"]
+    assert channel.call_args.kwargs["options"] == [
+        ("grpc.keepalive_time_ms", 20000),
+        ("grpc.ssl_target_name_override", cert_name),
+    ]
 
 
 def test_one_way_tls_probe_trusts_what_the_channel_trusts_and_sends_no_client_certificate(tmp_path):
