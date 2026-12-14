@@ -358,6 +358,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         self.closed = False
         self.in_logout = False
         self._cell_lock = threading.Lock()
+        self.session_abort_signal = Signal()
         self.cell = None
         self.aux_runner = None
         self.object_streamer = None
@@ -394,11 +395,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         self.server_cmd_reg = CommandRegister(app_ctx=self)
         self.client_cmd_reg = CommandRegister(app_ctx=self)
         self.all_cmds = []
-        try:
-            self._connect_cell(timeout)
-        except Exception:
-            self._stop_cell()
-            raise
+        self._connect_cell(timeout)
 
     def _connect_cell(self, timeout):
         my_fqcn = new_admin_client_name()
@@ -420,28 +417,42 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=} {credentials=}")
 
-        self.cell = Cell(
-            fqcn=my_fqcn,
-            root_url=root_url,
-            secure=secure_conn,
-            credentials=credentials,
-            create_internal_listener=False,
-            parent_url=None,
-        )
+        cell = None
+        abort_signal = Signal()
+        try:
+            # Publish and start together so close cannot stop an unstarted Cell.
+            with self._cell_lock:
+                if self.closed or self.cell is not None:
+                    raise FLCommunicationError("admin session was closed or its connection was replaced")
+                self.session_abort_signal = abort_signal
+                self.cell = cell = Cell(
+                    fqcn=my_fqcn,
+                    root_url=root_url,
+                    secure=secure_conn,
+                    credentials=credentials,
+                    create_internal_listener=False,
+                    parent_url=None,
+                )
 
-        self.cell.register_request_cb(
-            channel=CellChannel.HCI,
-            topic="SESSION_EXPIRED",
-            cb=self._handle_session_expired,
-            source_cell=self.cell,
-        )
+                cell.register_request_cb(
+                    channel=CellChannel.HCI,
+                    topic="SESSION_EXPIRED",
+                    cb=self._handle_session_expired,
+                    source_cell=cell,
+                )
 
-        NetAgent(self.cell)
-        self.cell.start()
+                NetAgent(cell)
+                cell.start()
+            self._register_cell(cell, abort_signal, timeout)
+        except Exception:
+            if cell is not None:
+                self._stop_cell(source_cell=cell)
+            raise
 
+    def _register_cell(self, cell: Cell, abort_signal: Signal, timeout):
         # authenticate
         authenticator = Authenticator(
-            cell=self.cell,
+            cell=cell,
             project_name=self.project_name,
             client_name=self.user_name,
             client_type=ClientType.ADMIN,
@@ -455,7 +466,6 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             timeout=timeout,
         )
 
-        abort_signal = Signal()
         shared_fl_ctx = FLContext()
         shared_fl_ctx.set_public_props({ReservedKey.IDENTITY_NAME: self.user_name})
         token, token_signature, ssid, token_verifier = authenticator.authenticate(
@@ -466,25 +476,28 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         if not isinstance(token_verifier, TokenVerifier):
             raise RuntimeError(f"expect token_verifier to be TokenVerifier but got {type(token_verifier)}")
 
-        set_add_auth_headers_filters(self.cell, self.user_name, token, token_signature, ssid)
+        with self._cell_lock:
+            if self.cell is not cell:
+                raise FLCommunicationError("admin session was closed or its connection was replaced")
+            set_add_auth_headers_filters(cell, self.user_name, token, token_signature, ssid)
 
-        self.cell.core_cell.add_incoming_filter(
-            channel="*",
-            topic="*",
-            cb=validate_auth_headers,
-            token_verifier=token_verifier,
-            logger=self.logger,
-        )
+            cell.core_cell.add_incoming_filter(
+                channel="*",
+                topic="*",
+                cb=validate_auth_headers,
+                token_verifier=token_verifier,
+                logger=self.logger,
+            )
+
+            self.aux_runner = AuxRunner(self)
+            self.object_streamer = ObjectStreamer(self.aux_runner)
+
+            cell.register_request_cb(
+                channel=CellChannel.AUX_COMMUNICATION,
+                topic="*",
+                cb=self._handle_aux_message,
+            )
         self.debug(f"Successfully authenticated to {self.server_identity}: {token=} {ssid=}")
-
-        self.aux_runner = AuxRunner(self)
-        self.object_streamer = ObjectStreamer(self.aux_runner)
-
-        self.cell.register_request_cb(
-            channel=CellChannel.AUX_COMMUNICATION,
-            topic="*",
-            cb=self._handle_aux_message,
-        )
 
     def _handle_aux_message(self, request: CellMessage) -> CellMessage:
         assert isinstance(request, CellMessage), "request must be CellMessage but got {}".format(type(request))
@@ -646,6 +659,8 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
                 self.closed = True
                 self.server_sess_active = False
                 self.shutdown_asked = True
+            if not self.session_abort_signal.triggered:
+                self.session_abort_signal.trigger("session closed" if closing else "reconnecting")
             cell = self.cell
             streamer = self.object_streamer
             self.cell = None

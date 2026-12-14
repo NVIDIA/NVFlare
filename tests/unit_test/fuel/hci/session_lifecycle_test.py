@@ -23,11 +23,13 @@ import pytest
 
 from nvflare.apis.fl_constant import ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.fl_exception import FLCommunicationError
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.streamers.file_streamer import FileStreamer, _ChunkProducer
 from nvflare.app_common.streamers.streamer_base import KEY_DATA, KEY_DATA_SIZE, KEY_EOF, KEY_FILE_SIZE
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.hci.client import api as admin_api
 from nvflare.fuel.hci.client.api import AdminAPI, ResultKey
 from nvflare.fuel.hci.client.api_status import APIStatus
 from nvflare.fuel.hci.proto import ProtoKey, ReplyKeyword, StreamChannel
@@ -231,38 +233,83 @@ def test_open_session_rechecks_current_study_membership(admin, monkeypatch, send
     assert admin.session.last_active_time < admin.now
 
 
-def test_admin_reconnect_replaces_the_registered_cell():
-    api = AdminAPI.__new__(AdminAPI)
-    api.closed = False
-    api._cell_lock = threading.Lock()
+@pytest.fixture
+def reconnect_api():
+    return AdminAPI(
+        user_name="admin",
+        admin_config={"ca_cert": "rootCA.pem", "client_cert": "client.crt", "client_key": "client.key"},
+        cmd_modules=[],
+    )
+
+
+def test_admin_reconnect_replaces_the_registered_cell(monkeypatch, reconnect_api):
+    api = reconnect_api
     api.cell = old_cell = Mock()
+    previous_abort_signal = api.session_abort_signal
     replacement = Mock()
-    api.object_streamer = None
-    api.aux_runner = None
     api.token = "old-session"
     api.server_sess_active = True
-    api.debug = Mock()
     api.fire_session_event = Mock()
     expired = Message({}, "idle timeout")
     old_cell.stop.side_effect = lambda: api._handle_session_expired(expired, source_cell=old_cell)
-
-    def connect_cell(timeout):
-        api.cell = replacement
-
-    api._connect_cell = Mock(side_effect=connect_cell)
-    api._print_hci = Mock()
+    monkeypatch.setattr(admin_api, "Cell", Mock(return_value=replacement))
+    monkeypatch.setattr(admin_api, "NetAgent", Mock())
+    api._register_cell = Mock()
 
     api.connect(timeout=1.0)
     api._handle_session_expired(expired, source_cell=old_cell)
 
     old_cell.stop.assert_called_once_with()
-    api._connect_cell.assert_called_once_with(1.0)
+    replacement.start.assert_called_once_with()
+    api._register_cell.assert_called_once_with(replacement, api.session_abort_signal, 1.0)
     assert api.cell is replacement
     assert not api.closed
     replacement.stop.assert_not_called()
     api.fire_session_event.assert_not_called()
+    assert previous_abort_signal.triggered
+    assert not api.session_abort_signal.triggered
     assert api.token is None
     assert not api.is_ready()
+
+
+@pytest.mark.parametrize("close_during_registration", [False, True])
+def test_close_during_reconnect_releases_the_connection(monkeypatch, reconnect_api, close_during_registration):
+    api = reconnect_api
+    api.cell = old_cell = Mock()
+    api.object_streamer = old_streamer = Mock()
+    replacement = Mock()
+    create_cell = Mock(return_value=replacement)
+    create_streamer = Mock()
+    auth = Mock()
+    monkeypatch.setattr(admin_api, "Cell", create_cell)
+    monkeypatch.setattr(admin_api, "NetAgent", Mock())
+    monkeypatch.setattr(admin_api, "Authenticator", Mock(return_value=auth))
+    monkeypatch.setattr(admin_api, "ObjectStreamer", create_streamer)
+
+    def register(**kwargs):
+        api.close()
+        assert kwargs["abort_signal"].triggered
+        return "token", "signature", "session", Mock(spec=admin_api.TokenVerifier)
+
+    if close_during_registration:
+        auth.authenticate.side_effect = register
+    else:
+        old_cell.stop.side_effect = api.close
+
+    with pytest.raises(FLCommunicationError, match="admin session was closed"):
+        api.connect(timeout=1.0)
+
+    assert api.closed
+    assert api.cell is None
+    assert api.object_streamer is None
+    old_cell.stop.assert_called_once_with()
+    old_streamer.shutdown.assert_called_once_with()
+    create_streamer.assert_not_called()
+    if close_during_registration:
+        replacement.start.assert_called_once_with()
+        replacement.stop.assert_called_once_with()
+    else:
+        create_cell.assert_not_called()
 
 
 def test_failed_admin_login_clears_ready_state():
