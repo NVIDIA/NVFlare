@@ -750,7 +750,18 @@ sub_start_sh: |
 
   drain_server_stderr() {
     if [[ -n "$copier_pid" ]]; then
-      wait "$copier_pid"
+      # Job processes can inherit the writer and outlive the server. Give tee
+      # time to copy pending diagnostics without blocking restart or shutdown.
+      local drain_deadline=$((SECONDS + 3))
+      while kill -0 "$copier_pid" 2>/dev/null; do
+        if ((SECONDS >= drain_deadline)); then
+          echo "Timed out draining server stderr; stopping the log copier." >&2
+          kill -KILL "$copier_pid" 2>/dev/null || true
+          break
+        fi
+        sleep 0.05
+      done
+      wait "$copier_pid" 2>/dev/null || true
       copier_pid=
     fi
   }

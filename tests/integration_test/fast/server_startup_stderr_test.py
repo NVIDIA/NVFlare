@@ -52,12 +52,16 @@ def server_kit(tmp_path):
     child = tools / "python3"
     child.write_text(
         f"#!{sys.executable}\n"
-        "import os, signal, time\n"
+        "import os, signal, subprocess, sys, time\n"
         "from pathlib import Path\n"
         "def terminate(*_):\n"
         "    os.write(2, b'server received TERM\\n')\n"
         "    raise SystemExit(42)\n"
         "signal.signal(signal.SIGTERM, terminate)\n"
+        "holder_ready = os.getenv('SERVER_STUB_HOLDER_READY')\n"
+        "if holder_ready:\n"
+        "    hold = 'from pathlib import Path; import sys, time; Path(sys.argv[1]).touch(); time.sleep(60)'\n"
+        "    subprocess.Popen([sys.executable, '-c', hold, holder_ready], stdout=subprocess.DEVNULL)\n"
         "os.write(2, f'native stderr {os.getpid()}\\n'.encode())\n"
         "print(f'server stdout {os.getpid()}', flush=True)\n"
         "exit_signal = os.getenv('SERVER_STUB_EXIT_FILE')\n"
@@ -184,7 +188,8 @@ def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, sta
             else:
                 exit_signal.touch()
             wait_for(eof.exists, timeout=10, message="stderr copier did not see the server exit")
-            assert process.poll() is None
+            with pytest.raises(subprocess.TimeoutExpired):
+                process.wait(timeout=0.5)
         finally:
             release.touch()
         assert process.wait(timeout=10) == status
@@ -197,3 +202,28 @@ def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, sta
     else:
         assert captured.startswith(f"native stderr {server_pid}\n")
         assert captured in console_path.read_text()
+
+
+@pytest.mark.parametrize("mode, status", [("--once", 42), ("--foreground", 0)])
+def test_server_bounds_stderr_drain_when_child_keeps_pipe_open(server_kit, tmp_path, mode, status):
+    startup, workspace, env = server_kit
+    holder_ready = tmp_path / "holder-ready"
+    console_path = tmp_path / "console"
+    stderr_path = workspace / "server-stderr.log"
+    with OwnedProcesses() as owner, console_path.open("w") as console:
+        process = owner.start(
+            [str(startup / "sub_start.sh"), mode],
+            env={**env, "SERVER_STUB_HOLDER_READY": str(holder_ready)},
+            stdout=console,
+            stderr=console,
+        )
+        wait_for(holder_ready.exists, timeout=15, message="child did not inherit the stderr pipe")
+        wait_for(lambda: stderr_path.exists() and "native stderr" in stderr_path.read_text(), timeout=15)
+        if mode == "--foreground":
+            wait_for(lambda: (workspace / "pid.fl").exists(), timeout=15)
+        owner.capture()
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=12) == status
+
+    assert "server received TERM" in stderr_path.read_text()
+    assert "Timed out draining server stderr" in console_path.read_text()
