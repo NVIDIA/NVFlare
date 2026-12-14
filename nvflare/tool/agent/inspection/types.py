@@ -40,6 +40,8 @@ class FileFacts:
     supporting: list[FactRecord] = field(default_factory=list)
     unresolved: list[FactRecord] = field(default_factory=list)
     local_imports: list[tuple[str | None, int, tuple[str, ...]]] = field(default_factory=list)
+    referenced_names: set[str] = field(default_factory=set)
+    unused_trainer_writes: dict[str, set[str]] = field(default_factory=dict)
     nvflare_import: bool = False
     client_calls: list[tuple[str, int]] = field(default_factory=list)
     possible_client_calls: list[int] = field(default_factory=list)

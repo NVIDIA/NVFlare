@@ -65,6 +65,24 @@ class LocalImportGraph:
         return set(self._closures[start])
 
 
+def defer_imported_trainer_owners(scan: SourceScan, graph: LocalImportGraph) -> None:
+    for path, facts in scan.facts.items():
+        if not facts.owners or not facts.unused_trainer_writes:
+            continue
+        affected_frameworks: set[str] = set()
+        for other_path, other in scan.facts.items():
+            helpers = facts.unused_trainer_writes.keys() & other.referenced_names
+            if other_path == path or not helpers:
+                continue
+            imports_entrypoint = any(module == "__main__" and level == 0 for module, level, _ in other.local_imports)
+            if path in graph.closure(other_path) or (imports_entrypoint and other_path in graph.closure(path)):
+                for helper in helpers:
+                    affected_frameworks.update(facts.unused_trainer_writes[helper])
+        if affected_frameworks:
+            facts.unresolved.extend(record for record in facts.owners if record[0] in affected_frameworks)
+            facts.owners[:] = [record for record in facts.owners if record[0] not in affected_frameworks]
+
+
 def integration(scan: SourceScan, ownership: dict, graph: LocalImportGraph) -> dict:
     evidence_files = {
         path
@@ -176,7 +194,9 @@ def _resolve_local_import(
         bases = [imported, source_parent / imported, Path("src") / imported]
     resolved_candidates: set[Path] = set()
     for base in bases:
-        exact = {base.with_suffix(".py"), base / "__init__.py"}
+        exact = {base / "__init__.py"}
+        if base.name:
+            exact.add(base.with_suffix(".py"))
         for name in names:
             exact.update({base / f"{name}.py", base / name / "__init__.py"})
         resolved_candidates.update(candidate for candidate in exact if candidate.as_posix() in scan.facts)
