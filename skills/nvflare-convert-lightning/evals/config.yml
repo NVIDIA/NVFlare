@@ -5,14 +5,31 @@ schema_version: 1
 
 harbor:
   runtime_env:
-    NVFLARE_EVAL_SDK_URL: '${NVCARPS_NVFLARE_SDK_URL:-https://github.com/NVIDIA/NVFlare/archive/ae578223e0a3b75a560005fccfa0eb12530b728c.tar.gz}'
+    NVFLARE_EVAL_SOURCE_SHA: '${UPSTREAM_SOURCE_BRANCH_SHA:-ae578223e0a3b75a560005fccfa0eb12530b728c}'
+    NVFLARE_EVAL_SDK_MIRROR_BASE_URL: '${NVCARPS_NVFLARE_SDK_MIRROR_BASE_URL:-}'
     NVFLARE_EVAL_PIP_INDEX_URL: '${NVCARPS_NVFLARE_PIP_INDEX_URL:-https://pypi.org/simple}'
   pre_agent_setup:
     - |-
+      if [[ ! "$NVFLARE_EVAL_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+        printf '%s\n' 'NVFLARE SDK source must be a full Git commit SHA.' >&2
+        exit 1
+      fi
+      sdk_url="https://github.com/NVIDIA/NVFlare/archive/$NVFLARE_EVAL_SOURCE_SHA.tar.gz"
+      if [ -n "$NVFLARE_EVAL_SDK_MIRROR_BASE_URL" ]; then
+        sdk_url="${NVFLARE_EVAL_SDK_MIRROR_BASE_URL%/}/$NVFLARE_EVAL_SOURCE_SHA.tar.gz"
+        sdk_sha256=$(curl --proto '=https' -fsSI --connect-timeout 15 --max-time 60 -- "$sdk_url" |
+          awk 'tolower($1) == "x-checksum-sha256:" { sub(/\r$/, "", $2); print $2 }')
+        if [[ ! "$sdk_sha256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+          printf '%s\n' 'NVFLARE SDK mirror must provide one SHA-256 checksum.' >&2
+          exit 1
+        fi
+        sdk_url="$sdk_url#sha256=$sdk_sha256"
+        printf 'Using mirrored NVFLARE SDK for %s\n' "$NVFLARE_EVAL_SOURCE_SHA"
+      fi
       venv="$HOME/.nvflare-venv"
       python3 -m venv --without-pip "$venv"
       PIP_INDEX_URL="$NVFLARE_EVAL_PIP_INDEX_URL" NVFL_BASE_VERSION=2.10.0 python3 -m pip \
-        --python "$venv/bin/python" install --no-input "nvflare @ $NVFLARE_EVAL_SDK_URL" \
+        --python "$venv/bin/python" install --no-input "nvflare @ $sdk_url" \
         "numpy==2.4.6"
       mkdir -p "$HOME/.local/bin"
       printf '%s\n' '#!/bin/sh' 'exec "$HOME/.nvflare-venv/bin/python" "$@"' > "$HOME/.local/bin/python"
