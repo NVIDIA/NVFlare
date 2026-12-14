@@ -32,7 +32,7 @@ from nvflare.app_common.streamers.file_streamer import FileStreamer, _ChunkProdu
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.flare_api.api_spec import AuthenticationError
-from nvflare.fuel.flare_api.flare_api import Session
+from nvflare.fuel.flare_api.flare_api import Session, new_session
 from nvflare.fuel.hci.client.api import AdminAPI, ResultKey
 from nvflare.fuel.hci.client.api_status import APIStatus
 from nvflare.fuel.hci.conn import Connection
@@ -250,18 +250,33 @@ def test_idle_upload_is_finalized_and_staging_removed(admin):
 
 def test_admin_reconnect_replaces_the_registered_cell():
     api = AdminAPI.__new__(AdminAPI)
+    api.closed = False
+    api._cell_lock = threading.Lock()
     api.cell = old_cell = Mock()
+    replacement = Mock()
     api.object_streamer = None
     api.aux_runner = None
     api.token = "old-session"
     api.server_sess_active = True
-    api._connect_cell = Mock()
+    api.debug = Mock()
+    api.fire_session_event = Mock()
+    expired = Message({}, "idle timeout")
+    old_cell.stop.side_effect = lambda: api._handle_session_expired(expired, source_cell=old_cell)
+
+    def connect_cell(timeout):
+        api.cell = replacement
+
+    api._connect_cell = Mock(side_effect=connect_cell)
 
     api.connect(timeout=1.0)
+    api._handle_session_expired(expired, source_cell=old_cell)
 
     old_cell.stop.assert_called_once_with()
     api._connect_cell.assert_called_once_with(1.0)
-    assert api.cell is None
+    assert api.cell is replacement
+    assert not api.closed
+    replacement.stop.assert_not_called()
+    api.fire_session_event.assert_not_called()
     assert api.token is None
     assert not api.is_ready()
 
@@ -287,3 +302,15 @@ def test_try_connect_propagates_login_rejection():
 
     with pytest.raises(AuthenticationError, match="certificate login rejected"):
         session.try_connect(1.0)
+
+
+def test_new_session_closes_connection_and_preserves_login_error(monkeypatch):
+    session = Mock()
+    session.try_connect.side_effect = AuthenticationError("certificate login rejected")
+    session.close.side_effect = RuntimeError("cleanup failed")
+    monkeypatch.setattr("nvflare.fuel.flare_api.flare_api.Session", Mock(return_value=session))
+
+    with pytest.raises(AuthenticationError, match="certificate login rejected"):
+        new_session("admin", "kit")
+
+    session.close.assert_called_once_with()

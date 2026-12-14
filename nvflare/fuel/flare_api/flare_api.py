@@ -15,6 +15,7 @@
 import json
 import os
 import time
+from contextlib import suppress
 from typing import List, Optional
 
 from nvflare.apis.fl_constant import AdminCommandNames
@@ -951,7 +952,12 @@ def new_session(
     timeout: float = 10.0,
 ) -> Session:
     session = Session(username=username, startup_path=startup_kit_location, debug=debug, secure_mode=secure_mode)
-    session.try_connect(timeout)
+    try:
+        session.try_connect(timeout)
+    except Exception:
+        with suppress(Exception):
+            session.close()
+        raise
     return session
 
 
