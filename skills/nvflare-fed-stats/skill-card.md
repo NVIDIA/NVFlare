@@ -1,5 +1,5 @@
 ## Description: <br>
-Guide creation and validation of NVFLARE FedStatsRecipe jobs. Includes separate CSV data-loading and image histogram client templates. Examples show statistics configuration and local simulation that reads per-site data and writes aggregate statistics, workspaces, and logs. Use the request or designated settings to select statistics. Excludes training conversion, hierarchical statistics, deployment, and failed-job diagnosis. <br>
+Guide configuration and local validation of NVFLARE FedStatsRecipe jobs for site-local tabular or image data. Includes statistic_configs examples and two client components that each site runs inside the job: one reads the site's CSV into pandas DataFrames for NVFLARE's built-in statistics; the other finds the site's image files by site name, decodes them, counts unreadable files, and computes pixel-intensity histograms. Excludes training conversion, hierarchical statistics, POC or production setup, and failed-job diagnosis. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
