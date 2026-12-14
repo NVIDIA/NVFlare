@@ -1,0 +1,8 @@
+runtime: k8s
+namespace: k8s-site-enrollment
+parent:
+  docker_image: IMAGE_REFERENCE
+  workspace_pvc: nvflare-server-workspace
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+  client_tls_secret: site-1-tls

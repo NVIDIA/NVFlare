@@ -1,0 +1,22 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: site-1
+spec:
+  secretName: site-1-tls
+  duration: 24h
+  issuerRef:
+    name: nvflare-site-enrollment-demo
+    kind: ClusterIssuer
+  commonName: site-1
+  subject:
+    organizations: [org]
+  dnsNames: [site-1]
+  privateKey:
+    algorithm: RSA
+    size: 2048
+  usages:
+    - digital signature
+    - key encipherment
+    - client auth
+    - server auth

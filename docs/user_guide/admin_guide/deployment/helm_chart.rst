@@ -219,8 +219,10 @@ same image, but they do not have to be.
 Prepare Startup Kits
 ====================
 
-The provisioning step remains responsible for identity material, certificates,
-server host names, FL ports, and FLARE configuration:
+Provisioning configures server host names, FL ports, and startup kits. By
+default it also issues participant credentials. A Kubernetes client can
+instead obtain its certificate and key at pod startup, as shown in
+:github_nvflare_link:`Kubernetes site enrollment <examples/advanced/k8s-site-enrollment>`.
 
 .. code-block:: bash
 
