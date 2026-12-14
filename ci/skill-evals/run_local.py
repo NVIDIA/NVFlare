@@ -16,6 +16,8 @@
 
 import argparse
 import json
+import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -53,6 +55,7 @@ def prepare_local_skill(source: Path, staging_dir: Path) -> Path:
         companion = (source / include).resolve()
         if companion.name != COMPANION:
             shutil.copytree(companion, staging_dir / companion.name, ignore=ignores)
+            # Public SkillEvaluator resolves relative includes from the skill's parent.
             includes.append(companion.name)
     workspace["include"] = includes
 
@@ -60,7 +63,16 @@ def prepare_local_skill(source: Path, staging_dir: Path) -> Path:
     runtime = environment / "nvflare-eval"
     runtime.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name(COMPANION) / "scripts/setup.sh", runtime / "setup.sh")
-    docker_command = ["env", f"HOME={EVAL_HOME}", "bash", "/tmp/nvflare-eval-setup.sh", *command[2:]]
+    docker_env = [f"HOME={EVAL_HOME}"]
+    if command[2] == "sdk":
+        source_sha = (
+            os.environ.get("NVFLARE_EVAL_SOURCE_SHA")
+            or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
+        )
+        if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+            raise ValueError("NVFLARE SDK source must be a full Git commit SHA")
+        docker_env.append(f"NVFLARE_EVAL_SOURCE_SHA={source_sha}")
+    docker_command = ["env", *docker_env, "bash", "/tmp/nvflare-eval-setup.sh", *command[2:]]
     (environment / "Dockerfile").write_text(
         "FROM python:3.12-slim\n"
         "RUN apt-get -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends "
