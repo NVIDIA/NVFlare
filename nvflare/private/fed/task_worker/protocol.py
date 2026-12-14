@@ -35,6 +35,10 @@ _OPEN_RETRY_INTERVAL = 0.01
 _LOGGER = logging.getLogger(__name__)
 
 
+class TaskTrainerTerminationRequested(RuntimeError):
+    """The task worker received a termination signal while supervising its external trainer."""
+
+
 def _freeze_json(value, depth=0):
     """Snapshot inert JSON values; reject executable objects and excessive nesting."""
     if depth > 64:
