@@ -32,7 +32,8 @@ holders for further reuse.
 
 ## Maintaining the page
 
-Catalog entries and visible captions live in `web/src/data/research.ts`. Check
+List each project in the [research README](../../../../../research/README.md#published-and-reference-implementations).
+Featured figures and their captions live in `web/src/data/research.ts`. Check
 each project's local README before describing its runnable scope: a public
 starter can use different data or models from its paper. Keep source versions,
 figure numbers, credits, and these asset links together when replacing a figure.

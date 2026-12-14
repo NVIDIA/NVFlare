@@ -48,6 +48,11 @@ reproduction by an NVFlare maintainer is not a prerequisite for every listing.
 
 ## Contribution Paths
 
+Add one row to the [research README’s project table](./README.md#published-and-reference-implementations)
+for either contribution path. Link the project name to its local README or to the
+authors’ external NVFlare integration. The [research catalog](https://nvidia.github.io/NVFlare/research/)
+builds from this table when the change lands on `main`.
+
 ### External Project Listings
 
 If your project already has its own author-maintained repository, we encourage

@@ -179,8 +179,8 @@ reproduce published work.
   server-controlled or peer-to-peer algorithms with remote Python method calls.
 - :ref:`Available Recipes <available_recipes>` -- Review maintained workflow
   builders and their extension points.
-- :doc:`Research Papers <user_guide/researcher_guide/index>` -- Browse published
-  research and reference implementations.
+- `Research Catalog <https://nvidia.github.io/NVFlare/research/>`_ -- Browse
+  research highlights and find papers and implementations by topic.
 - :ref:`Security Overview <flare_security_overview>` -- Select privacy,
   governance, authorization, audit, and confidential-computing controls.
 

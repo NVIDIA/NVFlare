@@ -20,17 +20,17 @@ import fedumm from "../images/research/highlights/fedumm-overview.png";
 import fedrevive from "../images/research/highlights/fedrevive-framework.png";
 import fednca from "../images/research/highlights/fednca-results.svg";
 
-// Keep this catalog aligned with research/README.md AND the project READMEs.
+// Optional editorial details for projects listed in research/README.md.
 // Figure versions, credits, and source URLs are recorded alongside the assets.
-export interface ResearchProject {
-  directory: string;
+interface ResearchDetails {
+  listing: string;
   name: string;
   topic: string;
   publication: string;
   paperTitle: string;
   paper: string;
-  summary: string;
   highlight?: {
+    id: string;
     title: string;
     description: string;
     example: string;
@@ -42,18 +42,17 @@ export interface ResearchProject {
   };
 }
 
-export const researchProjects: ResearchProject[] = [
+export const researchDetails: ResearchDetails[] = [
   {
-    directory: "fedcore",
+    listing: "./fedcore/README.md",
     name: "FedCoRe",
     topic: "Multimodal learning",
     publication: "DeCaF 2026",
     paperTitle:
       "FedCoRe: Target-Adaptive Completion for Missing Modalities in Healthcare Federated Learning",
     paper: "https://arxiv.org/abs/2608.18311",
-    summary:
-      "Learn corrections from paired observations to support clients with missing modalities.",
     highlight: {
+      id: "fedcore",
       title: "Learning when a modality is missing",
       description:
         "FedCoRe learns representation or logit corrections from clients with paired observations. Validation determines whether to apply completion or keep the original prediction.",
@@ -68,16 +67,15 @@ export const researchProjects: ResearchProject[] = [
     },
   },
   {
-    directory: "auto-fl-research",
+    listing: "./auto-fl-research/README.md",
     name: "Auto-FL-Research",
     topic: "Automation",
     publication: "arXiv 2026",
     paperTitle:
       "Auto-FL-Research: Agentic Search for Federated Learning Algorithms",
     paper: "https://arxiv.org/abs/2607.01366",
-    summary:
-      "Explore FL algorithms with coding agents, bounded edits, fixed evaluation, and an experiment ledger.",
     highlight: {
+      id: "auto-fl-research",
       title: "An agent-assisted research loop",
       description:
         "Auto-FL-Research studies coding agents that propose and evaluate FL training recipes within a fixed task profile. The paper examines repeated gains, tuning effects, and failure cases across FLamby and LEAF tasks.",
@@ -92,16 +90,15 @@ export const researchProjects: ResearchProject[] = [
     },
   },
   {
-    directory: "fsi-fraud-detection",
+    listing: "./fsi-fraud-detection/README.md",
     name: "Federated fraud detection",
     topic: "Financial services",
     publication: "arXiv 2026",
     paperTitle:
       "Privacy-Preserving Federated Fraud Detection in Payment Transactions with NVIDIA FLARE",
     paper: "https://arxiv.org/abs/2603.13617",
-    summary:
-      "Study payment fraud across heterogeneous institutions, including interpretability and DP-SGD.",
     highlight: {
+      id: "fsi-fraud-detection",
       title: "Collaborative payment fraud detection",
       description:
         "This proof-of-concept study compares local, federated, and centralized training across heterogeneous financial institutions. It also investigates feature attribution and privacy–utility trade-offs with DP-SGD.",
@@ -116,16 +113,15 @@ export const researchProjects: ResearchProject[] = [
     },
   },
   {
-    directory: "fedumm",
+    listing: "./fedumm/README.md",
     name: "FedUMM",
     topic: "Multimodal learning",
     publication: "arXiv 2026",
     paperTitle:
       "FedUMM: A General Framework for Federated Learning with Unified Multimodal Models",
     paper: "https://arxiv.org/abs/2601.15390",
-    summary:
-      "Federate lightweight LoRA adapters for multimodal foundation models under non-IID data.",
     highlight: {
+      id: "fedumm",
       title: "Federating multimodal foundation models",
       description:
         "FedUMM trains LoRA adapters while keeping the foundation model frozen. The paper studies BLIP3o on visual question answering and image generation with heterogeneous client data.",
@@ -140,16 +136,15 @@ export const researchProjects: ResearchProject[] = [
     },
   },
   {
-    directory: "fedrevive",
+    listing: "./fedrevive/README.md",
     name: "FedRevive",
     topic: "Efficient training",
     publication: "arXiv 2025 · revised 2026",
     paperTitle:
       "Reviving Stale Updates: Data-Free Knowledge Distillation for Asynchronous Federated Learning",
     paper: "https://arxiv.org/abs/2511.00655",
-    summary:
-      "Combine asynchronous model updates with server-side data-free knowledge distillation.",
     highlight: {
+      id: "fedrevive",
       title: "Making stale client updates useful",
       description:
         "FedRevive combines parameter aggregation with data-free knowledge distillation at the server. A synthetic-data generator and recent client models help transfer knowledge from delayed updates to the current model.",
@@ -164,15 +159,14 @@ export const researchProjects: ResearchProject[] = [
     },
   },
   {
-    directory: "FedNCA",
+    listing: "./FedNCA/README.md",
     name: "FedNCA",
     topic: "Medical imaging",
     publication: "MICCAI 2025",
     paperTitle: "Equitable Federated Learning with NCA",
     paper: "https://arxiv.org/abs/2506.21735",
-    summary:
-      "Use neural cellular automata for medical segmentation with low communication and compute demands.",
     highlight: {
+      id: "FedNCA",
       title: "Medical imaging on limited resources",
       description:
         "FedNCA uses compact neural cellular automata to study federated segmentation where bandwidth and compute are limited, including heterogeneous devices and encrypted model aggregation.",
@@ -187,122 +181,100 @@ export const researchProjects: ResearchProject[] = [
     },
   },
   {
-    directory: "fedhca2",
+    listing: "./fedhca2/README.md",
     name: "FedHCA²",
     topic: "Multitask learning",
     publication: "CVPR 2024",
     paperTitle: "FedHCA2: Towards Hetero-Client Federated Multi-Task Learning",
     paper:
       "https://openaccess.thecvf.com/content/CVPR2024/html/Lu_FedHCA2_Towards_Hetero-Client_Federated_Multi-Task_Learning_CVPR_2024_paper.html",
-    summary:
-      "Collaborate across clients with different dense prediction tasks and model architectures.",
   },
   {
-    directory: "fed-bpt",
+    listing: "./fed-bpt/README.md",
     name: "FedBPT",
     topic: "Language models",
     publication: "ICML 2024",
     paperTitle:
       "FedBPT: Efficient Federated Black-box Prompt Tuning for Large Language Models",
     paper: "https://arxiv.org/abs/2310.01467",
-    summary:
-      "Adapt language models with federated black-box prompt tuning; includes an SST-2 example.",
   },
   {
-    directory: "condist-fl",
+    listing: "./condist-fl/README.md",
     name: "ConDistFL",
     topic: "Medical imaging",
     publication: "DeCaF 2023",
     paperTitle:
       "ConDistFL: Conditional Distillation for Federated Learning from Partially Annotated Data",
     paper: "https://arxiv.org/abs/2308.04070",
-    summary:
-      "Learn medical image segmentation from sites with different partial organ annotations.",
   },
   {
-    directory: "fedobd",
+    listing: "./fedobd/README.md",
     name: "FedOBD",
     topic: "Efficient training",
     publication: "IJCAI 2023",
     paperTitle:
       "FedOBD: Opportunistic Block Dropout for Efficiently Training Large-scale Neural Networks through Federated Learning",
     paper: "https://arxiv.org/abs/2208.05174",
-    summary:
-      "Explore communication-efficient learning through the contributed ADAQUANT quantization scheme.",
   },
   {
-    directory: "fed-ce",
+    listing: "./fed-ce/README.md",
     name: "FedCE",
     topic: "Medical imaging",
     publication: "CVPR 2023",
     paperTitle:
       "Fair Federated Medical Image Segmentation via Client Contribution Estimation",
     paper: "https://arxiv.org/abs/2303.16520",
-    summary:
-      "Estimate client contributions to improve fairness in federated medical image segmentation.",
   },
   {
-    directory: "one-shot-vfl",
+    listing: "./one-shot-vfl/README.md",
     name: "One-shot vertical FL",
     topic: "Efficient training",
     publication: "ICCV 2023",
     paperTitle:
       "Communication-Efficient Vertical Federated Learning with Limited Overlapping Samples",
     paper: "https://arxiv.org/abs/2303.16270",
-    summary:
-      "Explore vertical learning with limited overlapping samples and reduced communication on CIFAR-10.",
   },
   {
-    directory: "quantifying-data-leakage",
+    listing: "./quantifying-data-leakage/README.md",
     name: "Quantifying data leakage",
     topic: "Privacy",
     publication: "IEEE TMI 2023",
     paperTitle: "Do Gradient Inversion Attacks Make Federated Learning Unsafe?",
     paper: "https://arxiv.org/abs/2202.06924",
-    summary:
-      "Analyze gradient inversion and quantify reconstruction leakage during federated training.",
   },
   {
-    directory: "fed-sm",
+    listing: "./fed-sm/README.md",
     name: "FedSM",
     topic: "Medical imaging",
     publication: "CVPR 2022",
     paperTitle:
       "Closing the Generalization Gap of Cross-silo Federated Medical Image Segmentation",
     paper: "https://arxiv.org/abs/2203.10144",
-    summary:
-      "Study personalized models and model selection for cross-silo medical image segmentation.",
   },
   {
-    directory: "auto-fed-rl",
+    listing: "./auto-fed-rl/README.md",
     name: "Auto-FedRL",
     topic: "Automation",
     publication: "ECCV 2022",
     paperTitle:
       "Auto-FedRL: Federated Hyperparameter Optimization for Multi-institutional Medical Image Segmentation",
     paper: "https://arxiv.org/abs/2203.06338",
-    summary:
-      "Optimize federated hyperparameters with reinforcement learning; includes CIFAR-10 simulations.",
   },
   {
-    directory: "fed-bn",
+    listing: "./fed-bn/README.md",
     name: "FedBN",
     topic: "Personalization",
     publication: "ICLR 2021",
     paperTitle:
       "FedBN: Federated Learning on Non-IID Features via Local Batch Normalization",
     paper: "https://arxiv.org/abs/2102.07623",
-    summary:
-      "Keep batch normalization local to handle feature shifts across client datasets.",
   },
   {
-    directory: "brats18",
+    listing: "./brats18/README.md",
     name: "Federated brain tumor segmentation",
     topic: "Medical imaging",
     publication: "MLMI 2019",
     paperTitle: "Privacy-preserving Federated Brain Tumour Segmentation",
     paper: "https://arxiv.org/abs/1910.00962",
-    summary:
-      "Compare centralized and federated BraTS18 segmentation and explore privacy-preserving training.",
   },
 ];

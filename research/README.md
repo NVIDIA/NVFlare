@@ -2,9 +2,9 @@
 
 <img src="../docs/resources/researcher.svg" alt="Researcher Icon" width="100">
 
-NVIDIA FLARE has been used in several research studies. This directory contains
-reference implementations, reusable research support material, and a template for
-new community contributions.
+Browse the [NVIDIA FLARE Research Catalog](https://nvidia.github.io/NVFlare/research/)
+to explore research highlights and find papers and implementations by topic. This
+directory lists the projects and includes shared resources and a contribution template.
 
 Research projects in this directory do not all use the same layout. Some provide
 NVFlare jobs under `jobs/`, some use a `job.py` recipe, and others include
@@ -21,6 +21,7 @@ local or upstream README for setup, data, and run instructions.
 | [TRAP: experimental memorization reduction](./memorization-reduction/README.md) | Reference-based token penalty and report-only model audits ([arXiv 2026](https://arxiv.org/abs/2609.32293)), with a [Hugging Face GPU workflow](./memorization-reduction/huggingface/README.md), an optional CPU smoke example, and completed [benchmark](./memorization-reduction/TRAP_DP_RESULTS.md) and [SDK validation](./memorization-reduction/SDK_VALIDATION_GB300.md) reports. |
 | [BreastG-FCL: Graph-Conditioned Federated Continual Learning for Breast Cancer Radiogenomics](./breastg-fcl/README.md) | TCGA-BRCA classification with TCIA spatial/temporal graph context, generative replay, and NVFlare Collab API execution ([IEEE HealthCom 2026](https://ryougish1k1.github.io/assets/pdf/qiangyang2026healthcom.pdf)). |
 | [FedRevive: Reviving Stale Updates with Data-Free Knowledge Distillation](./fedrevive/README.md) | CollabAPI implementation of FedAvg, FedBuff, and FedRevive under reproducible asynchronous arrival schedules ([arXiv 2025](https://arxiv.org/abs/2511.00655)). |
+| [Auto-FL-Research](./auto-fl-research/README.md) | Coding agents propose and evaluate federated learning algorithms under a fixed evaluation protocol ([arXiv 2026](https://arxiv.org/abs/2607.01366)). |
 | [FedCoRe: Federated Cross-Modal Representation Completion](./fedcore/README.md) | Missing-image completion with Qwen3-VL, valid-supervision aggregation, and an MNIST public quickstart ([arXiv 2026](https://arxiv.org/abs/2608.18311)). |
 | [Privacy-Preserving Federated Fraud Detection in Payment Transactions with NVIDIA FLARE](./fsi-fraud-detection/README.md) | Payment fraud detection across heterogeneous financial institutions ([arXiv 2026](https://arxiv.org/abs/2603.13617)). |
 | [FedUMM: Federated Learning for Unified Multimodal Models](./fedumm/README.md) | Federated unified multimodal model training with parameter-efficient updates ([arXiv 2026](https://arxiv.org/abs/2601.15390)). |

@@ -12,8 +12,9 @@ const features = [
     </svg>
     `,
     description:
-      "Provides user-friendly APIs for client and server programming. Use the Simulator and POC modes to quickly simulate a federated learning application.",
-    link:"research",
+      "Explore research highlights and find papers and implementations by topic, from medical imaging to federated optimization.",
+    link: "research/",
+    linkText: "Browse the research catalog",
   },
   {
     id: "framework-agnostic",
@@ -102,7 +103,7 @@ const features = [
                 <a
                   href={item.link}
                   class="items-center justify-center rounded-bl-lg border border-transparent py-4 text-sm font-semibold text-gray-900">
-                  Read More
+                  {item.linkText ?? "Read More"}
                 </a>
               </div>
             </div>

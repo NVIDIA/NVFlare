@@ -60,20 +60,22 @@ the homepage, federated-learning introduction, and quickstart.
 
 ## Maintaining the research page
 
-`src/data/research.ts` holds the project catalog and selected paper highlights;
-`src/pages/research.astro` renders both from that data. Compare the catalog with
-`research/README.md` and each project README when research folders change. The
-initial refresh covers upstream `main` at `7636087a0` (2026-09-23), including the
-Auto-FL paper linked from its project README and the shared-data/template folders.
+The searchable catalog uses the [project table in the research README](../research/README.md#published-and-reference-implementations).
+Add or remove a project there. The Pages workflow rebuilds the site when that
+README changes. Use a relative link for a project hosted in NVFlare or an HTTPS
+link directly to an externally maintained integration.
 
-Keep paper results separate from each example's implementation scope. Examples
-always link to GitHub `main` because newer research folders may not exist on a
-release branch. Documentation links follow the site's configured branch.
+Use `src/data/research.ts` to curate research topics, paper details, and featured
+write-ups. Keep paper results separate from each example's implementation scope.
+Local project links point to GitHub `main`. Documentation links follow the site's
+configured branch.
 
 For figure sources, versions, and attribution, see
 [`src/images/research/highlights/README.md`](src/images/research/highlights/README.md).
 Keep figures local, preserve their aspect ratios, and supply descriptive alt text,
 a caption, a paper source link, and access to the original image.
+
+From `web/`, run `npm test` to check project and supporting links. `npm run build` also runs these checks before generating the site.
 
 After edits, build the site and preview `/NVFlare/research/` on desktop and mobile.
 Check text search, area filters, the empty state, full-size figure links, and the
