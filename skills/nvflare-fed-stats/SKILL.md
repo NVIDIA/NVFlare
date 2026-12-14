@@ -123,7 +123,7 @@ silently dropped or approximated.
    Apply [small-site histogram sizing](references/statistics-mapping.md#small-site-histogram-sizing)
    and report the bin count and any withholding. Keep and state `StatsJob`
    defaults: `min_count=10`, noise `0.1`–`0.3`, and `max_bins_percent=10`.
-7. Validate in a ladder per the shared `validation-evidence.md`: compile
+7. Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md`: compile
    checks, recipe construction, one simulator run, then verify output
    completeness and any privacy withholding per
    `references/stats-job-validation.md`. Use ephemeral commands only.
@@ -183,7 +183,7 @@ silently dropped or approximated.
 
 - Run automatically without confirming selections or defaults; only missing
   required input stops the run. Dependency installation is the exception.
-- Before installing, load shared `dependency-install.md`; audit and preview the
+- Before installing, load `../nvflare-shared/references/dependency-install.md`; audit and preview the
   redacted plan, then confirm it unless unattended installation was explicitly
   requested. Host permission remains an additional gate. After installation,
   run requested validation without another execution prompt.
