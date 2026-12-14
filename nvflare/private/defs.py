@@ -180,7 +180,8 @@ class InternalFLContextKey:
 
 
 class ClientRegSession:
-    def __init__(self, client_name: str):
+    def __init__(self, client_name: str, admin_peer=None):
         self.client_name = client_name
+        self.admin_peer = admin_peer
         self.nonce = str(uuid.uuid4())
         self.reg_start_time = time.time()

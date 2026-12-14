@@ -18,6 +18,8 @@ from abc import ABC, abstractmethod
 from threading import Lock
 from typing import Dict, List, Optional
 
+from cryptography.hazmat.primitives import hashes
+
 from nvflare.apis.client import Client
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_component import FLComponent
@@ -43,7 +45,7 @@ from nvflare.fuel.common.exit_codes import ProcessExitCode
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.core_cell import Message
 from nvflare.fuel.f3.cellnet.core_cell import make_reply as make_cellnet_reply
-from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.net_agent import NetAgent
@@ -53,6 +55,7 @@ from nvflare.fuel.sec.authn import add_authentication_headers
 from nvflare.fuel.utils.argument_utils import parse_vars
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.log_utils import get_obj_logger
+from nvflare.lighter.utils import load_crt_bytes
 from nvflare.private.defs import (
     CellChannel,
     CellChannelTopic,
@@ -632,7 +635,7 @@ class FederatedServer(BaseServer):
             reg = self.name_to_reg.pop(reg_origin, None)
             if reg:
                 self.logger.warning(f"received duplicate challenge from client {reg_origin} without register")
-            reg = ClientRegSession(reg_origin)
+            reg = ClientRegSession(reg_origin, request.get_prop(MessagePropKey.ADMIN_PEER))
             self.name_to_reg[reg_origin] = reg
             client_nonce = request.get_header(IdentityChallengeKey.NONCE)
             id_asserter = self._get_id_asserter()
@@ -688,8 +691,19 @@ class FederatedServer(BaseServer):
                         if isinstance(exception, NotAuthenticated):
                             raise exception
 
+                if client_type == ClientType.ADMIN:
+                    admin_peer = request.get_prop(MessagePropKey.ADMIN_PEER)
+                    if not secure_mode or admin_peer is None or reg.admin_peer is not admin_peer:
+                        return make_cellnet_reply(
+                            rc=F3ReturnCode.UNAUTHENTICATED, error="admin registration peer mismatch"
+                        )
+
                 client = self.client_manager.authenticate(request, fl_ctx)
                 if client and client.token:
+                    if client_type == ClientType.ADMIN:
+                        cert = load_crt_bytes(data[IdentityChallengeKey.CERT])
+                        # Keep the verified identity on the receiving connection, never on the wire.
+                        admin_peer.admin_registration = (reg_origin, client.name, cert.fingerprint(hashes.SHA256()))
                     client_type = request.get_header(CellMessageHeaderKeys.CLIENT_TYPE)
                     if client_type == ClientType.REGULAR:
                         self.tokens[client.token] = self.task_meta_info(client.name)

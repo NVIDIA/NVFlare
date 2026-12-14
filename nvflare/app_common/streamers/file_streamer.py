@@ -21,6 +21,7 @@ from nvflare.apis.shareable import ReturnCode, Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectConsumer, ObjectProducer, StreamableEngine, StreamContext
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.fuel.utils.validation_utils import check_positive_int, check_positive_number
+from nvflare.private.stream_runner import HeaderKey
 
 from .streamer_base import StreamerBase
 
@@ -142,6 +143,12 @@ class _ChunkProducer(ObjectProducer):
         stream_ctx: StreamContext,
         fl_ctx: FLContext,
     ) -> Any:
+        # A single receiver can report a terminal preparation result before EOF.
+        if len(replies) == 1:
+            reply = next(iter(replies.values()))
+            if reply.get_return_code() == ReturnCode.OK and reply.get_header(HeaderKey.END_RESULT) is not None:
+                return replies
+
         has_error = False
         final_result = {}
         for target, reply in replies.items():

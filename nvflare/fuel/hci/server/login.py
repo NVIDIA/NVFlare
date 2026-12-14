@@ -15,6 +15,8 @@ import datetime
 import traceback
 from typing import List
 
+from cryptography.hazmat.primitives import hashes
+
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message as CellMessage
 from nvflare.fuel.hci.conn import Connection
@@ -108,6 +110,11 @@ class LoginModule(CommandModule, CommandFilter):
         origin = request.get_header(MessageHeaderKey.ORIGIN)
         peer = request.get_prop(MessagePropKey.ADMIN_PEER)
         if not origin or peer is None:
+            conn.append_string("REJECT")
+            return
+
+        registered_identity = getattr(peer, "admin_registration", None)
+        if registered_identity != (origin, user_name, cert.fingerprint(hashes.SHA256())):
             conn.append_string("REJECT")
             return
 

@@ -15,6 +15,7 @@
 import json
 import threading
 import uuid
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -27,9 +28,10 @@ from nvflare.app_common.streamers.file_streamer import _KEY_DATA as KEY_DATA
 from nvflare.app_common.streamers.file_streamer import _KEY_DATA_SIZE as KEY_DATA_SIZE
 from nvflare.app_common.streamers.file_streamer import _KEY_EOF as KEY_EOF
 from nvflare.app_common.streamers.file_streamer import _KEY_FILE_SIZE as KEY_FILE_SIZE
-from nvflare.app_common.streamers.file_streamer import FileStreamer
+from nvflare.app_common.streamers.file_streamer import FileStreamer, _ChunkProducer
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
+from nvflare.fuel.hci.conn import Connection
 from nvflare.fuel.hci.proto import ProtoKey, ReplyKeyword, StreamChannel
 from nvflare.fuel.hci.server import sess
 from nvflare.fuel.hci.server.constants import ConnProps
@@ -135,6 +137,31 @@ def _response_data(response):
     return [item[ProtoKey.DATA] for item in json.loads(response)[ProtoKey.DATA]]
 
 
+@pytest.mark.parametrize(
+    "identity",
+    [None, ("admin-cell", "other-admin", b"registered-leaf"), ("admin-cell", "operator", b"other-leaf")],
+)
+def test_login_must_match_registration_on_the_same_transport(admin, monkeypatch, identity):
+    cert = SimpleNamespace(fingerprint=lambda _algorithm: b"registered-leaf")
+    monkeypatch.setattr("nvflare.fuel.hci.server.login.load_crt_bytes", lambda _data: cert)
+    monkeypatch.setattr("nvflare.fuel.hci.server.login.cert_to_dict", lambda _cert: {})
+    monkeypatch.setattr("nvflare.fuel.hci.server.login.get_identity_info", lambda _data: {})
+    hci = Mock()
+    hci.get_id_verifier.return_value.verify_common_name.return_value = True
+    transport = SimpleNamespace(admin_registration=identity)
+    conn = Connection(
+        props={
+            ConnProps.CMD_HEADERS: {"cert": b"test-cert", "signature": b"test-signature"},
+            ConnProps.HCI_SERVER: hci,
+            ConnProps.REQUEST: admin.message(admin.origin, transport, None),
+        }
+    )
+    before = dict(admin.manager.sessions)
+    LoginModule(admin.manager).handle_cert_login(conn, ["CERT_LOGIN", "operator"])
+    assert _response_data(conn.close()) == ["REJECT"]
+    assert admin.manager.sessions == before
+
+
 @pytest.fixture
 def admin(monkeypatch, tmp_path):
     requests = _AdminRequests(monkeypatch, tmp_path)
@@ -168,8 +195,18 @@ def test_only_live_verified_requests_are_accepted(admin, send, condition):
 
     result = getattr(admin, send)(origin, peer)
     assert "handled" not in result
-    if send == "command":
-        assert ReplyKeyword.SESSION_INACTIVE in result
+    assert ReplyKeyword.SESSION_INACTIVE in result
+    assert list(admin.staging.iterdir()) == []
+
+
+def test_rejected_upload_finishes_on_first_nonterminal_chunk(admin):
+    admin.manager.end_session_by_id(admin.session.sess_id)
+    producer = _ChunkProducer(BytesIO(b"ab"), chunk_size=1, timeout=1.0)
+    producer.produce({}, FLContext())
+    assert not producer.eof
+    reply = admin.chunk("upload", 0, origin=admin.origin, peer=admin.peer, data=b"a", size=2, eof=False)
+    assert producer.process_replies({"server": reply}, {}, FLContext()) == {"server": reply}
+    assert ReplyKeyword.SESSION_INACTIVE in _response_data(reply.get_header(HeaderKey.END_RESULT))
     assert list(admin.staging.iterdir()) == []
 
 
