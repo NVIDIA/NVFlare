@@ -126,8 +126,8 @@ Delete only resources this run created. If setup exited early, return to the
 example folder, set `NAMESPACE=k8s-site-enrollment` and reuse the printed `WORK_DIR` assignment.
 
 ```bash
-kubectl delete -f issuer.yaml
-kubectl -n cert-manager delete secret nvflare-site-enrollment-demo-ca
-kubectl delete namespace "$NAMESPACE"
+kubectl delete -f issuer.yaml --ignore-not-found
+kubectl -n cert-manager delete secret nvflare-site-enrollment-demo-ca --ignore-not-found
+kubectl delete namespace "$NAMESPACE" --ignore-not-found
 rm -r -- "$WORK_DIR"
 ```
