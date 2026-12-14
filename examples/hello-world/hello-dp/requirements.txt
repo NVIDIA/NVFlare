@@ -1,4 +1,5 @@
-nvflare[PT]~=2.7.2rc
+nvflare[PT]~=2.7.2rc; python_version < "3.15"
+nvflare[PT]>=2.10.0; python_version >= "3.15"
 torch
 tensorboard
 scikit-learn

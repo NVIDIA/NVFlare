@@ -83,8 +83,8 @@ def process_dataset(input_dir, site_name):
 
         # Convert 'Time' column to datetime
         df["Time"] = pd.to_datetime(df["Time"])
-        # Convert datetime to Unix timestamp
-        df["Timestamp"] = df["Time"].astype(int) / 10**9  # convert to seconds
+        # Convert datetime to Unix timestamp in seconds (resolution-independent for pandas 2/3)
+        df["Timestamp"] = (df["Time"] - pd.Timestamp("1970-01-01")) / pd.Timedelta("1s")
 
         # Separate numerical and categorical features
         numerical_features = df[numerical_columns]
