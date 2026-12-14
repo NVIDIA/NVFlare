@@ -27,6 +27,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COMPANION = "nvflare-eval-runtime"
 SETUP_COMMAND = ["bash", f"/workspace/skills/{COMPANION}/scripts/setup.sh"]
+# Matches the hosted harbor-eval-codex pool and the Auto-FL eval approval paths.
 EVAL_HOME = "/tmp/agent-home"
 
 
@@ -85,7 +86,7 @@ def main() -> int:
     evaluator = shutil.which("skillevaluator")
     if evaluator is None:
         parser.error("install public SkillEvaluator in the active environment")
-    results = args.results_dir or source / "evals/results"
+    results = args.results_dir or REPO_ROOT / "build" / "skill-evals" / source.name
     with TemporaryDirectory(prefix="nvflare-local-skill-eval-") as directory:
         skill = prepare_local_skill(source, Path(directory))
         command = [evaluator, "tier3", "evaluate", str(skill), "--results-dir", str(results.resolve())]
