@@ -408,7 +408,7 @@ def probe_grpc_listener(params: dict, options=None, pending: PendingProbeSockets
     in the other drivers. With tls_verify_hostname true, such a certificate is rejected here.
     """
     # read first, whatever the probe finds: a process reports once that the check is off
-    check_host = hostname_verification_enabled(default=True)
+    check_host = hostname_verification_enabled(default=True, params=params)
     try:
         return probe_grpc_peer_cert(params, options, pending), None
     except ssl.SSLCertVerificationError as ex:
@@ -419,7 +419,7 @@ def probe_grpc_listener(params: dict, options=None, pending: PendingProbeSockets
 
 
 async def probe_grpc_listener_aio(params: dict, options=None) -> Tuple[bytes, Optional[str]]:
-    check_host = hostname_verification_enabled(default=True)
+    check_host = hostname_verification_enabled(default=True, params=params)
     try:
         return await probe_grpc_peer_cert_aio(params, options), None
     except ssl.SSLCertVerificationError as ex:
@@ -436,7 +436,9 @@ def _one_way_tls_checks_the_host(params: dict) -> bool:
     whatever the site setting: such a CA may issue certificates outside the project, so the host name is
     what tells the server's certificate from any other certificate of that CA.
     """
-    return bool(params.get(DriverParams.CUSTOM_CA_CERT.value)) or hostname_verification_enabled(default=True)
+    return hostname_verification_enabled(
+        default=True, params=params, required=bool(params.get(DriverParams.CUSTOM_CA_CERT.value))
+    )
 
 
 def probe_grpc_tls_name(params: dict, options=None, pending: PendingProbeSockets = None) -> Optional[str]:

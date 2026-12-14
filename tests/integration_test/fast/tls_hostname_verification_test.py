@@ -13,15 +13,14 @@
 # limitations under the License.
 """TLS hostname verification over live F3 listeners.
 
-The check is the site option tls_verify_hostname in comm_config.json. It is off in every driver unless the
-site turns it on, because certificates in existing deployments do not always carry the names their sites
-connect to.
+The site option tls_verify_hostname overrides each driver's established default.
 
 Each listener here is at localhost. Its certificate names its participant (site-1), unless a test asks for
 one that names the host.
 """
 
 import asyncio
+import json
 import socket
 import ssl
 import time
@@ -51,6 +50,7 @@ from nvflare.fuel.f3.drivers.socket_conn import SocketConnection
 from nvflare.fuel.f3.drivers.tcp_driver import TcpDriver
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointMonitor, EndpointState
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
+from nvflare.tool.package_checker.utils import check_grpc_server_running
 
 # The URL scheme that makes a child connect with each driver, and the scheme its listener is started with.
 # A listener advertises stcp or grpcs whichever implementation serves it.
@@ -213,7 +213,7 @@ def test_each_url_scheme_runs_its_own_driver():
 
 
 @pytest.mark.parametrize("driver, security", DRIVER_MODES)
-def test_check_is_off_by_default_so_a_certificate_without_the_host_name_connects(driver, security, start_listener, pki):
+def test_a_certificate_without_the_host_name_connects_when_the_check_is_off(driver, security, start_listener, pki):
     listener = start_listener("site-1", driver=driver, security=security)
     assert listener == listener.split("?")[0], "the listener URL carries no extra parameters"
     with _site_option(False):
@@ -292,6 +292,26 @@ def test_one_way_tls_grpc_that_trusts_a_custom_ca_checks_the_host_name_whatever_
         assert asyncio.run(probe_grpc_tls_name_aio(unnamed)) is None
         assert _grpc_call_status(unnamed) == grpc.StatusCode.UNAVAILABLE
         assert _grpc_call_status(_grpc_params(named, credentials, "tls")) == grpc.StatusCode.UNIMPLEMENTED
+
+
+@pytest.mark.parametrize("driver", ["grpcs", "agrpcs"])
+def test_grpc_preflight_uses_checked_kit_policy_and_requires_hostname_with_custom_ca(
+    start_listener, pki, tmp_path, driver
+):
+    listener = start_listener("site-1", driver=driver, security="tls")
+    target = parse_url(listener)
+    startup = tmp_path / "kit" / "startup"
+    local = startup.parent / "local"
+    startup.mkdir(parents=True)
+    local.mkdir()
+    (startup / "fed_admin.json").write_text(json.dumps({"admin": {"connection_security": "tls"}}))
+    ca_pem = pki.ca_path.read_bytes()
+    (startup / "rootCA.pem").write_bytes(ca_pem)
+    (local / "comm_config.json").write_text(json.dumps({"tls_verify_hostname": False}))
+
+    assert check_grpc_server_running(str(startup), target["host"], int(target["port"]))
+    (startup / "customRootCA.pem").write_bytes(ca_pem)
+    assert not check_grpc_server_running(str(startup), target["host"], int(target["port"]))
 
 
 def test_grpc_with_the_check_off_still_verifies_the_ca(start_listener, pki, tmp_path_factory):

@@ -87,6 +87,20 @@ def test_tls_verify_hostname_is_off_by_default(configurator):
     assert configurator.get_tls_verify_hostname() is False
 
 
+@pytest.mark.parametrize("invalid", ["on", "true ", "", "2"])
+def test_tls_hostname_policy_rejects_malformed_environment_values(configurator, monkeypatch, invalid):
+    monkeypatch.setenv("NVFLARE_TLS_VERIFY_HOSTNAME", invalid)
+    with pytest.raises(ValueError, match="tls_verify_hostname must be a boolean"):
+        configurator.get_tls_verify_hostname(default=True)
+
+
+@pytest.mark.parametrize("config", [{"tls_verify_hostname": None}, {"tls_verify_hostname": []}])
+def test_tls_hostname_policy_rejects_malformed_site_values(configurator, config):
+    configurator.config = config
+    with pytest.raises(ValueError, match="tls_verify_hostname must be a boolean"):
+        configurator.get_tls_verify_hostname(default=True)
+
+
 @pytest.mark.parametrize("configured", [True, False])
 def test_tls_verify_hostname_reads_the_site_setting(tmp_path, configured):
     (tmp_path / "comm_config.json").write_text('{"tls_verify_hostname": %s}' % str(configured).lower())

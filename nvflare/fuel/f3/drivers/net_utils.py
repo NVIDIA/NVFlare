@@ -57,7 +57,7 @@ def ssl_required(params: dict) -> bool:
     return scheme in SECURE_SCHEMES or str2bool(params.get(DriverParams.SECURE.value))
 
 
-def get_ssl_context(params: dict, ssl_server: bool, *, verify_hostname: Optional[bool] = None) -> Optional[SSLContext]:
+def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
     if not ssl_required(params):
         params[DriverParams.IMPLEMENTED_CONN_SEC.value] = "clear"
         return None
@@ -113,9 +113,7 @@ def get_ssl_context(params: dict, ssl_server: bool, *, verify_hostname: Optional
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     # A client checks that the server certificate is valid for the host it connects to when the site turns
     # that on. Server-side contexts authenticate clients by certificate chain only.
-    ctx.check_hostname = not ssl_server and (
-        hostname_verification_enabled() if verify_hostname is None else verify_hostname
-    )
+    ctx.check_hostname = not ssl_server and hostname_verification_enabled(params=params)
     ctx.load_verify_locations(ca_path)
     if cert_path:
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
@@ -123,17 +121,25 @@ def get_ssl_context(params: dict, ssl_server: bool, *, verify_hostname: Optional
     return ctx
 
 
-def hostname_verification_enabled(default=False) -> bool:
+def hostname_verification_enabled(default=False, params: Optional[dict] = None, *, required=False) -> bool:
     """Whether a TLS client checks that the server certificate is valid for the host it connects to.
 
     Drivers supply their existing default when a site omits "tls_verify_hostname" in comm_config.json.
+    A driver can require verification regardless of the configured policy.
     The certificate is verified against the CA either way.
     """
     global _hostname_check_off_logged
     # imported here: comm_config imports this module
     from nvflare.fuel.f3.comm_config import CommConfigurator
 
-    if CommConfigurator().get_tls_verify_hostname(default=default):
+    policy_key = DriverParams.TLS_VERIFY_HOSTNAME.value
+    if params is not None and policy_key in params:
+        # A kit-specific None preserves the driver default without consulting another site.
+        configured = params[policy_key]
+        enabled = default if configured is None else configured
+    else:
+        enabled = CommConfigurator().get_tls_verify_hostname(default=default)
+    if enabled or required:
         return True
     if not _hostname_check_off_logged:
         _hostname_check_off_logged = True

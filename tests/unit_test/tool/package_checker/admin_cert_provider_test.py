@@ -157,5 +157,7 @@ def test_socket_preflight_uses_site_hostname_policy(tmp_path, verify_hostname):
         patch("nvflare.tool.package_checker.utils.socket.create_connection"),
     ):
         assert check_socket_server_running(str(startup), "listener.example.com", 8002)
-    assert ssl_context.call_args.kwargs == {"ssl_server": False, "verify_hostname": verify_hostname}
+    params = ssl_context.call_args.args[0]
+    assert params["tls_verify_hostname"] is verify_hostname
+    assert ssl_context.call_args.kwargs == {"ssl_server": False}
     ssl_context.return_value.wrap_socket.assert_called_once()

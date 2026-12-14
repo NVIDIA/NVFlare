@@ -15,7 +15,7 @@ import os
 from typing import Optional
 
 from nvflare.fuel.f3.drivers.net_utils import MAX_PAYLOAD_SIZE
-from nvflare.fuel.utils.config_service import ConfigService
+from nvflare.fuel.utils.config_service import ENV_VAR_PREFIX, ConfigService
 
 _comm_config_files = ["comm_config.json", "comm_config.json.default"]
 
@@ -64,6 +64,27 @@ class VarName:
     SFM_RECEIVE_IDLE_TIMEOUT = "sfm_receive_idle_timeout"
     TCP_NO_DELAY = "tcp_no_delay"
     TLS_VERIFY_HOSTNAME = "tls_verify_hostname"
+
+
+def read_tls_verify_hostname(
+    config: Optional[dict], default: Optional[bool] = None, *, site_only: bool = False
+) -> Optional[bool]:
+    """Resolve the hostname policy, retaining the caller's default when omitted."""
+    name = VarName.TLS_VERIFY_HOSTNAME
+    if config and name in config and config[name] is None:
+        raise ValueError(f"{name} must be a boolean")
+    if site_only:
+        value = (config or {}).get(name, os.environ.get(f"{ENV_VAR_PREFIX}{name}".upper()))
+    else:
+        value = ConfigService.get_str_var(name, config, default=None)
+    if value is None:
+        return default
+    value = str(value).lower()
+    if value in ("true", "t", "yes", "y", "1"):
+        return True
+    if value in ("false", "f", "no", "n", "0"):
+        return False
+    raise ValueError(f"{name} must be a boolean")
 
 
 class CommConfigurator:
@@ -186,7 +207,7 @@ class CommConfigurator:
         return ConfigService.get_bool_var(VarName.TCP_NO_DELAY, self.config, default=default)
 
     def get_tls_verify_hostname(self, default=False):
-        return ConfigService.get_bool_var(VarName.TLS_VERIFY_HOSTNAME, self.config, default=default)
+        return read_tls_verify_hostname(self.config, default)
 
     def get_int_var(self, name: str, default=None):
         return ConfigService.get_int_var(name, self.config, default=default)

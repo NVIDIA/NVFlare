@@ -356,7 +356,6 @@ are intentionally omitted.
     "comm_driver_path": "",
     "heartbeat_interval": 60,
     "tcp_no_delay": true,
-    "tls_verify_hostname": false,
     "streaming_chunk_size": 1048576,
     "streaming_max_blob_size": 4294967296,
     "streaming_read_timeout": 300,

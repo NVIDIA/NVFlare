@@ -392,11 +392,15 @@ def test_one_way_tls_grpc_is_not_probed_when_hostname_verification_is_enabled(si
     aio_probe.assert_not_called()
 
 
-def test_one_way_tls_grpc_that_trusts_a_custom_ca_keeps_checking_the_host_it_connects_to():
+def test_one_way_tls_grpc_that_trusts_a_custom_ca_keeps_checking_the_host_it_connects_to(monkeypatch):
     # a custom CA may issue certificates outside the project: the site option does not turn this check off
-    params = {DriverParams.CUSTOM_CA_CERT.value: "/path/of/customRoot.pem"}
+    monkeypatch.setattr(net_utils, "_hostname_check_off_logged", False)
+    params = {
+        DriverParams.CUSTOM_CA_CERT.value: "/path/of/customRoot.pem",
+        DriverParams.TLS_VERIFY_HOSTNAME.value: False,
+    }
     with (
-        _site_option(False),
+        patch.object(net_utils, "log") as log,
         patch.object(grpc_utils, "probe_grpc_peer_cert") as probe,
         patch.object(grpc_utils, "probe_grpc_peer_cert_aio") as aio_probe,
     ):
@@ -405,6 +409,7 @@ def test_one_way_tls_grpc_that_trusts_a_custom_ca_keeps_checking_the_host_it_con
 
     probe.assert_not_called()
     aio_probe.assert_not_called()
+    log.info.assert_not_called()
 
 
 def test_one_way_tls_grpc_checks_the_host_it_connects_to_when_the_probe_fails():

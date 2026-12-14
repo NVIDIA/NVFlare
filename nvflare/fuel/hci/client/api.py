@@ -322,6 +322,11 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.logger = get_obj_logger(self)
         self.conn_sec = admin_config.get(AdminConfigKey.CONNECTION_SECURITY)
+        self._tls_hostname_policy = {}
+        if AdminConfigKey.TLS_VERIFY_HOSTNAME in admin_config:
+            self._tls_hostname_policy[DriverParams.TLS_VERIFY_HOSTNAME.value] = admin_config[
+                AdminConfigKey.TLS_VERIFY_HOSTNAME
+            ]
         self.project_name = admin_config.get(AdminConfigKey.PROJECT_NAME)
         self.server_identity = admin_config.get(AdminConfigKey.SERVER_IDENTITY, "server")
         self.scheme = admin_config.get(AdminConfigKey.CONNECTION_SCHEME, "grpc")
@@ -499,6 +504,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
     def _connect_cell(self, timeout):
         my_fqcn = new_admin_client_name()
         credentials = {
+            **self._tls_hostname_policy,
             DriverParams.CA_CERT.value: self.ca_cert,
             DriverParams.CLIENT_CERT.value: self.client_cert,
             DriverParams.CLIENT_KEY.value: self.client_key,
