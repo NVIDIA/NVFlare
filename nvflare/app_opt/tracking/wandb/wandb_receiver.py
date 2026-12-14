@@ -18,8 +18,10 @@ import os
 import time
 from configparser import ConfigParser
 from copy import deepcopy
-from multiprocessing import Process, Queue
+from logging.handlers import QueueHandler
+from multiprocessing import Pipe, Process, Queue
 from pathlib import Path
+from threading import Thread
 from typing import List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
@@ -120,7 +122,7 @@ def _get_job_id_tag(fl_ctx: FLContext) -> str:
     return job_id
 
 
-def _process_queue_tasks(queue, log_prefix: str):
+def _process_queue_tasks(queue, log_prefix: str, worker_logger=logger):
     """Run one site's W&B session without sharing receiver state with the parent."""
     cnt = 0
     run = None
@@ -132,13 +134,15 @@ def _process_queue_tasks(queue, log_prefix: str):
             wandb_task: WandBTask = queue.get()
             cnt += 1
             if wandb_task.task_type == "stop":
-                logger.info("%s received request to stop at %s for run %s", log_prefix, wandb_task.task_owner, run)
+                worker_logger.info(
+                    "%s received request to stop at %s for run %s", log_prefix, wandb_task.task_owner, run
+                )
                 # Log the last step's metrics before stopping.
                 if current_step in metrics_buffer:
                     wandb.log(metrics_buffer[current_step], current_step)
                 break
             elif wandb_task.task_type == "init":
-                logger.info("%s received request to init at %s", log_prefix, wandb_task.task_owner)
+                worker_logger.info("%s received request to init at %s", log_prefix, wandb_task.task_owner)
                 settings = wandb_task.task_data.get("settings")
                 if settings is not None:
                     # Older SDKs consult this environment variable during
@@ -147,11 +151,11 @@ def _process_queue_tasks(queue, log_prefix: str):
                 run = wandb.init(**wandb_task.task_data)
             elif wandb_task.task_type == "log":
                 if cnt % 500 == 0:
-                    logger.info("%s process task: %s, cnt = %s", log_prefix, wandb_task, cnt)
+                    worker_logger.info("%s process task: %s, cnt = %s", log_prefix, wandb_task, cnt)
 
                 if wandb_task.step is not None:
                     if wandb_task.step < current_step:
-                        logger.warning(
+                        worker_logger.warning(
                             "%s Received out-of-order step: %s (current: %s)", log_prefix, wandb_task.step, current_step
                         )
                         continue
@@ -173,6 +177,31 @@ def _process_queue_tasks(queue, log_prefix: str):
                 os.environ["WANDB_BASE_URL"] = original_base_url
 
 
+class _WorkerLogHandler(QueueHandler):
+    def enqueue(self, record):
+        self.queue.send(record)
+
+
+def _run_worker(queue, log_prefix, log_writer):
+    # Send only receiver records to the job's logger. The worker does not own
+    # the job's file handlers, even if it inherited them under fork.
+    with log_writer:
+        worker_logger = logging.Logger(logger.name, level=logging.DEBUG)
+        worker_logger.addHandler(_WorkerLogHandler(log_writer))
+        _process_queue_tasks(queue, log_prefix, worker_logger)
+
+
+def _forward_worker_logs(log_reader):
+    with log_reader:
+        while True:
+            try:
+                record = log_reader.recv()
+            except (EOFError, OSError):
+                return
+            if logger.isEnabledFor(record.levelno):
+                logger.handle(record)
+
+
 class WandBReceiver(AnalyticsReceiver):
     def __init__(
         self, wandb_args: dict, mode: str = "offline", events: Optional[List[str]] = None, process_timeout: float = 10.0
@@ -182,6 +211,7 @@ class WandBReceiver(AnalyticsReceiver):
         self.wandb_args = wandb_args
         self.queues = {}
         self.processes = {}
+        self._log_threads = []
         self.process_timeout = process_timeout
 
     def _get_wandb_args(self, fl_ctx):
@@ -274,18 +304,40 @@ class WandBReceiver(AnalyticsReceiver):
 
             _check_wandb_args(task_args)
 
-            q = Queue()
             wandb_task = WandBTask(task_owner=site_name, task_type="init", task_data=task_args, step=0)
-            q.put(wandb_task)
-
-            self.queues[site_name] = q
-            # Spawn and forkserver must pickle the target and its arguments.
             log_prefix = f"[run={job_id_tag}, site={site_name}]"
-            p = Process(target=_process_queue_tasks, args=(q, log_prefix))
-            self.processes[site_name] = p
-            p.start()
-            mark_child_cpu_coverage_uncertain()
+            try:
+                self._start_worker(wandb_task, log_prefix)
+            except Exception:
+                self.finalize(fl_ctx)
+                raise
             time.sleep(0.2)
+
+    def _start_worker(self, task: WandBTask, log_prefix: str):
+        queue = Queue()
+        log_reader, log_writer = Pipe(duplex=False)
+        try:
+            # Release the parent's write end after launch so worker exit signals EOF.
+            with log_writer:
+                queue.put(task)
+                process = Process(target=_run_worker, args=(queue, log_prefix, log_writer))
+                process.start()
+        except BaseException:
+            log_reader.close()
+            queue.cancel_join_thread()
+            queue.close()
+            raise
+
+        self.queues[task.task_owner] = queue
+        self.processes[task.task_owner] = process
+        mark_child_cpu_coverage_uncertain()
+        forwarder = Thread(target=_forward_worker_logs, args=(log_reader,), daemon=True)
+        try:
+            forwarder.start()
+        except BaseException:
+            log_reader.close()
+            raise
+        self._log_threads.append(forwarder)
 
     def save(self, fl_ctx: FLContext, shareable: Shareable, record_origin: str):
         dxo = from_shareable(shareable)
@@ -315,7 +367,12 @@ class WandBReceiver(AnalyticsReceiver):
         for site in self.processes:
             p = self.processes[site]
             p.join(self.process_timeout)
-            p.terminate()
+            if p.is_alive():
+                p.terminate()
+
+        # Drain the last records before the job closes its log handlers.
+        for forwarder in self._log_threads:
+            forwarder.join(self.process_timeout)
 
     def get_task_queue(self, record_origin):
         return self.queues.get(record_origin, None)

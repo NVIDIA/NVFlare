@@ -30,6 +30,8 @@ from nvflare.app_opt.tracking.wandb import wandb_receiver as subject
 
 @pytest.fixture
 def context(tmp_path, monkeypatch):
+    monkeypatch.setattr(subject, "Pipe", MagicMock(side_effect=lambda **_: (MagicMock(), MagicMock())))
+    monkeypatch.setattr(subject, "Thread", MagicMock())
     monkeypatch.delenv("WANDB_BASE_URL", raising=False)
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     monkeypatch.setenv("WANDB_CONFIG_DIR", str(tmp_path / "wandb-sdk"))
@@ -224,6 +226,20 @@ def test_worker_targets_can_be_pickled(context, monkeypatch):
     assert process.call_count == 2
     for process_call in process.call_args_list:
         pickle.dumps(process_call.kwargs["target"])
+
+
+def test_worker_is_not_started_if_enqueueing_init_fails(context, monkeypatch):
+    queue = MagicMock()
+    queue.put.side_effect = RuntimeError("can't start new thread")
+    process = MagicMock()
+    monkeypatch.setattr(subject, "Queue", MagicMock(return_value=queue))
+    monkeypatch.setattr(subject, "Process", process)
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        subject.WandBReceiver(args()).initialize(context)
+
+    process.assert_not_called()
+    queue.close.assert_called_once()
 
 
 def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch):
