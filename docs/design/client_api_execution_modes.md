@@ -411,10 +411,16 @@ thread from publishing into, or shutting down, a successor job after the DataBus
 its API. A genuinely unbound helper thread retains the compatibility fallback to the current
 process default; ownership-sensitive helper work should pass an explicit `ctx`.
 
-A persistent (`launch_once=True`) script that returns or raises without re-entering
-`receive()`/`is_running()` must call `flare.shutdown()` in a `finally` block. The same applies to a
-per-task script that exits before its result is accepted; otherwise the backend's bounded forced
-reaping remains the safety net.
+In `external_process` mode, launched `CellClientAPI` sessions register a `threading._register_atexit`
+exit hook that shuts down active sessions when the main thread returns, before Python joins
+non-daemon worker threads. A persistent (`launch_once=True`) or per-task external-process script
+that returns or raises without re-entering `receive()`/`is_running()` therefore shuts down cleanly
+without an explicit `flare.shutdown()` in a `finally` block; scripts that call `flare` from worker
+threads must join those threads before the main thread returns. In `attach` mode, a persistent
+(`launch_once=True`) script that returns or raises without re-entering `receive()`/`is_running()`
+must still call `flare.shutdown()` in a `finally` block (and the same applies if an exit hook
+cannot be registered), with the backend's bounded forced reaping as the safety net for launched
+processes.
 
 The trainer also monitors CJ heartbeat/Cell availability. A session failure unblocks Client API
 calls rather than leaving the trainer waiting indefinitely.

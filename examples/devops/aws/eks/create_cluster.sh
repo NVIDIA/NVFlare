@@ -102,7 +102,7 @@ OIDC_ID="$(aws eks describe-cluster --name "${CLUSTER_NAME}" --region "${REGION}
   --query 'cluster.identity.oidc.issuer' --output text | sed 's|https://||')"
 
 # Ensure OIDC provider exists
-aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[?ends_with(Arn, '${OIDC_ID}')].Arn" --output text | grep -q . || \
+aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[?ends_with(Arn, '${OIDC_ID}')].Arn" --output text | grep . >/dev/null || \
   eksctl utils associate-iam-oidc-provider --cluster "${CLUSTER_NAME}" --region "${REGION}" --approve
 
 # Create the EFS CSI driver service account with IAM role

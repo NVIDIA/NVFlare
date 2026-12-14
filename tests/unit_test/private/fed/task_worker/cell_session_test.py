@@ -135,6 +135,7 @@ def test_a_rejected_record_fails_the_logging_worker(cj):
 
 def test_close_rejects_queued_records_and_waits_for_a_stalled_receiver_only_up_to_its_timeout(cj):
     fired = []
+    replies = []
     receiving, release = threading.Event(), threading.Event()
 
     def receiver(data):
@@ -143,7 +144,11 @@ def test_close_rejects_queued_records_and_waits_for_a_stalled_receiver_only_up_t
         release.wait(5)
 
     session, _ = _worker(cj, receiver)
-    stalled = threading.Thread(target=session.handle, args=(cell_session.Topic.LOG, _log_request()), daemon=True)
+
+    def handle_stalled_record():
+        replies.append(session.handle(cell_session.Topic.LOG, _log_request()))
+
+    stalled = threading.Thread(target=handle_stalled_record, daemon=True)
     stalled.start()
     assert receiving.wait(5)
     started = time.monotonic()
@@ -153,4 +158,6 @@ def test_close_rejects_queued_records_and_waits_for_a_stalled_receiver_only_up_t
     release.set()
     stalled.join(5)
     assert reply.get_header(MessageHeaderKey.ERROR) == "session is closed"
+    assert not stalled.is_alive()
+    assert replies[0].get_header(MessageHeaderKey.ERROR) == "session is closed"
     assert len(fired) == 1, "only the record that started before close() reached the receiver"

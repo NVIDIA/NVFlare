@@ -28,8 +28,8 @@ np.random.seed(0)
 parser = argparse.ArgumentParser(description="generate multi-site train/valid splits for dataset")
 parser.add_argument("--data_dir", type=str, help="Path to data folder")
 parser.add_argument("--site_num", type=int, default=4, help="Number of sites, default 4")
-parser.add_argument("--train", type=float, default=0.8, help="Portion of training set, default 80%")
-parser.add_argument("--valid", type=float, default=0.2, help="Portion of validation set, default 20%")
+parser.add_argument("--train", type=float, default=0.8, help="Portion of training set, default 80%%")
+parser.add_argument("--valid", type=float, default=0.2, help="Portion of validation set, default 20%%")
 parser.add_argument("--out_path", type=str, help="Path to datalist json file")
 
 

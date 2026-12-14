@@ -1,6 +1,6 @@
 # Experimental memorization mitigation and auditing
 
-Status: draft for API and design review, updated November 17, 2026.
+Status: experimental SDK design, updated December 9, 2026.
 
 Issue: [NVIDIA/NVFlare#5680](https://github.com/NVIDIA/NVFlare/issues/5680).
 
@@ -33,8 +33,9 @@ The [benchmark report](https://github.com/NVIDIA/NVFlare/blob/main/research/memo
 includes the completed GB300 research study. A separate
 [SDK validation report](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/SDK_VALIDATION_GB300.md)
 covers 24 fresh, prespecified workflows at `6270840c1` and a full GPU/Hugging Face
-probe of the subsequent inference-mask fix at `28c5defc4`. The November 6 H100
-measurements remain pinned to `778d632e`. These evidence scopes and their limits
+probe of the subsequent inference-mask fix at `28c5defc4`. The
+[H100 walkthrough validation](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/huggingface/SDK_VALIDATION.md)
+covers the mixed-task adoption example. These evidence scopes and their limits
 are summarized below. TRAP is not differential privacy, and this proposal adds
 neither a DP mechanism nor a privacy accountant.
 
@@ -304,14 +305,16 @@ materialization increases client-runtime memory/transfer use. Sample counts,
 frequency, device and cooperative deadlines must be set for the deployment.
 
 The [Hugging Face adoption example](https://github.com/NVIDIA/NVFlare/tree/main/research/memorization-reduction/huggingface)
-provides reference preparation, completion cohorts, likelihood/TRA attacks, final
-global-checkpoint evaluation, and an expected site/round coverage checker. Its
+provides reference preparation, completion cohorts, likelihood/TRA attacks,
+validation-selected global-checkpoint evaluation, and an expected site/round
+coverage checker. Its
 [GB300 validation report](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/SDK_VALIDATION_GB300.md)
 records numerical parity and measured memory/runtime scope for the actual SDK at
 `6270840c1`, plus a separate full probe at `28c5defc4`. The
-[historical H100 measurements](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/huggingface/SDK_VALIDATION.md)
-remain tied to `778d632e`. These bounded workloads do not establish capacity for
-arbitrary models or client concurrency.
+[H100 walkthrough measurements](https://github.com/NVIDIA/NVFlare/blob/main/research/memorization-reduction/huggingface/SDK_VALIDATION.md)
+cover the mixed-task example at `f3ff7d3aa` using standard FedAvg, model selection
+and persistence for ten fixed rounds. These bounded workloads
+do not establish capacity for arbitrary models or client concurrency.
 Operators must budget live trainer/reference/evaluation models, snapshots,
 materialized updates, activations/logits, optimizer state and temporary copies.
 
@@ -345,9 +348,10 @@ job export and a separate final global audit. The report binds exact source,
 inputs, checkpoints, evidence and successful terminal jobs, and distinguishes the
 later probe from the original matrix. GPU and CPU measurements retain their scopes.
 
-The historical H100 run at `778d632e` passed 42 focused tests, including both CUDA
-tests; its numerical and resource measurements remain unchanged. The tiny-model
-simulator also passed at `62873bbcc` after the baseline moved to a context attribute.
+The mixed-task H100 walkthrough passed 87 focused tests at `f3ff7d3aa`, with zero
+CUDA skips. It exercised a two-round smoke and five ten-round workflows with real
+two-client baseline pairing, numerical parity, native checkpoint selection and
+persistence, scheduled audit coverage and final global evaluation.
 The context serialization regression verifies that the snapshot stays on the task
 context. Client API materialization tests cover the reused runtime paths.
 
@@ -376,8 +380,7 @@ It uses the frozen research implementation preceding this SDK refactor. The sepa
 GB300 SDK report validates 24 settings chosen from the frozen 0.4 development-target
 operating points, retaining both individual seeds and unfavorable historical/fresh
 outcomes. It adds no tuning or parameter sweep. A separate full GPU/Hugging Face
-probe validates the later inference-mask fix; historical H100 measurements keep
-their original source identity.
+probe of the earlier two-round adoption example validates the later inference-mask fix.
 
 TRAP passed 60/84 paired accuracy-and-leakage screens, falling to 24/84 when the
 separate CE criterion was also required. The tested DP settings passed 0/84 in this

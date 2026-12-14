@@ -29,6 +29,15 @@ from ..utils.identity_utils import IdentityAsserter
 
 
 class SimulatorServerEngine(ServerEngine):
+    def report_failed_client(self, client_name: str):
+        # All simulator worker pools share this server job context. A new
+        # workflow sees the same permanent failures as its predecessor.
+        with self.lock, self.new_context() as fl_ctx:
+            failed = fl_ctx.get_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset())
+            fl_ctx.set_prop(
+                FLContextKey.FAILED_SIMULATOR_CLIENTS, failed.union((client_name,)), private=True, sticky=True
+            )
+
     def persist_components(self, fl_ctx: FLContext, completed: bool):
         pass
 

@@ -14,12 +14,9 @@
 
 """Small resource records and real ZIP archives shared by reporting tests."""
 
-import io
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from nvflare.private.fed.resource_stats.measurements import (
     SCHEMA_VERSION,
-    canonical_json_bytes,
     capacity_to_resource_time,
     participant_measurements,
 )
@@ -63,15 +60,3 @@ def _resource_summary(job_id="job-1", participants=None):
         "job_id": job_id,
         "participants": [_accepted_entry()] if participants is None else participants,
     }
-
-
-def _resource_archive(summary=None, *, extra=()):
-    stream = io.BytesIO()
-    with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
-        archive.writestr(
-            "resource_stats/resource_summary.json",
-            canonical_json_bytes(_resource_summary() if summary is None else summary),
-        )
-        for name, data in extra:
-            archive.writestr(name, data)
-    return stream.getvalue()
