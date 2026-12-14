@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from nvflare.apis.signal import Signal
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
 from nvflare.fuel.f3.streaming.download_service import ProduceRC, _PropKey
 from nvflare.fuel.f3.streaming.file_downloader import FileDownloadable
 from nvflare.fuel.f3.streaming.transfer_progress import TransferProgressState
@@ -215,7 +216,7 @@ def test_binary_transfer_binds_verified_progress_and_detaches_on_failure(
     cell.get_fqcn.return_value = "server"
     engine = MagicMock()
     engine.get_cell.return_value = cell
-    session = SimpleNamespace(sess_id="session-1")
+    session = SimpleNamespace(sess_id="session-1", origin_fqcn="admin-cell")
     conn = Connection(
         props={
             ConnProps.DOWNLOAD_DIR: str(download_root),
@@ -228,6 +229,7 @@ def test_binary_transfer_binds_verified_progress_and_detaches_on_failure(
     BinaryTransfer().download_folder(conn, "command-tx", "job-1")
 
     session_mgr.bind_download.assert_called_once()
+    assert created["receiver_ids"] == (session.origin_fqcn,)
     assert created["timeout"] == expected_download_timeout
     assert created["progress_interval"] == expected_progress_interval
     progress_cb = created["progress_cb"]
@@ -274,7 +276,7 @@ def test_binary_transfer_cancels_bound_download_when_setup_fails(monkeypatch, tm
     cell.get_fqcn.return_value = "server"
     engine = MagicMock()
     engine.get_cell.return_value = cell
-    session = SimpleNamespace(sess_id="session-1")
+    session = SimpleNamespace(sess_id="session-1", origin_fqcn="admin-cell")
     conn = Connection(
         props={
             ConnProps.DOWNLOAD_DIR: str(download_root),
@@ -362,7 +364,8 @@ def test_result_download_reference_survives_default_retry_envelope_and_resumes(m
     ref_id = created["ref_id"]
     assert created["timeout"] == session_mgr.idle_timeout + session_mgr.monitor_interval
 
-    first_reply = service._handle_download(pull_request(ref_id, "admin-cell"))
+    first_reply = service._handle_download(pull_request(ref_id, session.origin_fqcn))
+    assert first_reply.get_header(MessageHeaderKey.RETURN_CODE) == ReturnCode.OK
     assert first_reply.payload[_PropKey.STATUS] == ProduceRC.OK
     received = bytearray(first_reply.payload[_PropKey.DATA])
     committed_state = first_reply.payload[_PropKey.STATE]
@@ -377,7 +380,7 @@ def test_result_download_reference_survives_default_retry_envelope_and_resumes(m
 
     state = committed_state
     while True:
-        reply = service._handle_download(pull_request(ref_id, "admin-cell", state=state))
+        reply = service._handle_download(pull_request(ref_id, session.origin_fqcn, state=state))
         status = reply.payload[_PropKey.STATUS]
         if status == ProduceRC.EOF:
             break
@@ -567,7 +570,7 @@ def test_download_folder_adds_reply_meta_beside_the_file_list(monkeypatch, tmp_p
             ConnProps.DOWNLOAD_DIR: str(tmp_path / "download"),
             ConnProps.ENGINE: engine,
             ConnProps.ADMIN_SERVER: SimpleNamespace(timeout=10.0, sess_mgr=session_mgr),
-            ConnProps.SESSION: SimpleNamespace(sess_id="session-1"),
+            ConnProps.SESSION: SimpleNamespace(sess_id="session-1", origin_fqcn="admin-cell"),
         }
     )
     conn.append_string = MagicMock()
