@@ -17,8 +17,8 @@ import argparse
 import numpy as np
 
 import nvflare.client as flare
-from nvflare.app_common.np.constants import NPConstants
 from nvflare.apis.fl_constant import FLMetaKey
+from nvflare.app_common.np.constants import NPConstants
 
 
 def main():
