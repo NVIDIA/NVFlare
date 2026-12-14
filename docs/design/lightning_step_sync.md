@@ -341,6 +341,13 @@ class GlobalModelEval(pl.Callback):
             self._metrics = None
 ```
 
+Because `GlobalModelEval` reports `val_loss`, configure the server's model selector to match:
+
+- For recipes (e.g., `FedAvgRecipe`): set `key_metric="val_loss"` and `key_metric_mode="min"` (the default
+  `key_metric="accuracy"` ignores `val_loss`, and setting `key_metric="val_loss"` alone treats higher loss as better).
+- For `IntimeModelSelector` directly: set `IntimeModelSelector(key_metric="val_loss", negate_key_metric=True)` (the
+  selector defaults to `val_accuracy`).
+
 Key considerations for this pattern:
 
 - Check `flare.is_train()` on rank 0, since `on_fl_model_loaded` also fires for evaluate tasks and a pre-fit

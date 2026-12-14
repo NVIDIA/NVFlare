@@ -247,6 +247,14 @@ can run a full, unsharded evaluation loader with a forward pass free of distribu
                 fl_model.metrics = self._metrics
                 self._metrics = None
 
+Because ``GlobalModelEval`` reports ``val_loss``, configure the server's model selector to match:
+
+* For recipes (e.g., ``FedAvgRecipe``): set ``key_metric="val_loss"`` and ``key_metric_mode="min"`` (the
+  default ``key_metric="accuracy"`` ignores ``val_loss``, and setting ``key_metric="val_loss"`` alone
+  treats higher loss as better).
+* For ``IntimeModelSelector`` directly: set ``IntimeModelSelector(key_metric="val_loss", negate_key_metric=True)``
+  (the selector defaults to ``val_accuracy``).
+
 Check ``flare.is_train()`` on rank 0 because ``on_fl_model_loaded`` also fires for evaluate tasks and
 a pre-fit ``validate()`` can load the first training model before ``fit()`` starts. Use an independent
 validation dataset and loader instance so stateful datasets do not perturb scheduled validation,
