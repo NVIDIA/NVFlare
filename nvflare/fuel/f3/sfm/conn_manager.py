@@ -96,7 +96,7 @@ class ConnManager(ConnMonitor):
 
         # A list of Endpoint monitors
         self.monitors: List[EndpointMonitor] = []
-        self._endpoint_notifications: Dict[str, deque[tuple[Endpoint, EndpointState]]] = {}
+        self.endpoint_notifications: Dict[str, deque[tuple[Endpoint, EndpointState]]] = {}
 
         # App/receiver mapping
         self.receivers: Dict[int, MessageReceiver] = {}
@@ -594,30 +594,30 @@ class ConnManager(ConnMonitor):
             # DISCONNECTED. Republish the route if this handshake is still current.
             with self.lock:
                 ready = self.find_endpoint(endpoint_name) is endpoint and endpoint.state is EndpointState.READY
-                drain = ready and self._queue_endpoint_notification(endpoint)
+                drain = ready and self.queue_endpoint_notification(endpoint)
             if drain:
-                self._drain_endpoint_notifications(endpoint_name)
+                self.drain_endpoint_notifications(endpoint_name)
 
-    def _queue_endpoint_notification(self, endpoint: Endpoint) -> bool:
+    def queue_endpoint_notification(self, endpoint: Endpoint) -> bool:
         """Queue under self.lock and return whether the caller owns delivery for this peer."""
         if not self.monitors:
             return False
 
         event = (endpoint, endpoint.state)
-        pending = self._endpoint_notifications.get(endpoint.name)
+        pending = self.endpoint_notifications.get(endpoint.name)
         if pending is not None:
             pending.append(event)
             return False
 
-        self._endpoint_notifications[endpoint.name] = deque([event])
+        self.endpoint_notifications[endpoint.name] = deque([event])
         return True
 
-    def _drain_endpoint_notifications(self, name: str):
+    def drain_endpoint_notifications(self, name: str):
         while True:
             with self.lock:
-                pending = self._endpoint_notifications[name]
+                pending = self.endpoint_notifications[name]
                 if not pending:
-                    del self._endpoint_notifications[name]
+                    del self.endpoint_notifications[name]
                     return
 
                 endpoint, state = pending.popleft()
@@ -679,10 +679,10 @@ class ConnManager(ConnMonitor):
 
             state = EndpointState.READY if sfm_endpoint.connections else EndpointState.DISCONNECTED
             endpoint.state = state
-            drain = old_state != state and self._queue_endpoint_notification(endpoint)
+            drain = old_state != state and self.queue_endpoint_notification(endpoint)
 
         if drain:
-            self._drain_endpoint_notifications(endpoint.name)
+            self.drain_endpoint_notifications(endpoint.name)
 
     def send_loopback_message(self, endpoint: Endpoint, app_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send message to itself"""
