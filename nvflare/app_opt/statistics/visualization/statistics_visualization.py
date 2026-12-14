@@ -117,9 +117,20 @@ class Visualization:
 
             # datasets can report different ranges, so index on every range seen
             # and let a dataset contribute 0 where it has no bucket
-            feature_edges[feature] = sorted(edges)
+            ranges = sorted(edges)
+            lower_edges = [r[0] for r in ranges]
+            if len(set(lower_edges)) == len(lower_edges):
+                # no two ranges share a lower edge, so the lower edge identifies a
+                # bucket on its own; keeping it as the index leaves the x axis
+                # numeric, as it was before the ranges were tracked in full
+                feature_edges[feature] = lower_edges
+            else:
+                # sites that bin their own data can report (0, 1) and (0, 2) at once,
+                # and the lower edge would then label both; the full range is the
+                # only key that keeps them apart
+                feature_edges[feature] = ranges
             feature_hists[feature] = {
-                ds: [counts.get(edge, 0) for edge in feature_edges[feature]] for ds, counts in counts_by_dataset.items()
+                ds: [counts.get(r, 0) for r in ranges] for ds, counts in counts_by_dataset.items()
             }
 
         return feature_hists, feature_edges

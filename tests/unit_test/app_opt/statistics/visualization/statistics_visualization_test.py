@@ -31,7 +31,10 @@ class TestHistogramDataframes:
 
         df = Visualization().get_histogram_dataframes(data)["x"]
 
-        assert list(df.index) == [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)]
+        # every lower edge is distinct, so the index keeps the numeric lower edges
+        # and the plot keeps its numeric x axis
+        assert list(df.index) == [0.0, 1.0, 2.0]
+        assert df.index.dtype.kind == "f"
         assert list(df["site-1-train"]) == [2, 1, 0]
         assert list(df["site-2-train"]) == [0, 3, 4]
         assert list(df["GLOBAL-train"]) == [2, 4, 4]
@@ -68,3 +71,22 @@ class TestHistogramDataframes:
         assert list(df.index) == [(0.0, 1.0), (0.0, 2.0), (1.0, 2.0)]
         assert list(df["GLOBAL-train"]) == [5, 7, 1]
         assert list(df["site-1-train"]) == [5, 0, 1]
+
+    def test_shared_lower_edge_switches_the_whole_index_to_ranges(self):
+        # one shared lower edge is enough to make the lower edges ambiguous, and a
+        # mixed index of floats and tuples would plot just as badly, so every
+        # bucket falls back to its range
+        data = {
+            "x": {
+                "histogram": {
+                    "site-1": {"train": [(0.0, 1.0, 2), (5.0, 10.0, 3)]},
+                    "GLOBAL": {"train": [(0.0, 1.0, 2), (0.0, 2.0, 1), (5.0, 10.0, 3)]},
+                }
+            }
+        }
+
+        df = Visualization().get_histogram_dataframes(data)["x"]
+
+        assert list(df.index) == [(0.0, 1.0), (0.0, 2.0), (5.0, 10.0)]
+        assert list(df["GLOBAL-train"]) == [2, 1, 3]
+        assert list(df["site-1-train"]) == [2, 0, 3]
