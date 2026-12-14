@@ -78,7 +78,7 @@ class BinaryTransfer:
                 for f in file_names:
                     full_path = os.path.join(dir_path, f)
                     ref_id = add_file(downloader, file_name=full_path)
-                    p = os.path.relpath(full_path, tx_path)
+                    p = os.path.relpath(full_path, tx_path).replace(os.sep, "/")
                     files.append([p, ref_id])
 
             self.logger.debug(f"files of the folder to download: {files}")

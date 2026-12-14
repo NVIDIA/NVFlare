@@ -184,6 +184,8 @@ class AdminServer:
         conn.set_prop(ConnProps.UPLOAD_PEER, fl_ctx.get_prop(InternalFLContextKey.AUX_ADMIN_PEER))
         session = session_manager.get_request_session(conn)
         if session is None:
+            conn.append_error(ReplyKeyword.SESSION_INACTIVE)
+            stream_ctx[StreamContextKey.PREPARE_RESULT] = conn.close()
             return False
         stream_ctx[_UPLOAD] = (session, object(), command, conn)
         return True

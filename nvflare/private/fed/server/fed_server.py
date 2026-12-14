@@ -22,6 +22,8 @@ from abc import ABC, abstractmethod
 from threading import Lock
 from typing import Dict, List, Optional
 
+from cryptography.hazmat.primitives import hashes
+
 import nvflare
 from nvflare.apis.client import Client
 from nvflare.apis.event_type import EventType
@@ -60,6 +62,7 @@ from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
 from nvflare.fuel.sec.authn import add_authentication_headers
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.log_utils import get_obj_logger
+from nvflare.lighter.utils import load_crt_bytes
 from nvflare.private import defs as private_defs
 from nvflare.private.defs import (
     CellChannel,
@@ -780,7 +783,7 @@ class FederatedServer(BaseServer):
             reg = self.name_to_reg.pop(reg_origin, None)
             if reg:
                 self.logger.warning(f"received duplicate challenge from client {reg_origin} without register")
-            reg = ClientRegSession(reg_origin)
+            reg = ClientRegSession(reg_origin, request.get_prop(MessagePropKey.ADMIN_PEER))
             self.name_to_reg[reg_origin] = reg
             client_nonce = request.get_header(IdentityChallengeKey.NONCE)
             id_asserter = self._get_id_asserter()
@@ -876,8 +879,19 @@ class FederatedServer(BaseServer):
                 if site_config is not None:
                     fl_ctx.set_prop(key=FLContextKey.CLIENT_SITE_CONFIG, value=site_config, private=True, sticky=False)
 
+                if client_type == ClientType.ADMIN:
+                    admin_peer = request.get_prop(MessagePropKey.ADMIN_PEER)
+                    if not secure_mode or admin_peer is None or reg.admin_peer is not admin_peer:
+                        return make_cellnet_reply(
+                            rc=F3ReturnCode.UNAUTHENTICATED, error="admin registration peer mismatch"
+                        )
+
                 client = self.client_manager.authenticate(request, fl_ctx)
                 if client and client.token:
+                    if client_type == ClientType.ADMIN:
+                        cert = load_crt_bytes(data[IdentityChallengeKey.CERT])
+                        # Keep the verified identity on the receiving connection, never on the wire.
+                        admin_peer.admin_registration = (reg_origin, client.name, cert.fingerprint(hashes.SHA256()))
                     accepted_site_config = client.get_site_config()
                     if accepted_site_config:
                         self.logger.info(

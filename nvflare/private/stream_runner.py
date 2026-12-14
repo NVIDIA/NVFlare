@@ -295,8 +295,15 @@ class ObjectStreamer(FLComponent):
                     stream_ctx[StreamContextKey.END_STREAM] = lambda rc, end_fl_ctx: self._end_tx(
                         tx_id, rc, end_fl_ctx, stream_ctx=stream_ctx
                     )
+                    # Only the receiver's factory may supply a preparation result.
+                    stream_ctx.pop(StreamContextKey.PREPARE_RESULT, None)
                     consumer = factory.get_consumer(stream_ctx, fl_ctx)
                     if not consumer:
+                        prepare_result = stream_ctx.pop(StreamContextKey.PREPARE_RESULT, None)
+                        if prepare_result is not None:
+                            reply = make_reply(ReturnCode.OK)
+                            reply.set_header(HeaderKey.END_RESULT, prepare_result)
+                            return reply
                         self.error(request, f"no consumer from factory {type(factory)}")
                         return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 

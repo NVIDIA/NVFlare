@@ -37,12 +37,11 @@ from .api_status import APIStatus
 
 
 def _is_download_component(name):
-    if (
-        not isinstance(name, str)
-        or not name
-        or name.endswith((".", " "))
-        or any(ch in '\\/:*?"<>|' or ord(ch) < 32 for ch in name)
-    ):
+    if not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\x00" in name:
+        return False
+    if os.name != "nt":
+        return True
+    if name.endswith((".", " ")) or any(ch in '\\:*?"<>|' or ord(ch) < 32 for ch in name):
         return False
     is_reserved = getattr(ntpath, "isreserved", None)
     return not (is_reserved(name) if is_reserved else PureWindowsPath(name).is_reserved())
@@ -194,7 +193,9 @@ class FileTransferModule(CommandModule):
     def _file_path(tx_path: Path, name: str) -> Path:
         if not isinstance(name, str):
             raise ValueError("invalid download file name")
-        path = _checked_download_path(tx_path, *name.replace("\\", "/").split("/"))
+        if os.name == "nt":
+            name = name.replace("\\", "/")
+        path = _checked_download_path(tx_path, *name.split("/"))
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -310,7 +311,9 @@ class FileTransferModule(CommandModule):
         try:
             local_tx_id = tx_path.name.removeprefix(prefix)
             files_to_unzip = []
-            for i, item in enumerate(files):
+            destinations = set()
+            transfers = []
+            for item in files:
                 if (
                     not isinstance(item, (list, tuple))
                     or len(item) != 2
@@ -321,6 +324,29 @@ class FileTransferModule(CommandModule):
                         ProtoKey.DETAILS: "invalid download file metadata",
                     }
                 file_name, ref_id = item
+                try:
+                    path = self._file_path(tx_path, file_name)
+                except (OSError, RuntimeError, ValueError):
+                    return {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "invalid local download path"}
+                if path in destinations:
+                    return {
+                        ProtoKey.STATUS: APIStatus.ERROR_RUNTIME,
+                        ProtoKey.DETAILS: "duplicate download destination",
+                    }
+                destinations.add(path)
+                transfers.append((file_name, ref_id, path))
+
+            if any(destinations.intersection(path.parents) for path in destinations):
+                return {ProtoKey.STATUS: APIStatus.ERROR_RUNTIME, ProtoKey.DETAILS: "conflicting download destinations"}
+
+            for i, (file_name, ref_id, path) in enumerate(transfers):
+                # On case-insensitive filesystems two distinct POSIX spellings
+                # can resolve to the first file after it has been received.
+                if path.exists():
+                    return {
+                        ProtoKey.STATUS: APIStatus.ERROR_RUNTIME,
+                        ProtoKey.DETAILS: "duplicate download destination",
+                    }
                 parts = [self.PULL_BINARY_FILE_CMD, source_fqcn, local_tx_id, ref_id, folder_name, file_name]
                 if i == len(files) - 1:
                     parts.append("end")
