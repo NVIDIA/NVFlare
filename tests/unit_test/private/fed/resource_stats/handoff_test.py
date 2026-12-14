@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import errno
 import os
 from unittest.mock import Mock
 
 import pytest
 
 from nvflare.private.fed.resource_stats import handoff as module
+from tests.timing_utils import ManualClock
 
 _GENERATION = "test-launch"
 _HANDOFF_FILE = f"terminal_handoff.{_GENERATION}.json"
@@ -31,7 +33,10 @@ def _link(path, target, *, directory):
 
 
 def test_atomic_writer_round_trip_and_replacement_without_leftover_temp_files(make_handoff, tmp_path, monkeypatch):
+    sync = Mock()
+    monkeypatch.setattr(os, "fsync", sync)
     run = tmp_path / "run"
+    run.mkdir()
     original = make_handoff()
     original["duration_seconds"] = 1
     path = module.write_terminal_handoff(run, original, launch_generation=_GENERATION)
@@ -48,6 +53,7 @@ def test_atomic_writer_round_trip_and_replacement_without_leftover_temp_files(ma
         "launch_generation": _GENERATION,
     }
     assert list(path.parent.iterdir()) == [path]
+    sync.assert_not_called()
 
 
 def test_reader_contains_plain_decoder_value_error(make_handoff, tmp_path, monkeypatch):
@@ -61,6 +67,40 @@ def test_reader_contains_plain_decoder_value_error(make_handoff, tmp_path, monke
     assert module.read_terminal_handoff(tmp_path, expected_generation=_GENERATION) is None
     decoder.assert_called_once()
     assert decoder.call_args.args[0] == payload
+
+
+@pytest.mark.parametrize(
+    "error,ready_at,elapsed",
+    [(errno.EAGAIN, 0.145, 0.15), (errno.EWOULDBLOCK, 1.0, 0.25), (errno.EACCES, 1.0, 0.0)],
+    ids=["recall-clears", "recall-times-out", "permanent-error"],
+)
+def test_reader_retries_only_transient_handoff_opens(make_handoff, tmp_path, monkeypatch, error, ready_at, elapsed):
+    handoff = make_handoff(complete=True)
+    module.write_terminal_handoff(tmp_path, handoff, launch_generation=_GENERATION)
+    clock = ManualClock(now=0)
+    clock.sleep = clock.advance
+    open_file = os.open
+    directory_fds = []
+
+    def open_with_recall(filename, flags, *args, **kwargs):
+        if filename == _HANDOFF_FILE:
+            assert flags & os.O_NONBLOCK
+            assert flags & os.O_NOFOLLOW
+            directory_fds.append(kwargs["dir_fd"])
+            assert len(directory_fds) < 100, "handoff retries did not stop"
+            if clock.monotonic() < ready_at:
+                raise OSError(error, "simulated handoff open failure")
+        return open_file(filename, flags, *args, **kwargs)
+
+    monkeypatch.setattr(module, "time", clock, raising=False)
+    monkeypatch.setattr(os, "open", open_with_recall)
+    expected = {**handoff, "launch_generation": _GENERATION} if ready_at <= elapsed else None
+    assert module.read_terminal_handoff(tmp_path, expected_generation=_GENERATION) == expected
+    assert clock.monotonic() == pytest.approx(elapsed)
+    assert len(set(directory_fds)) == 1
+    with pytest.raises(OSError) as exc:
+        os.fstat(directory_fds[0])
+    assert exc.value.errno == errno.EBADF
 
 
 def test_writer_rejects_run_directory_symlink_without_outside_writes(make_handoff, tmp_path):
@@ -95,6 +135,7 @@ def test_final_file_symlink_is_replaced_not_followed(make_handoff, tmp_path, mon
 @pytest.mark.skipif(not module._SECURE_HANDOFF_WRITE_DIR_FD, reason="requires directory-relative safe writes")
 def test_open_directory_cannot_be_redirected_to_outside_after_check(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     sentinel = outside / _HANDOFF_FILE
@@ -118,6 +159,7 @@ def test_open_directory_cannot_be_redirected_to_outside_after_check(make_handoff
 
 def test_replace_failure_preserves_previous_file_and_cleans_temporary_file(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     path = module.write_terminal_handoff(run, make_handoff(), launch_generation=_GENERATION)
     old = path.read_bytes()
 
@@ -134,6 +176,7 @@ def test_replace_failure_preserves_previous_file_and_cleans_temporary_file(make_
 @pytest.mark.skipif(not module._SECURE_HANDOFF_WRITE_DIR_FD, reason="requires directory-relative safe writes")
 def test_temporary_name_collisions_are_bounded_and_do_not_overwrite_existing_file(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     path = module.write_terminal_handoff(run, make_handoff(), launch_generation=_GENERATION)
     collision = path.parent / ".terminal-existing.tmp"
     collision.write_bytes(b"keep existing file")
@@ -150,6 +193,7 @@ def test_temporary_name_collisions_are_bounded_and_do_not_overwrite_existing_fil
 @pytest.mark.skipif(not module._SECURE_HANDOFF_WRITE_DIR_FD, reason="requires directory-relative safe writes")
 def test_fdopen_failure_closes_descriptors_and_cleans_temporary_file(make_handoff, tmp_path, monkeypatch):
     run = tmp_path / "run"
+    run.mkdir()
     path = module.write_terminal_handoff(run, make_handoff(), launch_generation=_GENERATION)
     descriptors = []
     original_open = os.open

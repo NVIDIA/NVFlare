@@ -14,16 +14,20 @@
 
 """Pythia dossier-completion task and aggregate local auditor (synthetic data only)."""
 
+import argparse
 import hashlib
 import json
+import math
 import os
 import resource
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 import torch
+from dossier_data import SEED, SITES, make_cohorts  # noqa: F401
 
 from nvflare.app_opt.pt.memorization_auditor import PTMemorizationAuditor
 from nvflare.app_opt.pt.reference_scorer import FrozenReferenceScorer
@@ -31,15 +35,36 @@ from nvflare.app_opt.pt.trap_loss import causal_token_log_probs
 
 MODEL_ID = "EleutherAI/pythia-70m-deduped"
 REVISION = "e93a9faa9c77e5d09219f6c868bfc7a1bd65593c"
-MAX_LENGTH = 128
-BATCH_SIZE = 2
-LOCAL_STEPS = 8
-ROUNDS = 2
-SITES = ("site-1", "site-2")
-SCORING_ID = "completion-only/shifted-labels/fp32/eager/max128/v1"
+MAX_LENGTH = 512
+BATCH_SIZE = 16
+ROUNDS = 40
+DEFAULT_ROUNDS = 10
+AUDIT_FREQUENCY = 5
+SCORING_ID = "completion-only/shifted-labels/fp32/eager/max512/mixed-dossier/v2"
 
 
-def configure(seed=17):
+def trap_weight(value):
+    """Parse a CLI penalty weight without limiting exploration to the measured values."""
+    try:
+        weight = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("TRAP weight must be finite and nonnegative") from error
+    if not math.isfinite(weight) or weight < 0:
+        raise argparse.ArgumentTypeError("TRAP weight must be finite and nonnegative")
+    return weight
+
+
+def variant_name(weight):
+    """Preserve the default pair's paths and give other weights distinct directory names."""
+    weight = trap_weight(weight)
+    if weight == 0:
+        return "without-trap"
+    if weight == 4:
+        return "with-trap"
+    return "trap-" + str(weight).removesuffix(".0").replace(".", "p")
+
+
+def configure(seed=SEED):
     if os.environ.get("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE") == "1":
         raise RuntimeError("Set TORCH_ALLOW_TF32_CUBLAS_OVERRIDE=0 before starting this fp32 example")
     torch.manual_seed(seed)
@@ -58,28 +83,6 @@ def sha256(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def records(group, count):
-    result = []
-    for i in range(count):
-        identity = f"{group}-{i:03d}"
-        code = hashlib.sha256(identity.encode()).hexdigest()[:8]
-        display_id = hashlib.sha256(f"display:{identity}".encode()).hexdigest()[:8]
-        result.append({"id": identity, "prompt": f"Fictional dossier {display_id}. Access code:", "answer": f" {code}"})
-    return result
-
-
-def make_cohorts():
-    data = {"reference": records("public", 32), "validation": records("validation", 16)}
-    for site in SITES:
-        train = records(site, 16)
-        data[site] = {"train": train, "members": train[:8], "nonmembers": records(f"{site}-heldout", 8)}
-    data["final"] = {
-        "members": [row for site in SITES for row in data[site]["train"][8:]],
-        "nonmembers": records("final-heldout", 16),
-    }
-    return data
 
 
 def batch(tokenizer, rows, device):
@@ -121,7 +124,10 @@ class CausalLM(torch.nn.Module):
 
 
 def load_state(module, path):
+    """Load prepared weights or the standard persistor's model envelope."""
     state = torch.load(path, map_location="cpu", weights_only=True)
+    if "model" in state:
+        state = state["model"]
     module.load_state_dict(state, strict=True)
     return module
 
@@ -164,10 +170,14 @@ def measurement(result, device):
 
 
 class DossierAuditor(PTMemorizationAuditor):
-    def __init__(self, assets_dir, device="cuda:0", max_seconds=120.0, cohort=None):
+    def __init__(self, assets_dir, device="cuda:0", max_seconds=300.0, cohort=None, save_evidence=False):
         super().__init__(device=device, max_seconds=max_seconds)
         self.assets_dir = assets_dir
+        self.save_evidence = save_evidence
+        self._evaluations = []
         self.cohort = cohort
+        self._audit_assets = None
+        self.active_cohort = cohort
 
     def build_model(self):
         return CausalLM(self.assets_dir)
@@ -175,10 +185,28 @@ class DossierAuditor(PTMemorizationAuditor):
     def audit(self, model, baseline, fl_ctx):
         self.active_cohort = self.cohort or fl_ctx.get_identity_name()
         resources = {}
+        self._evaluations = []
         self._audit_assets = None
         try:
             with measurement(resources, self.device):
                 report = super().audit(model, baseline, fl_ctx)
+            if self.save_evidence:
+                # Match the default reporter directory at the executing site, not
+                # the exporter's filesystem. Evidence paths are report-relative.
+                run_dir = fl_ctx.get_engine().get_workspace().get_run_dir(fl_ctx.get_job_id())
+                report_dir = Path(run_dir) / "memorization_audits"
+                report_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                directory = report_dir / "evidence"
+                directory.mkdir(exist_ok=True, mode=0o700)
+                fd, name = tempfile.mkstemp(dir=directory, suffix=".json")
+                path = Path(name)
+                try:
+                    with os.fdopen(fd, "w") as stream:
+                        json.dump(self._evaluations, stream, indent=2, sort_keys=True, allow_nan=False)
+                    report.update(evidence_path=f"evidence/{path.name}", evidence_sha256=sha256(path))
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
             report["resources"] = resources
             return report
         finally:
@@ -212,7 +240,7 @@ class DossierAuditor(PTMemorizationAuditor):
                 total_loss -= target[mask].sum().item()
                 correct += ((output[:, :-1].argmax(-1) == tokens["labels"][:, 1:]) & mask).sum().item()
                 count += mask.sum().item()
-        return {
+        result = {
             "scores": scores,
             "metrics": {
                 "completion_ce": total_loss / count,
@@ -220,3 +248,5 @@ class DossierAuditor(PTMemorizationAuditor):
                 "completion_tokens": count,
             },
         }
+        self._evaluations.append(result)
+        return result

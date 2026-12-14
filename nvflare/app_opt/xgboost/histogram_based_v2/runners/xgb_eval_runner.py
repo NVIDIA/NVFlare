@@ -48,7 +48,6 @@ class XGBEvalRunner(AppRunner, FLComponent):
         self.data_loader_id = data_loader_id
         self.train_workspace_path = train_workspace_path
         self.logger = get_obj_logger(self)
-        self.fl_ctx = None
 
         self._client_name = None
         self._rank = None
@@ -59,7 +58,6 @@ class XGBEvalRunner(AppRunner, FLComponent):
         self._stopped = False
 
     def initialize(self, fl_ctx: FLContext):
-        self.fl_ctx = fl_ctx
         engine = fl_ctx.get_engine()
         self._data_loader = engine.get_component(self.data_loader_id)
         if not isinstance(self._data_loader, XGBDataLoader):

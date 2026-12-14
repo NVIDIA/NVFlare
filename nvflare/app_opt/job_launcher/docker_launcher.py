@@ -108,7 +108,9 @@ class DockerStatus:
 
 
 TERMINAL_STATUSES = {DockerStatus.EXITED, DockerStatus.DEAD}
+_LIVE_STATUSES = {DockerStatus.CREATED, DockerStatus.RESTARTING, DockerStatus.RUNNING, DockerStatus.PAUSED}
 _CONTAINER_REMOVAL_TIMEOUT = 30
+_COMPLETION_OBSERVATION_TIMEOUT = 60.0
 # Docker tmpfs mounts are commonly owned by root; use sticky world-writable mode so the
 # non-root job-container user can initialize ephemeral top-level workspace directories.
 _WORKSPACE_TMPFS_MODE = 0o1777
@@ -290,6 +292,7 @@ class DockerJobHandle(JobHandleSpec):
         self._removal_watcher = None
         self._terminating = False
         self._exit_confirmed = False
+        self._last_observed_live = False
         if watch_exit and container is not None:
             self._start_exit_watcher(container)
 
@@ -386,8 +389,11 @@ class DockerJobHandle(JobHandleSpec):
         Returns None if not found or on API error. NotFound sets terminal_state only
         when no exit watcher can still provide the container's final exit code.
         """
+        self._last_observed_live = False
         try:
-            return self._lookup_container()
+            container = self._lookup_container()
+            self._last_observed_live = container is not None and container.status in _LIVE_STATUSES
+            return container
         except docker.errors.NotFound:
             self.logger.info(f"container {self.container_name} not found")
             if self._exit_watcher is None or self._exit_watch_done.is_set():
@@ -414,6 +420,9 @@ class DockerJobHandle(JobHandleSpec):
 
     def can_restart(self):
         return self._exit_confirmed and not self._is_terminating()
+
+    def last_observation_is_live(self) -> bool:
+        return self._last_observed_live and not self._terminating and self.terminal_state is None
 
     def _wait_for_removal(self, container, conflict):
         """Bound removal observation and require Docker to confirm absence."""
@@ -498,22 +507,32 @@ class DockerJobHandle(JobHandleSpec):
         return JobReturnCode.UNKNOWN
 
     def wait(self):
-        """Block until the container reaches a terminal state."""
+        """Observe completion, yielding to parent reconciliation during uncertainty.
+
+        Each attempt is bounded by the observation window plus an in-flight
+        Docker request's configured timeout. Healthy execution renews the window.
+        """
+        deadline = time.monotonic() + _COMPLETION_OBSERVATION_TIMEOUT
         while True:
             if self._get_terminal_state() is not None:
                 return
-            if self._exit_watcher is not None and not self._exit_watch_done.is_set():
-                self._exit_watch_done.wait(timeout=1)
-                continue
             container = self._get_container()
-            if container is None:
-                time.sleep(1)
-                continue
-            if container.status in TERMINAL_STATUSES:
+            if self._get_terminal_state() is not None:
+                return
+            if container is not None and container.status in TERMINAL_STATUSES:
                 self._set_terminal_state(self._resolve_terminal_return_code(container))
                 self._remove_container()
                 return
-            time.sleep(1)
+            if container is not None and container.status in _LIVE_STATUSES and not self._is_terminating():
+                deadline = time.monotonic() + _COMPLETION_OBSERVATION_TIMEOUT
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"Docker job {self.container_name}: completion unconfirmed; retaining ownership")
+            interval = min(1.0, remaining)
+            if self._exit_watcher is not None and not self._exit_watch_done.is_set():
+                self._exit_watch_done.wait(timeout=interval)
+            else:
+                time.sleep(interval)
 
     def terminate(self):
         """Stop and remove the container; retain ownership until its exit is confirmed."""
