@@ -57,7 +57,8 @@ class FileFacts:
     supporting: list[FactRecord] = field(default_factory=list)
     unresolved: list[FactRecord] = field(default_factory=list)
     local_imports: list[LocalImport] = field(default_factory=list)
-    imported_calls: set[str] = field(default_factory=set)
+    imported_uses: set[str] = field(default_factory=set)
+    reexports: dict[str, set[str]] = field(default_factory=dict)
     unused_trainer_writes: dict[str, set[str]] = field(default_factory=dict)
     nvflare_import: bool = False
     client_calls: list[tuple[str, int]] = field(default_factory=list)

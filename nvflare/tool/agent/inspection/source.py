@@ -354,6 +354,19 @@ def _analyze_body(
                 if expression is not None:
                     contains_yield |= _record_expression_calls(expression, bindings, facts, bound_names)
         elif isinstance(statement, (ast.If, ast.While)):
+            runtime_branch = _type_checking_runtime_branch(statement, bindings)
+            if runtime_branch is not None:
+                branch_yield, branch_names = _analyze_body(
+                    runtime_branch,
+                    bindings,
+                    facts,
+                    function_depth=function_depth,
+                    module_bindings=module_bindings,
+                    conditional_imports=conditional_imports,
+                )
+                contains_yield |= branch_yield
+                bound_names.update(branch_names)
+                continue
             kills: set[str] = set()
             contains_yield |= _record_expression_calls(statement.test, bindings, facts, kills)
             for branch in (statement.body, statement.orelse):
@@ -494,6 +507,17 @@ def _analyze_body(
     return contains_yield, bound_names
 
 
+def _type_checking_runtime_branch(statement: ast.If | ast.While, bindings: Bindings) -> list[ast.stmt] | None:
+    if not isinstance(statement, ast.If):
+        return None
+    test = statement.test
+    negated = isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
+    guard = test.operand if negated else test
+    if _resolve_expr(guard, bindings) in {"typing.TYPE_CHECKING", "typing_extensions.TYPE_CHECKING"}:
+        return statement.body if negated else statement.orelse
+    return None
+
+
 def _analyze_direct_method(
     method: ast.FunctionDef | ast.AsyncFunctionDef, module_bindings: Bindings, facts: FileFacts
 ) -> None:
@@ -536,6 +560,11 @@ def _record_expression_calls(
     contains_yield = isinstance(expression, (ast.Yield, ast.YieldFrom))
     if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
         _record_absolute_path(expression.value, expression.lineno, bindings)
+    elif isinstance(expression, (ast.Name, ast.Attribute)) and isinstance(expression.ctx, ast.Load):
+        # A helper read into an alias or passed to a callback may be invoked.
+        canonical = _resolve_expr(expression, bindings)
+        if canonical and "." in canonical:
+            facts.imported_uses.add(canonical)
     for child in ast.iter_child_nodes(expression):
         if isinstance(child, ast.expr):
             contains_yield |= _record_expression_calls(child, bindings, facts, bound_names)
@@ -562,7 +591,12 @@ def _record_unsupported_expression_calls(expression: ast.expr, bindings: Binding
 
 
 def _record_import(
-    node: ast.Import | ast.ImportFrom, bindings: Bindings, facts: FileFacts, *, uncertain: bool = False
+    node: ast.Import | ast.ImportFrom,
+    bindings: Bindings,
+    facts: FileFacts,
+    *,
+    uncertain: bool = False,
+    reexport: bool = True,
 ) -> None:
     if isinstance(node, ast.Import):
         for alias in node.names:
@@ -590,6 +624,8 @@ def _record_import(
         # A from-import captures the attribute as it exists at this point.
         if not bindings.trainer_writes(canonical):
             bindings.symbols[local] = canonical
+            if reexport and bindings.function_line is None:
+                facts.reexports.setdefault(local, set()).add(canonical)
             if _trainer_framework(canonical):
                 bindings.trainer_lookups[local] = TrainerLookup(canonical, _capture_position(node, bindings))
         _remember_client_name(local, canonical, bindings)
@@ -656,7 +692,7 @@ def _record_call(call: ast.Call, bindings: Bindings, facts: FileFacts) -> None:
     _record_integration_call(call, bindings, facts)
     canonical = _resolve_expr(call.func, bindings)
     if canonical and "." in canonical:
-        facts.imported_calls.add(canonical)
+        facts.imported_uses.add(canonical)
     if canonical in HF_CONFIGS:
         bindings.hf_config_constructed = True
     if not isinstance(call.func, ast.Attribute):
@@ -836,7 +872,7 @@ def _record_class_body_facts(statement: ast.stmt, bindings: Bindings, facts: Fil
         if not isinstance(statement, ast.ClassDef) and isinstance(node, EXCLUDED_EXPRESSION_SCOPES):
             ambiguous_client_scope = True
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            _record_import(node, bindings, facts)
+            _record_import(node, bindings, facts, reexport=False)
             if node is not statement:
                 rebound_names.update(_import_names(node))
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
