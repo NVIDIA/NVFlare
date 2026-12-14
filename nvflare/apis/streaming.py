@@ -24,6 +24,7 @@ class StreamContextKey:
     TOPIC = "__topic__"
     RC = "__RC__"
     END_STREAM = "__end_stream__"
+    PREPARE_RESULT = "__prepare_result__"
 
 
 class ObjectProducer(ABC):

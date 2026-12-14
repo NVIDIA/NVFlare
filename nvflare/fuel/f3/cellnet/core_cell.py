@@ -52,6 +52,7 @@ from nvflare.fuel.f3.endpoint import Endpoint, EndpointMonitor, EndpointState
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.mpm import MainProcessMonitor
 from nvflare.fuel.f3.stats_pool import StatsPoolManager
+from nvflare.fuel.utils.admin_name_utils import is_valid_admin_client_name
 from nvflare.fuel.utils.fobs import FOBSContextKey
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.security.logging import secure_format_exception, secure_format_traceback
@@ -1180,6 +1181,13 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                 err = ReturnCode.MSG_TOO_BIG
             else:
                 direct_cell = self.ALL_CELLS.get(to_endpoint.name)
+                target_peer = message.get_prop(MessagePropKey.TARGET_ADMIN_PEER)
+                if (
+                    direct_cell
+                    and target_peer is not None
+                    and target_peer is not direct_cell.communicator.local_endpoint
+                ):
+                    return ReturnCode.TARGET_UNREACHABLE
                 msg_size_mbs = self._msg_size_mbs(message)
                 if direct_cell:
                     # create a thread and fire the cell's process_message!
@@ -1198,7 +1206,7 @@ class CoreCell(MessageReceiver, EndpointMonitor):
 
     def _send_direct_message(self, target_cell, message):
         target_cell.process_message(
-            endpoint=Endpoint(self.my_info.fqcn), connection=None, app_id=self.APP_ID, message=message
+            endpoint=self.communicator.local_endpoint, connection=None, app_id=self.APP_ID, message=message
         )
 
     def _send_target_messages(
@@ -1232,6 +1240,9 @@ class CoreCell(MessageReceiver, EndpointMonitor):
         for t, ep in reachable_targets.items():
             tm = target_msgs[t]
             req = Message(headers=copy.copy(tm.message.headers), payload=tm.message.payload)
+            target_peer = tm.message.get_prop(MessagePropKey.TARGET_ADMIN_PEER)
+            if target_peer is not None:
+                req.set_prop(MessagePropKey.TARGET_ADMIN_PEER, target_peer)
 
             req.add_headers(
                 {
@@ -1869,6 +1880,13 @@ class CoreCell(MessageReceiver, EndpointMonitor):
 
         self.logger.debug(f"{self.my_info.fqcn}: received message: {message.headers}")
         message.set_prop(MessagePropKey.ENDPOINT, endpoint)
+        # Cell properties are local to the receiver. Admin clients connect directly
+        # to the server, so a relay or different client cannot assert their origin.
+        origin = message.get_header(MessageHeaderKey.ORIGIN)
+        admin_peer = None
+        if self.my_info.fqcn == FQCN.ROOT_SERVER and endpoint.name == origin and is_valid_admin_client_name(origin):
+            admin_peer = connection if connection is not None else endpoint
+        message.set_prop(MessagePropKey.ADMIN_PEER, admin_peer)
 
         if connection:
             conn_props = connection.get_conn_properties()
@@ -1935,6 +1953,8 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                         MessageHeaderKey.RETURN_REASON: ReturnReason.INTERCEPT,
                     }
                 )
+                if admin_peer is not None:
+                    reply.set_prop(MessagePropKey.TARGET_ADMIN_PEER, admin_peer)
                 self._send_reply(reply, endpoint)
                 self.logger.debug(f"{self.my_info.fqcn}: returned intercepted message")
                 return
@@ -2040,6 +2060,8 @@ class CoreCell(MessageReceiver, EndpointMonitor):
                     if r:
                         reply = r
                         break
+            if admin_peer is not None:
+                reply.set_prop(MessagePropKey.TARGET_ADMIN_PEER, admin_peer)
             self._send_reply(reply, endpoint)
         else:
             # the message is either a reply or a return for a previous request: handle replies

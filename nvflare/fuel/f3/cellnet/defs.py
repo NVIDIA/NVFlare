@@ -63,6 +63,8 @@ class ReturnReason:
 class MessagePropKey:
 
     ENDPOINT = CELLNET_PREFIX + "endpoint"
+    ADMIN_PEER = CELLNET_PREFIX + "admin_peer"
+    TARGET_ADMIN_PEER = CELLNET_PREFIX + "target_admin_peer"
     COMMON_NAME = CELLNET_PREFIX + "common_name"
     FUTURES = CELLNET_PREFIX + "futures"
 

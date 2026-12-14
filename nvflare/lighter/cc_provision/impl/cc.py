@@ -27,6 +27,18 @@ from ..cc_constants import CC_AUTHORIZERS_KEY, CCConfigKey, CCConfigValue, CCIss
 from .azure import AzureSimpleBuilder
 from .onprem_cvm import OnPremCVMBuilder
 
+AZURE_CVM_AUTHORIZER_PATH = "nvflare.app_opt.confidential_computing.az_cvm_authorizer.AZCVMAuthorizer"
+
+# Built-in verifier namespaces can be checked without loading site-only
+# libraries or configuration files into the provisioning environment.
+_BUILTIN_VERIFIER_NAMESPACES = {
+    "nvflare.app_opt.confidential_computing.aci_authorizer.ACIAuthorizer": "x-az-aci",
+    "nvflare.app_opt.confidential_computing.gpu_authorizer.GPUAuthorizer": "x-nv-gpu",
+    "nvflare.app_opt.confidential_computing.mock_authorizer.MockAuthorizer": "x-mock",
+    "nvflare.app_opt.confidential_computing.snp_authorizer.SNPAuthorizer": "x-snp",
+    "nvflare.app_opt.confidential_computing.tdx_authorizer.TDXAuthorizer": "x-tdx",
+}
+
 CC_MGR_PATH = "nvflare.app_opt.confidential_computing.cc_manager.CCManager"
 
 
@@ -95,6 +107,7 @@ class CCBuilder(Builder):
                     "id": issuer.get(CCIssuerConfig.ID),
                     "path": issuer.get(CCIssuerConfig.PATH),
                     "args": issuer.get(CCIssuerConfig.ARGS, {}),
+                    CCIssuerConfig.NAMESPACE: issuer.get(CCIssuerConfig.NAMESPACE),
                 }
             )
         ctx[CC_AUTHORIZERS_KEY] = authorizers
@@ -121,6 +134,55 @@ class CCBuilder(Builder):
                     self._create_builder_for_env(cc_config)
                 except Exception as e:
                     print(f"CC is not enabled for {participant.name}: {e}")
+
+        configured = {}
+        for authorizer in ctx.get(CC_AUTHORIZERS_KEY, []):
+            issuer_id = authorizer["id"]
+            existing = configured.setdefault(issuer_id, authorizer)
+            if existing != authorizer and AZURE_CVM_AUTHORIZER_PATH in (existing["path"], authorizer["path"]):
+                raise ValueError(f"Conflicting Azure CVM verifier configuration for issuer {issuer_id}")
+
+        azure_namespaces = {}
+        for issuer_id, authorizer in configured.items():
+            if authorizer["path"] != AZURE_CVM_AUTHORIZER_PATH:
+                continue
+
+            from nvflare.app_opt.confidential_computing.az_cvm_authorizer import (
+                AZ_CVM_NAMESPACE,
+                validate_expected_host_data,
+            )
+
+            args = authorizer["args"]
+            validate_expected_host_data(args.get("expected_host_data"))
+            namespace = args.get("namespace", AZ_CVM_NAMESPACE)
+            if not isinstance(namespace, str) or not namespace:
+                raise ValueError("Azure CVM verifier namespace must be a non-empty string")
+            if namespace in azure_namespaces:
+                existing_id = azure_namespaces[namespace]
+                raise ValueError(
+                    f"Duplicate Azure CVM verifier namespace {namespace!r} for issuers {existing_id!r} and {issuer_id!r}"
+                )
+            azure_namespaces[namespace] = issuer_id
+
+        if azure_namespaces:
+            for issuer_id, authorizer in configured.items():
+                path = authorizer["path"]
+                if path == AZURE_CVM_AUTHORIZER_PATH:
+                    continue
+                namespace = _BUILTIN_VERIFIER_NAMESPACES.get(path)
+                if namespace is None:
+                    # Custom site components can declare their namespace without
+                    # loading site-local files or running constructors here.
+                    namespace = authorizer.get(CCIssuerConfig.NAMESPACE)
+                if namespace is None:
+                    continue  # runtime still validates undeclared namespaces
+                if not isinstance(namespace, str) or not namespace:
+                    raise ValueError(f"Verifier {issuer_id!r} namespace must be a non-empty string")
+                if namespace in azure_namespaces:
+                    azure_id = azure_namespaces[namespace]
+                    raise ValueError(
+                        f"Duplicate Azure CVM verifier namespace {namespace!r} for issuers {azure_id!r} and {issuer_id!r}"
+                    )
 
         # Initialize each builder type once
         for builder in self._cc_builders.values():
@@ -162,6 +224,18 @@ class CCBuilder(Builder):
             e.name if e.type != "server" else "server" for e in self._cc_enabled_sites
         ]
         cc_mgr_args[CCManagerArgs.CC_VERIFIER_IDS] = list(cc_verifier_ids)
+        required_site_verifier_ids = {}
+        for peer in self._cc_enabled_sites:
+            azure_issuer_ids = [
+                issuer[CCIssuerConfig.ID]
+                for issuer in peer.get_prop(PropKey.CC_ISSUERS, [])
+                if issuer.get(CCIssuerConfig.PATH) == AZURE_CVM_AUTHORIZER_PATH
+            ]
+            if azure_issuer_ids:
+                site_name = "server" if peer.type == "server" else peer.name
+                required_site_verifier_ids[site_name] = azure_issuer_ids
+        if required_site_verifier_ids:
+            cc_mgr_args["required_site_verifier_ids"] = required_site_verifier_ids
 
         component = {
             "id": self._cc_mgr_id,
