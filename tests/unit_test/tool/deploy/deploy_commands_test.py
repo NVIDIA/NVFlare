@@ -1232,7 +1232,7 @@ def test_prepare_and_stage_k8s_client_with_tls_secret(tmp_path, monkeypatch):
     for filename in ("client.crt", "client.key"):
         (kit / "startup" / filename).unlink()
     output = tmp_path / "prepared"
-    parent = {"docker_image": "flare:test", "client_tls_secret": "site-1-tls"}
+    parent = {"docker_image": "flare:test", "tls_secret": "site-1-tls"}
     _run_prepare(kit, output, {"runtime": "k8s", "parent": parent})
     calls = _capture_kubectl(monkeypatch)
     stage_k8_deployment(_stage_k8_args(output))
@@ -1265,7 +1265,7 @@ def test_prepare_requires_client_identity_from_one_source(tmp_path, capsys, miss
         (kit / "startup" / filename).unlink()
     parent = {"docker_image": "flare:test"}
     if use_secret:
-        parent["client_tls_secret"] = "site-1-tls"
+        parent["tls_secret"] = "site-1-tls"
     with pytest.raises(SystemExit):
         _run_prepare(kit, tmp_path / "prepared", {"runtime": "k8s", "parent": parent})
     assert expected in capsys.readouterr().err
@@ -1281,7 +1281,7 @@ def test_prepare_rejects_client_paths_that_bypass_tls_secret(tmp_path, capsys):
     (startup / "client.crt").rename(startup / "site.crt")
     (startup / "client.key").rename(startup / "site.key")
 
-    parent = {"docker_image": "flare:test", "client_tls_secret": "site-1-tls"}
+    parent = {"docker_image": "flare:test", "tls_secret": "site-1-tls"}
     with pytest.raises(SystemExit):
         _run_prepare(kit, tmp_path / "prepared", {"runtime": "k8s", "parent": parent})
     assert "fed_client.json" in capsys.readouterr().err

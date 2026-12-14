@@ -277,7 +277,7 @@ Example ``k8s.yaml``:
 
 .. note::
 
-   ``parent.client_tls_secret`` applies only to client kits. Server kits accept
+   ``parent.tls_secret`` applies only to client kits. Server kits accept
    and ignore it, so both kits can use the same ``k8s.yaml``. Use a client image
    that supports the generated ``org_from_cert=true`` argument. With the default
    mTLS settings, the certificate must allow both ``clientAuth`` and ``serverAuth``
@@ -308,7 +308,7 @@ The runtime config controls site-level Kubernetes settings:
   ends of SP/SJ and CP/CJ links. ``clear`` is an explicit insecure opt-out that
   emits ``tcp://`` links without certificate authentication; use it only on a
   trusted, isolated network when compatibility requires clear transport.
-* ``parent.client_tls_secret: site-1-tls`` makes a client
+* ``parent.tls_secret: site-1-tls`` makes a client
   take its certificate and key from a TLS Secret in the release namespace.
   Prepare a kit with ``rootCA.pem`` and omit ``client.crt`` and ``client.key``.
   Run ``nvflare deploy k8s stage`` with a distinct startup Secret name.

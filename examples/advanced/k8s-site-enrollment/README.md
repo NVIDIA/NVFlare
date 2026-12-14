@@ -72,7 +72,7 @@ kubectl wait --for=condition=Ready clusterissuer/nvflare-site-enrollment-demo --
 
 Provision with the public root, then install the server and admin
 credentials. Both kits use [k8s.yaml](k8s.yaml). The server ignores
-`parent.client_tls_secret: site-1-tls`. For the site, the Secret name must
+`parent.tls_secret: site-1-tls`. For the site, the Secret name must
 match `spec.secretName` in [site-certificate.yaml](site-certificate.yaml).
 You can prepare the site kit before the certificate exists. The last command
 adds the certificate request to the generated site chart.

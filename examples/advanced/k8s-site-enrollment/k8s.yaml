@@ -5,4 +5,4 @@ parent:
   workspace_pvc: nvflare-server-workspace
   resources:
     requests: {cpu: 250m, memory: 512Mi}
-  client_tls_secret: site-1-tls
+  tls_secret: site-1-tls
