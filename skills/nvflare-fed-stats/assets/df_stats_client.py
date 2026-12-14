@@ -3,7 +3,7 @@
 
 """Template for a tabular federated statistics client.
 
-When deployed in a FedStatsRecipe job, this component reads the site's local
+When a site runs it inside a FedStatsRecipe job, this component reads the site's local
 CSV and supplies the DataFrame for the recipe's statistics workflow.
 
 Adapt this template when generating the client:

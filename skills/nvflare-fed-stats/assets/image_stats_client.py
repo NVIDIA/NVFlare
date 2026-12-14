@@ -3,7 +3,7 @@
 
 """Template for an image-intensity federated statistics client.
 
-When deployed in a FedStatsRecipe job, this component reads the site's local
+When a site runs it inside a FedStatsRecipe job, this component reads the site's local
 images and supplies per-site counts and intensity histograms for aggregation.
 
 Adapt this template when generating the client:
