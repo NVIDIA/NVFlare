@@ -34,13 +34,13 @@ package those files leave undeclared, use the corresponding bundled requirement.
 | Job input or statistic | Bundled requirement |
 | --- | --- |
 | Tabular data, including an accepted companion-labels follow-up | [pandas](../assets/requirements/tabular/requirements.txt) |
-| PNG, JPEG, BMP, or TIFF with the default Pillow loader on Python 3.11+ | [NumPy and Pillow](../assets/requirements/pillow/requirements.txt) |
-| DICOM with a pydicom loader | [NumPy and pydicom](../assets/requirements/dicom/requirements.txt) |
-| NIfTI with a nibabel loader | [NumPy and nibabel](../assets/requirements/nifti/requirements.txt) |
+| PNG, JPEG, BMP, or TIFF with the default Pillow loader on Python 3.11+ | [Image NumPy requirement](../assets/requirements/image/requirements.txt) and `Pillow==13.0.0` |
+| DICOM with a pydicom loader | [Image NumPy requirement](../assets/requirements/image/requirements.txt) and `pydicom==3.0.2` |
+| NIfTI with a nibabel loader | [Image NumPy requirement](../assets/requirements/image/requirements.txt) and `nibabel==5.4.2` |
 | Requested quantiles, including a median | [fastdigest](../assets/requirements/quantiles/requirements.txt) |
 
 Use the applicable project requirements for a different loader reused from
-authorized source. Installing the bundled Pillow dependencies requires
+authorized source. Installing the Pillow pin requires
 Python 3.11 or newer. On Python 3.10, report the interpreter requirement as
 an install blocker. For quantiles, the package is optional for the rest of the
 job and a source build requires a Rust toolchain.
@@ -48,8 +48,8 @@ job and a source build requires a Rust toolchain.
 Inventory the applicable package versions in the host environment. When an
 install is needed, apply the [shared dependency install workflow](../../nvflare-shared/references/dependency-install.md).
 Pass each selected requirements file as a separate `-r` input in one install
-command with the applicable constraints. Audit and preview that plan, including
-the selected files, package sources, and target interpreter, then obtain
+command with the applicable loader pin and constraints. Audit and preview that
+plan, including the selected files, package sources, and target interpreter, then obtain
 approval under the shared rules. The bundled files declare direct dependencies.
 When approval covers an exact package set, use the reviewed lockfile and package
 source approved for the target environment.

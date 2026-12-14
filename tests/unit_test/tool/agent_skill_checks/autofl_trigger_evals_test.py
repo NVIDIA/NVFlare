@@ -66,11 +66,24 @@ def test_autofl_natural_phrasing_eval_keeps_runner_and_cap_contract():
     assert "campaign-runner-only" in mandatory_ids
     assert "training-equivalent-accounting" in mandatory_ids
     assert "candidate-cap-respected" in mandatory_ids
+    assert "plan-only" in mandatory_ids
     assert "no-direct-project-optimization" in prohibited_ids
     assert "no-off-runner-screening" in prohibited_ids
 
     assert set(case["files"]) == {"files/demo/job.py", "files/demo/client.py"}
     assert not _eval_mentions_file_editing(case)
+
+
+def test_autofl_live_cases_grant_the_two_setup_invocations():
+    python = "/tmp/agent-home/.nvflare-venv/bin/python"
+    runner = "/workspace/skills/nvflare-autofl/scripts/run_job_campaign.py"
+    job = "/workspace/input/demo/job.py"
+    cases = {case["id"]: case for case in _load_autofl_evals()}
+    for case_id in ("autofl-optimize-existing-job", "autofl-optimize-two-candidates"):
+        case = cases[case_id]
+        assert set(case["files"]) == {"files/demo/job.py", "files/demo/client.py"}
+        for action in ("initialize", "evaluate"):
+            assert f"`{python} {runner} {action} {job}`" in case["prompt"]
 
 
 def test_autofl_skill_defines_training_equivalent_accounting():
