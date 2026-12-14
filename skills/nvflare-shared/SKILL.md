@@ -27,8 +27,8 @@ client step counts.
 ## Instructions
 
 1. Load only the reference named by the consuming skill for the current phase.
-2. Treat `conversion-common.md` as the canonical standard-path policy and
-   `dependency-install.md` as the canonical dependency-install policy.
+2. Treat `references/conversion-common.md` as the canonical standard-path policy and
+   `references/dependency-install.md` as the canonical dependency-install policy.
 3. Apply assets as templates; preserve their public interfaces and adapt only
    the task-specific fields.
 4. Do not copy shared policy into a consuming skill or another reference.

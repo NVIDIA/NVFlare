@@ -61,7 +61,7 @@ Use `run_script()` only during the validation phase after loading `references/hu
    Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the
-   data-location or partitioning contracts, which `conversion-common.md` owns.
+   data-location or partitioning contracts, which `../nvflare-shared/references/conversion-common.md` owns.
    Load `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
 2. Inspect before editing. Select the host CLI in `references/huggingface-detection.md`, then run
