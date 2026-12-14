@@ -725,11 +725,68 @@ sub_start_sh: |
 
   copy_server_stderr() {
     trap '' PIPE INT TERM
-    exec tee -a "$stderr_log" >&2
+    exec python3 -c '
+  import os
+  import queue
+  import sys
+  import threading
+
+  console = queue.Queue(maxsize=16)
+
+  def write_all(fd, data):
+      data = memoryview(data)
+      while data:
+          data = data[os.write(fd, data):]
+
+  def forward():
+      try:
+          for chunk in iter(console.get, None):
+              write_all(1, chunk)
+      except OSError:
+          pass
+
+  def enqueue(chunk):
+      try:
+          console.put_nowait(chunk)
+      except queue.Full:
+          pass
+
+  writer = threading.Thread(target=forward, daemon=True)
+  writer.start()
+  path = sys.argv[1]
+  try:
+      log = os.open(path, os.O_WRONLY | os.O_APPEND)
+  except OSError as error:
+      enqueue(f"Cannot capture server stderr: {error}\n".encode())
+      log = None
+
+  while chunk := os.read(0, 65536):
+      if log is not None:
+          try:
+              write_all(log, chunk)
+          except OSError as error:
+              os.close(log)
+              log = None
+              enqueue(f"Cannot capture server stderr: {error}\n".encode())
+      enqueue(chunk)
+
+  if log is not None:
+      os.close(log)
+  try:
+      console.put(None, timeout=0.5)
+  except queue.Full:
+      pass
+  writer.join(timeout=0.5)
+  ' "$stderr_log" >&2
   }
 
   start_python() {
-    exec python3 -u -m nvflare.private.fed.app.{~~type~~}.{~~app_name~~} -m "$WORKSPACE" -s fed_{~~type~~}.json --set secure_train=true {~~cln_uid~~} org={~~org_name~~} config_folder={~~config_folder~~}
+    local -a args=(-u -m nvflare.private.fed.app.{~~type~~}.{~~app_name~~} -m "$WORKSPACE" -s fed_{~~type~~}.json --set secure_train=true {~~cln_uid~~} org={~~org_name~~} config_folder={~~config_folder~~})
+    if [[ "$1" == "restore_sigint" ]]; then
+      # Bash can ignore SIGINT in asynchronous commands. Restore it before exec.
+      exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("python3", ["python3", *sys.argv[1:]])' "${args[@]}"
+    fi
+    exec python3 "${args[@]}"
   }
 
   open_server_stderr() {
@@ -750,7 +807,7 @@ sub_start_sh: |
 
   drain_server_stderr() {
     if [[ -n "$copier_pid" ]]; then
-      # Job processes can inherit the writer and outlive the server. Give tee
+      # Job processes can inherit the writer and outlive the server. Give the copier
       # time to copy pending diagnostics without blocking restart or shutdown.
       local drain_deadline=$((SECONDS + 3))
       while kill -0 "$copier_pid" 2>/dev/null; do
@@ -769,24 +826,29 @@ sub_start_sh: |
   start_once() {
     # Keep the shell alive as container PID 1 until the native stderr pipe
     # has drained. The child retains the original Python exit status.
-    local server_pid server_status interrupted=false
-    trap 'interrupted=true; [[ -z "$server_pid" ]] || kill -TERM "$server_pid" 2>/dev/null || true' TERM INT
+    local server_pid server_status pending_signal=
+    forward_signal() {
+      pending_signal=$1
+      [[ -z "$server_pid" ]] || kill -s "$pending_signal" "$server_pid" 2>/dev/null || true
+    }
+    trap 'forward_signal TERM' TERM
+    trap 'forward_signal INT' INT
     if ! open_server_stderr; then
       trap - TERM INT
       start_python
       return $?
     fi
-    start_python 2>&3 3>&- &
+    start_python restore_sigint 2>&3 3>&- &
     server_pid=$!
     exec 3>&-
-    if [[ "$interrupted" == "true" ]]; then
-      kill -TERM "$server_pid" 2>/dev/null || true
+    if [[ -n "$pending_signal" ]]; then
+      kill -s "$pending_signal" "$server_pid" 2>/dev/null || true
     fi
     while true; do
-      interrupted=false
+      pending_signal=
       wait "$server_pid"
       server_status=$?
-      [[ "$interrupted" == "true" ]] || break
+      [[ -n "$pending_signal" ]] || break
     done
     trap '' TERM INT
     drain_server_stderr
@@ -815,10 +877,15 @@ sub_start_sh: |
       exit
     fi
     lst=$SECONDS
-    if [[ "$doForeground" == "true" ]] && open_server_stderr 2>&1; then
-      start_python 2>&3 3>&- &
-      pid=$!
-      exec 3>&-
+    if [[ "$doForeground" == "true" ]]; then
+      if open_server_stderr 2>&1; then
+        start_python 2>&3 3>&- &
+        pid=$!
+        exec 3>&-
+      else
+        start_python 2>&1 &
+        pid=$!
+      fi
     else
       start_supervised_python 2>&1 &
       pid=$!

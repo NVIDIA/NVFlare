@@ -282,7 +282,8 @@ The following log file handlers are pre-configured:
 
 The server startup script appends raw standard error to ``server-stderr.log`` in the server workspace.
 This captures output from the server and job processes that inherit its standard error, including output
-written before Python logging is configured. The startup script also copies this output to the console.
+written before Python logging is configured. The script writes to the file first and forwards the output
+to the console as capacity permits. A stalled console can miss diagnostics that are present in the file.
 
 .. _loggers:
 

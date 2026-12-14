@@ -54,9 +54,20 @@ def server_kit(tmp_path):
         f"#!{sys.executable}\n"
         "import os, signal, subprocess, sys, time\n"
         "from pathlib import Path\n"
+        "if sys.argv[1] == '-c':\n"
+        "    copier = os.getenv('SERVER_STUB_COPIER')\n"
+        "    if copier and Path(sys.argv[3]).name == 'server-stderr.log':\n"
+        "        os.execv(sys.executable, [sys.executable, copier, sys.argv[3]])\n"
+        "    os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n"
         "def terminate(*_):\n"
         "    os.write(2, b'server received TERM\\n')\n"
         "    raise SystemExit(42)\n"
+        "def interrupt(*_):\n"
+        "    os.write(2, b'server received INT\\n')\n"
+        "    raise SystemExit(130)\n"
+        "if os.getenv('SERVER_STUB_CHECK_INT'):\n"
+        "    assert signal.getsignal(signal.SIGINT) != signal.SIG_IGN\n"
+        "    signal.signal(signal.SIGINT, interrupt)\n"
         "signal.signal(signal.SIGTERM, terminate)\n"
         "holder_ready = os.getenv('SERVER_STUB_HOLDER_READY')\n"
         "if holder_ready:\n"
@@ -141,9 +152,8 @@ def test_server_once_preserves_stderr(server_kit, tmp_path, destination):
 )
 def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, status):
     startup, workspace, env = server_kit
-    tee = tmp_path / "bin" / "tee"
-    tee.write_text(
-        f"#!{sys.executable}\n"
+    copier = tmp_path / "copier.py"
+    copier.write_text(
         "import os, sys, time\n"
         "from pathlib import Path\n"
         "first_line = sys.stdin.buffer.readline()\n"
@@ -152,11 +162,10 @@ def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, sta
         "Path(os.environ['COPIER_EOF']).touch()\n"
         "while not Path(os.environ['COPIER_RELEASE']).exists():\n"
         "    time.sleep(0.05)\n"
-        "with open(sys.argv[2], 'ab') as output:\n"
+        "with open(sys.argv[1], 'ab') as output:\n"
         "    output.write(data)\n"
         "sys.stdout.buffer.write(data)\n"
     )
-    tee.chmod(0o755)
     ready, eof, release, exit_signal = (tmp_path / name for name in ("ready", "eof", "release", "exit"))
     console_path = tmp_path / "stderr"
     with OwnedProcesses() as owner, console_path.open("w") as console:
@@ -164,6 +173,7 @@ def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, sta
             [str(startup / "sub_start.sh"), mode],
             env={
                 **env,
+                "SERVER_STUB_COPIER": str(copier),
                 "COPIER_READY": str(ready),
                 "COPIER_EOF": str(eof),
                 "COPIER_RELEASE": str(release),
@@ -205,39 +215,107 @@ def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, sta
 
 
 @pytest.mark.parametrize("mode, status", [("--once", 42), ("--foreground", 0)])
-@pytest.mark.parametrize("stalled_collector", [False, True])
-def test_server_bounds_stderr_drain_when_child_keeps_pipe_open(server_kit, tmp_path, mode, status, stalled_collector):
+def test_server_bounds_stderr_drain_when_child_keeps_pipe_open(server_kit, tmp_path, mode, status):
     startup, workspace, env = server_kit
     holder_ready = tmp_path / "holder-ready"
     console_path = tmp_path / "console"
     stderr_path = workspace / "server-stderr.log"
-    read_fd, write_fd = os.pipe()
-    with (
-        OwnedProcesses() as owner,
-        console_path.open("w") as console,
-        os.fdopen(read_fd, "rb"),
-        os.fdopen(write_fd, "wb") as collector,
-    ):
+    with OwnedProcesses() as owner, console_path.open("w") as console:
         process = owner.start(
             [str(startup / "sub_start.sh"), mode],
             env={**env, "SERVER_STUB_HOLDER_READY": str(holder_ready)},
             stdout=console,
-            stderr=collector if stalled_collector else console,
+            stderr=console,
         )
         wait_for(holder_ready.exists, timeout=15, message="child did not inherit the stderr pipe")
         wait_for(lambda: stderr_path.exists() and "native stderr" in stderr_path.read_text(), timeout=15)
         if mode == "--foreground":
             wait_for(lambda: "new pid " in console_path.read_text(), timeout=15)
         owner.capture()
-        if stalled_collector:
-            os.set_blocking(write_fd, False)
-            for chunk in (b"x" * 4096, b"x"):
-                with pytest.raises(BlockingIOError):
-                    while True:
-                        os.write(write_fd, chunk)
-            os.set_blocking(write_fd, True)
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=12) == status
 
-    if not stalled_collector:
-        assert "server received TERM" in stderr_path.read_text()
+    assert "server received TERM" in stderr_path.read_text()
+
+
+@pytest.mark.parametrize("mode, status", [("--once", 42), ("--foreground", 0)])
+def test_server_records_final_stderr_when_console_stalls(server_kit, tmp_path, mode, status):
+    startup, workspace, env = server_kit
+    console_path = tmp_path / "console"
+    stderr_path = workspace / "server-stderr.log"
+    read_fd, write_fd = os.pipe()
+    seen = bytearray()
+
+    def received_startup():
+        try:
+            seen.extend(os.read(read_fd, 65536))
+        except BlockingIOError:
+            pass
+        return b"native stderr" in seen and (mode != "--foreground" or b"new pid " in seen)
+
+    with (
+        OwnedProcesses() as owner,
+        console_path.open("w") as console,
+        os.fdopen(read_fd, "rb"),
+        os.fdopen(write_fd, "wb") as collector,
+    ):
+        os.set_blocking(read_fd, False)
+        process = owner.start(
+            [str(startup / "sub_start.sh"), mode],
+            env=env,
+            stdout=collector if mode == "--foreground" else console,
+            stderr=collector if mode == "--once" else console,
+        )
+        wait_for(received_startup, timeout=15, message="stderr copier did not forward startup output")
+        os.set_blocking(write_fd, False)
+        for chunk in (b"x" * 4096, b"x"):
+            with pytest.raises(BlockingIOError):
+                while True:
+                    os.write(write_fd, chunk)
+        os.set_blocking(write_fd, True)
+
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=12) == status
+
+    assert "server received TERM" in stderr_path.read_text()
+
+
+def test_foreground_uses_console_if_fifo_setup_fails(server_kit, tmp_path):
+    startup, workspace, env = server_kit
+    mkfifo = tmp_path / "bin" / "mkfifo"
+    mkfifo.write_text("#!/bin/sh\nexit 1\n")
+    mkfifo.chmod(0o755)
+    console_path = tmp_path / "console"
+    with OwnedProcesses() as owner, console_path.open("w") as console:
+        process = owner.start(
+            [str(startup / "sub_start.sh"), "--foreground"],
+            env=env,
+            stdout=console,
+            stderr=subprocess.STDOUT,
+        )
+        wait_for(
+            lambda: "native stderr" in console_path.read_text() and (workspace / "pid.fl").exists(),
+            timeout=15,
+        )
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=12) == 0
+
+    assert "server received TERM" in console_path.read_text()
+    assert not (workspace / "server-stderr.log").read_text()
+
+
+def test_server_once_forwards_sigint(server_kit, tmp_path):
+    startup, workspace, env = server_kit
+    stderr_path = workspace / "server-stderr.log"
+    with OwnedProcesses() as owner:
+        process = owner.start(
+            [str(startup / "sub_start.sh"), "--once"],
+            env={**env, "SERVER_STUB_CHECK_INT": "1"},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        wait_for(lambda: stderr_path.exists() and "native stderr" in stderr_path.read_text(), timeout=15)
+        process.send_signal(signal.SIGINT)
+        assert process.wait(timeout=12) == 130
+
+    assert "server received INT" in stderr_path.read_text()

@@ -53,7 +53,7 @@ on the server for this ``job_id``.
 The ``log.txt`` file inside each ``job_id`` folder contains the log entries for that job.
 
 In contrast, the ``log.txt`` file under the server folder logs the server control process.
-The server startup script also appends raw standard error to ``server-stderr.log`` while copying it to the console.
+The server startup script appends raw standard error to ``server-stderr.log`` before forwarding it to the console.
 This includes standard error from job processes that inherit the server's stream.
 
 The ``startup`` folder contains the config and the scripts to start the FL server program.
