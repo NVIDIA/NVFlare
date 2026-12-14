@@ -15,6 +15,7 @@
 from typing import Union
 
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
 from nvflare.app_common.abstract.metric_comparator import MetricComparator
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.private.defs import InternalFLContextKey
@@ -83,7 +84,7 @@ class Constant:
     CONFIG_TASK_TIMEOUT = 300
     START_TASK_TIMEOUT = 10
     END_WORKFLOW_TIMEOUT = 2.0
-    TASK_CHECK_INTERVAL = 0.5
+    TASK_CHECK_INTERVAL = DEFAULT_TASK_CHECK_PERIOD
     JOB_STATUS_CHECK_INTERVAL = 2.0
     PER_CLIENT_STATUS_REPORT_TIMEOUT = 90.0
     WORKFLOW_PROGRESS_TIMEOUT = 3600.0

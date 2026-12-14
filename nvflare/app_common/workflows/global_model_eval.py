@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
 from nvflare.app_common.app_constant import AppConstants
 
 from .cross_site_model_eval import CrossSiteModelEval
@@ -20,7 +21,7 @@ from .cross_site_model_eval import CrossSiteModelEval
 class GlobalModelEval(CrossSiteModelEval):
     def __init__(
         self,
-        task_check_period=0.5,
+        task_check_period=DEFAULT_TASK_CHECK_PERIOD,
         cross_val_dir=AppConstants.CROSS_VAL_DIR,
         validation_timeout: int = 6000,
         model_locator_id="",
@@ -36,7 +37,7 @@ class GlobalModelEval(CrossSiteModelEval):
 
         Args:
             task_check_period (float, optional): How often to check for new tasks or tasks being finished.
-                Defaults to 0.5.
+                Defaults to 0.2.
             cross_val_dir (str, optional): Path to cross site validation directory relative to run directory.
                 Defaults to "cross_site_val".
             validation_timeout (int, optional): Timeout for validate_model task. Defaults to 6000.
