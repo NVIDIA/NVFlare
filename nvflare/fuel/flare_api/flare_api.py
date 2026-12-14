@@ -15,9 +15,11 @@
 import json
 import os
 import time
+from contextlib import suppress
 from typing import List, Optional
 
 from nvflare.apis.fl_constant import AdminCommandNames
+from nvflare.apis.fl_exception import FLCommunicationError
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.common.excepts import ConfigError
@@ -114,8 +116,22 @@ class Session(SessionSpec):
         if self.api.closed:
             raise SessionClosed("session closed")
 
-        self.api.connect(timeout)
-        self.api.login()
+        try:
+            self.api.connect(timeout)
+        except FLCommunicationError as e:
+            raise NoConnection(str(e)) from e
+        result = self.api.login()
+        status = result.get(ResultKey.STATUS) if isinstance(result, dict) else None
+        details = result.get(ResultKey.DETAILS, "") if isinstance(result, dict) else ""
+        if status == APIStatus.SUCCESS:
+            return
+        if status in (APIStatus.ERROR_AUTHENTICATION, APIStatus.ERROR_CERT):
+            raise AuthenticationError(details or "authentication failed")
+        if status == APIStatus.ERROR_AUTHORIZATION:
+            raise AuthorizationError(details or "authorization failed")
+        if status == APIStatus.ERROR_SERVER_CONNECTION:
+            raise NoConnection(details or "cannot connect to server")
+        raise InternalError(details or f"login failed: {status}")
 
     def _do_command(self, command: str, enforce_meta=True, props=None):
         if self.api.closed:
@@ -124,6 +140,9 @@ class Session(SessionSpec):
         result = self.api.do_command(command, props=props)
         if not isinstance(result, dict):
             raise InternalError(f"result from server must be dict but got {type(result)}")
+
+        if result.get(ResultKey.STATUS) == APIStatus.ERROR_INACTIVE_SESSION:
+            raise SessionClosed("the session is closed on server")
 
         # Check meta status if available
         # There are still some commands that do not return meta. But for commands that do return meta, we will check
@@ -175,8 +194,6 @@ class Session(SessionSpec):
             raise AuthenticationError(f"user not authenticated: {status}")
         elif status == APIStatus.ERROR_AUTHORIZATION:
             raise AuthorizationError(f"user not authorized for the action '{command}'")
-        elif status == APIStatus.ERROR_INACTIVE_SESSION:
-            raise SessionClosed("the session is closed on server")
         elif status in [APIStatus.ERROR_PROTOCOL, APIStatus.ERROR_SYNTAX]:
             raise InternalError(f"protocol error: {status}")
         elif status in [APIStatus.ERROR_SERVER_CONNECTION]:
@@ -935,7 +952,12 @@ def new_session(
     timeout: float = 10.0,
 ) -> Session:
     session = Session(username=username, startup_path=startup_kit_location, debug=debug, secure_mode=secure_mode)
-    session.try_connect(timeout)
+    try:
+        session.try_connect(timeout)
+    except Exception:
+        with suppress(Exception):
+            session.close()
+        raise
     return session
 
 

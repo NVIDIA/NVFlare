@@ -18,8 +18,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from nvflare.apis.fl_constant import ReservedKey
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.fl_exception import NotAuthenticated
 from nvflare.apis.server_engine_spec import ServerEngineSpec
 from nvflare.app_opt.confidential_computing.cc_authorizer import CCTokenGenerateError, CCTokenVerifyError
 from nvflare.app_opt.confidential_computing.cc_manager import (
@@ -31,6 +33,8 @@ from nvflare.app_opt.confidential_computing.cc_manager import (
     CCManager,
 )
 from nvflare.app_opt.confidential_computing.tdx_authorizer import TDX_NAMESPACE, TDXAuthorizer
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
+from nvflare.fuel.f3.cellnet.utils import make_reply
 
 VALID_TOKEN = "valid_token"
 INVALID_TOKEN = "invalid_token"
@@ -66,6 +70,7 @@ def _create_peer_cc_context(site_name: str, token: str) -> tuple[list[dict[str, 
     peer_ctx.set_prop(ReservedKey.IDENTITY_NAME, site_name)
     fl_ctx = Mock(spec=FLContext)
     fl_ctx.get_peer_context.return_value = peer_ctx
+    fl_ctx.get_prop.side_effect = {FLContextKey.CLIENT_NAME: site_name}.get
     return cc_info, fl_ctx
 
 
@@ -317,13 +322,15 @@ class TestCCManager:
         # Create peer context with invalid token
         cc_info, mock_fl_ctx = _create_peer_cc_context("client1", INVALID_TOKEN)
 
-        # Mock _shutdown_system
-        with patch.object(cc_manager, "_shutdown_system") as mock_shutdown:
+        with pytest.raises(NotAuthenticated, match="CC info validation failed"):
             cc_manager._validate_client_tokens(mock_fl_ctx)
-            # Should call shutdown for invalid token
-            mock_shutdown.assert_called_once()
-            args = mock_shutdown.call_args[0]
-            assert "CC info validation failed" in args[0]
+
+    def test_client_evidence_matches_registration_without_azure(self, cc_test_env):
+        manager, _, _ = cc_test_env
+        _, ctx = _create_peer_cc_context("unconfigured-site", INVALID_TOKEN)
+        ctx.get_prop.side_effect = {FLContextKey.CLIENT_NAME: "client1"}.get
+        with pytest.raises(NotAuthenticated, match="does not match the registering client"):
+            manager._validate_client_tokens(ctx)
 
     def test_generate_and_attach_tokens(self, logger, cc_test_env):
         """Test generating and attaching tokens to FL context."""
@@ -345,3 +352,104 @@ class TestCCManager:
         assert len(cc_info) == 1
         assert cc_info["server"][0][CC_TOKEN] == VALID_TOKEN
         assert cc_info["server"][0][CC_NAMESPACE] == TDX_NAMESPACE
+
+
+def test_provisioned_verifier_is_required_for_site(monkeypatch):
+    manager = CCManager(
+        cc_issuers_conf=[],
+        cc_verifier_ids=["verifier-a", "verifier-b"],
+        cc_enabled_sites=["site-a", "site-b"],
+        required_site_verifier_ids={"site-a": ["verifier-a"], "site-b": ["verifier-b"]},
+    )
+    verifier_a = Mock(spec=TDXAuthorizer)
+    verifier_b = Mock(spec=TDXAuthorizer)
+    verifier_a.get_namespace.return_value = "authorized-a"
+    verifier_b.get_namespace.return_value = "authorized-b"
+    verifier_a.verify.return_value = True
+    verifier_b.verify.return_value = True
+    ctx = Mock(spec=FLContext)
+    ctx.get_engine.return_value.get_component.side_effect = {
+        "verifier-a": verifier_a,
+        "verifier-b": verifier_b,
+    }.__getitem__
+    manager._setup_cc_authorizers(ctx)
+
+    evidence = {
+        "site-a": [{CC_NAMESPACE: "authorized-a", CC_TOKEN: VALID_TOKEN}],
+        "site-b": [{CC_NAMESPACE: "authorized-b", CC_TOKEN: VALID_TOKEN}],
+    }
+    assert manager._validate_participants_tokens(evidence) == ""
+    assert manager.required_site_namespaces == {"site-a": {"authorized-a"}, "site-b": {"authorized-b"}}
+    ctx.get_prop.side_effect = {FLContextKey.CLIENT_NAME: "site-a"}.__getitem__
+    with pytest.raises(NotAuthenticated, match="Missing or invalid CC peer context"):
+        manager._validate_client_tokens(ctx)
+    peer_ctx = Mock(spec=FLContext)
+    peer_ctx.get_prop.return_value = {"site-a": evidence["site-a"]}
+    ctx.get_peer_context.return_value = peer_ctx
+    shutdown = Mock()
+    monkeypatch.setattr(manager, "_shutdown_system", shutdown)
+    manager._validate_client_tokens(ctx)
+
+    verifier_a.verify.return_value = False
+    assert "site-a" in manager._validate_participants_tokens(evidence)
+    with pytest.raises(NotAuthenticated, match="CC info validation failed"):
+        manager._validate_client_tokens(ctx)
+    verifier_a.verify.side_effect = ValueError("provider error")
+    with pytest.raises(NotAuthenticated, match="CC info validation failed"):
+        manager._validate_client_tokens(ctx)
+    shutdown.assert_not_called()
+
+
+def test_failed_verifier_policy_blocks_subsequent_scheduling(monkeypatch):
+    manager = CCManager(
+        cc_issuers_conf=[],
+        cc_verifier_ids=["verifier-a"],
+        cc_enabled_sites=["site-a"],
+        required_site_verifier_ids={"site-a": ["verifier-a"]},
+    )
+    validate = Mock(return_value=False)
+    monkeypatch.setattr(manager, "_perform_cross_site_validation", validate)
+    first = FLContext()
+    later = FLContext()
+
+    manager.handle_event(EventType.BEFORE_CHECK_CLIENT_RESOURCES, first)
+    manager.handle_event(EventType.BEFORE_CHECK_CLIENT_RESOURCES, later)
+
+    assert first.get_prop(FLContextKey.JOB_BLOCK_REASON) == "CC participant validation failed"
+    assert later.get_prop(FLContextKey.JOB_BLOCK_REASON) == "CC participant validation failed"
+    validate.assert_called_once_with(first)
+
+
+def test_non_azure_server_evidence_must_name_the_server(monkeypatch):
+    manager = CCManager(cc_issuers_conf=[], cc_verifier_ids=[], cc_enabled_sites=["server"])
+    validate = Mock()
+    shutdown = Mock()
+    monkeypatch.setattr(manager, "_validate_cc_infos", validate)
+    monkeypatch.setattr(manager, "_shutdown_system", shutdown)
+    ctx = FLContext()
+    ctx.set_prop(CC_INFO, {"unknown": [{CC_TOKEN: INVALID_TOKEN}]})
+
+    manager._validate_server_tokens(ctx)
+
+    shutdown.assert_called_once_with("CC evidence does not match the server identity", ctx)
+    validate.assert_not_called()
+    ctx.set_prop(CC_INFO, {"server": [{CC_TOKEN: VALID_TOKEN}]})
+    manager._validate_server_tokens(ctx)
+    validate.assert_called_once_with(ctx.get_prop(CC_INFO), ctx)
+
+
+def test_non_azure_refresh_requires_the_requested_site_identity(monkeypatch):
+    manager = CCManager(cc_issuers_conf=[], cc_verifier_ids=[], cc_enabled_sites=["server", "client1"])
+    manager.site_name = "server"
+    token = [{CC_TOKEN: VALID_TOKEN}]
+    ctx = Mock(spec=FLContext)
+    cell = ctx.get_engine.return_value.get_cell.return_value
+    monkeypatch.setattr(manager, "_generate_fresh_tokens_for_validation", lambda: token)
+    monkeypatch.setattr(manager, "_get_all_cc_enabled_sites", lambda _ctx: [("relay.client1", "client1")])
+    cell.send_request.return_value = make_reply(F3ReturnCode.OK, body={"site_name": "unknown", "cc_info": token})
+
+    with pytest.raises(RuntimeError, match="Failed to collect tokens"):
+        manager._collect_all_site_tokens(ctx)
+
+    cell.send_request.return_value = make_reply(F3ReturnCode.OK, body={"site_name": "client1", "cc_info": token})
+    assert manager._collect_all_site_tokens(ctx) == {"server": token, "client1": token}

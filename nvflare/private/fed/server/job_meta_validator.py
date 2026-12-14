@@ -14,7 +14,9 @@
 
 import collections
 import logging
+import os
 from io import BytesIO
+from pathlib import PureWindowsPath
 from typing import Optional, Set, Tuple
 from zipfile import ZipFile
 
@@ -38,7 +40,37 @@ logger = logging.getLogger(__name__)
 class JobMetaValidator(JobMetaValidatorSpec):
     """Job validator"""
 
+    @staticmethod
+    def _validate_archive_member_paths(zf: ZipFile):
+        windows = os.name == "nt"
+        members = {}
+        for entry in zf.infolist():
+            # Reject path components that ZIP extraction can rewrite.
+            parts = entry.orig_filename.removesuffix("/").split("/")
+            for part in parts:
+                if part in ("", ".", "..") or "\\" in part or "\x00" in part:
+                    raise ValueError("Job archive has a noncanonical member path")
+                if windows and (
+                    part.endswith((".", " "))
+                    or any(char in ':*?"<>|' or ord(char) < 32 for char in part)
+                    or PureWindowsPath(part).is_reserved()
+                ):
+                    raise ValueError("Job archive has a noncanonical member path")
+
+            path = tuple(os.path.normcase(part) for part in parts)
+            if path in members:
+                raise ValueError("Job archive has conflicting member paths")
+            members[path] = entry.is_dir()
+
+        # A file and its first descendant sort next to one another.
+        previous = ()
+        for path in sorted(members):
+            if previous and not members[previous] and path[: len(previous)] == previous:
+                raise ValueError("Job archive has conflicting member paths")
+            previous = path
+
     def _validate_zf(self, job_name, zf):
+        self._validate_archive_member_paths(zf)
         meta = self._validate_meta(job_name, zf)
         site_list = self._validate_deploy_map(job_name, meta)
         self._validate_app(job_name, meta, zf)
@@ -129,7 +161,6 @@ class JobMetaValidator(JobMetaValidatorSpec):
 
         deploy_map = meta.get(JobMetaKey.DEPLOY_MAP.value)
 
-        has_byoc = False
         for app, deployments in deploy_map.items():
             deployments = extract_participants(deployments)
 
@@ -152,10 +183,9 @@ class JobMetaValidator(JobMetaValidatorSpec):
             ):
                 raise ValueError(f"App '{app}' will be deployed to client but client config is missing")
 
-            custom_folder = job_name + "/" + app + CUSTOM_FOLDER
-            if self._entry_exists(zip_file, custom_folder):
-                has_byoc = True
-
+        # ZIP members can imply a directory even when it has no separate entry.
+        custom_folders = tuple(f"{job_name}/{app}{CUSTOM_FOLDER}".casefold() for app in deploy_map)
+        has_byoc = any(entry.filename.casefold().startswith(custom_folders) for entry in zip_file.infolist())
         if has_byoc:
             meta[AppValidationKey.BYOC] = True
 

@@ -14,8 +14,7 @@
 
 from __future__ import annotations
 
-import os
-import shutil
+import tempfile
 import threading
 import time
 import traceback
@@ -26,6 +25,7 @@ from typing import List, Optional
 import nvflare.fuel.f3.streaming.file_downloader as downloader
 from nvflare.apis.fl_constant import ConnectionSecurity, FLContextKey, ProcessType, ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.fl_exception import FLCommunicationError
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.apis.streaming import ConsumerFactory, ObjectProducer, StreamableEngine, StreamContext
@@ -343,6 +343,8 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.closed = False
         self.in_logout = False
+        self._cell_lock = threading.Lock()
+        self.session_abort_signal = Signal()
         self.cell = None
         self.aux_runner = None
         self.object_streamer = None
@@ -369,9 +371,19 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             timeout = self.default_login_timeout
 
         print("Connecting to FLARE ...")
-        if self.cell:
-            return
+        # An explicit reconnect needs a new certificate registration and session.
+        # Rebuild the Cell so no filters or credentials from the old peer survive.
+        self.server_sess_active = False
+        self.token = None
+        self.login_result = None
+        if not self._stop_cell():
+            raise FLCommunicationError("admin session is closed")
+        self.server_cmd_reg = CommandRegister(app_ctx=self)
+        self.client_cmd_reg = CommandRegister(app_ctx=self)
+        self.all_cmds = []
+        self._connect_cell(timeout)
 
+    def _connect_cell(self, timeout):
         my_fqcn = new_admin_client_name()
         credentials = {
             DriverParams.CA_CERT.value: self.ca_cert,
@@ -391,27 +403,42 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=} {credentials=}")
 
-        self.cell = Cell(
-            fqcn=my_fqcn,
-            root_url=root_url,
-            secure=secure_conn,
-            credentials=credentials,
-            create_internal_listener=False,
-            parent_url=None,
-        )
+        cell = None
+        abort_signal = Signal()
+        try:
+            # Publish and start together so close cannot stop an unstarted Cell.
+            with self._cell_lock:
+                if self.closed or self.cell is not None:
+                    raise FLCommunicationError("admin session was closed or its connection was replaced")
+                self.session_abort_signal = abort_signal
+                self.cell = cell = Cell(
+                    fqcn=my_fqcn,
+                    root_url=root_url,
+                    secure=secure_conn,
+                    credentials=credentials,
+                    create_internal_listener=False,
+                    parent_url=None,
+                )
 
-        self.cell.register_request_cb(
-            channel=CellChannel.HCI,
-            topic="SESSION_EXPIRED",
-            cb=self._handle_session_expired,
-        )
+                cell.register_request_cb(
+                    channel=CellChannel.HCI,
+                    topic="SESSION_EXPIRED",
+                    cb=self._handle_session_expired,
+                    source_cell=cell,
+                )
 
-        NetAgent(self.cell)
-        self.cell.start()
+                NetAgent(cell)
+                cell.start()
+            self._register_cell(cell, abort_signal, timeout)
+        except Exception:
+            if cell is not None:
+                self._stop_cell(source_cell=cell)
+            raise
 
+    def _register_cell(self, cell: Cell, abort_signal: Signal, timeout):
         # authenticate
         authenticator = Authenticator(
-            cell=self.cell,
+            cell=cell,
             project_name=self.project_name,
             client_name=self.user_name,
             client_type=ClientType.ADMIN,
@@ -425,7 +452,6 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             timeout=timeout,
         )
 
-        abort_signal = Signal()
         shared_fl_ctx = FLContext()
         shared_fl_ctx.set_public_props({ReservedKey.IDENTITY_NAME: self.user_name})
         token, token_signature, ssid, token_verifier = authenticator.authenticate(
@@ -436,25 +462,28 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         if not isinstance(token_verifier, TokenVerifier):
             raise RuntimeError(f"expect token_verifier to be TokenVerifier but got {type(token_verifier)}")
 
-        set_add_auth_headers_filters(self.cell, self.user_name, token, token_signature, ssid)
+        with self._cell_lock:
+            if self.cell is not cell:
+                raise FLCommunicationError("admin session was closed or its connection was replaced")
+            set_add_auth_headers_filters(cell, self.user_name, token, token_signature, ssid)
 
-        self.cell.core_cell.add_incoming_filter(
-            channel="*",
-            topic="*",
-            cb=validate_auth_headers,
-            token_verifier=token_verifier,
-            logger=self.logger,
-        )
+            cell.core_cell.add_incoming_filter(
+                channel="*",
+                topic="*",
+                cb=validate_auth_headers,
+                token_verifier=token_verifier,
+                logger=self.logger,
+            )
+
+            self.aux_runner = AuxRunner(self)
+            self.object_streamer = ObjectStreamer(self.aux_runner)
+
+            cell.register_request_cb(
+                channel=CellChannel.AUX_COMMUNICATION,
+                topic="*",
+                cb=self._handle_aux_message,
+            )
         self.debug(f"Successfully authenticated to {self.server_identity}: {token=} {ssid=}")
-
-        self.aux_runner = AuxRunner(self)
-        self.object_streamer = ObjectStreamer(self.aux_runner)
-
-        self.cell.register_request_cb(
-            channel=CellChannel.AUX_COMMUNICATION,
-            topic="*",
-            cb=self._handle_aux_message,
-        )
 
     def _handle_aux_message(self, request: CellMessage) -> CellMessage:
         assert isinstance(request, CellMessage), "request must be CellMessage but got {}".format(type(request))
@@ -472,29 +501,32 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             return return_message
 
     def download_file(self, source_fqcn: str, ref_id: str, file_name: str):
-        err, file_path = downloader.download_file(
-            cell=self.cell,
-            ref_id=ref_id,
-            from_fqcn=source_fqcn,
-            per_request_timeout=self.file_download_progress_timeout,
-        )
-        if err:
-            print(f"failed to receive file {file_name}: {err}")
-            return None
+        destination = Path(file_name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".nvflare-download-", dir=destination.parent) as staging:
+            err, file_path = downloader.download_file(
+                cell=self.cell,
+                ref_id=ref_id,
+                from_fqcn=source_fqcn,
+                per_request_timeout=self.file_download_progress_timeout,
+                location=staging,
+            )
+            if err:
+                print(f"failed to receive file {file_name}: {err}")
+                return None
 
-        file_stats = os.stat(file_path)
-        num_bytes_received = file_stats.st_size
-        Path(os.path.dirname(file_name)).mkdir(parents=True, exist_ok=True)
-        shutil.move(file_path, file_name)
-        return num_bytes_received
+            received = Path(file_path)
+            size = received.stat().st_size
+            received.replace(destination)
+            return size
 
     def get_cell(self):
         return self.cell
 
-    def _handle_session_expired(self, message: CellMessage):
-        self.debug("received session timeout from server")
-        self.close()
-        self.fire_session_event(EventType.SESSION_TIMEOUT, message.payload)
+    def _handle_session_expired(self, message: CellMessage, source_cell: Cell):
+        if self._stop_cell(closing=True, source_cell=source_cell):
+            self.debug("received session timeout from server")
+            self.fire_session_event(EventType.SESSION_TIMEOUT, message.payload)
 
     def debug(self, msg):
         if self._debug:
@@ -561,6 +593,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         return resp
 
     def login(self):
+        self.server_sess_active = False
         try:
             self.fire_session_event(EventType.BEFORE_LOGIN)
             result = self._try_login()
@@ -599,16 +632,31 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         return resp
 
     def close(self):
-        # this method can be called multiple times
-        if self.closed:
-            return
+        self._stop_cell(closing=True)
 
-        self.closed = True
-        self.server_sess_active = False
-        self.shutdown_asked = True
-        self.shutdown_streamer()
-        if self.cell:
-            self.cell.stop()
+    def _stop_cell(self, *, closing=False, source_cell=None):
+        with self._cell_lock:
+            if self.closed or (source_cell is not None and source_cell is not self.cell):
+                return False
+            if closing:
+                self.closed = True
+                self.server_sess_active = False
+                self.shutdown_asked = True
+            if not self.session_abort_signal.triggered:
+                self.session_abort_signal.trigger("session closed" if closing else "reconnecting")
+            cell = self.cell
+            streamer = self.object_streamer
+            self.cell = None
+            self.object_streamer = None
+            self.aux_runner = None
+
+        try:
+            if streamer:
+                streamer.shutdown()
+        finally:
+            if cell:
+                cell.stop()
+        return True
 
     def _get_command_list_from_server(self) -> bool:
         self.server_cmd_received = False
