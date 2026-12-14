@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from math import inf
 from pathlib import Path
 
 from nvflare.tool.agent.inspection.types import SourceScan
@@ -36,13 +37,15 @@ SECONDARY_PARTS = {
 
 class LocalImportGraph:
     def __init__(self, scan: SourceScan):
-        self.edges = {path: set() for path in scan.facts}
+        self.import_positions: dict[str, dict[str, tuple[int, int]]] = {path: {} for path in scan.facts}
         self.local_nvflare_shadow_files: set[str] = set()
         self._closures: dict[str, set[str]] = {}
         for path, facts in scan.facts.items():
-            for module, level, names in facts.local_imports:
+            positions = self.import_positions[path]
+            for module, level, names, position in facts.local_imports:
                 resolved = _resolve_local_import(scan, path, module, level, names)
-                self.edges[path].update(resolved)
+                for imported in resolved:
+                    positions[imported] = min(positions.get(imported, position), position)
                 if (
                     level == 0
                     and module
@@ -60,27 +63,58 @@ class LocalImportGraph:
                 if path in result:
                     continue
                 result.add(path)
-                stack.extend(self.edges.get(path, ()))
+                stack.extend(self.import_positions.get(path, ()))
             self._closures[start] = result
         return set(self._closures[start])
+
+    def first_import_position(self, source: str, destination: str) -> tuple[float, int]:
+        return min(
+            (
+                position
+                for imported, position in self.import_positions[source].items()
+                if destination in self.closure(imported)
+            ),
+            default=(inf, 0),
+        )
 
 
 def defer_imported_trainer_owners(scan: SourceScan, graph: LocalImportGraph) -> None:
     for path, facts in scan.facts.items():
         if not facts.owners or not facts.unused_trainer_writes:
             continue
-        affected_frameworks: set[str] = set()
+        first_writes: dict[str, tuple[float, int]] = {}
         for other_path, other in scan.facts.items():
-            helpers = facts.unused_trainer_writes.keys() & other.referenced_names
-            if other_path == path or not helpers:
+            if other_path == path:
                 continue
-            imports_entrypoint = any(module == "__main__" and level == 0 for module, level, _ in other.local_imports)
-            if path in graph.closure(other_path) or (imports_entrypoint and other_path in graph.closure(path)):
-                for helper in helpers:
-                    affected_frameworks.update(facts.unused_trainer_writes[helper])
-        if affected_frameworks:
-            facts.unresolved.extend(record for record in facts.owners if record[0] in affected_frameworks)
-            facts.owners[:] = [record for record in facts.owners if record[0] not in affected_frameworks]
+            for call in other.imported_calls:
+                qualified_name = call.lstrip(".")
+                module, _, helper = qualified_name.rpartition(".")
+                constructors = facts.unused_trainer_writes.get(helper)
+                if not constructors:
+                    continue
+                level = len(call) - len(qualified_name)
+                if module == "__main__" and not level:
+                    if other_path not in graph.closure(path):
+                        continue
+                elif path not in _resolve_local_import(scan, other_path, module, level, ()):
+                    continue
+                # A driver outside this file's import chain can call the helper
+                # after module initialization, so it can affect deferred lookups.
+                position = graph.first_import_position(path, other_path)
+                for constructor in constructors:
+                    first_writes[constructor] = min(first_writes.get(constructor, position), position)
+        owners = []
+        for record in facts.owners:
+            lookup = record.trainer_lookup
+            if (
+                lookup
+                and lookup.constructor in first_writes
+                and (lookup.position is None or first_writes[lookup.constructor] <= lookup.position)
+            ):
+                facts.unresolved.append(record)
+            else:
+                owners.append(record)
+        facts.owners[:] = owners
 
 
 def integration(scan: SourceScan, ownership: dict, graph: LocalImportGraph) -> dict:
@@ -131,7 +165,7 @@ def owner_scopes(scan: SourceScan, ownership: dict, graph: LocalImportGraph) -> 
     owner_files = {
         path
         for path, facts in scan.facts.items()
-        if any(framework == ownership["framework"] for framework, _, _ in facts.owners)
+        if any(record.framework == ownership["framework"] for record in facts.owners)
     }
     scopes = [graph.closure(path) for path in sorted(owner_files)]
     if scan.target.is_dir():

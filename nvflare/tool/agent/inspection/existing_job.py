@@ -57,7 +57,7 @@ def _directory_source_state(scan: SourceScan, ownership: dict, graph: LocalImpor
         owner_files = {
             path
             for path, facts in scan.facts.items()
-            if any(framework == ownership["framework"] for framework, _, _ in facts.owners)
+            if any(record.framework == ownership["framework"] for record in facts.owners)
         }
         authoritative = {candidate for candidate in candidates if any(candidate in scope for scope in scopes)}
         for path in scan.facts:

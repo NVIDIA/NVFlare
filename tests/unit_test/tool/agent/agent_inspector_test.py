@@ -1022,16 +1022,27 @@ def test_direct_trainer_import_captures_current_constructor(tmp_path, constructo
     ids=["module-import", "qualified", "qualified-in-function", "function-import"],
 )
 @pytest.mark.parametrize(
-    ("invoke_helper", "expected_skill"),
+    ("invoke_helper", "expected_skills"),
     [
-        ("", "nvflare-convert-huggingface"),
-        ("replace_trainer()\n", None),
-        ("replace = replace_trainer\nreplace()\n", None),
-        ("import __main__ as entrypoint\nentrypoint.replace_trainer()\n", None),
+        ("", ("nvflare-convert-huggingface",)),
+        ("replace_trainer()\n", (None,)),
+        ("replace = replace_trainer\nreplace()\n", (None,)),
+        ("import __main__ as entrypoint\nentrypoint.replace_trainer()\n", (None,)),
+        ("globals()['replace_trainer']()\n", (None,)),
+        ("import sys\ngetattr(sys.modules[__name__], 'replace_trainer')()\n", (None,)),
+        ("hooks = ['replace_trainer']\nfor hook in hooks:\n    globals()[hook]()\n", (None, "nvflare-orient")),
     ],
-    ids=["unused-helper", "direct-call", "alias-call", "module-alias-call"],
+    ids=[
+        "unused-helper",
+        "direct-call",
+        "alias-call",
+        "module-alias-call",
+        "globals-call",
+        "getattr-call",
+        "hook-list",
+    ],
 )
-def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, invoke_helper, expected_skill):
+def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, invoke_helper, expected_skills):
     write_project(
         tmp_path,
         {
@@ -1042,7 +1053,7 @@ def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, 
         },
     )
 
-    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] in expected_skills
 
 
 @pytest.mark.parametrize(
@@ -1064,8 +1075,12 @@ def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, 
             "from .train import main\nmain()\n",
             {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
         ),
+        (
+            "from .train import replace_trainer\n",
+            {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
+        ),
     ],
-    ids=["from-import-alias", "package-alias", "entrypoint-alias", "unrelated-import"],
+    ids=["from-import-alias", "package-alias", "entrypoint-alias", "unrelated-import", "unused-helper-import"],
 )
 def test_project_imports_can_expose_trainer_mutators(tmp_path, compatibility, expected_routing):
     write_project(
@@ -1083,6 +1098,82 @@ def test_project_imports_can_expose_trainer_mutators(tmp_path, compatibility, ex
     )
 
     assert inspect_source(tmp_path)["routing"] == expected_routing
+
+
+@pytest.mark.parametrize(
+    ("before_import", "after_import", "expected_skill"),
+    [
+        ("from transformers import Trainer\n", "Trainer().train()\n", "nvflare-convert-huggingface"),
+        ("from transformers import Trainer; ", "Trainer().train()\n", "nvflare-convert-huggingface"),
+        ("", "from transformers import Trainer\nTrainer().train()\n", "nvflare-orient"),
+        ("trainer = transformers.Trainer()\n", "trainer.train()\n", "nvflare-convert-huggingface"),
+        ("", "trainer = transformers.Trainer()\ntrainer.train()\n", "nvflare-orient"),
+        ("", "from transformers import Seq2SeqTrainer\nSeq2SeqTrainer().train()\n", "nvflare-convert-huggingface"),
+        (
+            "from transformers import Trainer\ndef build():\n    return Trainer()\n",
+            "build().train()\n",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "class MyTrainer(transformers.Trainer):\n    pass\n",
+            "MyTrainer().train()\n",
+            "nvflare-convert-huggingface",
+        ),
+    ],
+    ids=[
+        "import-before",
+        "same-line",
+        "import-after",
+        "instance-before",
+        "instance-after",
+        "other-trainer",
+        "factory",
+        "subclass",
+    ],
+)
+def test_cross_module_trainer_write_respects_capture_order(tmp_path, before_import, after_import, expected_skill):
+    write_project(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            f"{before_import}"
+            "from . import compatibility\n"
+            f"{after_import}",
+            "app/compatibility.py": "from . import train\ntrain.replace_trainer()\n",
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
+@pytest.mark.parametrize(
+    ("module_import", "function_import", "importer", "expected_skill"),
+    [
+        ("from transformers import Trainer\n", "", "", "nvflare-convert-huggingface"),
+        ("from transformers import Trainer\n", "", "replace_trainer()\nmain()\n", "nvflare-convert-huggingface"),
+        ("", "    from transformers import Trainer\n", "replace_trainer()\nmain()\n", "nvflare-orient"),
+    ],
+    ids=["unused-import", "driver-after-capture", "driver-before-function-import"],
+)
+def test_driver_trainer_write_respects_capture_order(
+    tmp_path, module_import, function_import, importer, expected_skill
+):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import transformers\n"
+            f"{module_import}"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            "def main():\n"
+            f"{function_import}"
+            "    Trainer().train()\n",
+            "driver.py": "from train import main, replace_trainer\n" + importer,
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
 
 
 @pytest.mark.parametrize(
