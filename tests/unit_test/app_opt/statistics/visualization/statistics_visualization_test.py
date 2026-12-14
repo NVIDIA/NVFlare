@@ -31,7 +31,7 @@ class TestHistogramDataframes:
 
         df = Visualization().get_histogram_dataframes(data)["x"]
 
-        assert list(df.index) == [0.0, 1.0, 2.0]
+        assert list(df.index) == [(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)]
         assert list(df["site-1-train"]) == [2, 1, 0]
         assert list(df["site-2-train"]) == [0, 3, 4]
         assert list(df["GLOBAL-train"]) == [2, 4, 4]
@@ -50,3 +50,21 @@ class TestHistogramDataframes:
 
         assert list(df["site-1-train"]) == [0.5, 0.5, 0.0]
         assert list(df["site-2-train"]) == [0.0, 0.75, 0.25]
+
+    def test_keeps_ranges_that_share_a_lower_edge(self):
+        # sites that bin their own data can leave the global histogram holding
+        # (0, 1) and (0, 2) at once; keying on the lower edge alone drops one
+        data = {
+            "x": {
+                "histogram": {
+                    "site-1": {"train": [(0.0, 1.0, 5), (1.0, 2.0, 1)]},
+                    "GLOBAL": {"train": [(0.0, 1.0, 5), (0.0, 2.0, 7), (1.0, 2.0, 1)]},
+                }
+            }
+        }
+
+        df = Visualization().get_histogram_dataframes(data)["x"]
+
+        assert list(df.index) == [(0.0, 1.0), (0.0, 2.0), (1.0, 2.0)]
+        assert list(df["GLOBAL-train"]) == [5, 7, 1]
+        assert list(df["site-1-train"]) == [5, 0, 1]

@@ -107,11 +107,15 @@ class Visualization:
                 sum_value = self.sum_counts_in_histogram(ds_hist)
                 counts = {}
                 for bucket in ds_hist:
-                    edges.add(bucket[0])
-                    counts[bucket[0]] = bucket[2] / sum_value if display_format == "percent" else bucket[2]
+                    # key on the full range, not its lower edge: a histogram can hold
+                    # (0, 1) and (0, 2) side by side, and a lower-edge key would
+                    # overwrite one of them and drop its samples from the chart
+                    bucket_range = (bucket[0], bucket[1])
+                    edges.add(bucket_range)
+                    counts[bucket_range] = bucket[2] / sum_value if display_format == "percent" else bucket[2]
                 counts_by_dataset[ds] = counts
 
-            # datasets can report different ranges, so index on every edge seen
+            # datasets can report different ranges, so index on every range seen
             # and let a dataset contribute 0 where it has no bucket
             feature_edges[feature] = sorted(edges)
             feature_hists[feature] = {
