@@ -1012,6 +1012,32 @@ def test_direct_trainer_import_captures_current_constructor(tmp_path, constructo
 
 
 @pytest.mark.parametrize(
+    ("invoke_helper", "expected_skill"),
+    [
+        ("", "nvflare-convert-huggingface"),
+        ("replace_trainer()\n", None),
+        ("replace = replace_trainer\nreplace()\n", None),
+        ("import __main__ as entrypoint\nentrypoint.replace_trainer()\n", None),
+    ],
+    ids=["unused-helper", "direct-call", "alias-call", "module-alias-call"],
+)
+def test_module_trainer_import_ignores_writes_in_unused_helper(tmp_path, invoke_helper, expected_skill):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            f"{invoke_helper}"
+            "from transformers import Trainer\n"
+            "def main():\n    Trainer().train()\n"
+            "main()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
+@pytest.mark.parametrize(
     ("local_rebind_first", "module_rebind", "expected_skill"),
     [
         (False, False, "nvflare-orient"),

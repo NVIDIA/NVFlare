@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""One-pass recognition of the closed V3 training-owner forms."""
+"""Static recognition of the closed V3 training-owner forms."""
 
 from __future__ import annotations
 
@@ -70,6 +70,7 @@ class Bindings:
     outer_names: set[str] = field(default_factory=set)
     # Share within a file because imported module aliases see attribute writes.
     rebound_trainer_attributes: dict[str, set[int | None]] = field(default_factory=dict)
+    unreferenced_function_lines: frozenset[int] = frozenset()
 
     def child_scope(self, function_line: int) -> Bindings:
         return Bindings(
@@ -124,6 +125,7 @@ class Bindings:
             outer_symbol_kills=set(self.outer_symbol_kills),
             outer_names=self.outer_names,
             rebound_trainer_attributes=self.rebound_trainer_attributes,
+            unreferenced_function_lines=self.unreferenced_function_lines,
         )
 
     def rebind(self, name: str) -> None:
@@ -149,7 +151,21 @@ def analyze_tree(
     redact: bool = True,
 ) -> FileFacts:
     facts = FileFacts(path=path, is_job_py=is_job_py)
-    bindings = Bindings(path=path, redact=redact, findings=findings)
+    referenced_names = {
+        _terminal_name(node)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
+    }
+    unreferenced_function_lines = frozenset(
+        node.lineno
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and not node.decorator_list
+        and node.name not in referenced_names
+    )
+    bindings = Bindings(
+        path=path, redact=redact, findings=findings, unreferenced_function_lines=unreferenced_function_lines
+    )
     _analyze_body(tree.body, bindings, facts, function_depth=0)
     _remove_changed_module_records(facts, bindings)
     return facts
@@ -535,8 +551,10 @@ def _record_import(
         local = alias.asname or alias.name
         canonical = f"{full_module}.{alias.name}"
         bindings.rebind(local)
-        # A from-import captures the attribute as it exists at this point.
-        if canonical not in bindings.rebound_trainer_attributes:
+        writes = bindings.rebound_trainer_attributes.get(canonical)
+        # A module-level from-import captures the attribute before an unused
+        # function can run. Deferred imports still need the module-wide check.
+        if not writes or (bindings.function_line is None and writes <= bindings.unreferenced_function_lines):
             bindings.symbols[local] = canonical
         _remember_client_name(local, canonical, bindings)
         if uncertain and _is_client_import(canonical):
