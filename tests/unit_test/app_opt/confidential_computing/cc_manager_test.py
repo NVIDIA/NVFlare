@@ -33,6 +33,8 @@ from nvflare.app_opt.confidential_computing.cc_manager import (
     CCManager,
 )
 from nvflare.app_opt.confidential_computing.tdx_authorizer import TDX_NAMESPACE, TDXAuthorizer
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
+from nvflare.fuel.f3.cellnet.utils import make_reply
 
 VALID_TOKEN = "valid_token"
 INVALID_TOKEN = "invalid_token"
@@ -416,3 +418,38 @@ def test_failed_verifier_policy_blocks_subsequent_scheduling(monkeypatch):
     assert first.get_prop(FLContextKey.JOB_BLOCK_REASON) == "CC participant validation failed"
     assert later.get_prop(FLContextKey.JOB_BLOCK_REASON) == "CC participant validation failed"
     validate.assert_called_once_with(first)
+
+
+def test_non_azure_server_evidence_must_name_the_server(monkeypatch):
+    manager = CCManager(cc_issuers_conf=[], cc_verifier_ids=[], cc_enabled_sites=["server"])
+    validate = Mock()
+    shutdown = Mock()
+    monkeypatch.setattr(manager, "_validate_cc_infos", validate)
+    monkeypatch.setattr(manager, "_shutdown_system", shutdown)
+    ctx = FLContext()
+    ctx.set_prop(CC_INFO, {"unknown": [{CC_TOKEN: INVALID_TOKEN}]})
+
+    manager._validate_server_tokens(ctx)
+
+    shutdown.assert_called_once_with("CC evidence does not match the server identity", ctx)
+    validate.assert_not_called()
+    ctx.set_prop(CC_INFO, {"server": [{CC_TOKEN: VALID_TOKEN}]})
+    manager._validate_server_tokens(ctx)
+    validate.assert_called_once_with(ctx.get_prop(CC_INFO), ctx)
+
+
+def test_non_azure_refresh_requires_the_requested_site_identity(monkeypatch):
+    manager = CCManager(cc_issuers_conf=[], cc_verifier_ids=[], cc_enabled_sites=["server", "client1"])
+    manager.site_name = "server"
+    token = [{CC_TOKEN: VALID_TOKEN}]
+    ctx = Mock(spec=FLContext)
+    cell = ctx.get_engine.return_value.get_cell.return_value
+    monkeypatch.setattr(manager, "_generate_fresh_tokens_for_validation", lambda: token)
+    monkeypatch.setattr(manager, "_get_all_cc_enabled_sites", lambda _ctx: [("relay.client1", "client1")])
+    cell.send_request.return_value = make_reply(F3ReturnCode.OK, body={"site_name": "unknown", "cc_info": token})
+
+    with pytest.raises(RuntimeError, match="Failed to collect tokens"):
+        manager._collect_all_site_tokens(ctx)
+
+    cell.send_request.return_value = make_reply(F3ReturnCode.OK, body={"site_name": "client1", "cc_info": token})
+    assert manager._collect_all_site_tokens(ctx) == {"server": token, "client1": token}

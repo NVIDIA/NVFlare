@@ -245,9 +245,7 @@ class CCManager(FLComponent):
             self._shutdown_system(msg, fl_ctx)
             return
 
-        if self.required_site_verifier_ids and (
-            not isinstance(server_cc_info, dict) or set(server_cc_info) != {FQCN.ROOT_SERVER}
-        ):
+        if not isinstance(server_cc_info, dict) or set(server_cc_info) != {FQCN.ROOT_SERVER}:
             self._shutdown_system("CC evidence does not match the server identity", fl_ctx)
             return
         self._validate_cc_infos(server_cc_info, fl_ctx)
@@ -575,12 +573,8 @@ class CCManager(FLComponent):
                         if isinstance(payload, dict):
                             site_name = payload.get("site_name")
                             cc_info = payload.get("cc_info")
-                            if (
-                                site_name
-                                and cc_info
-                                and (not self.required_site_verifier_ids or site_name == expected_name)
-                            ):
-                                all_tokens[site_name] = cc_info
+                            if site_name == expected_name and cc_info:
+                                all_tokens[expected_name] = cc_info
                                 self.logger.info(f"Received fresh token from site {site_name}")
                             else:
                                 self.logger.warning(f"Invalid payload from {target_site}: {payload}")

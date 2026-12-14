@@ -382,9 +382,22 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             timeout = self.default_login_timeout
 
         self._print_hci("Connecting to FLARE ...")
-        if self.cell:
-            return
+        # An explicit reconnect needs a new certificate registration and session.
+        # Rebuild the Cell so no filters or credentials from the old peer survive.
+        self.server_sess_active = False
+        self.token = None
+        self.login_result = None
+        self._stop_cell()
+        self.server_cmd_reg = CommandRegister(app_ctx=self)
+        self.client_cmd_reg = CommandRegister(app_ctx=self)
+        self.all_cmds = []
+        try:
+            self._connect_cell(timeout)
+        except Exception:
+            self._stop_cell()
+            raise
 
+    def _connect_cell(self, timeout):
         my_fqcn = new_admin_client_name()
         credentials = {
             DriverParams.CA_CERT.value: self.ca_cert,
@@ -580,6 +593,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         return resp
 
     def login(self):
+        self.server_sess_active = False
         try:
             self.fire_session_event(EventType.BEFORE_LOGIN)
             result = self._try_login()
@@ -625,9 +639,18 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         self.closed = True
         self.server_sess_active = False
         self.shutdown_asked = True
-        self.shutdown_streamer()
-        if self.cell:
-            self.cell.stop()
+        self._stop_cell()
+
+    def _stop_cell(self):
+        try:
+            self.shutdown_streamer()
+        finally:
+            self.object_streamer = None
+            self.aux_runner = None
+            cell = self.cell
+            self.cell = None
+            if cell:
+                cell.stop()
 
     def _get_command_list_from_server(self) -> bool:
         self.server_cmd_received = False
