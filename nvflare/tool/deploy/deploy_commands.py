@@ -61,7 +61,8 @@ def prepare_deployment(args) -> None:
     backend = _get_backend(runtime)
     backend.validate_config(config)
     output = _resolve_output_path(kit, output_arg, runtime)
-    kit_info = deploy_common.validate_kit(kit)
+    defer_client_identity = runtime == deploy_common.RUNTIME_K8S and "client_tls_secret" in config["parent"]
+    kit_info = deploy_common.validate_kit(kit, defer_client_identity=defer_client_identity)
     if kit_info.role == deploy_common.ROLE_ADMIN:
         deploy_common._fail(
             "UNSUPPORTED_KIT",
