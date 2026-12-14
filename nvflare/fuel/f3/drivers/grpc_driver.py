@@ -40,8 +40,10 @@ from .grpc.streamer_pb2 import Frame
 from .grpc.utils import (
     PendingProbeSockets,
     get_grpc_client_credentials,
+    get_grpc_client_options,
     get_grpc_server_credentials,
-    probe_grpc_peer_cert,
+    probe_grpc_listener,
+    probe_grpc_tls_name,
     use_aio_grpc,
 )
 from .net_utils import MAX_FRAME_SIZE, get_address, get_tcp_urls, ssl_required
@@ -261,6 +263,9 @@ class GrpcDriver(BaseDriver):
         params = connector.params
         address = get_address(params)
         conn_props = {DriverParams.PEER_ADDR.value: address}
+        options = params.get(DriverParams.GRPC_OPTIONS, self.options)
+        if options is None and DriverParams.GRPC_OPTIONS in params:
+            options = GRPC_DEFAULT_OPTIONS
         connection = None
         try:
             secure = ssl_required(params)
@@ -270,16 +275,20 @@ class GrpcDriver(BaseDriver):
                     params.get(DriverParams.CONNECTION_SECURITY.value, ConnectionSecurity.MTLS)
                     == ConnectionSecurity.MTLS
                 ):
-                    peer_cert = probe_grpc_peer_cert(params, self.options, self.pending_probes)
+                    peer_cert, cert_name = probe_grpc_listener(params, options, self.pending_probes)
                     Connection.record_peer(conn_props, peer_cert, secure=True)
+                else:
+                    cert_name = probe_grpc_tls_name(params, options, self.pending_probes)
                 self.logger.debug("CLIENT: creating secure channel")
                 channel = grpc.secure_channel(
-                    address, options=self.options, credentials=get_grpc_client_credentials(params, peer_cert=peer_cert)
+                    address,
+                    options=get_grpc_client_options(options, cert_name),
+                    credentials=get_grpc_client_credentials(params, peer_cert=peer_cert),
                 )
                 self.logger.info(f"created secure channel at {address}")
             else:
                 self.logger.info("CLIENT: creating insecure channel")
-                channel = grpc.insecure_channel(address, options=self.options)
+                channel = grpc.insecure_channel(address, options=options)
                 self.logger.info(f"created insecure channel at {address}")
 
             stub = StreamerStub(channel)

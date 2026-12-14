@@ -122,7 +122,8 @@ class TcpDriver(BaseDriver):
             sock.settimeout(float(timeout) if timeout is not None else None)
             context = get_ssl_context(params, ssl_server=False)
             if context:
-                sock = context.wrap_socket(sock)
+                # the name to check the certificate against, when the site has that check on
+                sock = context.wrap_socket(sock, server_hostname=host if context.check_hostname else None)
             if not self.register_pending_socket(sock):
                 return
             try:
