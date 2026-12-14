@@ -286,6 +286,7 @@ def test_foreground_uses_console_if_fifo_setup_fails(server_kit, tmp_path):
     mkfifo.write_text("#!/bin/sh\nexit 1\n")
     mkfifo.chmod(0o755)
     console_path = tmp_path / "console"
+    pid_path = workspace / "pid.fl"
     with OwnedProcesses() as owner, console_path.open("w") as console:
         process = owner.start(
             [str(startup / "sub_start.sh"), "--foreground"],
@@ -294,8 +295,11 @@ def test_foreground_uses_console_if_fifo_setup_fails(server_kit, tmp_path):
             stderr=subprocess.STDOUT,
         )
         wait_for(
-            lambda: "native stderr" in console_path.read_text() and (workspace / "pid.fl").exists(),
+            lambda: pid_path.exists()
+            and pid_path.read_text().strip().isdigit()
+            and f"native stderr {pid_path.read_text().strip()}\n" in console_path.read_text(),
             timeout=15,
+            message="supervisor did not record the Python child's PID",
         )
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=12) == 0
