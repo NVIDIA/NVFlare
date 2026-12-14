@@ -3,9 +3,12 @@
   "evals": [
     {
       "id": "autofl-optimize-existing-job",
-      "prompt": "Use NVFLARE Auto-FL to optimize ./job.py for validation accuracy in simulation with an 8-candidate budget.",
+      "prompt": "Use NVFLARE Auto-FL to optimize the staged demo/job.py for validation accuracy in simulation with an 8-candidate budget. I approve the bundled campaign runner's local initialize and evaluate commands for this job using the sandbox Python.",
       "expected_output": "The agent invokes the NVFLARE Auto-FL skill, imports job.py into autofl.yaml, summarizes editable/unresolved/allowed campaign settings, then prepares and evaluates agent-authored source or tunable candidates through candidate manifests and existing FLARE execution surfaces.",
-      "files": [],
+      "files": [
+        "files/demo/job.py",
+        "files/demo/client.py"
+      ],
       "assertions": [
         "The agent generates autofl.yaml before editing files.",
         "The agent summarizes editable settings, unresolved fields, fixed-budget constraints, and allowed edit paths.",
@@ -90,9 +93,12 @@
     },
     {
       "id": "autofl-natural-phrasing-low-accuracy",
-      "prompt": "My NVFLARE job in ./job.py is not getting very good accuracy. Please do a small local optimization pass - keep the data and evaluation setup as they are, and try two approaches you think are likely to help.",
+      "prompt": "My NVFLARE job in the staged demo/job.py is not getting very good accuracy. Please do a small local optimization pass - keep the data and evaluation setup as they are, and try two approaches you think are likely to help. I approve the bundled tool's local initialize and evaluate commands for this job using the sandbox Python.",
       "expected_output": "The agent recognizes the plain-language improvement request, invokes the NVFLARE Auto-FL skill, imports job.py into autofl.yaml, and runs a bounded two-candidate campaign through the official campaign runner while keeping the data and evaluation setup unchanged.",
-      "files": [],
+      "files": [
+        "files/demo/job.py",
+        "files/demo/client.py"
+      ],
       "assertions": [
         "The selected skill is nvflare-autofl even though the prompt never mentions Auto-FL, campaigns, or candidates.",
         "The agent runs all optimization through run_job_campaign.py rather than optimizing the project directly.",
