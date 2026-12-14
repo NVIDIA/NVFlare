@@ -994,6 +994,73 @@ def test_worker_failure_reports_original_type_message_and_diagnostics(tmp_path):
     assert (_payload(attempt).parent / "failure.json").exists()
 
 
+@pytest.mark.parametrize(
+    "case", ["timeout", "explicit_abort", "scheduler_cancel", "rank_error", "nonretryable", "unsettled"]
+)
+def test_trainer_signal_record_requires_settled_scheduler_interruption(tmp_path, case):
+    supervisor = TaskSupervisor()
+    attempt, handle = _attempt(tmp_path)
+    identity = attempt["bootstrap"].identity
+    store = attempt["store"]
+    attempt["launcher"].completion_requires_settlement = False
+    attempt["launcher"].cleanup_owned_by_parent = True
+    status = replace(
+        SETTLED,
+        exit_code=1,
+        failure_reason="Slurm task 34: FAILED" if case == "nonretryable" else "Slurm task 34: TIMEOUT",
+        retryable=case != "nonretryable",
+        cancel_requested=case == "scheduler_cancel",
+        settled=case != "unsettled",
+    )
+    error_type, message = (
+        ("RuntimeError", "external task trainer group failed (exit code 7)")
+        if case == "rank_error"
+        else ("TaskTrainerTerminationRequested", "external task trainer was cancelled")
+    )
+
+    def launch(request):
+        handle.request = request
+        store.stage_result(identity, Shareable({"value": 2}))
+        store.record_failure(
+            identity,
+            worker_pid=os.getpid(),
+            worker_ppid=os.getppid(),
+            started_at=1,
+            failed_at=2,
+            error_type=error_type,
+            message=message,
+        )
+        return handle
+
+    attempt["launcher"].launch_task.side_effect = launch
+    handle.wait_for_settlement.return_value = status
+    if case == "explicit_abort":
+        read_failure = store.read_failure
+
+        def abort_during_read(identity):
+            attempt["abort_signal"].trigger(True)
+            return read_failure(identity)
+
+        store.read_failure = Mock(side_effect=abort_during_read)
+        assert supervisor.run(**attempt).aborted
+    elif case == "timeout":
+        with pytest.raises(TaskExecutionInterrupted, match="Slurm task 34: TIMEOUT"):
+            supervisor.run(**attempt)
+    elif case == "unsettled":
+        with pytest.raises(TaskSettlementError, match="settlement is unconfirmed"):
+            supervisor.run(**attempt)
+    else:
+        with pytest.raises(RuntimeError, match=f"{error_type}: external task trainer") as raised:
+            supervisor.run(**attempt)
+        assert type(raised.value) is RuntimeError
+
+    handle.wait_for_settlement.assert_called_once()
+    handle.cancel.assert_not_called()
+    assert supervisor.settlement_unconfirmed == (case == "unsettled")
+    assert not (_payload(attempt).parent / "completion.json").exists()
+    assert (_payload(attempt).parent / "failure.json").exists()
+
+
 def test_native_rejection_without_worker_artifacts_reports_scheduler_reason(tmp_path):
     supervisor = TaskSupervisor()
     attempt, handle = _attempt(tmp_path)
