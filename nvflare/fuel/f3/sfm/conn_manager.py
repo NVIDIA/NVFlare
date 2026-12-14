@@ -16,6 +16,7 @@ import math
 import os
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from hashlib import sha256
 from typing import Dict, List, Optional
@@ -95,6 +96,7 @@ class ConnManager(ConnMonitor):
 
         # A list of Endpoint monitors
         self.monitors: List[EndpointMonitor] = []
+        self._endpoint_notifications: Dict[str, deque[tuple[Endpoint, EndpointState]]] = {}
 
         # App/receiver mapping
         self.receivers: Dict[int, MessageReceiver] = {}
@@ -588,14 +590,45 @@ class ConnManager(ConnMonitor):
             for old_conn in evicted:
                 old_conn.conn.close()
         finally:
-            # A slow eviction can overlap another replacement or disconnect.
+            # A goodbye can remove the Cell route before the old transport reports
+            # DISCONNECTED. Republish the route if this handshake is still current.
             with self.lock:
                 ready = self.find_endpoint(endpoint_name) is endpoint and endpoint.state is EndpointState.READY
-            # A goodbye can remove the Cell route before the old transport reports
-            # DISCONNECTED. The handshake must republish the route even if the
-            # previous connection still appeared READY.
-            if ready:
-                self.notify_monitors(endpoint)
+                drain = ready and self._queue_endpoint_notification(endpoint)
+            if drain:
+                self._drain_endpoint_notifications(endpoint_name)
+
+    def _queue_endpoint_notification(self, endpoint: Endpoint) -> bool:
+        """Queue under self.lock and return whether the caller owns delivery for this peer."""
+        if not self.monitors:
+            return False
+
+        event = (endpoint, endpoint.state)
+        pending = self._endpoint_notifications.get(endpoint.name)
+        if pending is not None:
+            pending.append(event)
+            return False
+
+        self._endpoint_notifications[endpoint.name] = deque([event])
+        return True
+
+    def _drain_endpoint_notifications(self, name: str):
+        while True:
+            with self.lock:
+                pending = self._endpoint_notifications[name]
+                if not pending:
+                    del self._endpoint_notifications[name]
+                    return
+
+                endpoint, state = pending.popleft()
+                if state is EndpointState.READY and (
+                    endpoint.state is not EndpointState.READY or self.find_endpoint(name) is not endpoint
+                ):
+                    continue
+
+            # Keep ownership until callbacks finish so a later disconnect cannot
+            # overtake this event. Callbacks may reenter the manager and queue work.
+            self.notify_monitors(endpoint)
 
     def notify_monitors(self, endpoint: Endpoint):
 
@@ -604,7 +637,11 @@ class ConnManager(ConnMonitor):
             return
 
         for monitor in self.monitors:
-            monitor.state_change(endpoint)
+            try:
+                monitor.state_change(endpoint)
+            except Exception as ex:
+                log.error(f"Error notifying endpoint monitor for {endpoint.name}: {secure_format_exception(ex)}")
+                log.debug(secure_format_traceback())
 
     @staticmethod
     def get_dict_payload(prefix, frame):
@@ -636,13 +673,16 @@ class ConnManager(ConnMonitor):
                 log.debug(f"Connection {name} is closed before SFM handshake")
                 return
 
-            old_state = sfm_endpoint.endpoint.state
+            endpoint = sfm_endpoint.endpoint
+            old_state = endpoint.state
             sfm_endpoint.remove_connection(sfm_conn)
 
             state = EndpointState.READY if sfm_endpoint.connections else EndpointState.DISCONNECTED
-            sfm_endpoint.endpoint.state = state
-            if old_state != state:
-                self.notify_monitors(sfm_endpoint.endpoint)
+            endpoint.state = state
+            drain = old_state != state and self._queue_endpoint_notification(endpoint)
+
+        if drain:
+            self._drain_endpoint_notifications(endpoint.name)
 
     def send_loopback_message(self, endpoint: Endpoint, app_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send message to itself"""

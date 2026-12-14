@@ -109,3 +109,36 @@ def test_transport_replacement_prunes_old_instances_and_rejects_late_registratio
     assert registry.resolve("lead@test.org", "new") is None
     assert registry.resolve("lead@test.org", "other") == other.name
     assert len(registry._bindings) == 1
+
+
+def test_resolve_checks_bound_transport_before_monitor_notification():
+    old, replacement = Endpoint("relay-1"), Endpoint("relay-1")
+    old.state = replacement.state = EndpointState.READY
+    current = {old.name: old}
+    registry = NonRegularAuthRegistry(current.get)
+    registry.register("relay-1", "old", old.name, old)
+    assert registry.resolve("relay-1", "old") == old.name
+
+    current[replacement.name] = replacement
+    assert registry.resolve("relay-1", "old") is None
+    registry.register("relay-1", "new", replacement.name, replacement)
+    assert registry.resolve("relay-1", "new") == replacement.name
+
+    replacement.state = EndpointState.DISCONNECTED
+    assert registry.resolve("relay-1", "new") is None
+
+
+def test_current_disconnect_retires_old_bindings_without_replacement_ready():
+    old, replacement = Endpoint("relay-1"), Endpoint("relay-1")
+    other = Endpoint("relay-2")
+    current = {old.name: old, other.name: other}
+    registry = NonRegularAuthRegistry(current.get)
+    registry.register("relay-1", "old", old.name, old)
+    registry.register("relay-2", "other", other.name, other)
+
+    current[replacement.name] = replacement
+    replacement.state = EndpointState.DISCONNECTED
+    registry.state_change(replacement)
+
+    assert len(registry._bindings) == 1
+    assert registry.resolve("relay-2", "other") == other.name

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from hashlib import sha256
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -25,6 +26,7 @@ from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointState
 from nvflare.fuel.f3.sfm.conn_manager import ConnManager
 from nvflare.fuel.f3.sfm.constants import HandshakeKeys
+from tests.timing_utils import WAIT_TIMEOUT, ThreadGroup
 
 
 @pytest.mark.parametrize("binding", ["certificate", "connection"])
@@ -144,4 +146,57 @@ def test_superseded_handshake_does_not_republish_endpoint():
     manager.update_endpoint(replacement, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
 
     assert manager.find_endpoint("site-1").state == EndpointState.DISCONNECTED
+    assert notifications == [EndpointState.READY, EndpointState.DISCONNECTED]
+
+
+def test_disconnect_notification_cannot_overtake_ready(monkeypatch):
+    manager = ConnManager(Endpoint("server"))
+    first = _register_connection(manager, "CN1")
+    replacement = _register_connection(manager, "CN2")
+    ready_started = Event()
+    release_ready = Event()
+    replacement_closed = Event()
+    notifications = []
+    monitor = Mock()
+    monitor.state_change.side_effect = lambda endpoint: notifications.append(
+        (endpoint.get_prop("connection"), endpoint.state)
+    )
+    manager.add_endpoint_monitor(monitor)
+    notify_monitors = manager.notify_monitors
+
+    def pause_first_ready(endpoint):
+        if endpoint.get_prop("connection") == "first":
+            ready_started.set()
+            release_ready.wait()
+        notify_monitors(endpoint)
+
+    def replace_and_close():
+        manager.update_endpoint(replacement, {HandshakeKeys.ENDPOINT_NAME: "site-1", "connection": "replacement"})
+        manager.close_connection(replacement.conn)
+        replacement_closed.set()
+
+    monkeypatch.setattr(manager, "notify_monitors", pause_first_ready)
+    with ThreadGroup(release_ready) as threads:
+        threads.start(manager.update_endpoint, first, {HandshakeKeys.ENDPOINT_NAME: "site-1", "connection": "first"})
+        assert ready_started.wait(WAIT_TIMEOUT)
+        threads.start(replace_and_close)
+        assert replacement_closed.wait(WAIT_TIMEOUT)
+        assert manager.find_endpoint("site-1").state == EndpointState.DISCONNECTED
+        assert notifications == []
+
+    assert notifications == [("first", EndpointState.READY), ("replacement", EndpointState.DISCONNECTED)]
+
+
+def test_monitor_failure_does_not_stop_notification_delivery():
+    manager = ConnManager(Endpoint("server"))
+    connection = _register_connection(manager, "CN1")
+    manager.add_endpoint_monitor(Mock(state_change=Mock(side_effect=RuntimeError("monitor failed"))))
+    notifications = []
+    monitor = Mock()
+    monitor.state_change.side_effect = lambda endpoint: notifications.append(endpoint.state)
+    manager.add_endpoint_monitor(monitor)
+
+    manager.update_endpoint(connection, {HandshakeKeys.ENDPOINT_NAME: "site-1"})
+    manager.close_connection(connection.conn)
+
     assert notifications == [EndpointState.READY, EndpointState.DISCONNECTED]
