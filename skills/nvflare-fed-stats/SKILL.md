@@ -49,7 +49,7 @@ silently dropped or approximated.
 ## Workflow
 
 1. Apply the standard automatic path below without loading the full shared
-   workflow. Use the request first, then any settings file the user explicitly
+   workflow. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing. Use the request first, then any settings file the user explicitly
    designates. Read only the designated fields, such as statistic selection,
    feature names, histogram ranges, or site layout within the requested data
    scope. A source designated only for statistic selection supplies only that

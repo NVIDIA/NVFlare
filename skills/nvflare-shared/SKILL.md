@@ -32,6 +32,7 @@ client step counts.
 3. Apply assets as templates; preserve their public interfaces and adapt only
    the task-specific fields.
 4. Do not copy shared policy into a consuming skill or another reference.
+5. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing.
 
 ## Inputs
 

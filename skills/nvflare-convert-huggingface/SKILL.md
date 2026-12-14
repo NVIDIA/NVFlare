@@ -58,7 +58,7 @@ Use `run_script()` only during the validation phase after loading `references/hu
 
 1. Use only bundled local references. If a required reference is missing, report
    an incomplete NVFLARE skill installation and stop until the bundle is complete.
-   Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
+   Load `../nvflare-shared/references/conversion-common.md` and apply it throughout. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the
    data-location or partitioning contracts, which `../nvflare-shared/references/conversion-common.md` owns.
