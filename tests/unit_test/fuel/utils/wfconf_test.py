@@ -22,7 +22,7 @@ import pytest
 from nvflare.app_common.np.np_model_locator import NPModelLocator
 from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.utils.json_scanner import JsonScanner
-from nvflare.fuel.utils.wfconf import Configurator, get_component_refs, resolve_var_refs
+from nvflare.fuel.utils.wfconf import Configurator, _EnvUpdater, get_component_refs, resolve_var_refs
 
 
 @pytest.fixture
@@ -175,3 +175,27 @@ def test_resolve_var_refs_preserves_secret_ref_while_expanding_system_var():
     resolve_var_refs(JsonScanner(config), {"SITE_NAME": "site-1"})
 
     assert config["script_args"] == "--site site-1 --api-key ${secret:API_KEY}"
+
+
+class TestVariableReferences:
+    @pytest.mark.parametrize(
+        "value",
+        ['{"<pad>":0,"<unk>":1}', '{"a"}', "{1:2}", '{"a": "b"}', "{}"],
+    )
+    def test_brace_text_that_is_not_a_variable_name_stays_literal(self, value):
+        assert _EnvUpdater({}).substitute(value) == value
+
+    def test_variable_references_still_resolve(self):
+        updater = _EnvUpdater({"ROOT_DIR": "/ws", "site.name": "site-1", "@d": {"x": "{n}"}})
+        assert updater.substitute("{ROOT_DIR}") == "/ws"
+        assert updater.substitute(" {site.name} ") == "site-1"
+        assert updater.substitute("{@d:n=5}") == {"x": 5}
+
+    def test_defined_variables_resolve_whatever_their_name(self):
+        updater = _EnvUpdater({"2nd_rounds": 7, "époques": 3})
+        assert updater.substitute("{2nd_rounds}") == 7
+        assert updater.substitute("{époques}") == 3
+
+    def test_undefined_parameterized_reference_still_raises(self):
+        with pytest.raises(ConfigError):
+            _EnvUpdater({}).substitute("{@missing:n=1}")
