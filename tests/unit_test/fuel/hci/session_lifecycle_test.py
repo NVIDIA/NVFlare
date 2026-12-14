@@ -234,20 +234,36 @@ def test_open_session_rechecks_current_study_membership(admin, monkeypatch, send
 
 def test_admin_reconnect_replaces_the_registered_cell():
     api = AdminAPI.__new__(AdminAPI)
+    api.closed = False
+    api._cell_lock = threading.Lock()
     api.cell = old_cell = Mock()
+    replacement = Mock()
     api.object_streamer = None
     api.aux_runner = None
     api.token = "old-session"
     api.server_sess_active = True
     api.session_abort_signal = Signal()
-    api._connect_cell = Mock()
+    api.debug = Mock()
+    api.fire_session_event = Mock()
+    expired = Message({}, "idle timeout")
+    old_cell.stop.side_effect = lambda: api._handle_session_expired(expired, source_cell=old_cell)
+
+    def connect_cell(timeout):
+        api.cell = replacement
+
+    api._connect_cell = Mock(side_effect=connect_cell)
     api._print_hci = Mock()
 
     api.connect(timeout=1.0)
+    api._handle_session_expired(expired, source_cell=old_cell)
 
     old_cell.stop.assert_called_once_with()
     api._connect_cell.assert_called_once_with(1.0)
-    assert api.cell is None
+    assert api.cell is replacement
+    assert not api.closed
+    replacement.stop.assert_not_called()
+    api.fire_session_event.assert_not_called()
+    assert not api.session_abort_signal.triggered
     assert api.token is None
     assert not api.is_ready()
 

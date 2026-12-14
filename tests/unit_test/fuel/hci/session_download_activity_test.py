@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import hashlib
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -430,19 +431,24 @@ def test_progressing_download_outlives_idle_timeout_with_matching_size_and_hash(
 
 def test_session_expiry_aborts_active_download():
     api = AdminAPI.__new__(AdminAPI)
+    api.closed = False
+    api._cell_lock = threading.Lock()
+    api.cell = cell = MagicMock()
+    api.object_streamer = None
     api.session_expired_reason = None
     api.session_abort_signal = Signal()
     api.debug = MagicMock()
-    api.close = MagicMock()
     api.fire_session_event = MagicMock()
 
     message = SimpleNamespace(payload="idle timeout")
-    api._handle_session_expired(message)
+    api._handle_session_expired(message, source_cell=cell)
 
     assert api.session_expired_reason == "idle timeout"
     assert api.session_abort_signal.triggered
     assert api.session_abort_signal.value == "idle timeout"
-    api.close.assert_called_once_with()
+    assert api.closed
+    assert api.cell is None
+    cell.stop.assert_called_once_with()
 
 
 def test_failed_download_removes_partial_file(monkeypatch, tmp_path):

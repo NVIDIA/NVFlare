@@ -26,6 +26,7 @@ from typing import List, Optional
 import nvflare.fuel.f3.streaming.file_downloader as downloader
 from nvflare.apis.fl_constant import ConnectionSecurity, FLContextKey, ProcessType, ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.fl_exception import FLCommunicationError
 from nvflare.apis.job_def import DEFAULT_STUDY
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
@@ -358,6 +359,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.closed = False
         self.in_logout = False
+        self._cell_lock = threading.Lock()
         self.cell = None
         self.aux_runner = None
         self.object_streamer = None
@@ -389,8 +391,8 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         self.server_sess_active = False
         self.token = None
         self.login_result = None
-        self.session_abort_signal.trigger("reconnecting")
-        self._stop_cell()
+        if not self._stop_cell():
+            raise FLCommunicationError("admin session is closed")
         self.session_abort_signal = Signal()
         self.server_cmd_reg = CommandRegister(app_ctx=self)
         self.client_cmd_reg = CommandRegister(app_ctx=self)
@@ -435,6 +437,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             channel=CellChannel.HCI,
             topic="SESSION_EXPIRED",
             cb=self._handle_session_expired,
+            source_cell=self.cell,
         )
 
         NetAgent(self.cell)
@@ -527,12 +530,11 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
     def get_cell(self):
         return self.cell
 
-    def _handle_session_expired(self, message: CellMessage):
-        self.debug("received session timeout from server")
-        self.session_expired_reason = str(message.payload or "session expired")
-        self.session_abort_signal.trigger(self.session_expired_reason)
-        self.close()
-        self.fire_session_event(EventType.SESSION_TIMEOUT, message.payload)
+    def _handle_session_expired(self, message: CellMessage, source_cell: Cell):
+        reason = str(message.payload or "session expired")
+        if self._stop_cell(closing=True, source_cell=source_cell, expiry_reason=reason):
+            self.debug("received session timeout from server")
+            self.fire_session_event(EventType.SESSION_TIMEOUT, message.payload)
 
     def debug(self, msg):
         if self._debug:
@@ -643,27 +645,32 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         return resp
 
     def close(self):
-        # this method can be called multiple times
-        if self.closed:
-            return
+        self._stop_cell(closing=True)
 
-        self.closed = True
-        self.server_sess_active = False
-        self.shutdown_asked = True
-        if not self.session_abort_signal.triggered:
-            self.session_abort_signal.trigger("session closed")
-        self._stop_cell()
-
-    def _stop_cell(self):
-        try:
-            self.shutdown_streamer()
-        finally:
+    def _stop_cell(self, *, closing=False, source_cell=None, expiry_reason=None):
+        with self._cell_lock:
+            if self.closed or (source_cell is not None and source_cell is not self.cell):
+                return False
+            if closing:
+                self.closed = True
+                self.server_sess_active = False
+                self.shutdown_asked = True
+                self.session_expired_reason = expiry_reason
+            if expiry_reason or not self.session_abort_signal.triggered:
+                self.session_abort_signal.trigger(expiry_reason or ("session closed" if closing else "reconnecting"))
+            cell = self.cell
+            streamer = self.object_streamer
+            self.cell = None
             self.object_streamer = None
             self.aux_runner = None
-            cell = self.cell
-            self.cell = None
+
+        try:
+            if streamer:
+                streamer.shutdown()
+        finally:
             if cell:
                 cell.stop()
+        return True
 
     def _get_command_list_from_server(self) -> bool:
         self.server_cmd_received = False
