@@ -755,7 +755,7 @@ sub_start_sh: |
       local drain_deadline=$((SECONDS + 3))
       while kill -0 "$copier_pid" 2>/dev/null; do
         if ((SECONDS >= drain_deadline)); then
-          echo "Timed out draining server stderr; stopping the log copier." >&2
+          # The console pipe may itself be full. Do not write to it here.
           kill -KILL "$copier_pid" 2>/dev/null || true
           break
         fi

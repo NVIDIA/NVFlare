@@ -205,25 +205,39 @@ def test_server_waits_for_stderr_copy(server_kit, tmp_path, mode, terminate, sta
 
 
 @pytest.mark.parametrize("mode, status", [("--once", 42), ("--foreground", 0)])
-def test_server_bounds_stderr_drain_when_child_keeps_pipe_open(server_kit, tmp_path, mode, status):
+@pytest.mark.parametrize("stalled_collector", [False, True])
+def test_server_bounds_stderr_drain_when_child_keeps_pipe_open(server_kit, tmp_path, mode, status, stalled_collector):
     startup, workspace, env = server_kit
     holder_ready = tmp_path / "holder-ready"
     console_path = tmp_path / "console"
     stderr_path = workspace / "server-stderr.log"
-    with OwnedProcesses() as owner, console_path.open("w") as console:
+    read_fd, write_fd = os.pipe()
+    with (
+        OwnedProcesses() as owner,
+        console_path.open("w") as console,
+        os.fdopen(read_fd, "rb"),
+        os.fdopen(write_fd, "wb") as collector,
+    ):
         process = owner.start(
             [str(startup / "sub_start.sh"), mode],
             env={**env, "SERVER_STUB_HOLDER_READY": str(holder_ready)},
             stdout=console,
-            stderr=console,
+            stderr=collector if stalled_collector else console,
         )
         wait_for(holder_ready.exists, timeout=15, message="child did not inherit the stderr pipe")
         wait_for(lambda: stderr_path.exists() and "native stderr" in stderr_path.read_text(), timeout=15)
         if mode == "--foreground":
-            wait_for(lambda: (workspace / "pid.fl").exists(), timeout=15)
+            wait_for(lambda: "new pid " in console_path.read_text(), timeout=15)
         owner.capture()
+        if stalled_collector:
+            os.set_blocking(write_fd, False)
+            for chunk in (b"x" * 4096, b"x"):
+                with pytest.raises(BlockingIOError):
+                    while True:
+                        os.write(write_fd, chunk)
+            os.set_blocking(write_fd, True)
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=12) == status
 
-    assert "server received TERM" in stderr_path.read_text()
-    assert "Timed out draining server stderr" in console_path.read_text()
+    if not stalled_collector:
+        assert "server received TERM" in stderr_path.read_text()
