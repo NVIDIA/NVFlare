@@ -18,22 +18,30 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from cryptography.hazmat.primitives import hashes
 
 from nvflare.apis.client import Client
-from nvflare.apis.fl_constant import ConnPropKey, RunProcessKey, ServerCommandKey, ServerCommandNames
+from nvflare.apis.fl_constant import ConnPropKey, FLContextKey, RunProcessKey, ServerCommandKey, ServerCommandNames
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey, RunStatus
 from nvflare.apis.job_launcher_spec import JobReturnCode
 from nvflare.apis.shareable import Shareable
 from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.common.exit_codes import ProcessExitCode
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
+from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
 from nvflare.fuel.f3.cellnet.identity import ADMIN_LISTENER_KEY
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.utils.admin_name_utils import new_admin_client_name
-from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
-from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, ClientRegMsgKey, JobFailureMsgKey, new_cell_message
+from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, sign_content
+from nvflare.private.defs import (
+    CellChannel,
+    CellMessageHeaderKeys,
+    ClientRegMsgKey,
+    ClientType,
+    JobFailureMsgKey,
+    new_cell_message,
+)
 from nvflare.private.fed.authenticator import MISSING_CLIENT_FQCN
 from nvflare.private.fed.server.client_manager import ClientManager
 from nvflare.private.fed.server.fed_server import BaseServer, FederatedServer
@@ -44,6 +52,60 @@ from nvflare.private.fed.server.server_state import DEFAULT_SERVICE_SESSION_ID, 
 
 def assert_client_outcome_unresolved(job_runner):
     job_runner.resolve_client_outcome.assert_not_called()
+
+
+@pytest.mark.parametrize("peer_state", ["original", "replacement", "missing"])
+def test_admin_registration_is_bound_to_the_challenged_connection(peer_state):
+    server = FederatedServer.__new__(FederatedServer)
+    server.reg_lock = Lock()
+    server.logger = MagicMock()
+    server.name_to_reg = {}
+    server._ready_for_registration = MagicMock(return_value=None)
+    server._get_id_asserter = MagicMock()
+    server.client_manager = MagicMock()
+    server.client_manager.authenticate.return_value = Client("admin", "admin-token")
+    server.sign_auth_token = MagicMock(return_value="signed-token")
+    server.server_state = SimpleNamespace(ssid="server-session")
+
+    def new_context():
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(FLContextKey.SECURE_MODE, True, sticky=False)
+        return fl_ctx
+
+    server.engine = MagicMock()
+    server.engine.new_context.side_effect = new_context
+    origin = new_admin_client_name()
+    conn = SimpleNamespace()
+    replacement = SimpleNamespace()
+    challenge = new_cell_message({MessageHeaderKey.ORIGIN: origin, IdentityChallengeKey.NONCE: "nonce"}, None)
+    challenge.set_prop(MessagePropKey.ADMIN_PEER, conn)
+    assert server.client_challenge(challenge).get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+
+    key, public_key = generate_keys()
+    identity = Identity("admin")
+    cert = generate_cert(identity, identity, key, public_key)
+    request = new_cell_message(
+        {
+            MessageHeaderKey.ORIGIN: origin,
+            CellMessageHeaderKeys.CLIENT_TYPE: ClientType.ADMIN,
+            CellMessageHeaderKeys.CLIENT_NAME: "admin",
+        },
+        Shareable({IdentityChallengeKey.CERT: serialize_cert(cert)}),
+    )
+    registration_peer = {"original": conn, "replacement": replacement, "missing": None}[peer_state]
+    request.set_prop(MessagePropKey.ADMIN_PEER, registration_peer)
+    reply = server.register_client(request)
+
+    if peer_state == "original":
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+        assert reply.payload[CellMessageHeaderKeys.TOKEN] == "admin-token"
+        assert conn.admin_registration == (origin, "admin", cert.fingerprint(hashes.SHA256()))
+        server.client_manager.authenticate.assert_called_once()
+    else:
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+        server.client_manager.authenticate.assert_not_called()
+        assert not hasattr(conn, "admin_registration")
+        assert not hasattr(replacement, "admin_registration")
 
 
 @pytest.fixture

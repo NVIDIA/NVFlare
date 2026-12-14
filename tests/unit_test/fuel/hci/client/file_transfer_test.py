@@ -68,12 +68,37 @@ def test_pull_binary_passes_nested_path_to_receiver(transfer, name):
     api.download_file.assert_called_once_with("server", "ref-1", expected)
 
 
-@pytest.mark.parametrize("file_info", [("result.txt",), (None, "ref-1")])
-def test_pull_folder_rejects_invalid_file_metadata_before_dispatch(transfer, file_info):
+@pytest.mark.parametrize("file_info", [("result.txt",), (None, "ref-1"), ("../outside.txt", "ref-1")])
+def test_pull_folder_rejects_invalid_file_metadata_or_path_before_dispatch(transfer, file_info):
     module, download_dir = transfer
     ctx = _folder_context(files=(file_info,))
 
     assert module.pull_folder(["download_job", "job-1"], ctx)[ProtoKey.STATUS] == APIStatus.ERROR_RUNTIME
+    ctx.get_api.return_value.do_command.assert_not_called()
+    assert list(download_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("destination", ["", ".", "missing-parent/chosen"])
+def test_pull_folder_rejects_unusable_destination_before_request(transfer, destination):
+    module, download_dir = transfer
+    ctx = _folder_context(files=(("result.txt", "ref-1"),))
+
+    result = module.pull_folder(["download_job", "job-1", destination], ctx)
+
+    assert result[ProtoKey.STATUS] == APIStatus.ERROR_SYNTAX
+    ctx.get_api.return_value.server_execute.assert_not_called()
+    assert list(download_dir.iterdir()) == []
+
+
+def test_pull_folder_staging_failure_prevents_file_transfer(transfer, monkeypatch):
+    module, download_dir = transfer
+    ctx = _folder_context(files=(("result.txt", "ref-1"),))
+    monkeypatch.setattr("nvflare.fuel.hci.client.file_transfer.tempfile.mkdtemp", Mock(side_effect=PermissionError))
+
+    result = module.pull_folder(["download_job", "job-1"], ctx)
+
+    assert result[ProtoKey.STATUS] == APIStatus.ERROR_RUNTIME
+    assert result[ProtoKey.DETAILS] == "could not stage the local download"
     ctx.get_api.return_value.do_command.assert_not_called()
     assert list(download_dir.iterdir()) == []
 

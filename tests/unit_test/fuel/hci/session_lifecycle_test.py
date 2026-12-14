@@ -28,6 +28,7 @@ from nvflare.apis.shareable import Shareable
 from nvflare.app_common.streamers.file_streamer import FileStreamer, _ChunkProducer
 from nvflare.app_common.streamers.streamer_base import KEY_DATA, KEY_DATA_SIZE, KEY_EOF, KEY_FILE_SIZE
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
+from nvflare.fuel.f3.cellnet.defs import ReturnCode as CellReturnCode
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.hci.client import api as admin_api
 from nvflare.fuel.hci.client.api import AdminAPI, ResultKey
@@ -231,6 +232,45 @@ def test_open_session_rechecks_current_study_membership(admin, monkeypatch, send
 
     assert "handled" not in getattr(admin, send)(admin.origin, admin.peer)
     assert admin.session.last_active_time < admin.now
+
+
+def test_later_upload_chunks_must_come_from_original_connection(admin):
+    first = admin.chunk("upload", 0, origin=admin.origin, peer=admin.peer, data=b"a", size=2, eof=False)
+    assert first.get_return_code() == ReturnCode.OK
+
+    rejected = admin.chunk("upload", 1, origin=admin.origin, peer=object(), data=b"x")
+    assert rejected.get_return_code() == CellReturnCode.UNAUTHENTICATED
+    admin.server.cmd_reg.process_command.assert_not_called()
+
+    last = admin.chunk("upload", 1, origin=admin.origin, peer=admin.peer, data=b"b")
+    assert last.get_return_code() == ReturnCode.OK
+    assert admin.uploaded == b"ab"
+    assert list(admin.staging.iterdir()) == []
+
+
+@pytest.mark.parametrize("condition", ["expiry", "study_revocation"])
+def test_upload_discards_staging_when_session_loses_authorization(admin, monkeypatch, condition):
+    registry = Mock()
+    registry.has_user.return_value = True
+    monkeypatch.setattr(sess.StudyRegistryService, "get_registry", lambda: registry)
+    admin.session.active_study = "study"
+    sender = {"origin": admin.origin, "peer": admin.peer}
+    first = admin.chunk("upload", 0, data=b"a", size=2, eof=False, **sender)
+    assert first.get_return_code() == ReturnCode.OK
+    assert len(list(admin.staging.iterdir())) == 1
+
+    if condition == "expiry":
+        admin.session.cert_exp = admin.now + 1
+    else:
+        registry.has_user.return_value = False
+    admin.now += 1
+    admin.chunk("upload", 1, data=b"b", **sender)
+
+    admin.server.cmd_reg.process_command.assert_not_called()
+    assert admin.uploaded is None
+    assert list(admin.staging.iterdir()) == []
+    assert admin.streamer.tx_table == {}
+    assert admin.manager.uploads == {}
 
 
 @pytest.fixture
