@@ -103,3 +103,25 @@ def test_grpc_preflight_rejects_certificate_probe_failure(tmp_path):
         assert not utils.check_grpc_server_running(str(startup), "listener.example.com", 8002)
 
     channel.assert_not_called()
+
+
+def test_clear_grpc_preflight_uses_kit_channel_options(tmp_path):
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    (startup / "fed_admin.json").write_text(json.dumps({"admin": {"connection_security": "clear"}}))
+    local = tmp_path / "local"
+    local.mkdir()
+    options = [["grpc.default_authority", "proxy.example"]]
+    (local / "comm_config.json").write_text(json.dumps({"grpc": {"options": options}}))
+
+    with (
+        patch.object(utils.grpc, "insecure_channel") as channel,
+        patch.object(utils.grpc, "channel_ready_future") as ready,
+        patch.object(utils, "probe_grpc_listener") as probe,
+    ):
+        assert utils.check_grpc_server_running(str(startup), "listener.example.com", 8002)
+
+    probe.assert_not_called()
+    channel.assert_called_once_with(target="listener.example.com:8002", options=options)
+    ready.assert_called_once_with(channel.return_value)
+    channel.return_value.close.assert_called_once()

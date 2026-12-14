@@ -429,8 +429,12 @@ def test_one_way_tls_grpc_checks_the_host_it_connects_to_when_the_probe_fails():
 
 
 @pytest.mark.parametrize("aio", [False, True])
-@pytest.mark.parametrize("security", ["mtls", "tls"])
-def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security):
+@pytest.mark.parametrize("security", ["mtls", "tls", "clear"])
+@pytest.mark.parametrize(
+    "kit_options",
+    [None, [("grpc.ssl_target_name_override", "kit.example"), ("grpc.keepalive_time_ms", 20000)]],
+)
+def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security, kit_options):
     module = aio_grpc_driver if aio else grpc_driver
     with patch.object(grpc_driver.GrpcDriver, "setup_grpc_env_var"):
         driver = module.AioGrpcDriver() if aio else module.GrpcDriver()
@@ -441,10 +445,11 @@ def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security):
     peer_cert = _listener_cert(dns_names=[cert_name]) if security == "mtls" else None
     probe_result = (peer_cert, cert_name) if security == "mtls" else cert_name
     session = "AioStreamSession" if aio else "StreamConnection"
-    kit_options = [("grpc.ssl_target_name_override", "kit.example"), ("grpc.keepalive_time_ms", 20000)]
+    driver.options = [("grpc.ssl_target_name_override", "other-kit.example")]
+    secure = security != "clear"
     connector = MagicMock(
         params={
-            "scheme": "grpcs",
+            "scheme": "grpcs" if secure else "grpc",
             "connection_security": security,
             "host": "listener.example.com",
             "port": 8002,
@@ -458,7 +463,7 @@ def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security):
         patch.object(module, "StreamerStub"),
         patch.object(module, session),
         patch.object(driver, "add_connection", return_value=False),
-        patch.object(grpc, "secure_channel") as channel,
+        patch.object(grpc, "secure_channel" if secure else "insecure_channel") as channel,
     ):
         if aio:
             channel.return_value.close = AsyncMock()
@@ -466,14 +471,22 @@ def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security):
         else:
             driver.connect(connector)
 
-    name_probe.assert_called_once()
-    assert name_probe.call_args.args[1] == kit_options
-    credentials.assert_called_once_with(connector.params, peer_cert=peer_cert)
+    base_options = module.GRPC_DEFAULT_OPTIONS if kit_options is None else kit_options
     assert channel.call_args.args == ("listener.example.com:8002",)
-    assert channel.call_args.kwargs["options"] == [
-        ("grpc.keepalive_time_ms", 20000),
-        ("grpc.ssl_target_name_override", cert_name),
-    ]
+    if not secure:
+        name_probe.assert_not_called()
+        credentials.assert_not_called()
+        assert channel.call_args.kwargs["options"] == base_options
+        return
+
+    name_probe.assert_called_once()
+    assert name_probe.call_args.args[1] == base_options
+    credentials.assert_called_once_with(connector.params, peer_cert=peer_cert)
+    actual_options = dict(channel.call_args.kwargs["options"])
+    assert actual_options.pop("grpc.ssl_target_name_override") == cert_name
+    expected_options = dict(base_options)
+    expected_options.pop("grpc.ssl_target_name_override", None)
+    assert actual_options == expected_options
 
 
 def test_one_way_tls_probe_trusts_what_the_channel_trusts_and_sends_no_client_certificate(tmp_path):
