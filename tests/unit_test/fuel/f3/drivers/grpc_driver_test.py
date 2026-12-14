@@ -225,7 +225,7 @@ def test_aio_grpc_servicer_records_peer_identity_of_authenticated_stream(scoped)
 
 def _listener_cert(dns_names=(), addresses=(), common_name="server", subject_alt_name=None) -> bytes:
     key, public_key = generate_keys()
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)] if common_name else [])
     now = datetime.datetime.now(datetime.timezone.utc)
     builder = (
         x509.CertificateBuilder()
@@ -279,6 +279,11 @@ def test_no_name_is_given_to_grpc_when_the_certificate_has_none_it_accepts():
 
     with pytest.raises(ValueError, match="no DNS name and no IP address"):
         grpc_utils._cert_host_name(_listener_cert(subject_alt_name=uri_only))
+
+
+def test_legacy_grpc_certificate_without_san_requires_a_common_name():
+    with pytest.raises(ValueError, match="no subject alternative name and no common name"):
+        grpc_utils._cert_host_name(_listener_cert(common_name=None))
 
 
 @pytest.mark.parametrize("site_option", [True, False])
@@ -423,6 +428,43 @@ def test_one_way_tls_grpc_checks_the_host_it_connects_to_when_the_probe_fails():
         assert asyncio.run(grpc_utils.probe_grpc_tls_name_aio({})) is None
 
 
+@pytest.mark.parametrize("aio", [False, True])
+@pytest.mark.parametrize("security", ["mtls", "tls"])
+def test_grpc_driver_uses_probed_name_in_secure_channel(aio, security):
+    module = aio_grpc_driver if aio else grpc_driver
+    with patch.object(grpc_driver.GrpcDriver, "setup_grpc_env_var"):
+        driver = module.AioGrpcDriver() if aio else module.GrpcDriver()
+    grpc = module.grpc.aio if aio else module.grpc
+    auth = "probe_grpc_listener" if security == "mtls" else "probe_grpc_tls_name"
+    probe = f"{auth}_aio" if aio else auth
+    cert_name = "server.internal"
+    peer_cert = _listener_cert(dns_names=[cert_name]) if security == "mtls" else None
+    probe_result = (peer_cert, cert_name) if security == "mtls" else cert_name
+    session = "AioStreamSession" if aio else "StreamConnection"
+    connector = MagicMock(
+        params={"scheme": "grpcs", "connection_security": security, "host": "listener.example.com", "port": 8002}
+    )
+    connector.stopped.is_set.return_value = False
+    with (
+        patch.object(module, probe, return_value=probe_result) as name_probe,
+        patch.object(module, "get_grpc_client_credentials") as credentials,
+        patch.object(module, "StreamerStub"),
+        patch.object(module, session),
+        patch.object(driver, "add_connection", return_value=False),
+        patch.object(grpc, "secure_channel") as channel,
+    ):
+        if aio:
+            channel.return_value.close = AsyncMock()
+            asyncio.run(driver._start_connect(connector, MagicMock()))
+        else:
+            driver.connect(connector)
+
+    name_probe.assert_called_once()
+    credentials.assert_called_once_with(connector.params, peer_cert=peer_cert)
+    assert channel.call_args.args == ("listener.example.com:8002",)
+    assert ("grpc.ssl_target_name_override", cert_name) in channel.call_args.kwargs["options"]
+
+
 def test_one_way_tls_probe_trusts_what_the_channel_trusts_and_sends_no_client_certificate(tmp_path):
     key, public_key = generate_keys()
     ca_file = tmp_path / "customCA.pem"
@@ -441,6 +483,13 @@ def test_one_way_tls_probe_trusts_what_the_channel_trusts_and_sends_no_client_ce
     assert context.check_hostname is False
     assert [ca["subject"] for ca in context.get_ca_certs()] == [((("commonName", "ca"),),)]
     assert grpc_utils._probe_config(params, None)[0].check_hostname is True
+
+    with patch.object(grpc_utils, "_probe_async", return_value=b"verified cert") as handshake:
+        assert asyncio.run(grpc_utils.probe_grpc_peer_cert_aio(params, check_hostname=False)) == b"verified cert"
+    async_context, host, port, *_ = handshake.await_args.args
+    assert (host, port) == ("localhost", 8002)
+    assert async_context.verify_mode == ssl.CERT_REQUIRED
+    assert async_context.check_hostname is False
 
 
 def test_grpc_channel_checks_the_given_certificate_name():

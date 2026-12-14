@@ -382,7 +382,8 @@ def test_provisioned_certificates_carry_wildcard_host_names(tmp_path):
     assert dns_names(listener_cert) == ["node1.cluster.example.com", "*.cluster.example.com"]
 
 
-def test_reprovision_refreshes_changed_server_names_under_existing_ca(tmp_path):
+@pytest.mark.parametrize("legacy_no_san", [False, True])
+def test_reprovision_refreshes_changed_server_names_under_existing_ca(tmp_path, legacy_no_san):
     project = _make_project()
     provisioner = Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()])
     assert not provisioner.provision(project).get(CtxKey.BUILD_ERROR)
@@ -390,6 +391,22 @@ def test_reprovision_refreshes_changed_server_names_under_existing_ca(tmp_path):
     root_pem = (_kit_dir(tmp_path, "server1") / "rootCA.pem").read_bytes()
 
     server = project.get_server()
+    if legacy_no_san:
+        state_file = _cert_state_file(tmp_path)
+        state = json.loads(state_file.read_text())
+        root_key = load_private_key(state[CtxKey.ROOT_PRI_KEY])
+        legacy_cert = (
+            x509.CertificateBuilder()
+            .subject_name(old_cert.subject)
+            .issuer_name(old_cert.issuer)
+            .public_key(old_cert.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(old_cert.not_valid_before_utc)
+            .not_valid_after(old_cert.not_valid_after_utc)
+            .sign(root_key, hashes.SHA256())
+        )
+        state[server.subject]["cert"] = serialize_cert(legacy_cert).decode("ascii")
+        state_file.write_text(json.dumps(state))
     server.set_prop(PropKey.HOST_NAMES, ["*.cluster.example.com"])
     provisioner = Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()])
     assert not provisioner.provision(project).get(CtxKey.BUILD_ERROR)
