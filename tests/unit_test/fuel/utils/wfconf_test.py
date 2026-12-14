@@ -199,3 +199,8 @@ class TestVariableReferences:
     def test_undefined_parameterized_reference_still_raises(self):
         with pytest.raises(ConfigError):
             _EnvUpdater({}).substitute("{@missing:n=1}")
+
+    @pytest.mark.parametrize("value", ["{@d :n=5}", "{ @d:n=5 }", "{@my def:n=1}", "{@2d:n=1}"])
+    def test_mistyped_parameterized_reference_still_raises(self, value):
+        with pytest.raises(ConfigError):
+            _EnvUpdater({"@d": {"x": "{n}"}}).substitute(value)
