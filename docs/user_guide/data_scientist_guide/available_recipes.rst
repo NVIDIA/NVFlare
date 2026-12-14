@@ -181,8 +181,8 @@ NVFlare can stage the unchanged result by linking its input file, without
 materializing the tensor or writing a second copy. If linking fails, the
 worker reads the original file and writes a new result file.
 
-This option requires a task-lifetime in-process Client API executor with native
-PyTorch exchange on both ends and full-weight results. For PyTorch FedAvg, select
+This option requires a task-lifetime Client API executor with native PyTorch
+exchange on both ends and full-weight results. For PyTorch FedAvg, select
 ``server_expected_format=ExchangeFormat.PYTORCH`` and keep
 ``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
 
@@ -190,7 +190,7 @@ PyTorch exchange on both ends and full-weight results. For PyTorch FedAvg, selec
 
     recipe.add_client_config({"enable_task_input_disk_offload": True})
 
-The equivalent top-level client JSON field is
+The client script must run in-process. The equivalent top-level client JSON field is
 ``"enable_task_input_disk_offload": true``. It defaults to ``false`` and requires
 task lifetime. Upgrade the Client Parent, Client Job, and workers to a release
 with this option before enabling it. Format conversion and automatic parameter

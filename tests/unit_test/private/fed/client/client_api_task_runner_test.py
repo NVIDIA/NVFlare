@@ -31,7 +31,7 @@ from tests.timing_utils import ManualClock, ThreadGroup, join_thread, wait_for
 
 
 @pytest.fixture
-def external_trainer(monkeypatch, tmp_path):
+def external_trainer(monkeypatch, tmp_path, isolated_fobs):
     process = Mock(pid=12345)
     process.poll.return_value = None
     executor = Mock()
