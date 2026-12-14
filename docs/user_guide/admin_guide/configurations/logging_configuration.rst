@@ -277,12 +277,12 @@ The following log file handlers are pre-configured:
 
 - logFileHandler with baseFormatter to write all logs to ``log.txt``
 - errorFileHandler  with baseFormatter and level "ERROR" to write error level logs to ``error_log.txt``
+- jsonFileHandler with jsonFormatter to write json formatted logs to ``log.json``
+- FLFileHandler with baseFormatter and FLFilter to write fl training and custom logs to ``log_fl.txt``
 
 The server startup script appends raw standard error to ``server-stderr.log`` in the server workspace.
 This captures output from the server and job processes that inherit its standard error, including output
 written before Python logging is configured. The startup script also copies this output to the console.
-- jsonFileHandler with jsonFormatter to write json formatted logs to ``log.json``
-- FLFileHandler with baseFormatter and FLFilter to write fl training and custom logs to ``log_fl.txt``
 
 .. _loggers:
 
