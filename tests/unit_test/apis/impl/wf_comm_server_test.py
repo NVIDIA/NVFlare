@@ -13,7 +13,9 @@
 # limitations under the License.
 
 import importlib
+import importlib.util
 import inspect
+import sys
 import threading
 import time
 from pathlib import Path
@@ -929,9 +931,11 @@ def test_result_claimed_before_deadline_stays_on_time_when_task_expires_during_f
     ],
 )
 def test_builtin_controllers_default_to_shared_task_check_period(module, class_name):
-    if module.startswith("nvflare.app_opt.he."):
-        pytest.importorskip("tenseal")
-    controller_class = getattr(importlib.import_module(module), class_name)
+    if module.startswith("nvflare.app_opt.he.") and importlib.util.find_spec("tenseal") is None:
+        with patch.dict(sys.modules, {"tenseal": Mock()}):
+            controller_class = getattr(importlib.import_module(module), class_name)
+    else:
+        controller_class = getattr(importlib.import_module(module), class_name)
     default = inspect.signature(controller_class.__init__).parameters["task_check_period"].default
     assert default == DEFAULT_TASK_CHECK_PERIOD
 
