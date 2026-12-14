@@ -28,7 +28,24 @@ class Dependency(NamedTuple):
     function_line: int | None = None
 
 
-FactRecord = tuple[str, int, tuple[Dependency, ...]]
+class TrainerLookup(NamedTuple):
+    constructor: str
+    # A module-level capture has a fixed position. A function may run later.
+    position: tuple[int, int] | None
+
+
+class FactRecord(NamedTuple):
+    framework: str
+    line: int
+    dependencies: tuple[Dependency, ...] = ()
+    trainer_lookup: TrainerLookup | None = None
+
+
+class LocalImport(NamedTuple):
+    module: str | None
+    level: int
+    names: tuple[str, ...]
+    position: tuple[int, int]
 
 
 @dataclass
@@ -39,8 +56,8 @@ class FileFacts:
     owners: list[FactRecord] = field(default_factory=list)
     supporting: list[FactRecord] = field(default_factory=list)
     unresolved: list[FactRecord] = field(default_factory=list)
-    local_imports: list[tuple[str | None, int, tuple[str, ...]]] = field(default_factory=list)
-    referenced_names: set[str] = field(default_factory=set)
+    local_imports: list[LocalImport] = field(default_factory=list)
+    imported_calls: set[str] = field(default_factory=set)
     unused_trainer_writes: dict[str, set[str]] = field(default_factory=dict)
     nvflare_import: bool = False
     client_calls: list[tuple[str, int]] = field(default_factory=list)
