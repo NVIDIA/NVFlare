@@ -17,9 +17,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.min_count_cleanser import MinCountCleanser
 from nvflare.app_common.statistics.numeric_stats import (
+    accumulate_hists,
     exclude_withheld_features,
     get_global_stats,
     get_min_or_max_values,
@@ -214,3 +216,48 @@ class TestWithheldFeatures:
 
         assert result[StC.STATS_COUNT]["train"]["x"] == 50
         assert result[StC.STATS_MEAN]["train"]["x"] == 9.4
+
+
+class TestAccumulateHists:
+    def test_keeps_ranges_only_later_clients_contributed(self):
+        # each site bins its own data, so a later site can report a range the
+        # earlier ones never produced
+        first = Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 5), Bin(1.0, 2.0, 3)])
+        second = Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 2), Bin(1.0, 2.0, 1), Bin(2.0, 3.0, 4)])
+
+        merged = accumulate_hists({"train": {"x": first}}, {})
+        merged = accumulate_hists({"train": {"x": second}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == [
+            (0.0, 1.0, 7),
+            (1.0, 2.0, 4),
+            (2.0, 3.0, 4),
+        ]
+
+    def test_total_count_survives_misaligned_bins(self):
+        hists = [
+            Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 4), Bin(1.0, 2.0, 2)]),
+            Histogram(HistogramType.STANDARD, [Bin(1.0, 2.0, 3), Bin(2.0, 3.0, 5)]),
+            Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 1), Bin(2.0, 3.0, 6)]),
+        ]
+
+        merged = {}
+        for hist in hists:
+            merged = accumulate_hists({"train": {"x": hist}}, merged)
+
+        expected = sum(b.sample_count for hist in hists for b in hist.bins)
+        assert sum(b.sample_count for b in merged["train"]["x"].bins) == expected
+
+    def test_keeps_counts_from_clients_after_one_that_reported_no_bins(self):
+        # a site where the feature is all NaN sends no bins at all, so the
+        # samples from the sites that follow are the only ones there are
+        empty = Histogram(HistogramType.STANDARD, [])
+        later = Histogram(HistogramType.STANDARD, [Bin(0.0, 1.0, 2), Bin(1.0, 2.0, 1)])
+
+        merged = accumulate_hists({"train": {"x": empty}}, {})
+        merged = accumulate_hists({"train": {"x": later}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == [
+            (0.0, 1.0, 2),
+            (1.0, 2.0, 1),
+        ]

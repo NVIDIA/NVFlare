@@ -275,18 +275,12 @@ def accumulate_hists(
                 g_buckets = bins_to_dict(g_hist.bins)
                 for bucket in hist.bins:
                     bin_range = BinRange(round(bucket.low_value, precision), round(bucket.high_value, precision))
-                    if bin_range in g_buckets:
-                        g_buckets[bin_range] += bucket.sample_count
-                    else:
-                        g_buckets[bin_range] = bucket.sample_count
+                    g_buckets[bin_range] = g_buckets.get(bin_range, 0) + bucket.sample_count
 
-                # update ordered bins
-                updated_bins = []
-                for gb in g_hist.bins:
-                    bin_range = BinRange(round(gb.low_value, precision), round(gb.high_value, precision))
-                    updated_bins.append(
-                        Bin(round(gb.low_value, precision), round(gb.high_value, precision), g_buckets[bin_range])
-                    )
+                # rebuild from the merged buckets: a client whose bins do not line up
+                # with the ones seen so far contributes new ranges, and those ranges
+                # have to stay in the result or their samples are lost
+                updated_bins = [Bin(rng.min_value, rng.max_value, count) for rng, count in sorted(g_buckets.items())]
 
                 global_hists[ds_name][feature] = Histogram(g_hist.hist_type, updated_bins)
 
