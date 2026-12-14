@@ -131,6 +131,38 @@ def test_verified_tensor_opener_rejects_a_different_file(tmp_path):
             pytest.fail("the opener must reject an unrelated file")
 
 
+@pytest.mark.parametrize("replace_file", [True, False], ids=["replaced", "rewritten-in-place"])
+def test_download_rejects_changes_to_a_verified_task_input(payload_store, replace_file):
+    store, identity, _ = payload_store
+    expected = torch.ones(3)
+    store.write_input(identity, Shareable({"w": expected}))
+    lazy_store = FileTaskArtifactStore(store.root_dir, lazy_input_tensors=True)
+    ref = lazy_store.read_input(identity)["w"]
+    path = Path(ref.file_path)
+    verified = path.stat()
+    replacement = safetensors.torch.save({ref.key: torch.zeros_like(expected)})
+    downloadable = TensorDownloadable({"w": ref}, max_chunk_size=1024)
+    try:
+        if replace_file:
+            new_path = path.with_name("replacement.safetensors")
+            new_path.write_bytes(replacement)
+            new_path.replace(path)
+            assert not os.path.samestat(path.stat(), verified)
+        else:
+            _, items, _ = downloadable.produce({}, "first-receiver")
+            torch.testing.assert_close(load(items[0])["w"], expected)
+            path.write_bytes(replacement)
+            os.utime(path, ns=(verified.st_atime_ns, verified.st_mtime_ns + 1_000_000_000))
+            rewritten = path.stat()
+            assert os.path.samestat(rewritten, verified)
+            assert rewritten.st_size == verified.st_size
+            assert rewritten.st_mtime_ns != verified.st_mtime_ns
+        with pytest.raises(ValueError, match="verified task tensor file was replaced or modified"):
+            downloadable.produce({}, "receiver")
+    finally:
+        downloadable.release()
+
+
 def test_lazy_input_reports_an_unavailable_descriptor_path(payload_store, monkeypatch):
     store, identity, _ = payload_store
     expected = torch.ones(3)
