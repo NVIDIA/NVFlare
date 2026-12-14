@@ -117,6 +117,8 @@ These internal TCP links use mTLS by default. The job pod receives the existing
 participant startup CA, certificate, and key, while CellNet binds the certificate
 identity to the participant's logical FQCN rather than the pod name or IP address.
 
+.. _k8s_certificate_eku:
+
 .. note::
 
    The Kubernetes job launcher requires certificates that allow both
@@ -270,6 +272,20 @@ Example ``k8s.yaml``:
      image_pull_secrets:
        - job-registry-credentials
      pending_timeout: 300
+
+.. _k8s_client_tls_secret:
+
+.. note::
+
+   ``parent.client_tls_secret`` applies only to client kits. Server kits accept
+   and ignore it, so both kits can use the same ``k8s.yaml``. Use a client image
+   that supports the generated ``org_from_cert=true`` argument. With the default
+   mTLS settings, the certificate must allow both ``clientAuth`` and ``serverAuth``
+   (see :ref:`extended key usage requirements <k8s_certificate_eku>`).
+
+   The client reads the organization from the certificate once at startup.
+   After the issuer renews the certificate in the Secret, restart the client
+   Deployment to load the new credentials.
 
 The runtime config controls site-level Kubernetes settings:
 

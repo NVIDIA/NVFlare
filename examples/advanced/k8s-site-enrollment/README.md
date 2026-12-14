@@ -21,8 +21,8 @@ below in one Bash session from `examples/advanced/k8s-site-enrollment`, or
 from the folder downloaded by `nvflare examples get k8s-site-enrollment`.
 
 Set `NVFLARE_IMAGE` to a matching, tagged [FLARE container image](https://github.com/NVIDIA/NVFlare/blob/main/docker/README.md)
-with the `K8S` extra. The cluster must be able to pull the image or have it
-loaded on its nodes.
+with the `K8S` extra and support for `org_from_cert=true`. The cluster must
+be able to pull the image or have it loaded on its nodes.
 
 Use Helm, kubectl and a dedicated test cluster with a default StorageClass for
 ReadWriteOnce volumes. Install [cert-manager](https://cert-manager.io/docs/installation/kubectl/)
@@ -71,9 +71,11 @@ kubectl wait --for=condition=Ready clusterissuer/nvflare-site-enrollment-demo --
 ### Prepare the startup kits
 
 Provision with the public root, then install the server and admin
-credentials. With `parent.client_tls_secret: site-1-tls` in [k8s.yaml](k8s.yaml),
-you can prepare the site kit before the site certificate exists. The last
-command adds the certificate request to the generated site chart.
+credentials. Both kits use [k8s.yaml](k8s.yaml). The server ignores
+`parent.client_tls_secret: site-1-tls`. For the site, the Secret name must
+match `spec.secretName` in [site-certificate.yaml](site-certificate.yaml).
+You can prepare the site kit before the certificate exists. The last command
+adds the certificate request to the generated site chart.
 
 ```bash
 cp project.yml "$PKI/project.yml"
@@ -128,6 +130,10 @@ pending, `kubectl -n "$NAMESPACE" describe certificate site-1` shows its
 conditions and issuance events.
 
 ## Next Steps
+
+After cert-manager renews the certificate in `site-1-tls`, restart the client
+with `kubectl -n "$NAMESPACE" rollout restart deployment/site-1`. FLARE reads
+the organization from the certificate only at startup.
 
 To submit jobs with the admin kit, use a host that can reach the server
 Service. See [Running FLARE in Kubernetes](https://nvflare.readthedocs.io/en/main/user_guide/admin_guide/deployment/helm_chart.html).
