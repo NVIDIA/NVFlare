@@ -303,7 +303,6 @@ class FileTransferModule(CommandModule):
 
         files = meta.get(MetaKey.FILES)
         source_fqcn = meta.get(MetaKey.SOURCE_FQCN)
-        api.debug(f"received tx_id {meta.get(MetaKey.TX_ID)}, file names: {files}")
         if not files:
             return result
         if not isinstance(files, (list, tuple)) or not isinstance(source_fqcn, str) or not source_fqcn:

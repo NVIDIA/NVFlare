@@ -22,7 +22,7 @@ import pytest
 from nvflare.fuel.f3.cellnet.core_cell import CoreCell
 from nvflare.fuel.f3.cellnet.defs import ReturnCode
 from nvflare.fuel.f3.cellnet.utils import make_reply
-from nvflare.fuel.f3.streaming.download_service import DownloadStatus
+from nvflare.fuel.f3.streaming.download_service import DownloadStatus, download_ref_label
 from nvflare.fuel.f3.streaming.file_downloader import FileDownloadable, add_file, download_file
 from nvflare.fuel.f3.streaming.obj_downloader import ObjectDownloader
 from nvflare.fuel.utils.network_utils import get_open_ports
@@ -220,7 +220,7 @@ class TestFileDownloaderIntegration:
         custom_ref_id = "CUSTOM_FILE_REF"
         ref_id = add_file(downloader=downloader, file_name=file_path, ref_id=custom_ref_id)
 
-        assert ref_id == custom_ref_id
+        assert download_ref_label(ref_id) == custom_ref_id
 
         # Cleanup
         downloader.delete_transaction()
