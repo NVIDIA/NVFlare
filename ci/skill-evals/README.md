@@ -19,3 +19,9 @@ directory unless you pass `--results-dir`. Additional options go to
 The local image installs dependencies in both arms. Hosted evaluation runs the
 setup hook in the skill arm only. Compare results within the same evaluator and
 setup.
+
+For cases that require the NVFLARE SDK, the local runner builds it from the
+checkout's `HEAD` commit. The commit must be available in the NVIDIA/NVFlare
+GitHub repository. Set `NVFLARE_EVAL_SOURCE_SHA` to use a different published
+40-character commit SHA. The selected SHA is recorded in each arm's Dockerfile
+under the run's `_harbor-tasks/` directory.
