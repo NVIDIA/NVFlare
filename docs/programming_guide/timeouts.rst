@@ -761,8 +761,8 @@ The SAG controller manages aggregation timing (scatter_and_gather.py:37-67):
    * - wait_time_after_min_received
      - 10
      - Time to wait for additional responses after min_clients
-   * - task_check_interval
-     - 0.5
+   * - task_check_period
+     - 0.2
      - Interval for checking task completion
 
 
@@ -2599,7 +2599,7 @@ ScatterAndGather Configuration
        num_rounds=50,
        train_timeout=7200,              # 2 hours per round
        wait_time_after_min_received=30, # Wait 30s for stragglers
-       task_check_interval=1.0,
+       task_check_period=1.0,
    )
 
 
