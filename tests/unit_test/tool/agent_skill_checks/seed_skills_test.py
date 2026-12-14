@@ -1384,7 +1384,7 @@ def test_helper_argument_types_reach_early_conversion_and_fed_stats_validation()
     assert "When a parameter is annotated as `Path`, instantiate and pass `Path(...)`" in common_text
     assert "Build validation calls from inspected callable signatures and type annotations" in validation_text
     assert "When a helper parameter is annotated as `Path`, instantiate and pass `Path(...)`" in validation_text
-    assert "Validate in a ladder per the shared `validation-evidence.md`" in fed_stats_text
+    assert "Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md`" in fed_stats_text
 
 
 def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys():
