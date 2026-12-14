@@ -79,24 +79,23 @@ class LocalImportGraph:
 
 
 def defer_imported_trainer_owners(scan: SourceScan, graph: LocalImportGraph) -> None:
-    for path, facts in scan.facts.items():
-        if not facts.owners or not facts.unused_trainer_writes:
-            continue
+    candidates = {path: facts for path, facts in scan.facts.items() if facts.owners and facts.unused_trainer_writes}
+    if not candidates:
+        return
+    imported_uses = {
+        path: {origin for reference in facts.imported_uses for origin in _imported_origins(scan, path, reference)}
+        for path, facts in scan.facts.items()
+    }
+    for path, facts in candidates.items():
         first_writes: dict[str, tuple[float, int]] = {}
-        for other_path, other in scan.facts.items():
+        for other_path, origins in imported_uses.items():
             if other_path == path:
                 continue
-            for call in other.imported_calls:
-                qualified_name = call.lstrip(".")
-                module, _, helper = qualified_name.rpartition(".")
+            for origin, helper in origins:
                 constructors = facts.unused_trainer_writes.get(helper)
-                if not constructors:
-                    continue
-                level = len(call) - len(qualified_name)
-                if module == "__main__" and not level:
-                    if other_path not in graph.closure(path):
-                        continue
-                elif path not in _resolve_local_import(scan, other_path, module, level, ()):
+                if not constructors or (
+                    origin != path and (origin != "__main__" or other_path not in graph.closure(path))
+                ):
                     continue
                 # A driver outside this file's import chain can call the helper
                 # after module initialization, so it can affect deferred lookups.
@@ -115,6 +114,30 @@ def defer_imported_trainer_owners(scan: SourceScan, graph: LocalImportGraph) -> 
             else:
                 owners.append(record)
         facts.owners[:] = owners
+
+
+def _imported_origins(scan: SourceScan, source: str, reference: str) -> set[tuple[str, str]]:
+    origins: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str]] = set()
+    pending = [(source, reference)]
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        caller, name = current
+        qualified = name.lstrip(".")
+        level = len(name) - len(qualified)
+        module, _, member = qualified.rpartition(".")
+        if not (module or level):
+            continue
+        if module == "__main__" and not level:
+            origins.add((module, member))
+            continue
+        for path in _resolve_local_import(scan, caller, module, level, (), include_package_initializers=False):
+            origins.add((path, member))
+            pending.extend((path, alias) for alias in scan.facts[path].reexports.get(member, ()))
+    return origins
 
 
 def integration(scan: SourceScan, ownership: dict, graph: LocalImportGraph) -> dict:
@@ -214,7 +237,13 @@ def _authority_scopes(
 
 
 def _resolve_local_import(
-    scan: SourceScan, source: str, module: str | None, level: int, names: tuple[str, ...]
+    scan: SourceScan,
+    source: str,
+    module: str | None,
+    level: int,
+    names: tuple[str, ...],
+    *,
+    include_package_initializers: bool = True,
 ) -> set[str]:
     source_parent = Path(source).parent if source != "." else Path()
     module_parts = tuple(part for part in (module or "").split(".") if part)
@@ -235,6 +264,8 @@ def _resolve_local_import(
             exact.update({base / f"{name}.py", base / name / "__init__.py"})
         resolved_candidates.update(candidate for candidate in exact if candidate.as_posix() in scan.facts)
     resolved_candidates = _prefer_importer_packaging_root(resolved_candidates, source)
+    if not include_package_initializers:
+        return {path.as_posix() for path in resolved_candidates}
     candidates = set(resolved_candidates)
     for candidate in resolved_candidates:
         parent = candidate.parent

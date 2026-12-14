@@ -1064,6 +1064,18 @@ def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, 
             {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
         ),
         (
+            "from .train import replace_trainer\nreplace = replace_trainer\nreplace()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from .train import replace_trainer\nchoose_handler(replace_trainer)()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from .hooks import install\ninstall()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
             "from . import train\ntrain.replace_trainer()\n",
             {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
         ),
@@ -1079,8 +1091,22 @@ def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, 
             "from .train import replace_trainer\n",
             {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
         ),
+        (
+            "from .hooks import install\n",
+            {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
+        ),
     ],
-    ids=["from-import-alias", "package-alias", "entrypoint-alias", "unrelated-import", "unused-helper-import"],
+    ids=[
+        "from-import-alias",
+        "assigned-alias",
+        "callback",
+        "reexport",
+        "package-alias",
+        "entrypoint-alias",
+        "unrelated-import",
+        "unused-helper-import",
+        "unused-reexport",
+    ],
 )
 def test_project_imports_can_expose_trainer_mutators(tmp_path, compatibility, expected_routing):
     write_project(
@@ -1094,10 +1120,49 @@ def test_project_imports_can_expose_trainer_mutators(tmp_path, compatibility, ex
             "from transformers import Trainer\n"
             "Trainer().train()\n",
             "compatibility.py": compatibility,
+            "hooks.py": "from .train import replace_trainer as install\n",
         },
     )
 
     assert inspect_source(tmp_path)["routing"] == expected_routing
+
+
+@pytest.mark.parametrize(
+    ("guarded_import", "expected_skill"),
+    [
+        (
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import compatibility\n",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "import typing as t\nif t.TYPE_CHECKING:\n    from . import compatibility\n",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from typing import TYPE_CHECKING as TC\nif not TC:\n    from . import compatibility\n",
+            "nvflare-orient",
+        ),
+        (
+            "from typing import TYPE_CHECKING\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from . import compatibility\n",
+            "nvflare-orient",
+        ),
+    ],
+    ids=["type-only", "qualified-type-only", "runtime-negation", "shadowed-constant"],
+)
+def test_trainer_patch_import_order_skips_type_checking_branches(tmp_path, guarded_import, expected_skill):
+    write_project(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            f"{guarded_import}"
+            "from transformers import Trainer\nTrainer().train()\n",
+            "app/compatibility.py": "from .train import replace_trainer\nreplace_trainer()\n",
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
 
 
 @pytest.mark.parametrize(
@@ -1154,8 +1219,14 @@ def test_cross_module_trainer_write_respects_capture_order(tmp_path, before_impo
         ("from transformers import Trainer\n", "", "", "nvflare-convert-huggingface"),
         ("from transformers import Trainer\n", "", "replace_trainer()\nmain()\n", "nvflare-convert-huggingface"),
         ("", "    from transformers import Trainer\n", "replace_trainer()\nmain()\n", "nvflare-orient"),
+        (
+            "",
+            "    from transformers import Trainer\n",
+            "replace = replace_trainer\nreplace()\nmain()\n",
+            "nvflare-orient",
+        ),
     ],
-    ids=["unused-import", "driver-after-capture", "driver-before-function-import"],
+    ids=["unused-import", "driver-after-capture", "driver-before-function-import", "driver-alias"],
 )
 def test_driver_trainer_write_respects_capture_order(
     tmp_path, module_import, function_import, importer, expected_skill
