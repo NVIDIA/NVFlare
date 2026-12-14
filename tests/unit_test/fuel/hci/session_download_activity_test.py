@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import hashlib
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -88,7 +90,7 @@ def test_progress_keeps_only_the_owning_session_alive_past_idle_timeout(monkeypa
     progressing_cancel.assert_not_called()
     idle_cancel.assert_called_once_with()
 
-    clock.advance(9)
+    clock.advance(7)
     assert manager.mark_download_active(progressing.sess_id, "tx-progressing")
     manager.check_sessions()
     assert manager.get_sessions() == [progressing]
@@ -429,28 +431,34 @@ def test_progressing_download_outlives_idle_timeout_with_matching_size_and_hash(
 
 def test_session_expiry_aborts_active_download():
     api = AdminAPI.__new__(AdminAPI)
+    api.closed = False
+    api._cell_lock = threading.Lock()
+    api.cell = cell = MagicMock()
+    api.object_streamer = None
     api.session_expired_reason = None
     api.session_abort_signal = Signal()
     api.debug = MagicMock()
-    api.close = MagicMock()
     api.fire_session_event = MagicMock()
 
     message = SimpleNamespace(payload="idle timeout")
-    api._handle_session_expired(message)
+    api._handle_session_expired(message, source_cell=cell)
 
     assert api.session_expired_reason == "idle timeout"
     assert api.session_abort_signal.triggered
     assert api.session_abort_signal.value == "idle timeout"
-    api.close.assert_called_once_with()
+    assert api.closed
+    assert api.cell is None
+    cell.stop.assert_called_once_with()
 
 
 def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
-    partial_file = tmp_path / "partial"
-    partial_file.write_bytes(b"incomplete")
-    monkeypatch.setattr(
-        "nvflare.fuel.hci.client.api.downloader.download_file",
-        lambda **_kwargs: ("aborted", str(partial_file)),
-    )
+    def download(location, **_kwargs):
+        partial_file = Path(location) / "partial"
+        partial_file.write_bytes(b"incomplete")
+        assert partial_file.exists()
+        return "aborted", str(partial_file)
+
+    monkeypatch.setattr("nvflare.fuel.hci.client.api.downloader.download_file", download)
     api = AdminAPI.__new__(AdminAPI)
     api.cell = MagicMock()
     api.file_download_progress_timeout = 1
@@ -459,10 +467,35 @@ def test_failed_download_removes_partial_file(monkeypatch, tmp_path):
     api._print_hci = MagicMock()
 
     assert api.download_file("server", "ref-1", str(tmp_path / "result")) is None
-    assert not partial_file.exists()
+    assert list(tmp_path.iterdir()) == []
 
 
-def test_pull_folder_failure_removes_transaction_directory(tmp_path):
+def test_completed_download_replaces_destination_and_cleans_staging(monkeypatch, tmp_path):
+    destination = tmp_path / "result.bin"
+    destination.write_bytes(b"previous")
+    contents = b"complete download"
+    api = AdminAPI.__new__(AdminAPI)
+    api.cell = MagicMock()
+    api.file_download_progress_timeout = 1
+    api.session_abort_signal = Signal()
+
+    def download(*, location, abort_signal, **_kwargs):
+        staging = Path(location)
+        assert staging.parent == destination.parent
+        assert abort_signal is api.session_abort_signal
+        received = staging / "received"
+        received.write_bytes(contents)
+        assert destination.read_bytes() == b"previous"
+        return None, str(received)
+
+    monkeypatch.setattr("nvflare.fuel.hci.client.api.downloader.download_file", download)
+
+    assert api.download_file("server", "ref-1", str(destination)) == len(contents)
+    assert destination.read_bytes() == contents
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_pull_folder_failure_removes_only_owned_transaction_directory(tmp_path):
     module = FileTransferModule(str(tmp_path), str(tmp_path))
     tx_path = tmp_path / "job-1__tx-1"
     tx_path.mkdir()
@@ -485,7 +518,7 @@ def test_pull_folder_failure_removes_transaction_directory(tmp_path):
     ctx.get_api.return_value = api
 
     assert module.pull_folder(["pull_folder", "job-1"], ctx) == failure
-    assert not tx_path.exists()
+    assert list(tmp_path.iterdir()) == [tx_path]
 
 
 def test_logout_after_expiry_does_not_use_stopped_messenger():

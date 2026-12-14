@@ -20,6 +20,8 @@ class ConnProps(object):
     HCI_SERVER = "_hciServer"
     ENGINE = "_engine"
     REQUEST = "_request"
+    UPLOAD_ORIGIN = "_upload_origin"
+    UPLOAD_PEER = "_upload_peer"
     EVENT_ID = "_eventId"
     USER_NAME = "_userName"
     USER_ORG = "_userOrg"

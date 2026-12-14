@@ -13,13 +13,25 @@
 # limitations under the License.
 
 import datetime
+from types import SimpleNamespace
+
+import pytest
 
 from nvflare.apis.job_def import DEFAULT_STUDY
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.hci.security import IdentityKey
 from nvflare.fuel.hci.server.constants import ConnProps
 from nvflare.fuel.hci.server.login import LoginModule, SessionManager
+
+
+def _admin_request():
+    request = Message(headers={MessageHeaderKey.ORIGIN: "admin-client"})
+    request.set_prop(
+        MessagePropKey.ADMIN_PEER,
+        SimpleNamespace(admin_registration=("admin-client", "admin@nvidia.com", b"registered-leaf")),
+    )
+    return request
 
 
 class _FakeConnection:
@@ -48,6 +60,9 @@ class _FakeVerifier:
 
 
 class _FakeCert:
+    def fingerprint(self, algorithm):
+        return b"registered-leaf"
+
     not_valid_after = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
 
 
@@ -134,7 +149,7 @@ def _make_conn(study=None):
         props={
             ConnProps.CMD_HEADERS: headers,
             ConnProps.HCI_SERVER: _FakeHciServer(),
-            ConnProps.REQUEST: Message(headers={MessageHeaderKey.ORIGIN: "admin-client"}),
+            ConnProps.REQUEST: _admin_request(),
         }
     )
 
@@ -323,6 +338,26 @@ def test_handle_cert_login_rejects_non_default_study_without_registry(monkeypatc
             ("REJECT: AUTH_STUDY_NOT_CONFIGURED: study 'study-a' is not configured on the server", None)
         ]
         assert conn.tokens == []
+        assert session_mgr.sessions == {}
+    finally:
+        session_mgr.shutdown()
+
+
+@pytest.mark.parametrize(
+    "identity",
+    [None, ("admin-client", "other-admin", b"registered-leaf"), ("admin-client", "admin@nvidia.com", b"other-leaf")],
+)
+def test_login_must_match_registration_on_the_same_transport(monkeypatch, identity):
+    login_test_conn = _make_conn()
+    login_test_conn.get_prop(ConnProps.REQUEST).get_prop(MessagePropKey.ADMIN_PEER).admin_registration = identity
+    _patch_cert_login(monkeypatch)
+    monkeypatch.setattr("nvflare.fuel.hci.server.login.cert_to_dict", lambda _cert: {})
+    monkeypatch.setattr("nvflare.fuel.hci.server.login.get_identity_info", lambda _data: {})
+    session_mgr = SessionManager(_FakeCell(), idle_timeout=3600, monitor_interval=3600)
+    try:
+        LoginModule(session_mgr).handle_cert_login(login_test_conn, ["CERT_LOGIN", "admin@nvidia.com"])
+        assert login_test_conn.strings[0][0].startswith("REJECT: AUTH_TRANSPORT_IDENTITY_MISMATCH")
+        assert login_test_conn.tokens == []
         assert session_mgr.sessions == {}
     finally:
         session_mgr.shutdown()

@@ -9,3 +9,4 @@ workload:
     type: external
 azure_cc:
   deployment_target: confidential_vm
+  expected_host_data: ""  # Set to the approved Azure VM host-data value.

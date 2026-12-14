@@ -192,7 +192,9 @@ class ConnManager(ConnMonitor):
 
         return sfm_endpoint.connections
 
-    def send_message(self, endpoint: Endpoint, app_id: int, headers: Optional[dict], payload: BytesAlike):
+    def send_message(
+        self, endpoint: Endpoint, app_id: int, headers: Optional[dict], payload: BytesAlike, *, target_peer=None
+    ):
         """Send a message to endpoint for app
 
         The message is asynchronous, no response is expected.
@@ -214,6 +216,8 @@ class ConnManager(ConnMonitor):
             flat_payload = payload
 
         if endpoint.name == self.local_endpoint.name:
+            if target_peer is not None:
+                raise CommError(CommError.CLOSED, "Pinned peer is no longer available")
             self.send_loopback_message(endpoint, app_id, headers, flat_payload)
             return
 
@@ -227,8 +231,12 @@ class ConnManager(ConnMonitor):
 
         stream_id = sfm_endpoint.next_stream_id()
 
-        # When multiple connections, round-robin by stream ID
-        sfm_conn = sfm_endpoint.get_connection(stream_id)
+        if target_peer is None:
+            sfm_conn = sfm_endpoint.get_connection(stream_id)
+        else:
+            sfm_conn = next((conn for conn in tuple(sfm_endpoint.connections) if conn.conn is target_peer), None)
+            if not sfm_conn:
+                raise CommError(CommError.CLOSED, "Pinned peer is no longer available")
         if not sfm_conn:
             log.error("Logic error, ready endpoint has no connections")
             raise CommError(CommError.ERROR, f"Endpoint {endpoint.name} has no connection")
