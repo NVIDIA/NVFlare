@@ -28,8 +28,14 @@ and pass `Path(...)`; do not substitute a string literal.
 Keep generated source beside the writable training source, in the same directory
 as the project-local training modules it packages. Put the workspace, export,
 models, and logs in a host-provided runtime directory or one temporary
-directory, and report their paths. Preserve non-generated files and make reruns
-idempotent. Load `runtime-output-guidance.md` only for a read-only source root
+directory, and report their paths. Make reruns idempotent.
+
+Leave the user's existing files unchanged, including the README and the
+training scripts. Add the conversion as new files (for example `client.py` and
+`job.py`) that import from or copy what they need out of the originals; when an
+original cannot be imported as is, copy the needed code into a generated file
+instead of refactoring the original. Put run instructions in the final report,
+not in the project's README. Load `runtime-output-guidance.md` only for a read-only source root
 or a user-chosen output destination.
 
 ## Dependency Install Ordering
