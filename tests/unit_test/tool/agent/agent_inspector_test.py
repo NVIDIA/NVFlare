@@ -1012,6 +1012,16 @@ def test_direct_trainer_import_captures_current_constructor(tmp_path, constructo
 
 
 @pytest.mark.parametrize(
+    "training",
+    [
+        "from transformers import Trainer\ndef main():\n    Trainer().train()\nmain()\n",
+        "transformers.Trainer().train()\n",
+        "def main():\n    transformers.Trainer().train()\nmain()\n",
+        "def main():\n    from transformers import Trainer\n    Trainer().train()\nmain()\n",
+    ],
+    ids=["module-import", "qualified", "qualified-in-function", "function-import"],
+)
+@pytest.mark.parametrize(
     ("invoke_helper", "expected_skill"),
     [
         ("", "nvflare-convert-huggingface"),
@@ -1021,20 +1031,58 @@ def test_direct_trainer_import_captures_current_constructor(tmp_path, constructo
     ],
     ids=["unused-helper", "direct-call", "alias-call", "module-alias-call"],
 )
-def test_module_trainer_import_ignores_writes_in_unused_helper(tmp_path, invoke_helper, expected_skill):
+def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, invoke_helper, expected_skill):
     write_project(
         tmp_path,
         {
             "train.py": "import transformers\n"
             "def replace_trainer():\n    transformers.Trainer = object\n"
             f"{invoke_helper}"
-            "from transformers import Trainer\n"
-            "def main():\n    Trainer().train()\n"
-            "main()\n"
+            f"{training}"
         },
     )
 
     assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
+@pytest.mark.parametrize(
+    ("compatibility", "expected_routing"),
+    [
+        (
+            "from .train import replace_trainer as replace\nreplace()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from . import train\ntrain.replace_trainer()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "import __main__ as entrypoint\nentrypoint.replace_trainer()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from .train import main\nmain()\n",
+            {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
+        ),
+    ],
+    ids=["from-import-alias", "package-alias", "entrypoint-alias", "unrelated-import"],
+)
+def test_project_imports_can_expose_trainer_mutators(tmp_path, compatibility, expected_routing):
+    write_project(
+        tmp_path,
+        {
+            "__init__.py": "",
+            "train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            "def main():\n    from transformers import Trainer\n    Trainer().train()\n"
+            "from . import compatibility\n"
+            "from transformers import Trainer\n"
+            "Trainer().train()\n",
+            "compatibility.py": compatibility,
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == expected_routing
 
 
 @pytest.mark.parametrize(

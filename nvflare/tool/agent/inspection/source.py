@@ -70,7 +70,7 @@ class Bindings:
     outer_names: set[str] = field(default_factory=set)
     # Share within a file because imported module aliases see attribute writes.
     rebound_trainer_attributes: dict[str, set[int | None]] = field(default_factory=dict)
-    unreferenced_function_lines: frozenset[int] = frozenset()
+    unreferenced_function_lines: set[int] = field(default_factory=set)
 
     def child_scope(self, function_line: int) -> Bindings:
         return Bindings(
@@ -85,6 +85,7 @@ class Bindings:
             inherited_names=set(self.symbols) | set(self.subclasses),
             function_line=function_line,
             rebound_trainer_attributes=self.rebound_trainer_attributes,
+            unreferenced_function_lines=self.unreferenced_function_lines,
         )
 
     def nested_scope(self, function_line: int) -> Bindings:
@@ -101,6 +102,7 @@ class Bindings:
             client_names_seen=dict(self.client_names_seen),
             uncertain_client_names=set(self.uncertain_client_names),
             rebound_trainer_attributes=self.rebound_trainer_attributes,
+            unreferenced_function_lines=self.unreferenced_function_lines,
         )
 
     def branch_copy(self) -> Bindings:
@@ -128,6 +130,10 @@ class Bindings:
             unreferenced_function_lines=self.unreferenced_function_lines,
         )
 
+    def trainer_writes(self, canonical: str) -> set[int | None] | None:
+        writes = self.rebound_trainer_attributes.get(canonical)
+        return writes - self.unreferenced_function_lines if writes else None
+
     def rebind(self, name: str) -> None:
         if name in self.outer_symbols:
             self.outer_symbol_kills.add(name)
@@ -151,23 +157,30 @@ def analyze_tree(
     redact: bool = True,
 ) -> FileFacts:
     facts = FileFacts(path=path, is_job_py=is_job_py)
-    referenced_names = {
-        _terminal_name(node)
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
-    }
-    unreferenced_function_lines = frozenset(
-        node.lineno
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            facts.referenced_names.add(node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            facts.referenced_names.add(node.attr)
+        elif isinstance(node, ast.alias):
+            facts.referenced_names.add(node.name)
+    unreferenced_functions = {
+        node.lineno: node.name
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and not node.decorator_list
-        and node.name not in referenced_names
-    )
+        and node.name not in facts.referenced_names
+    }
     bindings = Bindings(
-        path=path, redact=redact, findings=findings, unreferenced_function_lines=unreferenced_function_lines
+        path=path, redact=redact, findings=findings, unreferenced_function_lines=set(unreferenced_functions)
     )
     _analyze_body(tree.body, bindings, facts, function_depth=0)
     _remove_changed_module_records(facts, bindings)
+    for canonical, writes in bindings.rebound_trainer_attributes.items():
+        framework = _trainer_framework(canonical)
+        if framework:
+            for line in writes & bindings.unreferenced_function_lines:
+                facts.unused_trainer_writes.setdefault(unreferenced_functions[line], set()).add(framework)
     return facts
 
 
@@ -247,6 +260,9 @@ def _analyze_body(
                     contains_yield |= _record_expression_calls(expression, bindings, facts, bound_names)
             bindings.rebind(statement.name)
             bound_names.add(statement.name)
+            unreferenced = statement.lineno in bindings.unreferenced_function_lines
+            # Inspect the function's own lifecycle with its writes in effect.
+            bindings.unreferenced_function_lines.discard(statement.lineno)
             child = (
                 bindings.child_scope(statement.lineno)
                 if function_depth == 0
@@ -275,6 +291,13 @@ def _analyze_body(
                 factory = _factory_result(statement, child)
                 if factory:
                     bindings.factories[statement.name] = factory
+            if (
+                unreferenced
+                and len(facts.owners) == owner_start
+                and len(facts.supporting) == supporting_start
+                and len(facts.unresolved) == unresolved_start
+            ):
+                bindings.unreferenced_function_lines.add(statement.lineno)
         elif isinstance(statement, (ast.Global, ast.Nonlocal)):
             bindings.outer_names.update(statement.names)
         elif isinstance(statement, ast.ClassDef):
@@ -551,10 +574,8 @@ def _record_import(
         local = alias.asname or alias.name
         canonical = f"{full_module}.{alias.name}"
         bindings.rebind(local)
-        writes = bindings.rebound_trainer_attributes.get(canonical)
-        # A module-level from-import captures the attribute before an unused
-        # function can run. Deferred imports still need the module-wide check.
-        if not writes or (bindings.function_line is None and writes <= bindings.unreferenced_function_lines):
+        # A from-import captures the attribute as it exists at this point.
+        if not bindings.trainer_writes(canonical):
             bindings.symbols[local] = canonical
         _remember_client_name(local, canonical, bindings)
         if uncertain and _is_client_import(canonical):
@@ -713,7 +734,7 @@ def _resolve_expr(node: ast.AST, bindings: Bindings, *, allow_outer: bool = Fals
         base = _resolve_expr(node.value, bindings, allow_outer=allow_outer)
         if base:
             canonical = f"{base}.{node.attr}"
-            if canonical not in bindings.rebound_trainer_attributes:
+            if not bindings.trainer_writes(canonical):
                 return canonical
     return None
 
@@ -1089,7 +1110,7 @@ def _constructor_dependency_framework(
     if suffix:
         canonical = ".".join((canonical, *suffix))
     if deferred_import or suffix:
-        writes = bindings.rebound_trainer_attributes.get(canonical)
+        writes = bindings.trainer_writes(canonical)
         if writes and (not allow_local_rebind or function_line is None or writes != {function_line}):
             return None
     if _is_optimizer(canonical) or _is_scaler(canonical):
