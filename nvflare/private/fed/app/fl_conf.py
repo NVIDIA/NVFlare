@@ -38,6 +38,7 @@ from nvflare.fuel.utils.json_scanner import Node
 from nvflare.fuel.utils.url_utils import make_url
 from nvflare.fuel.utils.wfconf import ConfigContext, ConfigError
 from nvflare.private.defs import ClientRegMsgKey, SSLConstants
+from nvflare.private.fed.utils.identity_utils import get_org_from_cert, load_cert_file
 from nvflare.private.fed.utils.job_cert_utils import apply_job_cert_config
 from nvflare.private.fed.utils.site_config import project_site_config
 from nvflare.private.json_configer import JsonConfigurator
@@ -455,9 +456,15 @@ class FLClientStarterConfiger(JsonConfigurator):
             if projected_site_config:
                 client_config[ClientRegMsgKey.SITE_CONFIG] = projected_site_config
 
+        site_org = self.cmd_vars.get("org", "")
+        if self.cmd_vars.get("org_from_cert") is True and not self.args.job_id:
+            site_org = get_org_from_cert(load_cert_file(client_config[SSLConstants.CERT]))
+            if not site_org.strip():
+                raise ConfigError("Missing organization in the client certificate.")
+
         build_ctx = {
             "client_name": self.cmd_vars.get("uid", ""),
-            "site_org": self.cmd_vars.get("org", ""),
+            "site_org": site_org,
             "server_config": self.config_data.get("servers", []),
             "client_config": client_config,
             "secure_train": secure_train,

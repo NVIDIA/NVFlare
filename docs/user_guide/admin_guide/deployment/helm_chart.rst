@@ -290,6 +290,13 @@ The runtime config controls site-level Kubernetes settings:
   ends of SP/SJ and CP/CJ links. ``clear`` is an explicit insecure opt-out that
   emits ``tcp://`` links without certificate authentication; use it only on a
   trusted, isolated network when compatibility requires clear transport.
+* ``parent.client_tls_secret: site-1-tls`` makes a client
+  take its certificate and key from a TLS Secret in the release namespace.
+  Prepare a kit with ``rootCA.pem`` and omit ``client.crt`` and ``client.key``.
+  Run ``nvflare deploy k8s stage`` with a distinct startup Secret name.
+  The chart mounts ``tls.crt`` and ``tls.key`` as ``client.crt`` and ``client.key``
+  beside the staged files. At startup the client reads the organization for
+  local authorization from the leaf certificate's subject.
 * ``job_launcher`` values are written into the participant's
   ``local/resources.json.default`` so the parent process can create job pods.
   ``config_file_path`` may be empty for in-cluster configuration, and

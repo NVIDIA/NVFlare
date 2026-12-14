@@ -1227,6 +1227,79 @@ def test_prepare_k8s_client_writes_chart_and_launcher_config(tmp_path, capsys):
     assert "workspace-startup" in deployment
 
 
+def test_prepare_and_stage_k8s_client_with_tls_secret(tmp_path, monkeypatch):
+    kit = _make_client_kit(tmp_path)
+    for filename in ("client.crt", "client.key"):
+        (kit / "startup" / filename).unlink()
+    output = tmp_path / "prepared"
+    parent = {"docker_image": "flare:test", "client_tls_secret": "site-1-tls"}
+    _run_prepare(kit, output, {"runtime": "k8s", "parent": parent})
+    calls = _capture_kubectl(monkeypatch)
+    stage_k8_deployment(_stage_k8_args(output))
+
+    values = yaml.safe_load((output / "helm_chart/values.yaml").read_text())
+    assert values["clientTlsSecret"] == "site-1-tls"
+    assert "org_from_cert=true" in values["args"]
+    assert not any(arg.startswith("org=") for arg in values["args"])
+    startup = values["workspaceConfig"]["startup"]
+    assert {item["path"] for item in startup["items"]} == {"fed_client.json", "rootCA.pem"}
+    objects = [yaml.safe_load(kwargs["input"]) for _, kwargs in calls]
+    assert [(obj["kind"], obj["metadata"]["name"]) for obj in objects] == [
+        ("ConfigMap", "nvflare-local-site-1"),
+        ("Secret", startup["secretName"]),
+    ]
+    assert startup["secretName"] != values["clientTlsSecret"]
+
+
+@pytest.mark.parametrize(
+    "missing, use_secret, expected",
+    [
+        (["client.key"], False, "Missing identity material"),
+        (["client.key", "client.crt", "rootCA.pem"], True, "Missing identity material"),
+        (["client.crt"], True, "without local client credentials"),
+    ],
+)
+def test_prepare_requires_client_identity_from_one_source(tmp_path, capsys, missing, use_secret, expected):
+    kit = _make_client_kit(tmp_path)
+    for filename in missing:
+        (kit / "startup" / filename).unlink()
+    parent = {"docker_image": "flare:test"}
+    if use_secret:
+        parent["client_tls_secret"] = "site-1-tls"
+    with pytest.raises(SystemExit):
+        _run_prepare(kit, tmp_path / "prepared", {"runtime": "k8s", "parent": parent})
+    assert expected in capsys.readouterr().err
+
+
+def test_prepare_rejects_client_paths_that_bypass_tls_secret(tmp_path, capsys):
+    kit = _make_client_kit(tmp_path)
+    startup = kit / "startup"
+    config = startup / "fed_client.json"
+    data = json.loads(config.read_text())
+    data["client"].update(ssl_cert="site.crt", ssl_private_key="site.key")
+    _write_json(config, data)
+    (startup / "client.crt").rename(startup / "site.crt")
+    (startup / "client.key").rename(startup / "site.key")
+
+    parent = {"docker_image": "flare:test", "client_tls_secret": "site-1-tls"}
+    with pytest.raises(SystemExit):
+        _run_prepare(kit, tmp_path / "prepared", {"runtime": "k8s", "parent": parent})
+    assert "fed_client.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("action", [stage_k8_deployment, unstage_k8_deployment])
+def test_staging_cannot_write_or_delete_client_tls_secret(tmp_path, capsys, monkeypatch, action):
+    chart = tmp_path / "helm_chart"
+    chart.mkdir()
+    (chart / "values.yaml").write_text("clientTlsSecret: site-1-tls\n")
+    calls = _capture_kubectl(monkeypatch)
+    args = _stage_k8_args(tmp_path, namespace="demo", local_configmap="local", startup_secret="site-1-tls")
+    with pytest.raises(SystemExit):
+        action(args)
+    assert "startup Secret and client TLS Secret must be distinct" in capsys.readouterr().err
+    assert calls == []
+
+
 @pytest.mark.parametrize("connection_security", ["tls", "MTLS", "", None, 7, True])
 def test_prepare_k8s_rejects_invalid_internal_connection_security(tmp_path, capsys, connection_security):
     kit = _make_client_kit(tmp_path)

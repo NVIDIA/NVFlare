@@ -90,12 +90,12 @@ class KitInfo:
     kit_dir: Path
     role: str
     name: str
-    org: str
+    org: str | None
     fed_learn_port: int | None
     admin_port: int | None
 
 
-def validate_kit(kit_dir: Path) -> KitInfo:
+def validate_kit(kit_dir: Path, *, defer_client_identity: bool = False) -> KitInfo:
     if not kit_dir.is_dir():
         _fail("INVALID_KIT", f"Startup kit directory does not exist: {kit_dir}", "Provide an existing kit directory.")
     startup_dir = kit_dir / "startup"
@@ -122,11 +122,29 @@ def validate_kit(kit_dir: Path) -> KitInfo:
     resources_path = local_dir / RESOURCES_JSON_DEFAULT
     _load_json_file(resources_path, "resources.json.default")
     role_config = _load_json_file(role_files[role], role_files[role].name)
-    if role != ROLE_ADMIN:
-        _validate_identity_files(startup_dir, role)
-
     name = _detect_name(kit_dir, role, role_config)
-    org = _detect_org(startup_dir, role) if role != ROLE_ADMIN else name
+    if role == ROLE_ADMIN:
+        org = name
+    elif role == ROLE_CLIENT and defer_client_identity:
+        _require_identity_files(startup_dir, ["rootCA.pem"])
+        client = role_config.get("client") or {}
+        if client.get("ssl_cert") != "client.crt" or client.get("ssl_private_key") != "client.key":
+            _fail(
+                "INVALID_KIT",
+                "parent.client_tls_secret requires fed_client.json to use client.crt and client.key.",
+                "Use the standard client credential paths or omit parent.client_tls_secret.",
+            )
+        if any((startup_dir / filename).exists() for filename in ("client.crt", "client.key")):
+            _fail(
+                "INVALID_KIT",
+                "parent.client_tls_secret supplies client.crt and client.key from a Kubernetes Secret.",
+                "Use a site kit without local client credentials or omit parent.client_tls_secret.",
+            )
+        org = None
+    else:
+        endpoint = "server" if role == ROLE_SERVER else "client"
+        _require_identity_files(startup_dir, ["rootCA.pem", f"{endpoint}.crt", f"{endpoint}.key"])
+        org = _detect_org(startup_dir, role)
     fed_learn_port, admin_port = _detect_ports(role, role_config)
     return KitInfo(
         kit_dir=kit_dir,
@@ -138,12 +156,7 @@ def validate_kit(kit_dir: Path) -> KitInfo:
     )
 
 
-def _validate_identity_files(startup_dir: Path, role: str) -> None:
-    required = ["rootCA.pem"]
-    if role == ROLE_SERVER:
-        required.extend(["server.crt", "server.key"])
-    else:
-        required.extend(["client.crt", "client.key"])
+def _require_identity_files(startup_dir: Path, required: list[str]) -> None:
     missing = [name for name in required if not (startup_dir / name).is_file()]
     if missing:
         _fail(

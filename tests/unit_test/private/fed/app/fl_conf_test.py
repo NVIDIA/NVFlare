@@ -26,11 +26,13 @@ from nvflare.apis.workspace import Workspace
 from nvflare.fuel.data_event.data_bus import DataBus
 from nvflare.fuel.data_event.utils import get_scope_property
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.fuel.utils.wfconf import ConfigError
 from nvflare.lighter.constants import CtxKey
 from nvflare.lighter.impl.static_file import StaticFileBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provision import prepare_project
 from nvflare.lighter.provisioner import Provisioner
+from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert
 from nvflare.private.fed.app.fl_conf import FLClientStarterConfiger, FLServerStarterConfiger
 from nvflare.private.fed.utils.job_cert_utils import job_cert_paths, write_job_cert
 
@@ -40,6 +42,33 @@ def clear_data_bus():
     DataBus().data_store.clear()
     yield
     DataBus().data_store.clear()
+
+
+@pytest.mark.parametrize(
+    "from_cert, cert_org, expected_org",
+    [(False, "hospital-b", "hospital-a"), (True, "hospital-b", "hospital-b"), (True, None, None)],
+)
+def test_client_uses_mounted_certificate_org_only_when_requested(tmp_path, from_cert, cert_org, expected_org):
+    key, pub = generate_keys()
+    cert = generate_cert(Identity("site-1", cert_org), Identity("issuer"), key, pub)
+    path = tmp_path / "client.crt"
+    path.write_bytes(serialize_cert(cert))
+    configer = FLClientStarterConfiger.__new__(FLClientStarterConfiger)
+    configer.args = SimpleNamespace(job_id=None)
+    configer.config_data = {"client": {SecureTrainConst.SSL_CERT: str(path)}}
+    configer.components = {}
+    configer.handlers = []
+    configer.app_validator = None
+    configer.cmd_vars = {"uid": "site-1", "secure_train": True, "org": "hospital-a"}
+    if from_cert:
+        configer.cmd_vars["org_from_cert"] = True
+
+    if expected_org is None:
+        with pytest.raises(ConfigError, match="Missing organization"):
+            configer.finalize_config(MagicMock())
+    else:
+        configer.finalize_config(MagicMock())
+        assert configer.site_org == expected_org
 
 
 def test_cp_conn_props_include_root_auth_identity():

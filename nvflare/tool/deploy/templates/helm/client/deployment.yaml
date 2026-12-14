@@ -1,4 +1,7 @@
 {{- $jobs := .Values.persistence.jobs | default dict -}}
+{{- if and .Values.clientTlsSecret (not .Values.workspaceConfig.startup.secretName) -}}
+{{- fail "clientTlsSecret requires a staged startup Secret. Run nvflare deploy k8s stage before installing." -}}
+{{- end -}}
 {{- if $jobs.claimName -}}
 {{- if eq $jobs.claimName .Values.persistence.workspace.claimName -}}
 {{- fail "persistence.jobs.claimName must differ from the private CP workspace claim" -}}
@@ -67,12 +70,28 @@ spec:
         {{- with .startup }}
         {{- if .secretName }}
         - name: workspace-startup
+          {{- if $.Values.clientTlsSecret }}
+          projected:
+            sources:
+              - secret:
+                  name: {{ .secretName | quote }}
+                  {{- with .items }}
+                  items:
+                    {{- toYaml . | nindent 20 }}
+                  {{- end }}
+              - secret:
+                  name: {{ $.Values.clientTlsSecret | quote }}
+                  items:
+                    - {key: tls.crt, path: client.crt}
+                    - {key: tls.key, path: client.key}
+          {{- else }}
           secret:
             secretName: {{ .secretName }}
             {{- with .items }}
             items:
               {{- toYaml . | nindent 14 }}
             {{- end }}
+          {{- end }}
         {{- end }}
         {{- end }}
         {{- end }}
