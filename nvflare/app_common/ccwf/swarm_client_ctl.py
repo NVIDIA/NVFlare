@@ -220,7 +220,8 @@ class Gatherer(FLComponent):
         rc = result.get_return_code(ReturnCode.OK)
         if rc != ReturnCode.OK:
             self.log_error(fl_ctx, f"Bad result from {client_name} for round {result_round}: {rc}.")
-            self.num_failed_results += 1
+            if result_round == self.for_round:
+                self.num_failed_results += 1
             return make_reply(ReturnCode.EXECUTION_EXCEPTION)
 
         fl_ctx.set_prop(AppConstants.CURRENT_ROUND, self.for_round, private=True, sticky=True)

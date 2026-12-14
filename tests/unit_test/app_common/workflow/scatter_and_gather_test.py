@@ -878,11 +878,21 @@ def test_multi_round_sag_with_zero_step_round(monkeypatch, data_kind):
         comm.check_tasks()
 
     monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    log_warning = Mock(wraps=controller.log_warning)
+    monkeypatch.setattr(controller, "log_warning", log_warning)
     controller.control_flow(Signal(), fl_ctx)
 
     panic.assert_not_called()
     assert controller._current_round == 3
     assert len(saved_rounds) == 3
+    all_zero_warnings = [
+        call.args[1]
+        for call in log_warning.call_args_list
+        if "skipped the model update because all accepted replies had zero weight" in call.args[1]
+    ]
+    assert all_zero_warnings == [
+        "Round 1 skipped the model update because all accepted replies had zero weight. Keeping the current global model."
+    ]
 
     if data_kind == DataKind.WEIGHTS:
         expected_weights = [
@@ -1212,6 +1222,8 @@ def test_scaffold_all_zero_round_preserves_model_metadata_and_global_controls(mo
         comm.check_tasks()
 
     monkeypatch.setattr(controller, "broadcast_and_wait", broadcast)
+    log_warning = Mock(wraps=controller.log_warning)
+    monkeypatch.setattr(controller, "log_warning", log_warning)
     controller.control_flow(Signal(), fl_ctx)
 
     panic.assert_not_called()
@@ -1219,3 +1231,11 @@ def test_scaffold_all_zero_round_preserves_model_metadata_and_global_controls(mo
     np.testing.assert_allclose(saved[0][ModelLearnableKey.WEIGHTS]["w"], [3.0])
     assert saved[0][ModelLearnableKey.META] == {"custom_meta": "keep-me"}
     np.testing.assert_allclose(controller._global_ctrl_weights["w"], [0.0])
+    all_zero_warnings = [
+        call.args[1]
+        for call in log_warning.call_args_list
+        if "skipped the model update because all accepted replies had zero weight" in call.args[1]
+    ]
+    assert all_zero_warnings == [
+        "Round 0 skipped the model update because all accepted replies had zero weight. Keeping the current global model."
+    ]

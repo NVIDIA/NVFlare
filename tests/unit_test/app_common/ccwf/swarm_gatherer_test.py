@@ -525,3 +525,66 @@ def test_end_gather_reports_error_when_all_zero_round_has_failed_reply():
     ctl.update_status.assert_called_once_with(action="aggregate", error=ReturnCode.EXECUTION_EXCEPTION)
     ctl.record_last_result.assert_not_called()
     ctl._scatter.assert_not_called()
+
+
+def test_end_gather_ignores_late_failed_reply_on_all_zero_round():
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.model import ModelLearnableKey, make_model_learnable
+    from nvflare.app_common.ccwf.comps.simple_model_shareable_generator import SimpleModelShareableGenerator
+
+    aggregator = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHTS)
+    aggregator.handle_event(EventType.START_RUN, FLContext())
+    gatherer = Gatherer(
+        task_data=Shareable(),
+        fl_ctx=FLContext(),
+        for_round=1,
+        executor=Mock(best_metric=None),
+        aggregator=aggregator,
+        metric_comparator=Mock(),
+        all_clients=["site-1", "site-2"],
+        trainers=["site-1", "site-2"],
+        min_responses_required=2,
+        wait_time_after_min_resps_received=1,
+        timeout=0,
+    )
+    gatherer.fire_event = Mock()
+    gatherer.fire_event_with_data = Mock()
+    gatherer.lock = ObservedLock()
+    initial_model = make_model_learnable({"weight": np.array([7.0])}, {"meta_key": "keep"})
+    gatherer.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, initial_model, private=True, sticky=True)
+
+    late_failed = Shareable()
+    late_failed.set_return_code(ReturnCode.EXECUTION_EXCEPTION)
+    late_failed.set_header(AppConstants.CURRENT_ROUND, 0)
+    assert gatherer.gather("site-1", late_failed, FLContext()).get_return_code() == ReturnCode.EXECUTION_EXCEPTION
+    assert gatherer.num_failed_results == 0
+
+    for site in ("site-1", "site-2"):
+        zero = DXO(
+            DataKind.WEIGHTS, {"weight": np.array([99.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+        ).to_shareable()
+        zero.set_header(AppConstants.CURRENT_ROUND, 1)
+        zero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
+        zero.set_peer_props({ReservedKey.IDENTITY_NAME: site})
+        fl_ctx = FLContext()
+        fl_ctx.put(ReservedKey.ENGINE, Mock(), private=True, sticky=False)
+        assert gatherer.gather(site, zero, fl_ctx).get_return_code() == ReturnCode.OK
+
+    ctl = SwarmClientController()
+    ctl.shareable_generator = SimpleModelShareableGenerator()
+    ctl.update_status = Mock()
+    ctl.record_last_result = Mock()
+    ctl.get_config_prop = lambda key, default=None: {AppConstants.NUM_ROUNDS: 3}.get(key, default)
+    ctl._scatter = Mock()
+    ctl.memory_gc_rounds = 0
+
+    ctl._end_gather(gatherer)
+
+    ctl.update_status.assert_not_called()
+    ctl.record_last_result.assert_called_once()
+    recorded_model = ctl.record_last_result.call_args.args[2]
+    np.testing.assert_allclose(recorded_model[ModelLearnableKey.WEIGHTS]["weight"], [7.0])
+    assert recorded_model[ModelLearnableKey.META] == {"meta_key": "keep"}
+    ctl._scatter.assert_called_once()
