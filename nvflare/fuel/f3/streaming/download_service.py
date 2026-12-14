@@ -59,6 +59,8 @@ _DOWNLOAD_GRANT_PATTERN = re.compile(r"[A-Za-z0-9_-]{32}")
 class _DownloadGrant(str):
     """A locally issued reference containing a random access grant."""
 
+    registered = False
+
 
 def download_ref_label(ref_id: str) -> str:
     """Return the reference's diagnostic label without its access grant."""
@@ -1460,6 +1462,10 @@ class DownloadService:
             if not tx:
                 raise ValueError(f"no such transaction {transaction_id}")
 
+            if isinstance(ref_id, _DownloadGrant):
+                if ref_id.registered or ref_id in cls._ref_table or ref_id in cls._finished_refs:
+                    raise ValueError("download grant has already been registered")
+                ref_id.registered = True
             assert isinstance(tx, _Transaction)
             ref = tx.add_object(obj, ref_id)
             cls._ref_table[ref.rid] = ref

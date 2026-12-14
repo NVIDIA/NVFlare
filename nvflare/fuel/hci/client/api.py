@@ -145,7 +145,11 @@ class _ServerReplyJsonProcessor(object):
         """
         api = self.ctx.get_api()
         if api._debug:
-            api.debug("Server Reply: {}".format(sanitize_cli_output(resp)))
+            debug_response = sanitize_cli_output(resp)
+            meta = debug_response.get(ProtoKey.META) if isinstance(debug_response, dict) else None
+            if isinstance(meta, dict) and MetaKey.FILES in meta:
+                meta[MetaKey.FILES] = "<download list omitted>"
+            api.debug("Server Reply: {}".format(debug_response))
 
         ctx = self.ctx
 

@@ -554,10 +554,7 @@ class TestProducerSide:
         assert not outcome.completed, "missing declared receiver 'b' must prevent completion"
         assert not outcome.quorum_met or outcome.min_receivers is None
 
-    def test_stale_confirm_from_previous_ref_life_is_dropped_even_with_new_pending(self):
-        # P1 pin (reproduced by review): old life's confirmation must not finalize the NEW
-        # life of a reused ref_id even when the new life has its own pending serve for the
-        # same receiver -- the per-serve nonce is what tells the lives apart
+    def test_retried_transfer_requires_fresh_grant_and_confirmation(self):
         service = _make_service()
         download_grant = make_download_grant("R-LIFE")
         tx1 = service.new_transaction(cell=Mock(), timeout=10.0, num_receivers=1, tx_id="TX-LIFE")
@@ -565,25 +562,30 @@ class TestProducerSide:
         old_terminal = _pull_to_terminal(service, rid, "r1", confirm_capable=True)
         old_nonce = serve_nonce(old_terminal)
 
-        # the transfer is retried as a NEW attempt (tx_ids are attempt-scoped, never
-        # reused) that re-serves the SAME ref_id -- the real pattern is PASS_THROUGH
-        # re-emission, where the ref_id was minted before registration and re-added.
-        # First retire the old attempt so the rid can be re-registered.
-        service.delete_transaction(tx1)
         tx2 = service.new_transaction(cell=Mock(), timeout=10.0, num_receivers=1, tx_id="TX-LIFE-2")
-        rid2 = service.add_object(tx2, MockDownloadable([b"chunk"]), ref_id=download_grant)
-        waiter = service.get_transfer_waiter(tx2)
-        assert rid2 == rid
-        new_terminal = _pull_to_terminal(service, rid, "r1", confirm_capable=True)  # new pending serve exists
+        with pytest.raises(ValueError, match="already been registered"):
+            service.add_object(tx2, MockDownloadable([b"chunk"]), ref_id=download_grant)
+        assert service.get_transaction_id(rid) == tx1
+        assert service._tx_table[tx2].snapshot_refs() == []
 
-        # the OLD life's delayed confirmation arrives: wrong nonce -> dropped
+        service.delete_transaction(tx1)
+        with pytest.raises(ValueError, match="already been registered"):
+            service.add_object(tx2, MockDownloadable([b"chunk"]), ref_id=download_grant)
+        rid2 = service.add_object(tx2, MockDownloadable([b"chunk"]), ref_id=make_download_grant("R-LIFE"))
+        waiter = service.get_transfer_waiter(tx2)
+        assert rid2 != rid
+        assert download_ref_label(rid2) == download_ref_label(rid)
+        new_terminal = _pull_to_terminal(service, rid2, "r1", confirm_capable=True)
+
+        # Neither the retired grant nor its stale nonce can finalize the retry.
         service._handle_download(_confirm_request(rid, "r1", DownloadStatus.SUCCESS, old_nonce))
-        ref = _ref(service, rid)
+        service._handle_download(_confirm_request(rid2, "r1", DownloadStatus.SUCCESS, old_nonce))
+        ref = _ref(service, rid2)
         assert ref.snapshot_receiver_statuses() == {}
         assert ref.snapshot_pending_confirms() == {"r1": DownloadStatus.SUCCESS}
 
         # the NEW life's confirmation (correct nonce) finalizes
-        service._handle_download(_confirm_request(rid, "r1", DownloadStatus.SUCCESS, serve_nonce(new_terminal)))
+        service._handle_download(_confirm_request(rid2, "r1", DownloadStatus.SUCCESS, serve_nonce(new_terminal)))
         assert ref.snapshot_receiver_statuses() == {"r1": DownloadStatus.SUCCESS}
         assert _await_outcome(waiter).completed
 

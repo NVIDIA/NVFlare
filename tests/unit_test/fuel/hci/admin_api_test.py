@@ -21,7 +21,7 @@ from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.hci.client.api import AdminAPI, ResultKey, _LoginReplyProcessor, _ServerReplyJsonProcessor
 from nvflare.fuel.hci.client.api_spec import AdminConfigKey, CommandContext
 from nvflare.fuel.hci.client.api_status import APIStatus
-from nvflare.fuel.hci.proto import ProtoKey
+from nvflare.fuel.hci.proto import MetaKey, ProtoKey
 from nvflare.tool import cli_output
 
 
@@ -115,6 +115,7 @@ def test_login_reply_redacts_diagnostics_without_changing_session_token(capsys, 
         ],
         ProtoKey.META: {
             "registration_token": "registration-secret",
+            MetaKey.FILES: [["result.zip", "download-grant-secret"]],
             "diagnostic": "-----BEGIN PRIVATE KEY-----\nprivate-key-secret\n-----END PRIVATE KEY-----",
         },
     }
@@ -128,6 +129,7 @@ def test_login_reply_redacts_diagnostics_without_changing_session_token(capsys, 
     if debug:
         sanitize.assert_called_once_with(response)
         debug_output.assert_called_once()
+        assert "download-grant-secret" not in debug_output.call_args.args[0]
     else:
         sanitize.assert_not_called()
         debug_output.assert_not_called()
@@ -137,6 +139,7 @@ def test_login_reply_redacts_diagnostics_without_changing_session_token(capsys, 
     assert ctx.get_command_result() is response
     assert response[ProtoKey.DATA][1][ProtoKey.DATA] == "signed-session-secret"
     assert response[ProtoKey.META]["registration_token"] == "registration-secret"
+    assert response[ProtoKey.META][MetaKey.FILES] == [["result.zip", "download-grant-secret"]]
     captured = capsys.readouterr()
     diagnostic = captured.out + captured.err
     for secret in ("signed-session-secret", "registration-secret", "private-key-secret", "BEGIN PRIVATE KEY"):
