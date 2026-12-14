@@ -15,6 +15,7 @@
 import json
 import threading
 import uuid
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -23,7 +24,7 @@ import pytest
 from nvflare.apis.fl_constant import ReservedKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
-from nvflare.app_common.streamers.file_streamer import FileStreamer
+from nvflare.app_common.streamers.file_streamer import FileStreamer, _ChunkProducer
 from nvflare.app_common.streamers.streamer_base import KEY_DATA, KEY_DATA_SIZE, KEY_EOF, KEY_FILE_SIZE
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.message import Message
@@ -165,8 +166,18 @@ def test_only_live_verified_requests_are_accepted(admin, send, condition):
 
     result = getattr(admin, send)(origin, peer)
     assert "handled" not in result
-    if send == "command":
-        assert ReplyKeyword.SESSION_INACTIVE in result
+    assert ReplyKeyword.SESSION_INACTIVE in result
+    assert list(admin.staging.iterdir()) == []
+
+
+def test_rejected_upload_finishes_on_first_nonterminal_chunk(admin):
+    admin.manager.end_session_by_id(admin.session.sess_id)
+    producer = _ChunkProducer(BytesIO(b"ab"), chunk_size=1, timeout=1.0)
+    producer.produce({}, FLContext())
+    assert not producer.eof
+    reply = admin.chunk("upload", 0, origin=admin.origin, peer=admin.peer, data=b"a", size=2, eof=False)
+    assert producer.process_replies({"server": reply}, {}, FLContext()) == {"server": reply}
+    assert ReplyKeyword.SESSION_INACTIVE in _response_data(reply.get_header(HeaderKey.END_RESULT))
     assert list(admin.staging.iterdir()) == []
 
 

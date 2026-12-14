@@ -20,13 +20,13 @@ from nvflare.lighter.ctx import ProvisionContext
 from nvflare.lighter.entity import Project
 
 
-def _initialize_builder(tmp_path, issuer_args):
+def _initialize_builder(tmp_path, issuer_args, other_verifiers=()):
     project = Project("test_project", "Azure CVM provisioning test")
     project.set_server("server", "org", {})
     ctx = ProvisionContext(str(tmp_path), project)
     ctx[CC_AUTHORIZERS_KEY] = [
         {"id": issuer_id, "path": AZURE_CVM_AUTHORIZER_PATH, "args": args} for issuer_id, args in issuer_args
-    ]
+    ] + list(other_verifiers)
     CCBuilder().initialize(project, ctx)
 
 
@@ -45,3 +45,14 @@ def test_azure_provisioning_rejects_shared_effective_namespace(tmp_path):
 def test_azure_provisioning_allows_shared_issuer_and_distinct_namespaces(tmp_path):
     args = {"expected_host_data": "approved-reference"}
     _initialize_builder(tmp_path, [("first", args), ("first", args), ("second", {**args, "namespace": "secondary"})])
+
+
+def test_azure_cvm_namespace_cannot_match_aci_namespace(tmp_path):
+    aci = {
+        "id": "aci",
+        "path": "nvflare.app_opt.confidential_computing.aci_authorizer.ACIAuthorizer",
+        "args": {},
+    }
+    args = {"expected_host_data": "approved-reference", "namespace": "x-az-aci"}
+    with pytest.raises(ValueError, match="Duplicate Azure CVM verifier namespace"):
+        _initialize_builder(tmp_path, [("cvm", args)], [aci])

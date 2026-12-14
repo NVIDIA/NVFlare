@@ -15,6 +15,8 @@ import datetime
 import traceback
 from typing import List
 
+from cryptography.hazmat.primitives import hashes
+
 from nvflare.apis.job_def import DEFAULT_STUDY
 from nvflare.apis.utils.format_check import name_check
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
@@ -146,6 +148,11 @@ class LoginModule(CommandModule, CommandFilter):
         peer = request.get_prop(MessagePropKey.ADMIN_PEER)
         if not origin or peer is None:
             _reject()
+            return
+
+        registered_identity = getattr(peer, "admin_registration", None)
+        if registered_identity != (origin, user_name, cert.fingerprint(hashes.SHA256())):
+            _reject("login identity does not match the registered connection", code="AUTH_TRANSPORT_IDENTITY_MISMATCH")
             return
 
         session = self.session_mgr.create_session(

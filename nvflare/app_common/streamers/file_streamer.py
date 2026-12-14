@@ -20,6 +20,7 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import ReturnCode, Shareable, make_reply
 from nvflare.apis.streaming import ConsumerFactory, ObjectConsumer, StreamableEngine, StreamContext
 from nvflare.fuel.utils.validation_utils import check_positive_int, check_positive_number
+from nvflare.private.stream_runner import HeaderKey
 
 from .streamer_base import (  # noqa: F401
     KEY_DATA,
@@ -102,6 +103,15 @@ class _ChunkProducer(BaseChunkProducer):
         self.file = file
         self.chunk_size = chunk_size
         self.timeout = timeout
+
+    def process_replies(self, replies, stream_ctx, fl_ctx):
+        # Admin uploads have one receiver. A terminal reply can reject the
+        # request before any file is staged, even when this chunk is not EOF.
+        if len(replies) == 1:
+            reply = next(iter(replies.values()))
+            if reply.get_return_code() == ReturnCode.OK and reply.get_header(HeaderKey.END_RESULT) is not None:
+                return replies
+        return super().process_replies(replies, stream_ctx, fl_ctx)
 
     def produce(
         self,

@@ -254,40 +254,23 @@ class CCManager(FLComponent):
 
     def _validate_client_tokens(self, fl_ctx: FLContext):
         """Validate the client's CC info during registration."""
-        if self.required_site_verifier_ids:
-            client_name = fl_ctx.get_prop(FLContextKey.CLIENT_NAME)
-            if not client_name:
-                raise NotAuthenticated("Missing registration identity for CC validation")
-            if client_name not in self.cc_enabled_sites:
-                return
-            peer_ctx = fl_ctx.get_peer_context()
-            if not isinstance(peer_ctx, FLContext):
-                raise NotAuthenticated("Missing or invalid CC peer context")
-            evidence = peer_ctx.get_prop(CC_INFO)
-            if not isinstance(evidence, dict) or set(evidence) != {client_name}:
-                raise NotAuthenticated("CC evidence does not match the registering client")
-            try:
-                error = self._validate_participants_tokens(evidence)
-            except Exception:
-                raise NotAuthenticated("CC evidence verification failed") from None
-            if error:
-                raise NotAuthenticated(f"CC info validation failed: {error}")
+        client_name = fl_ctx.get_prop(FLContextKey.CLIENT_NAME)
+        if not client_name:
+            raise NotAuthenticated("Missing registration identity for CC validation")
+        if client_name not in self.cc_enabled_sites:
             return
-
         peer_ctx = fl_ctx.get_peer_context()
-        if not peer_ctx:
-            msg = "No peer context!"
-            self.logger.error(msg)
-            self._shutdown_system(msg, fl_ctx)
-            return
-        peer_cc_info = peer_ctx.get_prop(CC_INFO)
-        if not peer_cc_info:
-            msg = "No peer CC info!"
-            self.logger.error(msg)
-            self._shutdown_system(msg, fl_ctx)
-            return
-
-        self._validate_cc_infos(peer_cc_info, fl_ctx)
+        if not isinstance(peer_ctx, FLContext):
+            raise NotAuthenticated("Missing or invalid CC peer context")
+        evidence = peer_ctx.get_prop(CC_INFO)
+        if not isinstance(evidence, dict) or set(evidence) != {client_name}:
+            raise NotAuthenticated("CC evidence does not match the registering client")
+        try:
+            error = self._validate_participants_tokens(evidence)
+        except Exception:
+            raise NotAuthenticated("CC evidence verification failed") from None
+        if error:
+            raise NotAuthenticated(f"CC info validation failed: {error}")
 
     def _validate_cc_infos(self, participants_cc_info: dict[str, list[dict[str, str]]], fl_ctx: FLContext):
         """Shared validator for CC info (server or client).

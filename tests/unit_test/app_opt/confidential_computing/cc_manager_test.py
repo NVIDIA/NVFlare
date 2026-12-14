@@ -68,6 +68,7 @@ def _create_peer_cc_context(site_name: str, token: str) -> tuple[list[dict[str, 
     peer_ctx.set_prop(ReservedKey.IDENTITY_NAME, site_name)
     fl_ctx = Mock(spec=FLContext)
     fl_ctx.get_peer_context.return_value = peer_ctx
+    fl_ctx.get_prop.side_effect = {FLContextKey.CLIENT_NAME: site_name}.get
     return cc_info, fl_ctx
 
 
@@ -319,13 +320,15 @@ class TestCCManager:
         # Create peer context with invalid token
         cc_info, mock_fl_ctx = _create_peer_cc_context("client1", INVALID_TOKEN)
 
-        # Mock _shutdown_system
-        with patch.object(cc_manager, "_shutdown_system") as mock_shutdown:
+        with pytest.raises(NotAuthenticated, match="CC info validation failed"):
             cc_manager._validate_client_tokens(mock_fl_ctx)
-            # Should call shutdown for invalid token
-            mock_shutdown.assert_called_once()
-            args = mock_shutdown.call_args[0]
-            assert "CC info validation failed" in args[0]
+
+    def test_client_evidence_matches_registration_without_azure(self, cc_test_env):
+        manager, _, _ = cc_test_env
+        _, ctx = _create_peer_cc_context("unconfigured-site", INVALID_TOKEN)
+        ctx.get_prop.side_effect = {FLContextKey.CLIENT_NAME: "client1"}.get
+        with pytest.raises(NotAuthenticated, match="does not match the registering client"):
+            manager._validate_client_tokens(ctx)
 
     def test_generate_and_attach_tokens(self, logger, cc_test_env):
         """Test generating and attaching tokens to FL context."""

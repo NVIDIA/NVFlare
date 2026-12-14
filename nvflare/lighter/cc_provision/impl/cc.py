@@ -17,6 +17,7 @@ import os
 from typing import Any, Dict, Optional, Type
 
 from nvflare.app_opt.confidential_computing.cc_manager import CC_ISSUER_ID, TOKEN_EXPIRATION
+from nvflare.fuel.utils.class_utils import instantiate_class
 from nvflare.lighter import utils
 from nvflare.lighter.constants import PropKey, ProvFileName, TemplateSectionKey
 from nvflare.lighter.ctx import ProvisionContext
@@ -28,6 +29,16 @@ from .azure import AzureSimpleBuilder
 from .onprem_cvm import OnPremCVMBuilder
 
 AZURE_CVM_AUTHORIZER_PATH = "nvflare.app_opt.confidential_computing.az_cvm_authorizer.AZCVMAuthorizer"
+
+# Built-in verifier namespaces can be checked without loading site-only
+# libraries or configuration files into the provisioning environment.
+_BUILTIN_VERIFIER_NAMESPACES = {
+    "nvflare.app_opt.confidential_computing.aci_authorizer.ACIAuthorizer": "x-az-aci",
+    "nvflare.app_opt.confidential_computing.gpu_authorizer.GPUAuthorizer": "x-nv-gpu",
+    "nvflare.app_opt.confidential_computing.mock_authorizer.MockAuthorizer": "x-mock",
+    "nvflare.app_opt.confidential_computing.snp_authorizer.SNPAuthorizer": "x-snp",
+    "nvflare.app_opt.confidential_computing.tdx_authorizer.TDXAuthorizer": "x-tdx",
+}
 
 CC_MGR_PATH = "nvflare.app_opt.confidential_computing.cc_manager.CCManager"
 
@@ -152,6 +163,20 @@ class CCBuilder(Builder):
                     f"Duplicate Azure CVM verifier namespace {namespace!r} for issuers {existing_id!r} and {issuer_id!r}"
                 )
             azure_namespaces[namespace] = issuer_id
+
+        if azure_namespaces:
+            for issuer_id, authorizer in configured.items():
+                path = authorizer["path"]
+                if path == AZURE_CVM_AUTHORIZER_PATH:
+                    continue
+                namespace = _BUILTIN_VERIFIER_NAMESPACES.get(path)
+                if namespace is None:
+                    namespace = instantiate_class(path, authorizer["args"]).get_namespace()
+                if namespace in azure_namespaces:
+                    azure_id = azure_namespaces[namespace]
+                    raise ValueError(
+                        f"Duplicate Azure CVM verifier namespace {namespace!r} for issuers {azure_id!r} and {issuer_id!r}"
+                    )
 
         # Initialize each builder type once
         for builder in self._cc_builders.values():

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from unittest.mock import Mock
 
 import pytest
@@ -58,7 +59,8 @@ def test_pull_binary_passes_nested_path_to_receiver(transfer, name):
     api.server_execute.side_effect = receive
     result = module.pull_binary_file(_pull_args(name=name), ctx)
 
-    expected = str(download_dir.resolve() / "job-1__tx-1" / "output files" / "result.zip")
+    relative_name = name.replace("\\", "/") if os.name == "nt" else name
+    expected = str(download_dir.resolve() / "job-1__tx-1" / relative_name)
     assert result[ProtoKey.STATUS] == APIStatus.SUCCESS
     assert result[ProtoKey.APP_DATA] == expected
     api.download_file.assert_called_once_with("server", "ref-1", expected)
@@ -179,3 +181,18 @@ def test_pull_folder_rejects_outside_destination_before_request(transfer, downlo
     ctx.get_api.return_value.do_command.assert_not_called()
     assert download_sentinel.read_text() == "original"
     assert not (download_sentinel.parent / "target").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX filenames")
+@pytest.mark.parametrize("name", ["run_10:30.txt", "aux.txt", "a\\b.txt"])
+def test_download_paths_preserve_posix_filenames(tmp_path, name):
+    assert FileTransferModule._file_path(tmp_path, name) == tmp_path / name
+
+
+@pytest.mark.parametrize("names", [("same.txt", "same.txt"), ("file", "file/child.txt")])
+def test_pull_folder_rejects_conflicting_destinations_before_transfer(transfer, names):
+    module, download_dir = transfer
+    ctx = _folder_context(files=[(name, "ref-1") for name in names])
+    assert module.pull_folder(["download_job", "job-1"], ctx)[ProtoKey.STATUS] == APIStatus.ERROR_RUNTIME
+    ctx.get_api.return_value.do_command.assert_not_called()
+    assert list(download_dir.iterdir()) == []
