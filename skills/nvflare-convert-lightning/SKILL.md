@@ -29,7 +29,7 @@ the same recipe `aggregator=` hook, and local validation and export.
 
 Always read this converter SKILL.md with
 `../nvflare-shared/references/conversion-common.md`. For an explicit-FedAvg
-conversion, load only these references, in workflow order:
+conversion, load only these references, in workflow order. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing.
 
 1. During inspection, `references/lightning-detection.md`.
 2. For generated splits, relative paths, or per-site data locations,

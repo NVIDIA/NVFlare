@@ -48,7 +48,7 @@ distribution; handle conversion later as a separate request.
 ## Workflow
 
 1. Load `../nvflare-shared/references/conversion-common.md` and apply it for the
-   whole conversion; this SKILL.md states only the framework-specific deltas.
+   whole conversion; this SKILL.md states only the framework-specific deltas. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case; it no longer holds the
    data-location or partitioning contracts, whose invariants `../nvflare-shared/references/conversion-common.md`
