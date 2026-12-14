@@ -53,7 +53,7 @@ from nvflare.fuel.f3.cellnet.utils import make_reply, new_cell_message
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.message import Message
-from nvflare.fuel.f3.streaming.download_service import DownloadService
+from nvflare.fuel.f3.streaming.download_service import DownloadService, download_ref_label
 from nvflare.fuel.f3.streaming.file_downloader import add_file, download_file
 from nvflare.fuel.f3.streaming.obj_downloader import ObjectDownloader
 from nvflare.fuel.sec.authn import set_add_auth_headers_filters
@@ -320,7 +320,7 @@ class WorkspaceTransferManager:
         return record, origin, None
 
     def _handle_prepare_download(self, request: Message) -> Message:
-        record, _origin, err = self._authorize(request, "prepare_download")
+        record, origin, err = self._authorize(request, "prepare_download")
         if err is not None:
             return err
         job_id = record.job_id
@@ -334,6 +334,7 @@ class WorkspaceTransferManager:
                 cell=self.cell,
                 timeout=self.download_timeout,
                 num_receivers=1,
+                receiver_ids=(origin,) if origin else None,
                 transaction_done_cb=self._download_transaction_done,
                 job_id=job_id,
             )
@@ -386,7 +387,12 @@ class WorkspaceTransferManager:
         ref_id = payload.get("ref_id")
         if not ref_id:
             return _make_error("publish_results missing ref_id")
-        logger.info("[ws-transfer] publish_results accepted for job=%s origin=%s ref=%s", job_id, origin, ref_id)
+        logger.info(
+            "[ws-transfer] publish_results accepted for job=%s origin=%s ref=%s",
+            job_id,
+            origin,
+            download_ref_label(ref_id),
+        )
 
         expected_sha = payload.get("sha256")
         temp_dir = tempfile.mkdtemp(prefix="workspace-results-")
@@ -734,13 +740,14 @@ def upload_results(args, secure_mode: bool) -> None:
             cell=cell,
             timeout=DOWNLOAD_TIMEOUT,
             num_receivers=1,
+            receiver_ids=(owner_fqcn,),
             transaction_done_cb=_cleanup_transfer_files,
             temp_paths=[temp_bundle.name],
         )
         ref_id = add_file(downloader, temp_bundle.name)
         logger.info(
             "[ws-transfer] upload_results registered ref=%s tx=%s, sending publish_results",
-            ref_id,
+            download_ref_label(ref_id),
             getattr(downloader, "tx_id", "<unknown>"),
         )
         request = new_cell_message(
