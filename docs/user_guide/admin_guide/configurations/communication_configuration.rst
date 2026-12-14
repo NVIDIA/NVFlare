@@ -461,9 +461,9 @@ disable Nagle by default.
 tls_verify_hostname
 -------------------
 
-Whether a TLS client checks that the server certificate is valid for the host it connects to. The default is ``false``:
-the certificate is verified against the CA only. Set to ``true`` once the certificates of the listeners that this site
-connects to carry the names it connects to. See :ref:`Communication Security <communication_security>`.
+Whether a TLS client checks that the server certificate is valid for the host it connects to. When omitted,
+gRPC and asynchronous gRPC check the host name, while TCP and HTTP verify the certificate against the CA only.
+Set to ``true`` once the listener certificates carry the names this site uses. See :ref:`Communication Security <communication_security>`.
 
 ``"heartbeat_interval": 30``
 

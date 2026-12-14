@@ -25,9 +25,11 @@ from pathlib import Path
 import grpc
 
 from nvflare.apis.fl_constant import ConnectionSecurity, SecureTrainConst
+from nvflare.fuel.f3.comm_config import VarName, load_site_comm_config
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.grpc.utils import get_grpc_client_credentials
 from nvflare.fuel.f3.drivers.net_utils import enhance_credential_info, get_ssl_context
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.utils.process_utils import popen_in_new_session
 
 SUPPORTED_SCHEMES = ("grpc", "agrpc", "http", "https", "tcp", "stcp", "atcp", "satcp")
@@ -156,7 +158,9 @@ def check_socket_server_running(startup: str, host: str, port: int, scheme: str 
         if not tcp_only:
             params = _client_probe_params(startup)
             params[DriverParams.SCHEME] = scheme
-            context = get_ssl_context(params, ssl_server=False)
+            comm_config = load_site_comm_config(str(Path(startup).parent / "local"))
+            verify_hostname = ConfigService.get_bool_var(VarName.TLS_VERIFY_HOSTNAME, comm_config or {}, default=False)
+            context = get_ssl_context(params, ssl_server=False, verify_hostname=verify_hostname)
         with socket.create_connection((host, port), timeout=10) as sock:
             if context:
                 with context.wrap_socket(sock, server_hostname=host):

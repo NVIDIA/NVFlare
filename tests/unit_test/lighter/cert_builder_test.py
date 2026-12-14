@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
 
 from nvflare.fuel.sec.cert_uri import CA_URI_KIND, JOB_CA_URI_VALUE, cert_uri_values
-from nvflare.lighter.constants import CtxKey, ParticipantType, ProvFileName
+from nvflare.lighter.constants import CtxKey, ParticipantType, PropKey, ProvFileName
 from nvflare.lighter.entity import Participant, Project
 from nvflare.lighter.impl.cert import CertBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
@@ -380,3 +380,22 @@ def test_provisioned_certificates_carry_wildcard_host_names(tmp_path):
     assert dns_names(_server_cert(tmp_path)) == ["server1", "*.fl.example.com"]
     listener_cert = load_crt(str(_kit_dir(tmp_path, "site-1") / "server.crt"))
     assert dns_names(listener_cert) == ["node1.cluster.example.com", "*.cluster.example.com"]
+
+
+def test_reprovision_refreshes_changed_server_names_under_existing_ca(tmp_path):
+    project = _make_project()
+    provisioner = Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()])
+    assert not provisioner.provision(project).get(CtxKey.BUILD_ERROR)
+    old_cert = _server_cert(tmp_path)
+    root_pem = (_kit_dir(tmp_path, "server1") / "rootCA.pem").read_bytes()
+
+    server = project.get_server()
+    server.set_prop(PropKey.HOST_NAMES, ["*.cluster.example.com"])
+    provisioner = Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()])
+    assert not provisioner.provision(project).get(CtxKey.BUILD_ERROR)
+    reprovisioned_kit = tmp_path / "test-project" / "prod_01" / "server1" / "startup"
+    new_cert = load_crt(str(reprovisioned_kit / "server.crt"))
+    names = new_cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert names.get_values_for_type(x509.DNSName) == ["server1", "*.cluster.example.com"]
+    assert new_cert.public_key() == old_cert.public_key()
+    assert (reprovisioned_kit / "rootCA.pem").read_bytes() == root_pem

@@ -57,7 +57,7 @@ def ssl_required(params: dict) -> bool:
     return scheme in SECURE_SCHEMES or str2bool(params.get(DriverParams.SECURE.value))
 
 
-def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
+def get_ssl_context(params: dict, ssl_server: bool, *, verify_hostname: Optional[bool] = None) -> Optional[SSLContext]:
     if not ssl_required(params):
         params[DriverParams.IMPLEMENTED_CONN_SEC.value] = "clear"
         return None
@@ -113,7 +113,9 @@ def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     # A client checks that the server certificate is valid for the host it connects to when the site turns
     # that on. Server-side contexts authenticate clients by certificate chain only.
-    ctx.check_hostname = not ssl_server and hostname_verification_enabled()
+    ctx.check_hostname = not ssl_server and (
+        hostname_verification_enabled() if verify_hostname is None else verify_hostname
+    )
     ctx.load_verify_locations(ca_path)
     if cert_path:
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
@@ -121,19 +123,17 @@ def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
     return ctx
 
 
-def hostname_verification_enabled() -> bool:
+def hostname_verification_enabled(default=False) -> bool:
     """Whether a TLS client checks that the server certificate is valid for the host it connects to.
 
-    The check is off unless the site sets "tls_verify_hostname" to true in comm_config.json: certificates in
-    existing deployments do not always carry the names their sites connect to, so turning it on needs
-    certificates provisioned with those names (host_names accepts wildcards such as *.example.com).
-    The certificate is verified against the CA either way. The setting applies to every driver.
+    Drivers supply their existing default when a site omits "tls_verify_hostname" in comm_config.json.
+    The certificate is verified against the CA either way.
     """
     global _hostname_check_off_logged
     # imported here: comm_config imports this module
     from nvflare.fuel.f3.comm_config import CommConfigurator
 
-    if CommConfigurator().get_tls_verify_hostname():
+    if CommConfigurator().get_tls_verify_hostname(default=default):
         return True
     if not _hostname_check_off_logged:
         _hostname_check_off_logged = True

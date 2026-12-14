@@ -403,12 +403,12 @@ def probe_grpc_listener(params: dict, options=None, pending: PendingProbeSockets
 
     The name is None when the certificate is valid for the host being connected to: nothing changes then.
     gRPC always checks the certificate against a name and has no switch for that. So when the certificate is
-    not valid for the host, and the site has not set tls_verify_hostname to true, the name is one the
+    not valid for the host, and the site explicitly disabled tls_verify_hostname, the name is one the
     certificate itself carries, and the channel's check passes for any certificate the CA issued, as it does
     in the other drivers. With tls_verify_hostname true, such a certificate is rejected here.
     """
     # read first, whatever the probe finds: a process reports once that the check is off
-    check_host = hostname_verification_enabled()
+    check_host = hostname_verification_enabled(default=True)
     try:
         return probe_grpc_peer_cert(params, options, pending), None
     except ssl.SSLCertVerificationError as ex:
@@ -419,7 +419,7 @@ def probe_grpc_listener(params: dict, options=None, pending: PendingProbeSockets
 
 
 async def probe_grpc_listener_aio(params: dict, options=None) -> Tuple[bytes, Optional[str]]:
-    check_host = hostname_verification_enabled()
+    check_host = hostname_verification_enabled(default=True)
     try:
         return await probe_grpc_peer_cert_aio(params, options), None
     except ssl.SSLCertVerificationError as ex:
@@ -432,11 +432,11 @@ async def probe_grpc_listener_aio(params: dict, options=None) -> Tuple[bytes, Op
 def _one_way_tls_checks_the_host(params: dict) -> bool:
     """Whether a one-way TLS channel is left with gRPC's own check of the host it connects to.
 
-    It is when the site turns the host name check on. It also is when the channel trusts a custom CA,
+    It is unless the site explicitly turns the host name check off. It also is when the channel trusts a custom CA,
     whatever the site setting: such a CA may issue certificates outside the project, so the host name is
     what tells the server's certificate from any other certificate of that CA.
     """
-    return bool(params.get(DriverParams.CUSTOM_CA_CERT.value)) or hostname_verification_enabled()
+    return bool(params.get(DriverParams.CUSTOM_CA_CERT.value)) or hostname_verification_enabled(default=True)
 
 
 def probe_grpc_tls_name(params: dict, options=None, pending: PendingProbeSockets = None) -> Optional[str]:

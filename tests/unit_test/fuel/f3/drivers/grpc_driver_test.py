@@ -255,7 +255,7 @@ HOSTNAME_MISMATCH, IP_ADDRESS_MISMATCH, UNKNOWN_ISSUER = 62, 64, 20
 
 
 def _site_option(value: bool):
-    """The site's tls_verify_hostname setting in comm_config.json; False when the site does not set it."""
+    """The site's explicit tls_verify_hostname setting in comm_config.json."""
     return patch.object(grpc_utils, "hostname_verification_enabled", return_value=value)
 
 
@@ -374,9 +374,14 @@ def test_aio_grpc_rejects_a_certificate_without_the_host_name_when_the_site_turn
     assert probe.call_count == 1
 
 
-def test_one_way_tls_grpc_is_not_probed_when_the_site_turns_the_check_on():
+@pytest.mark.parametrize("site_option", [None, True])
+def test_one_way_tls_grpc_is_not_probed_when_hostname_verification_is_enabled(site_option, monkeypatch):
+    monkeypatch.setattr(
+        CommConfigurator,
+        "get_tls_verify_hostname",
+        lambda self, default=False: default if site_option is None else True,
+    )
     with (
-        _site_option(True),
         patch.object(grpc_utils, "probe_grpc_peer_cert") as probe,
         patch.object(grpc_utils, "probe_grpc_peer_cert_aio") as aio_probe,
     ):

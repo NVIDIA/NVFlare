@@ -69,8 +69,12 @@ REFUSAL_WAIT = 3.0
 
 
 def _site_option(value):
-    """The site's tls_verify_hostname setting in comm_config.json; False when the site does not set it."""
-    return patch("nvflare.fuel.f3.comm_config.CommConfigurator.get_tls_verify_hostname", return_value=value)
+    """Use the driver's default for an omitted site setting."""
+    return patch(
+        "nvflare.fuel.f3.comm_config.CommConfigurator.get_tls_verify_hostname",
+        autospec=True,
+        side_effect=lambda self, default=False: default if value is None else value,
+    )
 
 
 class _Pki:
@@ -266,7 +270,7 @@ def test_one_way_tls_grpc_site_option_rejects_a_certificate_without_the_host_nam
     """One-way TLS: the drivers open the channel as before, and gRPC's own check rejects the certificate."""
     listener = start_listener("site-1", driver="grpcs", security="tls")
     params = _grpc_params(listener, pki.credentials("job"), "tls")
-    with _site_option(True):
+    with _site_option(None):
         assert probe_grpc_tls_name(params) is None
         assert asyncio.run(probe_grpc_tls_name_aio(params)) is None
         assert _grpc_call_status(params) == grpc.StatusCode.UNAVAILABLE
