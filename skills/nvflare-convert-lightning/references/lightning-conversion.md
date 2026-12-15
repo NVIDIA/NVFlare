@@ -277,10 +277,15 @@ remain shared only when that matches the source's validation/test semantics.
 
 ## Per-Site Argument Composition
 
-For genuinely distinct site arguments, build a fresh complete token list for
-each site, replacing the data-path option rather than appending a duplicate:
+This argument-transport example implements only a configuration step of the
+Lightning conversion workflow; it does not inspect source, patch a Trainer,
+train, simulate, or export a job. It constructs and validates a complete
+per-site argument string for the generated client parser. For genuinely
+distinct site arguments, build a fresh token list per site, replacing the
+data-path option rather than appending a duplicate:
 
 ```python
+# Configuration-only example for the converted client, not a complete conversion.
 # Adapt option names to the source parser. These example values contain no whitespace.
 shared_tokens = ["--batch-size", "8", "--local-epochs", "1"]
 site_tokens = [*shared_tokens, "--data-dir", site_data_path]

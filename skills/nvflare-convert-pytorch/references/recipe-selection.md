@@ -24,12 +24,18 @@ adapt [the client template](../assets/client_with_eval.py) into `client.py`.
 Reuse the source model and data loaders. Call the source training and any
 evaluation functions inside the template's model-exchange loop.
 
-Use this `job.py` excerpt to package the adapted `client.py`. Run the completed
-job when local simulation is the selected validation target. Add optional
+This executable `job.py` excerpt packages the adapted `client.py` and its
+project modules. Its `recipe.execute(SimEnv(...))` runs local client training
+and writes logs, models, and results under the simulation workspace. Run it
+only when local simulation is the selected validation target. It implements
+that construction/execution step; framework detection happens earlier in the
+converter workflow. Add optional
 recipe keywords and decomposers only as directed by the selected recipe's
 capabilities.
 
 ```python
+# Executable local-simulation example: packages the adapted client and runs training.
+# recipe.execute writes simulation logs/models/results; detection belongs to SKILL.md.
 # job.py packages client.py, adapted from assets/client_with_eval.py.
 # The client reuses the source training loop between flare.receive() and flare.send().
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe

@@ -1,5 +1,5 @@
 ## Description: <br>
-Use to convert plain PyTorch training to NVFLARE when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Guides Client API adaptation and job validation. <br>
+Convert plain PyTorch training to NVFLARE when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Guides Client API adaptation and supplies a client template and FedAvg job-construction example. The example packages project modules and executes local training through recipe.execute(SimEnv(...)); validation runs user-derived Python code and writes simulation logs, models, and result artifacts. Supports requested job export. Templates and snippets implement individual conversion or validation steps, not framework detection. Excludes Lightning, Hugging Face Trainer, general failed-job diagnosis, and deployment provisioning. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
