@@ -1,4 +1,11 @@
-# Helper Script Checks
+# Repository-Only Maintainer Verification
+
+This document is optional development guidance, not the reporting workflow.
+The command below runs repository tests that verify the report helper; it does
+not generate a campaign report or continue optimization. It requires a full
+NVFLARE repository checkout and its test dependencies, which a packaged skill
+installation need not contain. For campaign reports use the bundled
+`scripts/generate_report.py` under the SKILL.md workflow.
 
 The report helper is covered by
 `tests/unit_test/tool/autofl_skill_report_test.py`.
@@ -6,6 +13,7 @@ The report helper is covered by
 Run the focused checks from the repository root:
 
 ```bash
+# Maintainer-only: verify the campaign reporter from the NVFLARE repository root.
 pytest tests/unit_test/tool/autofl_skill_report_test.py -q
 ```
 

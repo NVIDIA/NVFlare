@@ -1,6 +1,6 @@
 ---
 name: nvflare-autofl
-description: "Use for agent-assisted Auto-FL optimization of an existing NVFLARE job in simulation, POC, or production. Do not use for code conversion, diagnosis-only work, or deployment setup."
+description: "Optimize existing NVFLARE jobs through Auto-FL campaigns. Includes campaign initialization/resumption, single-candidate evaluation (simulation execution; POC/production materialization), read-only ledger/state continuation diagnostics, TSV-to-PNG plotting, and static job import. Components write campaign configuration, state, ledgers, manifests, logs, plots, and reports. Use for optimization and these campaign operations. Excludes standalone training conversion, general failed-job diagnosis, and deployment provisioning; POC/production submission requires explicit authorization."
 license: Apache-2.0
 compatibility: "Requires NVFLARE 2.9.0+, Python, and permission to run NVFLARE jobs in the selected environment."
 metadata:
@@ -26,12 +26,12 @@ best source, comparison budget, metric semantics, state, and evidence.
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/run_job_campaign.py` | Authoritative campaign lifecycle runner | `ACTION JOB` plus action-specific flags |
-| `scripts/campaign_guard.py` | Read-only ledger diagnostics | `[RESULTS]`, `--mode`, and diagnostic thresholds |
-| `scripts/plot_progress.py` | Render campaign progress | `[RESULTS]`, `--output`, `--metric`, `--mode` |
-| `scripts/job_importer.py` | Import library used by the campaign runner | Not a standalone CLI |
+| `scripts/run_job_campaign.py` | Campaign initialization/resumption, candidate evaluation, and artifact writes; sim executes training, POC/production materializes for separate submission. | `ACTION JOB` plus action-specific flags |
+| `scripts/campaign_guard.py` | Read ledger/state and stop-file presence; print text/JSON continuation diagnostics without training or writes. | `[RESULTS]`, `--mode`, and diagnostic thresholds |
+| `scripts/plot_progress.py` | Read TSV/state; write a matplotlib PNG and print score summaries without training. | `[RESULTS]`, `--output`, `--metric`, `--mode` |
+| `scripts/job_importer.py` | Parse job source statically; return configuration without executing training. | Not a standalone CLI |
 
-Run the bundled CLIs directly with Python. This skill has no NVFLARE or agent `run_script()` helper; do not invent or call one. Resolve each script relative to this `SKILL.md`.
+Run bundled CLIs with Python, resolving paths relative to this `SKILL.md`. No `run_script()` helper exists; do not invent one.
 
 ## Inputs
 
@@ -41,11 +41,12 @@ Run the bundled CLIs directly with Python. This skill has no NVFLARE or agent `r
 
 ## Instructions
 
-Before editing or running a job, verify that the path is an existing NVFLARE `job.py` and the user requested an optimization objective. If either condition fails, do not invoke the runner: route standalone training conversion to the matching conversion skill, failure diagnosis without optimization to `nvflare-diagnose-job`, and unrelated work outside the NVFLARE skill set.
+Require an existing NVFLARE `job.py` and an optimization objective before editing/running. Otherwise do not invoke the runner: route standalone training conversion to its conversion skill, failure diagnosis to `nvflare-diagnose-job`, and unrelated work outside NVFLARE skills.
 
-Resolve [run_job_campaign.py](scripts/run_job_campaign.py) relative to this `SKILL.md`, store its absolute path as `RUNNER`, and initialize the campaign:
+Resolve [run_job_campaign.py](scripts/run_job_campaign.py) relative to `SKILL.md` as absolute `RUNNER`, then initialize:
 
 ```bash
+# Initialize/resume Auto-FL state; simulation may execute baseline training.
 python "$RUNNER" initialize ./job.py [--metric <metric>] --env <sim|poc|prod> [--max-candidates <n>]
 ```
 
@@ -65,6 +66,7 @@ persist in the manifest and as ledger columns.
 Edit only the returned candidate source directory. Modify existing allowed files or add Python modules under the job root; do not edit the live best source. Then evaluate:
 
 ```bash
+# Evaluate one Auto-FL candidate: simulate or materialize for separate submission.
 python "$RUNNER" evaluate ./job.py --manifest <candidate_manifest.json>
 ```
 
@@ -122,7 +124,7 @@ For uncapped campaigns, continue same-budget candidates until interrupted. A kep
 
 ## Candidate Caps
 
-For bounded requests such as "try two approaches", initialize with `--max-candidates 2`; baseline never counts. Otherwise campaigns are uncapped and continue until interrupted, blocked, or state permits finalization. A first success, improvement, plateau, or tunable sweep is not completion; broaden to code or literature candidates. Preserve campaign identity and artifacts after recoverable failures. See the [bounded campaign example](references/bounded-campaign-example.md).
+For "try two approaches", use `--max-candidates 2`; baseline never counts. Otherwise uncapped: continue until interruption, blocker, or permitted finalization. A first success or plateau is not completion; broaden to code/literature candidates. Preserve campaign identity/artifacts after recoverable failures. See the [bounded campaign example](references/bounded-campaign-example.md).
 
 If the user provides an `N`-candidate budget, pass it only through `--max-candidates`; never infer one from inherited environment variables. It counts keep/discard/crash after baseline. Every candidate training, parameter update, or metric-based screen/rank must use the runner and count, even when called a smoke, dry, replica, screen, or sweep. Only non-training parse, import, compile, schema, and interface checks are free; baseline and infrastructure retries do not count. Every real crash and identical replay is a separate attempt; prefer changing source or arguments unless the replay is intentional. Increase a finite cap or make it uncapped only after user approval with `--confirm-user-approved-cap-change`; an approved increase refreshes state and reopens a cap-exhausted campaign. State reports the cap, remaining attempts, baseline, improvement, abandoned candidates, and accounting instruction; approved cap changes stay in campaign metadata.
 
@@ -142,7 +144,7 @@ vars, and full semantics: [continuous-campaigns.md](references/continuous-campai
 
 ## Examples
 
-Use the initialization, preparation, and evaluation examples in [Instructions](#instructions). For a complete bounded two-approach lifecycle with correct baseline and candidate accounting, follow the [bounded campaign example](references/bounded-campaign-example.md).
+See [Instructions](#instructions) for actions and the [bounded example](references/bounded-campaign-example.md) for baseline/candidate accounting.
 
 ## Limitations
 

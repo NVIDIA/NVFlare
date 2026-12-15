@@ -1,5 +1,5 @@
 ## Description: <br>
-Generate a reproducible final report, literature-outcome synthesis, JSON summary, and refreshed progress plot for a stopped or interrupted NVFLARE Auto-FL campaign. <br>
+Report on a stopped or interrupted NVFLARE Auto-FL campaign. The bundled reporter reads campaign configuration, state, ledgers, manifests, and artifacts, checks stopped-state evidence under a campaign lock, and writes a Markdown report, JSON summary, and optional refreshed progress PNG. The bundle also documents optional repository-only pytest checks for maintainers; those verify the reporter and do not generate campaign reports. Use for final campaign reporting or progress-plot refresh, not active optimization, unrelated reporting, or general test execution. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

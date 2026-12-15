@@ -13,7 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Manage agent-authored Auto-FL candidates for an existing NVFlare job.py.
+"""Campaign lifecycle and candidate-evaluation component for an existing NVFLARE job.
+
+Initializes or resumes campaign configuration/state, snapshots and prepares
+candidates, evaluates them, and records results and artifacts. Simulation may
+execute a baseline or a single prepared candidate; POC/production evaluation
+validates and materializes a job for separately authorized submission. Individual
+actions are operations within an agent-assisted optimization campaign, not a
+standalone optimizer or deployment-provisioning workflow.
 
 Usage:
     ``python run_job_campaign.py ACTION JOB [options]``
