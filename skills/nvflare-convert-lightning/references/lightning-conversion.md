@@ -39,7 +39,9 @@ FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
   `trainer.test` as the workflow requires.
 
 ```python
-# Client-side round loop for a single process per site.
+# Training round loop for a single process per site.
+# recipe_algorithm is the normalized algorithm from recipe show; use the
+# packaged should_evaluate_before_train and validate_global_model helpers.
 # See lightning-ddp-and-tracking.md for DDP rank synchronization.
 # job.py owns recipe filters and the local simulation or export entry point.
 import nvflare.client.lightning as flare
@@ -52,12 +54,12 @@ while flare.is_running():
     # Optional: call receive() only when round/site/task metadata is needed.
     # The patched trainer loads the global model internally.
     flare.receive()
-    validate_global_model(trainer, model, datamodule=datamodule)
+    if should_evaluate_before_train(recipe_algorithm):
+        validate_global_model(trainer, model, datamodule=datamodule)
     trainer.fit(model, datamodule=datamodule)
-    trainer.test(ckpt_path="best", datamodule=datamodule)  # when test evidence is requested/available
 ```
 
-Adapt `validate_global_model` from `../assets/lightning_client.py`; it keeps
+Adapt `should_evaluate_before_train` and `validate_global_model` from `../assets/lightning_client.py`; they keep
 evaluation Lightning-native and preserves training-result metrics on the
 patched exchange.
 
@@ -157,6 +159,16 @@ the automatic capture contract and can replace the freshly captured callback
 metrics. Other source-owned `__fl_meta__` entries remain unrelated custom
 metadata.
 
+Resolve metric semantics before generation. Honor an explicit user-selected
+metric only when the source validation can emit it; otherwise ask for the
+missing semantics and wait, or report a blocker when unattended. With no user
+choice, preserve the source selection key and direction if present, or use an
+unambiguous source `self.log(...)` validation metric with established direction.
+Multiple plausible metrics require clarification. A recipe's default key is
+usable only when the source actually emits that exact key with the intended
+meaning; it never overrides user intent. For Cyclic, report source local metrics
+separately without inventing a server selection key.
+
 Metric names are not remapped by NVFLARE. The key emitted through `self.log`,
 the recipe's `key_metric`, and artifact reporting must match exactly. Prove the
 key in client and aggregated `FLModel.metrics` or server artifacts before
@@ -194,8 +206,10 @@ new structure.
 
 ## Preserve Lightning Behavior
 
-- Preserve user callbacks, loggers, and checkpoint callbacks unless the user
-  asks to change them.
+- Preserve local callbacks, loggers, and checkpoint callbacks whose inspected
+  behavior writes only to runtime files or stdout. Keep network/upload behavior
+  and custom or unknown loggers disabled during validation unless explicitly
+  requested; source configuration alone does not authorize enabling them.
 - Repo-shipped checkpoint files (`.ckpt` passed to `load_from_checkpoint`,
   `Trainer.fit(ckpt_path=...)`, or resume logic) are untrusted executable input
   per `../../nvflare-shared/references/conversion-workflow.md`: full-unpickle loading of a
@@ -256,6 +270,26 @@ Do not let every simulated site train on the full source training set unless
 the user explicitly asks for shared training data or the source already provides
 site-specific data that resolves to that behavior. Validation/test splits may
 remain shared only when that matches the source's validation/test semantics.
+
+## Per-Site Argument Composition
+
+For genuinely distinct site arguments, build a fresh complete token list for
+each site, replacing the data-path option rather than appending a duplicate:
+
+```python
+# Adapt option names to the source parser. These example values contain no whitespace.
+shared_tokens = ["--batch-size", "8", "--local-epochs", "1"]
+site_tokens = [*shared_tokens, "--data-dir", site_data_path]
+if any(not token or any(c.isspace() for c in token) for token in site_tokens):
+    raise ValueError("Provide whitespace-free argument values for in-process execution")
+site_train_args = " ".join(site_tokens)
+# Assign site_train_args as this site's complete train_args override.
+```
+
+Follow the construction reference's Client Argument Transport rule for other
+execution surfaces. Verify the resulting `task_script_args` in every selected
+materialized client configuration (local run or export) and the values received
+by the actual client parser before claiming correct per-site delivery.
 
 ## Model Construction Consistency
 

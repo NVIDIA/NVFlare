@@ -19,11 +19,10 @@ metadata:
 ## Use When
 
 Use only when the user asks to convert PyTorch Lightning code into an NVFLARE federated training job; require both federation intent and Lightning ownership. Treat requests for multiple sites or institutions to train collaboratively while each site's data remains local as federation intent, even when the request does not say "federated" or "NVFLARE."
-Lightning source evidence alone is not sufficient. Relevant source may contain a `LightningModule`, `LightningDataModule`, a `Trainer` fit/validate/test loop,
-Lightning callbacks, checkpointing, or loggers.
-Supported: the PyTorch recipe family with `flare.patch(trainer)` as the model
-exchange integration, Lightning-native evaluation, custom aggregation through
-the same recipe `aggregator=` hook, and local validation and export.
+Lightning source evidence alone is not sufficient. Relevant source may contain a `LightningModule`, `LightningDataModule`,
+a `Trainer` fit/validate/test loop, Lightning callbacks, checkpointing, or loggers.
+Supported: the PyTorch recipe family with `flare.patch(trainer)` model exchange, Lightning-native evaluation,
+custom aggregation through the same recipe `aggregator=` hook, and local validation and export.
 
 ## Standard Path
 
@@ -72,27 +71,28 @@ distribution; handle conversion later as a separate request.
 
 ## Workflow
 
-1. Apply `../nvflare-shared/references/conversion-common.md` for the whole
-   conversion; this SKILL.md states only the framework-specific deltas.
+1. Check Use When and Do Not Use When, including privacy intent and combined workflows, before proceeding.
+   Apply `../nvflare-shared/references/conversion-common.md` throughout.
 2. Inspect before editing. Select the host CLI in `references/lightning-detection.md`, then run
    `nvflare agent inspect source <path> --format json` plus direct source reading. Confirm Lightning versus plain
    PyTorch and hand off to `nvflare-convert-pytorch` when no Lightning evidence
    exists. If inspection recommends `nvflare-orient` for active Lightning and
    Hugging Face Trainer owners, stop and hand off before editing.
+   Route unresolved Trainer ownership to `nvflare-orient` before editing. For unresolved required configuration,
+   ask and wait when interactive or report a blocker when unattended; do not execute source to resolve it.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md`
    before import preflight, recipe construction, export, or simulation.
    Skip installing or probing a download-only package only after both checks:
    - Verify the required local files exist at the configured paths.
    - Read the entry point and reused modules statically. Trace imports and calls at module load
      and in branches selected by the local-data settings. Verify those paths neither import nor use
-     the package. For `if download:`, skip that branch only when `download` is known to be false.
+     the package. For `if download:`, skip only for a literal false or a statically resolved false value
+     from the selected source/config/launcher with no unresolved runtime input; uncertainty requires install review.
    Include the package in the install review if either check fails or is inconclusive.
    Probe only modules used by the reviewed paths. Keep optional probes separate and exit-zero when unavailable. If blocked, use the detection reference's draft path.
 4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
-   construction, callbacks, checkpointing, `validation_step`/`test_step` and
-   dataloaders, metrics, logger usage, source partition evidence, distributed
-   process-spawning evidence, custom aggregation intent, and the concrete model
-   constructor values that server and clients must share.
+   construction, callbacks, checkpointing, validation/test steps and dataloaders, metrics, loggers, partitions,
+   distributed process-spawning evidence, custom aggregation intent, and shared model constructor values.
 5. Reuse the PyTorch recipe family; Lightning is not a separate recipe family.
    For the standard case — the user explicitly requests FedAvg and inspection
    identifies Lightning — run `nvflare recipe show fedavg-pt --format json`
@@ -101,17 +101,19 @@ distribution; handle conversion later as a separate request.
    After every `recipe show`, derive capabilities from the construction reference.
    Follow its documented path without exploratory NVFLARE imports, `inspect`,
    `hasattr`, constant discovery, SDK source/docstring reads, or lifecycle probes.
-   If a required detail is absent, report a skill gap or fail closed.
+   Required details are the model class/args and selected recipe settings needed by this request (metrics,
+   aggregation, transport, offload, execution); optional unused features need no discovery. If a required detail
+   is absent, report a skill gap or fail closed.
 6. Convert the training entry point to the Lightning Client API: build the
-   `Trainer`, call `flare.patch(trainer)`, and let the patched trainer own
-   model exchange. Keep evaluation inside Lightning per
+   `Trainer`, call `flare.patch(trainer)`, and let the patched trainer own model exchange. Keep evaluation inside Lightning per
    `references/lightning-conversion.md` and use `self.log`. Derive
    `evaluate_only=True` only for FedEval; omit it for training recipes so its
    default stays `False`. Derive `evaluate_before_train = recipe_algorithm !=
    "cyclic"`: Cyclic persists only its final sequential model; every other
    algorithm uses explicit validation for server metrics and, for training,
    best-model selection. In step 8, verify the expected Lightning metric in a server metric artifact or bounded logs.
-   For best-model selection, verify the configured `key_metric`. Report missing required metrics as incomplete validation.
+   Resolve the exact metric key/direction from user intent and source `self.log` evidence per the conversion reference;
+   for best-model selection verify that same `key_metric`. Report missing required metrics as incomplete validation.
 7. Add or update `job.py` under the shared constructor-serialization rule. Use
    the recipe's `class_path` or `path` key plus complete `args` when values are
    needed; a permitted zero-argument instance is the complete module. Add
@@ -120,24 +122,23 @@ distribution; handle conversion later as a separate request.
    construction profile. If sites need distinct `train_args`, make every site
    override the complete argument string; never split shared arguments and a
    site-specific data path across recipe-level and per-site values expecting a
-   merge. For direct local simulation, include `recipe.execute(SimEnv(...))`
+   merge. Use the per-site composition example in the conversion reference. For direct local simulation, include `recipe.execute(SimEnv(...))`
    in `job.py`. Start simulation through the target selected in step 8.
 8. Immediately after generated files exist and before any preflight, smoke test,
    cleanup, validation, or execution command, load the two validation references in Standard Path order.
    Before preflight, select and record exactly one final validation target:
-   - for a requested local or first-run simulation without an export claim, run `python job.py` and
-     do not export or run the exported simulator afterward;
-   - for a requested exported/deployable artifact, export first and run only the exported folder with
-     the simulator CLI; do not first run `python job.py`.
+   - for a requested local or first-run simulation without an export claim, run `python job.py`; do not export or run the exported simulator afterward;
+   - for a requested exported/deployable artifact, export first and run only the exported folder with the simulator CLI; do not first run `python job.py`.
 
    Before preflight or execution, reapply step 3's dependency review to the generated client and
    selected validation target. Repeat the review if either changes, and follow the same install
    ordering and approval rules for newly applicable requirements before executing the affected path.
-   If the selected full-run target fails, diagnose it, apply a scoped fix, and rerun that same target.
-   Change targets only when evidence shows the original target does not represent the requested artifact,
-   and record that reason. Export inspection belongs only to the exported path. Keep cleanup, export, and
+   If the selected full-run target fails, stop that attempt, diagnose it, apply a supported scoped fix, and rerun that same target.
+   Allow at most two repair attempts per conversion; stop earlier on a repeated unchanged failure or an unresolved dependency/host blocker.
+   Change targets only when evidence shows the original target does not represent the requested artifact:
+   cite the request and mismatched artifact/configuration, or an explicit user change; OOM/timeouts do not qualify. Export inspection belongs only to the exported path. Keep cleanup, export, and
    simulation as separate tool calls; never combine recursive cleanup with execution.
-   Stop at the first failed validation rung before diagnosing it; do not add speculative recovery probes.
+   Stop at the first failed validation rung before diagnosing it; restart at the earliest prerequisite affected by the fix. Do not add speculative recovery probes.
    Use the host's environment and permission mechanisms; do not inspect or enforce its security boundary.
 9. Report the recipe, changed files, selected validation target, validation
    status, metrics, and exact artifact paths.
@@ -159,7 +160,6 @@ Load only the reference matching an encountered case:
 - `references/lightning-ddp-and-tracking.md` when inspection finds its trigger.
 - `../nvflare-shared/references/metrics-and-artifact-reporting.md` when normal
   metric artifacts are absent or inconsistent.
-
 ## Requirements
 
 - Must integrate through `flare.patch(trainer)` and let the patched trainer own
@@ -188,7 +188,7 @@ Load only the reference matching an encountered case:
   Apply the construction reference after `recipe show`; it is canonical for
   optional recipe parameters, model selection, tensor transport, server disk
   offload, and execution mode.
-- Must preserve local-only callbacks and logger behavior where safe. Existing
+- Preserve callbacks/loggers only when their inspected behavior writes solely to local runtime files or stdout. Existing
   network-connected tracking, upload callbacks, and custom/unknown loggers are
   evidence, not a user request: keep them disabled during validation unless
   explicitly requested, and do not ask solely to enable them. This narrows

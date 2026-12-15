@@ -2044,6 +2044,53 @@ def test_lightning_template_skips_pre_fit_validation_only_for_cyclic(recipe_algo
     assert calls == expected_calls
 
 
+@pytest.mark.parametrize("reference", ["lightning-conversion.md", "lightning-ddp-and-tracking.md"])
+@pytest.mark.parametrize("recipe_algorithm, expected_calls", [("fedavg", ["validate", "fit"]), ("cyclic", ["fit"])])
+def test_lightning_reference_round_loops_follow_recipe_evaluation_policy(
+    monkeypatch, reference, recipe_algorithm, expected_calls
+):
+    module = _load_module(LIGHTNING_TEMPLATES / "lightning_client.py")
+    reference_text = (LIGHTNING_TEMPLATES.parent / "references" / reference).read_text(encoding="utf-8")
+    code = reference_text.split("```python\n", 1)[1].split("```", 1)[0]
+    calls = []
+
+    class Trainer:
+        strategy = types.SimpleNamespace(broadcast=lambda value, src: value)
+
+        def __init__(self, *args):
+            pass
+
+        def validate(self, *args, **kwargs):
+            calls.append("validate")
+            return [{"val_loss": 0.5}]
+
+        def fit(self, *args, **kwargs):
+            calls.append("fit")
+
+        def test(self, *args, **kwargs):
+            return []
+
+    running = iter([True, False])
+    monkeypatch.setattr(module.flare, "init", lambda: None)
+    monkeypatch.setattr(module.flare, "patch", lambda trainer: None)
+    monkeypatch.setattr(module.flare, "receive", lambda: None)
+    monkeypatch.setattr(module.flare, "is_running", lambda: next(running))
+    scope = {
+        "flare": module.flare,
+        "Trainer": Trainer,
+        "trainer": Trainer(),
+        "model": object(),
+        "datamodule": object(),
+        "recipe_algorithm": recipe_algorithm,
+        "should_evaluate_before_train": module.should_evaluate_before_train,
+        "validate_global_model": module.validate_global_model,
+    }
+
+    exec(compile(code, reference, "exec"), scope)
+
+    assert calls == expected_calls
+
+
 class _DummyModel:
     training = True
 

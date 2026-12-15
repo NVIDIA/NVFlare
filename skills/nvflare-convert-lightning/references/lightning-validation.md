@@ -34,7 +34,13 @@ covers Lightning-specific validation checks.
    `../../nvflare-shared/references/validation-evidence.md` evidence contract).
    Never run the other target after success. After failure, diagnose, apply a
    scoped fix, and rerun the same target; change targets only when evidence shows
-   that the original target does not represent the requested artifact.
+   that the original target does not represent the requested artifact: cite the
+   request and a mismatched artifact/configuration, or an explicit user change.
+   OOM, timeout, or missing packaged files require diagnosis/repair of the same
+   target, not a switch to a more convenient one. Allow at most two scoped repair
+   attempts per conversion and restart at the earliest prerequisite affected by each fix. Stop
+   earlier on an unchanged repeated failure or unresolved dependency/host blocker;
+   report the failed rung and remaining blocker. Do not retry unchanged commands.
 4. Account for Lightning startup: the patched `Trainer`, callback setup, and
    logger flush make Lightning runs slower than plain PyTorch, and
    distributed-process jobs launch externally (see
@@ -65,9 +71,10 @@ covers Lightning-specific validation checks.
   callback metrics alone are insufficient end-to-end evidence.
 - Confirm Lightning sanity checks and validation performed inside
   `trainer.fit(...)` are not reported as received-global-model metrics.
-- Treat a non-Cyclic round that reports no server metrics as evidence that the
-  pre-fit validation is missing. Without it the received global model is
-  unscored, so best-model selection silently produces nothing and
+- If a non-Cyclic round reports no server metrics, inspect the pre-fit call,
+  emitted keys, and aggregation/delivery path to identify where metrics were lost.
+  Without delivered pre-fit metrics the received global model is unscored,
+  so best-model selection silently produces nothing and
   `train_with_evaluation=True` fails on the missing required metrics. For
   Cyclic, instead confirm the pre-fit call is absent, the final sequential model
   is persisted, and no best-model artifact is claimed or expected.
