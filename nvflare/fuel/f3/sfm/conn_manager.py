@@ -16,6 +16,7 @@ import math
 import os
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from hashlib import sha256
 from typing import Dict, List, Optional
@@ -95,6 +96,7 @@ class ConnManager(ConnMonitor):
 
         # A list of Endpoint monitors
         self.monitors: List[EndpointMonitor] = []
+        self.endpoint_notifications: Dict[str, deque[tuple[Endpoint, EndpointState]]] = {}
 
         # App/receiver mapping
         self.receivers: Dict[int, MessageReceiver] = {}
@@ -570,20 +572,63 @@ class ConnManager(ConnMonitor):
         if conn_props:
             endpoint.conn_props.update(conn_props)
 
-        sfm_endpoint = self.sfm_endpoints.get(endpoint_name)
-        if sfm_endpoint:
+        with self.lock:
+            if sfm_conn.conn.state is ConnState.CLOSED:
+                return
+
+            sfm_endpoint = self.sfm_endpoints.get(endpoint_name)
+            if sfm_endpoint is None:
+                sfm_endpoint = SfmEndpoint(endpoint)
+
+            evicted = sfm_endpoint.add_connection(sfm_conn)
             sfm_endpoint.endpoint = endpoint
-        else:
-            sfm_endpoint = SfmEndpoint(endpoint)
+            sfm_conn.sfm_endpoint = sfm_endpoint
+            self.sfm_endpoints[endpoint_name] = sfm_endpoint
 
-        sfm_endpoint.add_connection(sfm_conn)
-        sfm_conn.sfm_endpoint = sfm_endpoint
-        self.sfm_endpoints[endpoint_name] = sfm_endpoint
+        try:
+            # A driver may report CLOSED synchronously from close().
+            for old_conn in evicted:
+                old_conn.conn.close()
+        finally:
+            # A goodbye can remove the Cell route before the old transport reports
+            # DISCONNECTED. Republish the route if this handshake is still current.
+            with self.lock:
+                ready = self.find_endpoint(endpoint_name) is endpoint and endpoint.state is EndpointState.READY
+                drain = ready and self.queue_endpoint_notification(endpoint)
+            if drain:
+                self.drain_endpoint_notifications(endpoint_name)
 
-        # A goodbye can remove the Cell route before the old transport reports
-        # DISCONNECTED. A replacement's handshake must republish its endpoint
-        # even when the previous connection still appeared READY.
-        self.notify_monitors(endpoint)
+    def queue_endpoint_notification(self, endpoint: Endpoint) -> bool:
+        """Queue under self.lock and return whether the caller owns delivery for this peer."""
+        if not self.monitors:
+            return False
+
+        event = (endpoint, endpoint.state)
+        pending = self.endpoint_notifications.get(endpoint.name)
+        if pending is not None:
+            pending.append(event)
+            return False
+
+        self.endpoint_notifications[endpoint.name] = deque([event])
+        return True
+
+    def drain_endpoint_notifications(self, name: str):
+        while True:
+            with self.lock:
+                pending = self.endpoint_notifications[name]
+                if not pending:
+                    del self.endpoint_notifications[name]
+                    return
+
+                endpoint, state = pending.popleft()
+                if state is EndpointState.READY and (
+                    endpoint.state is not EndpointState.READY or self.find_endpoint(name) is not endpoint
+                ):
+                    continue
+
+            # Keep ownership until callbacks finish so a later disconnect cannot
+            # overtake this event. Callbacks may reenter the manager and queue work.
+            self.notify_monitors(endpoint)
 
     def notify_monitors(self, endpoint: Endpoint):
 
@@ -592,7 +637,11 @@ class ConnManager(ConnMonitor):
             return
 
         for monitor in self.monitors:
-            monitor.state_change(endpoint)
+            try:
+                monitor.state_change(endpoint)
+            except Exception as ex:
+                log.error(f"Error notifying endpoint monitor for {endpoint.name}: {secure_format_exception(ex)}")
+                log.debug(secure_format_traceback())
 
     @staticmethod
     def get_dict_payload(prefix, frame):
@@ -624,13 +673,16 @@ class ConnManager(ConnMonitor):
                 log.debug(f"Connection {name} is closed before SFM handshake")
                 return
 
-            old_state = sfm_endpoint.endpoint.state
+            endpoint = sfm_endpoint.endpoint
+            old_state = endpoint.state
             sfm_endpoint.remove_connection(sfm_conn)
 
             state = EndpointState.READY if sfm_endpoint.connections else EndpointState.DISCONNECTED
-            sfm_endpoint.endpoint.state = state
-            if old_state != state:
-                self.notify_monitors(sfm_endpoint.endpoint)
+            endpoint.state = state
+            drain = old_state != state and self.queue_endpoint_notification(endpoint)
+
+        if drain:
+            self.drain_endpoint_notifications(endpoint.name)
 
     def send_loopback_message(self, endpoint: Endpoint, app_id: int, headers: Optional[dict], payload: BytesAlike):
         """Send message to itself"""

@@ -75,8 +75,8 @@ def main(config_file):
         queue.put(subject.WandBTask("site-1", "stop", {}, 0))
         try:
             if not config.get("preflight_only"):
-                worker = started[0]
-                worker.target(*worker.args)
+                worker_queue, log_prefix, _ = started[0].args
+                subject._process_queue_tasks(worker_queue, log_prefix)
             result["status"] = "finished"
             result["mode"] = receiver.mode
         except Exception as error:
