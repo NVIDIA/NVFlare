@@ -21,6 +21,7 @@ one that names the host.
 
 import asyncio
 import json
+import select
 import socket
 import ssl
 import time
@@ -42,6 +43,8 @@ from nvflare.fuel.f3.drivers.grpc.utils import (
     get_grpc_client_options,
     probe_grpc_listener,
     probe_grpc_listener_aio,
+    probe_grpc_peer_cert,
+    probe_grpc_peer_cert_aio,
     probe_grpc_tls_name,
     probe_grpc_tls_name_aio,
 )
@@ -52,6 +55,7 @@ from nvflare.fuel.f3.drivers.tcp_driver import TcpDriver
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointMonitor, EndpointState
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 from nvflare.tool.package_checker.utils import check_grpc_server_running, check_socket_server_running
+from tests.timing_utils import ThreadGroup
 
 # The URL scheme that makes a child connect with each driver, and the scheme its listener is started with.
 # A listener advertises stcp or grpcs whichever implementation serves it.
@@ -375,3 +379,63 @@ def test_socket_preflight_verifies_hostname_for_configured_scheme(start_listener
     assert check_socket_server_running(str(startup), target["host"], int(target["port"]), scheme=scheme)
     config.write_text(json.dumps({"tls_verify_hostname": True}))
     assert not check_socket_server_running(str(startup), target["host"], int(target["port"]), scheme=scheme)
+
+
+def _serve_connect_proxy(listener, target, allow):
+    """Handle one CONNECT request and forward the TLS bytes to the loopback listener."""
+    client, _ = listener.accept()
+    with client:
+        client.settimeout(5)
+        host, port = target
+        with client.makefile("rb") as request:
+            assert request.readline(8192) == f"CONNECT {host}:{port} HTTP/1.1\r\n".encode("ascii")
+            headers = {}
+            for line in iter(lambda: request.readline(8192), b"\r\n"):
+                assert line, "proxy client closed before completing its request"
+                header, value = line.split(b":", 1)
+                headers[header.lower()] = value.strip()
+        assert headers[b"host"] == f"{host}:{port}".encode("ascii")
+        assert headers[b"proxy-authorization"] == b"Basic dXNlcjpwQHNz"
+        if not allow:
+            client.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+            return
+
+        with socket.create_connection(target, timeout=5) as server:
+            client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            peers = {client: server, server: client}
+            while True:
+                readable, _, _ = select.select(peers, [], [], 5)
+                assert readable, "TLS probe did not close or send data through the tunnel"
+                for source in readable:
+                    try:
+                        data = source.recv(8192)
+                        if not data:
+                            return
+                        peers[source].sendall(data)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("allow", [True, False])
+def test_grpc_certificate_probe_uses_authenticated_connect_proxy(start_listener, pki, monkeypatch, asynchronous, allow):
+    listener = start_listener("site-1", cert_host="localhost", driver="grpcs", security="tls")
+    params = _grpc_params(listener, pki.credentials("site-1.job"), "tls")
+    target = (params["host"], int(params["port"]))
+    server_cert = ssl.PEM_cert_to_DER_cert((pki.folder / "site-1.crt").read_text())
+    monkeypatch.setenv("no_grpc_proxy", "")
+
+    def probe():
+        if asynchronous:
+            return asyncio.run(probe_grpc_peer_cert_aio(params, options))
+        return probe_grpc_peer_cert(params, options)
+
+    with ThreadGroup() as workers, socket.create_server(("127.0.0.1", 0)) as proxy:
+        proxy.settimeout(5)
+        options = [("grpc.http_proxy", f"http://user:p%40ss@127.0.0.1:{proxy.getsockname()[1]}")]
+        workers.start(_serve_connect_proxy, proxy, target, allow)
+        if allow:
+            assert probe() == server_cert
+        else:
+            with pytest.raises(OSError, match="proxy did not establish a tunnel"):
+                probe()

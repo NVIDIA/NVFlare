@@ -18,7 +18,7 @@ import ipaddress
 import socket
 import ssl
 import threading
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from cryptography import x509
@@ -26,7 +26,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.x509.oid import NameOID
 
 from nvflare.fuel.f3.comm_config import CommConfigurator
-from nvflare.fuel.f3.drivers import net_utils
+from nvflare.fuel.f3.drivers import aio_grpc_driver, grpc_driver, net_utils
+from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.grpc import utils as grpc_utils
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert
@@ -376,3 +377,96 @@ def test_aio_grpc_falls_back_to_the_other_address_family(first_stalls):
                 assert [address for _, address in attempts[:2]] == [ipv6, ipv4]
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize(
+    "host, options, variables, expected",
+    [
+        ("example.test", [], {"https_proxy": "http://proxy.test"}, ("proxy.test", 443, None)),
+        (
+            "example.test",
+            [("grpc.http_proxy", b"http://kit-proxy.test:8080")],
+            {"grpc_proxy": "http://env-proxy.test"},
+            ("kit-proxy.test", 8080, None),
+        ),
+        ("example.test", [("grpc.http_proxy", "")], {"grpc_proxy": "http://proxy.test"}, None),
+        ("example.test", [("grpc.enable_http_proxy", 0)], {"grpc_proxy": "http://proxy.test"}, None),
+        ("node.example.test", [], {"no_proxy": "other.test, .EXAMPLE.TEST"}, None),
+        ("10.11.12.13", [], {"no_grpc_proxy": "10.0.0.0/8"}, None),
+        (
+            "node.example.test",
+            [],
+            {"no_proxy": ".example.test", "no_grpc_proxy": "", "http_proxy": "http://proxy.test:8080"},
+            ("proxy.test", 8080, None),
+        ),
+        ("example.test", [("grpc.http_proxy", "https://unsupported.test")], {}, None),
+        ("example.test", [("grpc.http_proxy", "http://invalid.test:port")], {}, None),
+    ],
+)
+def test_grpc_probe_uses_channel_proxy_policy(monkeypatch, host, options, variables, expected):
+    for name in ("grpc_proxy", "https_proxy", "http_proxy", "no_grpc_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+
+    assert grpc_utils._proxy_for_target(host, 8002, options) == expected
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("kit_options", [None, [("grpc.default_authority", "selected-kit.test")]])
+def test_grpc_clear_channel_uses_selected_kit_options_and_closes_if_startup_fails(asynchronous, kit_options):
+    module = aio_grpc_driver if asynchronous else grpc_driver
+    driver = module.AioGrpcDriver() if asynchronous else module.GrpcDriver()
+    driver.options = [("grpc.default_authority", "other-kit.test")]
+    params = {"scheme": "grpc", "host": "listener.test", "port": 8002, "grpc_options": kit_options}
+    connector = ConnectorInfo("test", driver, params, Mode.ACTIVE, 0, 0, False, threading.Event())
+    transport = module.grpc.aio if asynchronous else module.grpc
+    close = AsyncMock() if asynchronous else Mock()
+
+    with (
+        patch.object(transport, "insecure_channel", return_value=Mock(close=close)) as open_channel,
+        patch.object(module, "StreamerStub", side_effect=RuntimeError("stream setup failed")),
+    ):
+        if asynchronous:
+            context = module._ConnCtx()
+            asyncio.run(driver._start_connect(connector, None, context))
+            assert "stream setup failed" in context.error
+            assert context.waiter.is_set()
+            close.assert_awaited_once_with()
+        else:
+            driver.connect(connector)
+            close.assert_called_once_with()
+
+    expected = module.GRPC_DEFAULT_OPTIONS if kit_options is None else kit_options
+    open_channel.assert_called_once_with("listener.test:8002", options=expected)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_grpc_does_not_create_channel_if_connector_stops_during_probe(asynchronous):
+    module = aio_grpc_driver if asynchronous else grpc_driver
+    driver = module.AioGrpcDriver() if asynchronous else module.GrpcDriver()
+    params = {"scheme": "grpcs", "host": "listener.test", "port": 8002}
+    connector = ConnectorInfo("test", driver, params, Mode.ACTIVE, 0, 0, False, threading.Event())
+
+    def stop_during_probe(*_):
+        connector.stopped.set()
+        return None, None
+
+    if asynchronous:
+        with (
+            patch.object(module, "prepare_grpc_client_tls_aio", side_effect=stop_during_probe) as probe,
+            patch.object(module.grpc.aio, "secure_channel") as open_channel,
+        ):
+            context = module._ConnCtx()
+            asyncio.run(driver._start_connect(connector, None, context))
+        probe.assert_awaited_once()
+        assert context.waiter.is_set()
+    else:
+        with (
+            patch.object(module, "prepare_grpc_client_tls", side_effect=stop_during_probe) as probe,
+            patch.object(module.grpc, "secure_channel") as open_channel,
+        ):
+            driver.connect(connector)
+        probe.assert_called_once()
+
+    open_channel.assert_not_called()

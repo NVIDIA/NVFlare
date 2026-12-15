@@ -15,6 +15,8 @@
 import pytest
 
 from nvflare.fuel.f3.comm_config import CommConfigurator, load_site_comm_config
+from nvflare.fuel.utils.config import ConfigFormat
+from nvflare.fuel.utils.config_factory import ConfigFactory
 from nvflare.fuel.utils.config_service import ConfigService
 
 
@@ -92,3 +94,12 @@ def test_site_loader_matches_runtime_precedence(tmp_path):
     (tmp_path / "comm_config.yaml").write_text("tls_verify_hostname: true")
 
     assert load_site_comm_config(str(tmp_path)) == {"tls_verify_hostname": True}
+
+
+def test_site_loader_reports_an_unavailable_parser_without_using_defaults(tmp_path, monkeypatch):
+    monkeypatch.delitem(ConfigFactory._fmt2Loader, ConfigFormat.OMEGACONF, raising=False)
+    (tmp_path / "comm_config.yaml").write_text("tls_verify_hostname: true")
+    (tmp_path / "comm_config.json.default").write_text('{"tls_verify_hostname": false}')
+
+    with pytest.raises(ValueError, match="Configuration loader for OMEGACONF is unavailable"):
+        load_site_comm_config(str(tmp_path))
