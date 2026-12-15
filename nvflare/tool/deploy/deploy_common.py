@@ -131,14 +131,14 @@ def validate_kit(kit_dir: Path, *, defer_client_identity: bool = False) -> KitIn
         if client.get("ssl_cert") != "client.crt" or client.get("ssl_private_key") != "client.key":
             _fail(
                 "INVALID_KIT",
-                "parent.client_tls_secret requires fed_client.json to use client.crt and client.key.",
-                "Use the standard client credential paths or omit parent.client_tls_secret.",
+                "parent.tls_secret requires fed_client.json to use client.crt and client.key.",
+                "Use the standard client credential paths or omit parent.tls_secret.",
             )
         if any((startup_dir / filename).exists() for filename in ("client.crt", "client.key")):
             _fail(
                 "INVALID_KIT",
-                "parent.client_tls_secret supplies client.crt and client.key from a Kubernetes Secret.",
-                "Use a site kit without local client credentials or omit parent.client_tls_secret.",
+                "parent.tls_secret supplies client.crt and client.key from a Kubernetes Secret.",
+                "Use a site kit without local client credentials or omit parent.tls_secret.",
             )
         org = None
     else:
