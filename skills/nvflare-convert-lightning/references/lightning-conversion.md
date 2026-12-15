@@ -166,8 +166,8 @@ choice, preserve the source selection key and direction if present, or use an
 unambiguous source `self.log(...)` validation metric with established direction.
 When the request or the recipe needs one selection metric (best-model
 selection or a metric stop condition), multiple plausible metrics require
-clarification. When model selection is disabled (an empty `key_metric`) and no
-metric stop condition needs a metric, report every source-emitted metric and do
+clarification. When model selection is disabled using the selected recipe's
+documented disable value and no metric stop condition needs a metric, report every source-emitted metric and do
 not ask for one. A recipe's default key is
 usable only when the source actually emits that exact key with the intended
 meaning; it never overrides user intent. For Cyclic, report source local metrics

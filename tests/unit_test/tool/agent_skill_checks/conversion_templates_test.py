@@ -735,6 +735,59 @@ def test_cyclic_parameterized_model_config_exports_normalized_path(tmp_path):
     }
 
 
+@pytest.mark.parametrize("recipe_name", ["fedavg-pt", "swarm-pt"])
+@pytest.mark.parametrize("selection_enabled", [False, True])
+def test_recipe_selection_contract_uses_documented_disable_value_and_owner(tmp_path, recipe_name, selection_enabled):
+    pytest.importorskip("torch")
+    from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+    from nvflare.app_opt.pt.recipes.swarm import SwarmLearningRecipe
+
+    train_script = tmp_path / "client.py"
+    train_script.write_text("pass\n", encoding="utf-8")
+    swarm = recipe_name == "swarm-pt"
+    recipe_class = SwarmLearningRecipe if swarm else FedAvgRecipe
+    recipe = recipe_class(
+        name="selection-contract",
+        model={"class_path": "torch.nn.Linear", "args": {"in_features": 2, "out_features": 1}},
+        train_script=str(train_script),
+        min_clients=2,
+        num_rounds=1,
+        key_metric="val_loss" if selection_enabled else (None if swarm else ""),
+        key_metric_mode="min",
+    )
+    export_root = tmp_path / "export"
+    recipe.export(str(export_root))
+
+    def selectors(value):
+        found = []
+        if isinstance(value, dict):
+            if str(value.get("path", "")).endswith(".IntimeModelSelector"):
+                found.append(value)
+            for child in value.values():
+                found.extend(selectors(child))
+        elif isinstance(value, list):
+            for child in value:
+                found.extend(selectors(child))
+        return found
+
+    config_paths = list((export_root / recipe.name).rglob("config_fed_*.json"))
+    assert any(path.name == "config_fed_client.json" for path in config_paths)
+    assert any(path.name == "config_fed_server.json" for path in config_paths)
+    owner_config = "config_fed_client.json" if swarm else "config_fed_server.json"
+    selector_configs = []
+    for path in config_paths:
+        configured = selectors(json.loads(path.read_text(encoding="utf-8")))
+        if configured:
+            selector_configs.append(path.name)
+            assert all(selector["args"]["key_metric"] == "val_loss" for selector in configured)
+            assert all(selector["args"]["negate_key_metric"] is True for selector in configured)
+    if selection_enabled:
+        assert selector_configs
+        assert set(selector_configs) == {owner_config}
+    else:
+        assert selector_configs == []
+
+
 def test_pytorch_eval_template_computes_metric_against_toy_model():
     torch = pytest.importorskip("torch")
     module = _load_module(PT_TEMPLATES / "client_with_eval.py")

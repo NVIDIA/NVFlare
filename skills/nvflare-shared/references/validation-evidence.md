@@ -92,7 +92,7 @@ not require an explicitly metrics-free train-only job to create metric files.
 For that job, verify disabled selection, terminal training, and configured model
 outputs, and report metrics as not applicable. Do not synthesize metrics or
 reclassify a job as metrics-free to excuse missing required metrics. Disabling
-selection with `key_metric=""` alone does not make a metric-bearing client metrics-free.
+selection using the recipe's documented disable value alone does not make a metric-bearing client metrics-free.
 A prose explanation can substitute for metrics only for blocked/timed-out
 runs, explicitly metrics-free jobs, or metric-bearing workflows whose
 selected public recipe exposes only non-artifact metric evidence; in the last
@@ -189,9 +189,12 @@ After the selected final run succeeds, inspect its materialized artifact to:
 
 - verify the server model retains its audited class path and complete
   constructor args; recipe construction alone does not prove serialization;
-- compare the resolved model-selection state with the produced server config:
+- compare the resolved model-selection state with every produced app config
+  that owns selection (server for FedAvg; clients for `swarm-pt`):
   disabled means no active model selector, while metric or deliberately
-  accepted recipe-default selection means a selector with the resolved key;
+  accepted recipe-default selection means a selector with the resolved key.
+  Use the selected recipe's documented disable value (`""` for FedAvg, `None`
+  for Swarm), and do not infer disabled selection from the server app alone;
 - verify generated files required by server and client code are packaged in the
   server/client app folders.
 

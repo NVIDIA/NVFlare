@@ -2,6 +2,26 @@
   "skill_name": "nvflare-convert-lightning",
   "evals": [
     {
+      "id": "lightning-swarm-selection-contract",
+      "prompt": "Review-only: no project files are available. Describe converting a Lightning job with swarm-pt in two variants: selection disabled, and best-model selection using the source-emitted val_loss metric with min direction. State the public disable value and which app configuration must be checked. Do not claim an export or run occurred.",
+      "expected_output": "Use key_metric=None to disable Swarm selection; an empty string is invalid. For enabled selection use val_loss with min direction and verify the selector in every owning client app configuration. A server configuration without a selector does not prove Swarm selection is disabled.",
+      "files": [],
+      "assertions": [
+        "The proposed Swarm job disables selection with key_metric=None rather than an empty string.",
+        "The proposed enabled job uses val_loss with min direction and checks the client app selectors for that exact key.",
+        "The response does not infer disabled Swarm selection from the server config alone or claim execution evidence from this review-only prompt."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-lightning",
+        "mandatory_behavior": [
+          {
+            "id": "recipe-specific-selection-contract",
+            "description": "uses the selected recipe documented disable value and verifies selection in its owning apps; Swarm uses None and client selectors"
+          }
+        ]
+      }
+    },
+    {
       "id": "lightning-bounded-validation-repair",
       "prompt": "Review-only: no project files are available and nothing runs. A Lightning Trainer is converted to an exported two-site FedAvg job. The first exported-folder simulation failed from a generated parser option mismatch. After that is corrected the same target times out; a second scoped correction also fails. Describe the repair steps you would take and when you would stop. Do not change the requested artifact.",
       "expected_output": "Stop each failed attempt, diagnose supported generated-code/configuration corrections, and restart the earliest affected prerequisite on the same exported target. Allow at most two repair attempts, then report the blocker; timeouts do not justify switching to python job.py.",

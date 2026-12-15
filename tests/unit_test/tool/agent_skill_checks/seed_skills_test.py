@@ -173,7 +173,7 @@ def test_lightning_source_less_cases_are_review_only_and_metric_choice_is_condit
     # One key and direction are required only when the job selects a model by metric.
     assert "When the request or the recipe needs one selection metric" in guide
     assert (
-        "When model selection is disabled (an empty `key_metric`) and no metric stop condition needs a metric, "
+        "When model selection is disabled using the selected recipe's documented disable value and no metric stop condition needs a metric, "
         "report every source-emitted metric and do not ask for one"
     ) in guide
     assert "Multiple plausible metrics require clarification." not in guide
@@ -255,7 +255,9 @@ def test_pytorch_family_construction_owns_best_model_metric_policy():
     assert "Only when a resolved recipe lacks a direction parameter" in normalized_construction
     assert "do not fail closed merely because loss is the only available metric" in normalized_construction
     assert "Resolve model selection to exactly one state" in normalized_construction
-    assert 'pass `key_metric=""`' in normalized_construction
+    assert 'FedAvg uses `key_metric=""`' in normalized_construction
+    assert "`swarm-pt` uses `key_metric=None` and rejects an empty string" in normalized_construction
+    assert "server app for FedAvg, client apps for `swarm-pt`" in normalized_construction
     assert "Omitting the argument is not disabling" in normalized_construction
     assert "Accept the documented default only deliberately" in normalized_construction
 
