@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-from math import inf
 from pathlib import Path
 
 from nvflare.tool.agent.inspection.types import SourceScan
@@ -37,15 +36,13 @@ SECONDARY_PARTS = {
 
 class LocalImportGraph:
     def __init__(self, scan: SourceScan):
-        self.import_positions: dict[str, dict[str, tuple[int, int]]] = {path: {} for path in scan.facts}
+        self.edges = {path: set() for path in scan.facts}
         self.local_nvflare_shadow_files: set[str] = set()
         self._closures: dict[str, set[str]] = {}
         for path, facts in scan.facts.items():
-            positions = self.import_positions[path]
-            for module, level, names, position in facts.local_imports:
+            for module, level, names in facts.local_imports:
                 resolved = _resolve_local_import(scan, path, module, level, names)
-                for imported in resolved:
-                    positions[imported] = min(positions.get(imported, position), position)
+                self.edges[path].update(resolved)
                 if (
                     level == 0
                     and module
@@ -63,81 +60,9 @@ class LocalImportGraph:
                 if path in result:
                     continue
                 result.add(path)
-                stack.extend(self.import_positions.get(path, ()))
+                stack.extend(self.edges.get(path, ()))
             self._closures[start] = result
         return set(self._closures[start])
-
-    def first_import_position(self, source: str, destination: str) -> tuple[float, int]:
-        return min(
-            (
-                position
-                for imported, position in self.import_positions[source].items()
-                if destination in self.closure(imported)
-            ),
-            default=(inf, 0),
-        )
-
-
-def defer_imported_trainer_owners(scan: SourceScan, graph: LocalImportGraph) -> None:
-    candidates = {path: facts for path, facts in scan.facts.items() if facts.owners and facts.unused_trainer_writes}
-    if not candidates:
-        return
-    imported_uses = {
-        path: {origin for reference in facts.imported_uses for origin in _imported_origins(scan, path, reference)}
-        for path, facts in scan.facts.items()
-    }
-    for path, facts in candidates.items():
-        first_writes: dict[str, tuple[float, int]] = {}
-        for other_path, origins in imported_uses.items():
-            if other_path == path:
-                continue
-            for origin, helper in origins:
-                constructors = facts.unused_trainer_writes.get(helper)
-                if not constructors or (
-                    origin != path and (origin != "__main__" or other_path not in graph.closure(path))
-                ):
-                    continue
-                # A driver outside this file's import chain can call the helper
-                # after module initialization, so it can affect deferred lookups.
-                position = graph.first_import_position(path, other_path)
-                for constructor in constructors:
-                    first_writes[constructor] = min(first_writes.get(constructor, position), position)
-        owners = []
-        for record in facts.owners:
-            lookup = record.trainer_lookup
-            if (
-                lookup
-                and lookup.constructor in first_writes
-                and (lookup.position is None or first_writes[lookup.constructor] <= lookup.position)
-            ):
-                facts.unresolved.append(record)
-            else:
-                owners.append(record)
-        facts.owners[:] = owners
-
-
-def _imported_origins(scan: SourceScan, source: str, reference: str) -> set[tuple[str, str]]:
-    origins: set[tuple[str, str]] = set()
-    seen: set[tuple[str, str]] = set()
-    pending = [(source, reference)]
-    while pending:
-        current = pending.pop()
-        if current in seen:
-            continue
-        seen.add(current)
-        caller, name = current
-        qualified = name.lstrip(".")
-        level = len(name) - len(qualified)
-        module, _, member = qualified.rpartition(".")
-        if not (module or level):
-            continue
-        if module == "__main__" and not level:
-            origins.add((module, member))
-            continue
-        for path in _resolve_local_import(scan, caller, module, level, (), include_package_initializers=False):
-            origins.add((path, member))
-            pending.extend((path, alias) for alias in scan.facts[path].reexports.get(member, ()))
-    return origins
 
 
 def integration(scan: SourceScan, ownership: dict, graph: LocalImportGraph) -> dict:
@@ -188,7 +113,7 @@ def owner_scopes(scan: SourceScan, ownership: dict, graph: LocalImportGraph) -> 
     owner_files = {
         path
         for path, facts in scan.facts.items()
-        if any(record.framework == ownership["framework"] for record in facts.owners)
+        if any(framework == ownership["framework"] for framework, _, _ in facts.owners)
     }
     scopes = [graph.closure(path) for path in sorted(owner_files)]
     if scan.target.is_dir():
@@ -237,13 +162,7 @@ def _authority_scopes(
 
 
 def _resolve_local_import(
-    scan: SourceScan,
-    source: str,
-    module: str | None,
-    level: int,
-    names: tuple[str, ...],
-    *,
-    include_package_initializers: bool = True,
+    scan: SourceScan, source: str, module: str | None, level: int, names: tuple[str, ...]
 ) -> set[str]:
     source_parent = Path(source).parent if source != "." else Path()
     module_parts = tuple(part for part in (module or "").split(".") if part)
@@ -257,15 +176,11 @@ def _resolve_local_import(
         bases = [imported, source_parent / imported, Path("src") / imported]
     resolved_candidates: set[Path] = set()
     for base in bases:
-        exact = {base / "__init__.py"}
-        if base.name:
-            exact.add(base.with_suffix(".py"))
+        exact = {base.with_suffix(".py"), base / "__init__.py"}
         for name in names:
             exact.update({base / f"{name}.py", base / name / "__init__.py"})
         resolved_candidates.update(candidate for candidate in exact if candidate.as_posix() in scan.facts)
     resolved_candidates = _prefer_importer_packaging_root(resolved_candidates, source)
-    if not include_package_initializers:
-        return {path.as_posix() for path in resolved_candidates}
     candidates = set(resolved_candidates)
     for candidate in resolved_candidates:
         parent = candidate.parent
