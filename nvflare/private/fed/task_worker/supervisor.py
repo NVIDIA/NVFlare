@@ -44,7 +44,7 @@ from nvflare.apis.task_launcher_spec import (
 )
 
 from .artifacts import FileTaskArtifactStore, IncompleteTaskArtifactError, TaskCompletion
-from .protocol import TaskAttemptIdentity, WorkerBootstrap, write_bootstrap
+from .protocol import TaskAttemptIdentity, TaskTrainerTerminationRequested, WorkerBootstrap, write_bootstrap
 
 
 @dataclass(frozen=True)
@@ -351,14 +351,25 @@ class TaskSupervisor:
                     diagnostics = failure.get("diagnostics")
                     if isinstance(diagnostics, dict):
                         attempt.resource_record = diagnostics.get("resource_stats")
-                    raise RuntimeError(
-                        f"task worker {identity.attempt_id} failed: {failure['error_type']}: {failure['message']} "
-                        f"(diagnostics: {store.attempt_dir(identity)})"
-                    ) from e
-                if status.retryable and not status.cancel_requested:
+                if self._aborted(attempt, abort_signal):
+                    attempt.failed = True
+                    return TaskSupervisorOutcome(identity=identity, aborted=True, execution_status=status)
+                # A worker signal explains its local shutdown. The settled launcher
+                # status determines whether the scheduler interrupted the attempt.
+                if (
+                    attempt.settled
+                    and status.retryable
+                    and not status.cancel_requested
+                    and (failure is None or failure["error_type"] == TaskTrainerTerminationRequested.__name__)
+                ):
                     raise TaskExecutionInterrupted(
                         f"task worker {identity.attempt_id} interrupted: "
                         f"{status.failure_reason or status.termination_signal or status.exit_code} "
+                        f"(diagnostics: {store.attempt_dir(identity)})"
+                    ) from e
+                if failure is not None:
+                    raise RuntimeError(
+                        f"task worker {identity.attempt_id} failed: {failure['error_type']}: {failure['message']} "
                         f"(diagnostics: {store.attempt_dir(identity)})"
                     ) from e
                 if status.failure_reason:

@@ -209,10 +209,10 @@ class _LazyRef:
         self.verified_fingerprint = verified_fingerprint
 
     @contextmanager
-    def open(self, file_path=None):
+    def open(self, file_path=None, *, backend="mmap"):
         """Open the backing file or a pinned hard link, rejecting a replaced model."""
         path = self.file_path if file_path is None else file_path
-        with self._open_path(path) as opened_path, safe_open(opened_path, framework="pt") as f:
+        with self._open_path(path) as opened_path, safe_open(opened_path, framework="pt", backend=backend) as f:
             if (f.metadata() or {}).get(_MODEL_ID) != self._model_id:
                 raise RuntimeError("disk-backed model was replaced before tensor read")
             if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:

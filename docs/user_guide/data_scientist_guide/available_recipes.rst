@@ -110,10 +110,12 @@ Export recipes with task-scoped execution using ``--export`` or
 :doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>`.
 Local simulation uses job-scoped execution. Process and Docker CJs can use Slurm
 workers when Site IT enables the corresponding Slurm task profile.
-Client API recipes with task-scoped execution must use in-process script
-execution (``launch_external_process=False``). Attach execution and custom or
-legacy Learner executors require job-scoped execution, as do Collab, Flower,
-PSI, and edge recipes.
+Client API recipes support in-process scripts with task-scoped execution.
+Recipes that expose ``launch_once`` also support external trainers with
+``launch_external_process=True`` and ``launch_once=False``. You can also configure
+a per-task external trainer with ``ScriptRunner`` in a ``FedJob``. Attach execution,
+job-long external trainers, custom or legacy Learner executors, and Collab,
+Flower, PSI, and edge recipes require job-scoped execution.
 
 Application State And Evaluation
 --------------------------------
@@ -191,7 +193,7 @@ the training script starts. For PyTorch FedAvg, select
 
     recipe.add_client_config({"enable_task_input_disk_offload": True})
 
-The equivalent top-level client JSON field is
+The client script must run in-process. The equivalent top-level client JSON field is
 ``"enable_task_input_disk_offload": true``. It defaults to ``false`` and requires
 task lifetime. Upgrade the Client Parent, Client Job, and workers to a release
 with this option before enabling it. Format conversion and automatic parameter
