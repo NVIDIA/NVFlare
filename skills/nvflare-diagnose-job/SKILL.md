@@ -48,9 +48,14 @@ debugging.
    `simulate_job/metrics/` directory for `metrics_summary.json` and
    `round_metrics.jsonl` before falling back to logs for metric evidence.
 4. For POC/production mode, collect bounded job and system evidence through the
-   FLARE CLI: use `--tail 200 --max-bytes 1048576` for logs; add `--since`
-   when the failure window is known. Verify bounds before using the output,
-   and report truncation. This is bounded failure-evidence collection for diagnosis.
+   FLARE CLI: request logs one site at a time, `--site server` first, with
+   `--tail 200 --max-bytes 1048576`. The caps apply per site and `--site` takes
+   one name, so keep total log text within 1 MiB: subtract the bytes each call
+   returns (`data.sites[*].bytes`), use the remainder for the next site, and stop
+   at zero. For `--site all`, divide the remainder by the total site count,
+   server included. Add `--since` when the failure window is known. Verify bounds
+   before using the output, and report truncation. This is bounded
+   failure-evidence collection for diagnosis.
    Prefer already downloaded metrics artifacts. `nvflare job download` has
    no byte cap and can retrieve the whole result, so run it only when the
    user explicitly requested that full download and designated a destination.

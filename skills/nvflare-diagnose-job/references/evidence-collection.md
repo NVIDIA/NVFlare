@@ -54,7 +54,7 @@ Use bounded CLI evidence. Prefer JSON envelopes for agent-readable output:
 
 ```bash
 nvflare job meta <job_id> --format json
-nvflare job logs <job_id> --site all --tail 200 --max-bytes 1048576 --format json
+nvflare job logs <job_id> --site server --tail 200 --max-bytes 1048576 --format json
 nvflare job stats <job_id> --site all --format json
 nvflare system status --format json
 nvflare system resources --format json
@@ -65,6 +65,16 @@ When the user supplies a startup kit or registered kit ID, add the matching
 server access. When logs are large or the failure window is known, prefer
 `--since <timestamp>` as an additional filter. It does not replace a line or
 byte cap. Keep the site list scoped to the affected sites when known.
+`--tail` and `--max-bytes` apply to each site. `--site` takes one site name or
+`all`: repeating it keeps only the last value, and a comma-separated list is
+read as a single site name. Keep named sites in separate calls, the server
+first, then each affected client site. Keep all log text from one diagnosis
+within 1 MiB. Start with 1048576 bytes, subtract the `bytes` returned for each
+site in `data.sites` after every call, pass the remainder as the next call's
+`--max-bytes`, and stop collecting when it reaches zero. For `--site all`,
+divide the remaining budget by the total number of sites, including the
+server, rounded down, and use individual calls when that count is unknown.
+Report any site left uncollected as unavailable instead of raising the cap.
 These CLI caps bound returned text, not the underlying server-side fetch or
 transfer. If the user requires a transfer or memory cap, request an
 operator-provided bounded excerpt instead of claiming the CLI enforces one.

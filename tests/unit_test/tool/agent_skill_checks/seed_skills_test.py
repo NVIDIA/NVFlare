@@ -176,6 +176,28 @@ def test_lightning_source_less_cases_are_review_only_and_metric_choice_is_condit
     assert "Multiple plausible metrics require clarification." not in guide
 
 
+def test_diagnose_job_log_collection_has_a_total_byte_budget():
+    repo_root = Path(__file__).resolve().parents[4]
+    skill_root = repo_root / "skills" / "nvflare-diagnose-job"
+    guide = " ".join(skill_root.joinpath("references/evidence-collection.md").read_text(encoding="utf-8").split())
+    skill = " ".join(skill_root.joinpath("SKILL.md").read_text(encoding="utf-8").split())
+
+    # --max-bytes and --tail are per site, so the default log command must not fan out to every site.
+    assert "nvflare job logs <job_id> --site server --tail 200 --max-bytes 1048576" in guide
+    assert "job logs <job_id> --site all" not in guide
+    assert "`--tail` and `--max-bytes` apply to each site" in guide
+    assert "repeating it keeps only the last value" in guide
+    assert "comma-separated list is read as a single site name" in guide
+    assert "within 1 MiB" in guide
+    # A running budget, not a fixed cap per call: follow-up reads use what is left.
+    assert "subtract the `bytes` returned for each site in `data.sites`" in guide
+    assert "stop collecting when it reaches zero" in guide
+    assert "total number of sites, including the server" in guide
+    assert "use individual calls when that count is unknown" in guide
+    assert "one site at a time" in skill and "total log text within 1 MiB" in skill
+    assert "`data.sites[*].bytes`" in skill and "server included" in skill
+
+
 def _failure_pattern_rows(catalog_text):
     rows = {}
     headers = []
