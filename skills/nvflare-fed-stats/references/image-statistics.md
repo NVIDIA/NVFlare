@@ -53,26 +53,26 @@ statistic_configs = {
 
 - `count` is the number of discovered image files, not pixels; it includes
   unreadable files, which `failure_count` reports.
-- `failure_count` is correct from round 1: `initialize()` verifies every
-  file with the same full-decode operation the histogram uses, so
-  unreadable files (broken headers AND broken pixel data) are counted
-  before the server's first collection and the `Global` row accumulates
-  them. A file failing AFTER verification (mutated or transiently
-  unreadable between rounds) is added to `failure_count` during the
-  histogram pass, the histogram excludes that file, and the returned
-  second-round payload lets the standard min-count/bin-cap filters screen
-  the output against the honest effective count. Do not raise from the
-  statistic method for this condition: the statistics task handler catches
-  per-statistic exceptions and can otherwise return partial output. This
-  product-side exception/filter ordering is tracked with NVFlare issue
-  #4876. Report the late failure as a data-quality finding with rerun
-  guidance. Keep full-decode verification before round 1; do not substitute
-  round-2-only failure discovery to save time. The standard Global failure
-  total uses first-round contributions and cannot be repaired by disclosure.
-  If a later read fails, report Global `failure_count` as the initial verified
-  total, not a complete final failure total; show later site counts only if
-  released and identify incomplete late-failure coverage without reconstructing
-  withheld counts. Keep that limitation even when other aggregates validate.
+- `initialize()` fully decodes every file so the site's `failure_count`
+  includes initially unreadable files before the first collection. Keep this
+  initial verification; it also gives first-round privacy filtering an honest
+  effective count. The histogram pass skips known-bad files, deduplicates new
+  failures, excludes those files from the histogram, and updates `failure_count`.
+  The task handler collects that count **after histogram decoding** in round 2,
+  so it includes initial and late failures observed through that pass.
+- The server aggregates `Global.failure_count` from the round-two contributions
+  that pass the privacy filters, not an initial-only snapshot. With one initial
+  failure and one late failure at otherwise eligible sites, the total is 2.
+  Verify the actual returned site values and privacy coverage before describing
+  it as complete: contributions withheld by min-count do not enter the Global
+  total, and failures after the final decode are outside the observation period.
+  Do not add round-one counts to round-two counts or reconstruct withheld values.
+- Do not raise from the statistic method for a late file-read failure: the task
+  handler catches per-statistic exceptions and can otherwise return partial
+  output. Update the deduplicated count and let the standard privacy filters
+  screen the histogram using `count - failure_count`. Report released late
+  failures as data-quality findings with rerun guidance. Keep initial full-decode
+  verification rather than substituting round-two-only discovery for speed.
 - mean/sum/stddev/var/quantile/min/max over image sets are not supported by
   this skill version: report them as unsupported for image data rather than
   improvising pixel-pooled implementations.

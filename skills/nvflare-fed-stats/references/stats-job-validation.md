@@ -64,8 +64,10 @@ passes the completeness checks and explains the omissions.
    validation failures. Before reporting, apply the Privacy-Safe Missingness
    Reporting rule in `statistics-mapping.md`: no derived missing rates/counts
    for withheld counts or inexact/mismatched row totals. For images, verify
-   decoded-range compatibility and distinguish initial Global failure totals
-   from late site failures; never imply round-two-only discovery is complete.
+   decoded-range compatibility and verify Global failure_count against the
+   privacy-eligible round-two site counts, which include initial and late
+   histogram-decoding failures. Disclose withheld contributions and do not
+   describe Global as initial-only or as covering unobserved/withheld failures.
 
 ## Offline Parity Verification (harness-owned)
 
@@ -127,8 +129,11 @@ manual verification.
 - **Histogram range errors or empty global histograms** — usually a per-site
   range mismatch when no explicit `range` was configured; set an explicit
   per-feature range from evidence or a user answer and rerun.
-- **Feature withheld at a site** — likely `min_count`; report the applied
-  threshold rather than padding results.
+- **Feature statistic withheld at a site** — likely `min_count`; inspect the
+  actual output. The default cleanser retains the site `count` while suppressing
+  other statistics. Report released counts and allowed missing rates separately
+  from suppressed means/etc.; never pad or infer a suppressed statistic. A count
+  withheld by another policy is a distinct case and its missing rate is withheld.
 - **Requested min/max absent from output** — output is filtered to
   configured statistics; confirm `"min"`/`"max"` were actually placed in
   `statistic_configs`. When configured they must appear, with noised

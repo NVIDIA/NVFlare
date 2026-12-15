@@ -22,9 +22,10 @@ Adapt this template when generating the client:
   which remains a deduplicated backstop for transient read errors; if a
   file fails later, the histogram output is computed only from still-readable
   files and the updated ``failure_count`` lets the standard privacy filters
-  withhold output based on the honest effective count. Global failure totals
-  reflect round-one verification; disclose that later failures are not all
-  represented there. Do not skip the initial full-decode pass;
+  withhold output based on the honest effective count. Round-two failure counts
+  are collected after histogram decoding, and Global sums the contributions
+  that pass privacy filtering, including their initial and late failures.
+  Do not skip the initial full-decode pass;
 - scalar grayscale intensities retain their stored depth; color and palette
   images are converted to 8-bit grayscale before histogramming. State that
   policy in the report (per-channel statistics are not supported here);
@@ -94,8 +95,8 @@ class ImageIntensityStatistics(Statistics):
         # round (histogramming only happens in round 2, after the server has
         # collected round-1 failure counts) and cannot disagree with the
         # later read: header-only checks miss broken pixel data. Every image
-        # is decoded twice. Keep this pass: round-2-only discovery would
-        # leave the controller's Global failure total incomplete.
+        # is decoded twice. Keep this pass so the first-round privacy
+        # filters also have an honest effective count.
         failed_paths = set()
         for path in image_paths:
             try:

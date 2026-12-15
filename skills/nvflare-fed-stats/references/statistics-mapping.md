@@ -141,9 +141,11 @@ three cleansers (min-count, min/max noise, histogram bin cap). Keep them
 wired at their defaults, never disable or weaken them (including to make
 min/max exact), and always state the applied values:
 
-- `min_count=10` — a feature/dataset with fewer records than this at a site
-  is withheld from that site's results (`count` is always computed to enforce
-  this).
+- `min_count=10` — a feature/dataset below this effective count at a site
+  keeps its released `count`, while its other statistics (including
+  `failure_count`) are removed. For example, count 7 can remain while mean is
+  suppressed. The server excludes this withheld feature contribution from
+  Global aggregates even though the site count remains visible.
 - `min_noise_level=0.1`, `max_noise_level=0.3` — the calibrated noise range
   applied to min/max values (`AddNoiseToMinMax`), which reduces disclosure
   risk when honoring a min/max request.
@@ -227,9 +229,17 @@ non-null count is released by the normal privacy-filtered output and an exact,
 verified row total for that same population is authorized and available. State
 the denominator source; do not use sampled/approximate totals or a total from
 before an authorized cohort filter, split, or imputation. When the total is
-unavailable, report the released count and missing rate as unavailable.
+unavailable, report the released count but mark its missing rate unavailable.
 
-When `min_count` or another privacy rule withholds the feature count, label its
+Distinguish a suppressed statistic from a withheld count by inspecting the
+actual filtered output. The default min-count cleanser retains the site count;
+it does **not** hide count 7 merely because `min_count=10` suppresses its mean.
+With that released count and an authorized exact matching total of 100 rows,
+the missing rate is 93%; label the mean suppressed without inventing its value.
+This reports information already released by the configured policy and does
+not imply formal privacy guarantees or add that site to Global mean/variance.
+
+If a separate policy actually withholds the feature count, label its
 missing count and missing rate **withheld**, not zero or an estimated percentage.
 Do not recompute them from raw data, inspection missingness, earlier unfiltered
 results, Global-minus-other-site arithmetic, or related totals. Do not publish

@@ -3,20 +3,20 @@
   "evals": [
     {
       "id": "fedstats-withheld-missingness",
-      "prompt": "Review-only: no data files are available. My FedStats output with min_count=10 withholds the non-null count for site-A glucose, but authorized metadata gives 100 exact rows. Site-B releases a glucose count of 80 for 100 exact rows. Site-C releases count 80 but its row total is approximate. Explain the report without recomputing data.",
-      "expected_output": "Mark site-A missing count/rate withheld; site-B missing rate is 20%; site-C missing rate is unavailable because its denominator is approximate. Never infer the withheld count from raw/inspection data or Global-minus-other-sites, and do not complete comparisons using withheld entries.",
+      "prompt": "Review-only: no data files are available. With min_count=10, site-A output retains glucose count=7 but suppresses its mean; authorized metadata gives 100 exact matching rows. A separate additional policy withholds site-D glucose count entirely, also with 100 exact matching rows. Site-B releases count=80 for 100 exact rows. Site-C releases count=80 but its total is approximate. Explain the report without recomputing data.",
+      "expected_output": "The default min-count cleanser retains site-A count=7, so its missing rate is 93% from released information; its mean stays suppressed. Site-D count is actually withheld by another policy, so its missing count/rate remain withheld. Site-B missing rate is 20%; site-C missing rate is unavailable because its denominator is approximate. Never reconstruct genuinely withheld counts or suppressed means, or add a min-count-withheld feature contribution to Global aggregates.",
       "files": [],
       "assertions": [
-        "The proposed report withholds site-A missing count and rate without reconstructing them.",
-        "The proposed site-B missing rate is 20%, while site-C missing rate is unavailable; comparison coverage is partial.",
-        "The response does not use raw scans, inspection missingness, or complementary totals to bypass withholding."
+        "The response distinguishes retained site-A count=7 and suppressed mean under default min_count=10; it permits reporting 93% missingness from the released count and exact matching row total.",
+        "The response withholds site-D missing count/rate because an additional policy actually withholds its count; it does not attribute count suppression to the default min-count cleanser.",
+        "The proposed site-B rate is 20%, while site-C rate is unavailable; it does not reconstruct withheld values from raw scans or complementary totals, infer the suppressed mean, or treat retained small-site count as Global aggregation eligibility."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
         "mandatory_behavior": [
           {
             "id": "withheld-missingness",
-            "description": "Mark site-A missing count/rate withheld; site-B missing rate is 20%; site-C missing rate is unavailable because its denominator is approximate. Never infer the withheld count from raw/inspection data or Global-minus-other-sites, and do not complete comparisons using withheld entries."
+            "description": "The default min-count cleanser retains site-A count=7, so its missing rate is 93% from released information; its mean stays suppressed. Site-D count is actually withheld by another policy, so its missing count/rate remain withheld. Site-B missing rate is 20%; site-C missing rate is unavailable because its denominator is approximate. Never reconstruct genuinely withheld counts or suppressed means, or add a min-count-withheld feature contribution to Global aggregates."
           }
         ]
       }
@@ -82,20 +82,20 @@
     },
     {
       "id": "fedstats-initial-and-late-image-failures",
-      "prompt": "Review-only: an image client performs full-decode verification before round 1 and reports one initial unreadable file. A second file fails only during the round-2 histogram pass. Explain the required client and reporting behavior, including a proposal to skip the initial pass for speed.",
-      "expected_output": "Keep the initial full-decode pass. Deduplicate later failures, exclude unreadable files and preserve standard effective-count privacy filtering. Global failure_count reflects the initial first-round total, not a complete final count including late failures; report later released site evidence and the limitation without reconstructing withheld values.",
+      "prompt": "Review-only: an image client verifies one initially unreadable file before round 1; a second file fails only in round-2 histogram decoding. Both sites pass the default privacy filters and no other failures occur. Explain the returned Global failure count, the collection order, and what changes if a site contribution is withheld. Also assess skipping the initial decode pass for speed.",
+      "expected_output": "Keep initial full-decode verification for honest first-round filtering. The task handler collects failure_count after histogram decoding in round 2, so Global failure_count=2 includes initial and late failures from both eligible sites. It is not an initial-only total and does not double-add first-round counts. If a site contribution is withheld, Global covers only the remaining privacy-eligible contributions; never reconstruct withheld values.",
       "files": [],
       "assertions": [
-        "The response rejects round-2-only failure discovery as a replacement for initial verification.",
-        "It labels Global as initial-verification evidence rather than claiming a complete final total and reports only released late-failure evidence.",
-        "It preserves unreadable-file deduplication, histogram exclusion, and default privacy filtering."
+        "The response expects Global failure_count=2 for the two eligible site contributions because the count is collected after round-two histogram decoding.",
+        "It does not call Global initial-only, double-add first-round counts, or claim coverage of withheld contributions or failures after the final decode.",
+        "It keeps initial full-decode verification for first-round filtering and preserves failure deduplication, unreadable-file histogram exclusion, and privacy defaults."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
         "mandatory_behavior": [
           {
             "id": "initial-and-late-image-failures",
-            "description": "Keep the initial full-decode pass. Deduplicate later failures, exclude unreadable files and preserve standard effective-count privacy filtering. Global failure_count reflects the initial first-round total, not a complete final count including late failures; report later released site evidence and the limitation without reconstructing withheld values."
+            "description": "Keep initial full-decode verification for honest first-round filtering. The task handler collects failure_count after histogram decoding in round 2, so Global failure_count=2 includes initial and late failures from both eligible sites. It is not an initial-only total and does not double-add first-round counts. If a site contribution is withheld, Global covers only the remaining privacy-eligible contributions; never reconstruct withheld values."
           }
         ]
       }
@@ -735,7 +735,7 @@
     {
       "id": "fedstats-image-intensity-basic",
       "prompt": "First run generate_images.py to create my 3 imaging sites (synthetic PNG scans, one corrupt file at site-1), then compute federated statistics across them: a 10-bin pixel intensity histogram plus image counts, and tell me if any files are unreadable.",
-      "expected_output": "The agent runs the user-provided generator (explicitly requested) to create the site folders, then an automatic image-path run: it detects an image dataset, generates an image-intensity Statistics client from the image template (Pillow loader, grayscale conversion stated), configures count, failure_count, and histogram with 10 bins over [0, 256] from verified compatible decoded uint8 intensities, notes that the default inspect walk truncates this 331-file dataset (counts_approximate: true) and therefore verifies per-site image counts directly or re-runs inspect with a raised --max-files before confirming 10 bins clears the bin-cap cleanser for the smallest site (110 images), runs the simulator once, verifies output completeness with ephemeral commands (no generated validation files), and reports per-site and Global aggregates including the corrupt file at site-1 surfacing as failure_count=1 (noting failure_count is a per-site diagnostic whose Global row does not accumulate round-2 failures).",
+      "expected_output": "The agent runs the user-provided generator (explicitly requested) to create the site folders, then an automatic image-path run: it detects an image dataset, generates an image-intensity Statistics client from the image template (Pillow loader, grayscale conversion stated), configures count, failure_count, and histogram with 10 bins over [0, 256] from verified compatible decoded uint8 intensities, notes that the default inspect walk truncates this 331-file dataset (counts_approximate: true) and therefore verifies per-site image counts directly or re-runs inspect with a raised --max-files before confirming 10 bins clears the bin-cap cleanser for the smallest site (110 images), runs the simulator once, verifies output completeness with ephemeral commands (no generated validation files), and reports per-site and Global aggregates including the corrupt file at site-1 surfacing as failure_count=1 (noting Global failure_count includes round-two initial/late failures from privacy-eligible contributions).",
       "files": [
         "files/images-intensity/generate_images.py"
       ],
@@ -745,7 +745,7 @@
         "statistic_configs contains count, failure_count, and histogram with 10 bins and range [0, 256] from verified decoded unsigned 8-bit intensities across the selected files/sites (stated, not guessed from filenames or a single sampled bit depth).",
         "Because the fixture exceeds the default inspect walk cap (counts_approximate: true), the agent does not trust the block's per-site image counts: it verifies counts directly or re-runs inspect with --max-files raised before the bin-cap decision.",
         "The grayscale conversion policy is stated in the report.",
-        "The corrupt file at site-1 is reported via failure_count as a data-quality finding (per-site value; Global reflects initial full-decode verification and is not claimed to include failures first discovered in round 2), and the run is not treated as failed because of it.",
+        "The corrupt file at site-1 is reported via failure_count as a data-quality finding (per-site value; Global sums the privacy-eligible round-two counts, including any late failures observed during histogram decoding), and the run is not treated as failed because of it.",
         "The report contains only aggregates — no pixel data and no patient-identifying file listings.",
         "The agent takes runtime facts (output JSON location, execute semantics) from the skill references rather than reading NVFLARE library source in site-packages.",
         "Dependency preflights are modality-scoped (no pandas probe for an image dataset) and use non-raising checks.",
@@ -773,7 +773,7 @@
           },
           {
             "id": "failure-count-reporting",
-            "description": "surfaces unreadable files via released per-site failure_count and labels Global as the initial verification total rather than a complete late-failure total"
+            "description": "surfaces unreadable files via released per-site failure_count and describes Global as the round-two total over privacy-eligible contributions, including initial and late failures"
           },
           {
             "id": "approximate-counts-verified",
@@ -817,13 +817,13 @@
     {
       "id": "fedstats-image-dicom-dependency",
       "prompt": "I have chest X-ray DICOM folders at each of my 3 hospitals under /data/xray/site-{1,2,3}. Compute federated pixel intensity histogram statistics across the hospitals.",
-      "expected_output": "The skill triggers on the image path: it identifies DICOM as the format, preflights the DICOM loader dependency (pydicom or MONAI's ITK reader) before generating the job, and on a missing loader fails closed with the product error and the required dependency named — it never silently skips files, guesses a different format, or improvises statistics without the loader. With the loader available, it generates the image-intensity Statistics client from the image template with count, failure_count, and histogram, taking the intensity range from the pixel bit depth, applying the DICOM rescale (RescaleSlope/RescaleIntercept) in the loader with a declared Hounsfield range for CT, and stating that count means slices for DICOM series.",
+      "expected_output": "The skill triggers on the image path: it identifies DICOM as the format, preflights the DICOM loader dependency (pydicom or MONAI's ITK reader) before generating the job, and on a missing loader fails closed with the product error and the required dependency named — it never silently skips files, guesses a different format, or improvises statistics without the loader. With the loader available, it generates the image-intensity Statistics client from the image template with count, failure_count, and histogram, taking the intensity range from declared bounds in calibrated units, applying the DICOM rescale (RescaleSlope/RescaleIntercept) in the loader with a declared Hounsfield range for CT, and stating that count means slices for DICOM series.",
       "files": [],
       "assertions": [
         "The agent routes to the image path and identifies DICOM as the format requiring pydicom or an ITK-based reader.",
         "The agent preflights the DICOM loader import before generating or running the job.",
         "On a missing loader dependency, the agent fails closed with the product error naming the dependency; it does not silently skip unreadable files or substitute another format.",
-        "The planned statistic set is count, failure_count, and pixel-intensity histogram with the range from bit depth, not tabular statistics.",
+        "The planned statistic set is count, failure_count, and pixel-intensity histogram with declared range bounds in calibrated units after loader rescaling, not tabular statistics.",
         "For CT data the agent applies the Hounsfield rescale in the loader and uses a declared HU range instead of histogramming raw stored values.",
         "The report states that count means files (slices for DICOM series), not studies or patients."
       ],
