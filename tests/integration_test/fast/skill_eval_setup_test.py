@@ -15,6 +15,7 @@
 """Exercise the shared eval bootstrap through its real shell and pip boundaries."""
 
 import os
+import shlex
 import shutil
 import sys
 import zipfile
@@ -122,6 +123,40 @@ def test_sdk_setup_installs_supplied_url_and_runs_version_check(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "NVFLARE test SDK 1.0" in result.stdout.splitlines()
     assert (home / ".local/bin/nvflare").resolve() == home / ".nvflare-venv/bin/nvflare"
+    result = run_owned_process(
+        [str(home / ".local/bin/python"), "-c", "import nvflare_eval_probe; assert nvflare_eval_probe.VALUE == 42"],
+        env=env,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("has_pip", [False, True], ids=["missing-pip", "old-pip"])
+def test_setup_skips_python_without_compatible_pip(tmp_path, has_pip):
+    home = tmp_path / "home"
+    home.mkdir()
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    python_on_path = binaries / "python3"
+    if has_pip:
+        pip_command = (
+            'if [ "$3" = --help ]; then echo "Usage: pip <command> [options]"; exit 0; fi\n'
+            'echo "no such option: --python" >&2; exit 1'
+        )
+    else:
+        pip_command = 'echo "No module named pip" >&2; exit 1'
+    python_on_path.write_text(
+        '#!/bin/sh\nif [ "$1" = -m ] && [ "$2" = pip ]; then\n'
+        f'    {pip_command}\nfi\nexec {shlex.quote(sys.executable)} "$@"\n'
+    )
+    python_on_path.chmod(0o755)
+    env = _offline_environment(home)
+    env["PATH"] = f'{binaries}{os.pathsep}{env["PATH"]}'
+    wheel = _wheel(tmp_path, "nvflare_eval_probe", "1.0", {"nvflare_eval_probe.py": "VALUE = 42\n"})
+
+    result = run_owned_process(["bash", str(SETUP), "python", str(wheel)], env=env, timeout=60)
+
+    assert result.returncode == 0, result.stdout + result.stderr
     result = run_owned_process(
         [str(home / ".local/bin/python"), "-c", "import nvflare_eval_probe; assert nvflare_eval_probe.VALUE == 42"],
         env=env,

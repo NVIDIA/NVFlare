@@ -6,10 +6,10 @@ The same script can run directly with Bash. In `sdk` mode, supply an SDK archive
 URL through `NVFLARE_EVAL_SDK_URL`. In `python` mode, pass the packages to install
 as arguments. Both modes use PyPI by default and accept
 `NVFLARE_EVAL_PIP_INDEX_URL` to override it.
-The script uses `NVFLARE_EVAL_HOST_PYTHON` when supplied. Otherwise, it resolves
-the first `python3` on `PATH` outside its own virtual environment. It uses that
-interpreter to create the environment and install into it with pip's
-`--python` option (pip 22.3 and later).
+The script uses `NVFLARE_EVAL_HOST_PYTHON` when supplied. Otherwise, it selects
+the first `python3` on `PATH` outside the trial environment whose pip supports
+`--python` (pip 22.3 and later). It uses that interpreter to create the trial
+environment and install into it.
 
 For a paired run with public SkillEvaluator 1.4.0, activate the environment
 with SkillEvaluator and PyYAML installed, then run from the checkout:

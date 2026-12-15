@@ -34,15 +34,16 @@ esac
 venv="$HOME/.nvflare-venv"
 host_python=${NVFLARE_EVAL_HOST_PYTHON:-}
 if [[ -z "$host_python" ]]; then
-    # A previous setup may have put the pip-free trial venv on PATH.
+    # Skip the trial venv and any host pip that cannot install into it.
     while IFS= read -r candidate; do
-        if [[ "$candidate" != "$venv/bin/python3" ]]; then
-            host_python=$candidate
-            break
-        fi
+        [[ "$candidate" != "$venv/bin/python3" ]] || continue
+        pip_help=$("$candidate" -m pip --help 2>/dev/null) || continue
+        [[ "$pip_help" == *"--python "* ]] || continue
+        host_python=$candidate
+        break
     done < <(type -aP python3)
 fi
-host_python=${host_python:?Set NVFLARE_EVAL_HOST_PYTHON to the host Python interpreter}
+host_python=${host_python:?Put a python3 with pip 22.3 or later on PATH or set NVFLARE_EVAL_HOST_PYTHON}
 "$host_python" -m venv --without-pip "$venv"
 PIP_INDEX_URL="${NVFLARE_EVAL_PIP_INDEX_URL:-https://pypi.org/simple}" NVFL_BASE_VERSION=2.10.0 \
     "$host_python" -m pip --python "$venv/bin/python" install --no-input "$@"
