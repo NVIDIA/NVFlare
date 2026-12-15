@@ -16,22 +16,25 @@
 
 import argparse
 import hashlib
+import io
 import json
-import stat
+import mimetypes
 import zipfile
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
-from PIL import Image
+from PIL import Image, ImageFont
 from pydantic_core import SchemaValidator, core_schema
 
 from ci.check_relative_doc_links import check_relative_doc_links
 from dev_tools.agent import package_plugin
+from dev_tools.agent.plugin_validation import benchmark_inputs, evaluation_suites
 from dev_tools.agent.skills.checks.lints import run_v1_lints
 
 ROOT = Path(__file__).resolve().parents[3]
+TEXT_LIMIT = 256 * 1024
 SCHEMA_URL = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 SCHEMA_SHA256 = "0a4aad95ce337878ad38802ebf0daa3fde76abe3f65400c86bcbb1ec0b3ab883"
 LISTING_URL = SchemaValidator(core_schema.url_schema(strict=True, allowed_schemes=["https"], host_required=True))
@@ -89,6 +92,38 @@ def load_schema(schema_path):
     require(schema["$id"] == SCHEMA_URL, "Unexpected Agent Plugins schema identity")
     Draft202012Validator.check_schema(schema)
     return schema
+
+
+def validate_marketplace_files(files):
+    """Keep the install archive within the marketplace's file type and text size limits."""
+    require(
+        "evals.json" not in files
+        and "regression-evals.json" not in files
+        and {name for name in files if name.startswith("evals/")} <= {"evals/config.json"},
+        "Only the evaluator configuration belongs under the installable plugin's top-level evaluation paths",
+    )
+    for name, (data, _) in files.items():
+        require(
+            not data.startswith(b"%PDF-") and not zipfile.is_zipfile(io.BytesIO(data)),
+            f"Unsupported marketplace file: {name}",
+        )
+        suffix = Path(name).suffix.lower()
+        media_type = mimetypes.guess_type(name)[0] or ""
+        if suffix in {".ttf", ".otf", ".ttc", ".woff", ".woff2"}:
+            try:
+                ImageFont.truetype(io.BytesIO(data), size=12)
+            except OSError as exc:
+                raise ValueError(f"Invalid font: {name}") from exc
+        elif media_type.startswith("image/") and media_type != "image/svg+xml":
+            with Image.open(io.BytesIO(data)) as image:
+                image.verify()
+        else:
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Unsupported marketplace file: {name}") from exc
+            require(not any(b < 32 and b not in (9, 10, 12, 13) for b in data), f"Unsupported marketplace file: {name}")
+            require(len(data) <= TEXT_LIMIT, f"Marketplace text exceeds 256 KiB: {name}")
 
 
 def validate_png_icon(icon, min_side, max_side, max_bytes):
@@ -194,18 +229,8 @@ def validate_manifests(package, schema):
 
 def verify_archive(archive, files, destination):
     """Compare every entry with the source inventory before extracting the archive."""
-    prefix = package_plugin.PLUGIN_NAME + "/"
-    expected = {prefix + name for name in files}
     with zipfile.ZipFile(archive) as zipped:
-        require(len(zipped.namelist()) == len(expected) and set(zipped.namelist()) == expected, "Archive files differ")
-        for entry in zipped.infolist():
-            name = entry.filename.removeprefix(prefix)
-            data, mode = files[name]
-            zipped_mode = entry.external_attr >> 16
-            require(
-                stat.S_ISREG(zipped_mode) and stat.S_IMODE(zipped_mode) == mode, f"Archive permissions differ: {name}"
-            )
-            require(zipped.read(entry) == data, f"Archive bytes differ: {name}")
+        package_plugin.verify_archive_contents(zipped, files)
         zipped.extractall(destination)
     return destination / package_plugin.PLUGIN_NAME
 
@@ -220,6 +245,7 @@ def lint_packaged_skills(skills, report_path):
 def run(output, schema_path):
     schema = load_schema(schema_path)
     files, metadata = package_plugin.collect_files(ROOT)
+    validate_marketplace_files(files)
     archive = package_plugin.write_bundle(output / "candidate", files, metadata)
     repeat_files, repeat_metadata = package_plugin.collect_files(ROOT)
     repeat = package_plugin.write_bundle(output / "repeat", repeat_files, repeat_metadata)
@@ -233,6 +259,12 @@ def run(output, schema_path):
     docs = [p for p in package.rglob("*") if p.is_file() and p.suffix in (".md", ".html")]
     problems = check_relative_doc_links(docs, package)
     require(not problems, "Broken package links: " + "; ".join(f"{p.file_path}:{p.line}: {p.target}" for p in problems))
+    candidate = archive.parent
+    eval_counts = evaluation_suites.prepare_evaluation_suites(ROOT, files, metadata, candidate)
+    require(eval_counts["regression_cases"] == cases, "Regression suite must include every packaged member case")
+    (candidate / "evals/launch-inputs.json").write_text(
+        json.dumps(benchmark_inputs.snapshot(candidate), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     return {
         "passed": True,
         "source_commit": metadata["source_commit"],
@@ -241,6 +273,7 @@ def run(output, schema_path):
         "archive_bytes_and_modes_verified": True,
         "component_count": len(package_plugin.SKILLS),
         "member_evaluation_cases": cases,
+        **eval_counts,
         "documents_checked": len(docs),
     }
 

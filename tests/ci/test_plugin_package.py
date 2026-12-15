@@ -14,6 +14,7 @@
 
 """Check the marketplace manifests and archive boundary using CI's lightweight dependencies."""
 
+import io
 import json
 import shutil
 import stat
@@ -191,6 +192,46 @@ def test_icons_are_opened_inside_the_package(package):
     (package / package_plugin.PLUGIN_ICON).write_bytes(b"<svg/>")
     with pytest.raises(UnidentifiedImageError):
         ci_check.validate_manifests(package, {})
+
+
+@pytest.mark.parametrize("name", ["evals.json", "regression-evals.json", "evals/evals.json", "evals/files/input.txt"])
+def test_package_rejects_external_eval_inputs(name):
+    files = {"evals/config.json": (b"{}", 0o644), name: (b"{}", 0o644)}
+    with pytest.raises(ValueError, match="top-level evaluation paths"):
+        ci_check.validate_marketplace_files(files)
+
+
+def test_marketplace_counts_text_bytes_and_allows_images():
+    data = "é".encode() * (256 * 1024 // 2)
+    icon = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(icon, format="PNG")
+    files = {"evals/config.json": (b"{}", 0o644), "notes.md": (data, 0o644), "logo.png": (icon.getvalue(), 0o644)}
+    ci_check.validate_marketplace_files(files)
+    files["notes.md"] = (data + b"\n", 0o644)
+    with pytest.raises(ValueError, match=r"exceeds 256 KiB: notes.md"):
+        ci_check.validate_marketplace_files(files)
+
+
+def test_marketplace_rejects_zip_appended_to_valid_image():
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(image, format="PNG")
+    with zipfile.ZipFile(image, mode="a") as archive:
+        archive.writestr("fixture.txt", "test data")
+    files = {"evals/config.json": (b"{}", 0o644), "logo.png": (image.getvalue(), 0o644)}
+    with pytest.raises(ValueError, match=r"Unsupported marketplace file: logo\.png"):
+        ci_check.validate_marketplace_files(files)
+
+
+@pytest.mark.parametrize("data", [b"\x00\x00DICM", b"%PDF-1.4\n", b"\xff\xfe", b"message\x03"])
+def test_marketplace_rejects_nontext_even_with_text_suffix(data):
+    with pytest.raises(ValueError, match=r"Unsupported marketplace file: fixture.txt"):
+        ci_check.validate_marketplace_files({"evals/config.json": (b"{}", 0o644), "fixture.txt": (data, 0o644)})
+
+
+def test_marketplace_requires_a_readable_font_to_exempt_it_from_the_text_limit():
+    oversized_text = b"true" + b" " * (256 * 1024)
+    with pytest.raises(ValueError, match=r"Invalid font: notes.ttf"):
+        ci_check.validate_marketplace_files({"evals/config.json": (b"{}", 0o644), "notes.ttf": (oversized_text, 0o644)})
 
 
 def test_schema_is_pinned_before_reading_it(tmp_path):

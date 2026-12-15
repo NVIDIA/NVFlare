@@ -54,7 +54,7 @@ jobs:
       - name: Install validation dependencies
         run: python -m pip install -r dev_tools/agent/plugin_validation/requirements.txt
       - name: Run packaging tests
-        run: python -m pytest --confcutdir=tests/ci -q tests/ci/test_plugin_builder.py tests/ci/test_plugin_package.py
+        run: python -m pytest --confcutdir=tests/ci -q tests/ci/test_plugin_*.py
       - name: Download versioned Agent Plugins schema
         run: >-
           curl --fail --location --silent --show-error --max-time 30
@@ -74,6 +74,7 @@ jobs:
             ${{ runner.temp }}/plugin-checks/candidate/*.zip
             ${{ runner.temp }}/plugin-checks/candidate/build-metadata.json
             ${{ runner.temp }}/plugin-checks/candidate/SHA256SUMS
+            ${{ runner.temp }}/plugin-checks/candidate/evals/
           if-no-files-found: error
           retention-days: 14
       - name: Upload package validation reports
