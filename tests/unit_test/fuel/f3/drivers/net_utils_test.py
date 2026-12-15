@@ -17,7 +17,13 @@ from unittest.mock import patch
 import pytest
 
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
-from nvflare.fuel.f3.drivers.net_utils import encode_url, get_ssl_context, get_tcp_urls, parse_url
+from nvflare.fuel.f3.drivers.net_utils import (
+    encode_url,
+    get_ssl_context,
+    get_tcp_urls,
+    hostname_verification_enabled,
+    parse_url,
+)
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 
 
@@ -176,3 +182,18 @@ class TestHostnameVerification:
             other_ca = _Pki(tmp_path_factory.mktemp("other_ca")).ca_cert
             with pytest.raises(ssl.SSLCertVerificationError, match="certificate verify failed"):
                 _tls_handshake(pki, "fl.example.com", ca_cert=other_ca)
+
+
+@pytest.mark.parametrize("default", [True, False])
+@pytest.mark.parametrize("configured, expected", [("false", False), ("true", True), (None, None)])
+def test_tls_hostname_policy_parses_connector_parameters(default, configured, expected):
+    params = parse_url(f"grpcs://listener.test:8002?tls_verify_hostname={configured}")
+    if configured is None:
+        params[DriverParams.TLS_VERIFY_HOSTNAME.value] = None
+    assert hostname_verification_enabled(default=default, params=params) is (default if expected is None else expected)
+
+
+def test_tls_hostname_policy_rejects_invalid_url_value():
+    params = parse_url("grpcs://listener.test:8002?tls_verify_hostname=invalid")
+    with pytest.raises(ValueError, match="tls_verify_hostname must be a boolean"):
+        hostname_verification_enabled(default=True, params=params)

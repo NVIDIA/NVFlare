@@ -52,3 +52,39 @@ def test_tls_verify_hostname_reads_the_site_setting(tmp_path, configurator, conf
     (tmp_path / "comm_config.json").write_text('{"tls_verify_hostname": %s}' % str(configured).lower())
     configurator.config = load_site_comm_config(str(tmp_path))
     assert configurator.get_tls_verify_hostname() is configured
+
+
+@pytest.mark.parametrize("suffix", ["", ".default"])
+@pytest.mark.parametrize(
+    "extension, module, content",
+    [
+        ("json", None, '{"tls_verify_hostname": true, "grpc": {"options": [["grpc.default_authority", "site.test"]]}}'),
+        ("conf", "pyhocon", 'tls_verify_hostname = true\ngrpc.options = [["grpc.default_authority", "site.test"]]'),
+        ("yml", "omegaconf", 'tls_verify_hostname: true\ngrpc:\n  options: [["grpc.default_authority", "site.test"]]'),
+        ("yaml", "omegaconf", 'tls_verify_hostname: true\ngrpc:\n  options: [["grpc.default_authority", "site.test"]]'),
+    ],
+)
+def test_site_loader_reads_supported_files_at_top_level(tmp_path, extension, module, content, suffix):
+    if module:
+        pytest.importorskip(module)
+    local = tmp_path / "local"
+    nested = local / "job"
+    nested.mkdir(parents=True)
+    (tmp_path / "comm_config.json").write_text('{"tls_verify_hostname": false}')
+    (nested / "comm_config.json").write_text('{"tls_verify_hostname": false}')
+    assert load_site_comm_config(str(local)) is None
+
+    (local / f"comm_config.{extension}{suffix}").write_text(content)
+
+    assert load_site_comm_config(str(local)) == {
+        "tls_verify_hostname": True,
+        "grpc": {"options": [["grpc.default_authority", "site.test"]]},
+    }
+
+
+def test_site_loader_matches_runtime_precedence(tmp_path):
+    pytest.importorskip("omegaconf")
+    (tmp_path / "comm_config.json.default").write_text('{"tls_verify_hostname": false}')
+    (tmp_path / "comm_config.yaml").write_text("tls_verify_hostname: true")
+
+    assert load_site_comm_config(str(tmp_path)) == {"tls_verify_hostname": True}
