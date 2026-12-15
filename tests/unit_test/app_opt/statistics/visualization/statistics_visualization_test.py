@@ -90,3 +90,24 @@ class TestHistogramDataframes:
         assert list(df.index) == [(0.0, 1.0), (0.0, 2.0), (5.0, 10.0)]
         assert list(df["GLOBAL-train"]) == [2, 1, 3]
         assert list(df["site-1-train"]) == [2, 0, 3]
+
+    def test_merges_bins_that_round_to_the_same_range(self):
+        # the controller rounds each edge to the display precision and leaves the
+        # bins alone, so two narrow bins can arrive carrying the same range; the
+        # counts of that range have to add up rather than keep only the last one
+        data = {
+            "x": {
+                "histogram": {
+                    "site-1": {"train": [(0.0, 0.0, 4), (0.0, 0.0, 6), (1.0, 2.0, 3)]},
+                }
+            }
+        }
+
+        df = Visualization().get_histogram_dataframes(data)["x"]
+
+        assert list(df.index) == [0.0, 1.0]
+        assert list(df["site-1-train"]) == [10, 3]
+
+        pct = Visualization().get_histogram_dataframes(data, display_format="percent")["x"]
+
+        assert list(pct["site-1-train"]) == [10 / 13, 3 / 13]

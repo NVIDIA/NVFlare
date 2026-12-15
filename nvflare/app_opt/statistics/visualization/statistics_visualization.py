@@ -112,7 +112,11 @@ class Visualization:
                     # overwrite one of them and drop its samples from the chart
                     bucket_range = (bucket[0], bucket[1])
                     edges.add(bucket_range)
-                    counts[bucket_range] = bucket[2] / sum_value if display_format == "percent" else bucket[2]
+                    count = bucket[2] / sum_value if display_format == "percent" else bucket[2]
+                    # rounding the edges down to the display precision can put two
+                    # narrow bins on the same range, so add to what the range already
+                    # holds; assigning would keep only the last bin and lose samples
+                    counts[bucket_range] = counts.get(bucket_range, 0) + count
                 counts_by_dataset[ds] = counts
 
             # datasets can report different ranges, so index on every range seen
