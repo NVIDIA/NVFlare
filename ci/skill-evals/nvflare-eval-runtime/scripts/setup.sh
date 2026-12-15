@@ -20,7 +20,27 @@ shift
 
 case "$mode" in
     sdk)
-        sdk_url=${NVFLARE_EVAL_SDK_URL:?Set NVFLARE_EVAL_SDK_URL to the NVFLARE SDK archive URL}
+        sdk_url=${NVFLARE_EVAL_SDK_URL:-}
+        if [[ -z "$sdk_url" ]]; then
+            source_sha=${NVFLARE_EVAL_SOURCE_SHA:?Set NVFLARE_EVAL_SDK_URL or NVFLARE_EVAL_SOURCE_SHA}
+            if [[ ! "$source_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                printf '%s\n' 'NVFLARE SDK source must be a full Git commit SHA.' >&2
+                exit 1
+            fi
+            sdk_url="https://github.com/NVIDIA/NVFlare/archive/$source_sha.tar.gz"
+            mirror=${NVFLARE_EVAL_SDK_MIRROR_BASE_URL:-}
+            if [[ -n "$mirror" ]]; then
+                sdk_url="${mirror%/}/$source_sha.tar.gz"
+                sdk_sha256=$(curl --proto '=https' -fsSI --connect-timeout 15 --max-time 60 -- "$sdk_url" |
+                    awk 'tolower($1) == "x-checksum-sha256:" { sub(/\r$/, "", $2); print tolower($2) }')
+                if [[ ! "$sdk_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+                    printf '%s\n' 'NVFLARE SDK mirror must provide one SHA-256 checksum.' >&2
+                    exit 1
+                fi
+                sdk_url="$sdk_url#sha256=$sdk_sha256"
+                printf 'Using mirrored NVFLARE SDK for %s\n' "$source_sha"
+            fi
+        fi
         set -- "nvflare @ $sdk_url" "numpy==2.4.6" "$@"
         ;;
     python)
