@@ -848,6 +848,36 @@ def test_supported_hf_factory_return_forms(tmp_path, source):
             "nvflare-convert-huggingface",
         ),
         (
+            "from transformers import Trainer\ndef build_trainer():\n    return Trainer()\nbuild_trainer().train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from trl import SFTTrainer\ndef build_trainer():\n    return SFTTrainer()\nbuild_trainer().train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from lightning import Trainer\ndef build_trainer():\n    return Trainer()\nbuild_trainer().fit(model)\n",
+            "lightning",
+            "nvflare-convert-lightning",
+        ),
+        (
+            "from transformers import Trainer\nTrainer(model=model).train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "import trl\ntrl.SFTTrainer(model=model).train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from transformers import Trainer\nclass MyTrainer(Trainer):\n    pass\nMyTrainer(model=model).train()\n",
+            "huggingface",
+            "nvflare-convert-huggingface",
+        ),
+        (
             "from lightning.pytorch import Trainer as PLTrainer\n"
             "def build_trainer():\n"
             "    return PLTrainer()\n"
@@ -932,6 +962,446 @@ def test_factory_and_direct_constructor_have_same_route(tmp_path, direct_source,
     assert direct_result["routing"] == factory_result["routing"] == expected
 
 
+def test_factory_assignment_uses_module_constructor_despite_caller_import(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "from transformers import Trainer\n"
+            "def make():\n    return Trainer()\n"
+            "def main():\n"
+            "    from transformers import Trainer\n"
+            "    trainer = make()\n"
+            "    trainer.train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {
+        "recommended_skill": "nvflare-convert-huggingface",
+        "reason": "clear_owner",
+    }
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["alias.Trainer = torch.nn.Linear", "del alias.Trainer"],
+)
+def test_qualified_constructor_writes_prevent_inline_owner(tmp_path, mutation):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import torch\nimport transformers\nimport transformers as alias\n"
+            f"{mutation}\n"
+            "transformers.Trainer(1, 1).train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
+
+
+@pytest.mark.parametrize("constructor_call", ["Trainer(1, 1).train()\n", "def main():\n    Trainer(1, 1).train()\n"])
+@pytest.mark.parametrize("import_before_rebind", [True, False])
+def test_direct_trainer_import_captures_current_constructor(tmp_path, constructor_call, import_before_rebind):
+    statements = ["from transformers import Trainer\n", "transformers.Trainer = torch.nn.Linear\n"]
+    if not import_before_rebind:
+        statements.reverse()
+    source = "import torch\nimport transformers\n" + "".join(statements) + constructor_call
+    write_project(tmp_path, {"train.py": source})
+
+    expected = "nvflare-convert-huggingface" if import_before_rebind else None
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected
+
+
+@pytest.mark.parametrize(
+    "training",
+    [
+        "from transformers import Trainer\ndef main():\n    Trainer().train()\nmain()\n",
+        "transformers.Trainer().train()\n",
+        "def main():\n    transformers.Trainer().train()\nmain()\n",
+        "def main():\n    from transformers import Trainer\n    Trainer().train()\nmain()\n",
+    ],
+    ids=["module-import", "qualified", "qualified-in-function", "function-import"],
+)
+@pytest.mark.parametrize(
+    ("invoke_helper", "expected_skills"),
+    [
+        ("", ("nvflare-convert-huggingface",)),
+        ("replace_trainer()\n", (None,)),
+        ("replace = replace_trainer\nreplace()\n", (None,)),
+        ("import __main__ as entrypoint\nentrypoint.replace_trainer()\n", (None,)),
+        ("globals()['replace_trainer']()\n", (None,)),
+        ("import sys\ngetattr(sys.modules[__name__], 'replace_trainer')()\n", (None,)),
+        ("hooks = ['replace_trainer']\nfor hook in hooks:\n    globals()[hook]()\n", (None, "nvflare-orient")),
+    ],
+    ids=[
+        "unused-helper",
+        "direct-call",
+        "alias-call",
+        "module-alias-call",
+        "globals-call",
+        "getattr-call",
+        "hook-list",
+    ],
+)
+def test_trainer_resolution_ignores_writes_in_unused_helper(tmp_path, training, invoke_helper, expected_skills):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            f"{invoke_helper}"
+            f"{training}"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] in expected_skills
+
+
+@pytest.mark.parametrize(
+    ("compatibility", "expected_routing"),
+    [
+        (
+            "from .train import replace_trainer as replace\nreplace()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from .train import replace_trainer\nreplace = replace_trainer\nreplace()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from .train import replace_trainer\nchoose_handler(replace_trainer)()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from .hooks import install\ninstall()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from . import train\ntrain.replace_trainer()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "import __main__ as entrypoint\nentrypoint.replace_trainer()\n",
+            {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"},
+        ),
+        (
+            "from .train import main\nmain()\n",
+            {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
+        ),
+        (
+            "from .train import replace_trainer\n",
+            {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
+        ),
+        (
+            "from .hooks import install\n",
+            {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"},
+        ),
+    ],
+    ids=[
+        "from-import-alias",
+        "assigned-alias",
+        "callback",
+        "reexport",
+        "package-alias",
+        "entrypoint-alias",
+        "unrelated-import",
+        "unused-helper-import",
+        "unused-reexport",
+    ],
+)
+def test_project_imports_can_expose_trainer_mutators(tmp_path, compatibility, expected_routing):
+    write_project(
+        tmp_path,
+        {
+            "__init__.py": "",
+            "train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            "def main():\n    from transformers import Trainer\n    Trainer().train()\n"
+            "from . import compatibility\n"
+            "from transformers import Trainer\n"
+            "Trainer().train()\n",
+            "compatibility.py": compatibility,
+            "hooks.py": "from .train import replace_trainer as install\n",
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == expected_routing
+
+
+@pytest.mark.parametrize(
+    ("guarded_import", "expected_skill"),
+    [
+        (
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from . import compatibility\n",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "import typing as t\nif t.TYPE_CHECKING:\n    from . import compatibility\n",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "from typing import TYPE_CHECKING as TC\nif not TC:\n    from . import compatibility\n",
+            "nvflare-orient",
+        ),
+        (
+            "from typing import TYPE_CHECKING\nTYPE_CHECKING = True\nif TYPE_CHECKING:\n    from . import compatibility\n",
+            "nvflare-orient",
+        ),
+    ],
+    ids=["type-only", "qualified-type-only", "runtime-negation", "shadowed-constant"],
+)
+def test_trainer_patch_import_order_skips_type_checking_branches(tmp_path, guarded_import, expected_skill):
+    write_project(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            f"{guarded_import}"
+            "from transformers import Trainer\nTrainer().train()\n",
+            "app/compatibility.py": "from .train import replace_trainer\nreplace_trainer()\n",
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
+@pytest.mark.parametrize(
+    ("before_import", "after_import", "expected_skill"),
+    [
+        ("from transformers import Trainer\n", "Trainer().train()\n", "nvflare-convert-huggingface"),
+        ("from transformers import Trainer; ", "Trainer().train()\n", "nvflare-convert-huggingface"),
+        ("", "from transformers import Trainer\nTrainer().train()\n", "nvflare-orient"),
+        ("trainer = transformers.Trainer()\n", "trainer.train()\n", "nvflare-convert-huggingface"),
+        ("", "trainer = transformers.Trainer()\ntrainer.train()\n", "nvflare-orient"),
+        ("", "from transformers import Seq2SeqTrainer\nSeq2SeqTrainer().train()\n", "nvflare-convert-huggingface"),
+        (
+            "from transformers import Trainer\ndef build():\n    return Trainer()\n",
+            "build().train()\n",
+            "nvflare-convert-huggingface",
+        ),
+        (
+            "class MyTrainer(transformers.Trainer):\n    pass\n",
+            "MyTrainer().train()\n",
+            "nvflare-convert-huggingface",
+        ),
+    ],
+    ids=[
+        "import-before",
+        "same-line",
+        "import-after",
+        "instance-before",
+        "instance-after",
+        "other-trainer",
+        "factory",
+        "subclass",
+    ],
+)
+def test_cross_module_trainer_write_respects_capture_order(tmp_path, before_import, after_import, expected_skill):
+    write_project(
+        tmp_path,
+        {
+            "app/__init__.py": "",
+            "app/train.py": "import transformers\n"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            f"{before_import}"
+            "from . import compatibility\n"
+            f"{after_import}",
+            "app/compatibility.py": "from . import train\ntrain.replace_trainer()\n",
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
+@pytest.mark.parametrize(
+    ("module_import", "function_import", "importer", "expected_skill"),
+    [
+        ("from transformers import Trainer\n", "", "", "nvflare-convert-huggingface"),
+        ("from transformers import Trainer\n", "", "replace_trainer()\nmain()\n", "nvflare-convert-huggingface"),
+        ("", "    from transformers import Trainer\n", "replace_trainer()\nmain()\n", "nvflare-orient"),
+        (
+            "",
+            "    from transformers import Trainer\n",
+            "replace = replace_trainer\nreplace()\nmain()\n",
+            "nvflare-orient",
+        ),
+    ],
+    ids=["unused-import", "driver-after-capture", "driver-before-function-import", "driver-alias"],
+)
+def test_driver_trainer_write_respects_capture_order(
+    tmp_path, module_import, function_import, importer, expected_skill
+):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import transformers\n"
+            f"{module_import}"
+            "def replace_trainer():\n    transformers.Trainer = object\n"
+            "def main():\n"
+            f"{function_import}"
+            "    Trainer().train()\n",
+            "driver.py": "from train import main, replace_trainer\n" + importer,
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
+@pytest.mark.parametrize(
+    ("local_rebind_first", "module_rebind", "expected_skill"),
+    [
+        (False, False, "nvflare-orient"),
+        (True, False, None),
+        (False, True, None),
+    ],
+)
+def test_function_local_trainer_rebind_does_not_confirm_owner(
+    tmp_path, local_rebind_first, module_rebind, expected_skill
+):
+    rebind = "transformers.Trainer = torch.nn.Linear\n"
+    construction = "    from transformers import Trainer\n    trainer = Trainer(1, 1)\n"
+    statements = [construction, f"    {rebind}"]
+    if local_rebind_first:
+        statements.reverse()
+    source = "import torch\nimport transformers\ndef main():\n" + "".join(statements) + "    trainer.train()\n"
+    if module_rebind:
+        source += rebind
+    write_project(tmp_path, {"train.py": source + "main()\n"})
+
+    assert inspect_source(tmp_path)["routing"]["recommended_skill"] == expected_skill
+
+
+@pytest.mark.parametrize(
+    ("invocations", "symlinked_driver"),
+    [
+        ("run(False)\nrun(True)\n", False),
+        ("for train in (False, True):\n    run(train)\n", False),
+        ("run(False)\nimport __main__ as entrypoint\nentrypoint.run(True)\n", False),
+        ("run(False)\n", True),
+    ],
+    ids=["repeated-calls", "loop", "module-alias", "symlinked-driver"],
+)
+def test_earlier_function_invocation_can_replace_trainer(tmp_path, invocations, symlinked_driver):
+    project = tmp_path / "project"
+    write_project(
+        project,
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def run(train):\n"
+            "    from transformers import Trainer\n"
+            "    if train:\n"
+            "        Trainer(1, 1).train()\n"
+            "    else:\n"
+            "        transformers.Trainer = torch.nn.Linear\n"
+            f"{invocations}"
+        },
+    )
+    if symlinked_driver:
+        write_project(tmp_path, {"driver.py": "from train import run\nrun(True)\n"})
+        try:
+            (project / "driver.py").symlink_to(tmp_path / "driver.py")
+        except (OSError, NotImplementedError) as error:
+            pytest.skip(f"Symlink creation is unavailable: {error}")
+
+    result = inspect_source(project)
+
+    if symlinked_driver:
+        assert {"file": "driver.py", "line": 0, "code": "SYMLINK_SKIPPED"} in result["scan"]["findings"]
+    assert result["ownership"]["state"] == "unresolved"
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def run():\n"
+            "    for train in (False, True):\n"
+            "        from transformers import Trainer\n"
+            "        if train:\n"
+            "            Trainer(1, 1).train()\n"
+            "        else:\n"
+            "            transformers.Trainer = torch.nn.Linear\n"
+            "run()\n"
+        },
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def run(train):\n"
+            "    from transformers import Trainer\n"
+            "    if train:\n"
+            "        Trainer(1, 1).train()\n"
+            "    else:\n"
+            "        transformers.Trainer = torch.nn.Linear\n"
+            "run(False)\n",
+            "driver.py": "from train import run\nrun(True)\n",
+        },
+    ],
+    ids=["loop-inside-function", "sibling-caller"],
+)
+def test_trainer_construction_can_repeat_after_rebind(tmp_path, files):
+    write_project(tmp_path, files)
+
+    result = inspect_source(tmp_path)
+
+    assert result["ownership"]["state"] == "unresolved"
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
+
+
+def test_factory_qualified_constructor_write_in_caller_prevents_owner(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import torch\nimport transformers as hf\n"
+            "def make():\n    return hf.Trainer(1, 1)\n"
+            "def main():\n"
+            "    import transformers as alias\n"
+            "    alias.Trainer = torch.nn.Linear\n"
+            "    make().train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
+
+
+@pytest.mark.parametrize(
+    "factory_body",
+    [
+        "    from transformers import Trainer\n    return Trainer(1, 1)\n",
+        "    import transformers as hf\n    trainer = hf.Trainer(1, 1)\n    return trainer\n",
+    ],
+)
+def test_factory_local_import_is_checked_after_module_attribute_rebind(tmp_path, factory_body):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import torch\nimport transformers\n"
+            "def make():\n"
+            f"{factory_body}"
+            "transformers.Trainer = torch.nn.Linear\n"
+            "make().train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {"recommended_skill": None, "reason": "no_route"}
+
+
+def test_unrelated_qualified_attribute_write_preserves_inline_owner(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "import helpers\nimport transformers as hf\n"
+            "helpers.Trainer = local_trainer\n"
+            "hf.Trainer(model=model).train()\n"
+        },
+    )
+
+    assert inspect_source(tmp_path)["routing"] == {
+        "recommended_skill": "nvflare-convert-huggingface",
+        "reason": "clear_owner",
+    }
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -974,6 +1444,7 @@ def test_cross_scope_factory_assignment_without_lifecycle_does_not_route(tmp_pat
     [
         "make = replacement\ntrainer.train()\n",
         "trainer.train()\nmake = replacement\n",
+        "make().train()\nmake = replacement\n",
     ],
 )
 def test_factory_symbol_rebind_invalidates_dependent_lifecycle(tmp_path, lifecycle_and_rebind):
@@ -2566,3 +3037,65 @@ def test_renamed_unsupported_client_symbol_is_not_a_client_api_attempt(tmp_path)
 
     assert result["integration"]["state"] == "none"
     assert result["routing"]["recommended_skill"] == "nvflare-convert-pytorch"
+
+
+def test_caller_local_import_does_not_shadow_factory_dependency(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "from transformers import Trainer\n"
+            "def build_trainer():\n"
+            "    return Trainer()\n"
+            "def main():\n"
+            "    from transformers import Trainer\n"
+            "    build_trainer().train()\n"
+            "main()\n"
+        },
+    )
+
+    result = inspect_source(tmp_path)
+
+    assert result["routing"] == {"recommended_skill": "nvflare-convert-huggingface", "reason": "clear_owner"}
+
+
+def test_module_rebinding_after_factory_still_invalidates_its_calls(tmp_path):
+    write_project(
+        tmp_path,
+        {
+            "train.py": "from transformers import Trainer\n"
+            "def build_trainer():\n"
+            "    return Trainer()\n"
+            "def main():\n"
+            "    build_trainer().train()\n"
+            "Trainer = object\n"
+            "main()\n"
+        },
+    )
+
+    result = inspect_source(tmp_path)
+
+    assert result["routing"]["recommended_skill"] != "nvflare-convert-huggingface"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import torch\nimport transformers\n"
+        "transformers.Trainer = torch.nn.Module\n"
+        "transformers.Trainer().train()\n",
+        "import torch\nimport transformers\n"
+        "transformers.Trainer = torch.nn.Module\n"
+        "t = transformers.Trainer()\nt.train()\n",
+        "import torch\nimport transformers as hf\n"
+        "def run():\n"
+        "    hf.Trainer().train()\n"
+        "hf.Trainer = torch.nn.Module\n"
+        "run()\n",
+    ],
+)
+def test_reassigned_framework_constructor_is_not_trusted(tmp_path, source):
+    write_project(tmp_path, {"train.py": source})
+
+    result = inspect_source(tmp_path)
+
+    assert result["routing"]["recommended_skill"] != "nvflare-convert-huggingface"
