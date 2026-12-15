@@ -142,10 +142,12 @@ distribution; handle conversion later as a separate request.
 - Must convert source evaluation alongside training and return metrics through
   `FLModel.metrics`; must not synthesize metric semantics without source
   evidence.
-- Must count completed local optimizer steps in each generated training round
-  and send that positive value as `MetaKey.NUM_STEPS_CURRENT_ROUND`. This is the
-  FedAvg aggregation weight; do not omit it, reuse a cumulative count, or
-  invent a value when the source loop cannot establish it.
+- Must send the positive count of completed local optimizer steps for each
+  training round as `MetaKey.NUM_STEPS_CURRENT_ROUND` for FedAvg weighting.
+  Follow the counting rules in `references/pytorch-client-api-conversion.md`.
+  If the source and its counters cannot establish the count, ask for the
+  training helper or a reliable update counter when interactive. In unattended
+  mode, report the missing evidence and stop before generating the client.
 - Must load checkpoints with `torch.load(..., weights_only=True)`; a
   checkpoint that needs full unpickling is ask/fail, per
   `references/pytorch-client-api-conversion.md`.

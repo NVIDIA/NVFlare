@@ -40,12 +40,28 @@ FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
 - Call `flare.receive()` to get the incoming `FLModel`.
 - Load `input_model.params` into the PyTorch model with `load_state_dict`.
 - Train or evaluate using the user's existing data loader and optimizer.
-- Count only optimizer steps completed in the current round. The generated
-  `train_one_round` helper must return this positive count; do not use an
-  estimated, cumulative, or default value.
+- Return the current round's completed optimizer steps from `train_one_round`
+  using the counting rules below.
 - Send the trained weights with the canonical plain-PyTorch payload pattern in
   `../../nvflare-shared/references/pytorch-model-exchange.md`. Do not call
   `model.cpu()`, which moves the persistent model off the training device.
+
+## Count Optimizer Steps Per Round
+
+When the source calls `optimizer.step()` once per batch and completes every
+batch of a loader with an exact length in every local epoch, return
+`epochs * len(train_loader)` after training succeeds.
+
+If training accumulates gradients, ends early, or can skip updates, reset a
+counter at the start of each round and increment it after each completed
+optimizer update. Reuse a reliable source counter when available. For a
+cumulative counter, subtract its value at the start of the round. Batch counts
+and configured step budgets alone cannot establish completed updates in these
+loops.
+
+Send the positive count as `MetaKey.NUM_STEPS_CURRENT_ROUND`. A round with zero
+completed updates fails before it sends a training result. If the source and
+its counters cannot establish the count, follow the skill's ask-or-stop rule.
 
 ## PyTorch Parameter Payload Type
 
@@ -151,9 +167,7 @@ The self-contained runnable template ships at
 or depending on repository `examples/`. It initializes setup once, receives and
 loads the global model, evaluates that received model, handles evaluation-only
 tasks, trains, and sends the canonical model payload, source-backed metric, and
-the actual completed optimizer-step count for FedAvg weighting. If the source
-loop cannot establish that count, ask in interactive mode or fail closed in
-unattended mode instead of silently using equal client weights.
+the completed optimizer-step count for FedAvg weighting.
 
 The round `FLModel.metrics` is this pre-training evaluation of the received
 global model, not a post-training metric — see
