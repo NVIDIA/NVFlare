@@ -19,6 +19,7 @@
 
 import base64
 import hashlib
+import io
 import json
 import shutil
 import stat
@@ -86,15 +87,150 @@ def test_claude_directory_rejects_a_256_pixel_icon(tmp_path):
         ci_check.validate_contained_package(package, {})
 
 
-def test_nested_launch_suite_stages_the_member_fixture_bytes():
+def test_release_evaluations_are_external_and_match_shipped_skills():
     files = package_plugin.read_bundle(package_plugin.bundle_path(ci_check.ROOT))
-    assert "evals.json" not in files
-    assert ci_check.validate_evaluation_cases(files) == 5
+    ci_check.validate_marketplace_files(files)
+    assert ci_check.validate_evaluation_cases(ci_check.ROOT, files) == 5
 
-    member_project = "skills/nvflare-convert-lightning/evals/files/hello-lightning"
-    files.pop(f"evals/{member_project}/train.py")
-    with pytest.raises(ValueError, match="Launch fixture differs"):
-        ci_check.validate_evaluation_cases(files)
+
+@pytest.fixture
+def evaluation_root(tmp_path):
+    for name in ("evals", "skills"):
+        shutil.copytree(ci_check.ROOT / name, tmp_path / name)
+    shutil.copyfile(ci_check.ROOT / "regression-evals.json", tmp_path / "regression-evals.json")
+    override = "dev_tools/agent/plugin_validation/pytorch-convert-basic-v2.json"
+    (tmp_path / override).parent.mkdir(parents=True)
+    shutil.copyfile(ci_check.ROOT / override, tmp_path / override)
+    return tmp_path
+
+
+@pytest.fixture
+def evaluated_files(evaluation_root):
+    files = package_plugin.read_bundle(package_plugin.bundle_path(ci_check.ROOT))
+    benchmark = b"Retained test benchmark\n"
+    files["BENCHMARK.md"] = (benchmark, 0o644)
+    path = evaluation_root / "evals/benchmark-inputs.json"
+    record = json.loads(path.read_bytes())
+    record["benchmark_sha256"] = hashlib.sha256(benchmark).hexdigest()
+    path.write_text(json.dumps(record))
+    return files
+
+
+@pytest.mark.parametrize(
+    "relative, message",
+    [
+        ("evals/skills/nvflare-convert-lightning/evals/files/hello-lightning/train.py", "Launch fixture differs"),
+        ("skills/nvflare-convert-lightning/evals/files/hello-lightning/train.py", "Regression fixture differs"),
+        (ci_check.LIGHTNING_EVAL_CHECKPOINT, "Unexpected evaluation fixture contents"),
+        (ci_check.DICOM_EVAL_FILES[1], "Unexpected evaluation fixture contents"),
+    ],
+)
+def test_external_evaluations_reject_fixture_drift(evaluation_root, relative, message):
+    (evaluation_root / relative).write_bytes(b"changed fixture")
+    files = package_plugin.read_bundle(package_plugin.bundle_path(ci_check.ROOT))
+    with pytest.raises(ValueError, match=message):
+        ci_check.validate_evaluation_cases(evaluation_root, files)
+
+
+@pytest.mark.parametrize("suite", ["launch", "regression"])
+def test_external_evaluations_require_correct_dataset_binding(evaluation_root, suite):
+    path = evaluation_root / "evals" / f"{suite}-operator.json"
+    operator = json.loads(path.read_bytes())
+    operator["target_bindings"][0]["dataset_path"] = "wrong.json"
+    path.write_text(json.dumps(operator))
+    files = package_plugin.read_bundle(package_plugin.bundle_path(ci_check.ROOT))
+    with pytest.raises(ValueError, match=f"Incorrect {suite} evaluation binding"):
+        ci_check.validate_evaluation_cases(evaluation_root, files)
+
+
+def test_launch_rejects_missing_baseline_even_before_signing(evaluation_root):
+    path = evaluation_root / "evals/launch-operator.json"
+    operator = json.loads(path.read_bytes())
+    operator["execution"]["variants"] = ["skill"]
+    path.write_text(json.dumps(operator))
+    files = package_plugin.read_bundle(package_plugin.bundle_path(ci_check.ROOT))
+    files.pop("BENCHMARK.md", None)
+    with pytest.raises(ValueError, match="Launch requires skill and baseline arms"):
+        ci_check.validate_evaluation_cases(evaluation_root, files)
+
+
+def test_retained_benchmark_rejects_coordinated_case_edits(evaluation_root, evaluated_files):
+    override = evaluation_root / "dev_tools/agent/plugin_validation/pytorch-convert-basic-v2.json"
+    case = json.loads(override.read_bytes())
+    case["expected_output"] += " Changed after the evaluation."
+    override.write_text(json.dumps(case))
+    for name in ("evals/evals.json", "regression-evals.json"):
+        dataset = evaluation_root / name
+        contents = json.loads(dataset.read_bytes())
+        row = next(row for row in contents["evals"] if row["id"] == case["id"])
+        row["expected_output"] = case["expected_output"]
+        dataset.write_text(json.dumps(contents))
+    with pytest.raises(ValueError, match="Benchmark input differs from release record: evals/evals.json"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
+def test_benchmark_record_must_cover_all_staged_files(evaluation_root, evaluated_files):
+    path = evaluation_root / "evals/benchmark-inputs.json"
+    record = json.loads(path.read_bytes())
+    del record["inputs_sha256"][ci_check.LIGHTNING_EVAL_CHECKPOINT]
+    path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="Benchmark input inventory differs"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
+def test_retained_benchmark_rejects_launch_config_edits_with_both_arms(evaluation_root, evaluated_files):
+    path = evaluation_root / "evals/launch-operator.json"
+    operator = json.loads(path.read_bytes())
+    operator["execution"]["repetitions"] = 2
+    path.write_text(json.dumps(operator))
+    with pytest.raises(ValueError, match="Benchmark input differs from release record: evals/launch-operator.json"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
+def test_benchmark_record_belongs_to_the_retained_report(evaluation_root, evaluated_files):
+    evaluated_files["BENCHMARK.md"] = (b"Different report", 0o644)
+    with pytest.raises(ValueError, match="Benchmark differs from release record"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
+@pytest.mark.parametrize("name", ["evals.json", "regression-evals.json", "evals/evals.json", "evals/files/input.txt"])
+def test_package_rejects_external_eval_inputs(name):
+    files = {"evals/config.json": (b"{}", 0o644), name: (b"{}", 0o644)}
+    with pytest.raises(ValueError, match="top-level evaluation paths"):
+        ci_check.validate_marketplace_files(files)
+
+
+def test_marketplace_counts_text_bytes_and_allows_images():
+    data = "é".encode() * (256 * 1024 // 2)
+    icon = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(icon, format="PNG")
+    files = {"evals/config.json": (b"{}", 0o644), "notes.md": (data, 0o644), "logo.png": (icon.getvalue(), 0o644)}
+    ci_check.validate_marketplace_files(files)
+    files["notes.md"] = (data + b"\n", 0o644)
+    with pytest.raises(ValueError, match=r"exceeds 256 KiB: notes.md"):
+        ci_check.validate_marketplace_files(files)
+
+
+def test_marketplace_rejects_zip_appended_to_valid_image():
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(image, format="PNG")
+    with zipfile.ZipFile(image, mode="a") as archive:
+        archive.writestr("fixture.txt", "test data")
+    files = {"evals/config.json": (b"{}", 0o644), "logo.png": (image.getvalue(), 0o644)}
+    with pytest.raises(ValueError, match=r"Unsupported marketplace file: logo\.png"):
+        ci_check.validate_marketplace_files(files)
+
+
+@pytest.mark.parametrize("data", [b"\x00\x00DICM", b"%PDF-1.4\n", b"\xff\xfe", b"message\x03"])
+def test_marketplace_rejects_nontext_even_with_text_suffix(data):
+    with pytest.raises(ValueError, match=r"Unsupported marketplace file: fixture.txt"):
+        ci_check.validate_marketplace_files({"evals/config.json": (b"{}", 0o644), "fixture.txt": (data, 0o644)})
+
+
+def test_marketplace_requires_a_readable_font_to_exempt_it_from_the_text_limit():
+    oversized_text = b"true" + b" " * (256 * 1024)
+    with pytest.raises(ValueError, match=r"Invalid font: notes.ttf"):
+        ci_check.validate_marketplace_files({"evals/config.json": (b"{}", 0o644), "notes.ttf": (oversized_text, 0o644)})
 
 
 @pytest.fixture

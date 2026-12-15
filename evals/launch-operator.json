@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "execution": {
+    "variants": ["skill", "baseline"]
+  },
+  "target_bindings": [
+    {
+      "target_relative_path": "../plugins/nvidia-nvflare",
+      "dataset_path": "evals.json"
+    }
+  ]
+}
