@@ -14,7 +14,9 @@
 
 import pytest
 
-from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3.comm_config import CommConfigurator, load_site_comm_config
+from nvflare.fuel.utils.config import ConfigFormat
+from nvflare.fuel.utils.config_factory import ConfigFactory
 from nvflare.fuel.utils.config_service import ConfigService
 
 
@@ -31,3 +33,73 @@ def configurator(monkeypatch):
 
 def test_streaming_max_blob_size_defaults_to_four_gib(configurator):
     assert configurator.get_streaming_max_blob_size() == 4 * 1024 * 1024 * 1024
+
+
+def test_tls_verify_hostname_is_off_by_default(configurator):
+    assert configurator.get_tls_verify_hostname() is False
+
+
+@pytest.mark.parametrize("invalid", ["on", "true ", "", "2"])
+def test_tls_hostname_policy_rejects_malformed_environment_values(configurator, monkeypatch, invalid):
+    monkeypatch.setenv("NVFLARE_TLS_VERIFY_HOSTNAME", invalid)
+    with pytest.raises(ValueError, match="tls_verify_hostname must be a boolean"):
+        configurator.get_tls_verify_hostname(default=True)
+
+
+@pytest.mark.parametrize("config", [{"tls_verify_hostname": None}, {"tls_verify_hostname": []}])
+def test_tls_hostname_policy_rejects_malformed_site_values(configurator, config):
+    configurator.config = config
+    with pytest.raises(ValueError, match="tls_verify_hostname must be a boolean"):
+        configurator.get_tls_verify_hostname(default=True)
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_tls_verify_hostname_reads_the_site_setting(tmp_path, configurator, configured):
+    (tmp_path / "comm_config.json").write_text('{"tls_verify_hostname": %s}' % str(configured).lower())
+    configurator.config = load_site_comm_config(str(tmp_path))
+    assert configurator.get_tls_verify_hostname() is configured
+
+
+@pytest.mark.parametrize("suffix", ["", ".default"])
+@pytest.mark.parametrize(
+    "extension, module, content",
+    [
+        ("json", None, '{"tls_verify_hostname": true, "grpc": {"options": [["grpc.default_authority", "site.test"]]}}'),
+        ("conf", "pyhocon", 'tls_verify_hostname = true\ngrpc.options = [["grpc.default_authority", "site.test"]]'),
+        ("yml", "omegaconf", 'tls_verify_hostname: true\ngrpc:\n  options: [["grpc.default_authority", "site.test"]]'),
+        ("yaml", "omegaconf", 'tls_verify_hostname: true\ngrpc:\n  options: [["grpc.default_authority", "site.test"]]'),
+    ],
+)
+def test_site_loader_reads_supported_files_at_top_level(tmp_path, extension, module, content, suffix):
+    if module:
+        pytest.importorskip(module)
+    local = tmp_path / "local"
+    nested = local / "job"
+    nested.mkdir(parents=True)
+    (tmp_path / "comm_config.json").write_text('{"tls_verify_hostname": false}')
+    (nested / "comm_config.json").write_text('{"tls_verify_hostname": false}')
+    assert load_site_comm_config(str(local)) is None
+
+    (local / f"comm_config.{extension}{suffix}").write_text(content)
+
+    assert load_site_comm_config(str(local)) == {
+        "tls_verify_hostname": True,
+        "grpc": {"options": [["grpc.default_authority", "site.test"]]},
+    }
+
+
+def test_site_loader_matches_runtime_precedence(tmp_path):
+    pytest.importorskip("omegaconf")
+    (tmp_path / "comm_config.json.default").write_text('{"tls_verify_hostname": false}')
+    (tmp_path / "comm_config.yaml").write_text("tls_verify_hostname: true")
+
+    assert load_site_comm_config(str(tmp_path)) == {"tls_verify_hostname": True}
+
+
+def test_site_loader_reports_an_unavailable_parser_without_using_defaults(tmp_path, monkeypatch):
+    monkeypatch.delitem(ConfigFactory._fmt2Loader, ConfigFormat.OMEGACONF, raising=False)
+    (tmp_path / "comm_config.yaml").write_text("tls_verify_hostname: true")
+    (tmp_path / "comm_config.json.default").write_text('{"tls_verify_hostname": false}')
+
+    with pytest.raises(ValueError, match="Configuration loader for OMEGACONF is unavailable"):
+        load_site_comm_config(str(tmp_path))

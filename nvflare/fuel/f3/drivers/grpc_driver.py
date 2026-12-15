@@ -36,7 +36,14 @@ from .base_driver import BaseDriver
 from .driver_params import DriverCap, DriverParams
 from .grpc.qq import QQ
 from .grpc.streamer_pb2 import Frame
-from .grpc.utils import get_grpc_client_credentials, get_grpc_server_credentials, use_aio_grpc
+from .grpc.utils import (
+    PendingProbeSockets,
+    get_grpc_client_credentials,
+    get_grpc_client_options,
+    get_grpc_server_credentials,
+    prepare_grpc_client_tls,
+    use_aio_grpc,
+)
 from .net_utils import MAX_FRAME_SIZE, get_address, get_tcp_urls, ssl_required
 
 GRPC_DEFAULT_OPTIONS = [
@@ -209,6 +216,7 @@ class GrpcDriver(BaseDriver):
 
         self.server = None
         self.closing = False
+        self.pending_probes = PendingProbeSockets()
         self.max_workers = 100
         self.options = GRPC_DEFAULT_OPTIONS
         self.logger = get_obj_logger(self)
@@ -244,22 +252,33 @@ class GrpcDriver(BaseDriver):
         self.server.start()
 
     def connect(self, connector: ConnectorInfo):
+        if self.closing or connector.stopped.is_set():
+            return
         self.logger.debug("CLIENT: trying connect ...")
         params = connector.params
         address = get_address(params)
         conn_props = {DriverParams.PEER_ADDR.value: address}
+        options = params.get(DriverParams.GRPC_OPTIONS, self.options)
+        if options is None and DriverParams.GRPC_OPTIONS in params:
+            options = GRPC_DEFAULT_OPTIONS
         connection = None
+        channel = None
         try:
             secure = ssl_required(params)
             if secure:
+                peer_cert, cert_name = prepare_grpc_client_tls(params, options, self.pending_probes)
+                if self.closing or connector.stopped.is_set():
+                    return
                 self.logger.debug("CLIENT: creating secure channel")
                 channel = grpc.secure_channel(
-                    address, options=self.options, credentials=get_grpc_client_credentials(params)
+                    address,
+                    options=get_grpc_client_options(options, cert_name),
+                    credentials=get_grpc_client_credentials(params, peer_cert=peer_cert),
                 )
                 self.logger.info(f"created secure channel at {address}")
             else:
                 self.logger.info("CLIENT: creating insecure channel")
-                channel = grpc.insecure_channel(address, options=self.options)
+                channel = grpc.insecure_channel(address, options=options)
                 self.logger.info(f"created insecure channel at {address}")
 
             stub = StreamerStub(channel)
@@ -278,6 +297,8 @@ class GrpcDriver(BaseDriver):
             if connection:
                 connection.close()
                 self.close_connection(connection)
+            elif channel is not None:
+                channel.close()
         self.logger.info(f"CLIENT: finished connection {connection}")
 
     @staticmethod
@@ -291,6 +312,7 @@ class GrpcDriver(BaseDriver):
         if self.closing:
             return
         self.closing = True
+        self.pending_probes.cancel()
         self.close_all()
         if self.server:
             self.server.shutdown()

@@ -17,12 +17,21 @@ import os
 import shlex
 import shutil
 import socket
-import ssl
 import subprocess
 import tempfile
+from pathlib import Path
 
 import grpc
 
+from nvflare.apis.fl_constant import ConnectionSecurity, SecureTrainConst
+from nvflare.fuel.f3.comm_config import get_grpc_config_options, load_site_comm_config, read_tls_verify_hostname
+from nvflare.fuel.f3.drivers.driver_params import DriverParams
+from nvflare.fuel.f3.drivers.grpc.utils import (
+    get_grpc_client_credentials,
+    get_grpc_client_options,
+    prepare_grpc_client_tls,
+)
+from nvflare.fuel.f3.drivers.net_utils import enhance_credential_info, get_ssl_context
 from nvflare.utils.process_utils import popen_in_new_session
 
 
@@ -86,58 +95,80 @@ def split_by_len(item, max_len):
     return [item[ind : ind + max_len] for ind in range(0, len(item), max_len)]
 
 
-def _get_conn_sec(startup: str):
-    # get connection security
-    # first try to see whether this is a client config.
-    client_config = os.path.join(startup, "fed_client.json")
-    if os.path.exists(client_config):
-        with open(client_config, "r") as f:
-            config = json.load(f)
-            return config["client"].get("connection_security", "mtls")
+def _client_probe_params(startup: str):
+    startup = Path(startup)
+    client_config = startup / NVFlareConfig.CLIENT
+    if client_config.is_file():
+        config = json.loads(client_config.read_text())["client"]
+        ca_field, cert_field, key_field = (
+            SecureTrainConst.SSL_ROOT_CERT,
+            SecureTrainConst.SSL_CERT,
+            SecureTrainConst.PRIVATE_KEY,
+        )
+    else:
+        admin_config = startup / NVFlareConfig.ADMIN
+        config = json.loads(admin_config.read_text())["admin"] if admin_config.is_file() else {}
+        ca_field, cert_field, key_field = DriverParams.CA_CERT, DriverParams.CLIENT_CERT, DriverParams.CLIENT_KEY
+    security = config.get("connection_security", ConnectionSecurity.MTLS)
+    comm_config = load_site_comm_config(str(startup.parent / "local"))
+    params = {
+        DriverParams.CONNECTION_SECURITY: security,
+        DriverParams.SECURE: security != ConnectionSecurity.CLEAR,
+        DriverParams.TLS_VERIFY_HOSTNAME: read_tls_verify_hostname(comm_config, site_only=True),
+        DriverParams.GRPC_OPTIONS: get_grpc_config_options(comm_config),
+    }
+    if not params[DriverParams.SECURE]:
+        return params
 
-    # try admin config
-    admin_config = os.path.join(startup, "fed_admin.json")
-    if os.path.exists(admin_config):
-        with open(admin_config, "r") as f:
-            config = json.load(f)
-            return config["admin"].get("connection_security", "mtls")
-    return "mtls"
+    credential_fields = [(DriverParams.CA_CERT, ca_field, "rootCA.pem")]
+    if security != ConnectionSecurity.TLS:
+        credential_fields.extend(
+            [
+                (DriverParams.CLIENT_CERT, cert_field, "client.crt"),
+                (DriverParams.CLIENT_KEY, key_field, "client.key"),
+            ]
+        )
+    for parameter, field, default in credential_fields:
+        filename = config.get(field)
+        params[parameter] = str(startup / (default if filename is None else filename))
+
+    enhance_credential_info(params)
+    return params
 
 
 def check_grpc_server_running(startup: str, host: str, port: int, token=None) -> bool:
-
-    conn_sec = _get_conn_sec(startup)
-    secure = True
-    if conn_sec == "clear":
-        secure = False
-
-    if secure:
-        with open(os.path.join(startup, _get_ca_cert_file_name()), "rb") as f:
-            trusted_certs = f.read()
-        with open(os.path.join(startup, _get_prv_key_file_name(NVFlareRole.CLIENT)), "rb") as f:
-            private_key = f.read()
-        with open(os.path.join(startup, _get_cert_file_name(NVFlareRole.CLIENT)), "rb") as f:
-            certificate_chain = f.read()
+    params = _client_probe_params(startup)
+    options = params[DriverParams.GRPC_OPTIONS]
+    if params[DriverParams.SECURE]:
+        params.update({DriverParams.HOST: host, DriverParams.PORT: port, DriverParams.CONNECT_TIMEOUT: 10.0})
+        try:
+            peer_cert, cert_name = prepare_grpc_client_tls(params, options)
+        except OSError:
+            return False
         call_credentials = grpc.metadata_call_credentials(
             lambda context, callback: callback((("x-custom-token", token),), None)
         )
-        credentials = grpc.ssl_channel_credentials(
-            certificate_chain=certificate_chain, private_key=private_key, root_certificates=trusted_certs
-        )
+        credentials = get_grpc_client_credentials(params, peer_cert=peer_cert)
         composite_credentials = grpc.composite_channel_credentials(credentials, call_credentials)
-        channel = grpc.secure_channel(target=f"{host}:{port}", credentials=composite_credentials)
+        channel = grpc.secure_channel(
+            target=f"{host}:{port}",
+            credentials=composite_credentials,
+            options=get_grpc_client_options(options, cert_name),
+        )
     else:
-        channel = grpc.insecure_channel(target=f"{host}:{port}")
+        channel = grpc.insecure_channel(target=f"{host}:{port}", options=options)
 
     try:
         grpc.channel_ready_future(channel).result(timeout=10)
     except grpc.FutureTimeoutError:
         return False
+    finally:
+        channel.close()
     return True
 
 
 def check_socket_server_running(startup: str, host: str, port: int, scheme: str = "https") -> bool:
-    """Check if socket-based server (HTTP/HTTPS/TCP/STCP) is running and accessible.
+    """Check if socket-based server is running and accessible.
 
     This function performs a socket connection test with optional SSL/TLS.
     It's used for HTTP/WebSocket and TCP-based FL servers.
@@ -146,54 +177,24 @@ def check_socket_server_running(startup: str, host: str, port: int, scheme: str 
         startup: Path to startup directory containing certificates
         host: Server hostname or IP address
         port: Server port number
-        scheme: URL scheme ("http", "https", "tcp", "stcp")
+        scheme: configured transport scheme
 
     Returns:
         True if server is accessible, False otherwise
     """
-    conn_sec = _get_conn_sec(startup)
-    secure = True
-    if conn_sec == "clear":
-        secure = False
-
-    # Determine if we need SSL based on scheme
-    use_ssl = secure and scheme in ["https", "stcp"]
-
-    # Try a socket connection to check if port is reachable
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(10)
-
+    context = None
     try:
-        if use_ssl:
-            # For secure connection, wrap socket with SSL and use client certificates
-            context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
-            context.minimum_version = ssl.TLSVersion.TLSv1_2
-            ca_path = os.path.join(startup, _get_ca_cert_file_name())
-            cert_path = os.path.join(startup, _get_cert_file_name(NVFlareRole.CLIENT))
-            prv_key_path = os.path.join(startup, _get_prv_key_file_name(NVFlareRole.CLIENT))
-
-            context.load_verify_locations(ca_path)
-            context.load_cert_chain(cert_path, prv_key_path)
-            # Check hostname may fail for localhost, so disable it for preflight check
-            context.check_hostname = False
-
-            ssl_sock = context.wrap_socket(sock, server_hostname=host)
-            ssl_sock.connect((host, port))
-            ssl_sock.close()
-        else:
-            # For insecure connection, just check if we can connect
-            sock.connect((host, port))
-            sock.close()
-
+        params = _client_probe_params(startup)
+        params[DriverParams.SCHEME] = scheme
+        if params[DriverParams.SECURE]:
+            context = get_ssl_context(params, ssl_server=False)
+        with socket.create_connection((host, port), timeout=10) as sock:
+            if context:
+                with context.wrap_socket(sock, server_hostname=host):
+                    pass
         return True
-    except (socket.timeout, socket.error, ssl.SSLError, OSError, ConnectionRefusedError):
-        # Connection failed - server is not accessible
+    except OSError:
         return False
-    finally:
-        try:
-            sock.close()
-        except Exception:
-            pass
 
 
 def run_command_in_subprocess(command):
