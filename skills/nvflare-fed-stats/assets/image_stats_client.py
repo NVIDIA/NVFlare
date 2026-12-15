@@ -20,8 +20,9 @@ Adapt this template when generating the client:
   file fails later, the histogram output is computed only from still-readable
   files and the updated ``failure_count`` lets the standard privacy filters
   withhold output based on the honest effective count;
-- grayscale conversion is applied before histogramming; state that policy in
-  the report (multi-channel per-channel statistics are not supported here);
+- scalar grayscale intensities retain their stored depth; color and palette
+  images are converted to 8-bit grayscale before histogramming. State that
+  policy in the report (per-channel statistics are not supported here);
 - parameterize the data location by site identity; use the same regular
   files within the site for inspection and simulation, skipping symlinks.
 """
@@ -116,7 +117,12 @@ class ImageIntensityStatistics(Statistics):
         # raw intensities.
         from PIL import Image
 
-        return np.asarray(Image.open(path).convert("L"))
+        with Image.open(path) as image:
+            # Converting scalar I/I;16/F images to L clips or quantizes their
+            # intensities and invalidates ranges based on the stored bit depth.
+            if image.mode not in ("L", "I", "F") and not image.mode.startswith("I;16"):
+                image = image.convert("L")
+            return np.array(image)
 
     def features(self) -> Dict[str, List[Feature]]:
         return {self.dataset_name: [Feature("intensity", DataType.FLOAT)]}

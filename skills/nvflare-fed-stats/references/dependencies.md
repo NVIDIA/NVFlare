@@ -43,7 +43,10 @@ Use the applicable project requirements for a different loader reused from
 authorized source. Installing the Pillow pin requires
 Python 3.11 or newer. On Python 3.10, report the interpreter requirement as
 an install blocker. For quantiles, the package is optional for the rest of the
-job and a source build requires a Rust toolchain.
+job and a source build requires a Rust toolchain. Do not install Rust or try
+a source-build fallback automatically. Unless that build is explicitly
+authorized through the shared install workflow, report the quantile blocker
+and continue with the other selected statistics.
 
 Inventory the applicable package versions in the host environment. When an
 install is needed, apply the [shared dependency install workflow](../../nvflare-shared/references/dependency-install.md).

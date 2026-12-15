@@ -15,7 +15,9 @@ Quantiles join only on declared intent because of their extra dependency.
 
 | Local computation (typical forms) | Outcome | Federated form |
 |---|---|---|
-| `len(df)`, `df.count()`, `.size`, `.shape[0]` | supported | `"count": {}` (always included) |
+| `df.count()` / `Series.count()` (non-null counts per feature) | supported | `"count": {}` (always included) |
+| `len(df)`, `df.shape[0]`, `Series.size` (row totals including missing values) | unsupported as a recipe statistic | report verified inspection row totals as metadata; never substitute non-null `count` |
+| `df.size` (rows times columns, including missing cells) | unsupported | report the requested element-total statistic as unsupported; it is neither a row total nor non-null `count` |
 | `.sum()` | supported | `"sum": {}` |
 | `.mean()`, `np.mean` | supported | `"mean": {}` |
 | `.std()`, `np.std` | supported | `"stddev": {}` |
@@ -30,6 +32,11 @@ Quantiles join only on declared intent because of their extra dependency.
 `df.describe()` expands to count, mean, stddev, quantiles (0.25/0.5/0.75),
 and min/max: all map to supported statistics, with min/max honored as
 noise-protected estimates and labeled as such in the report.
+
+The recipe's `count` remains mandatory for privacy filtering even when a
+requested row-total statistic is unsupported. Label row totals and non-null
+feature counts separately; a feature with missing values has a smaller count.
+Sampled or approximate inspection totals are not exact row totals.
 
 If sum and count are both selected, the server derives mean from them even if
 mean is not requested; requesting mean explicitly is still fine.

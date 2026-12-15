@@ -171,6 +171,62 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
     assert client.failure_count("data", "intensity") == 1
 
 
+@pytest.mark.parametrize(
+    ("dtype", "extension", "values", "value_range"),
+    [
+        ("uint8", ".png", [0, 127, 128, 255], (0, 256)),
+        ("uint16", ".png", [0, 32767, 32768, 65535], (0, 65536)),
+        ("uint16", ".tiff", [0, 32767, 32768, 65535], (0, 65536)),
+        ("int32", ".tiff", [-1000, -1, 0, 1000], (-1024, 1024)),
+        ("float32", ".tiff", [0.0, 0.25, 0.5, 0.75], (0, 1)),
+    ],
+)
+def test_fedstats_image_histogram_preserves_scalar_intensities(tmp_path, dtype, extension, values, value_range):
+    import numpy as np
+
+    image = pytest.importorskip("PIL.Image")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve()
+    site = root / "site-1"
+    site.mkdir()
+    path = site / f"image{extension}"
+    pixels = np.array(values, dtype=dtype).reshape(2, 2)
+    image.fromarray(pixels).save(path)
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(root))
+
+    client.initialize(context)
+    np.testing.assert_array_equal(client._read_image(path), pixels)
+    histogram = client.histogram("data", "intensity", 2, *value_range)
+
+    assert client.count("data", "intensity") == 1
+    assert client.failure_count("data", "intensity") == 0
+    assert [bucket.sample_count for bucket in histogram.bins] == [2, 2]
+    assert [(bucket.low_value, bucket.high_value) for bucket in histogram.bins] == [
+        (value_range[0], sum(value_range) / 2),
+        (sum(value_range) / 2, value_range[1]),
+    ]
+
+
+def test_fedstats_color_images_still_use_8bit_grayscale(tmp_path):
+    import numpy as np
+
+    image = pytest.importorskip("PIL.Image")
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    path = tmp_path / "color.png"
+    pixels = np.array([[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [255, 255, 255]]], dtype=np.uint8)
+    image.fromarray(pixels).save(path)
+
+    decoded = module.ImageIntensityStatistics._load_image(path)
+
+    assert decoded.dtype == np.uint8
+    np.testing.assert_array_equal(decoded, [[76, 150], [29, 255]])
+
+
 def test_fedstats_image_client_rejects_incomplete_site_traversal(tmp_path, monkeypatch):
     from nvflare.apis.fl_constant import ReservedKey
     from nvflare.apis.fl_context import FLContext

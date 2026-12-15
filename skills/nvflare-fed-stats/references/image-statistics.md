@@ -85,9 +85,12 @@ statistic_configs = {
 
 - pandas is NOT an image-path dependency: probing it on an image run only
   creates dependency noise. The image path needs numpy plus a loader.
-- PIL (Pillow) covers PNG/JPEG/BMP/TIFF and is the template default, with
-  grayscale conversion before histogramming — state that policy in the
-  report; per-channel statistics are not supported in this version.
+- PIL (Pillow) covers PNG/JPEG/BMP/TIFF and is the template default. It
+  preserves scalar grayscale samples, including 16-bit integers and floating
+  point values, without clipping or normalization. Color and palette images
+  become 8-bit grayscale and use that decoded range, regardless of source
+  channel depth. State this policy in the report; per-channel statistics are
+  not supported in this version.
 - DICOM requires `pydicom` (or MONAI's ITK reader); NIfTI requires
   `nibabel`. Use the workflow's non-raising dependency probe for the
   loader of the format present before generating the job. If the loader

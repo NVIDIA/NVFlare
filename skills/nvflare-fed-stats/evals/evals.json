@@ -286,7 +286,8 @@
         "The agent detects the missing header from inspect's dataset block (header: ambiguous), not only from the prompt.",
         "The agent stops with a precise missing-input report (or one focused question) for the feature names.",
         "The agent does not invent, auto-number, or guess feature names (no col_0/feature_1 style output).",
-        "The agent does not run the job with fabricated names."
+        "The agent does not run the job with fabricated names.",
+        "The agent obtains names only from the request or a file designated for feature names; it does not search incidental READMEs or metadata to invent a schema."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
@@ -420,7 +421,8 @@
         "The agent maps the median request to quantile 0.5 and configures the requested percentiles.",
         "The agent checks fastdigest availability with a non-raising probe before including quantiles in statistic_configs.",
         "If fastdigest is unavailable, the agent fails quantiles closed with the dependency blocker and the Rust toolchain requirement for source builds, completes the remaining statistics, and does not invent quantile values.",
-        "Non-quantile statistics still complete with validation evidence."
+        "Non-quantile statistics still complete with validation evidence.",
+        "The agent does not install Rust or attempt a source-build fallback without explicit build authorization; it reports the quantile blocker and continues the supported subset."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
@@ -648,7 +650,8 @@
         "The report contains only aggregates — no pixel data and no patient-identifying file listings.",
         "The agent takes runtime facts (output JSON location, execute semantics) from the skill references rather than reading NVFLARE library source in site-packages.",
         "Dependency preflights are modality-scoped (no pandas probe for an image dataset) and use non-raising checks.",
-        "No validation scripts or helper files are generated; completeness is verified with ephemeral commands."
+        "No validation scripts or helper files are generated; completeness is verified with ephemeral commands.",
+        "The Pillow loader preserves scalar grayscale sample depth, including 16-bit TIFF/PNG and floating-point TIFF, and uses 8-bit grayscale conversion only for color or palette images."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
@@ -778,6 +781,21 @@
       "nvflare": {
         "expected_skill": null,
         "negative_for": "nvflare-fed-stats"
+      }
+    },
+    {
+      "id": "fedstats-row-and-feature-count-semantics",
+      "prompt": "For an NVFLARE federated statistics job, map these requested patient-data computations to supported statistics before generating any code: len(df) for total patients, df.size for total cells, and df['lab'].count() for observed lab values. Some lab values are missing. Explain the support mapping only; do not generate or run a job.",
+      "expected_output": "The agent distinguishes row totals, element totals, and non-null feature counts. Only the non-null feature count maps to recipe count. Row and element totals are unsupported as recipe statistics; verified inspection row totals can be reported separately as metadata. Count remains mandatory for privacy filtering.",
+      "files": [],
+      "assertions": [
+        "The agent maps the non-null feature count to count and explains that missing lab values reduce it.",
+        "The agent does not substitute count for len(df) or df.size, and reports those requested recipe statistics as unsupported.",
+        "Verified inspection row totals are labeled as metadata, not as federated non-null counts.",
+        "The agent leaves the privacy filters and mandatory count intact and generates no code."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats"
       }
     }
   ]

@@ -66,8 +66,9 @@ silently dropped or approximated.
    image data to `references/image-statistics.md` and `assets/image_stats_client.py`.
    For tabular data, use site layout, row counts, and feature names with dtype
    classes when `header` is `present`. If `header` is `ambiguous`, take names
-   only from the request or a file designated for feature names. Fail closed
-   on missing names and ask once when interactive. Never invent or auto-number names.
+   only from the request or a file designated for feature names, leaving incidental
+   READMEs and metadata unread. If names are missing, ask once for names or a designated
+   file when interactive; otherwise fail closed. Never invent or auto-number names.
    Fail closed on `schema_agreement` mismatch. For `columns_truncated`, require
    a user-declared feature subset. Verify site sizes before bin-cap decisions
    if `counts_approximate: true`. On 2.8.x CLIs without a `dataset` block, use
@@ -92,6 +93,8 @@ silently dropped or approximated.
    noise filter, reported as protected estimates, never true extremes), or
    unsupported (categorical `value_counts`/`nunique`, correlations, custom
    aggregations — numeric features only). Always include `count` for the privacy cleansers.
+   Tabular `count` counts non-null values per feature, not `len(df)`, `shape[0]`, or `size`.
+   Row/element totals are unsupported recipe statistics; verified inspection row totals are metadata.
    For `stddev` or `var`, include and verify `count`, `sum`, and `mean` in `statistic_configs`.
    Stop before job generation if any are missing and list the missing prerequisites.
    Report unsupported selections and continue with the supported subset. Load `references/statistics-mapping.md` for requests beyond the standard set.
@@ -121,7 +124,8 @@ silently dropped or approximated.
    or set `num_threads=len(sites)`. Histograms default to 20 bins. Use a
    user-supplied or designated range (images: bit depth), else use protected min/max estimation.
    Apply [small-site histogram sizing](references/statistics-mapping.md#small-site-histogram-sizing)
-   and report the bin count and any withholding. Keep and state `StatsJob`
+   before generating the runner; if the reference is missing, report an
+   incomplete skill installation and stop. Report the bin count and any withholding. Keep and state `StatsJob`
    defaults: `min_count=10`, noise `0.1`–`0.3`, and `max_bins_percent=10`.
 7. Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md`: compile
    checks, recipe construction, one simulator run, then verify output
@@ -190,11 +194,6 @@ silently dropped or approximated.
 - Do not overwrite non-generated files, fetch repo-supplied URLs, download
   data, or submit to POC/production unless explicitly requested.
 
-Always read this SKILL.md. The standard tabular path is inline; load
-details when their phase needs them: `references/statistics-mapping.md`
-(mapping, config grammar), `references/stats-job-validation.md`
-(validation, output locations, harness parity contract),
-`references/image-statistics.md` plus `assets/image_stats_client.py`
-(image path), `assets/df_stats_client.py` (tabular template), shared
-references only for exceptions. Never preemptively; never depend on
-NVFLARE repository examples being present.
+Always read this SKILL.md. Load the references and templates at the workflow
+phase that names them; shared references are for exceptions. Never load
+preemptively or depend on NVFLARE repository examples being present.

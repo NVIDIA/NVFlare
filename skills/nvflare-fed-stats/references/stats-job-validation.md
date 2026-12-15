@@ -6,6 +6,14 @@ run — output completeness, executed as ephemeral commands with no
 generated files. Parity verification (below) is documented for offline
 harnesses, not performed by the skill.
 
+A rung fails on a nonzero command exit, an exception, or an unmet required
+check, including unexplained missing output. Stop later rungs and report
+the failed check, completed rungs, available aggregate results, and checks
+not run; partial results do not establish full validation. Warnings alone
+are not failures when the required checks pass. Confirmed privacy withholding
+and unreadable-image counts are reportable limitations, provided the output
+passes the completeness checks and explains the omissions.
+
 ## Ladder
 
 1. **Compile checks** — `python -m py_compile` on generated `client.py` and
