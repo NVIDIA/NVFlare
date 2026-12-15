@@ -3011,7 +3011,7 @@ def test_step_sync_global_model_eval_hook_pattern():
                 self._metrics = {"val_loss": total_loss / total} if total else None
             finally:
                 for m, mode in training_modes.items():
-                    m.train(mode)
+                    m.training = mode
                 self.mode_history.append((pl_module.training, pl_module.frozen.training))
 
         def on_fl_before_send(self, trainer, pl_module, fl_model):
@@ -3032,3 +3032,60 @@ def test_step_sync_global_model_eval_hook_pattern():
     assert len(fake.sent) == 2
     assert [m.metrics["val_loss"] for m in fake.sent] == pytest.approx([_expected_loss(0), _expected_loss(1)])
     assert all(m.params is not None for m in fake.sent)
+
+
+def test_step_sync_global_model_eval_restores_shared_frozen_submodule_mode():
+    import nvflare.client as flare
+
+    class SharedFrozenNet(pl.LightningModule):
+        def __init__(self):
+            super().__init__()
+            self.shared_bn = torch.nn.BatchNorm1d(2)
+            self.branch_a = torch.nn.Sequential(torch.nn.Linear(2, 2), self.shared_bn)
+            self.branch_b = torch.nn.Sequential(torch.nn.Linear(2, 2), self.shared_bn)
+
+        def forward(self, x):
+            return self.branch_a(x) + self.branch_b(x)
+
+    class GlobalModelEval(pl.Callback):
+        def __init__(self, loader):
+            self.val_loader = loader
+            self._metrics = None
+
+        def on_fl_model_loaded(self, trainer, pl_module, fl_model):
+            self._metrics = None
+            if trainer.global_rank != 0 or not flare.is_train():
+                return
+            training_modes = {m: m.training for m in pl_module.modules()}
+            pl_module.eval()
+            try:
+                with torch.no_grad():
+                    total_loss, total = 0.0, 0
+                    for x, y in self.val_loader:
+                        loss = torch.nn.functional.cross_entropy(pl_module(x), y, reduction="sum")
+                        total_loss += loss.item()
+                        total += y.size(0)
+                self._metrics = {"val_loss": total_loss / total} if total else None
+            finally:
+                for m, mode in training_modes.items():
+                    m.training = mode
+
+    net = SharedFrozenNet()
+    net.shared_bn.eval()
+    assert net.branch_a.training is True
+    assert net.branch_b.training is True
+    assert net.shared_bn.training is False
+
+    expected_modes = {m: m.training for m in net.modules()}
+    initial_running_mean = net.shared_bn.running_mean.clone()
+
+    eval_cb = GlobalModelEval(_loader(2))
+    trainer = _pl_trainer(max_epochs=1)
+    with patch("nvflare.client.is_train", return_value=True):
+        eval_cb.on_fl_model_loaded(trainer, net, None)
+
+    assert {m: m.training for m in net.modules()} == expected_modes
+    assert net.shared_bn.training is False
+
+    _ = net(torch.randn(4, 2) + 5.0)
+    assert torch.equal(net.shared_bn.running_mean, initial_running_mean)

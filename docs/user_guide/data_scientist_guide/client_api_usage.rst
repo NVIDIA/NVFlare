@@ -240,7 +240,7 @@ can run a full, unsharded evaluation loader with a forward pass free of distribu
                 self._metrics = {"val_loss": total_loss / total} if total else None
             finally:
                 for m, mode in training_modes.items():
-                    m.train(mode)
+                    m.training = mode
 
         def on_fl_before_send(self, trainer, pl_module, fl_model):
             if fl_model is not None and self._metrics is not None:
