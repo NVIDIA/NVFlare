@@ -227,6 +227,16 @@ def test_restore_state_on_fit_end_back_to_back_releases_previous_snapshot():
     cb.on_fit_end(trainer_with_scaler, None)
     first_snapshot_ref = weakref.ref(cb.optimizer_states[0]["state"][0]["exp_avg"])
 
+    released_before_copy = []
+    orig_state_dict = opt.state_dict
+
+    def checked_state_dict():
+        gc.collect()
+        released_before_copy.append(first_snapshot_ref() is None)
+        return orig_state_dict()
+
+    opt.state_dict = checked_state_dict
+
     trainer_without_scaler = SimpleNamespace(
         optimizers=[opt],
         strategy=_FakeStrategy([opt]),
@@ -236,5 +246,6 @@ def test_restore_state_on_fit_end_back_to_back_releases_previous_snapshot():
     cb.on_fit_end(trainer_without_scaler, None)
     gc.collect()
 
+    assert released_before_copy == [True]
     assert first_snapshot_ref() is None
     assert cb.scaler_states == []
