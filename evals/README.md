@@ -33,3 +33,18 @@ selected cases and runtime settings before running. The packaged
 `evals/config.json` declares the sandbox access used by both arms.
 For a model run, replace `--readiness` with `--output /path/to/new-run`,
 using a new directory outside the plugin.
+
+## Reproducing the release benchmark
+
+The repository records SHA-256 hashes for the published benchmark and its
+five-case run in [benchmark-inputs.json](benchmark-inputs.json). The 1.0.3
+inputs came from [the evaluated checkout](https://github.com/NVIDIA/NVFlare/commit/0454bea45138e1293901850f6e52c7f77e1aeda9).
+The package check verifies the benchmark, launch operator, runtime config,
+dataset and every fixture staged for those five cases. It also requires both
+the plugin and baseline arms in the launch operator.
+
+Keep the record with its benchmark. When an evaluated input changes, run the
+revised suite and review the new benchmark and input hashes before replacing
+the record. The NVIDIA signature authenticates the distributed package,
+including the benchmark. NVFlare repository review and CI maintain the
+association with the external evaluation inputs.

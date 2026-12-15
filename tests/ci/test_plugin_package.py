@@ -98,7 +98,22 @@ def evaluation_root(tmp_path):
     for name in ("evals", "skills"):
         shutil.copytree(ci_check.ROOT / name, tmp_path / name)
     shutil.copyfile(ci_check.ROOT / "regression-evals.json", tmp_path / "regression-evals.json")
+    override = "dev_tools/agent/plugin_validation/pytorch-convert-basic-v2.json"
+    (tmp_path / override).parent.mkdir(parents=True)
+    shutil.copyfile(ci_check.ROOT / override, tmp_path / override)
     return tmp_path
+
+
+@pytest.fixture
+def evaluated_files(evaluation_root):
+    files = package_plugin.read_bundle(package_plugin.bundle_path(ci_check.ROOT))
+    benchmark = b"Retained test benchmark\n"
+    files["BENCHMARK.md"] = (benchmark, 0o644)
+    path = evaluation_root / "evals/benchmark-inputs.json"
+    record = json.loads(path.read_bytes())
+    record["benchmark_sha256"] = hashlib.sha256(benchmark).hexdigest()
+    path.write_text(json.dumps(record))
+    return files
 
 
 @pytest.mark.parametrize(
@@ -128,6 +143,56 @@ def test_external_evaluations_require_correct_dataset_binding(evaluation_root, s
         ci_check.validate_evaluation_cases(evaluation_root, files)
 
 
+def test_launch_rejects_missing_baseline_even_before_signing(evaluation_root):
+    path = evaluation_root / "evals/launch-operator.json"
+    operator = json.loads(path.read_bytes())
+    operator["execution"]["variants"] = ["skill"]
+    path.write_text(json.dumps(operator))
+    files = package_plugin.read_bundle(package_plugin.bundle_path(ci_check.ROOT))
+    files.pop("BENCHMARK.md", None)
+    with pytest.raises(ValueError, match="Launch requires skill and baseline arms"):
+        ci_check.validate_evaluation_cases(evaluation_root, files)
+
+
+def test_retained_benchmark_rejects_coordinated_case_edits(evaluation_root, evaluated_files):
+    override = evaluation_root / "dev_tools/agent/plugin_validation/pytorch-convert-basic-v2.json"
+    case = json.loads(override.read_bytes())
+    case["expected_output"] += " Changed after the evaluation."
+    override.write_text(json.dumps(case))
+    for name in ("evals/evals.json", "regression-evals.json"):
+        dataset = evaluation_root / name
+        contents = json.loads(dataset.read_bytes())
+        row = next(row for row in contents["evals"] if row["id"] == case["id"])
+        row["expected_output"] = case["expected_output"]
+        dataset.write_text(json.dumps(contents))
+    with pytest.raises(ValueError, match="Benchmark input differs from release record: evals/evals.json"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
+def test_benchmark_record_must_cover_all_staged_files(evaluation_root, evaluated_files):
+    path = evaluation_root / "evals/benchmark-inputs.json"
+    record = json.loads(path.read_bytes())
+    del record["inputs_sha256"][ci_check.LIGHTNING_EVAL_CHECKPOINT]
+    path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="Benchmark input inventory differs"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
+def test_retained_benchmark_rejects_launch_config_edits_with_both_arms(evaluation_root, evaluated_files):
+    path = evaluation_root / "evals/launch-operator.json"
+    operator = json.loads(path.read_bytes())
+    operator["execution"]["repetitions"] = 2
+    path.write_text(json.dumps(operator))
+    with pytest.raises(ValueError, match="Benchmark input differs from release record: evals/launch-operator.json"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
+def test_benchmark_record_belongs_to_the_retained_report(evaluation_root, evaluated_files):
+    evaluated_files["BENCHMARK.md"] = (b"Different report", 0o644)
+    with pytest.raises(ValueError, match="Benchmark differs from release record"):
+        ci_check.validate_evaluation_cases(evaluation_root, evaluated_files)
+
+
 @pytest.mark.parametrize("name", ["evals.json", "regression-evals.json", "evals/evals.json", "evals/files/input.txt"])
 def test_package_rejects_external_eval_inputs(name):
     files = {"evals/config.json": (b"{}", 0o644), name: (b"{}", 0o644)}
@@ -143,6 +208,16 @@ def test_marketplace_counts_text_bytes_and_allows_images():
     ci_check.validate_marketplace_files(files)
     files["notes.md"] = (data + b"\n", 0o644)
     with pytest.raises(ValueError, match=r"exceeds 256 KiB: notes.md"):
+        ci_check.validate_marketplace_files(files)
+
+
+def test_marketplace_rejects_zip_appended_to_valid_image():
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(image, format="PNG")
+    with zipfile.ZipFile(image, mode="a") as archive:
+        archive.writestr("fixture.txt", "test data")
+    files = {"evals/config.json": (b"{}", 0o644), "logo.png": (image.getvalue(), 0o644)}
+    with pytest.raises(ValueError, match=r"Unsupported marketplace file: logo\.png"):
         ci_check.validate_marketplace_files(files)
 
 

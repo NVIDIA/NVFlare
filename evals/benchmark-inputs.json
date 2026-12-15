@@ -1,0 +1,16 @@
+{
+  "benchmark_sha256": "dbf3c75543815df5fb2acd44188adf69384a516ac5b63a98d8cf9edad062fcb6",
+  "inputs_sha256": {
+    "evals/config.json": "a00ea56447b58342b6872f8ee17301130b2d5bc6506d85da0675e7f26a65d7de",
+    "evals/evals.json": "eb3bdc98f9798e333b47e41268a461ecc618eb81559cb24e1145292b094d52f1",
+    "evals/files/fedstats-image-dicom-dependency/site-1/synthetic.dcm": "7d180968d3c442651848926983aec8211505d2f011d20db0471fcc61628933b1",
+    "evals/files/fedstats-image-dicom-dependency/site-2/synthetic.dcm": "948151c13bcf64502a9228e74839b7c64cd2c7ce1ae7fd51ec1dc379def7f362",
+    "evals/files/fedstats-image-dicom-dependency/site-3/synthetic.dcm": "27009f31c8f7b5f22db5206eb7539f84b5f540f2db1655a4d41ca8af6a425dda",
+    "evals/files/lightning-eval-only/litnet-eval.pt": "77967a8a70e1ca63c6b72b6ea4a71b03ea6d0c1ef1f74be90b30fc148d6cfb0a",
+    "evals/launch-operator.json": "d2ed92b1e2da16c8e8093c0b3e893b11c1d4f6b0b1526b3ca5a4d6769bba9e95",
+    "evals/skills/nvflare-convert-lightning/evals/files/hello-lightning/model.py": "76fc4c179fd17be6a225d4fad335fe83a82df2919a6804efe3c24d3cec2f7f3a",
+    "evals/skills/nvflare-convert-lightning/evals/files/hello-lightning/train.py": "20404520cb7cc8fb259ebe3665609d39709ec382267d1fe788e62a302185f363",
+    "evals/skills/nvflare-convert-pytorch/evals/files/eval-pt/model.py": "8c65e2c6a8ee31477d7e16cffab6b547e7429faed5e77644589550b7f3c89a0e",
+    "evals/skills/nvflare-convert-pytorch/evals/files/eval-pt/train.py": "df85d676609731acbd66be68698c242f06029feb11666e90879cd42835bfd870"
+  }
+}

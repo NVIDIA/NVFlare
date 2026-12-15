@@ -66,6 +66,26 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def validate_benchmark_inputs(root, benchmark, launch):
+    """Check the retained benchmark and its five-case inputs against the repository's release record."""
+    record = json.loads(package_plugin.read_file(root, "evals/benchmark-inputs.json")[0])
+    require(
+        hashlib.sha256(benchmark).hexdigest() == record["benchmark_sha256"], "Benchmark differs from release record"
+    )
+    inputs = {"evals/launch-operator.json", "evals/config.json", "evals/evals.json"}
+    for case in launch:
+        for name in case["files"]:
+            # The native evaluator accepts evals/files and evals/fixtures prefixes; other paths are suite-relative.
+            inputs.add(name if name.startswith(("evals/files/", "evals/fixtures/")) else f"evals/{name}")
+    hashes = record["inputs_sha256"]
+    require(inputs == hashes.keys(), "Benchmark input inventory differs from release record")
+    for name in sorted(inputs):
+        data, _ = package_plugin.read_file(root, name)
+        require(
+            hashlib.sha256(data).hexdigest() == hashes[name], f"Benchmark input differs from release record: {name}"
+        )
+
+
 def validate_evaluation_cases(root, files):
     """Verify both externally selected suites against the shipped member skills and repository fixtures."""
     for suite, dataset in (("launch", "evals.json"), ("regression", "../regression-evals.json")):
@@ -75,6 +95,11 @@ def validate_evaluation_cases(root, files):
             operator.get("schema_version") == 1 and operator.get("target_bindings") == bindings,
             f"Incorrect {suite} evaluation binding",
         )
+        if suite == "launch":
+            variants = operator.get("execution", {}).get("variants")
+            require(
+                variants in (["skill", "baseline"], ["baseline", "skill"]), "Launch requires skill and baseline arms"
+            )
     for fixture, digest in FIXTURE_HASHES.items():
         data, _ = package_plugin.read_file(root, fixture)
         require(hashlib.sha256(data).hexdigest() == digest, f"Unexpected evaluation fixture contents: {fixture}")
@@ -85,7 +110,9 @@ def validate_evaluation_cases(root, files):
         for original in suite["evals"]:
             row = dict(original)
             if skill == "nvflare-convert-pytorch" and row["id"] == "pytorch-convert-basic":
-                revision = json.loads(Path(__file__).with_name("pytorch-convert-basic-v2.json").read_text())
+                revision = json.loads(
+                    package_plugin.read_file(root, "dev_tools/agent/plugin_validation/pytorch-convert-basic-v2.json")[0]
+                )
                 for key in ("id", "files", "prompt", "expected_output"):
                     row[key] = revision[key]
                 row["assertions"] = [*row["assertions"], *revision["assertions"]]
@@ -147,6 +174,8 @@ def validate_evaluation_cases(root, files):
                     package_plugin.read_file(root, f"evals/{fixture}") == files[fixture],
                     f"Launch fixture differs: {fixture}",
                 )
+    if "BENCHMARK.md" in files:
+        validate_benchmark_inputs(root, files["BENCHMARK.md"][0], launch)
     return len(launch)
 
 
@@ -159,6 +188,10 @@ def validate_marketplace_files(files):
         "Only the evaluator configuration belongs under the installable plugin's top-level evaluation paths",
     )
     for name, (data, _) in files.items():
+        require(
+            not data.startswith(b"%PDF-") and not zipfile.is_zipfile(io.BytesIO(data)),
+            f"Unsupported marketplace file: {name}",
+        )
         suffix = Path(name).suffix.lower()
         media_type = mimetypes.guess_type(name)[0] or ""
         if suffix in {".ttf", ".otf", ".ttc", ".woff", ".woff2"}:
@@ -170,10 +203,6 @@ def validate_marketplace_files(files):
             with Image.open(io.BytesIO(data)) as image:
                 image.verify()
         else:
-            require(
-                not data.startswith(b"%PDF-") and not zipfile.is_zipfile(io.BytesIO(data)),
-                f"Unsupported marketplace file: {name}",
-            )
             try:
                 data.decode("utf-8")
             except UnicodeDecodeError as exc:
