@@ -48,6 +48,34 @@ test("links follow GitHub README semantics in both catalog columns", () => {
   assert.equal(resolveResearchUrl(fedmosa).href, external.url);
 });
 
+test("project sections contribute listings in README order", () => {
+  const markdown = `## Reference implementations
+
+${table}| [Local](./local/README.md) | Reference implementation |
+
+| Resource | Description |
+| --- | --- |
+| [Dataset](./data/) | Shared data |
+
+## Agent-assisted workflows
+
+${table}| [Auto-FL](./auto-fl-research/README.md) | Agent-assisted workflow |`;
+  assert.deepEqual(
+    parseResearchCatalog(markdown).map((project) => project.name),
+    ["Local", "Auto-FL"],
+  );
+});
+
+test("a project listed in two sections fails the build", () => {
+  const first = table + "| [Project](./project/README.md) | Description |";
+  const second =
+    table + "| [Same project](/research/project/README.md) | Another section |";
+  assert.throws(
+    () => parseResearchCatalog(first + "\n\n" + second),
+    /Duplicate project/,
+  );
+});
+
 test("unsupported links fail the build in either catalog column", () => {
   for (const row of [
     "| [Project](javascript:alert) | Example |",

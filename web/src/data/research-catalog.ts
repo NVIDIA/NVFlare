@@ -38,13 +38,14 @@ interface TextPart {
 
 export function parseResearchCatalog(markdown: string) {
   const document = unified().use(remarkParse).use(remarkGfm).parse(markdown);
-  const table = document.children.find(
-    (node) =>
-      node.type === "table" &&
-      node.children[0].children.map((cell) => toString(cell)).join("|") ===
-        "Project|Description",
+  const rows = document.children.flatMap((node) =>
+    node.type === "table" &&
+    node.children[0].children.map((cell) => toString(cell)).join("|") ===
+      "Project|Description"
+      ? node.children.slice(1)
+      : [],
   );
-  if (table?.type !== "table" || table.children.length === 1) {
+  if (rows.length === 0) {
     throw new Error(
       "Expected a nonempty Project / Description table in research/README.md",
     );
@@ -69,7 +70,8 @@ export function parseResearchCatalog(markdown: string) {
     });
   }
 
-  return table.children.slice(1).map((row) => {
+  const listedUrls = new Set<string>();
+  return rows.map((row) => {
     const [project, description] = row.children;
     const [link, ...extra] = inlineParts(project.children).filter((part) =>
       part.text.trim(),
@@ -84,6 +86,12 @@ export function parseResearchCatalog(markdown: string) {
         `Expected one project link and a description at research/README.md:${row.position?.start.line}`,
       );
     }
+    if (listedUrls.has(link.href)) {
+      throw new Error(
+        `Duplicate project ${link.href} at research/README.md:${row.position?.start.line}`,
+      );
+    }
+    listedUrls.add(link.href);
     return {
       name: link.text,
       url: link.href,

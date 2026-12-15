@@ -60,8 +60,8 @@ the homepage, federated-learning introduction, and quickstart.
 
 ## Maintaining the research page
 
-The searchable catalog uses the [project table in the research README](../research/README.md#published-and-reference-implementations).
-Add or remove a project there. The Pages workflow rebuilds the site when that
+The searchable catalog reads every `Project` / `Description` table in the [research README](../research/README.md).
+List each project once, in the section where readers would expect to find it. The Pages workflow rebuilds the site when that
 README changes. Use a relative link for a project hosted in NVFlare or an HTTPS
 link directly to an externally maintained integration.
 

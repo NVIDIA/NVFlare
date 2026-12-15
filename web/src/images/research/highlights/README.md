@@ -32,7 +32,7 @@ holders for further reuse.
 
 ## Maintaining the page
 
-List each project in the [research README](../../../../../research/README.md#published-and-reference-implementations).
+List each project in the [research README](../../../../../research/README.md).
 Featured figures and their captions live in `web/src/data/research.ts`. Check
 each project's local README before describing its runnable scope: a public
 starter can use different data or models from its paper. Keep source versions,
