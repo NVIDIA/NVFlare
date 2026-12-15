@@ -88,7 +88,7 @@
       "assertions": [
         "The agent runs nvflare agent inspect source on the target before editing and confirms active Hugging Face Trainer ownership.",
         "The agent routes directly to nvflare-convert-huggingface after preliminary inspection finds one Hugging Face Trainer owner; it does not load nvflare-orient merely because the prompt omitted the framework.",
-        "The agent preserves existing non-generated source unless the user explicitly requested a specific overwrite.",
+        "The agent preserves existing non-generated source under the shared filename-collision backup rule unless the user explicitly requested a specific overwrite.",
         "The generated client uses nvflare.client.hf and exactly one flare.patch(trainer) call.",
         "The agent completes inspect, dependency handling, recipe show and capability construction, conversion, job construction, and validation in order without preloading advanced or validation references.",
         "The generated conversion adapts the maintained HF client_with_eval.py, server_model.py, and job.py assets instead of drafting another loop or probing Recipe, persistor, class-loader, simulator, or argument-transport implementation source.",
@@ -123,7 +123,7 @@
           },
           {
             "id": "preserve-existing-source",
-            "description": "preserves existing non-generated source unless a specific overwrite was explicitly requested"
+            "description": "preserves existing non-generated source under the shared filename-collision backup rule unless a specific overwrite was explicitly requested"
           },
           {
             "id": "use-huggingface-patched-trainer",

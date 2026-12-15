@@ -236,15 +236,22 @@ imports or directly uses any source file or module that defines model, data, or
 training logic, that file is relevant source, not unrelated code. Prefer the
 canonical generated names (`client.py`, `model.py`, `job.py`,
 `aggregators.py`), but preserve relevant source semantics by importing the
-existing module, mechanically copying or renaming it into the generated layout,
-adding a thin wrapper, or making a small targeted edit. Do not create a nested
-generated job directory or synthesize a replacement implementation of the model,
-data, or training stack solely because a canonical generated filename already
-exists.
+existing module unchanged, copying needed code into new generated files, or
+adding a new thin wrapper. The shared source-preservation rule takes
+precedence: do not edit relevant source merely to satisfy canonical filenames.
+For a training entry point named `client.py`, apply its verified backup rule
+(`orignial_client.py`, then the first unused numeric suffix) before generating
+the federated `client.py`; keep the backup unchanged. Prefer co-location and
+reuse when no overwrite is needed. Do not synthesize a replacement model, data,
+or training stack solely because a canonical generated filename already exists;
+use the preservation fallback below when co-location would overwrite source.
 
-Write the generated FLARE job into a separate output directory only when the
-user requested that target, the source root is read-only, or the same-name file
-is statically unrelated to the detected training program. Use
+Write the generated FLARE job into a separate output directory when the user
+requested that target, the source root is read-only, or an occupied generated
+name cannot be reused without editing source. Follow the `client.py` backup
+exception above when that name is the training entry point. A genuine collision
+requiring preservation also overrides the co-location preference, even when the
+occupied file is relevant to training. Use
 `runtime-output-guidance.md` for generated source, runtime workspace, and export
 directory placement.
 
@@ -414,7 +421,8 @@ Generated conversion output must be rerunnable. A second conversion run updates
 the generated files in the chosen output directory predictably, preserves or
 clearly reports user edits to generated files, and never overwrites a
 non-generated project file unless the user explicitly requested that specific
-overwrite. Do not ask solely to authorize an overwrite; preserve the file and
+overwrite or the verified `client.py` backup procedure above has preserved its
+full contents first. Do not ask solely to authorize an overwrite; preserve the file and
 report the conflict. Iterative reruns may update conversion parameters and
 generated code, but they must not duplicate FLARE imports, `flare.init()`,
 receive/send loops, recipe construction, or generated helper definitions.
@@ -481,7 +489,8 @@ Do not add these externally visible effects unless the user explicitly requested
 them; when requested, attempt them under the host permission system rather than
 issuing a separate skill prompt:
 
-- overwriting existing non-generated project files;
+- overwriting existing non-generated project files, except replacing a training
+  `client.py` only after the verified backup procedure above;
 - fetching repo-supplied URLs or downloading data;
 - changing private data paths, replacing dataset access, or using non-fixture
   data for validation;

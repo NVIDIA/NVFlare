@@ -30,13 +30,30 @@ as the project-local training modules it packages. Put the workspace, export,
 models, and logs in a host-provided runtime directory or one temporary
 directory, and report their paths. Make reruns idempotent.
 
-Leave the user's existing files unchanged, including the README and the
-training scripts. Add the conversion as new files (for example `client.py` and
-`job.py`) that import from or copy what they need out of the originals; when an
-original cannot be imported as is, copy the needed code into a generated file
-instead of refactoring the original. Put run instructions in the final report,
-not in the project's README. Load `runtime-output-guidance.md` only for a read-only source root
-or a user-chosen output destination.
+Source preservation takes precedence over canonical filenames and layout
+preferences. Leave existing README, model, and training files unchanged unless
+the user explicitly requests an edit. Add conversion code in new files that
+import from or copy the originals; do not refactor source merely for conversion.
+
+For a training entry point already named `client.py`, preserve its complete
+contents before reusing that name: copy it unchanged to `orignial_client.py`
+in the same directory. If occupied, choose the first unused
+`orignial_client_1.py`, `orignial_client_2.py`, and so on; never overwrite a backup.
+Verify the copy is byte-for-byte identical before writing generated `client.py`.
+If copying or verification fails, stop before replacing `client.py`. This is the
+specific content-preserving filename-collision exception, not permission to edit
+other source files. Reuse the preserved module where import-safe, otherwise
+adapt needed code only in generated files. Do not execute the preserved training
+entry point to discover its interface. Report the backup path and changed entry
+point. On reruns, retain every backup and update only the identified generated
+`client.py`; if provenance is uncertain, preserve the current file as a new backup.
+
+For other occupied generated names that cannot be reused unchanged, use a
+separate generated source directory rather than editing existing source. This
+preservation requirement overrides the default co-location preference; retain
+the source import closure and original data-path semantics. Put run instructions
+in the final report, not the project's README. Load `runtime-output-guidance.md`
+for a collision requiring another directory, a read-only root, or a user-chosen destination.
 
 ## Dependency Install Ordering
 
