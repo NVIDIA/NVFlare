@@ -516,6 +516,39 @@ class TestInTimeAccumulateWeightedAggregator:
         s2.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
         assert agg.accept(s2, fl_ctx) is False
 
+    def test_zero_step_contributor_cannot_resubmit_in_same_round(self):
+        agg = InTimeAccumulateWeightedAggregator(expected_data_kind=DataKind.WEIGHT_DIFF)
+        agg._initialize(agg.aggregation_weights, agg.exclude_vars, agg.expected_data_kind)
+        fl_ctx = FLContext()
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 0)
+
+        zero_reply = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0}
+        ).to_shareable()
+        zero_reply.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        zero_reply.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(zero_reply, fl_ctx) is True
+
+        repeat_nonzero = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([5.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+        ).to_shareable()
+        repeat_nonzero.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        repeat_nonzero.add_cookie(AppConstants.CONTRIBUTION_ROUND, 0)
+        assert agg.accept(repeat_nonzero, fl_ctx) is False
+
+        result = agg.aggregate(fl_ctx)
+        assert from_shareable(result).data == {}
+        assert result.get_header(AppConstants.ALL_ZERO_STEPS, False) is True
+
+        fl_ctx.set_prop(AppConstants.CURRENT_ROUND, 1)
+        next_round = DXO(
+            DataKind.WEIGHT_DIFF, {"w": np.array([5.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 5}
+        ).to_shareable()
+        next_round.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+        next_round.add_cookie(AppConstants.CONTRIBUTION_ROUND, 1)
+        assert agg.accept(next_round, fl_ctx) is True
+        np.testing.assert_allclose(from_shareable(agg.aggregate(fl_ctx)).data["w"], [5.0])
+
     def test_collection_zero_step_preflight_is_atomic(self):
         aggregator = InTimeAccumulateWeightedAggregator(
             expected_data_kind={"weights": DataKind.WEIGHTS, "metrics": DataKind.METRICS}

@@ -214,7 +214,7 @@ data loading, training, and evaluation code:
        )
        flare.send(output_model)
 
-For FedAvg, ``NUM_STEPS_CURRENT_ROUND`` lets the server weight each update by
+For FedAvg and ScatterAndGather, ``NUM_STEPS_CURRENT_ROUND`` lets the server weight each update by
 the amount of local work completed. The maintained Hello PyTorch client records
 this value directly from its local training loop. Report the steps actually
 completed, not a configured limit: leave the key out (or ``None``) when the
