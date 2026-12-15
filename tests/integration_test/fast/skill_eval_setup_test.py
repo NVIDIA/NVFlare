@@ -43,10 +43,10 @@ def _wheel(directory):
     return wheel
 
 
-def _host_python(tmp_path):
+def _host_python(tmp_path, name="host"):
     # The host venv has pip while its base interpreter does not. Delegate the
     # actual venv creation and pip installation to the test interpreter.
-    base = tmp_path / "base-python"
+    base = tmp_path / f"{name}-base-python"
     base.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
@@ -54,7 +54,7 @@ def _host_python(tmp_path):
         "    sys.exit('No module named pip in base interpreter')\n"
         f"os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n"
     )
-    host = tmp_path / "host-bin"
+    host = tmp_path / f"{name}-bin"
     host.mkdir()
     python = host / "python3"
     python.write_text(
@@ -107,6 +107,53 @@ def test_setup_uses_host_pip_and_can_repeat_from_target_venv(tmp_path, profile):
     assert not (home / ".local/bin/nvflare").exists()
 
 
+def _old_pip_python(tmp_path):
+    # pip before 22.3 answers --version but has no --python option.
+    binaries = tmp_path / "old-pip-bin"
+    binaries.mkdir()
+    python = binaries / "python3"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:2] == ['-m', 'pip']:\n"
+        "    if '--python' in args:\n"
+        "        sys.exit('no such option: --python')\n"
+        "    print('pip 22.2.2' if '--version' in args else 'Usage: pip <command> [options]\\n\\nGeneral Options:\\n  -h, --help')\n"
+        "    sys.exit(0)\n"
+        "sys.exit('old pip python must not be used to create the venv')\n"
+    )
+    python.chmod(0o755)
+    return binaries
+
+
+def test_setup_skips_a_host_pip_without_python_option(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    old = _old_pip_python(tmp_path)
+    modern = _host_python(tmp_path, "modern")
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "PATH": f"{old}{os.pathsep}{modern}{os.pathsep}{os.defpath}",
+        "PIP_NO_INDEX": "1",
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PIP_CONFIG_FILE": os.devnull,
+        "PYTHONPATH": "",
+        "PYTHONHOME": "",
+    }
+
+    result = run_owned_process(["bash", str(SETUP), "python", str(_wheel(tmp_path))], env=env, timeout=60)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = run_owned_process(
+        [str(home / ".local/bin/python"), "-c", "import nvflare_eval_probe; assert nvflare_eval_probe.VALUE == 42"],
+        env=env,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_setup_rejects_invalid_source_before_installation(tmp_path):
     env = {**os.environ, "HOME": str(tmp_path), "NVFLARE_EVAL_SOURCE_SHA": "main"}
     result = run_owned_process(["bash", str(SETUP), "sdk"], env=env, timeout=30)
@@ -126,5 +173,5 @@ def test_setup_reports_missing_host_pip_before_creating_venv(tmp_path):
     result = run_owned_process([shutil.which("bash"), str(SETUP), "python"], env=env, timeout=30)
 
     assert result.returncode != 0
-    assert "requires a host python3 with pip on PATH" in result.stderr
+    assert "requires a host python3 with pip 22.3 or newer on PATH" in result.stderr
     assert not (tmp_path / ".nvflare-venv").exists()

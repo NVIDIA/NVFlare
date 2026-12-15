@@ -51,15 +51,18 @@ esac
 venv="$HOME/.nvflare-venv"
 # Keep pip in the host environment: its base interpreter may not have pip.
 # On a repeated setup the target venv can be first on PATH, without pip of its own.
+# The install below uses pip's --python option (pip 22.3 or newer), so skip a pip
+# that runs but lacks it.
 pip_python=""
 while IFS= read -r candidate; do
-    if "$candidate" -m pip --version >/dev/null 2>&1; then
+    pip_help=$("$candidate" -m pip --help 2>/dev/null) || continue
+    if [[ "$pip_help" == *"--python"* ]]; then
         pip_python="$candidate"
         break
     fi
 done < <(type -aP python3)
 if [[ -z "$pip_python" ]]; then
-    printf '%s\n' 'NVFLARE eval setup requires a host python3 with pip on PATH.' >&2
+    printf '%s\n' 'NVFLARE eval setup requires a host python3 with pip 22.3 or newer on PATH.' >&2
     exit 1
 fi
 base_python=$("$pip_python" -c 'import sys; print(sys._base_executable)')
