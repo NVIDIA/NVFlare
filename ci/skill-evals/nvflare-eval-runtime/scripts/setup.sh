@@ -49,10 +49,23 @@ case "$mode" in
 esac
 
 venv="$HOME/.nvflare-venv"
-base_python=$(python3 -c 'import sys; print(sys._base_executable)')
+# Keep pip in the host environment: its base interpreter may not have pip.
+# On a repeated setup the target venv can be first on PATH, without pip of its own.
+pip_python=""
+while IFS= read -r candidate; do
+    if "$candidate" -m pip --version >/dev/null 2>&1; then
+        pip_python="$candidate"
+        break
+    fi
+done < <(type -aP python3)
+if [[ -z "$pip_python" ]]; then
+    printf '%s\n' 'NVFLARE eval setup requires a host python3 with pip on PATH.' >&2
+    exit 1
+fi
+base_python=$("$pip_python" -c 'import sys; print(sys._base_executable)')
 "$base_python" -m venv --without-pip "$venv"
 PIP_INDEX_URL="${NVFLARE_EVAL_PIP_INDEX_URL:-https://pypi.org/simple}" NVFL_BASE_VERSION=2.10.0 \
-    "$base_python" -m pip --python "$venv/bin/python" install --no-input "$@"
+    "$pip_python" -m pip --python "$venv/bin/python" install --no-input "$@"
 
 mkdir -p "$HOME/.local/bin"
 printf '%s\n' '#!/bin/sh' 'exec "$HOME/.nvflare-venv/bin/python" "$@"' > "$HOME/.local/bin/python"

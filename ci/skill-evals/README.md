@@ -2,6 +2,9 @@
 
 The hosted evaluator runs the setup hook in each skill's `evals/config.yml`.
 The hook invokes the shared script under `nvflare-eval-runtime/`.
+The script uses a host `python3` with pip for installation and its base interpreter
+only to create the target virtual environment. Repeated setup skips a target
+environment without pip when selecting the host installer.
 
 For a paired run with public SkillEvaluator 1.4.0, activate the environment
 with SkillEvaluator and PyYAML installed, then run from the checkout:
