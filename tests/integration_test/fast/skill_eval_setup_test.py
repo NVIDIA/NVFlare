@@ -30,122 +30,98 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _wheel(directory):
-    wheel = directory / "nvflare_eval_probe-1.0-py3-none-any.whl"
-    metadata = "nvflare_eval_probe-1.0.dist-info"
+def _wheel(directory, name, version, files, *, entry_points=None):
+    wheel = directory / f"{name}-{version}-py3-none-any.whl"
+    metadata = f"{name}-{version}.dist-info"
     with zipfile.ZipFile(wheel, "w") as archive:
-        archive.writestr("nvflare_eval_probe.py", "VALUE = 42\n")
-        archive.writestr(f"{metadata}/METADATA", "Metadata-Version: 2.1\nName: nvflare-eval-probe\nVersion: 1.0\n")
+        for filename, content in files.items():
+            archive.writestr(filename, content)
+        archive.writestr(f"{metadata}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
         archive.writestr(
             f"{metadata}/WHEEL", "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
         )
         archive.writestr(f"{metadata}/RECORD", "")
+        if entry_points:
+            archive.writestr(f"{metadata}/entry_points.txt", entry_points)
     return wheel
 
 
-def _host_python(tmp_path, name="host"):
-    # The host venv has pip while its base interpreter does not. Delegate the
-    # actual venv creation and pip installation to the test interpreter.
-    base = tmp_path / f"{name}-base-python"
-    base.write_text(
-        f"#!{sys.executable}\n"
-        "import os, sys\n"
-        "if sys.argv[1:3] == ['-m', 'pip']:\n"
-        "    sys.exit('No module named pip in base interpreter')\n"
-        f"os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n"
-    )
-    host = tmp_path / f"{name}-bin"
-    host.mkdir()
-    python = host / "python3"
-    python.write_text(
-        f"#!{sys.executable}\n"
-        "import os, sys\n"
-        "if sys.argv[1:2] == ['-c'] and 'sys._base_executable' in sys.argv[2]:\n"
-        f"    print({str(base)!r})\n"
-        "else:\n"
-        f"    os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n"
-    )
-    base.chmod(0o755)
-    python.chmod(0o755)
-    return host
-
-
-@pytest.mark.parametrize("profile", [".profile", ".bash_profile", ".bash_login"])
-def test_setup_uses_host_pip_and_can_repeat_from_target_venv(tmp_path, profile):
-    home = tmp_path / "home"
-    home.mkdir()
-    (home / profile).touch()
-    host = _host_python(tmp_path)
-    wheel = _wheel(tmp_path)
-    env = {
-        **os.environ,
+def _offline_environment(home):
+    return {
         "HOME": str(home),
-        "PATH": f"{host}{os.pathsep}{os.defpath}",
+        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.defpath}",
         "PIP_NO_INDEX": "1",
         "PIP_DISABLE_PIP_VERSION_CHECK": "1",
         "PIP_CONFIG_FILE": os.devnull,
-        "PYTHONPATH": "",
-        "PYTHONHOME": "",
     }
+
+
+@pytest.mark.parametrize("profile", [".profile", ".bash_profile", ".bash_login"])
+def test_python_setup_installs_into_venv_and_updates_profile_once(tmp_path, profile):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / profile).touch()
+    wheel = _wheel(tmp_path, "nvflare_eval_probe", "1.0", {"nvflare_eval_probe.py": "VALUE = 42\n"})
+    env = _offline_environment(home)
     command = ["bash", str(SETUP), "python", str(wheel)]
-    target = home / ".nvflare-venv/bin"
-    for _ in range(2):
-        result = run_owned_process(command, env=env, timeout=60)
-        assert result.returncode == 0, result.stdout + result.stderr
-        result = run_owned_process(
-            [str(home / ".local/bin/python"), "-c", "import nvflare_eval_probe; assert nvflare_eval_probe.VALUE == 42"],
-            env=env,
-            timeout=30,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-        # The created venv has no pip. Its python3 must be skipped on reruns.
-        result = run_owned_process([str(target / "python"), "-m", "pip", "--version"], env=env, timeout=30)
-        assert result.returncode != 0
-        env["PATH"] = f"{target}{os.pathsep}{host}{os.pathsep}{os.defpath}"
+    result = run_owned_process(command, env=env, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    result = run_owned_process(
+        [
+            "bash",
+            "-ec",
+            'source "$1"; shift; test "$(command -v python3)" = "$HOME/.nvflare-venv/bin/python3"; exec "$@"',
+            "retry-setup",
+            str(home / profile),
+            *command,
+        ],
+        env=env,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    result = run_owned_process(
+        [str(home / ".local/bin/python"), "-c", "import nvflare_eval_probe; assert nvflare_eval_probe.VALUE == 42"],
+        env=env,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
     path_line = 'export PATH="$HOME/.nvflare-venv/bin:$PATH"'
     assert (home / profile).read_text().splitlines().count(path_line) == 1
     assert not (home / ".local/bin/nvflare").exists()
 
 
-def _old_pip_python(tmp_path):
-    # pip before 22.3 answers --version but has no --python option.
-    binaries = tmp_path / "old-pip-bin"
-    binaries.mkdir()
-    python = binaries / "python3"
-    python.write_text(
-        f"#!{sys.executable}\n"
-        "import sys\n"
-        "args = sys.argv[1:]\n"
-        "if args[:2] == ['-m', 'pip']:\n"
-        "    if '--python' in args:\n"
-        "        sys.exit('no such option: --python')\n"
-        "    print('pip 22.2.2' if '--version' in args else 'Usage: pip <command> [options]\\n\\nGeneral Options:\\n  -h, --help')\n"
-        "    sys.exit(0)\n"
-        "sys.exit('old pip python must not be used to create the venv')\n"
-    )
-    python.chmod(0o755)
-    return binaries
-
-
-def test_setup_skips_a_host_pip_without_python_option(tmp_path):
+def test_sdk_setup_installs_supplied_url_and_runs_version_check(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    old = _old_pip_python(tmp_path)
-    modern = _host_python(tmp_path, "modern")
+    sdk = _wheel(
+        tmp_path,
+        "nvflare",
+        "1.0",
+        {"nvflare_eval_cli.py": "def main():\n    print('NVFLARE test SDK 1.0')\n"},
+        entry_points="[console_scripts]\nnvflare = nvflare_eval_cli:main\n",
+    )
+    _wheel(tmp_path, "numpy", "2.4.6", {})
+    extra = _wheel(tmp_path, "nvflare_eval_probe", "1.0", {"nvflare_eval_probe.py": "VALUE = 42\n"})
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    python_on_path = binaries / "python3"
+    python_on_path.write_text("#!/bin/sh\nexit 97\n")
+    python_on_path.chmod(0o755)
     env = {
-        **os.environ,
-        "HOME": str(home),
-        "PATH": f"{old}{os.pathsep}{modern}{os.pathsep}{os.defpath}",
-        "PIP_NO_INDEX": "1",
-        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
-        "PIP_CONFIG_FILE": os.devnull,
-        "PYTHONPATH": "",
-        "PYTHONHOME": "",
+        **_offline_environment(home),
+        "PATH": f"{binaries}{os.pathsep}{os.defpath}",
+        "NVFLARE_EVAL_HOST_PYTHON": sys.executable,
+        "NVFLARE_EVAL_SDK_URL": sdk.as_uri(),
+        "PIP_FIND_LINKS": tmp_path.as_uri(),
     }
 
-    result = run_owned_process(["bash", str(SETUP), "python", str(_wheel(tmp_path))], env=env, timeout=60)
+    result = run_owned_process(["bash", str(SETUP), "sdk", str(extra)], env=env, timeout=60)
 
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "NVFLARE test SDK 1.0" in result.stdout.splitlines()
+    assert (home / ".local/bin/nvflare").resolve() == home / ".nvflare-venv/bin/nvflare"
     result = run_owned_process(
         [str(home / ".local/bin/python"), "-c", "import nvflare_eval_probe; assert nvflare_eval_probe.VALUE == 42"],
         env=env,
@@ -154,24 +130,9 @@ def test_setup_skips_a_host_pip_without_python_option(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_setup_rejects_invalid_source_before_installation(tmp_path):
-    env = {**os.environ, "HOME": str(tmp_path), "NVFLARE_EVAL_SOURCE_SHA": "main"}
-    result = run_owned_process(["bash", str(SETUP), "sdk"], env=env, timeout=30)
-    assert result.returncode != 0
-    assert "full Git commit SHA" in result.stderr
-    assert not (tmp_path / ".nvflare-venv").exists()
-
-
-def test_setup_reports_missing_host_pip_before_creating_venv(tmp_path):
-    binaries = tmp_path / "bin"
-    binaries.mkdir()
-    python = binaries / "python3"
-    python.write_text("#!/bin/sh\nexit 1\n")
-    python.chmod(0o755)
-    env = {**os.environ, "HOME": str(tmp_path), "PATH": str(binaries)}
-
-    result = run_owned_process([shutil.which("bash"), str(SETUP), "python"], env=env, timeout=30)
+def test_sdk_setup_requires_a_configured_url(tmp_path):
+    result = run_owned_process(["bash", str(SETUP), "sdk"], env=_offline_environment(tmp_path), timeout=30)
 
     assert result.returncode != 0
-    assert "requires a host python3 with pip 22.3 or newer on PATH" in result.stderr
+    assert "Set NVFLARE_EVAL_SDK_URL" in result.stderr
     assert not (tmp_path / ".nvflare-venv").exists()

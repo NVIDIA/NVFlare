@@ -63,7 +63,7 @@ def prepare_local_skill(source: Path, staging_dir: Path) -> Path:
     runtime = environment / "nvflare-eval"
     runtime.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name(COMPANION) / "scripts/setup.sh", runtime / "setup.sh")
-    docker_env = [f"HOME={EVAL_HOME}"]
+    docker_env = [f"HOME={EVAL_HOME}", "NVFLARE_EVAL_HOST_PYTHON=/usr/local/bin/python3"]
     if command[2] == "sdk":
         source_sha = (
             os.environ.get("NVFLARE_EVAL_SOURCE_SHA")
@@ -71,7 +71,7 @@ def prepare_local_skill(source: Path, staging_dir: Path) -> Path:
         )
         if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
             raise ValueError("NVFLARE SDK source must be a full Git commit SHA")
-        docker_env.append(f"NVFLARE_EVAL_SOURCE_SHA={source_sha}")
+        docker_env.append(f"NVFLARE_EVAL_SDK_URL=https://github.com/NVIDIA/NVFlare/archive/{source_sha}.tar.gz")
     docker_command = ["env", *docker_env, "bash", "/tmp/nvflare-eval-setup.sh", *command[2:]]
     (environment / "Dockerfile").write_text(
         "FROM python:3.12-slim\n"

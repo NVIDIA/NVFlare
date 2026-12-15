@@ -2,10 +2,14 @@
 
 The hosted evaluator runs the setup hook in each skill's `evals/config.yml`.
 The hook invokes the shared script under `nvflare-eval-runtime/`.
-The script uses a host `python3` with pip 22.3 or newer (for pip's `--python` option) for
-installation and its base interpreter only to create the target virtual environment.
-Setup picks the first `python3` on `PATH` whose pip supports that option, so it skips a
-target environment without pip on a repeated setup and an older pip ahead of a newer one.
+The same script can run directly with Bash. In `sdk` mode, supply an SDK archive
+URL through `NVFLARE_EVAL_SDK_URL`. In `python` mode, pass the packages to install
+as arguments. Both modes use PyPI by default and accept
+`NVFLARE_EVAL_PIP_INDEX_URL` to override it.
+The script uses `NVFLARE_EVAL_HOST_PYTHON` when supplied. Otherwise, it resolves
+the first `python3` on `PATH` outside its own virtual environment. It uses that
+interpreter to create the environment and install into it with pip's
+`--python` option (pip 22.3 and later).
 
 For a paired run with public SkillEvaluator 1.4.0, activate the environment
 with SkillEvaluator and PyYAML installed, then run from the checkout:

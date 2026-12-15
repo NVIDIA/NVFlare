@@ -5,9 +5,8 @@ schema_version: 1
 
 harbor:
   runtime_env:
-    NVFLARE_EVAL_SOURCE_SHA: '${UPSTREAM_SOURCE_BRANCH_SHA:-}'
-    NVFLARE_EVAL_SDK_MIRROR_BASE_URL: '${NVCARPS_NVFLARE_SDK_MIRROR_BASE_URL:-}'
-    NVFLARE_EVAL_PIP_INDEX_URL: '${NVCARPS_NVFLARE_PIP_INDEX_URL:-}'
+    NVFLARE_EVAL_SDK_URL: '${NVCARPS_NVFLARE_SDK_URL:-https://github.com/NVIDIA/NVFlare/archive/ae578223e0a3b75a560005fccfa0eb12530b728c.tar.gz}'
+    NVFLARE_EVAL_PIP_INDEX_URL: '${NVCARPS_NVFLARE_PIP_INDEX_URL:-https://pypi.org/simple}'
   pre_agent_setup:
     - bash /workspace/skills/nvflare-eval-runtime/scripts/setup.sh sdk
 
