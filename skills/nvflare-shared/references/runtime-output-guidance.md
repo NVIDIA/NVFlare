@@ -29,7 +29,9 @@ in-place rewrite. The training `client.py` collision is the specific exception:
 apply `conversion-common.md`'s verified unchanged backup procedure before
 generating the federated entry point. Use `original_client.py`, or the first
 unused `original_client_1.py`, `original_client_2.py`, and so on. Retain backups
-on reruns; never replace one.
+on reruns; never replace one. Backups are reference-only: keep them out of
+generated imports, execution paths, and all federated job packages. Adapt needed
+training code into generated files under the shared preservation rule.
 
 An existing relevant source module can be reused unchanged; its filename alone
 does not require replacement. Preserve and reuse source by import, mechanical

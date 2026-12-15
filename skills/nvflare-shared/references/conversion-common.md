@@ -42,9 +42,14 @@ in the same directory. If occupied, choose the first unused
 Verify the copy is byte-for-byte identical before writing generated `client.py`.
 If copying or verification fails, stop before replacing `client.py`. This is the
 specific content-preserving filename-collision exception, not permission to edit
-other source files. Reuse the preserved module where import-safe, otherwise
-adapt needed code only in generated files. Do not execute the preserved training
-entry point to discover its interface. Report the backup path and changed entry
+other source files. The backup is reference-only: never import or execute it,
+launch it as a training script, or include it in a federated job package. Adapt
+needed training functions into generated `client.py` or a new generated helper;
+reuse other unchanged source modules only when they do not depend on the backup.
+Keep every `original_client*.py` backup out of the generated import closure and
+explicit server/client file additions; inspect these paths before execution.
+Verify that the selected materialized job contains no backup in any server or
+client app before accepting validation. Report the backup path and changed entry
 point. On reruns, retain every backup and update only the identified generated
 `client.py`; if provenance is uncertain, preserve the current file as a new backup.
 
