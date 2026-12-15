@@ -21,12 +21,15 @@ from nvflare.tool.package_checker.utils import check_socket_server_running
 
 
 @pytest.mark.parametrize("verify_hostname", [True, False])
-def test_socket_preflight_uses_site_hostname_policy(tmp_path, verify_hostname):
+@pytest.mark.parametrize("extension", ["json", "yml"])
+def test_socket_preflight_uses_site_hostname_policy(tmp_path, verify_hostname, extension):
+    if extension == "yml":
+        pytest.importorskip("omegaconf")
     startup = tmp_path / "startup"
     startup.mkdir()
     local = tmp_path / "local"
     local.mkdir()
-    (local / "comm_config.json").write_text(json.dumps({"tls_verify_hostname": verify_hostname}))
+    (local / f"comm_config.{extension}").write_text(json.dumps({"tls_verify_hostname": verify_hostname}))
     with (
         patch("nvflare.tool.package_checker.utils.get_ssl_context") as ssl_context,
         patch("nvflare.tool.package_checker.utils.socket.create_connection"),

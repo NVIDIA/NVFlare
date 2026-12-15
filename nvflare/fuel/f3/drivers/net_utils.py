@@ -130,13 +130,13 @@ def hostname_verification_enabled(default=False, params: Optional[dict] = None, 
     """
     global _hostname_check_off_logged
     # imported here: comm_config imports this module
-    from nvflare.fuel.f3.comm_config import CommConfigurator
+    from nvflare.fuel.f3.comm_config import CommConfigurator, parse_tls_verify_hostname
 
     policy_key = DriverParams.TLS_VERIFY_HOSTNAME.value
     if params is not None and policy_key in params:
         # A kit-specific None preserves the driver default without consulting another site.
         configured = params[policy_key]
-        enabled = default if configured is None else configured
+        enabled = default if configured is None else parse_tls_verify_hostname(configured)
     else:
         enabled = CommConfigurator().get_tls_verify_hostname(default=default)
     if enabled or required:
