@@ -41,6 +41,8 @@ jobs:
           python3 -m pip install --no-cache-dir --no-deps "flwr>=1.16,<1.26"
       - name: Run unit test
         run: ./runtest.sh
+      - name: Run TLS hostname integration tests
+        run: python3 -m pytest -q -rs tests/integration_test/fast/tls_hostname_verification_test.py
       - name: Run W&B endpoint policy with SDK 0.31
         if: ${{ matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.12' }}
         run: |
