@@ -7,9 +7,20 @@ harbor:
   runtime_env:
     NVFLARE_EVAL_PIP_INDEX_URL: '${NVCARPS_NVFLARE_PIP_INDEX_URL:-}'
   pre_agent_setup:
-    - bash /workspace/skills/nvflare-eval-runtime/scripts/setup.sh python PyYAML
-
-skill_workspace:
-  mode: group
-  include:
-    - ../../ci/skill-evals/nvflare-eval-runtime
+    - |-
+      venv="$HOME/.nvflare-venv"
+      python3 -m venv --without-pip "$venv"
+      PIP_INDEX_URL="${NVFLARE_EVAL_PIP_INDEX_URL:-https://pypi.org/simple}" python3 -m pip \
+        --python "$venv/bin/python" install --no-input PyYAML
+      mkdir -p "$HOME/.local/bin"
+      printf '%s\n' '#!/bin/sh' 'exec "$HOME/.nvflare-venv/bin/python" "$@"' > "$HOME/.local/bin/python"
+      chmod +x "$HOME/.local/bin/python"
+      # Bash login shells can reset the container PATH before loading the user's profile.
+      profile="$HOME/.profile"
+      if [ -f "$HOME/.bash_profile" ]; then
+        profile="$HOME/.bash_profile"
+      elif [ -f "$HOME/.bash_login" ]; then
+        profile="$HOME/.bash_login"
+      fi
+      path_line='export PATH="$HOME/.nvflare-venv/bin:$PATH"'
+      grep -qxF "$path_line" "$profile" 2>/dev/null || printf '\n%s\n' "$path_line" >> "$profile"
