@@ -78,9 +78,12 @@ Use the standard FLARE source layout:
 `client.py`, `model.py`, `job.py`, and the optional `aggregators.py`, data-setup,
 and requirements files. Avoid ad hoc entry-point names such as `fl_train.py`
 unless the user explicitly requests that naming. Follow
-`../../nvflare-shared/references/conversion-common.md` for source and runtime locations; load
-`../../nvflare-shared/references/runtime-output-guidance.md` only for a read-only
-source root or a user-chosen output destination.
+`../../nvflare-shared/references/conversion-common.md` for source and runtime locations.
+Load `../../nvflare-shared/references/runtime-output-guidance.md` for the triggers in
+`conversion-common.md`. If an unrelated `job.py` already exists, leave it untouched
+and use a separate generated directory. Verify that imports and data paths still
+resolve from the new location.
+
 During job construction, add generated or project-local modules referenced
 by server-side `class_path` config to the server app with
 `recipe.add_server_file(...)` or an equivalent server-targeted API before any
@@ -169,10 +172,8 @@ loads the global model, evaluates that received model, handles evaluation-only
 tasks, trains, and sends the canonical model payload, source-backed metric, and
 the completed optimizer-step count for FedAvg weighting.
 
-The round `FLModel.metrics` is this pre-training evaluation of the received
-global model, not a post-training metric — see
-`../../nvflare-shared/references/metrics-and-artifact-reporting.md`
-("Received-Model Metric Ownership").
+The round `FLModel.metrics` reports this pre-training evaluation of the received
+global model. Keep post-training metrics separate.
 
 When the task is evaluation-only or cross-site evaluation, use
 `flare.is_evaluate()` to send `flare.FLModel(metrics=...)` without local
@@ -194,9 +195,8 @@ it.
   data into generated artifacts.
 - For checkpoints, preserve user checkpoint semantics and document what is
   federated versus site-local.
-- For metrics, send scalar summaries in the `metrics` field. Use
-  `../../nvflare-shared/references/metrics-and-artifact-reporting.md` for generic final metrics,
-  round metrics, model artifact paths, and missing-evidence reporting.
+- For metrics, send scalar summaries in the `metrics` field. Follow the
+  converter's reporting step for final and round metrics and model artifact paths.
 
 ## Job Pattern Reference
 

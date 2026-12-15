@@ -155,11 +155,11 @@ Load only the reference matching an encountered case:
   including FedEval; use `nvflare recipe list` only when the recipe is not already determined.
 - `../nvflare-shared/references/dependency-install.md` when an applicable
   dependency is missing.
-- `../nvflare-shared/references/runtime-output-guidance.md` for a read-only
-  source root or user-chosen output destination.
+- `../nvflare-shared/references/runtime-output-guidance.md` for the triggers in
+  `conversion-common.md`, including filename collisions requiring a separate directory.
 - `references/lightning-ddp-and-tracking.md` when inspection finds its trigger.
-- `../nvflare-shared/references/metrics-and-artifact-reporting.md` when normal
-  metric artifacts are absent or inconsistent.
+- `../nvflare-shared/references/metrics-and-artifact-reporting.md` only when
+  expected metric artifacts are missing or inconsistent.
 ## Requirements
 
 - Must integrate through `flare.patch(trainer)` and let the patched trainer own

@@ -1,10 +1,8 @@
 # Lightning Job Validation Notes
 
 Use `../../nvflare-shared/references/validation-evidence.md` for generic validation status,
-commands, blockers, and evidence reporting. Use
-`../../nvflare-shared/references/metrics-and-artifact-reporting.md` for final metrics, round
-metrics, model artifact paths, and missing-evidence reporting. This file only
-covers Lightning-specific validation checks.
+commands, blockers, and evidence reporting. Follow the Lightning skill's
+Non-standard Cases guidance for missing or inconsistent metric artifacts.
 
 ## Validate In Order
 
@@ -15,7 +13,7 @@ covers Lightning-specific validation checks.
 2. Before a full run, select exactly one final validation target:
    - For local or first-run simulation without an export claim, run only
      `python job.py` and follow
-     `../../nvflare-shared/references/runtime-output-guidance.md` for workspace
+     `../../nvflare-shared/references/conversion-common.md` for workspace
      location.
    - For a requested exported/deployable artifact, run the recipe's public
      export command, inspect the export per
@@ -29,9 +27,8 @@ covers Lightning-specific validation checks.
    `../../nvflare-shared/references/pytorch-family-recipe-selection.md` and
    `../../nvflare-shared/references/conversion-workflow.md` rather than
    generating an HE job.
-3. Run the selected target to completion per the shared contract
-   (`../../nvflare-shared/references/conversion-workflow.md` hard-stop and
-   `../../nvflare-shared/references/validation-evidence.md` evidence contract).
+3. Run the selected target to completion under the time budget and terminal
+   evidence rules in `../../nvflare-shared/references/validation-evidence.md`.
    Never run the other target after success. After failure, diagnose, apply a
    scoped fix, and rerun the same target; change targets only when evidence shows
    that the original target does not represent the requested artifact: cite the

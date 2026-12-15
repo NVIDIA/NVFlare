@@ -147,15 +147,14 @@ Use `run_script()` only during the validation phase after loading `references/hu
   Do not invent `compute_metrics`, label mappings, averaging denominators, or
   metric direction.
 - Must follow the Best-Model Metric policy in
-  `../nvflare-shared/references/pytorch-family-recipe-construction.md`; the
-  Hugging Face delta is only how the delivered key is named and produced. Must
-  preserve source metric names when practical: if the generated
-  `trainer.evaluate()` emits `accuracy`, set `key_metric="accuracy"`; if Trainer
-  emits a prefixed key such as `eval_accuracy`, set the server to that exact key
-  and report the source-to-server mapping. For lower-is-better selection, use
-  the delivered metric key with `key_metric_mode="min"` when the recipe exposes
-  that option, and use a negated companion only when the option is unavailable.
-  When selection is not requested, use `key_metric=""` to disable the recipe default.
+  `../nvflare-shared/references/pytorch-family-recipe-construction.md`.
+  When selection is not requested, use the selected recipe's documented disable value.
+  Omit `key_metric` when the recipe does not expose it.
+  Always preserve source metric names when practical. For requested selection,
+  use the exact key delivered by `trainer.evaluate()`, such as `accuracy` or
+  `eval_accuracy`, and report the source-to-server mapping. For lower-is-better
+  selection, use `key_metric_mode="min"` when the recipe exposes that option.
+  Use a negated companion only when the option is unavailable.
 - Must preserve PEFT configuration exactly and verify adapter key compatibility
   between the server model and patched Trainer. Do not infer LoRA target
   modules, silently switch adapter/full-model scope, or solve key mismatches

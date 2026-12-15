@@ -115,7 +115,7 @@ distribution; handle conversion later as a separate request.
 8. Report the recipe, changed files, validation status, metrics, and exact
    artifact paths. Load
    `../nvflare-shared/references/metrics-and-artifact-reporting.md` only when
-   normal metric artifacts are absent or inconsistent.
+   expected metric artifacts are missing or inconsistent.
 
 ## Requirements
 
@@ -177,10 +177,9 @@ their phase needs them. Load other detailed references only for exceptions:
   every `recipe show`;
 - `../nvflare-shared/references/dependency-install.md` only when an install is
   needed;
-- `../nvflare-shared/references/runtime-output-guidance.md` only for read-only
-  source roots or user-chosen output destinations;
-- `../nvflare-shared/references/metrics-and-artifact-reporting.md` only when
-  metrics are absent or inconsistent;
+- `../nvflare-shared/references/runtime-output-guidance.md` for the triggers in
+  `conversion-common.md`, including filename collisions requiring a separate directory;
+- `../nvflare-shared/references/metrics-and-artifact-reporting.md` only as directed in step 8;
 - `../nvflare-shared/references/validation-evidence.md` before validation, and
   `../nvflare-shared/references/pytorch-model-exchange.md` only for PyTorch-family exchange;
 - `references/pytorch-client-api-conversion.md` for Client API conversion, and

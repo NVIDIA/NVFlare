@@ -25,9 +25,9 @@ Use this path for Lightning conversion:
 HE is not supported at steps 4–5: follow the HE-not-supported rule in
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md`.
 
-Follow the Source Of Truth Boundary and the generated-entry rule in
-`../../nvflare-shared/references/conversion-workflow.md`: `client.py` is an
-FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
+Follow the Source Of Truth Boundary in
+`../../nvflare-shared/references/conversion-common.md`. Generate `client.py` as an
+FL-only Client API entry point. Keep standalone training separate.
 
 ## Conversion Pattern
 
@@ -230,7 +230,7 @@ new structure.
 
 Follow the training-policy distinction in
 `../../nvflare-shared/references/pytorch-model-exchange.md` and the site split guidance in
-`../../nvflare-shared/references/conversion-workflow.md`. Lightning-specific implication:
+`../../nvflare-shared/references/site-data-and-paths.md`. Lightning-specific implication:
 label/site-derived values that affect `training_step`, `LightningDataModule`
 sampling, or validation/test decision logic remain local to each site partition
 unless the user explicitly requests one global training policy. Do not move
@@ -302,10 +302,10 @@ by the actual client parser before claiming correct per-site delivery.
 
 ## Model Construction Consistency
 
-Follow the shared model-config and construction-consistency rule in
-`../../nvflare-shared/references/conversion-workflow.md` ("Recipe Model Config"):
-same class and constructor args on server and client, explicit config whenever
-reconstruction needs a constructor value, and derive-or-ask/fail-closed for it.
+Follow Model Constructor Serialization in
+`../../nvflare-shared/references/conversion-common.md`. Use the same class and
+constructor args on server and client. Supply explicit config whenever reconstruction
+needs a constructor value. Derive that value from source, ask, or fail closed.
 
 Lightning-specific delta: the exchanged unit is the whole `LightningModule`
 managed by the patched trainer, so construct the identical `LightningModule` on
@@ -316,14 +316,13 @@ key).
 
 ## Source Layout
 
-Use the canonical FLARE source layout defined in
-`../../nvflare-shared/references/conversion-workflow.md` ("Generated Job Layout").
+Follow Generated Source And Runtime Output in
+`../../nvflare-shared/references/conversion-common.md`, including its triggers
+for loading `../../nvflare-shared/references/runtime-output-guidance.md`.
 Lightning-specific delta: `client.py` patches the trainer as the model-exchange
 path, and `model.py` holds the `LightningModule` (and `LightningDataModule`)
 definition when a new file is needed. Avoid ad hoc names such as `fl_train.py`
-unless the user requests them, and use
-`../../nvflare-shared/references/runtime-output-guidance.md` for runtime
-workspaces, exported job directories, and validation output locations.
+unless the user requests them.
 
 If the Lightning entry point imports a model module or source file — whatever
 its filename, for example `model.py`, `simple_model.py`, or a module loaded
@@ -337,7 +336,7 @@ module rather than re-authoring it.
 
 ## Recipe Reuse
 
-Lightning reuses the PyTorch recipe family. Follow
+Lightning reuses the PyTorch recipe family. When recipe discovery is needed, follow
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md` for recipe
 discovery, the algorithm guide, catalog-based selection rules, and the
 HE-not-supported rule — the same catalog and rules apply to Lightning, including
@@ -355,5 +354,5 @@ conversion scope — follow the HE-not-supported rule in
 unsupported, route to provisioning/deployment, ask or fail closed; do not
 generate an HE job). Do not replace this with ad
 hoc SDK-internal APIs based on local source or docstring inspection. Follow
-`../../nvflare-shared/references/conversion-workflow.md` for export and
+`../../nvflare-shared/references/conversion-common.md` for export and
 command-line behavior.

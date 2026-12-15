@@ -255,6 +255,7 @@ def test_pytorch_family_construction_owns_best_model_metric_policy():
     assert "Only when a resolved recipe lacks a direction parameter" in normalized_construction
     assert "do not fail closed merely because loss is the only available metric" in normalized_construction
     assert "Resolve model selection to exactly one state" in normalized_construction
+    assert "Do not pass `key_metric` when the recipe does not expose it" in normalized_construction
     assert 'FedAvg uses `key_metric=""`' in normalized_construction
     assert "`swarm-pt` uses `key_metric=None` and rejects an empty string" in normalized_construction
     assert "server app for FedAvg, client apps for `swarm-pt`" in normalized_construction
@@ -302,10 +303,8 @@ def test_pytorch_family_construction_owns_best_model_metric_policy():
         # No skill may carve itself out of the negate-the-loss rule.
         assert "no safe conversion-owned negation hook" not in consumer_text
 
-    for generic_consumer in (skill_text, recipe_text, client_text, validation_text):
+    for generic_consumer in (skill_text, recipe_text, client_text, validation_text, hf_skill_text):
         assert 'key_metric=""' not in generic_consumer
-    assert 'key_metric=""' in hf_skill_text
-    assert 'key_metric=""' in hf_conversion_text
 
 
 def test_pytorch_model_exchange_owns_plain_pytorch_send_pattern():
@@ -563,6 +562,9 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     assert "Do not enumerate reference directories or preload validation" in normalized_skill
     assert "do not load the broad `conversion-workflow.md` for these standard concerns" in normalized_common
     assert "Do not reconstruct that focused contract from this broad workflow reference" in normalized_workflow
+    split_policy = conversion_text.split("## Local Data And Loss Policy", 1)[1].split("\n## ", 1)[0]
+    assert "../../nvflare-shared/references/site-data-and-paths.md" in split_policy
+    assert "conversion-workflow.md" not in split_policy
     assert len(site_data_text) < len(workflow_text)
 
     assert "without exploratory NVFLARE imports" in recipe_selection
@@ -602,6 +604,15 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
         "no-unused-download-dependency-probe",
         "no-recipe-lifecycle-probes",
     } <= prohibited_ids
+
+
+def test_pytorch_output_guidance_includes_filename_collisions():
+    skills = Path(__file__).resolve().parents[4] / "skills"
+    common = (skills / "nvflare-shared/references/conversion-common.md").read_text(encoding="utf-8")
+    assert "for a collision requiring another directory" in common
+    for path in ("SKILL.md", "references/pytorch-client-api-conversion.md"):
+        text = (skills / "nvflare-convert-pytorch" / path).read_text(encoding="utf-8")
+        assert "runtime-output-guidance.md` for the triggers in `conversion-common.md`" in " ".join(text.split())
 
 
 def test_data_location_invariants_stay_on_the_always_loaded_path():
@@ -1129,6 +1140,10 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "Do not first run an unconditional full-state equality assertion" in normalized_hf_validation
     assert "`<metric-name> = <numeric-value> (<source>)`" in metrics_text
     assert "Naming the metric without its numeric value" in " ".join(metrics_text.split())
+    assert (
+        "When validation produces metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`"
+        in normalized_hf_skill[reporting_start:]
+    )
     assert "report each observed primary scalar with its metric name, numeric value" in " ".join(hf_skill.split())
     assert {"cache-aware-authorized-model-resolution", "numeric-primary-metric-reporting"} <= mandatory_ids
     assert {
@@ -1252,8 +1267,11 @@ def test_huggingface_train_only_model_selection_contract_is_explicit():
     assert "**Disabled:**" in construction_text
     assert "**Metric:**" in construction_text
     assert "**Recipe default:**" in construction_text
-    assert 'use `key_metric=""`' in skill_text
-    assert '`evaluate_before_train=False` and `key_metric=""`' in conversion_text
+    assert "use the selected recipe's documented disable value" in skill_text
+    assert "`evaluate_before_train=False`" in conversion_text
+    assert 'For FedAvg, pass `key_metric=""`' in conversion_text
+    assert "For `swarm-pt`, pass `key_metric=None`" in conversion_text
+    assert "Omit `key_metric` when the recipe does not expose it" in conversion_text
     assert 'key_metric: str = ""' in job_text
     assert 'default=""' in job_text
     assert "disabled means no active model selector" in validation_text
@@ -1750,6 +1768,14 @@ def test_pytorch_family_validation_and_custom_aggregation_metric_contracts():
         "missing expected metrics artifact is a validation failure only if the selected job is expected to emit metrics"
     )
     assert expected_metrics_artifact_rule in normalized_validation
+    assert "follow the converter's reporting step" in normalized_validation
+    assert "skip missing-artifact recovery" in normalized_validation
+    for framework in ("pytorch", "lightning"):
+        skill = repo_root / "skills" / f"nvflare-convert-{framework}" / "SKILL.md"
+        text = " ".join(skill.read_text(encoding="utf-8").split())
+        assert (
+            "metrics-and-artifact-reporting.md` only when expected metric artifacts are missing or inconsistent" in text
+        )
 
     eval_root = repo_root / "skills"
     for skill_name, case_id in {

@@ -118,5 +118,5 @@ request, and the skill must not ask solely to enable an external effect.
   replacement for a standalone tracking server. State this limitation rather
   than promising parity with a dedicated tracking backend.
 
-Follow `../../nvflare-shared/references/metrics-and-artifact-reporting.md` for reporting metric
-and artifact paths and for missing-evidence reporting.
+Report metrics and artifact paths per the Lightning skill's reporting step.
+Use its Non-standard Cases guidance for missing or inconsistent metric artifacts.

@@ -24,7 +24,7 @@ Load the smaller shared references when the task reaches that phase:
 - `runtime-output-guidance.md` before choosing generated source, export, or
   runtime workspace locations;
 - `validation-evidence.md` before validation and final conversion acceptance;
-- `metrics-and-artifact-reporting.md` before final metric or artifact reporting.
+- `metrics-and-artifact-reporting.md` only when the converter's reporting step calls for it.
 
 ## Natural Request Parsing
 
@@ -518,7 +518,7 @@ runtime-start commands from a conversion skill.
 
 ## Reporting
 
-Follow `validation-evidence.md` and `metrics-and-artifact-reporting.md`. If
+Follow `validation-evidence.md` and the converter's reporting step. If
 `python job.py` cannot run, the conversion may still be saved as a draft, but
 report it as unvalidated and name the concrete blocker.
 

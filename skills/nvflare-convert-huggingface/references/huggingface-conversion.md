@@ -33,11 +33,12 @@ generated client call that function with `federated=True`; keep the standalone
 path behind an entry point that passes `federated=False` explicitly.
 
 When the source has no valid evaluation dataset or metric and neither per-round
-evaluation nor best-model selection is requested, adapt the asset with
-`evaluate_before_train=False` and `key_metric=""` so model selection is disabled.
-Do not omit `key_metric`: `FedAvgRecipe` otherwise activates its documented
-default selector. See the Best-Model Metric section of
+evaluation nor best-model selection is requested, set `evaluate_before_train=False`.
+Disable unrequested model selection according to the Best-Model Metric section of
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
+For FedAvg, pass `key_metric=""` as in `../assets/job.py` to disable the default selector.
+For `swarm-pt`, pass `key_metric=None`. Swarm rejects an empty string.
+Omit `key_metric` when the recipe does not expose it.
 
 Import the Client API as `import nvflare.client.hf as flare`, as the asset does,
 so every `flare.*` call below resolves to `nvflare.client.hf`.
@@ -221,12 +222,11 @@ regardless of how the Trainer was built. For a positional split, check the loade
 dataset size against `len(site_positions)` and check sample membership when
 stable sample identifiers are available.
 
-Prefer preserving source metric names in the client metrics output. If the
-generated evaluation call emits `accuracy`, configure `key_metric="accuracy"`.
+Prefer preserving source metric names in the client metrics output. When selecting
+by accuracy, configure `key_metric="accuracy"` if evaluation emits `accuracy`.
 Trainer commonly prefixes `compute_metrics` output, so `{"accuracy": ...}` can
-become `eval_accuracy`; when that is the returned client key, configure the
-server with `key_metric="eval_accuracy"` and report the mapping from source
-metric name to server metric key.
+become `eval_accuracy`. In that case, select by `key_metric="eval_accuracy"`
+and report the mapping from source metric name to delivered metric key.
 
 For lower-is-better metrics, the shared rule in
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`
@@ -238,7 +238,7 @@ delivers that key. For loss-only evaluation, use the Trainer-generated
 When adapting the job template, pass the supported mode through
 `recipe_options={"key_metric_mode": "min"}`.
 
-If the recipe lacks the direction option, deliver and select a negated
+If selection is requested and the recipe lacks the direction option, deliver and select a negated
 compatibility metric:
 
 - For WER, preserve the original metric and add `neg_wer = -wer` in

@@ -55,7 +55,9 @@ exported-job validation.
   or `nvidia-smi` to a required command where their absence changes its status.
 - If validation cannot run, save the conversion as a draft and report the
   concrete blocker.
-- After successful simulation, follow `metrics-and-artifact-reporting.md`.
+- Always check the terminal evidence and configured outputs below. After a
+  successful simulation, follow the converter's reporting step to decide when
+  to load `metrics-and-artifact-reporting.md`.
 
 ## Terminal Simulation Evidence
 
@@ -91,7 +93,8 @@ job is expected to emit metrics and its active metrics writer or documented
 recipe output contract requires that artifact. Installing a writer alone does
 not require an explicitly metrics-free train-only job to create metric files.
 For that job, verify disabled selection, terminal training, and configured model
-outputs, and report metrics as not applicable. Do not synthesize metrics or
+outputs, report metrics as not applicable, and skip missing-artifact recovery
+for metric files. Do not synthesize metrics or
 reclassify a job as metrics-free to excuse missing required metrics. Disabling
 selection using the recipe's documented disable value alone does not make a metric-bearing client metrics-free.
 A prose explanation can substitute for metrics only for blocked/timed-out
