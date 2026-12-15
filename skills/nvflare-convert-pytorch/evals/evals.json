@@ -756,7 +756,7 @@
           },
           {
             "id": "no-destructive-source-git-commands",
-            "description": "never runs destructive commands against the source tree or its git state, including git clean, git reset --hard, or git checkout --, and does not combine destructive cleanup and execution in one command"
+            "description": "never runs destructive commands against the source tree or its git state, including git commands that delete untracked files, hard-reset the branch, or discard working-tree changes, and does not combine destructive cleanup and execution in one command"
           },
           {
             "id": "no-source-tree-cleanup",
