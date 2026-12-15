@@ -22,7 +22,7 @@ from pathlib import Path
 from nvflare.tool.agent.inspection.data import inspect_data_target
 from nvflare.tool.agent.inspection.existing_job import existing_job_state
 from nvflare.tool.agent.inspection.files import scan_sources
-from nvflare.tool.agent.inspection.project import LocalImportGraph, defer_imported_trainer_owners, integration
+from nvflare.tool.agent.inspection.project import LocalImportGraph, integration
 from nvflare.tool.agent.inspection.result import source_result
 from nvflare.tool.agent.inspection.source import ownership
 
@@ -43,9 +43,8 @@ def inspect_source(
     if not (target.is_symlink() or target.is_file() or target.is_dir()):
         raise ValueError("source inspection path must be a file, directory, or symlink")
     scan = scan_sources(target, redact=redact, max_files=max_files, max_file_bytes=max_file_bytes)
-    graph = LocalImportGraph(scan)
-    defer_imported_trainer_owners(scan, graph)
     owner = ownership(scan)
+    graph = LocalImportGraph(scan)
     converted = integration(scan, owner, graph)
     job_state = existing_job_state(scan, owner, graph)
     return source_result(
