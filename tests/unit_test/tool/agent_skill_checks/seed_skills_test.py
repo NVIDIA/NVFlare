@@ -81,6 +81,8 @@ def test_diagnose_job_catalog_pins_recovery_categories():
     assert "Do not infer or override the category" in skill_text
     assert "copy the `Recovery Category` value from that same row exactly" in normalized_catalog
     assert "set `matched_pattern` to `UNKNOWN` and `recovery_category` to `UNKNOWN`" in normalized_catalog
+    assert rows["UNKNOWN"]["Recovery Category"] == "`UNKNOWN`"
+    assert "one bounded log excerpt or named metrics artifact" in rows["UNKNOWN"]["Next Action"]
 
     round_timeout = rows["ROUND_TIMEOUT"]
     assert round_timeout["Recovery Category"] == "`ENVIRONMENT_FAILURE`"

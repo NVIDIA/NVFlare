@@ -54,9 +54,8 @@ Use bounded CLI evidence. Prefer JSON envelopes for agent-readable output:
 
 ```bash
 nvflare job meta <job_id> --format json
-nvflare job logs <job_id> --site all --tail 200 --format json
+nvflare job logs <job_id> --site all --tail 200 --max-bytes 1048576 --format json
 nvflare job stats <job_id> --site all --format json
-nvflare job download <job_id> -o <download-dir> --format json
 nvflare system status --format json
 nvflare system resources --format json
 ```
@@ -64,20 +63,45 @@ nvflare system resources --format json
 When the user supplies a startup kit or registered kit ID, add the matching
 `--startup-kit <path>` or `--kit-id <id>` option to each command that needs
 server access. When logs are large or the failure window is known, prefer
-`--since <timestamp>` or `--max-bytes <bytes>` in addition to or instead of
-`--tail`.
+`--since <timestamp>` as an additional filter. It does not replace a line or
+byte cap. Keep the site list scoped to the affected sites when known.
+These CLI caps bound returned text, not the underlying server-side fetch or
+transfer. If the user requires a transfer or memory cap, request an
+operator-provided bounded excerpt instead of claiming the CLI enforces one.
 
-For terminal POC/production jobs, use the JSON response from
-`nvflare job download` as the source of truth for downloaded artifacts. Inspect
+### Artifact collection and read limits
+
+`nvflare job download` is a full-result transfer with no size cap; even
+`--outputs-only` can include a large model and falls back to a full download
+for failed jobs. Do not call either automatically during diagnosis. Use an
+existing download or ask for the named metrics files or a bounded excerpt.
+Run `nvflare job download <job_id> -o <download-dir> --format json` only when
+the user explicitly requested the full download and supplied its destination;
+describe that transfer as unbounded, not as bounded log collection.
+
+For an existing or explicitly requested download, use its JSON response as
+the source of truth for artifact paths. Inspect
 `data.artifacts.global_model`, `data.artifacts.metrics_summary`, and
 `data.artifacts.round_metrics` when present, and report `data.missing_artifacts`
 when metrics or model artifacts are unavailable. Do not infer production
 artifact paths from simulation workspace conventions.
 
+For both runtime modes, inspect artifact sizes before reading contents. Read
+at most 1 MiB per metrics artifact; for `round_metrics.jsonl`, use at most the
+last 200 lines within that byte budget. If a JSON summary exceeds the budget,
+report it as unavailable and request a smaller summary rather than parsing
+truncated JSON. Report truncation for a bounded JSONL excerpt. Only report
+model presence/path; do not load checkpoint or tensor contents for diagnosis.
+
 ## Evidence Quality
 
 Track whether each evidence source is complete, partial, unavailable, or
 permission-denied. Treat these as findings:
+
+Before interpreting evidence, verify that each log command or file read has
+a finite line/byte cap and record its source and bounds. If the capability
+does not support the required bounds, mark evidence partial or unavailable
+and request a bounded excerpt. Do not turn missing evidence into a cause.
 
 - `PARTIAL_LOG_VISIBILITY`: one or more expected site logs are missing,
   permission-denied, unavailable, or not streamed to the server.
