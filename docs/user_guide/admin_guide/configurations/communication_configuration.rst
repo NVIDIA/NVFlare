@@ -391,6 +391,13 @@ streaming chunks are large, so disabling Nagle does not increase small-packet lo
 restore the previous behavior. This setting only affects the tcp/stcp drivers; the gRPC and asyncio-based drivers already
 disable Nagle by default.
 
+tls_verify_hostname
+-------------------
+
+Whether a TLS client checks that the server certificate is valid for the host it connects to. When omitted,
+gRPC and asynchronous gRPC check the host name, while TCP and HTTP verify the certificate chain without checking the host name.
+Set to ``true`` once the listener certificates carry the names this site uses. See :ref:`Communication Security <communication_security>`.
+
 ``"heartbeat_interval": 30``
 
 This parameter needs to be changed if the network closes idle connection too aggressively.

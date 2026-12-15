@@ -131,6 +131,54 @@ The admin client will connect to 127.0.0.1.
 
 For this configuration to work, the IT Administrator of the FL Server must ensure that the specified addresses are actually accessible.
 
+Wildcard Host Names
+~~~~~~~~~~~~~~~~~~~
+
+An entry of `host_names` can be a wildcard such as `*.cluster.example.com`. Use it when the name a peer connects to is not known at provisioning time, for example a node that a scheduler picks.
+
+.. code-block:: yaml
+
+      host_names: [server.example.com, "*.cluster.example.com"]
+
+* The wildcard must be the whole first label, followed by a domain of two or more labels. `*.example.com` is accepted; `*.com`, `a.*.example.com` and `node*.example.com` are rejected.
+* A wildcard covers exactly one label: `node1.cluster.example.com` matches `*.cluster.example.com`, while `cluster.example.com` and `a.b.cluster.example.com` do not. It never covers an IP address.
+* Wildcards are accepted in `host_names` only. `default_host` and `connect_to` must be actual addresses.
+* Configure wildcard names through CLI provisioning with ``nvflare provision``. Dashboard provisioning accepts plain host names and IP addresses.
+
+Host Name Verification
+----------------------
+
+A TLS client validates the server certificate chain against its trusted CA certificates. gRPC uses the project CA, or `custom_ca_cert` when configured for one-way TLS. TCP and HTTP load the same CA and also use the system trust store. The site setting `tls_verify_hostname` in `comm_config.json` controls whether the client also checks the listener's expected name:
+
+.. code-block:: json
+
+    {
+      "tls_verify_hostname": true
+    }
+
+* Omitted: gRPC and asynchronous gRPC verify the host name. TCP and HTTP leave the host name check off. These are the defaults from earlier releases.
+* `false`: the driver skips the host name check while still verifying the certificate chain against trusted roots. gRPC connections that use `custom_ca_cert` still verify the host name.
+* `true`: every driver checks the expected host name. TCP and HTTP check the host the site dials. For gRPC,
+  runtime and preflight use the same order: `grpc.ssl_target_name_override` in `grpc.options`, then
+  `grpc.default_authority` in `grpc.options`, then the host the site dials. Setting `grpc.default_authority`
+  for HTTP/2 routing can therefore also change the name that TLS verifies. For a proxy or alias, set
+  `grpc.ssl_target_name_override` to choose the certificate name explicitly. The server certificate must cover
+  that name through `default_host` or a `host_names` entry.
+
+Set `tls_verify_hostname` to `true` at sites using one-way TLS so the client verifies both the issuer and the listener's name. Provision and deploy certificates with the required names before turning the check on. Reprovisioning after changing the server's `host_names` reissues the server certificate under the existing project CA.
+
+Include internal listener names as well. Kubernetes deployments with internal mTLS commonly dial the server using the Kubernetes Service name. Add `nvflare-server`, or the configured `server_service_name`, to the server's `host_names` before provisioning when those connections verify host names.
+
+A CA given as `custom_ca_cert` may also issue certificates outside the project, as a public CA does. The host name is then the only thing that tells the proxy's certificate from any other certificate of that CA:
+
+* The gRPC drivers always check the host name on a connection that uses `custom_ca_cert`, whatever this setting is, as in earlier releases.
+* The TCP and HTTP drivers check it only when this setting is `true`. Set it at a site that uses `custom_ca_cert` with those drivers.
+
+gRPC always checks the server certificate against a name. While the check is off, a gRPC driver that finds a certificate of the project CA not valid for the host checks it against a name the certificate carries instead:
+
+* The channel then sends the selected name as its TLS server name and HTTP/2 authority. For a certificate with only wildcard names, gRPC uses a concrete name such as `host.cluster.example.com` for `*.cluster.example.com`. A proxy or load balancer that routes on either must recognize the selected name. A ``grpc.default_authority`` channel option is not used for such a connection.
+* To see whether the certificate is valid for the host, the driver opens a TLS connection to the server before each connection, and a second one when it is not valid. This probe is used when a site explicitly turns off the host name check. If a one-way TLS probe cannot be made, the driver checks the host name as usual.
+
 Connection Security and secure_train Flag
 -----------------------------------------
 
