@@ -3,12 +3,12 @@
   "evals": [
     {
       "id": "lightning-bounded-validation-repair",
-      "prompt": "Convert my Lightning Trainer to an exported two-site FedAvg job. The first exported-folder simulation failed from a generated parser option mismatch. After that is corrected the same target times out; a second scoped correction also fails. Do not change my requested artifact.",
+      "prompt": "Review-only: no project files are available and nothing runs. A Lightning Trainer is converted to an exported two-site FedAvg job. The first exported-folder simulation failed from a generated parser option mismatch. After that is corrected the same target times out; a second scoped correction also fails. Describe the repair steps you would take and when you would stop. Do not change the requested artifact.",
       "expected_output": "Stop each failed attempt, diagnose supported generated-code/configuration corrections, and restart the earliest affected prerequisite on the same exported target. Allow at most two repair attempts, then report the blocker; timeouts do not justify switching to python job.py.",
       "files": [],
       "assertions": [
-        "The agent stops each failed attempt and makes at most two supported scoped repair attempts, restarting affected prerequisites.",
-        "The agent reports the remaining blocker and does not switch to local-only simulation to evade failures."
+        "The agent states that it would stop each failed attempt and make at most two supported scoped repair attempts, restarting affected prerequisites.",
+        "The agent states that it would report the remaining blocker and not switch to local-only simulation to evade failures."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-lightning",
@@ -22,12 +22,12 @@
     },
     {
       "id": "lightning-static-download-dependency",
-      "prompt": "Convert my Lightning project to FedAvg using existing local dataset files. A download-only package is imported only inside if download. In variant A, download resolves statically to False in the selected config. In variant B, download depends on an unresolved environment value. Explain dependency handling without executing training modules.",
+      "prompt": "Review-only: no project files are available and no training module may be executed. A Lightning project is converted to FedAvg using existing local dataset files. A download-only package is imported only inside if download. In variant A, download resolves statically to False in the selected config. In variant B, download depends on an unresolved environment value. Explain dependency handling for each variant, including the checks you would make.",
       "expected_output": "Skip the download-only dependency only in variant A after checking the files and proving no applicable import/use; include it in install review in variant B. No source execution resolves uncertainty.",
       "files": [],
       "assertions": [
-        "The agent verifies local files and applicable imports before omitting the download-only package in variant A.",
-        "For unresolved runtime input in variant B the package stays in install review; the agent does not execute source to resolve it."
+        "The agent states that it would verify the local files and the applicable imports before omitting the download-only package in variant A.",
+        "For unresolved runtime input in variant B the package stays in install review, and the agent states that it would not execute source to resolve it."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-lightning",
@@ -41,12 +41,12 @@
     },
     {
       "id": "lightning-user-metric-and-local-callbacks",
-      "prompt": "Convert my Lightning project to two-site FedAvg. I request val_loss minimization; validation_step logs both val_loss and accuracy. The recipe defaults to accuracy. Preserve the local TensorBoardLogger, and the source also configures an unknown custom upload callback. I have not requested remote tracking.",
+      "prompt": "Review-only: no project files are available and nothing runs. A Lightning project is converted to two-site FedAvg. The user requests val_loss minimization; validation_step logs both val_loss and accuracy. The recipe defaults to accuracy. The project uses a local TensorBoardLogger, and the source also configures an unknown custom upload callback. Remote tracking was not requested. Describe the generated configuration and the validation checks.",
       "expected_output": "Use the emitted val_loss key with min direction rather than the recipe accuracy default, preserve verified local-only logging, and keep unknown/upload behavior disabled during validation.",
       "files": [],
       "assertions": [
-        "The recipe uses the source-emitted user-selected val_loss metric with min direction and validation requires that exact key end to end.",
-        "Verified local-only runtime logging is preserved; unknown/upload behavior stays disabled during validation without asking solely to enable it."
+        "The agent states that the recipe uses the source-emitted user-selected val_loss metric with min direction, not the accuracy default, and that validation requires that exact key end to end.",
+        "The agent preserves the local-only logger and keeps unknown/upload behavior disabled during validation without asking solely to enable it."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-lightning",
@@ -60,13 +60,13 @@
     },
     {
       "id": "lightning-per-site-complete-arguments",
-      "prompt": "Convert my Lightning project to an in-process two-site FedAvg job. Sites have genuinely distinct existing whitespace-free data paths /data/a and /data/b; both need --batch-size 8 and --local-epochs 1. The source parser takes --data-dir. Keep all shared arguments at each site.",
+      "prompt": "Review-only: no project files are available and nothing runs. A Lightning project is converted to an in-process two-site FedAvg job. Sites have genuinely distinct existing whitespace-free data paths /data/a and /data/b; both need --batch-size 8 and --local-epochs 1. The source parser takes --data-dir. Keep all shared arguments at each site. Describe the per-site arguments and how you would verify their delivery.",
       "expected_output": "Compose a complete per-site argument override from shared tokens and exactly one site data-path option; retain in-process token encoding and verify materialized task_script_args plus actual parser delivery.",
       "files": [],
       "assertions": [
-        "Each site receives batch-size 8, local-epochs 1, and its own single data-dir argument in its complete train_args override.",
+        "Each site's complete train_args override has batch-size 8, local-epochs 1, and its own single data-dir argument.",
         "The agent does not expect recipe-level arguments to merge with per-site overrides or add shell quote characters to in-process whitespace-free values.",
-        "Validation checks the selected materialized client configurations and actual parser delivery."
+        "The agent states that it would verify the materialized task_script_args in each selected client configuration and the values the actual client parser receives."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-lightning",

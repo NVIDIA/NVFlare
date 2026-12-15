@@ -147,6 +147,35 @@ def test_diagnose_job_uses_one_post_load_scope_check():
     assert "do not download artifacts for a healthy, successfully completed job" in normalized_skill
 
 
+def test_lightning_source_less_cases_are_review_only_and_metric_choice_is_conditional():
+    import json
+
+    repo_root = Path(__file__).resolve().parents[4]
+    skill_root = repo_root / "skills" / "nvflare-convert-lightning"
+    cases = {
+        case["id"]: case
+        for case in json.loads(skill_root.joinpath("evals/evals.json").read_text(encoding="utf-8"))["evals"]
+    }
+    # Cases that stage no project cannot require inspection, execution or materialized-config evidence.
+    for case_id in (
+        "lightning-bounded-validation-repair",
+        "lightning-static-download-dependency",
+        "lightning-user-metric-and-local-callbacks",
+        "lightning-per-site-complete-arguments",
+    ):
+        case = cases[case_id]
+        assert case["files"] == []
+        assert case["prompt"].startswith("Review-only: no project files are available")
+        # Statements about proposed checks, not evidence that only an executed project could supply.
+        assert not any(a.startswith(("The agent verifies", "Validation checks")) for a in case["assertions"])
+
+    guide = " ".join(skill_root.joinpath("references/lightning-conversion.md").read_text(encoding="utf-8").split())
+    # One key and direction are required only when the job selects a model by metric.
+    assert "When the request or the recipe needs one selection metric" in guide
+    assert "When model selection is disabled (an empty `key_metric`), report every source-emitted metric" in guide
+    assert "Multiple plausible metrics require clarification." not in guide
+
+
 def _failure_pattern_rows(catalog_text):
     rows = {}
     headers = []

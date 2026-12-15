@@ -164,7 +164,10 @@ metric only when the source validation can emit it; otherwise ask for the
 missing semantics and wait, or report a blocker when unattended. With no user
 choice, preserve the source selection key and direction if present, or use an
 unambiguous source `self.log(...)` validation metric with established direction.
-Multiple plausible metrics require clarification. A recipe's default key is
+When the request or the recipe needs one selection metric (best-model
+selection or a metric stop condition), multiple plausible metrics require
+clarification. When model selection is disabled (an empty `key_metric`), report
+every source-emitted metric and do not ask for one. A recipe's default key is
 usable only when the source actually emits that exact key with the intended
 meaning; it never overrides user intent. For Cyclic, report source local metrics
 separately without inventing a server selection key.
