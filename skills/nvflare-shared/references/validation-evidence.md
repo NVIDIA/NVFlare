@@ -60,17 +60,18 @@ exported-job validation.
 ## Terminal Simulation Evidence
 
 Run the final simulation with `run_in_background: false`; never finalize with an
-active simulation. This framework-neutral rule applies to every converter that
-loads this reference. The final validation must finish in the same step before
-you report success.
+active simulation except for the explicit Timeout Handoff Exception below. This
+framework-neutral rule applies to every converter that loads this reference.
+The final validation must finish in the same step before you report success.
 
 Prefer foreground execution for the final run. Do not depend on a background
 task notifying you after your final answer: in a non-interactive run the task
 ends with your final message, so a backgrounded run can be killed before it
 finishes and before metrics are written. If you do background a run, you must
 poll for the terminal artifact within the same turn, record the exit code, and
-confirm completion before reporting success — never finalize on a still-running
-or "will be notified" basis.
+confirm completion before reporting success — never report success on a
+still-running or "will be notified" basis. A final timeout handoff is permitted
+only under the exception below; it is not a pending-status or success report.
 
 Required success evidence is process exit code 0, terminal FL evidence such as
 the server log reaching a Finished state, and the selected job's configured
@@ -98,7 +99,8 @@ runs, explicitly metrics-free jobs, or metric-bearing workflows whose
 selected public recipe exposes only non-artifact metric evidence; in the last
 case cite the recipe and the exact native evidence used. Progress messages,
 scheduled wakeups, "standing by"/"I'll wait" statements, and active processes
-are not completion evidence and are not valid final answers.
+are not completion evidence or valid pending-status final answers. The explicit
+timeout handoff below is the sole exception for reporting an active/unknown process.
 
 Do not pipe the final validation command through `tail`, `grep`, or another
 command that can hide the simulator or `python job.py` exit status. Redirect the
@@ -130,12 +132,19 @@ supported command timeout/cancellation mechanism to enforce the budget. Do not
 silently reset or extend it because progress logs appear; an explicitly
 requested extension must be recorded.
 
+### Timeout Handoff Exception
+
 At expiry, stop waiting for success, use the supported cancellation mechanism
 for the owned validation command, and preserve its logs/artifacts. Report it as
 blocked or timed out with elapsed time, the recorded limit, current process
 status, and log/artifact evidence. If cancellation cannot be confirmed, explicitly
 report that the process remains active or its status is unknown; do not claim it
-stopped. Do not start a duplicate run or describe a timed-out/still-running
+stopped. This blocked/timed-out handoff may be the final response even when the
+process remains active or its status is unknown, overriding the ordinary rule
+against finalizing with an active simulation. It requires the recorded budget
+to have expired and the supported cancellation attempt/status to be reported;
+it never permits a success claim or an early pending-status final response.
+Do not start a duplicate run or describe a timed-out/still-running
 simulation as done. A later authorized repair attempt records a fresh budget
 under the consuming skill's recovery rules.
 

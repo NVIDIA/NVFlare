@@ -97,7 +97,7 @@ distribution; handle conversion later as a separate request.
    For the standard case — the user explicitly requests FedAvg and inspection
    identifies Lightning — run `nvflare recipe show fedavg-pt --format json`
    directly. For `fedavg-pt`, import `FedAvgRecipe` in `job.py` from
-   `nvflare.app_opt.pt.recipes.fedavg`. Use FedEval for evaluation-only.
+   `nvflare.app_opt.pt.recipes.fedavg`. For evaluation-only, run `nvflare recipe show fedeval-pt --format json` directly.
    After every `recipe show`, derive capabilities from the construction reference.
    Follow its documented path without exploratory NVFLARE imports, `inspect`,
    `hasattr`, constant discovery, SDK source/docstring reads, or lifecycle probes.
@@ -151,8 +151,8 @@ Load only the reference matching an encountered case:
   non-standard rerun, authorization, or missing-semantics case; it no longer
   holds the data-location or partitioning contracts.
 - `../nvflare-shared/references/pytorch-family-recipe-selection.md` for an
-  ambiguous or non-FedAvg algorithm; use its catalog for FedAvg, FedOpt, FedProx,
-  SCAFFOLD, Cyclic, Swarm, or FedEval, and reserve `nvflare recipe list` for these cases.
+  unresolved recipe choice or non-FedAvg recipe semantics. Use `recipe show` directly for a known public recipe key,
+  including FedEval; use `nvflare recipe list` only when the recipe is not already determined.
 - `../nvflare-shared/references/dependency-install.md` when an applicable
   dependency is missing.
 - `../nvflare-shared/references/runtime-output-guidance.md` for a read-only

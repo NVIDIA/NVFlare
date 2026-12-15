@@ -451,7 +451,10 @@ Load `validation-evidence.md` for the complete local-validation path, command se
 
 This is a hard rule for every conversion skill, framework-agnostic. If the host
 denies execution or an install fails, report the conversion as an unvalidated
-draft with that real failure as the blocker rather than looping on it.
+draft with that real failure as the blocker rather than looping on it. The
+explicit Timeout Handoff Exception in `validation-evidence.md` permits a final
+blocked/timed-out report after budget expiry even when cancellation cannot be
+confirmed; the completion requirements below otherwise remain in force.
 
 - Run the final local validation command in the **foreground** and let it run to
   completion in the same step. For exported-job validation, that command is the
@@ -467,8 +470,8 @@ draft with that real failure as the blocker rather than looping on it.
   before it finishes and before any metrics are written.
 - Do not rely on being notified after your final response. If tooling forces
   background execution or you must use it for a non-final probe, you are
-  responsible for polling for the terminal artifact within the same turn and
-  confirming completion before you finalize; in a non-interactive run there is
+  responsible for polling within the recorded budget and confirming completion
+  before reporting success, or using the explicit timeout handoff at expiry; in a non-interactive run there is
   no later turn in which a notification can arrive.
 - Apply the wall-clock budget in `validation-evidence.md` ("Simulation Time Budget").
   If it expires, report blocked/timed-out status with current process and
