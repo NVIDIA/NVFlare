@@ -58,6 +58,19 @@ def test_server_grep_passes_validated_operands_to_process(grep, monkeypatch, ope
     assert "match" in conn.close()
 
 
+def test_server_head_passes_validated_arguments_to_process(monkeypatch):
+    execute = Mock(return_value="log excerpt")
+    monkeypatch.setattr(server_shell_cmd, "execute_command_directly", execute)
+    head = next(spec for spec in server_shell_cmd.ShellCommandModule().get_spec().cmd_specs if spec.name == "head")
+    conn = Connection()
+    args = split_to_args("head server -n 20 -- -run.log")
+
+    assert head.authz_func(conn, args) == PreAuthzReturnCode.REQUIRE_AUTHZ
+    head.handler_func(conn, args)
+
+    execute.assert_called_once_with(["head", "-n", "20", "--", "-run.log"])
+
+
 @pytest.mark.parametrize(
     "operands, error",
     [
