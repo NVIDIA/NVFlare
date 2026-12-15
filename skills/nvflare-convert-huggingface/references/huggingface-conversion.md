@@ -153,6 +153,11 @@ documented POSIX-tokenizing launcher. Ask or fail closed when a required value
 cannot be represented by the selected public argument surface. Do not probe
 internal command-splitting helpers.
 
+The job template does not support model paths containing spaces or other
+whitespace. Stop and ask the user to provide a path without whitespace before
+construction or validation. Do not quote around this restriction or rename,
+copy, or symlink the model automatically.
+
 `train_script` names the primary client entry point in the runtime config; it
 does not provide a separate source root for caller-cwd-independent packaging.
 Use its portable app-local name in the constructor and add the resolved source

@@ -1207,7 +1207,7 @@ def test_huggingface_job_template_cli_rejects_invalid_budgets(monkeypatch, optio
 def test_huggingface_job_template_rejects_unrepresentable_in_process_arguments():
     module = _load_module(HF_TEMPLATES / "job.py")
 
-    with pytest.raises(ValueError, match="whitespace-free"):
+    with pytest.raises(ValueError, match="Provide a model path without spaces or other whitespace"):
         module.build_train_args("model with spaces", 2)
 
 

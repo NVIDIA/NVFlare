@@ -73,7 +73,10 @@ def _simulation_workspace(workspace_root):
 def _token(value, name: str) -> str:
     text = str(value)
     if not text or any(char.isspace() for char in text):
-        raise ValueError(f"{name} must be a non-empty whitespace-free value")
+        raise ValueError(
+            f"{name} must be a non-empty whitespace-free value. "
+            "Provide a model path without spaces or other whitespace."
+        )
     return text
 
 
