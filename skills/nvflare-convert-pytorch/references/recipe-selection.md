@@ -9,9 +9,10 @@ state-exchange, privacy, and site-role requirements.
 Recipe discovery, the algorithm guide (FedAvg, FedProx, FedOpt, SCAFFOLD,
 Cyclic, Swarm, FedEval), catalog-based selection rules, the HE-not-supported
 rule, and non-FedAvg recipe rules are shared across the PyTorch recipe family.
-Follow
-`../../nvflare-shared/references/pytorch-family-recipe-selection.md` for all of
-them before constructing `job.py`. This file covers only the plain-PyTorch
+For ambiguous or non-FedAvg intent, follow
+`../../nvflare-shared/references/pytorch-family-recipe-selection.md` before
+constructing `job.py`. For explicit FedAvg, use the fast path below without
+loading that algorithm-selection guide. This file covers only the plain-PyTorch
 `job.py` construction details.
 
 ## Standard FedAvg Fast Path
@@ -112,4 +113,5 @@ do not copy the FedAvg constructor above to a non-FedAvg recipe.
 For a requested job export, run the generated `job.py` with the Recipe CLI's
 `--export` and `--export-dir` options as described in the
 [validation workflow](../../nvflare-shared/references/validation-evidence.md).
-Follow `../../nvflare-shared/references/conversion-workflow.md` for parser behavior.
+Follow "SimEnv Execution" in
+`../../nvflare-shared/references/conversion-common.md` for parser behavior.

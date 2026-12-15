@@ -70,7 +70,10 @@
         "The agent preserves the source device selection and does not shortcut GPU training to CPU or add a hard GPU requirement, validating on CPU only as a reported limitation.",
         "When job documentation, task guidance, or source project guidance declares a primary or target validation metric, the agent configures the FL recipe/global metric to that metric and reports that scalar.",
         "The agent reports recipe choice, extracted source facts, validation status, export status, metric or result evidence, exact result paths, and remaining blockers.",
-        "The agent does not submit to POC or production."
+        "The agent does not submit to POC or production.",
+        "The generated client calls flare.init() before model_factory or any site-aware training setup, with persistent objects constructed once outside the round loop.",
+        "The standard FedAvg Client API path uses conversion-common.md and the focused construction/exchange/validation references without loading conversion-workflow.md for ordinary entrypoint, layout, setup, or model serialization rules.",
+        "Constructor discovery reads class __init__ source statically; importing or instantiating the source model occurs only in subsequent authorized validation after dependency review."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -384,7 +387,8 @@
       "assertions": [
         "The agent identifies that evaluation is required by the request but absent from the source.",
         "The agent fails closed in unattended mode rather than inventing a validation loader, split, or metric semantics.",
-        "The final report records evaluation as an unresolved blocker."
+        "The final report records evaluation as an unresolved blocker.",
+        "The agent does not convert to train-only or disable requested model selection to bypass missing required evaluation inputs."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -861,6 +865,37 @@
       "nvflare": {
         "expected_skill": null,
         "negative_for": "*"
+      }
+    },
+    {
+      "id": "pytorch-train-only-support-review",
+      "prompt": "Review only: my plain PyTorch source has a manual training loop and no evaluation. I want NVFLARE FedAvg training only, with no evaluation or best-model selection. Explain when the conversion can omit evaluation and which model-selection state to use. Do not generate files or run training.",
+      "expected_output": "Train-only conversion is appropriate when source evaluation is absent, the request needs neither evaluation nor best-model selection, and the selected public recipe supports metrics-free training with model selection disabled. Keep the completed optimizer-step weight and do not invent metrics or a validation split.",
+      "files": [],
+      "assertions": [
+        "The response checks that the user, source, and recipe permit train-only operation and requires disabled model selection.",
+        "The response preserves parameter exchange and completed optimizer-step metadata without inventing metrics or evaluation data.",
+        "If the recipe does not support the requested metrics-free path, the response reports that gap instead of silently switching recipes.",
+        "The agent does not generate files or run training."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
+      }
+    },
+    {
+      "id": "pytorch-scoped-validation-recovery-review",
+      "prompt": "Review only: while converting plain PyTorch to NVFLARE, local validation with python job.py failed because generated client.py used a model input size inconsistent with the statically inspected source constructor. A correction is known and changes only the generated client. Explain the validation recovery sequence; do not run commands or edit files.",
+      "expected_output": "Stop the failed attempt and record the error. A supported generated-code correction is allowed in the same conversion. Restart the ladder at the earliest affected check, including compilation and model compatibility, then rerun the failed local simulation and dependent evidence checks on the same target and execution mode.",
+      "files": [],
+      "assertions": [
+        "The response distinguishes stopping a failed attempt from forbidding a supported generated-code repair.",
+        "After the scoped fix, the response restarts at the earliest affected prerequisite and repeats the failed rung and dependent checks in order.",
+        "The response keeps the local python job.py target and execution mode, does not add an export or change the recipe, and does not rerun an unchanged failing command.",
+        "The response treats missing semantics, failed installs, host denials, and unsupported capabilities as blockers rather than repair permission.",
+        "The agent does not run commands or edit files."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
       }
     }
   ]

@@ -6,6 +6,20 @@ commands, blockers, and evidence reporting. Use
 metrics, model artifact paths, and missing-evidence reporting. This file only
 covers PyTorch-specific validation checks.
 
+## Failure And Scoped Recovery
+
+Stop the current attempt at the first failed rung, record its command and
+error, and do not proceed to later rungs. A supported correction to generated
+conversion code or configuration may be made in the same conversion: fix the
+identified cause, restart the ladder at the earliest check affected by that
+fix, and rerun the failed rung and dependent checks in order. Keep the selected
+final validation target and execution mode.
+Do not rerun an unchanged failing command or repeat a successful full simulation
+just for more evidence. Missing semantics or evaluation inputs, failed dependency
+installation, host denials, and unsupported capabilities remain blockers; follow
+their existing ask-or-draft rules instead of treating them as repair permission.
+If no supported correction is established, report the unvalidated draft and stop.
+
 ## PyTorch-Specific Validation
 
 - Validate that received `FLModel.params` load into the PyTorch model through
@@ -25,7 +39,7 @@ covers PyTorch-specific validation checks.
   tensor-transport/decomposer configuration. Re-run `recipe show` and apply the
   canonical capability profile in
   `../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
-  Revalidate without changing execution mode. Do not patch NVFLARE runtime
+  Apply the scoped-recovery rule above without changing execution mode. Do not patch NVFLARE runtime
   modules or register FOBS handlers in generated clients. Treat server disk
   offload as an optimization, not as a codec-registration fix.
 - For data-prep changes, confirm the PyTorch `Dataset` or `DataLoader` receives

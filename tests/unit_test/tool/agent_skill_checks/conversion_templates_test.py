@@ -803,6 +803,35 @@ def test_pytorch_eval_template_initializes_flare_before_training_setup():
     assert init_line < setup_line < loop_line
 
 
+def test_pytorch_model_factory_can_use_initialized_site_context(monkeypatch):
+    module = _load_module(PT_TEMPLATES / "client_with_eval.py")
+    events = []
+
+    def site_name():
+        assert events == ["init"], "model factory used Client API context before initialization"
+        return "site-1"
+
+    class Model:
+        def __init__(self):
+            events.append(module.flare.get_site_name())
+
+        def to(self, device):
+            events.append(f"device:{device}")
+
+    def training_setup(model, device):
+        assert isinstance(model, Model)
+        assert device == "cpu"
+        events.append("training-setup")
+
+    monkeypatch.setattr(module.flare, "init", lambda: events.append("init"))
+    monkeypatch.setattr(module.flare, "get_site_name", site_name)
+    monkeypatch.setattr(module.flare, "is_running", lambda: False)
+
+    module.main(Model, training_setup, lambda *_: pytest.fail("no round was started"), val_loader=())
+
+    assert events == ["init", "site-1", "device:cpu", "training-setup"]
+
+
 def test_pytorch_eval_template_sends_completed_round_steps_for_fedavg(monkeypatch):
     module = _load_module(PT_TEMPLATES / "client_with_eval.py")
     sent_models = []

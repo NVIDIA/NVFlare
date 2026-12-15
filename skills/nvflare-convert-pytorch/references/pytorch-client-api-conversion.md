@@ -10,7 +10,9 @@ tensor payload rules before changing model exchange code.
 Use this path for plain PyTorch conversion:
 
 1. Confirm PyTorch routing with `nvflare agent inspect source`.
-2. Select a PyTorch-family recipe with `nvflare recipe list/show`.
+2. Select a PyTorch-family recipe under the converter's recipe-selection step:
+   use `nvflare recipe show fedavg-pt --format json` directly for explicit
+   FedAvg; reserve recipe listing for ambiguous or non-FedAvg intent.
 3. Generate `client.py` with `nvflare.client` `receive` / `send` and
    `FLModel(params=...)` as the model exchange path.
 4. Generate `job.py` that builds the selected recipe and calls
@@ -23,19 +25,17 @@ Use this path for plain PyTorch conversion:
 HE is not supported at steps 4–5: follow the HE-not-supported rule in
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md`.
 
-Follow the Source Of Truth Boundary and the generated-entry rule in
-`../../nvflare-shared/references/conversion-workflow.md`: `client.py` is an
+Follow the Source Of Truth Boundary in
+`../../nvflare-shared/references/conversion-common.md`: `client.py` is an
 FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
 
 ## Conversion Pattern
 
 - Import `nvflare.client as flare`.
+- Call `flare.init()` before model or training factories and before context
+  access such as `flare.get_config()` or `flare.get_site_name()`.
 - Build the model, optimizer, loss, and data loaders once before the loop, not
-  inside it, per the shared "Setup Outside The Round Loop" rule in
-  `../../nvflare-shared/references/conversion-workflow.md`.
-- Call `flare.init()` before setup hooks that need Client API context, such as
-  `flare.get_config()` or `flare.get_site_name()`, while still keeping setup
-  outside the federated round loop.
+  inside it. Reuse that state across rounds instead of reconstructing it.
 - Loop while `flare.is_running()`.
 - Call `flare.receive()` to get the incoming `FLModel`.
 - Load `input_model.params` into the PyTorch model with `load_state_dict`.
@@ -58,13 +58,13 @@ execution mode.
 
 ## Source Layout
 
-Use the canonical FLARE source layout defined in
-`../../nvflare-shared/references/conversion-workflow.md` ("Generated Job Layout"):
+Use the standard FLARE source layout:
 `client.py`, `model.py`, `job.py`, and the optional `aggregators.py`, data-setup,
 and requirements files. Avoid ad hoc entry-point names such as `fl_train.py`
-unless the user explicitly requests that naming, and use
-`../../nvflare-shared/references/runtime-output-guidance.md` for runtime
-workspaces, exported job directories, and validation output locations.
+unless the user explicitly requests that naming. Follow
+`../../nvflare-shared/references/conversion-common.md` for source and runtime locations; load
+`../../nvflare-shared/references/runtime-output-guidance.md` only for a read-only
+source root or a user-chosen output destination.
 During export inspection, verify generated or project-local modules referenced
 by server-side `class_path` config are packaged into the server app with
 `recipe.add_server_file(...)` or an equivalent server-targeted API. The
@@ -89,8 +89,8 @@ For generated Pandas partition code, follow
 
 ## Model Construction Consistency
 
-Follow the shared model-config and construction-consistency rule in
-`../../nvflare-shared/references/conversion-workflow.md` ("Recipe Model Config"):
+Follow "Model Constructor Serialization" in
+`../../nvflare-shared/references/conversion-common.md`:
 same class and constructor args on server and client, explicit config whenever
 reconstruction needs a constructor value, and derive-or-ask/fail-closed for it.
 
@@ -128,8 +128,12 @@ inputs. Ask for missing inputs in interactive mode. For an unattended run
 missing required inputs, stop before generating or running the job and report
 which evaluation inputs are missing.
 
-If the source has no evaluation and the request and workflow allow train-only
-conversion, adapt the template's initialization, receive, train, and send path.
+Train-only conversion requires all three: the source has no evaluation, the
+user requests neither evaluation nor best-model selection, and the selected
+recipe supports metrics-free training with model selection disabled. Otherwise
+collect the required evaluation inputs or report the unsupported recipe path;
+do not invent evaluation or silently disable requested selection.
+For train-only conversion, adapt the initialization, receive, train, and send path.
 Send updated parameters with the completed optimizer-step count. Use the disabled
 model-selection state when the recipe supports it.
 
@@ -178,6 +182,7 @@ it.
 
 ## Job Pattern Reference
 
-Load `recipe-selection.md` before creating or updating `job.py` so the selected
-recipe matches the user's requested FL workflow. Do not assume NVFLARE
+Follow the recipe-selection step in `../SKILL.md` before writing `job.py`.
+Load `recipe-selection.md` only for non-FedAvg or execution-mode details not
+provided by `recipe show` and the shared construction reference. Do not assume NVFLARE
 repository examples are available in the user's environment.

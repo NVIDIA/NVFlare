@@ -86,8 +86,9 @@ distribution; handle conversion later as a separate request.
    send updated `params`, available `metrics`, and the actual completed local
    optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
    evaluation code into the packaged template. If the source has no evaluation
-   and the request and workflow allow training alone, preserve the train-only
-   loop and use the disabled model-selection configuration. If required
+   and neither the user nor the selected recipe requires evaluation or best-model
+   selection, preserve the train-only loop only when the recipe supports
+   metrics-free training with model selection disabled. If required
    evaluation inputs are missing, ask for them in interactive mode. For an
    unattended run missing those inputs, stop before generating or running the
    job and report which inputs are missing. Apply the step-1 data-location
@@ -103,7 +104,9 @@ distribution; handle conversion later as a separate request.
    selected exported-artifact path. For a local target, inspect the materialized
    configs and packaging evidence after that run. Use
    `references/job-validation.md` for PyTorch-specific failures. Stop at the
-   first failed rung and report the product error. Use the environment and
+   first failed rung for that attempt and record the product error. Follow
+   that reference's scoped-recovery rule before rerunning the failed check
+   and dependent checks on the same final target. Use the environment and
    permission mechanisms supplied by the agent host; do not inspect or enforce
    its security boundary.
 8. Report the recipe, changed files, validation status, metrics, and exact
@@ -113,8 +116,8 @@ distribution; handle conversion later as a separate request.
 
 ## Requirements
 
-- Must audit model constructor arguments before writing `job.py` by reading the
-  model module's `__init__` and the selected recipe's `model` parameter from
+- Must audit model constructor arguments before writing `job.py` by statically
+  reading the model class's `__init__` source and the selected recipe's `model` parameter from
   `nvflare recipe show <recipe-name> --format json`, not by reading NVFLARE
   library source. Emit the selected recipe's documented `class_path` or `path`
   key plus complete `args` for every required or overridden constructor value;
@@ -122,6 +125,8 @@ distribution; handle conversion later as a separate request.
   unchanged zero-argument defaults reconstruct it. Values must be statically
   clear from literal source, configuration, or supplied metadata. Otherwise ask
   one semantic question when an answer channel exists or fail closed.
+  Do not import the source module or instantiate the model to discover values;
+  construction checks run later, after the dependency workflow, during validation.
 - Must follow `../nvflare-shared/references/pytorch-model-exchange.md` and
   `references/pytorch-client-api-conversion.md` for the canonical plain-PyTorch
   payload and round-loop pattern.

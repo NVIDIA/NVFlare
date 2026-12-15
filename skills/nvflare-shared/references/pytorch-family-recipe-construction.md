@@ -20,7 +20,7 @@ Every recipe construction or construction preflight must include one model
 source accepted by the selected recipe, such as `model`, `initial_ckpt`, or
 `model_persistor`, and that keyword must be exposed by its capability profile.
 For an ordinary conversion, follow the model-form policy in
-`conversion-workflow.md` ("Recipe Model Config"). Never instantiate an
+`conversion-common.md` ("Model Constructor Serialization"). Never instantiate an
 incomplete `FedAvgRecipe` merely to inspect
 attributes or discover constructor behavior; use `recipe show` and non-raising
 module/class attribute checks for capability discovery.
