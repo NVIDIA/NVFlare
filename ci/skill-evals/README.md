@@ -1,8 +1,12 @@
 # NVFLARE skill evaluations
 
-The hosted evaluator runs the setup hook in each skill's `evals/config.yml`.
-The hook invokes the shared script under `nvflare-eval-runtime/`.
-The same script can run directly with Bash. In `sdk` mode, supply an SDK archive
+The hosted evaluator runs the inline setup commands in each skill's `evals/config.yml`.
+The local runner builds both evaluation arms with `nvflare-eval-runtime/scripts/setup.sh`.
+It installs the SDK and NumPy by default, adds pandas and Pillow for FedStats,
+and installs only PyYAML for Auto-FL Report. When changing dependencies, update
+both the hosted commands and the local setup inputs in `run_local.py` or `setup.sh`.
+
+You can also run the script directly with Bash. In `sdk` mode, supply an SDK archive
 URL through `NVFLARE_EVAL_SDK_URL`. In `python` mode, pass the packages to install
 as arguments. Both modes use PyPI by default and accept
 `NVFLARE_EVAL_PIP_INDEX_URL` to override it.
@@ -18,8 +22,8 @@ with SkillEvaluator and PyYAML installed, then run from the checkout:
 python ci/skill-evals/run_local.py nvflare-autofl --agents codex --max-cases 1
 ```
 
-This command uses local Docker. It stages a temporary skill copy and uses the
-same setup script as hosted evaluation. Docker can reuse the dependency layer
+This command uses local Docker. It stages a temporary skill copy and any
+workspace includes, removing hosted hooks from the copy. Docker can reuse the dependency layer
 across both arms and trials. Results go to the ignored `build/skill-evals/<skill>/`
 directory unless you pass `--results-dir`. Additional options go to
 `skillevaluator tier3 evaluate`.

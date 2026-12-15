@@ -18,7 +18,6 @@ import argparse
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,44 +26,43 @@ from tempfile import TemporaryDirectory
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-COMPANION = "nvflare-eval-runtime"
-SETUP_COMMAND = ["bash", f"/workspace/skills/{COMPANION}/scripts/setup.sh"]
+SETUP_SCRIPT = Path(__file__).with_name("nvflare-eval-runtime") / "scripts/setup.sh"
+# Most skills need only the SDK. Keep local image inputs independent of the hosted shell hooks.
+LOCAL_SETUP_OVERRIDES = {
+    "nvflare-autofl-report": ("python", "PyYAML"),
+    "nvflare-fed-stats": ("sdk", "pandas==2.3.3", "Pillow==13.0.0"),
+}
 # Matches the hosted harbor-eval-codex pool and the Auto-FL eval approval paths.
 EVAL_HOME = "/tmp/agent-home"
 
 
 def prepare_local_skill(source: Path, staging_dir: Path) -> Path:
     config = yaml.safe_load((source / "evals/config.yml").read_text(encoding="utf-8"))
-    workspace = config["skill_workspace"]
-    harbor = config["harbor"]
-    (setup,) = harbor.pop("pre_agent_setup")
-    command = shlex.split(setup)
-    if command[:2] != SETUP_COMMAND:
-        raise ValueError(f"{source.name} does not use the shared eval setup")
+    setup_args = LOCAL_SETUP_OVERRIDES.get(source.name, ("sdk",))
 
     # The hosted hook runs in the skill arm. The public evaluator needs the
     # dependencies in the same image layer for both arms.
+    harbor = config["harbor"]
+    harbor.pop("pre_agent_setup", None)
     harbor.pop("runtime_env", None)
     harbor["custom_dockerfile_mode"] = "preserve"
     ignores = shutil.ignore_patterns("results", "__pycache__")
     staged_skill = staging_dir / source.name
     shutil.copytree(source, staged_skill, ignore=ignores)
 
-    includes = []
-    for include in workspace["include"]:
+    includes = config.get("skill_workspace", {}).get("include", [])
+    for index, include in enumerate(includes):
         companion = (source / include).resolve()
-        if companion.name != COMPANION:
-            shutil.copytree(companion, staging_dir / companion.name, ignore=ignores)
-            # Public SkillEvaluator resolves relative includes from the skill's parent.
-            includes.append(companion.name)
-    workspace["include"] = includes
+        shutil.copytree(companion, staging_dir / companion.name, ignore=ignores)
+        # Public SkillEvaluator resolves relative includes from the skill's parent.
+        includes[index] = companion.name
 
     environment = staged_skill / "evals/environment"
     runtime = environment / "nvflare-eval"
     runtime.mkdir(parents=True)
-    shutil.copyfile(Path(__file__).with_name(COMPANION) / "scripts/setup.sh", runtime / "setup.sh")
+    shutil.copyfile(SETUP_SCRIPT, runtime / "setup.sh")
     docker_env = [f"HOME={EVAL_HOME}", "NVFLARE_EVAL_HOST_PYTHON=/usr/local/bin/python3"]
-    if command[2] == "sdk":
+    if setup_args[0] == "sdk":
         source_sha = (
             os.environ.get("NVFLARE_EVAL_SOURCE_SHA")
             or subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
@@ -72,7 +70,7 @@ def prepare_local_skill(source: Path, staging_dir: Path) -> Path:
         if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
             raise ValueError("NVFLARE SDK source must be a full Git commit SHA")
         docker_env.append(f"NVFLARE_EVAL_SDK_URL=https://github.com/NVIDIA/NVFlare/archive/{source_sha}.tar.gz")
-    docker_command = ["env", *docker_env, "bash", "/tmp/nvflare-eval-setup.sh", *command[2:]]
+    docker_command = ["env", *docker_env, "bash", "/tmp/nvflare-eval-setup.sh", *setup_args]
     (environment / "Dockerfile").write_text(
         "FROM python:3.12-slim\n"
         "RUN apt-get -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends "
