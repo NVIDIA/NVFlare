@@ -22,9 +22,11 @@ across all sites, using completed optimizer updates for step weighting. The
 template uses weight 1 for missing or invalid values, including zero, by
 default. Enable ``strict_step_weights`` to require a finite positive weight on
 every contribution received by this aggregator.
-Non-finite model parameters or weighted parameter means raise ``ValueError``
-before changing the accumulated round state. This rejects the contribution
-and lets the controller report aggregation failure rather than publish a
+Non-finite model parameters or weighted parameter means, different shapes for
+the same parameter key, and mixed ``FULL``/``DIFF`` parameter types raise
+``ValueError`` before changing the accumulated round state. Shapes are checked
+after lazy materialization, without permitting tensor broadcasting. Rejection
+lets the controller report aggregation failure rather than publish a
 contaminated model.
 Atomic acceptance stages another model-sized parameter mapping; budget server
 memory for that mapping and the per-tensor finiteness scans.
@@ -136,6 +138,10 @@ class WeightedAggregator(ModelAggregator):
         self._metric_log_weight[name] = total_log_weight
 
     def accept_model(self, model: FLModel):
+        if self._accepted and model.params_type != self._params_type:
+            raise ValueError(
+                f"Cannot aggregate mixed parameter types: expected {self._params_type!r}, got {model.params_type!r}."
+            )
         weight = _step_weight(model, self.strict_step_weights)
         pending_means = {}
         pending_weights = {}
@@ -144,6 +150,14 @@ class WeightedAggregator(ModelAggregator):
             if not _all_finite(value):
                 raise ValueError(f"Cannot aggregate non-finite parameter {key!r}.")
             if key in self._param_mean:
+                # np.shape reads native tensor shapes without converting their
+                # contents, including tensors that reside on an accelerator.
+                expected_shape = np.shape(self._param_mean[key])
+                incoming_shape = np.shape(value)
+                if incoming_shape != expected_shape:
+                    raise ValueError(
+                        f"Parameter {key!r} shape mismatch: expected {expected_shape}, got {incoming_shape}."
+                    )
                 total_log_weight, new_fraction = _merge_log_weight(self._key_log_weight[key], weight)
                 mean = self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
             else:
@@ -157,7 +171,8 @@ class WeightedAggregator(ModelAggregator):
         # or the parameter type partially updated by this contribution.
         self._param_mean.update(pending_means)
         self._key_log_weight.update(pending_weights)
-        self._params_type = model.params_type
+        if not self._accepted:
+            self._params_type = model.params_type
         if model.metrics is None:
             self._all_metrics = False
         elif self._all_metrics:

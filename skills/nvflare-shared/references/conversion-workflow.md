@@ -357,6 +357,9 @@ A generated custom aggregator must:
 - operate on `FLModel.params`, preserve or intentionally set
   `FLModel.params_type`, and carry finite numeric/bool client metrics into the
   aggregated `FLModel.metrics`;
+- reject different shapes for the same parameter key (after lazy materialization)
+  and mixed full-model/difference contributions before changing round state;
+  do not rely on broadcasting or relabel an aggregate with the last client's type;
 - use `FLModel.meta` such as `NUM_STEPS_CURRENT_ROUND` when weighting needs
   client contribution metadata;
 - when accepted client models contain supported scalar `FLModel.metrics`,

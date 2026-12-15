@@ -1739,7 +1739,7 @@ def test_custom_aggregator_rejects_nonfinite_contribution_without_partial_update
 
     bad = FLModel(
         params={"w": array([10.0]), "new": array([4.0]), "bad": LazyRef() if lazy else array([invalid])},
-        params_type=ParamsType.DIFF,
+        params_type=ParamsType.FULL,
         metrics=None,
         meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 9},
     )
@@ -1754,6 +1754,89 @@ def test_custom_aggregator_rejects_nonfinite_contribution_without_partial_update
     # Aggregation reset must also leave the next round usable.
     aggregator.accept_model(FLModel(params={"w": array([6.0])}, metrics={"score": 0.9}))
     assert aggregator.aggregate_model().params["w"].tolist() == [6.0]
+
+
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("bad_values", [[[20.0, 40.0]], 8.0], ids=["extra-dimension", "scalar"])
+def test_custom_aggregator_rejects_broadcast_shapes_atomically(backend, lazy, bad_values):
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.fl_model import FLModel
+
+    array = np.array if backend == "numpy" else pytest.importorskip("torch").tensor
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    aggregator = module.WeightedAggregator()
+    aggregator.accept_model(FLModel(params={"early": array([2.0]), "w": array([2.0, 4.0])}, metrics={"score": 0.5}))
+
+    class LazyRef:
+        def materialize(self):
+            return array(bad_values)
+
+    with pytest.raises(ValueError, match="Parameter 'w' shape mismatch"):
+        aggregator.accept_model(
+            FLModel(
+                params={"early": array([100.0]), "new": array([4.0]), "w": LazyRef() if lazy else array(bad_values)},
+                metrics=None,
+                meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 9},
+            )
+        )
+
+    assert aggregator._accepted == 1
+    aggregator.accept_model(
+        FLModel(
+            params={"early": array([6.0]), "w": array([6.0, 8.0])},
+            metrics={"score": 0.9},
+            meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 3},
+        )
+    )
+    result = aggregator.aggregate_model()
+    assert set(result.params) == {"early", "w"}
+    assert result.params["early"].tolist() == pytest.approx([5.0])
+    assert result.params["w"].tolist() == pytest.approx([5.0, 7.0])
+    assert result.metrics == pytest.approx({"score": 0.8})
+
+
+@pytest.mark.parametrize("first_type, rejected_type", [("FULL", "DIFF"), ("DIFF", "FULL")])
+def test_custom_aggregator_rejects_mixed_parameter_types_and_resets(first_type, rejected_type):
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    aggregator = module.WeightedAggregator()
+    aggregator.accept_model(FLModel(params={"w": np.array([2.0])}, params_type=first_type, metrics={"score": 0.5}))
+    with pytest.raises(ValueError, match="mixed parameter types"):
+        aggregator.accept_model(
+            FLModel(
+                params={"w": np.array([100.0]), "new": np.array([4.0])},
+                params_type=rejected_type,
+                metrics=None,
+                meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 9},
+            )
+        )
+    assert aggregator._accepted == 1
+    aggregator.accept_model(
+        FLModel(
+            params={"w": np.array([6.0])},
+            params_type=first_type,
+            metrics={"score": 0.9},
+            meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 3},
+        )
+    )
+    result = aggregator.aggregate_model()
+    assert set(result.params) == {"w"}
+    assert result.params["w"].tolist() == pytest.approx([5.0])
+    assert result.params_type == ParamsType(first_type)
+    assert result.metrics == pytest.approx({"score": 0.8})
+
+    # A new round may consistently use the other parameter type and shape.
+    aggregator.accept_model(FLModel(params={"w": np.array([[7.0]])}, params_type=rejected_type))
+    next_round = aggregator.aggregate_model()
+    assert next_round.params_type == ParamsType(rejected_type)
+    assert next_round.params["w"].tolist() == [[7.0]]
 
 
 def test_custom_aggregator_template_materializes_lazy_disk_offload_refs():
