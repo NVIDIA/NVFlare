@@ -292,16 +292,16 @@ heartbeat_interval
 To keep the connection alive, FLARE exchanges a short message (PING/PONG) for each connection if no traffic is detected for a period of time.
 This is controlled through the parameter "heartbeat_interval". The unit is seconds and the default value is 60.
 
+``"heartbeat_interval": 30``
+
+This parameter needs to be changed if the network closes idle connection too aggressively.
+
 tls_verify_hostname
 -------------------
 
 Whether a TLS client checks that the server certificate is valid for the host it connects to. When omitted,
 gRPC and asynchronous gRPC check the host name, while TCP and HTTP verify the certificate chain without checking the host name.
 Set to ``true`` once the listener certificates carry the names this site uses. See :ref:`Communication Security <communication_security>`.
-
-``"heartbeat_interval": 30``
-
-This parameter needs to be changed if the network closes idle connection too aggressively.
 
 FLARE supports streaming of large messages. With streaming, the message is sliced into chunks and each chunk is sent as an individual message.
 On the receiving end, the chunks are combined into the original large message. The following parameters control the general streaming behavior,

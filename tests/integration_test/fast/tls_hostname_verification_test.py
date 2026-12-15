@@ -81,10 +81,10 @@ def _site_option(value):
 class _Pki:
     """One project CA that signs a certificate per participant, valid for the participant name or given hosts."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, ca_name="rootCA"):
         self.folder = folder
         self.ca_key, ca_pub = generate_keys()
-        self.ca = Identity("rootCA")
+        self.ca = Identity(ca_name)
         self.ca_path = folder / "rootCA.pem"
         self.ca_path.write_bytes(serialize_cert(generate_cert(self.ca, self.ca, self.ca_key, ca_pub, ca=True)))
 
@@ -340,14 +340,18 @@ def test_grpc_preflight_and_runtime_verify_the_configured_certificate_name(start
 
 
 def test_grpc_with_the_check_off_still_verifies_the_ca(start_listener, pki, tmp_path_factory):
-    other_project = _Pki(tmp_path_factory.mktemp("other_project")).credentials("job")
+    other_project = _Pki(tmp_path_factory.mktemp("other_project"), ca_name="otherRootCA").credentials("job")
     mtls = _grpc_params(start_listener("site-1", driver="grpcs"), other_project, "mtls")
     one_way = _grpc_params(start_listener("site-2", driver="grpcs", security="tls"), other_project, "tls")
     with _site_option(False):
-        with pytest.raises(ssl.SSLCertVerificationError, match="unable to get local issuer|self.signed"):
+        with pytest.raises(ssl.SSLCertVerificationError) as sync_error:
             probe_grpc_listener(mtls)
-        with pytest.raises(ssl.SSLCertVerificationError, match="unable to get local issuer|self.signed"):
+        with pytest.raises(ssl.SSLCertVerificationError) as async_error:
             asyncio.run(probe_grpc_listener_aio(mtls))
+        # OpenSSL can report a self-signed chain, a missing issuer, or an unverified leaf.
+        untrusted_chain_codes = {19, 20, 21}
+        assert sync_error.value.verify_code in untrusted_chain_codes
+        assert async_error.value.verify_code in untrusted_chain_codes
         # one-way TLS: no name is given, and the channel trusts only the configured CA
         assert probe_grpc_tls_name(one_way) is None
         assert _grpc_call_status(one_way) == grpc.StatusCode.UNAVAILABLE

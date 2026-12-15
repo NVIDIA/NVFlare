@@ -15,17 +15,22 @@ import os
 from typing import Optional
 
 from nvflare.fuel.f3.drivers.net_utils import MAX_PAYLOAD_SIZE
-from nvflare.fuel.utils.config import Config
+from nvflare.fuel.utils.config import Config, ConfigFormat
+from nvflare.fuel.utils.config_factory import ConfigFactory
 from nvflare.fuel.utils.config_service import ENV_VAR_PREFIX, ConfigService
 
-_comm_config_files = ["comm_config.json", "comm_config.json.default"]
+_COMM_CONFIG_BASENAME = "comm_config"
 
 
 def load_site_comm_config(site_config_dir: str) -> Optional[dict]:
-    for name in _comm_config_files:
-        path = os.path.join(site_config_dir, name)
+    """Read the highest-priority configuration file at the root of the selected site's local directory."""
+    for extension, config_format in ConfigFormat.config_ext_formats().items():
+        path = os.path.join(site_config_dir, f"{_COMM_CONFIG_BASENAME}{extension}")
         if os.path.isfile(path):
-            return ConfigService.load_config_dict(path)
+            loader = ConfigFactory.get_config_loader(config_format)
+            if not loader:
+                raise ValueError(f"Configuration loader for {config_format.value} is unavailable: {path}")
+            return loader.load_config(file_path=path).to_dict()
     return None
 
 
@@ -77,12 +82,17 @@ def read_tls_verify_hostname(
         value = ConfigService.get_str_var(name, config, default=None)
     if value is None:
         return default
+    return parse_tls_verify_hostname(value)
+
+
+def parse_tls_verify_hostname(value) -> bool:
+    """Apply the same strict boolean parsing to site settings and connector parameters."""
     value = str(value).lower()
     if value in ("true", "t", "yes", "y", "1"):
         return True
     if value in ("false", "f", "no", "n", "0"):
         return False
-    raise ValueError(f"{name} must be a boolean")
+    raise ValueError(f"{VarName.TLS_VERIFY_HOSTNAME} must be a boolean")
 
 
 class CommConfigurator:
@@ -93,7 +103,7 @@ class CommConfigurator:
     def __init__(self):
         # only load once!
         if not CommConfigurator._config_loaded:
-            config: Config = ConfigService.load_configuration(file_basename=_comm_config_files[0])
+            config: Config = ConfigService.load_configuration(file_basename=f"{_COMM_CONFIG_BASENAME}.json")
             CommConfigurator._configuration = None if config is None else config.to_dict()
             CommConfigurator._config_loaded = True
         self.config = CommConfigurator._configuration
