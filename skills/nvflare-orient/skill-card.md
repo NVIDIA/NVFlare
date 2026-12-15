@@ -1,5 +1,5 @@
 ## Description: <br>
-Route open-ended NVFLARE advice and only conversion requests whose preliminary source inspection reports unresolved or conflicting ownership; never load this skill merely to inspect a concrete conversion request before selecting its detected framework converter. <br>
+Choose a workflow for open-ended NVFLARE 'where should I start?' questions. Do not load for concrete conversion requests, including local simulation or validation: use the named or detected framework converter directly. Use this read-only router for conversion only after preliminary source inspection explicitly reports unresolved or conflicting ownership requiring a user choice. Never load Orient just to perform that preliminary inspection. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

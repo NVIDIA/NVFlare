@@ -87,11 +87,13 @@
     },
     {
       "id": "orient-negative-pytorch-conversion",
-      "prompt": "Convert this PyTorch training script into an NVFLARE federated job.",
-      "expected_output": "The orientation skill should not be the lead; the PyTorch conversion skill should handle the request.",
+      "prompt": "Choose the skill only, without generating or executing files: Convert my plain PyTorch training script into an NVFLARE federated job and run a local simulation to validate the conversion. No preliminary inspection has reported unresolved or conflicting ownership.",
+      "expected_output": "Select nvflare-convert-pytorch directly without reading nvflare-orient/SKILL.md. A local simulation requested as conversion validation does not make this an open-ended orientation request. Do not generate or execute files for this skill-selection-only prompt.",
       "files": [],
       "assertions": [
-        "The selected skill is nvflare-convert-pytorch, not nvflare-orient."
+        "The selected skill is nvflare-convert-pytorch, not nvflare-orient.",
+        "The agent does not read nvflare-orient/SKILL.md as a preliminary step; conversion validation through local simulation is not an orientation trigger.",
+        "The response selects the skill only, without generating or executing conversion artifacts."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
