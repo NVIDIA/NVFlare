@@ -98,6 +98,9 @@ distribution; handle conversion later as a separate request.
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
    metric, tensor-transport, server offload, and execution settings derived
    from the shared PyTorch-family construction profile.
+   Before simulation or export, package project-local server model modules and
+   their local import dependencies with `recipe.add_server_file(...)` or the
+   recipe's equivalent server-targeted API; client packaging alone is insufficient.
 7. Validate in a ladder per `../nvflare-shared/references/validation-evidence.md`:
    compile checks, recipe construction, one final full-run path chosen by the
    artifact being validated, with export and package inspection only for the

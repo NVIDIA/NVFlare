@@ -65,11 +65,15 @@ unless the user explicitly requests that naming. Follow
 `../../nvflare-shared/references/conversion-common.md` for source and runtime locations; load
 `../../nvflare-shared/references/runtime-output-guidance.md` only for a read-only
 source root or a user-chosen output destination.
-During export inspection, verify generated or project-local modules referenced
-by server-side `class_path` config are packaged into the server app with
-`recipe.add_server_file(...)` or an equivalent server-targeted API. The
+During job construction, add generated or project-local modules referenced
+by server-side `class_path` config to the server app with
+`recipe.add_server_file(...)` or an equivalent server-targeted API before any
+local `recipe.execute(SimEnv(...))` or export. Include their project-local
+import dependencies. The
 `train_script` import closure packages client apps and is not enough for
-per-site exports that create `app_server` separately. Installed NVFLARE,
+per-site jobs that create `app_server` separately, including local simulations.
+Inspect the materialized local workspace or requested export afterward to
+verify the files reached the server app. Installed NVFLARE,
 framework, and third-party class paths stay runtime dependencies and are
 validated through requirements installation plus import/preflight checks.
 

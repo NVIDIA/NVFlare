@@ -1443,7 +1443,7 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert 'recipe.add_server_file("model.py")' in shared_workflow
     assert "Every generated or project-local module referenced by server-side" in normalized_shared
     assert "Installed NVFLARE, framework, and third-party modules referenced by `class_path`" in normalized_shared
-    assert "client apps and is not enough for per-site exports" in normalized_pytorch
+    assert "client apps and is not enough for per-site jobs" in normalized_pytorch
     assert "client apps and is not enough for per-site exports" in normalized_lightning
     assert "third-party class paths stay runtime dependencies" in normalized_pytorch
     assert "third-party class paths stay runtime dependencies" in normalized_lightning
@@ -1691,7 +1691,7 @@ def test_pytorch_family_validation_and_custom_aggregation_metric_contracts():
     assert "For FedEval" in validation_text
     assert "Cyclic or Swarm workflows" in validation_text
     expected_metrics_artifact_rule = (
-        "missing expected metrics artifact is a validation failure only if the selected recipe/workflow installs"
+        "missing expected metrics artifact is a validation failure only if the selected job is expected to emit metrics"
     )
     assert expected_metrics_artifact_rule in normalized_validation
 

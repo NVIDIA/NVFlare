@@ -50,6 +50,8 @@ recipe_kwargs = dict(
 # key_metric when the selected execution path delivers that metric to the server.
 recipe = FedAvgRecipe(**recipe_kwargs)
 # Apply per-site configuration, then capability-gated decomposers, if required.
+recipe.add_server_file("model.py")  # Project-local server model, for local runs and exports.
+# Add any other project-local imports needed by the server model as server files.
 
 env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)

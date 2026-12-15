@@ -73,8 +73,11 @@ confirm completion before reporting success — never finalize on a still-runnin
 or "will be notified" basis.
 
 Required success evidence is process exit code 0, terminal FL evidence such as
-the server log reaching a Finished state, and workflow-native metric evidence.
-For FedAvg/FedOpt/FedProx/SCAFFOLD-style training workflows that install the
+the server log reaching a Finished state, and the selected job's configured
+outputs. Determine whether that job is expected to emit metrics from the user
+request, source evaluation/progress metrics, generated client payload, and
+selected recipe. For jobs expected to emit metrics, also require workflow-native metric evidence.
+For metric-bearing FedAvg/FedOpt/FedProx/SCAFFOLD-style training workflows that install the
 metrics artifact writer or emit aggregation events, this means server-side
 artifacts such as `metrics_summary.json` or `round_metrics.jsonl`. For public
 recipes whose contract does not emit those artifacts by default, collect the
@@ -83,9 +86,15 @@ artifacts showing returned per-site metrics; for Cyclic or Swarm workflows,
 their documented result logs, workflow artifacts, or other selected-recipe
 metric outputs. When a run exits 0 and reaches a terminal finished state, a
 missing expected metrics artifact is a validation failure only if the selected
-recipe/workflow installs that writer or otherwise documents that artifact as an
-output. A prose explanation can substitute for metrics only for blocked/timed-out
-runs, explicitly metrics-free workflows, or metric-bearing workflows whose
+job is expected to emit metrics and its active metrics writer or documented
+recipe output contract requires that artifact. Installing a writer alone does
+not require an explicitly metrics-free train-only job to create metric files.
+For that job, verify disabled selection, terminal training, and configured model
+outputs, and report metrics as not applicable. Do not synthesize metrics or
+reclassify a job as metrics-free to excuse missing required metrics. Disabling
+selection with `key_metric=""` alone does not make a metric-bearing client metrics-free.
+A prose explanation can substitute for metrics only for blocked/timed-out
+runs, explicitly metrics-free jobs, or metric-bearing workflows whose
 selected public recipe exposes only non-artifact metric evidence; in the last
 case cite the recipe and the exact native evidence used. Progress messages,
 scheduled wakeups, "standing by"/"I'll wait" statements, and active processes
@@ -214,10 +223,11 @@ Before calling a generated job correct, report:
 - local validation command, process exit code, and terminal-state evidence;
 - export command, export directory, and exported folder inspection result when
   export is in scope;
-- metric values from the workflow-native metric evidence; for exit-0 terminal
-  runs, treat missing server-side metrics artifacts as failed validation only
-  when the selected recipe/workflow installs those artifacts or documents them
-  as outputs. For FedEval, Cyclic, Swarm, and similar workflows without those
+- metric values from the workflow-native metric evidence when the job is expected
+  to emit metrics; missing files fail validation only when they are expected
+  outputs of that metric-bearing job. For an explicitly metrics-free train-only
+  job, report metrics as not applicable and cite terminal training and configured
+  model outputs. For FedEval, Cyclic, Swarm, and similar workflows without those
   artifacts by default, report the recipe-native metric logs/artifacts used
   instead;
 - exact evidence paths for simulation workspace, generated result files,

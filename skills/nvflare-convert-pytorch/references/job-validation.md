@@ -26,10 +26,15 @@ If no supported correction is established, report the unvalidated draft and stop
   `load_state_dict` or a deliberate compatible mapping.
 - Validate that outbound `FLModel.params` comes from the trained model's
   `state_dict` and does not include optimizer or dataloader objects.
-- Confirm that checkpoint loading, metric collection, and device placement still
+- Confirm that checkpoint loading, any required metric collection, and device placement still
   work after the Client API conversion.
-- Confirm that scalar validation metrics are sent in `FLModel.metrics` so
-  aggregation recipes can write server-side metrics artifacts.
+- When the selected job is expected to emit metrics, confirm that its source-backed
+  scalar metrics are sent in `FLModel.metrics` and validate the expected server outputs.
+  For an explicitly metrics-free train-only job, metrics and metric files are not
+  required merely because a writer is installed. Report metrics as not applicable,
+  verify disabled model selection, and use terminal training and configured model
+  output evidence. Disabling model selection does not suppress metrics when the
+  converted client still sends them.
 - Validate the "Best-Model Metric" contract in
   `../../nvflare-shared/references/pytorch-family-recipe-construction.md`.
   Warnings that the selected validation metric is missing from site metrics
