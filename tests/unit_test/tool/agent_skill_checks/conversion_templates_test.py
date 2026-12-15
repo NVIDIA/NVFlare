@@ -217,6 +217,34 @@ def test_fedstats_image_histogram_preserves_scalar_intensities(tmp_path, dtype, 
     ]
 
 
+def test_fedstats_image_histogram_aggregates_mixed_site_dtypes(tmp_path):
+    import numpy as np
+
+    image = pytest.importorskip("PIL.Image")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.app_common.statistics.numeric_stats import accumulate_hists
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    global_hists = {}
+    for site_name, dtype in (("site-1", np.uint16), ("site-2", np.float32)):
+        site = tmp_path / site_name
+        site.mkdir()
+        image.fromarray(np.full((1, 206), 2500, dtype=dtype)).save(site / "pixels.tiff")
+        context = FLContext()
+        context.put(key=ReservedKey.IDENTITY_NAME, value=site_name, private=False, sticky=False)
+        client = module.ImageIntensityStatistics(str(tmp_path))
+        client.initialize(context)
+
+        # The bin containing 2500 starts at 2457.6, which rounds differently in float32.
+        histogram = client.histogram("data", "intensity", 20, 0, 4096)
+        assert client.failure_count("data", "intensity") == 0
+        assert histogram.bins[12].sample_count == 206
+        global_hists = accumulate_hists({"data": {"intensity": histogram}}, global_hists)
+
+    assert [bucket.sample_count for bucket in global_hists["data"]["intensity"].bins] == [0] * 12 + [412] + [0] * 7
+
+
 def test_fedstats_color_images_still_use_8bit_grayscale(tmp_path):
     import numpy as np
 

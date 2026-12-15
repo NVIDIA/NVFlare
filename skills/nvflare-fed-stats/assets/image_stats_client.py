@@ -146,13 +146,14 @@ class ImageIntensityStatistics(Statistics):
         self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
     ) -> Histogram:
         totals = np.zeros((num_of_bins,), dtype=np.int64)
-        edges = None
+        # Aggregation matches bins by their edges. Keep them identical across pixel dtypes and sites.
+        edges = np.linspace(global_min_value, global_max_value, num_of_bins + 1, dtype=np.float64)
         for path in self.image_paths:
             if path in self.failed_paths:
                 continue  # known-bad since initialize(); do not decode again
             try:
                 arr = self._read_image(path)
-                counts, edges = np.histogram(arr, bins=num_of_bins, range=(global_min_value, global_max_value))
+                counts, _ = np.histogram(arr, bins=edges)
                 totals += counts
             except Exception:
                 # passed verification but failed now: the data changed (or a
@@ -169,12 +170,6 @@ class ImageIntensityStatistics(Statistics):
                     "failure_count was updated for privacy filtering",
                     fire_event=False,
                 )
-        if edges is None:
-            # every image at this site failed: round-1 count/failure_count
-            # already surface the data-quality condition, so return
-            # zero-count bins instead of aborting the federated job for the
-            # healthy sites
-            _, edges = np.histogram(np.empty(0), bins=num_of_bins, range=(global_min_value, global_max_value))
         bins = [
             Bin(low_value=float(edges[j]), high_value=float(edges[j + 1]), sample_count=int(totals[j]))
             for j in range(num_of_bins)
