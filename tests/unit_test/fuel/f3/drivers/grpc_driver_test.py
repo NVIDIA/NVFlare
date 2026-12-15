@@ -307,7 +307,9 @@ def test_aio_grpc_cancels_a_wait_for_daemon_dns():
         return [(socket.AF_INET, type, 0, "", ("127.0.0.1", port))]
 
     async def exercise():
-        connection = asyncio.create_task(grpc_utils._connect_raw_aio("listener.example", 8002, pending))
+        connection = asyncio.create_task(
+            grpc_utils._probe_async(None, "listener.example", 8002, "listener.example", None, pending)
+        )
         try:
             for _ in range(100):
                 if lookup_started.is_set():
@@ -361,20 +363,24 @@ def test_aio_grpc_falls_back_to_the_other_address_family(first_stalls):
             assert ipv6_started.is_set()
             assert address == ipv4
 
+        async def open_tls_stream(*, sock, ssl, server_hostname):
+            assert sock is attempts[1][0]
+            return None, Mock(transport=Mock(abort=sock.close))
+
         loop = asyncio.get_running_loop()
         delay = 0.25 if first_stalls else 5
         with (
             patch.object(grpc_utils, "_HAPPY_EYEBALLS_DELAY", delay),
             patch.object(pending, "resolve_addresses_aio", return_value=addresses),
             patch.object(loop, "sock_connect", side_effect=connect),
+            patch.object(asyncio, "open_connection", side_effect=open_tls_stream),
+            patch.object(grpc_utils, "_verified_peer_cert", return_value=b"verified certificate"),
         ):
-            with await asyncio.wait_for(
-                grpc_utils._connect_raw_aio("listener.example", 8002, pending), timeout=3
-            ) as raw:
-                assert raw is attempts[1][0]
-                assert cancelled.is_set() is first_stalls
-                assert attempts[0][0].fileno() == -1
-                assert [address for _, address in attempts[:2]] == [ipv6, ipv4]
+            probe = grpc_utils._probe_async(None, "listener.example", 8002, "listener.example", None, pending)
+            assert await asyncio.wait_for(probe, timeout=3) == b"verified certificate"
+        assert cancelled.is_set() is first_stalls
+        assert all(raw.fileno() == -1 for raw, _ in attempts)
+        assert [address for _, address in attempts[:2]] == [ipv6, ipv4]
 
     asyncio.run(exercise())
 
@@ -470,3 +476,48 @@ def test_grpc_does_not_create_channel_if_connector_stops_during_probe(asynchrono
         probe.assert_called_once()
 
     open_channel.assert_not_called()
+
+
+def test_grpc_probe_does_not_retry_an_address_after_certificate_rejection():
+    error = _verification_error(UNKNOWN_ISSUER)
+    addresses = [
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 8002)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.2", 8002)),
+    ]
+    pending = grpc_utils.PendingProbeSockets()
+    tls_socket = Mock()
+    tls_socket.do_handshake.side_effect = error
+    context = Mock()
+    context.wrap_socket.return_value = tls_socket
+    with (
+        patch.object(
+            grpc_utils, "_probe_config", return_value=(context, "listener.test", 8002, "listener.test", 5, None)
+        ),
+        patch.object(pending, "resolve_addresses", return_value=addresses),
+        patch.object(grpc_utils.socket, "socket") as socket_factory,
+        pytest.raises(ssl.SSLCertVerificationError) as result,
+    ):
+        grpc_utils.probe_grpc_peer_cert({}, pending=pending)
+
+    assert result.value is error
+    socket_factory.assert_called_once()
+    tls_socket.close.assert_called_once()
+    assert not pending.sockets
+
+
+def test_aio_grpc_probe_does_not_retry_an_address_after_certificate_rejection():
+    error = _verification_error(UNKNOWN_ISSUER)
+    addresses = [
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 8002)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.2", 8002)),
+    ]
+    pending = grpc_utils.PendingProbeSockets()
+    with (
+        patch.object(pending, "resolve_addresses_aio", return_value=addresses),
+        patch.object(grpc_utils, "_probe_address_aio", side_effect=error) as attempt,
+        pytest.raises(ssl.SSLCertVerificationError) as result,
+    ):
+        asyncio.run(grpc_utils._probe_async(None, "listener.test", 8002, "listener.test", None, pending))
+
+    assert result.value is error
+    attempt.assert_awaited_once()

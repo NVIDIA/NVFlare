@@ -25,6 +25,7 @@ import select
 import socket
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from unittest.mock import MagicMock, patch
@@ -41,6 +42,8 @@ from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
 from nvflare.fuel.f3.drivers.grpc.utils import (
     get_grpc_client_credentials,
     get_grpc_client_options,
+    prepare_grpc_client_tls,
+    prepare_grpc_client_tls_aio,
     probe_grpc_listener,
     probe_grpc_listener_aio,
     probe_grpc_peer_cert,
@@ -439,3 +442,43 @@ def test_grpc_certificate_probe_uses_authenticated_connect_proxy(start_listener,
         else:
             with pytest.raises(OSError, match="proxy did not establish a tunnel"):
                 probe()
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_grpc_probe_tries_next_address_when_first_closes_during_tls(start_listener, pki, monkeypatch, asynchronous):
+    name = "probe-target.test"
+    listener = start_listener("site-1", cert_host=name, driver="grpcs")
+    params = _grpc_params(listener, pki.credentials("site-1.job"), "mtls")
+    params.update(host=name, tls_verify_hostname=False)
+    server_cert = ssl.PEM_cert_to_DER_cert((pki.folder / "site-1.crt").read_text())
+    target = parse_url(listener)
+    resolve = socket.getaddrinfo
+    valid_addresses = resolve(target["host"], int(target["port"]), type=socket.SOCK_STREAM)
+
+    def close_during_tls(sink):
+        conn, _ = sink.accept()
+        with conn:
+            conn.settimeout(5)
+            assert conn.recv(1) == b"\x16", "expected a TLS handshake on the first address"
+
+    with socket.create_server(("127.0.0.1", 0)) as broken, ThreadPoolExecutor(max_workers=1) as workers:
+        broken.settimeout(5)
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", broken.getsockname())]
+        addresses.extend(valid_addresses)
+
+        def resolve_probe(host, port, *args, **kwargs):
+            if host == name:
+                return addresses
+            return resolve(host, port, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", resolve_probe)
+        monkeypatch.setenv("no_grpc_proxy", name)
+        first_attempt = workers.submit(close_during_tls, broken)
+        try:
+            if asynchronous:
+                result = asyncio.run(prepare_grpc_client_tls_aio(params))
+            else:
+                result = prepare_grpc_client_tls(params)
+            assert result == (server_cert, None)
+        finally:
+            first_attempt.result(timeout=6)

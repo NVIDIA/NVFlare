@@ -205,28 +205,6 @@ def _remaining_time(deadline):
     return remaining
 
 
-def _connect_raw(host, port, deadline, pending):
-    last_error = None
-    addresses = pending.resolve_addresses(host, port, _remaining_time(deadline))
-    for index, (family, socktype, proto, _, address) in enumerate(addresses):
-        remaining = _remaining_time(deadline)
-        raw = socket.socket(family, socktype, proto)
-        try:
-            if remaining is not None:
-                # Reserve time for fallback addresses if an earlier address stalls.
-                raw.settimeout(remaining / (len(addresses) - index))
-            pending.register(raw)
-            raw.connect(address)
-            return raw
-        except OSError as ex:
-            last_error = ex
-            pending.release(raw)
-            raw.close()
-            if pending.closed:
-                break
-    raise last_error or OSError("gRPC listener address was not found")
-
-
 def _probe_config(params: dict, options, check_hostname: bool = True):
     host = params[DriverParams.HOST.value].strip("[]")
     port = int(params[DriverParams.PORT.value])
@@ -297,29 +275,49 @@ def probe_grpc_peer_cert(
     context, host, port, target_name, timeout, proxy = _probe_config(params, options, check_hostname)
     pending = pending or PendingProbeSockets()
     deadline = None if timeout is None else time.monotonic() + timeout
-    raw = _connect_raw(proxy[0] if proxy else host, proxy[1] if proxy else port, deadline, pending)
-    active = raw
-    try:
-        if proxy:
-            raw.settimeout(_remaining_time(deadline))
-            raw.sendall(_proxy_request(host, port, proxy[2]))
-            response = b""
-            while b"\r\n\r\n" not in response and len(response) < 8192:
-                raw.settimeout(_remaining_time(deadline))
-                chunk = raw.recv(8192 - len(response))
-                if not chunk:
-                    break
-                response += chunk
-            _check_proxy_response(response)
-        tls = context.wrap_socket(raw, server_hostname=target_name, do_handshake_on_connect=False)
-        active = tls
-        pending.register(tls, replace=raw)
-        tls.settimeout(_remaining_time(deadline))
-        tls.do_handshake()
-        return _verified_peer_cert(tls)
-    finally:
-        pending.release(active)
-        active.close()
+    connect_host, connect_port = proxy[:2] if proxy else (host, port)
+    addresses = pending.resolve_addresses(connect_host, connect_port, _remaining_time(deadline))
+    last_error = None
+    for index, (family, socktype, proto, _, address) in enumerate(addresses):
+        remaining = _remaining_time(deadline)
+        attempt_deadline = None
+        if remaining is not None:
+            # Reserve time for other addresses even if TCP connects and TLS stalls.
+            address_count = len(addresses) - index
+            attempt_deadline = deadline - (address_count - 1) * remaining / address_count
+        raw = socket.socket(family, socktype, proto)
+        active = raw
+        try:
+            pending.register(raw)
+            raw.settimeout(_remaining_time(attempt_deadline))
+            raw.connect(address)
+            if proxy:
+                raw.settimeout(_remaining_time(attempt_deadline))
+                raw.sendall(_proxy_request(host, port, proxy[2]))
+                response = b""
+                while b"\r\n\r\n" not in response and len(response) < 8192:
+                    raw.settimeout(_remaining_time(attempt_deadline))
+                    chunk = raw.recv(8192 - len(response))
+                    if not chunk:
+                        break
+                    response += chunk
+                _check_proxy_response(response)
+            tls = context.wrap_socket(raw, server_hostname=target_name, do_handshake_on_connect=False)
+            active = tls
+            pending.register(tls, replace=raw)
+            tls.settimeout(_remaining_time(attempt_deadline))
+            tls.do_handshake()
+            return _verified_peer_cert(tls)
+        except ssl.SSLCertVerificationError:
+            raise
+        except OSError as ex:
+            if pending.closed:
+                raise
+            last_error = ex
+        finally:
+            pending.release(active)
+            active.close()
+    raise last_error or OSError("gRPC listener address was not found")
 
 
 async def probe_grpc_peer_cert_aio(params: dict, options=None, check_hostname: bool = True, *, pending=None) -> bytes:
@@ -328,8 +326,9 @@ async def probe_grpc_peer_cert_aio(params: dict, options=None, check_hostname: b
     return await asyncio.wait_for(_probe_async(context, host, port, target_name, proxy, pending), timeout=timeout)
 
 
-async def _connect_raw_aio(host, port, pending):
-    addresses = list(await pending.resolve_addresses_aio(host, port))
+async def _probe_async(context, host, port, target_name, proxy, pending):
+    connect_host, connect_port = proxy[:2] if proxy else (host, port)
+    addresses = list(await pending.resolve_addresses_aio(connect_host, connect_port))
     if len(addresses) > 1:
         # Try the alternate address family next, even if DNS groups records by family.
         first_family = addresses[0][0]
@@ -338,19 +337,15 @@ async def _connect_raw_aio(host, port, pending):
                 addresses.insert(1, addresses.pop(index))
                 break
     loop = asyncio.get_running_loop()
-    opened = []
 
-    async def connect(info, start, start_next):
+    async def attempt(info, start, start_next):
         await start.wait()
         timer = loop.call_later(_HAPPY_EYEBALLS_DELAY, start_next.set)
         try:
-            family, socktype, proto, _, address = info
-            raw = socket.socket(family, socktype, proto)
-            opened.append(raw)
-            raw.setblocking(False)
-            await loop.sock_connect(raw, address)
-            return raw
-        except OSError:
+            return await _probe_address_aio(info, context, host, port, target_name, proxy)
+        except ssl.SSLCertVerificationError:
+            raise
+        except (OSError, asyncio.IncompleteReadError):
             start_next.set()
             raise
         finally:
@@ -358,38 +353,32 @@ async def _connect_raw_aio(host, port, pending):
 
     starts = [asyncio.Event() for _ in range(len(addresses) + 1)]
     starts[0].set()
-    attempts = [asyncio.create_task(connect(info, starts[i], starts[i + 1])) for i, info in enumerate(addresses)]
+    attempts = [asyncio.create_task(attempt(info, starts[i], starts[i + 1])) for i, info in enumerate(addresses)]
     remaining = set(attempts)
-    selected = None
     last_error = None
     try:
         while remaining:
             completed, remaining = await asyncio.wait(remaining, return_when=asyncio.FIRST_COMPLETED)
             for task in completed:
                 try:
-                    selected = task.result()
-                except OSError as ex:
+                    return task.result()
+                except ssl.SSLCertVerificationError:
+                    raise
+                except (OSError, asyncio.IncompleteReadError) as ex:
                     last_error = ex
-                else:
-                    return selected
         raise last_error or OSError("gRPC listener address was not found")
     finally:
         for task in remaining:
             task.cancel()
-        try:
-            await asyncio.gather(*attempts, return_exceptions=True)
-        except BaseException:
-            selected = None
-            raise
-        finally:
-            for raw in opened:
-                if raw is not selected:
-                    raw.close()
+        await asyncio.gather(*attempts, return_exceptions=True)
 
 
-async def _probe_async(context, host, port, target_name, proxy, pending):
-    raw = await _connect_raw_aio(proxy[0] if proxy else host, proxy[1] if proxy else port, pending)
+async def _probe_address_aio(info, context, host, port, target_name, proxy):
+    family, socktype, proto, _, address = info
+    raw = socket.socket(family, socktype, proto)
     try:
+        raw.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(raw, address)
         if proxy:
             reader, writer = await asyncio.open_connection(sock=raw, limit=8192)
         else:
