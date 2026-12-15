@@ -126,3 +126,46 @@ def test_clear_grpc_preflight_uses_kit_channel_options(tmp_path):
     channel.assert_called_once_with(target="listener.example.com:8002", options=options)
     ready.assert_called_once_with(channel.return_value)
     channel.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize("scheme", ["tcp", "grpc"])
+def test_clear_preflight_ignores_null_credential_fields(tmp_path, scheme):
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    config = {
+        "connection_security": "clear",
+        "ssl_root_cert": None,
+        "ssl_cert": None,
+        "ssl_private_key": None,
+    }
+    (startup / "fed_client.json").write_text(json.dumps({"client": config}))
+
+    with (
+        patch.object(utils, "enhance_credential_info") as credentials,
+        patch.object(utils.socket, "create_connection") as socket_connect,
+        patch.object(utils.grpc, "insecure_channel") as channel,
+        patch.object(utils.grpc, "channel_ready_future"),
+    ):
+        if scheme == "tcp":
+            assert utils.check_socket_server_running(str(startup), "server.test", 8002, scheme=scheme)
+            socket_connect.assert_called_once_with(("server.test", 8002), timeout=10)
+        else:
+            assert utils.check_grpc_server_running(str(startup), "server.test", 8002)
+            channel.assert_called_once_with(target="server.test:8002", options=None)
+    credentials.assert_not_called()
+
+
+@pytest.mark.parametrize("security", ["tls", "mtls"])
+def test_secure_preflight_defaults_null_credential_fields(tmp_path, security):
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    config = {"connection_security": security, "ca_cert": None, "client_cert": None, "client_key": None}
+    (startup / "fed_admin.json").write_text(json.dumps({"admin": config}))
+    params = utils._client_probe_params(str(startup))
+    assert params["ca_cert"] == str(startup / "rootCA.pem")
+    if security == "tls":
+        assert "client_cert" not in params
+        assert "client_key" not in params
+    else:
+        assert params["client_cert"] == str(startup / "client.crt")
+        assert params["client_key"] == str(startup / "client.key")
