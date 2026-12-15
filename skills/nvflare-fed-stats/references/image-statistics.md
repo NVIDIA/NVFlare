@@ -70,7 +70,7 @@ statistic_configs = {
 ## Histogram Range And Bins
 
 - The intensity range comes from the pixel dtype/bit depth, which is
-  legitimate static evidence: `[0, 256]` for 8-bit, `[0, 65536]` for
+  legitimate static evidence: `[0, 2]` for 1-bit, `[0, 256]` for 8-bit, `[0, 65536]` for
   16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
   `pixel_depth` and state the choice. Use an explicit user range or a range
   from settings designated for that purpose when supplied.
@@ -86,8 +86,8 @@ statistic_configs = {
 - pandas is NOT an image-path dependency: probing it on an image run only
   creates dependency noise. The image path needs numpy plus a loader.
 - PIL (Pillow) covers PNG/JPEG/BMP/TIFF and is the template default. It
-  preserves scalar grayscale samples, including 16-bit integers and floating
-  point values, without clipping or normalization. Color and palette images
+  preserves scalar grayscale samples, including 1-bit values as 0/1,
+  16-bit integers, and floating point values, without clipping or normalization. Color and palette images
   become 8-bit grayscale and use that decoded range, regardless of source
   channel depth. State this policy in the report; per-channel statistics are
   not supported in this version.

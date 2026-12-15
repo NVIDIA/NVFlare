@@ -118,6 +118,9 @@ class ImageIntensityStatistics(Statistics):
         from PIL import Image
 
         with Image.open(path) as image:
+            if image.mode == "1":
+                # Keep binary samples as 0/1, not the 0/255 produced by L.
+                return np.array(image, dtype=np.uint8)
             # Converting scalar I/I;16/F images to L clips or quantizes their
             # intensities and invalidates ranges based on the stored bit depth.
             if image.mode not in ("L", "I", "F") and not image.mode.startswith("I;16"):

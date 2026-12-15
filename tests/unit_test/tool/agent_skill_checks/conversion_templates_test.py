@@ -174,6 +174,8 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
 @pytest.mark.parametrize(
     ("dtype", "extension", "values", "value_range"),
     [
+        ("bool", ".png", [0, 0, 1, 1], (0, 2)),
+        ("bool", ".tiff", [0, 0, 1, 1], (0, 2)),
         ("uint8", ".png", [0, 127, 128, 255], (0, 256)),
         ("uint16", ".png", [0, 32767, 32768, 65535], (0, 65536)),
         ("uint16", ".tiff", [0, 32767, 32768, 65535], (0, 65536)),
@@ -195,6 +197,9 @@ def test_fedstats_image_histogram_preserves_scalar_intensities(tmp_path, dtype, 
     path = site / f"image{extension}"
     pixels = np.array(values, dtype=dtype).reshape(2, 2)
     image.fromarray(pixels).save(path)
+    if dtype == "bool":
+        with image.open(path) as stored:
+            assert stored.mode == "1"
     context = FLContext()
     context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
     client = module.ImageIntensityStatistics(str(root))
