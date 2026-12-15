@@ -141,8 +141,11 @@ patch pattern, exchange format expectations, generated layout, validation
 evidence, and safety rules. Use `nvflare agent inspect source <path> --format json`
 for static project evidence. For current recipe parameters, use
 `nvflare recipe show <recipe-name> --format json`. Use
-`nvflare recipe list --format json` only when explicit framework and algorithm
-intent do not already determine the recipe.
+`nvflare recipe list --format json` only when the recipe is not already
+determined by an explicit public key or by the request plus a documented
+framework/algorithm mapping. For PyTorch-family conversion, add `--framework
+pytorch` and follow `pytorch-family-recipe-selection.md`. A named algorithm
+without a known recipe mapping can still require catalog discovery.
 
 Do not use NVFLARE library source or docstrings to choose or override the
 conversion strategy, exchange pattern, recipe execution pattern, or generated
@@ -467,9 +470,9 @@ draft with that real failure as the blocker rather than looping on it.
   responsible for polling for the terminal artifact within the same turn and
   confirming completion before you finalize; in a non-interactive run there is
   no later turn in which a notification can arrive.
-- If the run genuinely exceeds the allowed time, report it as blocked or timed
-  out with the current command status and log/artifact evidence. A timed-out or
-  still-running simulation is not a success.
+- Apply the wall-clock budget in `validation-evidence.md` ("Simulation Time Budget").
+  If it expires, report blocked/timed-out status with current process and
+  log/artifact evidence. A timed-out or still-running simulation is not a success.
 
 ## Export
 

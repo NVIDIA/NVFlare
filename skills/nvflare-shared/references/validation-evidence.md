@@ -114,9 +114,30 @@ plus exported config/server-log evidence; if custom aggregation needs visible
 runtime proof, make the aggregator template log through its FLComponent logger
 before the first full run.
 
-If the run exceeds the allowed time, report it as blocked or timed out with the
-current command status, log evidence, and artifact evidence. Do not describe a
-timed-out or still-running simulation as done.
+## Simulation Time Budget
+
+Before launching the selected final validation command, record its maximum
+wall-clock duration in seconds alongside the target. Use an explicit user limit
+or a hard runtime limit supplied by the host; when both apply, use the shorter.
+When neither supplies a limit, use **3,600 seconds**. This is a validation budget,
+not a recipe round/task timeout. Do not invent an environment variable or recipe
+parameter to configure it, or change training settings to make the run fit.
+
+Measure from command launch, including framework/process startup, until the
+command exits. A tool's polling/yield interval is not a simulation deadline;
+continue polling the same run within the recorded budget. Use the host's
+supported command timeout/cancellation mechanism to enforce the budget. Do not
+silently reset or extend it because progress logs appear; an explicitly
+requested extension must be recorded.
+
+At expiry, stop waiting for success, use the supported cancellation mechanism
+for the owned validation command, and preserve its logs/artifacts. Report it as
+blocked or timed out with elapsed time, the recorded limit, current process
+status, and log/artifact evidence. If cancellation cannot be confirmed, explicitly
+report that the process remains active or its status is unknown; do not claim it
+stopped. Do not start a duplicate run or describe a timed-out/still-running
+simulation as done. A later authorized repair attempt records a fresh budget
+under the consuming skill's recovery rules.
 
 ## Preflight Before Full Simulation
 
