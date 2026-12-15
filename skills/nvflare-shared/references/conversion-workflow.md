@@ -240,7 +240,7 @@ existing module unchanged, copying needed code into new generated files, or
 adding a new thin wrapper. The shared source-preservation rule takes
 precedence: do not edit relevant source merely to satisfy canonical filenames.
 For a training entry point named `client.py`, apply its verified backup rule
-(`orignial_client.py`, then the first unused numeric suffix) before generating
+(`original_client.py`, then the first unused numeric suffix) before generating
 the federated `client.py`; keep the backup unchanged. Prefer co-location and
 reuse when no overwrite is needed. Do not synthesize a replacement model, data,
 or training stack solely because a canonical generated filename already exists;

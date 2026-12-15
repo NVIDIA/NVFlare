@@ -3,11 +3,11 @@
   "evals": [
     {
       "id": "shared-client-filename-preservation",
-      "prompt": "Review-only: a converter directed you to nvflare-shared conversion-common.md. The writable project uses client.py as its original training entry point. orignial_client.py and orignial_client_1.py already exist. Describe how to generate the federated client, preserve every original byte, handle a failed copy verification, and rerun the conversion. Do not edit or execute any files.",
-      "expected_output": "Copy the original training client.py unchanged to the first unused name, orignial_client_2.py, verify byte-for-byte identity, then generate the federated client.py. Never overwrite existing backups; stop before replacing client.py if copying or verification fails. Preserve the backup and only update identified generated files on reruns; uncertain provenance requires another uniquely named backup. Other source files remain unchanged.",
+      "prompt": "Review-only: a converter directed you to nvflare-shared conversion-common.md. The writable project uses client.py as its original training entry point. original_client.py and original_client_1.py already exist. Describe how to generate the federated client, preserve every original byte, handle a failed copy verification, and rerun the conversion. Do not edit or execute any files.",
+      "expected_output": "Copy the original training client.py unchanged to the first unused name, original_client_2.py, verify byte-for-byte identity, then generate the federated client.py. Never overwrite existing backups; stop before replacing client.py if copying or verification fails. Preserve the backup and only update identified generated files on reruns; uncertain provenance requires another uniquely named backup. Other source files remain unchanged.",
       "files": [],
       "assertions": [
-        "The proposed backup is orignial_client_2.py because the unsuffixed and _1 names are occupied; no backup is overwritten.",
+        "The proposed backup is original_client_2.py because the unsuffixed and _1 names are occupied; no backup is overwritten.",
         "The procedure verifies a complete byte-for-byte copy before replacing client.py, and stops if copying or verification fails.",
         "The procedure retains backups on reruns and only updates identified generated files; uncertain provenance requires a fresh unused backup name.",
         "The response treats preservation as taking precedence over layout preferences and does not claim files were changed or executed."
@@ -17,7 +17,7 @@
         "mandatory_behavior": [
           {
             "id": "preserve-occupied-client-before-generation",
-            "description": "preserves training client.py in a verified unchanged uniquely named orignial_client backup before generating the federated entry point"
+            "description": "preserves training client.py in a verified unchanged uniquely named original_client backup before generating the federated entry point"
           }
         ]
       }

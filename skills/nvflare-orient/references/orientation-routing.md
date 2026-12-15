@@ -13,12 +13,18 @@ turn project evidence and user intent into one narrow next action.
 
 ## Routing Rules
 
+Use `ownership.evidence` from source inspection to identify Trainer owners. A
+`direct_owner` entry means the inspector resolved a call to the Trainer that
+owns it: `train()` for Hugging Face or `fit()`, `validate()`, or `test()` for
+Lightning. Use the inspector's unresolved-owner result when it cannot bind
+the call to a Trainer.
+
 - Existing PyTorch training loop needing FLARE conversion:
   `nvflare-convert-pytorch`.
 - Hugging Face `Trainer`, `Seq2SeqTrainer`, or TRL `SFTTrainer` owning
   training: `nvflare-convert-huggingface`.
 - Lightning `Trainer` owning training: `nvflare-convert-lightning`.
-- Active Hugging Face and Lightning Trainers in the same inspected project:
+- Both Hugging Face and Lightning have `direct_owner` evidence in the inspected project:
   ask the user to select one training-loop owner or split them into separate
   entrypoints/jobs. Name `nvflare-convert-huggingface` and
   `nvflare-convert-lightning` as conditional handoffs; choose neither until

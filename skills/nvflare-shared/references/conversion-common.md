@@ -36,9 +36,9 @@ the user explicitly requests an edit. Add conversion code in new files that
 import from or copy the originals; do not refactor source merely for conversion.
 
 For a training entry point already named `client.py`, preserve its complete
-contents before reusing that name: copy it unchanged to `orignial_client.py`
+contents before reusing that name: copy it unchanged to `original_client.py`
 in the same directory. If occupied, choose the first unused
-`orignial_client_1.py`, `orignial_client_2.py`, and so on; never overwrite a backup.
+`original_client_1.py`, `original_client_2.py`, and so on; never overwrite a backup.
 Verify the copy is byte-for-byte identical before writing generated `client.py`.
 If copying or verification fails, stop before replacing `client.py`. This is the
 specific content-preserving filename-collision exception, not permission to edit

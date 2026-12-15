@@ -27,8 +27,8 @@ default. Preserve original training files such as `train.py` as references
 instead of renaming or overwriting them unless the user explicitly asks for an
 in-place rewrite. The training `client.py` collision is the specific exception:
 apply `conversion-common.md`'s verified unchanged backup procedure before
-generating the federated entry point. Use `orignial_client.py`, or the first
-unused `orignial_client_1.py`, `orignial_client_2.py`, and so on. Retain backups
+generating the federated entry point. Use `original_client.py`, or the first
+unused `original_client_1.py`, `original_client_2.py`, and so on. Retain backups
 on reruns; never replace one.
 
 An existing relevant source module can be reused unchanged; its filename alone

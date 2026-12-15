@@ -21,7 +21,7 @@ metadata:
 Use when the user asks where to start with NVFLARE, how a local project maps to FLARE
 workflows, or which FLARE skill should handle an ambiguous request. For a concrete
 conversion request, use only after preliminary source inspection explicitly reports
-unresolved ownership or conflicting active training owners that require a user choice.
+unresolved ownership or conflicting owners that require a user choice.
 
 ## Do Not Use When
 
@@ -38,8 +38,9 @@ choice described above.
 ## Workflow
 
 1. Clarify the target path or use the current workspace when the user already
-   gives enough context. If the target remains unclear, ask once when
-   interactive; otherwise report the missing target and stop without a route.
+   gives enough context. If the target remains unclear, ask once when the
+   current workflow can wait for a user reply. In an unattended run, report
+   the missing target and stop without a route.
 2. Reuse preliminary inspection for the same target when it still describes
    the current files and includes the evidence needed for this decision. For
    open-ended requests or missing evidence, run
@@ -59,8 +60,8 @@ choice described above.
    of data files: dataset modality alone must not redirect conversion or
    optimization to federated statistics.
 4. Recommend one lead skill and only mention supporting skills when the next
-   step clearly needs them. When active Hugging Face and Lightning Trainers
-   conflict, ask the user to select one owner or separate jobs, name
+   step clearly needs them. When inspection reports Hugging Face and Lightning
+   direct owners, ask the user to select one owner or separate jobs, name
    `nvflare-convert-huggingface` and `nvflare-convert-lightning` as conditional
    handoffs, and stop without choosing or executing either converter.
 5. Report the target, strongest evidence, recommended skill (or no-skill or
