@@ -154,10 +154,22 @@ def _client_probe_params(startup: str):
         DriverParams.SECURE: security != ConnectionSecurity.CLEAR,
         DriverParams.TLS_VERIFY_HOSTNAME: read_tls_verify_hostname(comm_config, site_only=True),
         DriverParams.GRPC_OPTIONS: get_grpc_config_options(comm_config),
-        DriverParams.CA_CERT: str(startup / config.get(ca_field, "rootCA.pem")),
-        DriverParams.CLIENT_CERT: str(startup / config.get(cert_field, "client.crt")),
-        DriverParams.CLIENT_KEY: str(startup / config.get(key_field, "client.key")),
     }
+    if not params[DriverParams.SECURE]:
+        return params
+
+    credential_fields = [(DriverParams.CA_CERT, ca_field, "rootCA.pem")]
+    if security != ConnectionSecurity.TLS:
+        credential_fields.extend(
+            [
+                (DriverParams.CLIENT_CERT, cert_field, "client.crt"),
+                (DriverParams.CLIENT_KEY, key_field, "client.key"),
+            ]
+        )
+    for parameter, field, default in credential_fields:
+        filename = config.get(field)
+        params[parameter] = str(startup / (default if filename is None else filename))
+
     enhance_credential_info(params)
     return params
 
