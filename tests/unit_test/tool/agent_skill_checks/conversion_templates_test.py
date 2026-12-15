@@ -1600,6 +1600,43 @@ def test_custom_aggregator_template_keeps_extreme_weighted_params_finite():
     assert result.params["w"][0] == pytest.approx(0.7)
 
 
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("lazy", [False, True])
+def test_custom_aggregator_rejects_nonfinite_contribution_without_partial_update(backend, invalid, lazy):
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+
+    array = np.array if backend == "numpy" else pytest.importorskip("torch").tensor
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    aggregator = module.WeightedAggregator()
+    aggregator.accept_model(FLModel(params={"w": array([2.0])}, params_type=ParamsType.FULL, metrics={"score": 0.5}))
+
+    class LazyRef:
+        def materialize(self):
+            return array([invalid])
+
+    bad = FLModel(
+        params={"w": array([10.0]), "new": array([4.0]), "bad": LazyRef() if lazy else array([invalid])},
+        params_type=ParamsType.DIFF,
+        metrics=None,
+        meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 9},
+    )
+    with pytest.raises(ValueError, match="non-finite parameter 'bad'"):
+        aggregator.accept_model(bad)
+
+    result = aggregator.aggregate_model()
+    assert set(result.params) == {"w"}
+    assert result.params["w"].tolist() == [2.0]
+    assert result.params_type == ParamsType.FULL
+    assert result.metrics == {"score": 0.5}
+    # Aggregation reset must also leave the next round usable.
+    aggregator.accept_model(FLModel(params={"w": array([6.0])}, metrics={"score": 0.9}))
+    assert aggregator.aggregate_model().params["w"].tolist() == [6.0]
+
+
 def test_custom_aggregator_template_materializes_lazy_disk_offload_refs():
     # With enable_tensor_disk_offload=True, params can arrive as lazy references
     # exposing materialize() instead of in-memory arrays. The template must

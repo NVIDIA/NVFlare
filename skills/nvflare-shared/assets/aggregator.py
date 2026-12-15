@@ -22,11 +22,19 @@ across all sites, using completed optimizer updates for step weighting. The
 template uses weight 1 for missing or invalid values, including zero, by
 default. Enable ``strict_step_weights`` to require a finite positive weight on
 every contribution received by this aggregator.
+Non-finite model parameters or weighted parameter means raise ``ValueError``
+before changing the accumulated round state. This rejects the contribution
+and lets the controller report aggregation failure rather than publish a
+contaminated model.
+Atomic acceptance stages another model-sized parameter mapping; budget server
+memory for that mapping and the per-tensor finiteness scans.
 See Custom Aggregation in ``../references/conversion-workflow.md`` for the
 weight sources and validation checks for each client integration.
 """
 
 import math
+
+import numpy as np
 
 from nvflare.apis.dxo import MetaKey
 from nvflare.app_common.abstract.fl_model import FLModel
@@ -59,9 +67,7 @@ def _merge_log_weight(old_log_weight, weight):
     if old_log_weight == new_log_weight:
         return old_log_weight + math.log(2.0), 0.5
     max_log_weight = max(old_log_weight, new_log_weight)
-    total_log_weight = max_log_weight + math.log1p(
-        math.exp(min(old_log_weight, new_log_weight) - max_log_weight)
-    )
+    total_log_weight = max_log_weight + math.log1p(math.exp(min(old_log_weight, new_log_weight) - max_log_weight))
     return total_log_weight, math.exp(new_log_weight - total_log_weight)
 
 
@@ -73,6 +79,15 @@ def _materialize(value):
     # returned unchanged.
     materialize_fn = getattr(value, "materialize", None)
     return materialize_fn() if callable(materialize_fn) else value
+
+
+def _all_finite(value):
+    # Use the native tensor operation for torch, including CUDA/bfloat16,
+    # without moving model parameters to NumPy or detaching them.
+    isfinite = getattr(value, "isfinite", None)
+    if callable(isfinite):
+        return bool(isfinite().all().item())
+    return bool(np.isfinite(value).all())
 
 
 class WeightedAggregator(ModelAggregator):
@@ -122,18 +137,27 @@ class WeightedAggregator(ModelAggregator):
 
     def accept_model(self, model: FLModel):
         weight = _step_weight(model, self.strict_step_weights)
-        self._params_type = model.params_type
+        pending_means = {}
+        pending_weights = {}
         for key, value in model.params.items():
             value = _materialize(value)
+            if not _all_finite(value):
+                raise ValueError(f"Cannot aggregate non-finite parameter {key!r}.")
             if key in self._param_mean:
                 total_log_weight, new_fraction = _merge_log_weight(self._key_log_weight[key], weight)
-                self._param_mean[key] = (
-                    self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
-                )
-                self._key_log_weight[key] = total_log_weight
+                mean = self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
             else:
-                self._param_mean[key] = value * 1.0
-                self._key_log_weight[key] = math.log(weight)
+                mean = value * 1.0
+                total_log_weight = math.log(weight)
+            if not _all_finite(mean):
+                raise ValueError(f"Cannot aggregate parameter {key!r}: weighted mean is non-finite.")
+            pending_means[key] = mean
+            pending_weights[key] = total_log_weight
+        # A later invalid tensor must not leave earlier keys, weights, metrics,
+        # or the parameter type partially updated by this contribution.
+        self._param_mean.update(pending_means)
+        self._key_log_weight.update(pending_weights)
+        self._params_type = model.params_type
         if model.metrics is None:
             self._all_metrics = False
         elif self._all_metrics:
