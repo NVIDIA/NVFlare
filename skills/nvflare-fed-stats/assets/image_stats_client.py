@@ -5,6 +5,9 @@
 
 When a site runs it inside a FedStatsRecipe job, this component reads the site's local
 images and supplies per-site counts and intensity histograms for aggregation.
+This file implements only the image client. CSV loading is implemented in
+``df_stats_client.py``; recipe configuration and validation are documented in
+the skill's separate reference guides.
 
 Adapt this template when generating the client:
 - swap ``_load_image`` for the format the site actually holds: PIL covers

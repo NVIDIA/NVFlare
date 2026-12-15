@@ -1,5 +1,5 @@
 ## Description: <br>
-Guide configuration and local validation of NVFLARE FedStatsRecipe jobs for site-local tabular or image data. Includes statistic_configs examples and two client components that each site runs inside the job: one reads the site's CSV into pandas DataFrames for NVFLARE's built-in statistics; the other finds the site's image files by site name, decodes them, counts unreadable files, and computes pixel-intensity histograms. Excludes training conversion, hierarchical statistics, POC or production setup, and failed-job diagnosis. <br>
+Use for federated statistics on site-local tabular or image data: select supported statistics, generate a FedStatsRecipe job, run local simulation, and check aggregate outputs. The bundle provides independent recipe-configuration examples and client templates: a CSV-to-pandas loader and an image loader with file/error counts and intensity histograms. Each example or template implements its own part of the workflow. Excludes training conversion, hierarchical statistics, POC or production setup, and failed-job diagnosis. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

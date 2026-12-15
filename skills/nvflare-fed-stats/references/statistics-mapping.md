@@ -50,7 +50,11 @@ Build it from the selected statistics and their prerequisites. In the generated
 client adaptation, recipe construction, simulation, and result checks.
 
 ```python
-# Example recipe input. Keep the entries needed for the selected statistics.
+"""Recipe configuration example, not a statistics client implementation.
+
+Client loading/decoding is supplied separately by df_stats_client.py or
+image_stats_client.py. Keep only the selected statistics and prerequisites.
+"""
 statistic_configs = {
     "count": {},
     "sum": {},

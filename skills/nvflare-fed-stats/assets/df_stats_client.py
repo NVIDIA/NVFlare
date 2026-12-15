@@ -5,6 +5,9 @@
 
 When a site runs it inside a FedStatsRecipe job, this component reads the site's local
 CSV and supplies the DataFrame for the recipe's statistics workflow.
+This file implements only CSV loading. Image decoding and histograms are
+implemented in ``image_stats_client.py``; recipe configuration and validation
+are documented in the skill's separate reference guides.
 
 Adapt this template when generating the client:
 - read the user's data inside ``load_data()`` using a plain pandas read within

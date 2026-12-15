@@ -39,6 +39,7 @@ split, and run the two modalities as two separate jobs.
 The image feature is pixel `intensity`; the meaningful statistic set is:
 
 ```python
+"""Image recipe configuration example; image_stats_client.py implements the client."""
 statistic_configs = {
     "count": {},          # number of image files discovered at the site
     "failure_count": {},  # unreadable/corrupt files; MUST be configured to appear
