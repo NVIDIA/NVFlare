@@ -39,7 +39,11 @@ split, and run the two modalities as two separate jobs.
 The image feature is pixel `intensity`; the meaningful statistic set is:
 
 ```python
-"""Image recipe configuration example; image_stats_client.py implements the client."""
+"""Example for verified homogeneous decoded uint8 images only.
+
+Adapt the shared range under Histogram Range And Bins below. The client is
+implemented by image_stats_client.py.
+"""
 statistic_configs = {
     "count": {},          # number of image files discovered at the site
     "failure_count": {},  # unreadable/corrupt files; MUST be configured to appear
@@ -62,19 +66,47 @@ statistic_configs = {
   per-statistic exceptions and can otherwise return partial output. This
   product-side exception/filter ordering is tracked with NVFlare issue
   #4876. Report the late failure as a data-quality finding with rerun
-  guidance. Very large datasets may trade the double-decode for
-  round-2-only discovery; say so in the report.
+  guidance. Keep full-decode verification before round 1; do not substitute
+  round-2-only failure discovery to save time. The standard Global failure
+  total uses first-round contributions and cannot be repaired by disclosure.
+  If a later read fails, report Global `failure_count` as the initial verified
+  total, not a complete final failure total; show later site counts only if
+  released and identify incomplete late-failure coverage without reconstructing
+  withheld counts. Keep that limitation even when other aggregates validate.
 - mean/sum/stddev/var/quantile/min/max over image sets are not supported by
   this skill version: report them as unsupported for image data rather than
   improvising pixel-pooled implementations.
 
 ## Histogram Range And Bins
 
-- The intensity range comes from the pixel dtype/bit depth, which is
-  legitimate static evidence: `[0, 2]` for 1-bit, `[0, 256]` for 8-bit, `[0, 65536]` for
-  16-bit, `[0, 1]` for normalized floats. Use the dataset block's sampled
-  `pixel_depth` and state the choice. Use an explicit user range or a range
-  from settings designated for that purpose when supplied.
+- Choose one shared range from the **decoded representation after all loader
+  conversions and calibration**, not a sampled stored bit depth alone. The
+  inspector's `pixel_depth` is a routing hint, not proof that every image and
+  site uses that representation. Using the same site-local loader, verify
+  compatible decoded dtypes, units, and range coverage for the authorized image
+  selection at every site before accepting the range. Report compatibility,
+  not raw pixels or observed extrema; unreadable images follow the failure-count contract.
+- Prefer an explicit user/designated range. Without one, homogeneous decoded
+  binary values use `[0, 2]`, unsigned 8-bit uses `[0, 256]`, and unsigned
+  16-bit uses `[0, 65536]`. Signed 16-bit uses `[-32768, 32768]`; other signed
+  integers use their decoded dtype's full signed limits, never an unsigned
+  range. Report the representation and range source without exposing pixels
+  or unprotected observed extrema. Color-to-grayscale follows the decoded
+  8-bit representation, not the source channel depth.
+- Heterogeneous decoded depths/units across sites or files require a shared
+  user/designated range and compatible units; do not pick the first sample's
+  bounds or silently normalize. Floating-point or calibrated images require
+  established bounds from the request/designated settings or documented
+  loader transformation; `[0, 1]` is valid only for proven normalized values.
+  Without required bounds, ask once when interactive or stop histogram
+  generation, reporting the missing range. Do not pool private extrema or
+  substitute the tabular protected-min/max path: this image client does not
+  implement it. Rescaled DICOM needs a declared range in calibrated units.
+- Validate that the chosen range covers the decoded values at every site.
+  If it excludes values, stop and resolve the range unless the user explicitly
+  requested that restricted domain; in that case label the histogram as
+  range-restricted and do not claim full-pixel coverage. Do not silently clip,
+  normalize, or count out-of-range pixels as unreadable files.
 - The bin-cap cleanser compares bins to the site's *image count* (not pixel
   count): bins must be under round(10% of effective count), so 20 bins
   first passes at 206 readable images per site. Size the default bin count
@@ -128,6 +160,9 @@ The statistics rungs:
   loader, same grayscale conversion, same bins/range) and compare bin
   counts exactly; `Global` histogram bins equal the element-wise sum of
   the site bins, and `Global` count the sum of site counts.
+- **Range coverage** — verify the configured shared bounds against the decoded
+  representation at all sites, including signed values and calibrated units;
+  confirm any intentionally restricted domain is disclosed.
 - **Failure reporting** — nonzero `failure_count` at a site is a data-quality
   finding to report (corrupt or unreadable files), not a run failure; the
   affected images are simply absent from that site's histogram.

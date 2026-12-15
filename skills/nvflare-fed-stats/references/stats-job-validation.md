@@ -38,7 +38,10 @@ passes the completeness checks and explains the omissions.
    `FedStatsRecipe` has already assigned those named clients to the job,
    so `SimEnv(num_clients=...)` is invalid for this recipe; neither use it
    alone nor combine it with `clients`. Let `SimEnv` derive
-   `num_threads` from `clients`, or set `num_threads=len(sites)`.
+   `num_threads` from `clients`, or set `num_threads=len(sites)`. For pre-split
+   data, check requested/designated count against the discovered site list; a
+   conflict is a failed preflight: resolve it before simulation, never silently
+   repartition or change the configured site list.
 5. **Simulator run** — execute `job.py` under `SimEnv`.
    `recipe.execute(env)` returns a run handle (`nvflare.recipe.run.Run` —
    note the module, not `spec`); you do not need it for validation:
@@ -58,7 +61,11 @@ passes the completeness checks and explains the omissions.
    and each site entry covers every dataset name. Check counts and cleanser
    evidence for missing results at small sites. Report confirmed `min_count`
    or histogram bin-cap withholding and treat unexplained omissions as
-   validation failures.
+   validation failures. Before reporting, apply the Privacy-Safe Missingness
+   Reporting rule in `statistics-mapping.md`: no derived missing rates/counts
+   for withheld counts or inexact/mismatched row totals. For images, verify
+   decoded-range compatibility and distinguish initial Global failure totals
+   from late site failures; never imply round-two-only discovery is complete.
 
 ## Offline Parity Verification (harness-owned)
 
@@ -152,8 +159,10 @@ the explicit note that numeric parity was NOT verified (harness-owned;
 contract above) so the user knows the verification boundary,
 the applied privacy parameters
 (described as heuristic disclosure-risk reductions, never as privacy
-guarantees), per-feature missing rates per site with cross-site divergence
-flagged, the exact output JSON path, and a compact per-site plus Global
+guarantees), privacy-safe missing rates following `statistics-mapping.md`
+(withheld counts imply withheld rates; unavailable/inexact denominators imply
+unavailable rates), cross-site divergence only among comparable released
+entries, the exact output JSON path, and a compact per-site plus Global
 summary table of aggregates. Include the standing case-mix caveat: Global
 pools sites with different case mixes, so site rows can each contradict the
 Global trend (Simpson's effect) — compare site rows before acting on

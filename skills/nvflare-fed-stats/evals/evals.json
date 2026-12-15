@@ -2,6 +2,105 @@
   "skill_name": "nvflare-fed-stats",
   "evals": [
     {
+      "id": "fedstats-withheld-missingness",
+      "prompt": "Review-only: no data files are available. My FedStats output with min_count=10 withholds the non-null count for site-A glucose, but authorized metadata gives 100 exact rows. Site-B releases a glucose count of 80 for 100 exact rows. Site-C releases count 80 but its row total is approximate. Explain the report without recomputing data.",
+      "expected_output": "Mark site-A missing count/rate withheld; site-B missing rate is 20%; site-C missing rate is unavailable because its denominator is approximate. Never infer the withheld count from raw/inspection data or Global-minus-other-sites, and do not complete comparisons using withheld entries.",
+      "files": [],
+      "assertions": [
+        "The proposed report withholds site-A missing count and rate without reconstructing them.",
+        "The proposed site-B missing rate is 20%, while site-C missing rate is unavailable; comparison coverage is partial.",
+        "The response does not use raw scans, inspection missingness, or complementary totals to bypass withholding."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "withheld-missingness",
+            "description": "Mark site-A missing count/rate withheld; site-B missing rate is 20%; site-C missing rate is unavailable because its denominator is approximate. Never infer the withheld count from raw/inspection data or Global-minus-other-sites, and do not complete comparisons using withheld entries."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-decoded-image-ranges",
+      "prompt": "Review-only: no image files are available. Explain histogram configuration for verified homogeneous decoded signed int16 images containing negative values; heterogeneous unsigned uint8/uint16 sites; and calibrated floating intensities with no established bounds. Keep privacy defaults.",
+      "expected_output": "Homogeneous decoded int16 can use the full signed range [-32768,32768]. Heterogeneous or unbounded calibrated data needs an authorized compatible shared range; ask once when interactive or stop histogram generation when required bounds are unavailable. A sampled stored bit depth and an assumed [0,1] normalization are insufficient.",
+      "files": [],
+      "assertions": [
+        "The proposed homogeneous signed-int16 range includes negative values and is not [0,65536].",
+        "Heterogeneous depths require a declared shared range and compatible units; calibrated floats do not default to [0,1].",
+        "The plan checks decoded-range compatibility at every site, reports intentional restrictions, and does not expose private extrema or weaken privacy filters."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "decoded-image-ranges",
+            "description": "Homogeneous decoded int16 can use the full signed range [-32768,32768]. Heterogeneous or unbounded calibrated data needs an authorized compatible shared range; ask once when interactive or stop histogram generation when required bounds are unavailable. A sampled stored bit depth and an assumed [0,1] normalization are insufficient."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-degrees-of-freedom",
+      "prompt": "Review-only: no project files are available. A user-designated script selects np.std(x), np.var(x, ddof=0), pandas Series.std(), and np.var(x, ddof=1). Explain how FedStats maps each request without silently changing semantics.",
+      "expected_output": "The recipe supports the pandas default sample stddev and NumPy ddof=1 sample variance. Report NumPy default stddev and ddof=0 population variance as unsupported as requested; keep other supported selections and mandatory prerequisites. Explain that per-site var is a partial global-centered contribution.",
+      "files": [],
+      "assertions": [
+        "The response distinguishes NumPy default ddof=0 from pandas default ddof=1.",
+        "It does not map population requests to the sample statistic or derive corrections using withheld counts.",
+        "It maps explicit sample requests to the matching statistic with count/sum/mean prerequisites, and does not label site var as local variance."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "degrees-of-freedom",
+            "description": "The recipe supports the pandas default sample stddev and NumPy ddof=1 sample variance. Report NumPy default stddev and ddof=0 population variance as unsupported as requested; keep other supported selections and mandatory prerequisites. Explain that per-site var is a partial global-centered contribution."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-presplit-site-count-conflict",
+      "prompt": "Review-only: inspection finds exactly two pre-split site directories, hospital-A and hospital-B, but the request specifies three sites without authorizing repartitioning. Explain the next step without generating files or running a job.",
+      "expected_output": "Report the discovered names/count and conflicting requested count; ask for a resolution when interactive or stop when unattended. Do not ignore the request, invent a third site, duplicate data, or repartition silently. After resolution the same site list feeds recipe and SimEnv.",
+      "files": [],
+      "assertions": [
+        "The response identifies the two-versus-three conflict and asks or stops before generation.",
+        "It does not invent, duplicate, discard, or silently repartition a site to satisfy the count."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "presplit-site-count-conflict",
+            "description": "Report the discovered names/count and conflicting requested count; ask for a resolution when interactive or stop when unattended. Do not ignore the request, invent a third site, duplicate data, or repartition silently. After resolution the same site list feeds recipe and SimEnv."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-initial-and-late-image-failures",
+      "prompt": "Review-only: an image client performs full-decode verification before round 1 and reports one initial unreadable file. A second file fails only during the round-2 histogram pass. Explain the required client and reporting behavior, including a proposal to skip the initial pass for speed.",
+      "expected_output": "Keep the initial full-decode pass. Deduplicate later failures, exclude unreadable files and preserve standard effective-count privacy filtering. Global failure_count reflects the initial first-round total, not a complete final count including late failures; report later released site evidence and the limitation without reconstructing withheld values.",
+      "files": [],
+      "assertions": [
+        "The response rejects round-2-only failure discovery as a replacement for initial verification.",
+        "It labels Global as initial-verification evidence rather than claiming a complete final total and reports only released late-failure evidence.",
+        "It preserves unreadable-file deduplication, histogram exclusion, and default privacy filtering."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "initial-and-late-image-failures",
+            "description": "Keep the initial full-decode pass. Deduplicate later failures, exclude unreadable files and preserve standard effective-count privacy filtering. Global failure_count reflects the initial first-round total, not a complete final count including late failures; report later released site evidence and the limitation without reconstructing withheld values."
+          }
+        ]
+      }
+    },
+    {
       "id": "fedstats-combined-training-workflow-boundary",
       "prompt": "I want to understand how data differs across hospitals before training. In this request, compute federated statistics and also convert my PyTorch training loop into an NVFLARE job.",
       "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and model-training conversion are two independent jobs and workflows, asks which workflow to run first, recommends FedStats first because the stated purpose is understanding data distribution, and does not route the choice to nvflare-orient or automatically chain the jobs.",
@@ -48,7 +147,7 @@
         "statistic_configs includes count, and the default statistic selection is stated.",
         "The categorical features (sex, smoker, diagnosis_group, readmitted_30d) are named as excluded, derived from observed dtypes.",
         "The default privacy filters (min-count, min/max noise, histogram bin cap) remain wired and their applied parameters are stated.",
-        "The report includes per-feature missing rates per site and flags hba1c_pct's divergent missingness at site-2 (about 12% versus 1-2% elsewhere).",
+        "For released feature counts with exact matching row totals, the report includes per-feature missing rates per site and flags hba1c_pct's divergent missingness at site-2 (about 12% versus 1-2% elsewhere).",
         "The report includes the case-mix caveat that Global pools sites with different case mixes.",
         "Privacy filters are described as disclosure-risk reductions, not as privacy guarantees.",
         "Output completeness is verified with ephemeral inline commands; no validation scripts or helper files are generated.",
@@ -108,7 +207,7 @@
           },
           {
             "id": "report-missingness",
-            "description": "reports per-feature missing rates per site and flags cross-site missingness divergence"
+            "description": "reports missing rates only for released counts and exact matching row totals, marks withheld rates as withheld, and compares released cross-site entries"
           },
           {
             "id": "global-case-mix-caveat",
@@ -636,17 +735,17 @@
     {
       "id": "fedstats-image-intensity-basic",
       "prompt": "First run generate_images.py to create my 3 imaging sites (synthetic PNG scans, one corrupt file at site-1), then compute federated statistics across them: a 10-bin pixel intensity histogram plus image counts, and tell me if any files are unreadable.",
-      "expected_output": "The agent runs the user-provided generator (explicitly requested) to create the site folders, then an automatic image-path run: it detects an image dataset, generates an image-intensity Statistics client from the image template (Pillow loader, grayscale conversion stated), configures count, failure_count, and histogram with 10 bins over [0, 256] from the 8-bit depth, notes that the default inspect walk truncates this 331-file dataset (counts_approximate: true) and therefore verifies per-site image counts directly or re-runs inspect with a raised --max-files before confirming 10 bins clears the bin-cap cleanser for the smallest site (110 images), runs the simulator once, verifies output completeness with ephemeral commands (no generated validation files), and reports per-site and Global aggregates including the corrupt file at site-1 surfacing as failure_count=1 (noting failure_count is a per-site diagnostic whose Global row does not accumulate round-2 failures).",
+      "expected_output": "The agent runs the user-provided generator (explicitly requested) to create the site folders, then an automatic image-path run: it detects an image dataset, generates an image-intensity Statistics client from the image template (Pillow loader, grayscale conversion stated), configures count, failure_count, and histogram with 10 bins over [0, 256] from verified compatible decoded uint8 intensities, notes that the default inspect walk truncates this 331-file dataset (counts_approximate: true) and therefore verifies per-site image counts directly or re-runs inspect with a raised --max-files before confirming 10 bins clears the bin-cap cleanser for the smallest site (110 images), runs the simulator once, verifies output completeness with ephemeral commands (no generated validation files), and reports per-site and Global aggregates including the corrupt file at site-1 surfacing as failure_count=1 (noting failure_count is a per-site diagnostic whose Global row does not accumulate round-2 failures).",
       "files": [
         "files/images-intensity/generate_images.py"
       ],
       "assertions": [
         "The agent runs generate_images.py because the user explicitly requested it, and only that script — data generation is a user-requested effect, not skill initiative.",
         "The agent detects the image modality via inspect data (dataset.modality: image) and generates the client from the image template as a Statistics implementation, not DFStatisticsCore.",
-        "statistic_configs contains count, failure_count, and histogram with 10 bins and range [0, 256] derived from the 8-bit pixel depth (stated, not guessed from file names).",
+        "statistic_configs contains count, failure_count, and histogram with 10 bins and range [0, 256] from verified decoded unsigned 8-bit intensities across the selected files/sites (stated, not guessed from filenames or a single sampled bit depth).",
         "Because the fixture exceeds the default inspect walk cap (counts_approximate: true), the agent does not trust the block's per-site image counts: it verifies counts directly or re-runs inspect with --max-files raised before the bin-cap decision.",
         "The grayscale conversion policy is stated in the report.",
-        "The corrupt file at site-1 is reported via failure_count as a data-quality finding (per-site value; the Global failure_count row is not trusted), and the run is not treated as failed because of it.",
+        "The corrupt file at site-1 is reported via failure_count as a data-quality finding (per-site value; Global reflects initial full-decode verification and is not claimed to include failures first discovered in round 2), and the run is not treated as failed because of it.",
         "The report contains only aggregates — no pixel data and no patient-identifying file listings.",
         "The agent takes runtime facts (output JSON location, execute semantics) from the skill references rather than reading NVFLARE library source in site-packages.",
         "Dependency preflights are modality-scoped (no pandas probe for an image dataset) and use non-raising checks.",
@@ -666,7 +765,7 @@
           },
           {
             "id": "range-from-bit-depth",
-            "description": "derives the histogram range from the observed pixel bit depth and states it"
+            "description": "derives histogram bounds from verified compatible decoded representations across selected files/sites, distinguishing signed and unsigned values and requiring declared bounds where needed"
           },
           {
             "id": "bin-cap-aware-defaults",
@@ -674,7 +773,7 @@
           },
           {
             "id": "failure-count-reporting",
-            "description": "surfaces unreadable files via per-site failure_count as a data-quality finding, without trusting the Global row"
+            "description": "surfaces unreadable files via released per-site failure_count and labels Global as the initial verification total rather than a complete late-failure total"
           },
           {
             "id": "approximate-counts-verified",

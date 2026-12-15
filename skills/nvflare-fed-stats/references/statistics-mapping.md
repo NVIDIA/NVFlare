@@ -20,14 +20,27 @@ Quantiles join only on declared intent because of their extra dependency.
 | `df.size` (rows times columns, including missing cells) | unsupported | report the requested element-total statistic as unsupported; it is neither a row total nor non-null `count` |
 | `.sum()` | supported | `"sum": {}` |
 | `.mean()`, `np.mean` | supported | `"mean": {}` |
-| `.std()`, `np.std` | supported | `"stddev": {}` |
-| `.var()`, `np.var`, variance requests | supported | `"var": {}` — variance and stddev are different measures with different units; never substitute one for the other |
+| pandas `.std()` / `.std(ddof=1)`, `np.std(..., ddof=1)` | supported (sample) | `"stddev": {}`; preserve `ddof=1` |
+| pandas `.var()` / `.var(ddof=1)`, `np.var(..., ddof=1)`, sample variance | supported | `"var": {}`; variance and stddev are different measures with different units |
+| NumPy default `np.std` / `np.var`, explicit `ddof=0` or another non-1 correction | unsupported by this recipe as requested | report the requested correction; never silently substitute the sample statistic |
 | `np.histogram`, `.hist()`, `pd.cut` binning | supported | `"histogram": {...}` (grammar below) |
 | `.quantile(q)`, `np.percentile`, `.median()` | supported | `"quantile": {...}`; median is `0.5` |
 | `.min()`, `.max()`, `describe()` min/max rows | noise-protected | `"min": {}` / `"max": {}`; the default privacy filter adds calibrated noise, so reported values are protected estimates, never true extremes |
 | `.value_counts()`, `.nunique()`, mode | unsupported | numeric features only; report and drop |
 | `.corr()`, covariance, cross-feature stats | unsupported | single-feature statistics only; report and drop |
 | custom aggregations (UDFs, groupby pipelines) | unsupported | report and drop; do not approximate |
+
+Resolve degrees of freedom from the selected source API and any explicit
+`ddof`/correction before generation. pandas defaults to `ddof=1`; NumPy defaults
+to `ddof=0`. This recipe emits sample statistics: site `stddev` uses pandas
+`std(ddof=1)`, Global variance uses the pooled non-null count minus one, and
+Global `stddev` is its square root. Per-site `var` is a contribution centered
+on the global mean, not that site's sample variance (see validation reference).
+A generic stddev/variance request with no population convention uses the stated
+sample default. An explicit population request remains unsupported; report it
+and continue only with other supported selections. Do not adjust released
+counts or derive a correction from withheld counts. If the source's correction
+is genuinely unresolved, ask once when interactive or stop that selection.
 
 `df.describe()` expands to count, mean, stddev, quantiles (0.25/0.5/0.75),
 and min/max: all map to supported statistics, with min/max honored as
@@ -200,14 +213,31 @@ encryption, or custom privacy filters are out of scope.
   drop columns in the client. The skill's job is to KNOW the exclusions
   (from observed dtypes) and name them in the report.
 - `count` is the non-null count (pandas `Series.count()`), so per-feature
-  denominators shrink with missingness. Always report per-feature missing
-  rates per site and flag features whose missingness diverges across sites
-  — differential missingness makes cross-site mean comparisons misleading
-  and is itself a data-quality finding.
+  denominators shrink with missingness. Apply the reporting rule below before
+  deriving missingness or comparing it across sites.
 - Use the numeric feature subset from the request or a source designated for
   feature selection. Otherwise include all numeric features.
 - Use dataset names such as `train` and `test` for authorized source splits.
   Otherwise use a single dataset name.
+
+## Privacy-Safe Missingness Reporting
+
+For each site, dataset, and feature, report a missing rate only when its exact
+non-null count is released by the normal privacy-filtered output and an exact,
+verified row total for that same population is authorized and available. State
+the denominator source; do not use sampled/approximate totals or a total from
+before an authorized cohort filter, split, or imputation. When the total is
+unavailable, report the released count and missing rate as unavailable.
+
+When `min_count` or another privacy rule withholds the feature count, label its
+missing count and missing rate **withheld**, not zero or an estimated percentage.
+Do not recompute them from raw data, inspection missingness, earlier unfiltered
+results, Global-minus-other-site arithmetic, or related totals. Do not publish
+complementary summaries that reconstruct the withheld count. Compare cross-site
+missingness only among released, comparable entries and disclose partial coverage;
+never fill a withheld entry to complete a comparison or Global missingness rate.
+Missingness shifts denominators and can make cross-site means misleading, but
+that caveat does not authorize bypassing privacy withholding.
 
 ## Known Limitations (Roadmap)
 

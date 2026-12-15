@@ -96,7 +96,7 @@ silently dropped or approximated.
    Tabular `count` counts non-null values per feature, not `len(df)`, `shape[0]`, or `size`.
    Row/element totals are unsupported recipe statistics; verified inspection row totals are metadata.
    For `stddev` or `var`, include and verify `count`, `sum`, and `mean` in `statistic_configs`.
-   Stop before job generation if any are missing and list the missing prerequisites.
+   Stop before job generation if prerequisites are missing. Preserve `ddof` per `references/statistics-mapping.md`; never substitute sample for population statistics.
    Report unsupported selections and continue with the supported subset. Load `references/statistics-mapping.md` for requests beyond the standard set.
 5. Disclose which local data the job will read and where files will be written.
    Default to code beside the data and put the simulator workspace, logs, and
@@ -108,9 +108,9 @@ silently dropped or approximated.
    to decode site files and compute file counts, unreadable-file counts, and
    intensity histograms. Adapt only source loading and preparation authorized
    by the request (filters, derived columns, imputation, or splits).
-   Pre-split per-site directories define site names and count. For flat data,
-   take the site count from the request or designated settings (missing fails
-   closed). Use deterministic seeded partitions unless shared data is explicitly requested.
+   Before generation, pre-split directories define names/count; a conflicting requested/designated count is ask-or-stop, never silently ignored or repartitioned.
+   For flat data, take the count from the request or designated settings (missing fails closed).
+   Use deterministic seeded partitions unless shared data is explicitly requested.
 6. Run `nvflare recipe show fedstats --format json`; for preflights/`job.py` use:
    `from nvflare.recipe import SimEnv`; `from nvflare.recipe.fedstats import FedStatsRecipe` (never package root).
    Load only ``SimEnv Execution`` from
@@ -122,7 +122,7 @@ silently dropped or approximated.
    recipe and `SimEnv(clients=sites, ...)`. The recipe already assigns those
    clients, so never use `SimEnv(num_clients=...)`. Let `SimEnv` derive threads
    or set `num_threads=len(sites)`. Histograms default to 20 bins. Use a
-   user-supplied or designated range (images: bit depth), else use protected min/max estimation.
+   declared range; otherwise tabular uses protected min/max, while images follow decoded-range rules in `references/image-statistics.md`.
    Apply [small-site histogram sizing](references/statistics-mapping.md#small-site-histogram-sizing)
    before generating the runner; if the reference is missing, report an
    incomplete skill installation and stop. Report the bin count and any withholding. Keep and state `StatsJob`
@@ -138,9 +138,9 @@ silently dropped or approximated.
    at the first failed rung and report the product error.
 8. Report the selection and mapping outcomes, changed files, validation
    status — stating numeric parity was NOT verified (harness-owned) —
-   applied privacy parameters, per-feature missing rates with cross-site
-   divergence flagged (`count` is non-null, so missingness shifts
-   denominators), and a compact per-site and global summary (aggregates
+   applied privacy parameters, and privacy-safe missing rates per `references/statistics-mapping.md`:
+   withheld count means withheld missing rate; compare only released entries with exact authorized row totals.
+   Give a compact per-site and global summary (aggregates
    only — never raw rows or values) with the output JSON path and the
    case-mix caveat: compare site rows before Global.
 
@@ -149,7 +149,7 @@ silently dropped or approximated.
 - Must derive feature names from a header row or user-supplied names
   only; headerless without names is ask-or-fail-closed — never invented.
 - Name non-numeric exclusions from observed dtypes (not prose); report
-  per-feature missing rates, flagging cross-site divergence.
+  privacy-safe missing rates only for released counts and verified matching row totals; label suppressed entries withheld.
 - Must keep the default privacy filters wired, never disabled or
   weakened (including to make min/max exact); requested min/max are
   honored only as noise-protected estimates. Unsupported is reported.
