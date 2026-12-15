@@ -172,7 +172,10 @@ def test_lightning_source_less_cases_are_review_only_and_metric_choice_is_condit
     guide = " ".join(skill_root.joinpath("references/lightning-conversion.md").read_text(encoding="utf-8").split())
     # One key and direction are required only when the job selects a model by metric.
     assert "When the request or the recipe needs one selection metric" in guide
-    assert "When model selection is disabled (an empty `key_metric`), report every source-emitted metric" in guide
+    assert (
+        "When model selection is disabled (an empty `key_metric`) and no metric stop condition needs a metric, "
+        "report every source-emitted metric and do not ask for one"
+    ) in guide
     assert "Multiple plausible metrics require clarification." not in guide
 
 
