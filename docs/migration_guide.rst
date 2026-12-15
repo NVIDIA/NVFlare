@@ -407,10 +407,10 @@ rebuilding the fixed image and regenerating its policy. Previously signed
 archives remain valid: reprovisioning alone does not revoke credentials or old
 archives. Follow the guide's recovery procedure after a compromise.
 
-This change does not alter confidential-VM configuration. The separate legacy
-``AZCVMAuthorizer`` still does not require a statement identifying the evidence
-as an Azure compliant confidential VM; see the deployment guide for that
-limitation and the distinction from ACI and CoCo verification.
+Azure confidential VM deployments also require ``azure_cc.expected_host_data``.
+Use the approved host-data reference for each Azure VM, reprovision, and
+distribute updated startup kits. See
+:ref:`azure_confidential_virtual_machine_deployment`.
 
 Confidential Computing Job Policy
 ---------------------------------

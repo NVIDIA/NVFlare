@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from nvflare.fuel.f3.cellnet.core_cell import CoreCell
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
+from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey, ReturnCode
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.mpm import MainProcessMonitor
@@ -245,6 +245,7 @@ class TxTask(StreamTaskSpec):
         self.channel = channel
         self.topic = topic
         self.target = target
+        self.target_peer = None
         self.headers = headers
         self.stream = stream
         self.stream_future = None
@@ -398,6 +399,7 @@ class TxTask(StreamTaskSpec):
             payload = _snapshot_payload(payload)
 
         message = Message(None, payload)
+        message.set_prop(MessagePropKey.TARGET_ADMIN_PEER, self.target_peer)
 
         if self.headers:
             message.add_headers(self.headers)
@@ -527,6 +529,7 @@ class TxTask(StreamTaskSpec):
 
         if notify:
             message = Message(None, None)
+            message.set_prop(MessagePropKey.TARGET_ADMIN_PEER, self.target_peer)
 
             if self.headers:
                 message.add_headers(self.headers)
@@ -854,10 +857,13 @@ class ByteStreamer:
         secure=False,
         optional=False,
         reliable: Optional[bool] = None,
+        *,
+        target_peer=None,
     ) -> StreamFuture:
         tx_task = TxTask(
             self.cell, self.chunk_size, channel, topic, target, headers, stream, reliable, secure, optional
         )
+        tx_task.target_peer = target_peer
         with ByteStreamer.map_lock:
             ByteStreamer.error_context_map.pop(tx_task.sid, None)
             ByteStreamer.tx_task_map[tx_task.sid] = tx_task
@@ -903,6 +909,8 @@ class ByteStreamer:
             log.debug(f"ACK for stream {sid} received late from {origin} with offset {offset} seq {seq}")
             return
 
+        if tx_task.target_peer is not None and message.get_prop(MessagePropKey.ADMIN_PEER) is not tx_task.target_peer:
+            return
         tx_task.handle_ack(message)
 
     def _error_handler(self, message: Message):

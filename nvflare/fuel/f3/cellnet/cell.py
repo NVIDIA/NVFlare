@@ -95,6 +95,7 @@ class Adapter:
         result = future.result()
         self.logger.debug(f"{stream_req_id=}: {headers=}, incoming data={result}")
         request = Message(headers, result)
+        request.set_prop(MessagePropKey.ADMIN_PEER, future.admin_peer)
         request.set_prop(MessagePropKey.ENDPOINT, future.receiving_endpoint)
 
         # PASS_THROUGH can be requested per-message, per-channel, or for one
@@ -132,11 +133,13 @@ class Adapter:
         response = self.cb(request, *args, **kwargs)
         if isinstance(response, concurrent.futures.Future):
             response.add_done_callback(
-                lambda done: self._send_async_response(done, stream_req_id, req_id, channel, topic, origin, secure)
+                lambda done: self._send_async_response(
+                    done, stream_req_id, req_id, channel, topic, origin, secure, future.admin_peer
+                )
             )
             return
 
-        self._send_response(response, stream_req_id, req_id, channel, topic, origin, secure)
+        self._send_response(response, stream_req_id, req_id, channel, topic, origin, secure, future.admin_peer)
 
     def _send_async_response(self, response_future, *reply_args):
         try:
@@ -171,7 +174,7 @@ class Adapter:
             f"streamed response from {self.my_info.fqcn} failed asynchronously: {secure_format_exception(error)}"
         )
 
-    def _send_response(self, response, stream_req_id, req_id, channel, topic, origin, secure):
+    def _send_response(self, response, stream_req_id, req_id, channel, topic, origin, secure, target_peer=None):
         self.logger.debug(f"response available: {stream_req_id=}: on {channel=}, {topic=}")
         if not stream_req_id:
             # no need to reply!
@@ -182,6 +185,8 @@ class Adapter:
             self.logger.error(f"request callback must return Message but got {type(response)}")
             response = make_reply(ReturnCode.PROCESS_EXCEPTION)
 
+        if target_peer is not None:
+            response.set_prop(MessagePropKey.TARGET_ADMIN_PEER, target_peer)
         response.add_headers(
             {
                 MessageHeaderKey.REQ_ID: req_id,
