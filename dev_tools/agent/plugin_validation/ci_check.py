@@ -117,6 +117,9 @@ def validate_marketplace_files(files):
         elif media_type.startswith("image/") and media_type != "image/svg+xml":
             with Image.open(io.BytesIO(data)) as image:
                 image.verify()
+            # Some formats verify headers without decoding pixels.
+            with Image.open(io.BytesIO(data)) as image:
+                image.load()
         else:
             try:
                 data.decode("utf-8")

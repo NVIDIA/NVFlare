@@ -234,6 +234,16 @@ def test_marketplace_requires_a_readable_font_to_exempt_it_from_the_text_limit()
         ci_check.validate_marketplace_files({"evals/config.json": (b"{}", 0o644), "notes.ttf": (oversized_text, 0o644)})
 
 
+def test_marketplace_image_requires_decodable_pixels():
+    buffer = io.BytesIO()
+    Image.new("RGB", (16, 16)).save(buffer, format="BMP")
+    bitmap = buffer.getvalue()
+    pixel_offset = int.from_bytes(bitmap[10:14], "little")
+    ci_check.validate_marketplace_files({"asset.bmp": (bitmap, 0o644)})
+    with pytest.raises(OSError):
+        ci_check.validate_marketplace_files({"asset.bmp": (bitmap[:pixel_offset], 0o644)})
+
+
 def test_schema_is_pinned_before_reading_it(tmp_path):
     substitute = tmp_path / "schema.json"
     substitute.write_text("{}")

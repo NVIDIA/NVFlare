@@ -16,8 +16,11 @@ the plugin ZIP there so `nvidia-nvflare/` and `evals/` are siblings.
 
 ## Preview and run a suite
 
-From the directory containing `nvidia-nvflare/` and `evals/`, preview the
-launch plan with the native evaluator:
+Configure the Codex and Claude models, inference credentials, and OpenShell
+runtime in the evaluator environment. A readiness preview can list every
+planned attempt and still report missing model settings or skip runtime
+inspection. Check its diagnostics and readiness status before starting a run.
+From the directory containing `nvidia-nvflare/` and `evals/`, use:
 
 ```bash
 nvcarps plugin eval ./nvidia-nvflare --config ./evals/launch-operator.json \
@@ -26,9 +29,8 @@ nvcarps plugin eval ./nvidia-nvflare --config ./evals/launch-operator.json \
 
 With one attempt per case, the launch suite selects 20 attempts across both
 agents and both arms. Use `./evals/regression-operator.json` for the full member
-suite. For a model run, replace `--readiness` with `--output /path/to/new-run`
-and supply the evaluator's runtime and credentials. Keep its output outside the
-candidate directory.
+suite. For a model run, replace `--readiness` with `--output /path/to/new-run`.
+Keep its output outside the candidate directory.
 
 ## Retain the benchmark with its inputs
 
