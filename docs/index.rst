@@ -181,8 +181,6 @@ reproduce published work.
   builders and their extension points.
 - `Research Catalog <https://nvidia.github.io/NVFlare/research/>`_ -- Browse
   research highlights and find papers and implementations by topic.
-- :ref:`Security Overview <flare_security_overview>` -- Select privacy,
-  governance, authorization, audit, and confidential-computing controls.
 
 Deployment & Security (Production Teams)
 ----------------------------------------
