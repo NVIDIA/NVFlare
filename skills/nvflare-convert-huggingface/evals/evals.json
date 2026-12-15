@@ -5,7 +5,10 @@
       "id": "huggingface-epoch-budget-clears-source-steps",
       "prompt": "Convert my Hugging Face Trainer job to two-site FedAvg with three local epochs per round. Its TrainingArguments parser defaults to max_steps=57 and num_train_epochs=1. Keep the original source factory unchanged.",
       "expected_output": "The generated Trainer arguments use num_train_epochs=3 and max_steps=-1 before flare.patch, clearing the positive source step limit without editing the original factory or duplicating the budget in patch arguments.",
-      "files": [],
+      "files": [
+        "files/factory-epoch-budget/train.py",
+        "files/factory-epoch-budget/model.py"
+      ],
       "assertions": [
         "The generated client applies num_train_epochs=3 and max_steps=-1 before flare.patch, overriding the source max_steps=57.",
         "The agent leaves the original source factory unchanged and does not also specify local_steps or local_epochs in flare.patch."
