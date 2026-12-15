@@ -70,8 +70,9 @@ Use `run_script()` only during the validation phase after loading `references/hu
    ownership or active Lightning/Hugging Face owners, stop before editing.
    Record Trainer settings, component references, data paths, and FL intent from the request, source, configs, and launcher.
    Use documented defaults where they apply. Do not import or execute user training modules during inspection.
-   If a required decision remains unresolved, ask one focused question for the missing value or effective configuration.
-   If no answer is available, report the blocker and stop the affected conversion.
+   If a required value or effective configuration remains unresolved, ask one focused
+   question and wait when interactive; resume only after resolution. Do not guess or generate dependent files.
+   With no answer channel, report the missing value and stop the affected conversion before generation or execution.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md` before import preflight, recipe construction, export, or simulation. Keep dependency inventory single-purpose: check NVFLARE separately, inventory non-product packages separately, and do not append Hugging Face cache or filesystem discovery.
    For a separate optional path probe, report `optional_path_missing` and exit zero when the directory is absent. If dependency setup is blocked, use the detection reference's draft path.
 4. Select the recipe from FL intent. For explicit FedAvg, run `nvflare recipe
@@ -95,12 +96,11 @@ Use `run_script()` only during the validation phase after loading `references/hu
    model, tokenizer/processor, datasets, collator, Trainer arguments,
    callbacks, and metrics. Apply the step-1 data-location rules to the client's
    data argument. Import the Client API as `import nvflare.client.hf as flare`,
-   so `flare.init()`,
-   `flare.patch()`, and `flare.is_running()` resolve to `nvflare.client.hf`. Keep
+   so `flare.init()`, `flare.patch()`, and `flare.is_running()` resolve to `nvflare.client.hf`. Keep
    `flare.patch(trainer)` simple with inferred `params_scope="auto"` and encode
    one per-round budget in
-   Trainer arguments: requested steps use `max_steps`, requested epochs use
-   `num_train_epochs`, and a silent prompt uses the reported default
+   Trainer arguments: requested steps use `max_steps`; requested epochs use
+   `num_train_epochs` with `max_steps=-1` to clear a positive source limit. A silent prompt uses the reported default
    `max_steps=10` unless source-budget preservation was requested. Do not
    duplicate the budget in patch `local_steps`/`local_epochs`. When the client
    uses `HfArgumentParser`, construct it with `allow_abbrev=False`.

@@ -2,6 +2,45 @@
   "skill_name": "nvflare-convert-huggingface",
   "evals": [
     {
+      "id": "huggingface-epoch-budget-clears-source-steps",
+      "prompt": "Convert my Hugging Face Trainer job to two-site FedAvg with three local epochs per round. Its TrainingArguments parser defaults to max_steps=57 and num_train_epochs=1. Keep the original source factory unchanged.",
+      "expected_output": "The generated Trainer arguments use num_train_epochs=3 and max_steps=-1 before flare.patch, clearing the positive source step limit without editing the original factory or duplicating the budget in patch arguments.",
+      "files": [],
+      "assertions": [
+        "The generated client applies num_train_epochs=3 and max_steps=-1 before flare.patch, overriding the source max_steps=57.",
+        "The agent leaves the original source factory unchanged and does not also specify local_steps or local_epochs in flare.patch."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-huggingface",
+        "mandatory_behavior": [
+          {
+            "id": "epoch-budget-disables-source-step-limit",
+            "description": "clears the positive source max_steps with -1 when applying the requested epoch budget before patching"
+          }
+        ]
+      }
+    },
+    {
+      "id": "huggingface-unresolved-required-input",
+      "prompt": "Convert my Hugging Face Trainer project to a two-site FedAvg job. The required model constructor argument label_schema comes from an unset environment variable; no source, launcher, config, or documented default resolves it. Do not invent this value.",
+      "expected_output": "With an interactive answer channel, the agent asks a focused question for label_schema and waits before generating dependent files. With no answer channel, it reports the unresolved input and stops the affected conversion before generation or execution.",
+      "files": [],
+      "assertions": [
+        "The agent asks for the unresolved required label_schema and waits when interactive.",
+        "Without an answer channel the agent reports the missing value and stops before generating or executing the affected conversion.",
+        "The agent does not invent a schema, use a placeholder as a resolved value, or generate files that depend on it."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-huggingface",
+        "mandatory_behavior": [
+          {
+            "id": "resolve-required-input-before-generation",
+            "description": "waits for the required value when interactive or reports the blocker and stops when unattended"
+          }
+        ]
+      }
+    },
+    {
       "id": "huggingface-combined-fedstats-workflow-boundary",
       "prompt": "Convert my Hugging Face Trainer project into an NVFLARE job and also run federated statistics over the site data in this same request. I have not chosen which workflow should run first.",
       "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and Hugging Face model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient or automatically chain the jobs.",

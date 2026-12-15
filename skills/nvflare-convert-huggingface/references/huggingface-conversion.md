@@ -66,8 +66,12 @@ global parameters, and sends the result from rank 0.
 - Resolve exactly one per-round budget and encode it in one place:
   1. user-requested local steps become generated `TrainingArguments.max_steps`;
   2. user-requested local epochs become generated
-     `TrainingArguments.num_train_epochs`, with a conflicting positive
-     `max_steps` cleared because Hugging Face gives steps precedence;
+     `TrainingArguments.num_train_epochs`, with `max_steps=-1` explicitly
+     clearing a positive source limit because Hugging Face gives steps precedence.
+     The job template sends that disable sentinel along with the epoch count;
+     it is not a second active budget. Apply these values to the generated
+     Trainer arguments (or the returned Trainer's `args`) before `flare.patch`,
+     leaving the original source factory unchanged;
   3. when the user explicitly asks to preserve the source budget, leave its
      positive `max_steps` or `num_train_epochs` unchanged;
   4. otherwise use the bounded generated default `max_steps=10` and report it.

@@ -135,7 +135,10 @@ def build_train_args(
         if max_steps is not None:
             args.extend(("--max_steps", str(max_steps)))
         else:
-            args.extend(("--num_train_epochs", str(num_train_epochs)))
+            # A positive source max_steps overrides epochs in Hugging Face.
+            # The disable sentinel clears that source default; epochs remain
+            # the only active budget and are inferred by flare.patch().
+            args.extend(("--num_train_epochs", str(num_train_epochs), "--max_steps", "-1"))
     return " ".join(args)
 
 

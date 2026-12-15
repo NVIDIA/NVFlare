@@ -1181,13 +1181,50 @@ def test_huggingface_job_template_supports_one_resolved_budget_mode():
     assert "--max_steps 7" in requested_steps
     assert "--num_train_epochs" not in requested_steps
     assert "--num_train_epochs 3.0" in requested_epochs
-    assert "--max_steps" not in requested_epochs
+    assert "--max_steps -1" in requested_epochs
     assert "--max_steps" not in preserved_source
     assert "--num_train_epochs" not in preserved_source
     assert all("--rank" not in args for args in (requested_steps, requested_epochs, preserved_source))
 
     with pytest.raises(ValueError, match="only one"):
         module.build_train_args("local-model", 2, max_steps=7, num_train_epochs=3.0)
+
+
+@pytest.mark.parametrize(
+    ("budget", "expected_steps", "expected_epochs"),
+    [
+        ({"max_steps": 7}, 7, 1.0),
+        ({"num_train_epochs": 3.0}, -1, 3.0),
+        ({"preserve_source_budget": True}, 57, 1.0),
+        ({}, 10, 1.0),
+    ],
+)
+def test_huggingface_generated_budget_overrides_source_parser_defaults(
+    tmp_path, budget, expected_steps, expected_epochs
+):
+    transformers = pytest.importorskip("transformers", reason="requires the real Hugging Face argument parser")
+    module = _load_module(HF_TEMPLATES / "job.py")
+
+    @dataclass
+    class SourceTrainingArguments(transformers.TrainingArguments):
+        max_steps: int = 57
+        num_train_epochs: float = 1.0
+
+    @dataclass
+    class ProjectArguments:
+        model_name_or_path: str = "source-model"
+        num_clients: int = 1
+
+    parser = transformers.HfArgumentParser((ProjectArguments, SourceTrainingArguments))
+    generated_args = module.build_train_args("local-model", 2, **budget)
+    project_args, training_args = parser.parse_args_into_dataclasses(
+        generated_args.split() + ["--output_dir", str(tmp_path), "--report_to", "none", "--use_cpu"]
+    )
+
+    assert project_args.model_name_or_path == "local-model"
+    assert project_args.num_clients == 2
+    assert training_args.max_steps == expected_steps
+    assert training_args.num_train_epochs == expected_epochs
 
 
 @pytest.mark.parametrize("max_steps", [True, 0, -1, 1.5])
