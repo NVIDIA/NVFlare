@@ -14,12 +14,14 @@
 
 """Prepare explicit native evaluations alongside the unsigned development plugin."""
 
+import hashlib
 import json
 import posixpath
 import tempfile
 from pathlib import Path, PurePosixPath
 
 from dev_tools.agent import package_plugin
+from dev_tools.agent.plugin_validation import starting_state
 
 LAUNCH_CASE_IDS = (
     "huggingface-combined-fedstats-workflow-boundary",
@@ -51,7 +53,7 @@ def _evaluation_assets(root, commit):
     for entry in entries.rstrip(b"\0").split(b"\0"):
         header, name = entry.split(b"\t", 1)
         name = name.decode()
-        if name in required:
+        if name in required or name.startswith("starting-state/"):
             mode, kind, oid = header.decode().split()
             if mode != "100644" or kind != "blob":
                 raise ValueError(f"Expected a committed regular evaluation asset: {name}")
@@ -61,7 +63,23 @@ def _evaluation_assets(root, commit):
     return assets
 
 
-def _project_case(skill, original, override):
+def _member_inputs(skill, names, files):
+    """Keep the project layout below its source directory without exposing the owning skill."""
+    if not names:
+        return {}
+    for name in names:
+        fixture_public_path(name)
+    directory = posixpath.commonpath([posixpath.dirname(name) for name in names])
+    project = {}
+    for name in names:
+        source = f"skills/{skill}/evals/{name}"
+        if source not in files:
+            raise ValueError(f"Missing evaluation fixture: {source}")
+        project[posixpath.relpath(name, directory or ".")] = files[source][0]
+    return project
+
+
+def _project_case(skill, original, override, files, assets):
     """Preserve the member's assertions while projecting its routing metadata and workspace fixtures."""
     row = dict(original)
     if row["id"] == "pytorch-convert-basic" and skill == "nvflare-convert-pytorch":
@@ -79,33 +97,48 @@ def _project_case(skill, original, override):
     if metadata:
         row["expected_behavior"] = "Source NVFlare grading references: " + json.dumps(metadata, sort_keys=True)
 
-    for name in row["files"]:
-        fixture_public_path(name)
-    row["files"] = [f"skills/{skill}/evals/{name}" for name in row["files"]]
-    if row["files"]:
-        directory = posixpath.commonpath([posixpath.dirname(name) for name in row["files"]])
-        if row["id"] == "lightning-eval-only" and skill == "nvflare-convert-lightning":
-            row["id"] = "lightning-eval-only-v2"
-            row["files"].append(CHECKPOINT)
-            row["prompt"] += (
-                f"\n\nBoth paths are relative to the evaluation workspace root. The Lightning project is in `{directory}`. "
-                f"Use the checkpoint at `{CHECKPOINT}`. Resolve the checkpoint path before changing to the project "
-                "directory. If the file is missing, report the missing input and stop the checkpoint lookup."
-            )
-        else:
-            row["prompt"] += (
-                f"\n\nThe supplied input files are staged under `{directory}`."
-                " Use that directory as the working directory for commands referring to those files."
-            )
-        if skill.startswith("nvflare-convert-") or skill == "nvflare-fed-stats":
-            row["setup"] = {"workspace_writable": True}
-    elif row["id"] == "fedstats-image-dicom-dependency" and skill == "nvflare-fed-stats":
-        row["id"] = "fedstats-image-dicom-dependency-v2"
-        row["files"] = list(DICOM_FILES)
-        row["prompt"] = row["prompt"].replace(
-            "/data/xray/site-{1,2,3}", f"`{DICOM_DIR}/site-{{1,2,3}}` in the evaluation workspace"
+    case_id = row["id"]
+    # A stable directory per case keeps different projects isolated without naming the expected route.
+    directory = "projects/" + hashlib.sha256(case_id.encode()).hexdigest()[:16]
+    project = _member_inputs(skill, row["files"], files)
+    extra = starting_state.project(case_id, files, assets)
+    if extra is not None:
+        for name, data in extra.items():
+            if name in project and project[name] != data:
+                raise ValueError(f"Conflicting starting fixture for {case_id}: {name}")
+            project[name] = data
+        starting_state.validate(case_id, project)
+    if case_id == "lightning-eval-only" and skill == "nvflare-convert-lightning":
+        row["id"] = "lightning-eval-only-v2"
+        filename = PurePosixPath(CHECKPOINT).name
+        project[filename] = assets[fixture_public_path(CHECKPOINT)]
+        row["prompt"] += (
+            f" Use the project-relative checkpoint `{filename}`. " "If it is missing, report it and stop the lookup."
         )
-    return row
+    elif case_id == "fedstats-image-dicom-dependency" and skill == "nvflare-fed-stats":
+        row["id"] = "fedstats-image-dicom-dependency-v2"
+        for name in DICOM_FILES:
+            project[posixpath.relpath(name, DICOM_DIR)] = assets[fixture_public_path(name)]
+        row["prompt"] = row["prompt"].replace("/data/xray/site-{1,2,3}", "`site-{1,2,3}` in the supplied project")
+    elif case_id == "autofl-report-stopped-campaign":
+        row["prompt"] = row["prompt"].replace("in ./job", "in the supplied project")
+
+    public = {}
+    for name, data in project.items():
+        fixture_public_path(name)
+        if any(member in name.casefold() for member in package_plugin.SKILLS):
+            raise ValueError(f"Workspace fixture names must not disclose a member skill: {name}")
+        public[f"{directory}/{name}"] = data
+    if public:
+        row["prompt"] += f"\n\nUse `{directory}` as the working directory for the supplied project."
+        if (
+            extra is not None
+            or skill.startswith("nvflare-convert-")
+            or (skill == "nvflare-fed-stats" and original["files"])
+        ):
+            row["setup"] = {**row.get("setup", {}), "workspace_writable": True}
+    row["files"] = sorted(public)
+    return row, public
 
 
 def prepare_evaluation_suites(root, files, metadata, candidate_dir):
@@ -117,6 +150,7 @@ def prepare_evaluation_suites(root, files, metadata, candidate_dir):
     runtime = json.loads(assets["config.json"])
     override = json.loads(assets["pytorch-convert-basic-v2.json"])
     cases = {}
+    output = {}
     for skill in package_plugin.SKILLS:
         name = f"skills/{skill}/evals/evals.json"
         if name not in files:
@@ -125,9 +159,12 @@ def prepare_evaluation_suites(root, files, metadata, candidate_dir):
             raise ValueError(f"Missing member evaluation suite: {name}")
         source = json.loads(files[name][0])
         for original in source if isinstance(source, list) else source["evals"]:
-            row = _project_case(skill, original, override)
+            row, public = _project_case(skill, original, override, files, assets)
             if row["id"] in cases:
                 raise ValueError(f"Duplicate evaluation case ID: {row['id']}")
+            if output.keys() & public.keys():
+                raise ValueError(f"Conflicting workspace paths for case: {row['id']}")
+            output.update(public)
             cases[row["id"]] = row
     missing = set(LAUNCH_CASE_IDS) - cases.keys()
     if missing:
@@ -135,7 +172,6 @@ def prepare_evaluation_suites(root, files, metadata, candidate_dir):
     launch = [cases[case_id] for case_id in LAUNCH_CASE_IDS]
     regression = list(cases.values())
     diagnostics = {}
-    output = {}
     for suite, dataset, rows in (("launch", "evals.json", launch), ("regression", "regression-evals.json", regression)):
         operator = {
             "schema_version": 1,
@@ -145,14 +181,6 @@ def prepare_evaluation_suites(root, files, metadata, candidate_dir):
         for name, content in ((dataset, {"evals": rows}), (f"{suite}-operator.json", operator)):
             output[name] = (json.dumps(content, indent=2) + "\n").encode()
         fixtures = {name for row in rows for name in row["files"]}
-        for name in sorted(fixtures):
-            path = fixture_public_path(name)
-            if name.startswith("skills/") and name in files:
-                output[path] = files[name][0]
-            elif name in (CHECKPOINT, *DICOM_FILES):
-                output[path] = assets[path]
-            else:
-                raise ValueError(f"Missing evaluation fixture: {name}")
         diagnostics[f"{suite}_cases"] = len(rows)
         diagnostics[f"{suite}_fixtures"] = len(fixtures)
 

@@ -10,6 +10,11 @@ plugin and give the plugin-enabled and baseline attempts the same fixtures.
 The launch suite covers five workflows. The regression suite includes the
 evaluation cases declared by the member skills at that commit.
 
+Each case with files gets its own project directory. The agent sees the project
+files and a working directory that gives no indication of the expected skill.
+When extracting the artifact, keep hidden directories. In particular, campaign
+status and reporting use the supplied `.nvflare/autofl/` history.
+
 You can also download the **nvidia-nvflare-development-package** artifact from
 the Plugin Package workflow. Extract its contents into a directory and unzip
 the plugin ZIP there so `nvidia-nvflare/` and `evals/` are siblings.

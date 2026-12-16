@@ -32,6 +32,7 @@ on:
       - 'dev_tools/agent/skills/**'
       - 'ci/check_relative_doc_links.py'
       - 'tests/ci/test_plugin_*.py'
+      - 'tests/ci/conftest.py'
       - '.github/workflows/plugin-package.yml'
   merge_group:
     types: [checks_requested]
@@ -76,6 +77,8 @@ jobs:
             ${{ runner.temp }}/plugin-checks/candidate/SHA256SUMS
             ${{ runner.temp }}/plugin-checks/candidate/evals/
           if-no-files-found: error
+          # Stopped and active campaign fixtures include their .nvflare/autofl state.
+          include-hidden-files: true
           retention-days: 14
       - name: Upload package validation reports
         if: always()
