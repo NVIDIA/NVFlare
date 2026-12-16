@@ -26,7 +26,8 @@ Usage:
     ``python run_job_campaign.py ACTION JOB [options]``
 Arguments:
     ``ACTION`` selects the lifecycle operation; ``JOB`` is the existing
-    NVFLARE ``job.py``; remaining options are action-specific.
+    NVFLARE ``job.py``. Simulation initialize and evaluate require
+    ``--confirm-isolation`` after the user confirms the execution environment.
 Output:
     Writes campaign configuration, state, ledger, candidate, plot, and report
     artifacts and prints a machine-readable JSON action envelope.
@@ -299,6 +300,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("job", help="NVFlare job.py to optimize")
     parser.add_argument("--metric", help="optimization metric; omit to use job.py key_metric")
     parser.add_argument("--env", dest="target_env", choices=["sim", "poc", "prod"], default="sim")
+    parser.add_argument(
+        "--confirm-isolation",
+        action="store_true",
+        help="attest that the user confirmed a disposable container or dedicated VM without host secrets",
+    )
     cap_group = parser.add_mutually_exclusive_group()
     cap_group.add_argument(
         "--max-candidates",
@@ -3211,6 +3217,15 @@ def cap_change_requires_approval(previous: Optional[int], requested: Optional[in
     return previous is not None and (requested is None or requested > previous)
 
 
+def require_simulation_isolation(args: argparse.Namespace) -> None:
+    """Require a per-invocation attestation. Never restore it from campaign files."""
+    if args.target_env == "sim" and args.action in ("initialize", "evaluate") and not args.confirm_isolation:
+        raise ValueError(
+            "Simulation runs Python with the runner's host privileges. Ask the user to confirm this campaign "
+            "runs in a disposable container or dedicated VM without host secrets before passing --confirm-isolation."
+        )
+
+
 def restore_campaign_settings(args: argparse.Namespace, metadata: Dict[str, Any]) -> bool:
     """Restore persisted settings onto args; persist explicit mutable changes.
 
@@ -3292,6 +3307,8 @@ def restore_campaign_settings(args: argparse.Namespace, metadata: Dict[str, Any]
             "--confirm-user-approved-cap-change requires an explicit candidate-cap increase or finite-to-uncapped "
             "change"
         )
+    # On resume the stored environment controls execution, even when --env is omitted.
+    require_simulation_isolation(args)
     if changed:
         metadata["updated_at"] = utc_now()
         workspace_value = metadata.get("workspace_root")
@@ -3553,6 +3570,7 @@ def execute_sim_baseline(
 def prepare_initial_campaign(args: argparse.Namespace, job: Path) -> None:
     """Build and admit a new campaign contract without writing campaign artifacts."""
 
+    require_simulation_isolation(args)
     if args.confirm_user_approved_cap_change:
         raise ValueError("--confirm-user-approved-cap-change is not valid for an initial campaign cap")
     paths = campaign_paths(args, job)

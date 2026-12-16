@@ -21,6 +21,7 @@ Global <br>
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 
 ## Known Risks and Mitigations: <br>
+Simulation runs baseline and candidate Python with the runner's privileges. Confirm a disposable container or dedicated VM without host secrets before execution. The runner checks this confirmation on each simulation initialization and evaluation. <br>
 Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
 Mitigation: Review and scan skill before deployment. <br>
 

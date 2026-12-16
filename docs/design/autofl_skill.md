@@ -245,10 +245,15 @@ the existing grant or the human instead of initiating escalation.
 
 This command scope does not sandbox training code inside the simulator. User
 and agent-authored candidate Python executes with the runner's host privileges,
-like any locally launched training job. Autonomous simulation campaigns should
-therefore run in a disposable container or dedicated VM. Production execution
-continues through startup-kit authentication, standard job submission, and site
-policy; the local simulation grant cannot bypass those controls.
+like any locally launched training job. The agent requires explicit user
+confirmation that the campaign runs in a disposable container or dedicated VM
+without host secrets. Simulation `initialize` and `evaluate` require
+`--confirm-isolation` on every invocation, including retries. The agent can
+reuse confirmation for the same campaign and unchanged environment. The runner
+neither saves the confirmation in campaign settings nor verifies the host.
+Production execution continues through startup-kit authentication, standard
+job submission, and site policy. The local simulation grant cannot bypass
+those controls.
 
 ## Skill Implementation Boundary
 

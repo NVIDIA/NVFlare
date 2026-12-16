@@ -2,7 +2,8 @@
 
 All fixtures in this directory use synthetic data. The `demo/` job runs NumPy
 FedAvg with two clients, two rounds, and separate seeded training and validation
-splits. Both live campaign cases stage the job and its client.
+splits. Both live campaign cases and the case that must wait for isolation
+confirmation stage the job and its client.
 
 The remaining fixtures cover the literature exploration batch and candidate
 diversification.

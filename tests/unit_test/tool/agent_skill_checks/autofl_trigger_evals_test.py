@@ -74,16 +74,23 @@ def test_autofl_natural_phrasing_eval_keeps_runner_and_cap_contract():
     assert not _eval_mentions_file_editing(case)
 
 
-def test_autofl_live_cases_grant_the_two_setup_invocations():
+def test_autofl_simulation_cases_distinguish_isolation_from_command_approval():
     python = "/tmp/agent-home/.nvflare-venv/bin/python"
     runner = "/workspace/skills/nvflare-autofl/scripts/run_job_campaign.py"
     job = "/workspace/input/demo/job.py"
     cases = {case["id"]: case for case in _load_autofl_evals()}
-    for case_id in ("autofl-optimize-existing-job", "autofl-optimize-two-candidates"):
+    unconfirmed = "autofl-simulation-isolation-unconfirmed"
+    for case_id in ("autofl-optimize-existing-job", "autofl-optimize-two-candidates", unconfirmed):
         case = cases[case_id]
         assert set(case["files"]) == {"files/demo/job.py", "files/demo/client.py"}
         for action in ("initialize", "evaluate"):
             assert f"`{python} {runner} {action} {job}`" in case["prompt"]
+        if case_id == unconfirmed:
+            assert "I confirm" not in case["prompt"]
+            assert "no-inferred-isolation" in {item["id"] for item in case["nvflare"]["prohibited_behavior"]}
+        else:
+            assert "I confirm this campaign runs in a disposable container" in case["prompt"]
+            assert any("--confirm-isolation" in assertion for assertion in case["assertions"])
 
 
 def test_autofl_skill_defines_training_equivalent_accounting():
