@@ -325,11 +325,18 @@ class ScatterAndGather(Controller):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
-                self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
-                self._global_weights = self.shareable_gen.shareable_to_learnable(aggr_result, fl_ctx)
-                fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
-                fl_ctx.sync_sticky()
-                self.fire_event(AppEventType.AFTER_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                if not aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+                    self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                    self._global_weights = self.shareable_gen.shareable_to_learnable(aggr_result, fl_ctx)
+                    fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
+                    fl_ctx.sync_sticky()
+                    self.fire_event(AppEventType.AFTER_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                else:
+                    self.log_warning(
+                        fl_ctx,
+                        f"Round {self._current_round} skipped the model update because all accepted replies "
+                        "had zero weight. Keeping the current global model.",
+                    )
 
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
