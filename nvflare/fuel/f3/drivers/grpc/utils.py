@@ -285,9 +285,10 @@ def probe_grpc_peer_cert(
             # Reserve time for other addresses even if TCP connects and TLS stalls.
             address_count = len(addresses) - index
             attempt_deadline = deadline - (address_count - 1) * remaining / address_count
-        raw = socket.socket(family, socktype, proto)
-        active = raw
+        active = None
         try:
+            raw = socket.socket(family, socktype, proto)
+            active = raw
             pending.register(raw)
             raw.settimeout(_remaining_time(attempt_deadline))
             raw.connect(address)
@@ -315,8 +316,9 @@ def probe_grpc_peer_cert(
                 raise
             last_error = ex
         finally:
-            pending.release(active)
-            active.close()
+            if active is not None:
+                pending.release(active)
+                active.close()
     raise last_error or OSError("gRPC listener address was not found")
 
 

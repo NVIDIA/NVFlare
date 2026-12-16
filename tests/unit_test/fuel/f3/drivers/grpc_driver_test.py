@@ -14,11 +14,12 @@
 
 import asyncio
 import datetime
+import errno
 import ipaddress
 import socket
 import ssl
 import threading
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 from cryptography import x509
@@ -382,6 +383,38 @@ def test_aio_grpc_falls_back_to_the_other_address_family(first_stalls):
         assert [address for _, address in attempts[:2]] == [ipv6, ipv4]
 
     asyncio.run(exercise())
+
+
+def test_grpc_probe_tries_ipv4_when_ipv6_socket_creation_fails():
+    ipv4 = ("127.0.0.1", 8002)
+    addresses = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 8002, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ipv4),
+    ]
+    pending = grpc_utils.PendingProbeSockets()
+    raw, tls = Mock(), Mock()
+    context = Mock()
+    context.wrap_socket.return_value = tls
+    socket_factory = Mock(side_effect=[OSError(errno.EAFNOSUPPORT, "IPv6 unavailable"), raw])
+
+    with (
+        patch.object(
+            grpc_utils, "_probe_config", return_value=(context, "listener.test", 8002, "listener.test", 5, None)
+        ),
+        patch.object(pending, "resolve_addresses", return_value=addresses),
+        patch.object(grpc_utils, "socket", Mock(socket=socket_factory)),
+        patch.object(grpc_utils, "_verified_peer_cert", return_value=b"verified certificate"),
+    ):
+        assert grpc_utils.probe_grpc_peer_cert({}, pending=pending) == b"verified certificate"
+
+    assert socket_factory.call_args_list == [
+        call(socket.AF_INET6, socket.SOCK_STREAM, 0),
+        call(socket.AF_INET, socket.SOCK_STREAM, 0),
+    ]
+    raw.connect.assert_called_once_with(ipv4)
+    tls.do_handshake.assert_called_once_with()
+    tls.close.assert_called_once_with()
+    assert not pending.sockets
 
 
 def test_grpc_probe_does_not_retry_an_address_after_certificate_rejection():
