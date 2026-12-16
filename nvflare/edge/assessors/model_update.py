@@ -60,6 +60,7 @@ class ModelUpdateAssessor(Assessor):
         self.update_lock = threading.Lock()
         self.device_wait_timeout = device_wait_timeout
         self.device_wait_start_time = None
+        self._selection_progress_time: Optional[float] = None
         self._last_device_status_log_time = time.time()
         self.device_status_log_interval = device_status_log_interval
         self.register_event_handler(EventType.START_RUN, self._handle_start_run)
@@ -73,11 +74,19 @@ class ModelUpdateAssessor(Assessor):
         Returns:
             bool: True if timeout exceeded, False otherwise
         """
-        if self.device_wait_start_time is None or self.device_wait_timeout is None:
+        if self.device_wait_timeout is None:
+            return False
+
+        start_times = []
+        if self.device_wait_start_time is not None:
+            start_times.append(self.device_wait_start_time)
+        if self._selection_progress_time is not None and self.device_manager.get_selection(fl_ctx):
+            start_times.append(self._selection_progress_time)
+        if not start_times:
             return False
 
         try:
-            elapsed = time.time() - self.device_wait_start_time
+            elapsed = time.time() - min(start_times)
             if elapsed > self.device_wait_timeout:
                 usable_devices = self.device_manager.get_usable_devices(fl_ctx)
                 self.log_error(
@@ -200,7 +209,7 @@ class ModelUpdateAssessor(Assessor):
                 self.log_info(fl_ctx, "Sufficient devices now available, resetting wait timer")
 
         # Check for device wait timeout if we are waiting for devices
-        if self.device_wait_start_time is not None and self._is_device_wait_timeout_exceeded(fl_ctx):
+        if self._is_device_wait_timeout_exceeded(fl_ctx):
             # Timeout exceeded, prepare an empty reply and stop the job
             usable_devices = self.device_manager.get_usable_devices(fl_ctx)
             self.log_error(
@@ -218,6 +227,7 @@ class ModelUpdateAssessor(Assessor):
             return False, reply.to_shareable()
 
         accepted = True
+        selection_before = set(self.device_manager.get_selection(fl_ctx).keys())
         if report.model_updates:
             self.log_info(fl_ctx, f"got reported {len(report.model_updates)} model versions")
 
@@ -232,6 +242,12 @@ class ModelUpdateAssessor(Assessor):
                     # indicating that the reported devices becomes available again for reuse
                     if self.device_manager.device_reuse:
                         self.device_manager.remove_devices_from_used(set(model_update.devices.keys()), fl_ctx)
+
+            selection_after = set(self.device_manager.get_selection(fl_ctx).keys())
+            if not selection_after:
+                self._selection_progress_time = None
+            elif selection_after != selection_before:
+                self._selection_progress_time = time.time()
 
         else:
             self.log_debug(fl_ctx, "no model updates")
@@ -251,7 +267,13 @@ class ModelUpdateAssessor(Assessor):
                 if self.model_manager.current_model_version == 0:
                     self.log_info(fl_ctx, "Generate initial model and fill selection")
                     self.model_manager.generate_new_model(fl_ctx)
+                selection_before_fill = set(self.device_manager.get_selection(fl_ctx).keys())
                 self.device_manager.fill_selection(self.model_manager.current_model_version, fl_ctx)
+                selection_after_fill = set(self.device_manager.get_selection(fl_ctx).keys())
+                if selection_after_fill and (
+                    selection_after_fill != selection_before_fill or self._selection_progress_time is None
+                ):
+                    self._selection_progress_time = time.time()
                 # prune old model versions that are no longer active
                 active_model_versions = self.device_manager.get_active_model_versions(fl_ctx)
                 self.model_manager.prune_model_versions(active_model_versions, fl_ctx)
@@ -262,6 +284,8 @@ class ModelUpdateAssessor(Assessor):
                 if self.device_wait_start_time is None:
                     self.device_wait_start_time = time.time()
                     self.log_info(fl_ctx, f"Starting device wait timer (timeout: {self.device_wait_timeout}s)")
+        elif self._selection_progress_time is None and self.device_manager.get_selection(fl_ctx):
+            self._selection_progress_time = time.time()
 
         # Prepare reply
         model = None
