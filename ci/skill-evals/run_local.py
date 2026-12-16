@@ -32,7 +32,7 @@ LOCAL_SETUP_OVERRIDES = {
     "nvflare-autofl-report": ("python", "PyYAML"),
     "nvflare-fed-stats": ("sdk", "pandas==2.3.3", "Pillow==13.0.0"),
 }
-# Matches the hosted harbor-eval-codex pool and the Auto-FL eval approval paths.
+# Local image home. Hosted trials can assign a different HOME.
 EVAL_HOME = "/tmp/agent-home"
 
 

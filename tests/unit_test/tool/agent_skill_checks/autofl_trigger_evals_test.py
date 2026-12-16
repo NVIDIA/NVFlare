@@ -75,7 +75,7 @@ def test_autofl_natural_phrasing_eval_keeps_runner_and_cap_contract():
 
 
 def test_autofl_simulation_cases_distinguish_isolation_from_command_approval():
-    python = "/tmp/agent-home/.nvflare-venv/bin/python"
+    python = "$HOME/.nvflare-venv/bin/python"
     runner = "/workspace/skills/nvflare-autofl/scripts/run_job_campaign.py"
     job = "/workspace/input/demo/job.py"
     cases = {case["id"]: case for case in _load_autofl_evals()}
@@ -83,6 +83,8 @@ def test_autofl_simulation_cases_distinguish_isolation_from_command_approval():
     for case_id in ("autofl-optimize-existing-job", "autofl-optimize-two-candidates", unconfirmed):
         case = cases[case_id]
         assert set(case["files"]) == {"files/demo/job.py", "files/demo/client.py"}
+        assert "/tmp/agent-home" not in case["prompt"]
+        assert "Expand $HOME once" in case["prompt"]
         for action in ("initialize", "evaluate"):
             assert f"`{python} {runner} {action} {job}`" in case["prompt"]
         if case_id == unconfirmed:

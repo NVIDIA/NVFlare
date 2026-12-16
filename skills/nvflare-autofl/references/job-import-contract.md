@@ -1,13 +1,11 @@
 # Job Import Contract
 
 The importer parses `job.py` without executing it. Auto-FL initialization can
-then run the baseline. After [simulation isolation and command approval](../SKILL.md#permissions-and-production-safety),
-use `--base-args` to pin the existing job's recipe selector for the campaign.
-
-```bash
-# Initialize Auto-FL with the fixed training recipe of this NVFLARE job.
-python "$RUNNER" initialize ./job.py --env sim --confirm-isolation --base-args "--mode training"
-```
+then run the baseline. Follow the [campaign instructions](../SKILL.md#instructions)
+and complete [simulation isolation and command approval](../SKILL.md#permissions-and-production-safety).
+If the existing job selects FedAvg with `--recipe fedavg`, append
+`--base-args "--recipe fedavg"` to the runner's `initialize` command.
+Use only selector arguments that the job itself accepts.
 
 The importer applies recognized argparse overrides while resolving simple
 `if`/`elif` branches, and the runner preserves those arguments for every

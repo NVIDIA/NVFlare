@@ -1,5 +1,5 @@
 ## Description: <br>
-Optimize existing NVFLARE jobs through Auto-FL campaigns. Includes campaign initialization/resumption, single-candidate evaluation (simulation execution; POC/production materialization), read-only ledger/state continuation diagnostics, TSV-to-PNG plotting, and static job import. Components write campaign configuration, state, ledgers, manifests, logs, plots, and reports. Use for optimization and these campaign operations. Excludes standalone training conversion, general failed-job diagnosis, and deployment provisioning; POC/production submission requires explicit authorization. <br>
+Optimize an existing NVFLARE job with Auto-FL. The runner initializes or resumes a campaign, prepares candidate drafts, and evaluates one candidate at a time. Simulation runs training. POC and production submissions require separate approval. Independent helpers parse job source, provide read-only progress checks, or plot the ledger. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

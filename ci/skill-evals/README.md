@@ -6,6 +6,11 @@ It installs the SDK and NumPy by default, adds pandas and Pillow for FedStats,
 and installs only PyYAML for Auto-FL Report. When changing dependencies, update
 both the hosted commands and the local setup inputs in `run_local.py` or `setup.sh`.
 
+Both setups install the Auto-FL interpreter at `$HOME/.nvflare-venv/bin/python`.
+The simulation prompts use the trial's absolute home directory to identify the
+two approved command prefixes. Keep the venv path intact after expansion.
+The user must confirm simulation isolation separately.
+
 You can also run the script directly with Bash. In `sdk` mode, supply an SDK archive
 URL through `NVFLARE_EVAL_SDK_URL`. In `python` mode, pass the packages to install
 as arguments. Both modes use PyPI by default and accept

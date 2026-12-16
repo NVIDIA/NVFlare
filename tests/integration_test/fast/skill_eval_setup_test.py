@@ -14,6 +14,7 @@
 
 """Exercise the shared eval bootstrap through its real shell and pip boundaries."""
 
+import json
 import os
 import shlex
 import shutil
@@ -22,6 +23,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.process_test_utils import run_owned_process
 
@@ -93,9 +95,7 @@ def test_python_setup_installs_into_venv_and_updates_profile_once(tmp_path, prof
     assert not (home / ".local/bin/nvflare").exists()
 
 
-def test_sdk_setup_installs_supplied_url_and_runs_version_check(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
+def _offline_sdk(tmp_path):
     sdk = _wheel(
         tmp_path,
         "nvflare",
@@ -104,6 +104,49 @@ def test_sdk_setup_installs_supplied_url_and_runs_version_check(tmp_path):
         entry_points="[console_scripts]\nnvflare = nvflare_eval_cli:main\n",
     )
     _wheel(tmp_path, "numpy", "2.4.6", {})
+    return sdk
+
+
+def test_hosted_autofl_setup_matches_approved_interpreter_in_relocated_home(tmp_path):
+    evals = Path(__file__).resolve().parents[3] / "skills/nvflare-autofl/evals"
+    config = yaml.safe_load((evals / "config.yml").read_text(encoding="utf-8"))
+    home = tmp_path / "relocated-home"
+    home.mkdir()
+    sdk = _offline_sdk(tmp_path)
+    env = {
+        **_offline_environment(home),
+        "NVFLARE_EVAL_SDK_URL": sdk.as_uri(),
+        "NVFLARE_EVAL_PIP_INDEX_URL": tmp_path.as_uri(),
+        "PIP_FIND_LINKS": tmp_path.as_uri(),
+    }
+    setup, verify = config["harbor"]["pre_agent_setup"]
+    for command in (setup, verify):
+        result = run_owned_process(["bash", "-ec", command], env=env, cwd=tmp_path, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert "NVFLARE test SDK 1.0" in result.stdout
+
+    python = home / ".nvflare-venv/bin/python"
+    runner = "/workspace/skills/nvflare-autofl/scripts/run_job_campaign.py"
+    cases = json.loads((evals / "evals.json").read_text(encoding="utf-8"))["evals"]
+    prompts = {case["id"]: case["prompt"] for case in cases}
+    for case_id in ("autofl-optimize-existing-job", "autofl-optimize-two-candidates"):
+        prompt = prompts[case_id].replace("$HOME", str(home))
+        for action in ("initialize", "evaluate"):
+            assert f"`{python} {runner} {action} /workspace/input/demo/job.py`" in prompt
+    result = run_owned_process(
+        [str(python), "-c", "import nvflare_eval_cli; nvflare_eval_cli.main()"],
+        env=env,
+        cwd=tmp_path,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "NVFLARE test SDK 1.0" in result.stdout
+
+
+def test_sdk_setup_installs_supplied_url_and_runs_version_check(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    sdk = _offline_sdk(tmp_path)
     extra = _wheel(tmp_path, "nvflare_eval_probe", "1.0", {"nvflare_eval_probe.py": "VALUE = 42\n"})
     binaries = tmp_path / "bin"
     binaries.mkdir()

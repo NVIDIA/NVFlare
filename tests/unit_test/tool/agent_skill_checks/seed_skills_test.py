@@ -447,6 +447,16 @@ def test_seed_skill_versions_stay_at_release_version():
         assert frontmatter["metadata"]["version"] == "0.1.0", skill_path
 
 
+def test_fedstats_small_site_defaults_are_available_without_opening_the_reference():
+    root = Path(__file__).resolve().parents[4] / "skills/nvflare-fed-stats"
+    skill = " ".join((root / "SKILL.md").read_text(encoding="utf-8").split())
+    reference = " ".join((root / "references/statistics-mapping.md").read_text(encoding="utf-8").split())
+    for rule in ("effective_count = count - failure_count", "round(effective_count * max_bins_percent / 100) - 1"):
+        assert rule in skill and rule in reference
+    assert "smallest positive" in skill
+    assert "60 effective values" in skill and "5 bins" in skill
+
+
 def test_shared_inputs_keep_the_current_user_request_authoritative():
     repo_root = Path(__file__).resolve().parents[4]
     shared_text = repo_root.joinpath("skills/nvflare-shared/SKILL.md").read_text(encoding="utf-8")

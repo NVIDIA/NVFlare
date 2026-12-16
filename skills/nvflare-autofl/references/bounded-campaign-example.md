@@ -2,13 +2,15 @@
 
 For "try two approaches", first obtain [simulation isolation confirmation and command approval](../SKILL.md#permissions-and-production-safety).
 Use `--max-candidates 2` to count two candidates beyond the baseline.
+Use the absolute paths from the [runner instructions](../SKILL.md#instructions).
+Run one action at a time, checking the response and editing each draft before evaluation.
 
 ```bash
-python "$RUNNER" initialize ./job.py --metric accuracy --env sim --confirm-isolation --max-candidates 2
-python "$RUNNER" prepare ./job.py --name <candidate-1> --hypothesis "<expected improvement>"
-python "$RUNNER" evaluate ./job.py --manifest <candidate_manifest.json> --confirm-isolation
-python "$RUNNER" prepare ./job.py --name <candidate-2> --hypothesis "<expected improvement>"
-python "$RUNNER" evaluate ./job.py --manifest <candidate_manifest.json> --confirm-isolation
+"$PYTHON" "$RUNNER" initialize "$JOB" --metric accuracy --env sim --confirm-isolation --max-candidates 2
+"$PYTHON" "$RUNNER" prepare "$JOB" --name <candidate-1> --hypothesis "<expected improvement>"
+"$PYTHON" "$RUNNER" evaluate "$JOB" --manifest <first_candidate_manifest.json> --confirm-isolation
+"$PYTHON" "$RUNNER" prepare "$JOB" --name <candidate-2> --hypothesis "<expected improvement>"
+"$PYTHON" "$RUNNER" evaluate "$JOB" --manifest <second_candidate_manifest.json> --confirm-isolation
 ```
 
 After the second evaluated candidate, campaign state reports `candidate_cap_exhausted` with

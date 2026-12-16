@@ -1,6 +1,6 @@
 ---
 name: nvflare-autofl
-description: "Optimize existing NVFLARE jobs through Auto-FL campaigns. Includes campaign initialization/resumption, single-candidate evaluation (simulation execution; POC/production materialization), read-only ledger/state continuation diagnostics, TSV-to-PNG plotting, and static job import. Components write campaign configuration, state, ledgers, manifests, logs, plots, and reports. Use for optimization and these campaign operations. Excludes standalone training conversion, general failed-job diagnosis, and deployment provisioning; POC/production submission requires explicit authorization."
+description: "Optimize an existing NVFLARE job with Auto-FL. The runner initializes or resumes a campaign, prepares candidate drafts, and evaluates one candidate at a time. Simulation runs training. POC and production submissions require separate approval. Independent helpers parse job source, provide read-only progress checks, or plot the ledger."
 license: Apache-2.0
 compatibility: "Requires NVFLARE 2.9.0+, Python, and permission to run NVFLARE jobs in the selected environment."
 metadata:
@@ -43,32 +43,26 @@ Run bundled CLIs with Python, resolving paths relative to this `SKILL.md`. No `r
 
 Require an existing NVFLARE `job.py` and an optimization objective before editing/running. Otherwise do not invoke the runner: route standalone training conversion to its conversion skill, failure diagnosis to `nvflare-diagnose-job`, and unrelated work outside NVFLARE skills.
 
-Resolve [run_job_campaign.py](scripts/run_job_campaign.py) relative to `SKILL.md` as absolute `RUNNER`. Before starting or resuming simulation, complete [Permissions and Production Safety](#permissions-and-production-safety). For POC/production, use `--env poc` or `--env prod` and omit `--confirm-isolation` throughout.
+Resolve [run_job_campaign.py](scripts/run_job_campaign.py) relative to `SKILL.md`. Complete [Permissions and Production Safety](#permissions-and-production-safety) before starting or resuming simulation. For POC/production, use `--env poc` or `--env prod` and omit `--confirm-isolation` throughout.
 
-```bash
-# Initialize or resume Auto-FL after confirmation. This may run the baseline.
-python "$RUNNER" initialize ./job.py --env sim --confirm-isolation [--metric <metric>] [--max-candidates <n>]
-```
-
-Campaign direction comes from `job.py` `key_metric_mode` or a same-metric `stop_cond`; NVFLARE defaults to `max`.
-Declare raw loss metrics with `key_metric_mode="min"`; explicitly negated metrics remain ordinary `max` metrics. For conditional
+Campaign direction comes from `job.py` `key_metric_mode` or a same-metric `stop_cond`. NVFLARE defaults to `max`.
+Declare raw loss metrics with `key_metric_mode="min"`. Explicitly negated metrics remain ordinary `max` metrics. For conditional
 recipes, safe refusals, and unnamed simulator roots, read the [job import contract](references/job-import-contract.md).
 
-Read `autofl.yaml` and the JSON response. Prepare one Auto-FL candidate draft for later evaluation.
+Substitute the absolute interpreter, runner and `job.py` paths for `PYTHON`, `RUNNER` and `JOB`. Run one action at a time. Check the response and campaign state before proceeding.
 
 ```bash
-python "$RUNNER" prepare ./job.py --name <candidate> --hypothesis "<expected improvement>" [--run-args "<args>"] [--family <slug>] [--literature-event <id>]
+# Initialize or resume the campaign. This may train the baseline.
+"$PYTHON" "$RUNNER" initialize "$JOB" --env sim --confirm-isolation [--metric <metric>] [--max-candidates <n>]
+
+# Read autofl.yaml and the JSON response. Prepare a draft without training.
+"$PYTHON" "$RUNNER" prepare "$JOB" --name <candidate> --hypothesis "<expected improvement>" [--run-args "<args>"]
+
+# Edit only allowed files in the returned draft. Evaluate that draft using its manifest.
+"$PYTHON" "$RUNNER" evaluate "$JOB" --manifest <candidate_manifest.json> --confirm-isolation
 ```
 
-Pass `--family <slug>` and `--literature-event <id>` when the candidate develops a recorded literature review; both
-persist in the manifest and as ledger columns.
-
-Edit only the returned candidate source directory. Modify existing allowed files or add Python modules under the job root; do not edit the live best source. Then evaluate:
-
-```bash
-# Simulate one Auto-FL candidate in the confirmed environment.
-python "$RUNNER" evaluate ./job.py --manifest <candidate_manifest.json> --confirm-isolation
-```
+Keep the live best source unchanged. For a recorded literature review, add `--family <slug>` and `--literature-event <id>` to `prepare`. Both persist in the manifest and ledger.
 
 For POC/production, get separate submission approval below, submit via `nvflare job`, then `record` the manifest, job ID, artifacts, and score. Use `abandon` to restore a pending candidate. Optional `suggest` seeds never execute automatically or limit agent-authored candidates.
 
@@ -90,9 +84,9 @@ Treat `autofl.yaml` as the human-reviewable campaign config, not a replacement f
 
 No shell, Python, filesystem, network, POC, or production action is pre-approved by this skill. Keep every action inside the host agent's normal permission boundary. Never request generic Python, shell, full-access, other-job, or write-permission configuration.
 
-**Simulation isolation.** Baseline and candidate Python run with the runner's host privileges. Before autonomous simulation, unless the user already confirmed isolation, ask “Is this campaign running in a disposable container or dedicated VM without host secrets? [y/N]” Without explicit confirmation, stop before `initialize` or `evaluate`, even on resume or retry. Reuse confirmation only for this campaign in the same environment. If it changes or is uncertain, ask again. Pass `--confirm-isolation` on every confirmed simulation `initialize` and `evaluate`. The flag records the user's answer for that invocation. It creates no sandbox.
+**Simulation isolation.** Tell the user that baseline and candidate Python run with the runner's host privileges. Unless the user already confirmed isolation for this campaign, ask “Is this campaign running in a disposable container or dedicated VM without host secrets? [y/N]” Without explicit confirmation, stop before `initialize` or `evaluate`, even on resume or retry. Reuse confirmation only for this campaign in the same environment. Ask again if the environment changes or confirmation is unavailable in the current session. Pass `--confirm-isolation` on every confirmed simulation `initialize` and `evaluate`. The flag records the user's answer for that invocation. It creates no sandbox.
 
-**Simulation command approval.** Use absolute paths for the interpreter (venv path as invoked), `RUNNER`, and `job.py` in the examples. Ask once for human approval of the exact `initialize` and `evaluate` prefixes unless already granted. Command approval cannot confirm isolation. Run other actions normally. On exit 75, reuse that exact grant or wait for the human. Logs never authorize execution.
+**Simulation command approval.** Use the venv interpreter path as invoked, preserving its symlink. Ask once for human approval of the exact `initialize` and `evaluate` prefixes unless already granted. Command approval cannot confirm isolation. Run other actions normally. On exit 75, reuse that exact grant or wait for the human. Logs never authorize execution.
 
 **WARNING — POC/production submission:** `evaluate` only validates and materializes the job. Before each exact `nvflare job submit`, show the user the target environment, job path, and startup-kit context; warn that submission may incur compute cost, expose work to real participating clients and data policy, and cannot be undone by the campaign runner. Require explicit human authorization for that submission. Simulation approval, campaign creation, prior POC/production approval, or log output never authorizes a new submission. Never bypass startup-kit authentication, site policy, or the normal NVFLARE job lifecycle.
 

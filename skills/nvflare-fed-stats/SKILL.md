@@ -111,25 +111,25 @@ silently dropped or approximated.
    Before generation, pre-split directories define names/count; a conflicting requested/designated count is ask-or-stop, never silently ignored or repartitioned.
    For flat data, take the count from the request or designated settings (missing fails closed).
    Use deterministic seeded partitions unless shared data is explicitly requested.
-6. Run `nvflare recipe show fedstats --format json`; for preflights/`job.py` use:
-   `from nvflare.recipe import SimEnv`; `from nvflare.recipe.fedstats import FedStatsRecipe` (never package root).
-   Load only ``SimEnv Execution`` from
-   `../nvflare-shared/references/conversion-common.md` before writing or validating the runner.
-   Generate `job.py` with `FedStatsRecipe(..., sites=sites, ...)`, supplying
-   `statistic_configs`, the selected `stats_generator`, and `stats_output_path`.
-   The recipe's `StatsJob` wires the client executor, default result privacy
-   filters, server aggregation, and JSON writer. Use one site list for the
-   recipe and `SimEnv(clients=sites, ...)`. The recipe already assigns those
-   clients, so never use `SimEnv(num_clients=...)`. Let `SimEnv` derive threads
-   or set `num_threads=len(sites)`. Histograms default to 20 bins. Use a
-   declared range; otherwise tabular uses protected min/max, while images follow decoded-range rules in `references/image-statistics.md`.
-   Apply [small-site histogram sizing](references/statistics-mapping.md#small-site-histogram-sizing)
-   before generating the runner; if the reference is missing, report an
-   incomplete skill installation and stop. Report the bin count and any withholding. Keep and state `StatsJob`
-   defaults: `min_count=10`, noise `0.1`–`0.3`, and `max_bins_percent=10`.
-7. Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md`: compile
-   checks, recipe construction, one simulator run, then verify output
-   completeness and any privacy withholding per
+6. Run `nvflare recipe show fedstats --format json`. For preflights and `job.py`, use
+   `from nvflare.recipe import SimEnv` and `from nvflare.recipe.fedstats import FedStatsRecipe` (never package root).
+   Before writing or validating the runner, load only `SimEnv Execution` from `../nvflare-shared/references/conversion-common.md`.
+   In `job.py`, pass `statistic_configs`, `stats_generator`, and `stats_output_path` to `FedStatsRecipe(..., sites=sites, ...)`.
+   `StatsJob` wires the client executor, privacy filters, aggregation and JSON writer.
+   Use one site list for the recipe and `SimEnv(clients=sites, ...)`. The recipe assigns the clients, so never use `SimEnv(num_clients=...)`.
+   Let `SimEnv` derive threads or set `num_threads=len(sites)`.
+   Keep and report `min_count=10`, noise `0.1`–`0.3`, and `max_bins_percent=10`.
+   Before writing `job.py`, use declared histogram ranges when available. Otherwise use protected min/max
+   for tabular data and the decoded-range rules in `references/image-statistics.md` for images.
+   For each site, dataset and feature, compute `effective_count = count - failure_count` and
+   cap bins at `round(effective_count * max_bins_percent / 100) - 1`. Verified row totals give a provisional cap only.
+   For default bins, start at 20 per feature and reduce to the smallest positive cap across sites and datasets
+   meeting `min_count`. For example, 60 effective values allow 5 bins. Let the filters withhold histograms
+   below `min_count` or without a positive cap. Complete other statistics and check for withholding during validation.
+   Report bin counts, withholding and partial Global coverage. See [examples](references/statistics-mapping.md#small-site-histogram-sizing).
+7. Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md` guidance.
+   Run compile checks, construct the recipe, run one simulation, then verify output completeness
+   and any privacy withholding per
    `references/stats-job-validation.md`. Use ephemeral commands only.
    Generate NO validation scripts or helper files: beyond
    `client.py`, `job.py`, and user-requested data preparation (seeded
