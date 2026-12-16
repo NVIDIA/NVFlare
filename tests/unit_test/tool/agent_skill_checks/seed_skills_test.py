@@ -1275,6 +1275,14 @@ def test_huggingface_train_only_model_selection_contract_is_explicit():
     assert 'key_metric: str = ""' in job_text
     assert 'default=""' in job_text
     assert "disabled means no active model selector" in validation_text
+    hf_validation = hf_root.joinpath("references/huggingface-validation.md").read_text(encoding="utf-8")
+    checks = hf_validation.split("## Standard Execution Checks", 1)[1].split("\n## ", 1)[0]
+    checks = " ".join(checks.split())
+    assert "For jobs expected to emit evaluation metrics, require finite source-backed values" in checks
+    assert "If best-model selection is enabled, verify the selected metric" in checks
+    assert "For an explicitly metrics-free train-only job" in checks
+    assert "report metrics as not applicable" in checks
+    assert "positive per-round training step counts" in checks
     mandatory_ids = {item["id"] for item in train_only_eval["nvflare"]["mandatory_behavior"]}
     prohibited_ids = {item["id"] for item in train_only_eval["nvflare"]["prohibited_behavior"]}
     assert "disable-unrequested-model-selection" in mandatory_ids

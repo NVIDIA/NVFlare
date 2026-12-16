@@ -336,6 +336,7 @@
         "The generated client preserves the source's train-only Trainer lifecycle and skips per-round evaluation.",
         "The generated job explicitly sets key_metric=\"\" to disable FedAvgRecipe's default selector.",
         "The agent inspects the exported server configuration and confirms that it contains no active IntimeModelSelector.",
+        "Validation checks terminal training, positive per-round step counts, and configured model outputs. It reports evaluation metrics as not applicable and does not require evaluation metric files or a selected metric.",
         "The validation does not accept missing-validation-metric warnings from an active default selector as expected train-only behavior."
       ],
       "nvflare": {
