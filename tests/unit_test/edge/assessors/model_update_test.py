@@ -299,7 +299,11 @@ def test_device_wait_timeout_stops_job_when_assigned_devices_abandon(monkeypatch
     assert set(device_manager2.current_selection) == {"B"}
     assert assessor2.assess(fl_ctx2) == Assessment.CONTINUE
 
-    mock_time.return_value = 905.0
+    # A completing at 5.0 restarted the 10s deadline (expires after 15.0, not 10.0)
+    mock_time.return_value = 11.0
+    assert assessor2.assess(fl_ctx2) == Assessment.CONTINUE
+
+    mock_time.return_value = 16.0
     accepted, _ = assessor2.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx2)
     assert accepted is False
     assert assessor2.assess(fl_ctx2) == Assessment.WORKFLOW_DONE

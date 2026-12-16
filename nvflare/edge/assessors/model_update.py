@@ -46,7 +46,7 @@ class ModelUpdateAssessor(Assessor):
             model_manager_id (str): ID of the model manager component.
             device_manager_id (str): ID of the device manager component.
             max_model_version (int): Maximum model version to stop the workflow.
-            device_wait_timeout (float, optional): Timeout in seconds for waiting for sufficient devices. None means no timeout. Default is None.
+            device_wait_timeout (float, optional): Timeout in seconds for waiting for sufficient devices to join or for assigned devices to make progress (should exceed expected device training time). None means no timeout. Default is None.
             device_status_log_interval (float, optional): Interval in seconds for logging device status. Default is 30 seconds.
         """
         Assessor.__init__(self)
