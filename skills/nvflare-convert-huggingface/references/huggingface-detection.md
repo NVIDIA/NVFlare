@@ -57,11 +57,12 @@ as Trainer-style training without examining its entrypoint.
   Hugging Face `Trainer` still owns training.
 - Route a Trainer/configuration factory that static inspection cannot resolve
   to `nvflare-orient` rather than guessing Trainer ownership.
-- Module-global and closure-captured Trainer instances are statically
-  resolvable when normal Python lexical lookup reaches their construction.
-- Attribute-held Trainers are resolvable only when construction and `train()`
-  occur in the same lexical scope. Cross-method, cross-file, and dynamically
-  assigned ownership remains unresolved.
+- When reading source, use Python's lexical scoping rules to trace a module-level
+  or closure-captured Trainer from its construction to the active `train()` call.
+  If `nvflare agent inspect source` recommends `nvflare-orient`, hand off before editing.
+- For an attribute-held Trainer, trace construction and `train()` in the same
+  lexical scope. Treat cross-method, cross-file, and dynamically assigned
+  ownership as unresolved.
 
 ## Facts To Extract
 

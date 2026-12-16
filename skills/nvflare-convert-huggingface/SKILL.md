@@ -49,10 +49,9 @@ user's purpose is to understand data distribution; handle conversion later as a 
 | --- | --- | --- |
 | `scripts/resolve_model_snapshot.py` | Resolve the model or dataset artifacts needed to validate the converted job and emit JSON evidence. Hub lookups are cache-only unless the user authorizes a download. | Required identifier and `--source local` or `--source hub`. See the validation reference for source-root, download, revision, cache, and repository-type options. |
 
-Use `run_script()` only during the validation phase after loading `references/huggingface-validation.md`. For example:
-
-- `run_script("scripts/resolve_model_snapshot.py", ["--source", "local", "--source-root", "<absolute-source-root>", "<configured-path>"])`
-- `run_script("scripts/resolve_model_snapshot.py", ["--source", "hub", "<org/model>"])`
+During validation, run `scripts/resolve_model_snapshot.py` with the host-selected
+Python interpreter. Follow the local and Hub commands and download approval rules
+in the [Hugging Face validation guide](references/huggingface-validation.md#hugging-face-artifacts-and-compatibility).
 
 ## Workflow
 
