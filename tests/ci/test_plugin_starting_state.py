@@ -95,7 +95,7 @@ def test_campaign_status_from_declared_history(case_project, case_id, next_actio
 
 
 @pytest.mark.parametrize("stopped", [True, False], ids=["stopped", "active"])
-def test_report_uses_only_declared_campaign_evidence(case_project, stopped):
+def test_report_uses_only_declared_campaign_evidence(case_project, stopped, monkeypatch):
     directory = case_project("autofl-report-stopped-campaign" if stopped else "autofl-report-active-negative")
     reporter = runpy.run_path(str(SKILLS / "nvflare-autofl-report/scripts/generate_report.py"))
     # The package checker does not install the optional plotting stack.
@@ -111,6 +111,13 @@ def test_report_uses_only_declared_campaign_evidence(case_project, stopped):
     assert summary["baseline"]["score"] < summary["best"]["score"]
     assert any(review["candidate_attempts"] for review in summary["literature_reviews"])
     assert summary["best"]["name"] in (directory / "autofl_final_report.md").read_text()
+
+    # Reading current status before reporting must give the same literature conclusions.
+    monkeypatch.chdir(directory)
+    runner = runpy.run_path(str(SKILLS / "nvflare-autofl/scripts/run_job_campaign.py"))
+    runner["show_campaign_status"](runner["parse_args"](["status", "job.py"]), directory / "job.py")
+    after_status = reporter["generate"](args)
+    assert summary["literature_reviews"] == after_status["literature_reviews"]
 
 
 @pytest.mark.parametrize(
