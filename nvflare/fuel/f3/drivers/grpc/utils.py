@@ -195,8 +195,9 @@ def _connect_raw(host, port, deadline, pending):
     addresses = pending.resolve_addresses(host, port, _remaining_time(deadline))
     for index, (family, socktype, proto, _, address) in enumerate(addresses):
         remaining = _remaining_time(deadline)
-        raw = socket.socket(family, socktype, proto)
+        raw = None
         try:
+            raw = socket.socket(family, socktype, proto)
             if remaining is not None:
                 # Reserve time for fallback addresses if an earlier address stalls.
                 raw.settimeout(remaining / (len(addresses) - index))
@@ -205,8 +206,9 @@ def _connect_raw(host, port, deadline, pending):
             return raw
         except OSError as ex:
             last_error = ex
-            pending.release(raw)
-            raw.close()
+            if raw is not None:
+                pending.release(raw)
+                raw.close()
             if pending.closed:
                 break
     raise last_error or OSError("gRPC listener address was not found")
