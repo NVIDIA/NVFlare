@@ -117,6 +117,8 @@ These internal TCP links use mTLS by default. The job pod receives the existing
 participant startup CA, certificate, and key, while CellNet binds the certificate
 identity to the participant's logical FQCN rather than the pod name or IP address.
 
+.. _k8s_certificate_eku:
+
 .. note::
 
    The Kubernetes job launcher requires certificates that allow both
@@ -219,8 +221,10 @@ same image, but they do not have to be.
 Prepare Startup Kits
 ====================
 
-The provisioning step remains responsible for identity material, certificates,
-server host names, FL ports, and FLARE configuration:
+Provisioning configures server host names, FL ports, and startup kits. By
+default it also issues participant credentials. A Kubernetes client can
+instead obtain its certificate and key at pod startup, as shown in
+:github_nvflare_link:`Kubernetes site enrollment <examples/advanced/k8s-site-enrollment>`.
 
 .. code-block:: bash
 
@@ -269,6 +273,20 @@ Example ``k8s.yaml``:
        - job-registry-credentials
      pending_timeout: 300
 
+.. _k8s_client_tls_secret:
+
+.. note::
+
+   ``parent.tls_secret`` applies only to client kits. Server kits accept
+   and ignore it, so both kits can use the same ``k8s.yaml``. Use a client image
+   that supports the generated ``org_from_cert=true`` argument. With the default
+   mTLS settings, the certificate must allow both ``clientAuth`` and ``serverAuth``
+   (see :ref:`extended key usage requirements <k8s_certificate_eku>`).
+
+   The client reads the organization from the certificate once at startup.
+   After the issuer renews the certificate in the Secret, restart the client
+   Deployment to load the new credentials.
+
 The runtime config controls site-level Kubernetes settings:
 
 * ``namespace`` is where the parent pod and dynamically launched job pods run.
@@ -290,7 +308,7 @@ The runtime config controls site-level Kubernetes settings:
   ends of SP/SJ and CP/CJ links. ``clear`` is an explicit insecure opt-out that
   emits ``tcp://`` links without certificate authentication; use it only on a
   trusted, isolated network when compatibility requires clear transport.
-* ``parent.client_tls_secret: site-1-tls`` makes a client
+* ``parent.tls_secret: site-1-tls`` makes a client
   take its certificate and key from a TLS Secret in the release namespace.
   Prepare a kit with ``rootCA.pem`` and omit ``client.crt`` and ``client.key``.
   Run ``nvflare deploy k8s stage`` with a distinct startup Secret name.

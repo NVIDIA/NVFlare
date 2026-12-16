@@ -81,10 +81,10 @@ def process_dataset(input_dir, site_name):
         df = pd.read_csv(file_name)
         datasets[ds_name] = df
 
-        # Convert 'Time' column to datetime
-        df["Time"] = pd.to_datetime(df["Time"])
-        # Convert datetime to Unix timestamp
-        df["Timestamp"] = df["Time"].astype(int) / 10**9  # convert to seconds
+        # Convert 'Time' column to UTC datetime (handles both tz-naive and tz-aware inputs)
+        df["Time"] = pd.to_datetime(df["Time"], utc=True)
+        # Convert datetime to Unix timestamp in seconds (resolution-independent for pandas 2/3)
+        df["Timestamp"] = (df["Time"] - pd.Timestamp("1970-01-01", tz="UTC")) / pd.Timedelta("1s")
 
         # Separate numerical and categorical features
         numerical_features = df[numerical_columns]

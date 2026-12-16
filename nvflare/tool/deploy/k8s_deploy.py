@@ -87,7 +87,7 @@ def validate_config(config: dict[str, Any]) -> None:
             "resources",
             "pod_security_context",
             "image_pull_secrets",
-            "client_tls_secret",
+            "tls_secret",
         },
         "parent",
     )
@@ -103,8 +103,8 @@ def validate_config(config: dict[str, Any]) -> None:
         "job_launcher",
     )
     _required_str(parent, "docker_image", "parent")
-    if "client_tls_secret" in parent:
-        _validate_k8s_secret_name(parent["client_tls_secret"], "parent.client_tls_secret")
+    if "tls_secret" in parent:
+        _validate_k8s_secret_name(parent["tls_secret"], "parent.tls_secret")
     connection_security = parent.get("internal_connection_security", ConnectionSecurity.MTLS)
     if connection_security not in (ConnectionSecurity.CLEAR, ConnectionSecurity.MTLS):
         _fail(
@@ -420,8 +420,8 @@ def _write_client_helm_chart(
             "config_folder=config",
         ],
     }
-    if "client_tls_secret" in parent:
-        values["clientTlsSecret"] = parent["client_tls_secret"]
+    if "tls_secret" in parent:
+        values["clientTlsSecret"] = parent["tls_secret"]
         values["args"].append("org_from_cert=true")
     else:
         values["args"].append(f"org={kit_info.org}")

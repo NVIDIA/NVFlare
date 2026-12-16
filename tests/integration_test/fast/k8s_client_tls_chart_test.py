@@ -26,7 +26,7 @@ from nvflare.tool.deploy.k8s_stage import _patch_k8_stage_values
 @pytest.mark.skipif(shutil.which("helm") is None, reason="Helm is required to render the client chart")
 def test_client_chart_projects_staged_files_and_tls_secret_read_only(tmp_path):
     kit = KitInfo(tmp_path, "client", "site-1", None, None, None)
-    parent = {"docker_image": "flare:test", "client_tls_secret": "site-1-tls"}
+    parent = {"docker_image": "flare:test", "tls_secret": "site-1-tls"}
     chart = _write_helm_chart(kit, {"parent": parent})
     render = ["helm", "template", "site-1", str(chart), "--show-only", "templates/client-deployment.yaml"]
     unstaged = subprocess.run(render, capture_output=True, text=True, timeout=30)
