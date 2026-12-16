@@ -82,13 +82,10 @@ distribution; handle conversion later as a separate request.
    ask and wait when interactive or report a blocker when unattended; do not execute source to resolve it.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md`
    before import preflight, recipe construction, export, or simulation.
-   Skip installing or probing a download-only package only after both checks:
-   - Verify the required local files exist at the configured paths.
-   - Read the entry point and reused modules statically. Trace imports and calls at module load
-     and in branches selected by the local-data settings. Verify those paths neither import nor use
-     the package. For `if download:`, skip only for a literal false or a statically resolved false value
-     from the selected source/config/launcher with no unresolved runtime input; uncertainty requires install review.
-   Include the package in the install review if either check fails or is inconclusive.
+   Skip installing or probing a download-only package only if the required local files exist
+   at the configured paths and every import and use is inside an explicitly disabled download
+   block (e.g., `download=False`). If either condition is false or uncertain, follow the shared
+   dependency workflow for that package. Never execute project code to resolve uncertainty.
    Probe only modules used by the reviewed paths. Keep optional probes separate and exit-zero when unavailable. If blocked, use the detection reference's draft path.
 4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
    construction, callbacks, checkpointing, validation/test steps and dataloaders, metrics, loggers, partitions,
@@ -130,8 +127,8 @@ distribution; handle conversion later as a separate request.
    - for a requested local or first-run simulation without an export claim, run `python job.py`; do not export or run the exported simulator afterward;
    - for a requested exported/deployable artifact, export first and run only the exported folder with the simulator CLI; do not first run `python job.py`.
 
-   Before preflight or execution, reapply step 3's dependency review to the generated client and
-   selected validation target. Repeat the review if either changes, and follow the same install
+   Before preflight or execution, reapply step 3's dependency checks to the generated client and
+   selected validation target. Repeat the checks if either changes, and follow the same install
    ordering and approval rules for newly applicable requirements before executing the affected path.
    If the selected full-run target fails, stop that attempt, diagnose it, apply a supported scoped fix, and rerun that same target.
    Allow at most two repair attempts per conversion; stop earlier on a repeated unchanged failure or an unresolved dependency/host blocker.

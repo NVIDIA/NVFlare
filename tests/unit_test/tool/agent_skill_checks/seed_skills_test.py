@@ -547,7 +547,8 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     ]
     phase_positions = [skill_text.index(marker) for marker in phase_markers]
     assert phase_positions == sorted(phase_positions)
-    recipe_start, client_start, job_start, validation_start, report_start = phase_positions[2:]
+    dependency_start, recipe_start, client_start, job_start, validation_start, report_start = phase_positions[1:]
+    dependencies = " ".join(skill_text[dependency_start:recipe_start].split())
     recipe_selection = " ".join(skill_text[recipe_start:client_start].split())
     job_construction = " ".join(skill_text[job_start:validation_start].split())
     validation = " ".join(skill_text[validation_start:report_start].split())
@@ -590,15 +591,13 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     assert "rerun that same target" in normalized_skill
     assert "Change targets only when evidence shows the original target" in normalized_skill
     assert "Keep cleanup, export, and simulation as separate tool calls" in normalized_skill
-    assert "Skip installing or probing a download-only package only after both checks" in normalized_skill
-    assert "Verify the required local files exist at the configured paths" in normalized_skill
-    assert (
-        "Trace imports and calls at module load and in branches selected by the local-data settings" in normalized_skill
-    )
-    assert "Include the package in the install review if either check fails or is inconclusive" in normalized_skill
-    assert (
-        "reapply step 3's dependency review to the generated client and selected validation target" in normalized_skill
-    )
+    assert "Skip installing or probing a download-only package only if" in dependencies
+    assert "the required local files exist at the configured paths" in dependencies
+    assert "and every import and use is inside an explicitly disabled download block" in dependencies
+    assert "`download=False`" in dependencies
+    assert "If either condition is false or uncertain, follow the shared dependency workflow" in dependencies
+    assert "Never execute project code to resolve uncertainty" in dependencies
+    assert "reapply step 3's dependency checks to the generated client and selected validation target" in validation
     for reference_text in (normalized_conversion, normalized_lightning_validation):
         assert "select exactly one final" in reference_text.lower()
         assert "`python job.py`" in reference_text
