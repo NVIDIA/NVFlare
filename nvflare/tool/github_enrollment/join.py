@@ -26,7 +26,6 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
 
-from nvflare.apis.utils.format_check import name_check
 from nvflare.fuel.sec.admin_cert import is_enrolled_credential
 from nvflare.fuel.sec.admin_cert_provider import validate_admin_cert_files
 from nvflare.tool.cert.file_utils import safe_project_name_error
@@ -34,6 +33,8 @@ from nvflare.tool.cert.fingerprint import cert_fingerprint_sha256
 from nvflare.tool.cli_output import output_error_message, output_ok, print_human
 from nvflare.tool.cli_schema import handle_schema_flag
 from nvflare.tool.github_enrollment import github, signer
+
+_TIMEOUT = 300
 
 
 def def_join_parser(sub_cmd) -> dict:
@@ -44,8 +45,6 @@ def def_join_parser(sub_cmd) -> dict:
         description="Post a public certificate request to the enrollment repository and build your FLARE startup kit locally.",
     )
     _parser.add_argument("repository", help="github://OWNER/REPO from the project admin")
-    _parser.add_argument("-w", "--workspace", default="workspace", help="Local startup kit workspace")
-    _parser.add_argument("--timeout", type=int, default=300, help="Seconds to wait for GitHub Actions")
     _parser.add_argument("--schema", action="store_true", help="Show the command schema")
     return {"join": _parser}
 
@@ -55,12 +54,8 @@ def _certificate(repo, issue):
     for artifact in github.api(f"{repo}/actions/artifacts?name={name}")["artifacts"]:
         if artifact["name"] != name or artifact["expired"]:
             continue
-        if artifact["size_in_bytes"] > 65536:
-            raise ValueError("Unexpected enrollment artifact size")
         archive = github.gh("api", f"{repo}/actions/artifacts/{int(artifact['id'])}/zip")
         with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-            if bundle.namelist() != ["client.crt"] or bundle.getinfo("client.crt").file_size > 16384:
-                raise ValueError("Expected a single public certificate")
             return bundle.read("client.crt")
 
 
@@ -75,8 +70,8 @@ def _rejection(repo, issue):
             return run["html_url"]
 
 
-def _wait_for_certificate(repo, issue, timeout):
-    deadline = time.monotonic() + timeout
+def _wait_for_certificate(repo, issue):
+    deadline = time.monotonic() + _TIMEOUT
     while True:
         cert = _certificate(repo, issue)
         if cert:
@@ -107,17 +102,11 @@ def join(args):
     login = github.api("user")["login"]
     name = signer.participant_name(login, github.read_file(repo, signer.ROSTER))
     project, host = profile["project"], profile["host"]
-    if (
-        safe_project_name_error(project)
-        or name_check(host, "server")[0]
-        or profile["scheme"] not in ("http", "grpc", "tcp")
-    ):
-        raise ValueError("Invalid FLARE project profile")
-    for port in (profile["port"], profile["admin_port"]):
-        if type(port) is not int or not 1 <= port <= 65535:
-            raise ValueError("Invalid FLARE project port")
-    if (Path(args.workspace) / project / "prod_00" / name).exists():
-        raise ValueError("Startup kit already exists. Choose a different workspace with -w to enroll again.")
+    if safe_project_name_error(project):
+        raise ValueError("Invalid FLARE project name")
+    kit = Path("workspace") / project / "prod_00" / name
+    if kit.exists():
+        raise ValueError(f"Startup kit already exists at {kit}. Remove it to enroll again.")
 
     with tempfile.TemporaryDirectory(prefix="nvflare-join-") as folder:
         root = Path(folder) / "rootCA.pem"
@@ -132,7 +121,7 @@ def join(args):
         number = int(issue["number"])
         print_human(f"Waiting for https://github.com/{repository}/issues/{number} as {name}")
         cert = Path(folder) / "client.crt"
-        cert.write_bytes(_wait_for_certificate(repo, number, args.timeout))
+        cert.write_bytes(_wait_for_certificate(repo, number))
         leaf = validate_admin_cert_files(str(cert), request["key_path"], str(root))
         if leaf.subject != signer.subject(name) or not is_enrolled_credential(leaf):
             raise ValueError("Issued certificate does not match your enrolled identity")

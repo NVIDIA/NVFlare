@@ -99,7 +99,8 @@ def enrollment(tmp_path, monkeypatch):
         pytest.fail(f"Unexpected GitHub request to {path}")
 
     monkeypatch.setattr(github, "gh", mock_gh)
-    args = Namespace(repository="github://org/project", timeout=30, workspace=str(tmp_path / "kits"))
+    monkeypatch.chdir(tmp_path)
+    args = Namespace(repository="github://org/project")
     return args, state, root
 
 
@@ -107,7 +108,7 @@ def test_round_trip_builds_an_mtls_kit_without_sharing_the_key(enrollment):
     args, _, root = enrollment
     result = join.join(args)
     kit = Path(result["output_dir"])
-    assert kit == Path(args.workspace) / "demo" / "prod_00" / ALICE
+    assert kit == Path("workspace").resolve() / "demo" / "prod_00" / ALICE
     validate_admin_startup_kit(str(kit))
     startup = kit / "startup"
     assert stat.S_IMODE((startup / "client.key").stat().st_mode) == 0o600
@@ -128,7 +129,7 @@ def test_rejects_someone_elses_certificate_even_for_same_account(enrollment):
     state["replace_key"] = True
     with pytest.raises(ValueError, match="different private key"):
         join.join(args)
-    assert not Path(args.workspace).exists()
+    assert not Path("workspace").exists()
 
 
 def test_rejects_a_certificate_issued_outside_the_enrollment_ca(enrollment):
@@ -136,7 +137,7 @@ def test_rejects_a_certificate_issued_outside_the_enrollment_ca(enrollment):
     state["sign_with_root"] = True
     with pytest.raises(ValueError, match="does not match your enrolled identity"):
         join.join(args)
-    assert not Path(args.workspace).exists()
+    assert not Path("workspace").exists()
 
 
 def test_unlisted_user_cannot_open_a_request(enrollment):
@@ -167,7 +168,7 @@ def test_rejected_request_fails_without_waiting_for_the_timeout(monkeypatch):
     monkeypatch.setattr(github, "api", responses.__getitem__)
     monkeypatch.setattr(join, "time", Mock(monotonic=Mock(return_value=10)))
     with pytest.raises(RuntimeError, match="run-7"):
-        join._wait_for_certificate("repos/org/project", 7, 300)
+        join._wait_for_certificate("repos/org/project", 7)
     join.time.sleep.assert_not_called()
 
 
@@ -175,6 +176,7 @@ def test_no_artifact_has_a_bounded_wait(monkeypatch):
     running = {"display_title": "NVFlare enrollment #7", "status": "in_progress", "conclusion": None}
     monkeypatch.setattr(github, "api", Mock(return_value={"artifacts": [], "workflow_runs": [running]}))
     monkeypatch.setattr(join, "time", Mock(monotonic=Mock(side_effect=[10, 12, 15])))
+    monkeypatch.setattr(join, "_TIMEOUT", 5)
     with pytest.raises(TimeoutError, match="issue #7"):
-        join._wait_for_certificate("repos/org/project", 7, 5)
+        join._wait_for_certificate("repos/org/project", 7)
     join.time.sleep.assert_called_once_with(3)

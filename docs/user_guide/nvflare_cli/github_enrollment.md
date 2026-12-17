@@ -259,11 +259,11 @@ for subsequent jobs for the life of the project.
   printed by `join`.
 - **A different enrollment protocol.** Install the NVFlare wheel the project admin shared.
 - **No certificate after five minutes.** Send the project admin the issue link
-  printed by `join`. If Actions is busy, retry with
-  `nvflare join github://my-org/flare-project --timeout 600`. Each retry makes a new
+  printed by `join`. If Actions is busy, run the join command
+  again. Each retry makes a new
   key and request. A previous download cannot complete a new request.
-- **Kit already exists.** Use your existing kit. If you need another one,
-  select a different directory with `-w ./replacement` when joining.
+- **Kit already exists.** Use your existing kit. If you need a new one,
+  remove the kit folder named in the message and join again.
 - **Status cannot reach the server.** Check the kit path, VPN and project end
   date. Ask the project admin to verify the server address and ports. Never send
   `client.key` or the full kit to troubleshoot a connection.

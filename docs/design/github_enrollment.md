@@ -78,9 +78,8 @@ failed run is repeated on its own. This prototype supports a directly reachable
 mTLS server using its provisioned hostname and a GitHub.com repository with
 Issues and Actions enabled.
 
-1. Check locally that the project is provisioned, that the server is reachable
-   over mTLS at its provisioned hostname, and that no site or administrator
-   uses the `participants` organization.
+1. Check locally that the project is provisioned and that no site or
+   administrator uses the `participants` organization.
 2. Commit the public files to the default branch as one Git tree, without
    force. `project.json` carries the enrollment protocol version, the server
    address, the root certificate and the enrollment CA certificate. Create
@@ -104,13 +103,13 @@ Issues and Actions enabled.
    against `participants.yml`, generates a local RSA key and submits only a
    base64 DER certificate signing request as the body of a new issue.
 2. A GitHub-hosted runner uses the original `issues.opened` payload. The signer
-   verifies the protocol version and the repository, and checks that the sender
-   opened the issue. It independently matches the issue author's GitHub username
+   verifies the protocol version and the repository. It independently matches the issue author's GitHub username
    against the roster without regard to case. Issue data stays out of shell commands.
-3. The signer verifies the CSR signature, key and exact subject. It builds the
-   subject as `<lowercase-username>@users.noreply.github.com`, with organization
-   `participants` and role `lead`. It rejects other identities, extensions and
-   roles. The certificate expires with the enrollment CA. The runner uploads
+3. The signer verifies the CSR signature and takes only the public key from
+   the request. It builds the subject as
+   `<lowercase-username>@users.noreply.github.com`, with organization
+   `participants` and role `lead`, so a request naming another identity, role
+   or extension still yields the enrolled identity. The certificate expires with the enrollment CA. The runner uploads
    just `client.crt`, holding the certificate and the enrollment CA certificate,
    in artifact `nvflare-ISSUE_NUMBER` for one day.
 4. The CLI checks the certificate chain against the project root, the local
@@ -163,6 +162,7 @@ read-only roster member and an unlisted account. Verify that the former can
 join, check status and submit a small training job. The latter must see the
 rejected run within seconds and receive no certificate, even if they open an
 issue directly. Inspect the workflow artifact for the public certificate chain,
-and verify that an altered organization or role fails. Check the signed-in
+and verify that a request for another organization or role still yields the
+enrolled `lead` identity. Check the signed-in
 project admin can run `invite` again without replacing the roster. Local tests cannot
 establish those hosted permissions or runner behavior.

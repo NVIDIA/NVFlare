@@ -62,14 +62,18 @@ def test_signer_and_runtime_agree_on_the_enrolled_identity():
     )
 
 
-def test_issues_a_chain_the_runtime_accepts_as_an_enrolled_lead(event):
+def _sign(event, request):
     root_key, root_public = generate_keys()
     root = generate_cert(Identity("demo"), Identity("demo"), root_key, root_public, ca=True, valid_days=7)
     ca, ca_key = _enrollment_ca(root, root_key)
     profile = dict(PROFILE, enrollment_ca=serialize_cert(ca).decode())
-    event["issue"]["body"] = base64.b64encode(_request()).decode()
-
+    event["issue"]["body"] = base64.b64encode(request).decode()
     leaf, issuer = x509.load_pem_x509_certificates(signer.sign(event, profile, "- alice", serialize_pri_key(ca_key)))
+    return leaf, issuer, ca, root
+
+
+def test_issues_a_chain_the_runtime_accepts_as_an_enrolled_lead(event):
+    leaf, issuer, ca, root = _sign(event, _request())
 
     assert issuer == ca
     assert leaf.subject == signer.subject(ALICE)
@@ -77,8 +81,6 @@ def test_issues_a_chain_the_runtime_accepts_as_an_enrolled_lead(event):
     verify_cert_chain(leaf, [issuer], root)
     assert admin_cert.is_enrolled_credential(leaf)
     admin_cert.validate_admin_leaf_cert(leaf)
-    with pytest.raises(ValueError, match="does not match this project"):
-        signer.sign(event, profile, "- alice", serialize_pri_key(root_key))
 
 
 @pytest.mark.parametrize(
@@ -92,15 +94,15 @@ def test_issues_a_chain_the_runtime_accepts_as_an_enrolled_lead(event):
         {"extension": True},
     ],
 )
-def test_rejects_unauthorized_identity_before_loading_the_ca(event, change):
-    event["issue"]["body"] = base64.b64encode(_request(**change)).decode()
-    with pytest.raises(ValueError, match="Invalid participant"):
-        signer.sign(event, PROFILE, "- alice", b"")
+def test_issues_the_roster_identity_whatever_the_request_asks_for(event, change):
+    leaf, _, _, _ = _sign(event, _request(**change))
+    assert leaf.subject == signer.subject(ALICE)
+    assert not leaf.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+    admin_cert.validate_admin_leaf_cert(leaf)
 
 
-@pytest.mark.parametrize("change", [{"action": "edited"}, {"sender": {"id": 9}}, {"repository": {"id": 2}}])
-def test_requires_original_issue_opened_by_the_account_in_this_repository(event, change):
-    event.update(change)
+def test_requires_an_issue_in_this_repository(event):
+    event["repository"]["id"] = 2
     with pytest.raises(ValueError, match="Unexpected enrollment"):
         signer.authorize(event, PROFILE, "- alice")
 
@@ -134,5 +136,5 @@ def test_yaml_preserves_usernames_that_look_like_booleans_or_numbers():
 def test_rejects_a_signature_from_the_wrong_key(event):
     der = _request()
     event["issue"]["body"] = base64.b64encode(der[:-1] + bytes([der[-1] ^ 1])).decode()
-    with pytest.raises(ValueError, match="Invalid participant"):
+    with pytest.raises(ValueError, match="Invalid certificate request"):
         signer.authorize(event, PROFILE, "- alice")

@@ -53,7 +53,7 @@ def _config(org="sites"):
 
 def _provision(tmp_path, org="sites"):
     config = _config(org)
-    ctx = Provisioner(str(tmp_path), prepare_builders(config)).provision(prepare_project(config))
+    ctx = Provisioner(str(tmp_path / "workspace"), prepare_builders(config)).provision(prepare_project(config))
     assert ctx[CtxKey.PROVISION_SUCCESS]
     return ctx
 
@@ -61,12 +61,13 @@ def _provision(tmp_path, org="sites"):
 def _invite(tmp_path, org="sites"):
     project_file = tmp_path / "project.yml"
     project_file.write_text(yaml.safe_dump(_config(org)))
-    args = Namespace(repository="github://org/project", project_file=str(project_file), workspace=str(tmp_path))
+    args = Namespace(repository="github://org/project", project_file=str(project_file))
     return invite.invite(args)
 
 
 @pytest.fixture
-def remote(monkeypatch):
+def remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     responses = {
         REPO: {"id": 15, "default_branch": "trunk"},
         REPO + "/branches/trunk": {"commit": {"sha": "old", "commit": {"tree": {"sha": "base"}}}},

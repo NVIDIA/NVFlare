@@ -24,7 +24,6 @@ from pathlib import Path
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 PROTOCOL = 1
@@ -63,44 +62,27 @@ def subject(name):
 
 
 def authorize(event, profile, roster):
-    """Bind the original GitHub event to one exact, extension-free FLARE identity."""
+    """Bind the issue's author to one FLARE identity; only the public key comes from the request."""
     if profile.get("protocol") != PROTOCOL:
         raise ValueError("Unsupported enrollment protocol")
     issue = event["issue"]
     author = issue["user"]
-    if (
-        event["action"] != "opened"
-        or "pull_request" in issue
-        or issue["title"] != TITLE
-        or event["repository"]["id"] != profile["repository_id"]
-        or author["type"] != "User"
-        or event["sender"]["id"] != author["id"]
-    ):
+    if event["repository"]["id"] != profile["repository_id"] or author["type"] != "User":
         raise ValueError("Unexpected enrollment event")
     name = participant_name(author["login"], roster)
     body = issue["body"]
     if not isinstance(body, str) or len(body) > 4096:
         raise ValueError("Expected a base64 certificate request")
     csr = x509.load_der_x509_csr(base64.b64decode(body, validate=True))
-    public_key = csr.public_key()
-    expected = subject(name)
-    if (
-        not isinstance(public_key, rsa.RSAPublicKey)
-        or public_key.key_size != 2048
-        or not csr.is_signature_valid
-        or csr.subject != expected
-        or csr.extensions
-    ):
-        raise ValueError("Invalid participant key, identity or certificate request")
-    return expected, public_key
+    if not csr.is_signature_valid:
+        raise ValueError("Invalid certificate request")
+    return subject(name), csr.public_key()
 
 
 def sign(event, profile, roster, key_bytes):
     identity, public_key = authorize(event, profile, roster)
     ca = x509.load_pem_x509_certificate(profile["enrollment_ca"].encode("ascii"))
     key = serialization.load_pem_private_key(key_bytes, password=None)
-    if key.public_key().public_numbers() != ca.public_key().public_numbers():
-        raise ValueError("Signing key does not match this project")
     now = datetime.now(timezone.utc)
     # Older Ubuntu cryptography packages predate the timezone-aware accessors.
     if hasattr(ca, "not_valid_after_utc"):
@@ -108,8 +90,6 @@ def sign(event, profile, roster, key_bytes):
     else:
         start = ca.not_valid_before.replace(tzinfo=timezone.utc)
         end = ca.not_valid_after.replace(tzinfo=timezone.utc)
-    if not start <= now < end:
-        raise ValueError("Enrollment CA is not currently valid")
     cert = (
         x509.CertificateBuilder()
         .subject_name(identity)

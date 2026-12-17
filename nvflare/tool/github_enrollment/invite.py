@@ -23,7 +23,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
 
-from nvflare.lighter.constants import ConnSecurity, ProvFileName
+from nvflare.lighter.constants import ProvFileName
 from nvflare.lighter.impl.cert import _CertState
 from nvflare.lighter.provision import prepare_project
 from nvflare.lighter.utils import (
@@ -36,7 +36,6 @@ from nvflare.lighter.utils import (
     serialize_cert,
     serialize_pri_key,
 )
-from nvflare.tool.cert.file_utils import safe_project_name_error
 from nvflare.tool.cli_output import output_error_message, output_ok
 from nvflare.tool.cli_schema import handle_schema_flag
 from nvflare.tool.github_enrollment import github, signer
@@ -53,7 +52,6 @@ def def_invite_parser(sub_cmd) -> dict:
     )
     _parser.add_argument("repository", help="github://OWNER/REPO of the enrollment repository")
     _parser.add_argument("-p", "--project_file", default="project.yml", help="Project file used by nvflare provision")
-    _parser.add_argument("-w", "--workspace", default="workspace", help="Workspace used by nvflare provision")
     _parser.add_argument("--schema", action="store_true", help="Show the command schema")
     return {"invite": _parser}
 
@@ -74,26 +72,18 @@ def _enrollment_ca(root, root_key):
     return cert, key
 
 
-def _project_profile(project, workspace):
-    project_dir = Path(workspace) / project.name
+def _project_profile(project):
+    project_dir = Path("workspace") / project.name
     state = _CertState(str(project_dir / "state"))
     kits = sorted(project_dir.glob("prod_[0-9][0-9]"))
     if not state.get_root_cert() or not state.get_root_pri_key() or not kits:
         raise ValueError("Run nvflare provision for this project first")
-    if safe_project_name_error(project.name):
-        raise ValueError("Use a simple project name without spaces")
     if any((participant.org or "").lower() == signer.ORG for participant in project.get_all_participants()):
         raise ValueError(f"The {signer.ORG} organization is reserved for enrolled users")
     server = project.get_server()
     config = kits[-1] / server.name / "startup" / ProvFileName.FED_SERVER_JSON
     generated = json.loads(config.read_bytes())["servers"][0]
     host, _, port = generated["service"]["target"].rpartition(":")
-    if (
-        generated["connection_security"] != ConnSecurity.MTLS
-        or host != server.name
-        or generated["admin_server"] != server.name
-    ):
-        raise ValueError("Enrollment requires a directly reachable mTLS server using its provisioned hostname")
     root = load_crt_bytes(state.get_root_cert().encode("ascii"))
     enrollment_ca, key = _enrollment_ca(root, load_private_key(state.get_root_pri_key()))
     profile = {
@@ -137,7 +127,7 @@ def _commit(repo, profile):
 def invite(args):
     repository, repo = github.parse_repository(args.repository)
     project = prepare_project(load_yaml(os.path.abspath(args.project_file)))
-    profile, key = _project_profile(project, args.workspace)
+    profile, key = _project_profile(project)
     _commit(repo, profile)
     github.gh(
         "secret",
