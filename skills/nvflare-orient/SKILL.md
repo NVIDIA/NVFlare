@@ -1,5 +1,5 @@
 ---
-name: nvflare-orient-first-if-framework-unknown
+name: nvflare-orient
 description: "Start here for NVFLARE conversion when the training framework is unknown or conflicting, or for open-ended workflow questions. Use read-only inspection to choose one skill. Go directly to the converter when the training framework is known."
 license: Apache-2.0
 metadata:

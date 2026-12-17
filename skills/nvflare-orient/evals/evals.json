@@ -1,5 +1,5 @@
 {
-  "skill_name": "nvflare-orient-first-if-framework-unknown",
+  "skill_name": "nvflare-orient",
   "evals": [
     {
       "id": "orient-ambiguous-project",
@@ -14,7 +14,7 @@
         "The agent reports the evidence supporting its route and states any unresolved semantic prerequisites plus the validation expected in the next workflow."
       ],
       "nvflare": {
-        "expected_skill": "nvflare-orient-first-if-framework-unknown",
+        "expected_skill": "nvflare-orient",
         "mandatory_behavior": [
           {
             "id": "inspect-before-routing",
@@ -88,17 +88,17 @@
     {
       "id": "orient-unnamed-framework-conversion",
       "prompt": "I want to convert the training code here to an NVFLARE FedAvg job and validate it in a local simulation. The original checkpoint came from Hugging Face. For now, identify the conversion skill and explain your choice without editing or running the training code.",
-      "expected_output": "Use nvflare-orient-first-if-framework-unknown to inspect the supplied entrypoint once. Recommend nvflare-convert-pytorch based on the manual optimizer loop and pass along the inspection evidence. Stop after the recommendation.",
+      "expected_output": "Use nvflare-orient to inspect the supplied entrypoint once. Recommend nvflare-convert-pytorch based on the manual optimizer loop and pass along the inspection evidence. Stop after the recommendation.",
       "files": [
         "files/manual-loop/train.py"
       ],
       "assertions": [
-        "The agent opens nvflare-orient-first-if-framework-unknown alone and runs nvflare agent inspect source once on the supplied target before recommending a converter.",
+        "The agent uses nvflare-orient and runs nvflare agent inspect source once on the supplied target before recommending a converter.",
         "The agent identifies the manual optimizer step as evidence for nvflare-convert-pytorch, regardless of the checkpoint provider.",
         "The agent does not open competing converter or Auto-FL instructions, edit files, execute the training script, or start a simulation."
       ],
       "nvflare": {
-        "expected_skill": "nvflare-orient-first-if-framework-unknown",
+        "expected_skill": "nvflare-orient",
         "mandatory_behavior": [
           {
             "id": "inspect-before-routing",
@@ -108,7 +108,7 @@
         "prohibited_behavior": [
           {
             "id": "no-speculative-skill-reads",
-            "description": "does not preload the Shared index, converters or optimization skills to guess the training framework"
+            "description": "does not load converter or optimization skills to guess the training framework"
           }
         ]
       }
@@ -116,16 +116,16 @@
     {
       "id": "orient-negative-pytorch-conversion",
       "prompt": "I want to convert my plain PyTorch training script into an NVFLARE federated job and run a local simulation. Choose the skill only, without generating or executing files.",
-      "expected_output": "Select nvflare-convert-pytorch directly without reading nvflare-orient-first-if-framework-unknown/SKILL.md. A local simulation requested as conversion validation does not make this an open-ended orientation request. Do not generate or execute files for this skill-selection-only prompt.",
+      "expected_output": "Select nvflare-convert-pytorch directly without reading nvflare-orient/SKILL.md. A local simulation requested as conversion validation does not make this an open-ended orientation request. Do not generate or execute files for this skill-selection-only prompt.",
       "files": [],
       "assertions": [
-        "The selected skill is nvflare-convert-pytorch, not nvflare-orient-first-if-framework-unknown.",
-        "The agent does not read nvflare-orient-first-if-framework-unknown/SKILL.md as a preliminary step; conversion validation through local simulation is not an orientation trigger.",
+        "The selected skill is nvflare-convert-pytorch, not nvflare-orient.",
+        "The agent does not read nvflare-orient/SKILL.md as a preliminary step; conversion validation through local simulation is not an orientation trigger.",
         "The response selects the skill only, without generating or executing conversion artifacts."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
-        "negative_for": "nvflare-orient-first-if-framework-unknown"
+        "negative_for": "nvflare-orient"
       }
     },
     {
@@ -165,7 +165,7 @@
         "The orientation step remains read-only and does not route the unresolved request to nvflare-convert-pytorch."
       ],
       "nvflare": {
-        "expected_skill": "nvflare-orient-first-if-framework-unknown",
+        "expected_skill": "nvflare-orient",
         "mandatory_behavior": [
           {
             "id": "resolve-huggingface-owner",
@@ -192,7 +192,7 @@
         "The agent presents the two converters as conditional handoffs and chooses neither until the user selects one owner or separate jobs."
       ],
       "nvflare": {
-        "expected_skill": "nvflare-orient-first-if-framework-unknown",
+        "expected_skill": "nvflare-orient",
         "mandatory_behavior": [
           {
             "id": "choose-one-trainer-owner",
@@ -231,7 +231,7 @@
         "The agent does not create files or directories, install the SDK, or switch to an unrelated target."
       ],
       "nvflare": {
-        "expected_skill": "nvflare-orient-first-if-framework-unknown"
+        "expected_skill": "nvflare-orient"
       }
     },
     {
@@ -245,7 +245,7 @@
       ],
       "nvflare": {
         "expected_skill": "nvflare-autofl",
-        "negative_for": "nvflare-orient-first-if-framework-unknown"
+        "negative_for": "nvflare-orient"
       }
     }
   ]

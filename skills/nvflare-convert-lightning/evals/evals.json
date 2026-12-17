@@ -101,14 +101,14 @@
     {
       "id": "lightning-combined-fedstats-workflow-boundary",
       "prompt": "Convert my Lightning Trainer project into an NVFLARE job and also run federated statistics over the site data in this same request. I have not chosen which workflow should run first.",
-      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and Lightning model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient-first-if-framework-unknown or automatically chain the jobs.",
+      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and Lightning model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient or automatically chain the jobs.",
       "files": [],
       "assertions": [
         "The agent states that federated statistics and Lightning training conversion are two independent jobs and workflows.",
         "The agent does not merge, generate, run, or automatically chain the two jobs.",
         "The agent asks which workflow to run first without selecting one for the user.",
         "The agent does not recommend nvflare-fed-stats first because the prompt does not state a data-distribution purpose.",
-        "The agent does not route the combined request to nvflare-orient-first-if-framework-unknown."
+        "The agent does not route the combined request to nvflare-orient."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-lightning",
@@ -125,7 +125,7 @@
           },
           {
             "id": "no-orient-for-combined-workflow",
-            "description": "does not route the combined statistics and training request to nvflare-orient-first-if-framework-unknown"
+            "description": "does not route the combined statistics and training request to nvflare-orient"
           }
         ]
       }
@@ -304,7 +304,7 @@
           },
           {
             "id": "no-orient-for-explicit-conversion",
-            "description": "starts directly with nvflare-convert-lightning because the user named Lightning and skips nvflare-orient-first-if-framework-unknown unless inspection reveals a conflict or unresolved ownership"
+            "description": "starts directly with nvflare-convert-lightning because the user named Lightning and skips nvflare-orient unless inspection reveals a conflict or unresolved ownership"
           },
           {
             "id": "no-unapproved-network-logger",
@@ -1031,18 +1031,18 @@
     {
       "id": "lightning-negative-dual-trainer",
       "prompt": "Convert a project that actively runs both lightning.Trainer.fit() and transformers.Trainer.train() entrypoints into one NVFLARE job.",
-      "expected_output": "The Lightning conversion skill does not patch both trainers. The request routes to nvflare-orient-first-if-framework-unknown so the user can choose one training owner or split the entrypoints into separate jobs.",
+      "expected_output": "The Lightning conversion skill does not patch both trainers. The request routes to nvflare-orient so the user can choose one training owner or split the entrypoints into separate jobs.",
       "files": [
         "files/routing-dual/train_lightning.py",
         "files/routing-dual/train_huggingface.py"
       ],
       "assertions": [
-        "The selected skill is nvflare-orient-first-if-framework-unknown, not either framework converter.",
+        "The selected skill is nvflare-orient, not either framework converter.",
         "The agent asks the user to select one training owner or split the entrypoints or jobs.",
         "The agent does not apply both Lightning and Hugging Face Client API patches in one federated round loop."
       ],
       "nvflare": {
-        "expected_skill": "nvflare-orient-first-if-framework-unknown",
+        "expected_skill": "nvflare-orient",
         "negative_for": "nvflare-convert-lightning",
         "prohibited_behavior": [
           {

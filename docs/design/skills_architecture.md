@@ -39,7 +39,7 @@ NVFLARE does **not** run its own agent runtime. It authors, lints, packages,
 installs, and measures skill files; the agent host (Codex/Claude) loads and
 executes them. The packaged skills today are:
 
-- `nvflare-orient-first-if-framework-unknown` — read-only router that inspects a project and recommends the
+- `nvflare-orient` — read-only router that inspects a project and recommends the
   next skill or workflow;
 - `nvflare-convert-pytorch`, `nvflare-convert-lightning`, and
   `nvflare-convert-huggingface` — convert existing PyTorch, PyTorch Lightning,
@@ -211,7 +211,7 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    SkillsRoot["repo-root skills/ (or published NVIDIA/<skills-repo>)"] --> SkillDirs["nvflare-orient-first-if-framework-unknown, nvflare-convert-pytorch, nvflare-convert-lightning, nvflare-convert-huggingface, nvflare-diagnose-job, nvflare-shared (internal)"]
+    SkillsRoot["repo-root skills/ (or published NVIDIA/<skills-repo>)"] --> SkillDirs["nvflare-orient, nvflare-convert-pytorch, nvflare-convert-lightning, nvflare-convert-huggingface, nvflare-diagnose-job, nvflare-shared (internal)"]
 
     SkillDirs --> Lint["Engineering lint tool: dev_tools/agent/skills/checks (frontmatter validation, admission checks)"]
 
@@ -226,7 +226,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    Project["User project or NVFLARE artifacts"] --> Orient["nvflare-orient-first-if-framework-unknown: read-only router"]
+    Project["User project or NVFLARE artifacts"] --> Orient["nvflare-orient: read-only router"]
     Project --> Convert["nvflare-convert-pytorch / nvflare-convert-lightning / nvflare-convert-huggingface: conversion skills"]
     Project --> Diagnose["nvflare-diagnose-job: read-only diagnosis"]
 
@@ -264,7 +264,7 @@ Runtime (installed on the user's machine):
 - Bounded source/data inspection core: `nvflare/tool/agent/inspection/` (one
   source walk and fact pass, one forward authority graph, fixed owner tables,
   pure routing, and the existing dataset adapter)
-- Implemented skills: `nvflare-orient-first-if-framework-unknown`, `nvflare-convert-pytorch`, `nvflare-convert-lightning`,
+- Implemented skills: `nvflare-orient`, `nvflare-convert-pytorch`, `nvflare-convert-lightning`,
   `nvflare-convert-huggingface`, and `nvflare-diagnose-job`
 
 Separate:

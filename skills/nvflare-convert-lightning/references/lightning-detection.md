@@ -57,7 +57,7 @@ Hugging Face models and tokenizers inside a Lightning-owned training loop do
 not change ownership; keep the Lightning conversion. A Hugging Face
 Trainer-only entrypoint routes to `nvflare-convert-huggingface`. When inspection
 finds active Lightning and Hugging Face Trainer entrypoints in the same
-project, route to `nvflare-orient-first-if-framework-unknown` and ask the user to select one owner or split
+project, route to `nvflare-orient` and ask the user to select one owner or split
 the entrypoints/jobs. Never patch both Trainers in one federated round loop.
 
 ## Lightning Trainer Wrappers

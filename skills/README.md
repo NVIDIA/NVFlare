@@ -99,12 +99,13 @@ from the guidance it validates.
 ## Choosing a converter
 
 When the training framework is known, go directly to its converter. Otherwise
-open `nvflare-orient-first-if-framework-unknown` alone. Orient uses the source
-inspector to identify the training loop and passes the result to one converter.
-Resolve conflicting or unclear ownership before conversion. A checkpoint
-provider alone cannot identify the framework. Local simulation stays with
-the converter.
+start with `nvflare-orient`. It uses the source inspector to identify who runs
+the training loop and passes the result to one converter. If ownership is
+unclear or conflicting, resolve the entrypoint before conversion.
 
-This skill was previously named `nvflare-orient`. Older inspectors may still
-return that name. Use the new name in skill selections and project instructions.
-When upgrading, replace the old installation to avoid two Orient entries.
+For agents that show only skill names, the training project's `AGENTS.md` can
+make this choice explicit before any skill is opened.
+
+> For NVFLARE conversion, use the named framework's converter or start with
+> `nvflare-orient` if the framework is unknown. A checkpoint provider does
+> not identify the training framework. Local simulation belongs to conversion.

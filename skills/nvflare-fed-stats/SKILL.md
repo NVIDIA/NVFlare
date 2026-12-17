@@ -36,7 +36,7 @@ stalled existing job (route to `nvflare-diagnose-job`), or generic
 pandas/data-science help without federated intent.
 If a request combines federated statistics and model-training conversion,
 treat it as two independent jobs and workflows: do not merge or automatically
-chain them, do not route the combination to `nvflare-orient-first-if-framework-unknown`, and ask which
+chain them, do not route the combination to `nvflare-orient`, and ask which
 workflow to run first before generating or running either job. Recommend
 `nvflare-fed-stats` first only when the user's purpose is to understand data
 distribution; handle conversion later as a separate request.

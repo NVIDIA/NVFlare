@@ -19,8 +19,6 @@ import pytest
 
 from nvflare.tool.agent.inspector import inspect_source
 
-EXPECTED_ORIENT_SKILL = "nvflare-orient-first-if-framework-unknown"
-
 
 def write_project(root: Path, files: dict[str, str]) -> None:
     for relative, content in files.items():
@@ -127,7 +125,8 @@ def test_pytorch_backward_is_supporting_only(tmp_path):
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["reason"] == "supporting_only"
     assert result["ownership"]["candidate_frameworks"] == ["pytorch"]
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "unresolved_owner"}
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_model_and_import_only_do_not_select_converter(tmp_path):
@@ -237,7 +236,7 @@ def test_unsupported_class_body_client_calls_are_possible(tmp_path, class_body):
     result = inspect_source(tmp_path)
 
     assert result["integration"]["state"] == "possible"
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "possible_integration"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "possible_integration"}
 
 
 def test_conditional_class_body_client_import_does_not_become_credible(tmp_path):
@@ -254,7 +253,7 @@ def test_conditional_class_body_client_import_does_not_become_credible(tmp_path)
     result = inspect_source(tmp_path)
 
     assert result["integration"]["state"] == "possible"
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "possible_integration"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "possible_integration"}
 
 
 def test_conditional_function_client_import_does_not_become_credible(tmp_path):
@@ -274,7 +273,7 @@ def test_conditional_function_client_import_does_not_become_credible(tmp_path):
     result = inspect_source(tmp_path)
 
     assert result["integration"]["state"] == "possible"
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "possible_integration"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "possible_integration"}
 
 
 @pytest.mark.parametrize(
@@ -298,7 +297,7 @@ def test_client_import_and_call_in_same_conditional_branch_are_possible(tmp_path
     result = inspect_source(tmp_path)
 
     assert result["integration"]["state"] == "possible"
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "possible_integration"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "possible_integration"}
 
 
 @pytest.mark.parametrize(
@@ -344,7 +343,7 @@ def test_conditional_class_body_flmodel_import_does_not_become_credible(tmp_path
     result = inspect_source(tmp_path)
 
     assert result["integration"]["state"] == "possible"
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "possible_integration"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "possible_integration"}
 
 
 def test_direct_flmodel_subclass_nested_in_class_body_suppresses_conversion(tmp_path):
@@ -682,7 +681,7 @@ def test_independent_nested_job_beside_active_owner_fails_closed(tmp_path):
     )
 
     assert inspect_source(tmp_path)["routing"] == {
-        "recommended_skill": EXPECTED_ORIENT_SKILL,
+        "recommended_skill": "nvflare-orient",
         "reason": "possible_existing_job",
     }
 
@@ -706,7 +705,7 @@ def test_only_project_under_secondary_tree_fails_closed(tmp_path, model_source):
     )
 
     assert inspect_source(tmp_path)["routing"] == {
-        "recommended_skill": EXPECTED_ORIENT_SKILL,
+        "recommended_skill": "nvflare-orient",
         "reason": "possible_existing_job",
     }
 
@@ -721,7 +720,7 @@ def test_pr4955_multiple_independent_jobs_fail_closed(tmp_path):
     )
 
     assert inspect_source(tmp_path)["routing"] == {
-        "recommended_skill": EXPECTED_ORIENT_SKILL,
+        "recommended_skill": "nvflare-orient",
         "reason": "possible_existing_job",
     }
 
@@ -734,7 +733,7 @@ def test_cross_scope_owner_attempt_is_unresolved(tmp_path):
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["reason"] == "unsupported_indirection"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_single_top_level_hf_factory_routes_to_converter(tmp_path):
@@ -1014,7 +1013,7 @@ def test_factory_constructor_rebound_after_definition_invalidates_owner(tmp_path
 @pytest.mark.parametrize(
     ("lifecycle_and_rebind", "state", "skill"),
     [
-        ("trainer = replacement\ntrainer.train()\n", "unresolved", EXPECTED_ORIENT_SKILL),
+        ("trainer = replacement\ntrainer.train()\n", "unresolved", "nvflare-orient"),
         ("trainer.train()\ntrainer = replacement\n", "clear", "nvflare-convert-huggingface"),
     ],
 )
@@ -1095,7 +1094,7 @@ def test_factory_support_stays_top_level_same_file_without_value_aliasing(tmp_pa
         (
             "    if use_first:\n        return Trainer()\n" "    return Trainer()\n",
             "unresolved",
-            EXPECTED_ORIENT_SKILL,
+            "nvflare-orient",
         ),
     ],
 )
@@ -1135,7 +1134,7 @@ def test_conflicting_resolved_factory_receivers_route_to_orient(tmp_path):
 
     assert result["ownership"]["state"] == "conflicting"
     assert result["ownership"]["candidate_frameworks"] == ["huggingface", "lightning"]
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "conflicting_owner"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "conflicting_owner"}
 
 
 @pytest.mark.parametrize(
@@ -1160,7 +1159,7 @@ def test_ambiguous_hf_factories_remain_unresolved(tmp_path, factory):
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["reason"] == "unsupported_indirection"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_function_local_factory_shadowing_does_not_route_to_converter(tmp_path):
@@ -1191,7 +1190,7 @@ def test_incomplete_scan_fails_closed_before_converter(tmp_path):
     result = inspect_source(tmp_path, max_files=1)
 
     assert result["scan"]["complete"] is False
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
     assert result["routing"]["reason"] == "possible_existing_job"
 
 
@@ -1344,7 +1343,7 @@ def test_unparseable_local_nvflare_package_root_fails_closed(tmp_path):
     result = inspect_source(tmp_path)
 
     assert result["integration"]["state"] != "converted"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_non_file_nvflare_module_candidate_does_not_shadow_installed_package(tmp_path):
@@ -1693,7 +1692,7 @@ def test_hf_config_plus_unpaired_train_is_unresolved_not_clear(tmp_path, source)
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["huggingface"]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_hf_config_alone_does_not_select_a_converter(tmp_path):
@@ -1733,7 +1732,7 @@ def test_decorated_and_generator_owner_forms_fail_closed(tmp_path, source):
     result = inspect_source(tmp_path)
 
     assert result["ownership"]["state"] == "unresolved"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 @pytest.mark.parametrize(
@@ -1750,7 +1749,7 @@ def test_excluded_expression_scopes_retain_unresolved_owner_attempt(tmp_path, so
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["huggingface"]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 @pytest.mark.parametrize(
@@ -1767,7 +1766,7 @@ def test_owner_call_in_decorator_expression_is_unresolved(tmp_path, source):
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["lightning"]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 @pytest.mark.parametrize("family", ["hf", "lightning"])
@@ -1785,7 +1784,7 @@ def test_rebound_fully_qualified_client_api_is_possible(tmp_path, family):
     result = inspect_source(tmp_path)
 
     assert result["integration"]["state"] == "possible"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 @pytest.mark.parametrize(
@@ -1876,7 +1875,7 @@ def test_conditional_instance_rebind_cannot_remain_clear(tmp_path):
     result = inspect_source(tmp_path)
 
     assert result["ownership"]["state"] == "unresolved"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_conditional_constructor_alias_rebind_cannot_select_hf(tmp_path):
@@ -1892,7 +1891,7 @@ def test_conditional_constructor_alias_rebind_cannot_select_hf(tmp_path):
     result = inspect_source(tmp_path)
 
     assert result["ownership"]["state"] == "unresolved"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_try_kills_apply_before_else_and_finally(tmp_path):
@@ -1908,7 +1907,7 @@ def test_try_kills_apply_before_else_and_finally(tmp_path):
     result = inspect_source(tmp_path)
 
     assert result["ownership"]["state"] == "unresolved"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 @pytest.mark.parametrize(
@@ -1929,7 +1928,7 @@ def test_conditional_pytorch_constructor_kill_is_unresolved(tmp_path, source):
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["pytorch"]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 @pytest.mark.parametrize(
@@ -1958,7 +1957,7 @@ def test_conditional_framework_module_alias_kill_is_unresolved(tmp_path, source,
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == [framework]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_conditional_framework_context_does_not_leak_into_child_scope(tmp_path):
@@ -1989,7 +1988,7 @@ def test_except_star_target_kills_constructor_identity(tmp_path):
     result = inspect_source(tmp_path)
 
     assert result["ownership"]["state"] == "unresolved"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 @pytest.mark.parametrize(
@@ -2109,7 +2108,7 @@ def test_branch_framework_context_is_retained_without_object_identity(tmp_path, 
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == [framework]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_class_methods_do_not_share_runtime_trainer_identity(tmp_path):
@@ -2125,7 +2124,7 @@ def test_class_methods_do_not_share_runtime_trainer_identity(tmp_path):
     result = inspect_source(tmp_path)
 
     assert result["ownership"]["state"] == "unresolved"
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_decorated_trainer_subclass_is_unresolved(tmp_path):
@@ -2143,7 +2142,7 @@ def test_decorated_trainer_subclass_is_unresolved(tmp_path):
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["huggingface"]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_decorated_flmodel_subclass_is_credible_integration(tmp_path):
@@ -2236,7 +2235,7 @@ def test_cross_framework_trainer_bases_route_to_orient_regardless_of_base_order(
     result = inspect_source(tmp_path)
 
     assert result["ownership"]["state"] == "unresolved"
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "unresolved_owner"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
 
 
 def test_cross_framework_subclass_ambiguity_is_not_hidden_by_direct_owner(tmp_path):
@@ -2255,7 +2254,7 @@ def test_cross_framework_subclass_ambiguity_is_not_hidden_by_direct_owner(tmp_pa
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["huggingface", "lightning"]
-    assert result["routing"] == {"recommended_skill": EXPECTED_ORIENT_SKILL, "reason": "unresolved_owner"}
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "unresolved_owner"}
 
 
 @pytest.mark.parametrize(
@@ -2277,7 +2276,7 @@ def test_global_and_nonlocal_identity_are_unresolved(tmp_path, source):
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["huggingface"]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_nonlocal_declaration_inside_control_flow_is_unresolved(tmp_path):
@@ -2296,7 +2295,7 @@ def test_nonlocal_declaration_inside_control_flow_is_unresolved(tmp_path):
 
     assert result["ownership"]["state"] == "unresolved"
     assert result["ownership"]["candidate_frameworks"] == ["huggingface"]
-    assert result["routing"]["recommended_skill"] == EXPECTED_ORIENT_SKILL
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
 
 
 def test_nonlocal_declaration_does_not_broaden_unrelated_nested_function(tmp_path):

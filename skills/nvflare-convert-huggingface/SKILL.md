@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Convert Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE when the user or nvflare-orient-first-if-framework-unknown identifies that Trainer as the owner. A Hub checkpoint alone is insufficient. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
+description: "Convert Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE when the user or nvflare-orient identifies that Trainer as the owner. A Hub checkpoint alone is insufficient. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -29,15 +29,16 @@ Hugging Face Trainer (route to `nvflare-convert-pytorch`), PyTorch Lightning
 (route to `nvflare-convert-lightning`, including Lightning modules that contain
 Transformers models), inference-only pipelines, model serving, failed jobs
 (route to `nvflare-diagnose-job`), or federated statistics without training
-(route to `nvflare-fed-stats`). Route conflicting Lightning and Hugging Face
-Trainer entrypoints or unresolved factories to `nvflare-orient-first-if-framework-unknown`.
-Wait for one confirmed training-loop owner or separate jobs before patching.
+(route to `nvflare-fed-stats`). Route a project with active Lightning and
+Hugging Face Trainer entrypoints to `nvflare-orient` to select one training-loop
+owner or separate jobs. Route unresolved Trainer ownership, such as a Trainer
+factory without a bound owner call, to `nvflare-orient`; do not patch either Trainer.
 Out of scope: DeepSpeed, FSDP, production/POC deployment, controller rewrites,
 experiment search, and privacy-protection requests such as HE, encrypted
 aggregation, differential privacy, or privacy filters; never substitute an
 unprotected recipe or present a disclaimer as implementation.
 If a request combines federated statistics and model-training conversion, treat it as two independent jobs and
-workflows: do not merge or automatically chain them, do not route the combination to `nvflare-orient-first-if-framework-unknown`, and ask which
+workflows: do not merge or automatically chain them, do not route the combination to `nvflare-orient`, and ask which
 workflow to run first before generating or running either job. Recommend `nvflare-fed-stats` first only when the
 user's purpose is to understand data distribution; handle conversion later as a separate request.
 
@@ -70,7 +71,7 @@ of overlap at each end.
 2. Inspect before editing. Select the host CLI in `references/huggingface-detection.md`.
    Reuse Orient's inspection for the same unchanged target if complete.
    Otherwise run `nvflare agent inspect source <path> --format json`.
-   For unresolved or conflicting Trainer ownership, stop and hand off to Orient.
+   For unresolved or conflicting Trainer ownership, stop and hand off to `nvflare-orient`.
    Read the relevant source sections directly.
    Record Trainer settings, component references, data paths, and FL intent from the request, source, configs, and launcher.
    Use documented defaults where they apply. Do not import or execute user training modules during inspection.

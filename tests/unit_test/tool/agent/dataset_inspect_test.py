@@ -159,10 +159,7 @@ def test_mixed_modality_is_reported_but_not_routed(tmp_path):
     result = inspect_data(tmp_path)
 
     assert dataset["modality"] == "mixed"
-    assert result["routing"] == {
-        "recommended_skill": "nvflare-orient-first-if-framework-unknown",
-        "reason": "ambiguous_dataset",
-    }
+    assert result["routing"] == {"recommended_skill": "nvflare-orient", "reason": "ambiguous_dataset"}
 
 
 def test_dtype_drift_with_same_names_is_a_mismatch(tmp_path):
@@ -463,7 +460,7 @@ def test_image_only_site_among_tabular_sites_is_mixed_and_unrouted(tmp_path):
     result = inspect_data(tmp_path)
 
     assert dataset["modality"] == "mixed"
-    assert result["routing"]["recommended_skill"] == "nvflare-orient-first-if-framework-unknown"
+    assert result["routing"]["recommended_skill"] == "nvflare-orient"
     image_site = [s for s in dataset["sites"] if s["name"] == "site-99"][0]
     assert image_site["image_files"] == 1 and image_site["tabular_files"] == 0
 

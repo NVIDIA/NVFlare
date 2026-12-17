@@ -35,7 +35,7 @@ SKILLS = (
     "nvflare-convert-pytorch",
     "nvflare-diagnose-job",
     "nvflare-fed-stats",
-    "nvflare-orient-first-if-framework-unknown",
+    "nvflare-orient",
     "nvflare-shared",
 )
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".cursor-plugin/plugin.json")
