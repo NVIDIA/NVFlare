@@ -23,6 +23,7 @@ from nvflare.apis.fl_constant import ConnectionSecurity, ConnPropKey, FilterKey,
 from nvflare.apis.workspace import Workspace
 from nvflare.fuel.data_event.utils import set_scope_property
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
+from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.utils.argument_utils import parse_vars
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.json_scanner import Node
@@ -94,6 +95,7 @@ class FLServerStarterConfiger(JsonConfigurator):
             config_ctx: config context
 
         """
+        CommConfigurator.set_site_tls_config(self.workspace.get_site_config_dir())
         super().start_config(config_ctx)
 
         # loading server specifications
@@ -355,6 +357,7 @@ class FLClientStarterConfiger(JsonConfigurator):
         Args:
             config_ctx: config context
         """
+        CommConfigurator.set_site_tls_config(self.workspace.get_site_config_dir())
         super().start_config(config_ctx)
 
         try:
