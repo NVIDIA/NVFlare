@@ -16,6 +16,7 @@ import asyncio
 import datetime
 import errno
 import ipaddress
+import json
 import socket
 import ssl
 import threading
@@ -30,6 +31,7 @@ from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.drivers import net_utils
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.grpc import utils as grpc_utils
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert
 
 
@@ -263,6 +265,25 @@ def test_one_way_tls_probe_trusts_what_the_channel_trusts_and_sends_no_client_ce
     assert (host, port) == ("localhost", 8002)
     assert async_context.verify_mode == ssl.CERT_REQUIRED
     assert async_context.check_hostname is False
+
+
+def test_grpc_site_certificate_names_preserve_other_runtime_options(tmp_path, monkeypatch):
+    key = "grpc.ssl_target_name_override"
+    authority = "grpc.default_authority"
+    runtime = [(key, "job.test"), (authority, "job.test"), ("grpc.enable_http_proxy", 0)]
+    kit = [(key, "kit.test")]
+    monkeypatch.setattr(ConfigService, "_sections", {})
+    assert grpc_utils.get_grpc_site_name_options({}, runtime) is runtime
+
+    CommConfigurator.set_site_tls_config(str(tmp_path))
+    assert grpc_utils.get_grpc_site_name_options({}, runtime) == [("grpc.enable_http_proxy", 0)]
+
+    site = [[key, "site.test"], [authority, "authority.test"], ["grpc.enable_http_proxy", 1]]
+    (tmp_path / "comm_config.json.default").write_text(json.dumps({"grpc": {"options": site}}))
+    CommConfigurator.set_site_tls_config(str(tmp_path))
+    assert grpc_utils.get_grpc_site_name_options({}, runtime) == [("grpc.enable_http_proxy", 0), *site[:2]]
+    assert grpc_utils.get_grpc_site_name_options({DriverParams.GRPC_OPTIONS: kit}, kit) is kit
+    assert runtime == [(key, "job.test"), (authority, "job.test"), ("grpc.enable_http_proxy", 0)]
 
 
 def test_grpc_channel_checks_the_given_certificate_name():

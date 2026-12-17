@@ -41,6 +41,7 @@ from .grpc.utils import (
     get_grpc_client_credentials,
     get_grpc_client_options,
     get_grpc_server_credentials,
+    get_grpc_site_name_options,
     prepare_grpc_client_tls,
     use_aio_grpc,
 )
@@ -266,6 +267,7 @@ class GrpcDriver(BaseDriver):
         try:
             secure = ssl_required(params)
             if secure:
+                options = get_grpc_site_name_options(params, options)
                 peer_cert, cert_name = prepare_grpc_client_tls(params, options, self.pending_probes)
                 if self.closing or connector.stopped.is_set():
                     return

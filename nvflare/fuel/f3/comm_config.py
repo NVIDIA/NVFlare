@@ -201,12 +201,16 @@ class CommConfigurator:
 
     @staticmethod
     def set_site_tls_config(site_config_dir: str):
-        """Register the site configuration used to resolve TLS hostname policy."""
+        """Register the site configuration used to resolve TLS hostname settings."""
         config = load_site_comm_config(site_config_dir)
         ConfigService.add_section(_SITE_TLS_CONFIG_SECTION, config or {})
 
+    @staticmethod
+    def get_site_tls_config() -> Optional[dict]:
+        return ConfigService.get_section(_SITE_TLS_CONFIG_SECTION)
+
     def get_tls_verify_hostname(self, default=False):
-        site_config = ConfigService.get_section(_SITE_TLS_CONFIG_SECTION)
+        site_config = self.get_site_tls_config()
         if site_config is not None:
             return read_tls_verify_hostname(site_config, default=default, site_only=True)
         return read_tls_verify_hostname(self.config, default=default)

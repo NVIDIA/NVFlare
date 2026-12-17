@@ -159,7 +159,8 @@ A TLS client validates the server certificate chain against its trusted CA certi
 * Omitted: gRPC and asynchronous gRPC verify the host name. TCP and HTTP leave the host name check off. These are the defaults from earlier releases.
 * `false`: the driver skips the host name check while still verifying the certificate chain against trusted roots. gRPC connections that use `custom_ca_cert` still verify the host name.
 * `true`: every driver checks the expected host name. TCP and HTTP check the host the site dials. For gRPC,
-  runtime and preflight use the same order: `grpc.ssl_target_name_override` in `grpc.options`, then
+  runtime and preflight read certificate-name options from the site's `local/comm_config.json` or
+  its supported format variants. They use `grpc.ssl_target_name_override` in `grpc.options`, then
   `grpc.default_authority` in `grpc.options`, then the host the site dials. Setting `grpc.default_authority`
   for HTTP/2 routing can therefore also change the name that TLS verifies. For a proxy or alias, set
   `grpc.ssl_target_name_override` to choose the certificate name explicitly. The server certificate must cover

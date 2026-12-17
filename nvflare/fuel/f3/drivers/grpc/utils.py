@@ -27,7 +27,7 @@ import grpc
 from cryptography import x509
 
 from nvflare.apis.fl_constant import ConnectionSecurity
-from nvflare.fuel.f3.comm_config import CommConfigurator
+from nvflare.fuel.f3.comm_config import CommConfigurator, get_grpc_config_options
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import hostname_verification_enabled
 from nvflare.security.logging import secure_format_exception
@@ -209,7 +209,7 @@ def _probe_config(params: dict, options, check_hostname: bool = True):
     host = params[DriverParams.HOST.value].strip("[]")
     port = int(params[DriverParams.PORT.value])
     opts = dict(options or ())
-    authority = opts.get("grpc.ssl_target_name_override") or opts.get("grpc.default_authority")
+    authority = opts.get(_NAME_OVERRIDE) or opts.get(_DEFAULT_AUTHORITY)
     if isinstance(authority, bytes):
         authority = authority.decode("utf-8")
     if authority:
@@ -549,6 +549,20 @@ async def prepare_grpc_client_tls_aio(params: dict, options=None, pending=None):
     if hostname_verification_enabled(default=True, params=params):
         return None, None
     return await probe_grpc_listener_aio(params, options, pending)
+
+
+def get_grpc_site_name_options(params: dict, options):
+    """Use site certificate-name options for runtime channels."""
+    site_config = CommConfigurator.get_site_tls_config()
+    if site_config is None or DriverParams.GRPC_OPTIONS in params:
+        # Standalone callers and selected kits supply their own options.
+        return options
+
+    name_keys = (_NAME_OVERRIDE, _DEFAULT_AUTHORITY)
+    site_options = get_grpc_config_options(site_config) or ()
+    merged = [option for option in options or () if option[0] not in name_keys]
+    merged.extend(option for option in site_options if option[0] in name_keys)
+    return merged
 
 
 def get_grpc_client_options(base_options=None, cert_name: str = None) -> list:
