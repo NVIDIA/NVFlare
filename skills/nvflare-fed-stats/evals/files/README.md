@@ -49,12 +49,22 @@ testable; all non-null counts stay above 200.
   each with 240 rows and three unnamed numeric columns. The missing-name
   eval uses a separate generator because `generate_csv.py` contains the
   patient column names.
-- `images-intensity/generate_images.py` — generator the image eval asks
-  the agent to run first: creates 110 seeded 8x8 grayscale PNGs per site
-  (site-shifted intensity means) plus one corrupt file at site-1 for
-  failure_count. No binary image files are checked in; 110 images per
-  site clears the bin-cap cleanser for the eval's 10-bin histogram.
 
-Known eval coverage gap: parquet datasets (CLI dataset-block handling is
-unit-tested in dataset_inspect_test.py; no eval case exercises the parquet
-path end-to-end yet).
+The tabular evals do not yet exercise Parquet end to end.
+`dataset_inspect_test.py` covers the Parquet dataset block.
+
+## Image fixtures
+
+Run the script named in each prompt from the staged input directory.
+Both generators create synthetic grayscale PNGs at runtime. Only the
+generators are checked in.
+
+- `images-intensity/generate_images.py` creates `imaging_data/` with 110
+  readable 8×8 PNGs per site and one corrupt file at site-1. This case
+  checks `failure_count` and a requested 10-bin histogram.
+- `images-intensity/generate_chest_images.py` creates `image_stats/` with
+  450, 350 and 200 readable 128×128 PNGs in `site-1/`, `site-2/` and
+  `site-3/`. It uses the seeded synthetic chest image generator from the
+  `skill-uplift` FedStats image task, with different exposure and noise
+  at each site. The smallest site allows 19 bins under the default 10%
+  limit. The Global histogram should cover all 16,384,000 pixels.
