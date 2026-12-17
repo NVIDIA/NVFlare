@@ -76,6 +76,20 @@ def invalid_submods(policy, count):
         yield bad
 
 
+class GpuClaimsVersionPolicyTests(unittest.TestCase):
+    def test_appraisal_policy_requires_the_profile_claims_version(self):
+        policy = json.loads((SOURCE / "config/gpu_policy.json").read_text())
+        remote = render(policy, "cvm_profile_test", claims_version="3.0")
+        nvremote = render(policy, "cvm_profile_test", claims_version="4.0")
+
+        legacy_version_check = 'object.get(n, "x-nvidia-gpu-claims-version", "3.0") == "3.0"'
+        nvremote_version_check = 'n["x-nvidia-gpu-claims-version"] == "4.0"'
+        self.assertIn(legacy_version_check, remote)
+        self.assertNotIn(nvremote_version_check, remote)
+        self.assertIn(nvremote_version_check, nvremote)
+        self.assertNotIn(legacy_version_check, nvremote)
+
+
 class CompositeGuestTests(unittest.TestCase):
     def test_nvremote_signed_ear_requires_cpu_binding_and_each_gpu_appraisal(self):
         fixture = test_contracts.TokenTests()
@@ -124,6 +138,18 @@ class CompositeGuestTests(unittest.TestCase):
                 gpu.pop("x-nvidia-gpu-claims-version")
                 with self.assertRaisesRegex(BuildError, "Wrong NRAS GPU claims version"):
                     validate_token(fixture.token(), fixture.config, digest, now=1001)
+
+                version3_config = dict(fixture.config, nras_claims_version="3.0")
+                with self.assertRaisesRegex(BuildError, "Wrong NRAS GPU claims version"):
+                    validate_token(fixture.token(), version3_config, digest, now=1001)
+                submods["gpu0"]["ear_attester_claims"]["claims"].pop("x-nvidia-gpu-claims-version")
+                # NRAS 3.0 payloads can omit the version field.
+                validate_token(fixture.token(), version3_config, digest, now=1001)
+                gpu["x-nvidia-ver"] = "3.0"
+                validate_token(fixture.token(), version3_config, digest, now=1001)
+                gpu["x-nvidia-ver"] = "4.0"
+                with self.assertRaisesRegex(BuildError, "Wrong NRAS GPU claims version"):
+                    validate_token(fixture.token(), version3_config, digest, now=1001)
 
     def test_signed_ear_rejects_each_incomplete_gpu_appraisal(self):
         fixture = test_contracts.TokenTests()

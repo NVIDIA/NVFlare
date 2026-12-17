@@ -32,10 +32,10 @@ from cvm.build import config as build_config
 from cvm.build.config import SOURCE
 from cvm.build.cvm import contract
 from cvm.common.errors import BuildError, require
+from cvm.common.gpu_claims import nras_claims_version
 from cvm.common.gpu_policy import render as render_gpu_policy
 from cvm.common.io import canonical, digest_file, read_json, write_json
 from cvm.common.references import reference_record_name, render_reference_policy
-from cvm.common.versions import TRUSTEE_NVREMOTE_COMMIT
 from cvm.trustee.client import encode
 from cvm.trustee.provenance import provenance
 
@@ -97,7 +97,6 @@ def main(directory):
     source = directory / "trustee-source"
     trustee_build = provenance(source, source / "target/release/kbs")
     require(trustee_build["source_clean"] is True, "The lab requires an unmodified Trustee server")
-    nvremote = trustee_build["trustee_commit"] == TRUSTEE_NVREMOTE_COMMIT
     pki = Path(lab_state["pki"])
     kbs_host, kbs_port, administration_url = endpoint_settings(lab_state)
     state = directory / "lab-kbs"
@@ -109,7 +108,7 @@ def main(directory):
     default_reference = "cvm_profile_lab_default_deny"
     (policies / "default_cpu.rego").write_text(render_reference_policy(strict, default_reference))
     (policies / "default_gpu.rego").write_text(
-        render_gpu_policy(read_json(directory / "config/gpu_policy.json"), default_reference, nvremote=nvremote)
+        render_gpu_policy(read_json(directory / "config/gpu_policy.json"), default_reference)
     )
     for device in ("switch", "ppcie"):
         (policies / ("default_" + device + ".rego")).write_text(
@@ -151,7 +150,11 @@ def main(directory):
         immutable_as_policies[policy_id + "_cpu"] = digest_file(cpu_policy)
         if profile["gpu"] == "nvidia_cc":
             gpu_policy = policies / (policy_id + "_gpu.rego")
-            gpu_policy.write_text(render_gpu_policy(read_json(profile["gpu_policy"]), reference_id, nvremote=nvremote))
+            gpu_policy.write_text(
+                render_gpu_policy(
+                    read_json(profile["gpu_policy"]), reference_id, claims_version=nras_claims_version(profile)
+                )
+            )
             immutable_as_policies[policy_id + "_gpu"] = digest_file(gpu_policy)
 
     config = {

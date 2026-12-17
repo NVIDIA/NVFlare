@@ -19,6 +19,7 @@ import re
 
 from .contracts import identifier
 from .errors import require
+from .gpu_claims import nras_claims_version
 from .gpu_policy import resource_conditions
 from .measurements import validate_measurements
 from .versions import TRUSTEE_NVREMOTE_COMMIT
@@ -117,7 +118,9 @@ def bundle_rule(manifest, prefix=""):
         lines.append(f'    input.iss == {json.dumps(contract["token_issuer"])}')
     if contract.get("gpu") == "nvidia_cc":
 
-        lines += resource_conditions(contract["gpu_count"], policy, draft04=draft04)
+        lines += resource_conditions(
+            contract["gpu_count"], policy, draft04=draft04, claims_version=nras_claims_version(contract)
+        )
     if platform == "amd_sev_snp":
         lines += [
             f'    {evidence}["measurement"] == {json.dumps(values["snp.measurement"])}',
