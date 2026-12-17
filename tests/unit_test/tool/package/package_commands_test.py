@@ -32,13 +32,14 @@ from cryptography.hazmat.primitives import serialization
 
 from nvflare.lighter.constants import CtxKey, PropKey, ProvFileName
 from nvflare.lighter.entity import Project
-from nvflare.lighter.impl.cert import CertBuilder
+from nvflare.lighter.impl.cert import CertBuilder, build_job_ca_cert
 from nvflare.lighter.impl.signature import SignatureBuilder
 from nvflare.lighter.impl.static_file import StaticFileBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provisioner import Provisioner
 from nvflare.lighter.utils import (
     Identity,
+    bounded_validity,
     generate_cert,
     generate_keys,
     load_crt,
@@ -4787,3 +4788,88 @@ class TestSignedZipPackageMode:
         captured = capsys.readouterr()
         assert "INVALID_SIGNED_ZIP" in captured.err
         assert "blocked" in captured.err
+
+
+_JOB_CA_SERVER = "server1.hospital-central.org"
+
+
+def _job_ca_participant_definition(name, participant_type):
+    return {
+        "name": "hospital_federation",
+        "participants": [{"name": name, "type": participant_type, "org": "hospital_central"}],
+    }
+
+
+def _make_job_ca_signed_zip(tmp_path, name=_JOB_CA_SERVER, participant_type="server"):
+    """A signed zip that also carries the job CA cert, with job_ca.key left in the request dir."""
+    signed_zip, request_dir, _ = _make_v2_signed_zip(
+        tmp_path,
+        _job_ca_participant_definition(name, participant_type),
+        server_endpoint={"host": _JOB_CA_SERVER, "fed_learn_port": 8002, "admin_port": 8003},
+    )
+    with zipfile.ZipFile(signed_zip) as zf:
+        root_cert = load_crt_bytes(zf.read("rootCA.pem"))
+    job_ca_key, job_ca_pub = generate_keys()
+    now, not_valid_after = bounded_validity(root_cert, 30)
+    job_ca_cert = build_job_ca_cert(
+        "hospital_federation",
+        root_cert.subject,
+        _SIGNED_ZIP_CA_KEYS[str(signed_zip)],
+        job_ca_pub,
+        now,
+        not_valid_after,
+    )
+    with zipfile.ZipFile(signed_zip, "a") as zf:
+        zf.writestr(ProvFileName.JOB_CA_CERT, serialize_cert(job_ca_cert))
+    job_ca_key_path = request_dir / ProvFileName.JOB_CA_KEY
+    _write_file_nofollow(str(job_ca_key_path), serialize_pri_key(job_ca_key), mode=0o600)
+    return signed_zip, request_dir, job_ca_key_path
+
+
+class TestSignedZipJobCa:
+    def test_server_kit_gets_job_ca_the_server_can_issue_from(self, tmp_path):
+        from nvflare.private.fed.utils.job_cert_utils import load_job_cert_issuer
+
+        signed_zip, request_dir, _ = _make_job_ca_signed_zip(tmp_path)
+
+        handle_package(_signed_zip_args(signed_zip, tmp_path, request_dir=str(request_dir)))
+
+        startup_dir = os.path.join(_kit_dir(str(tmp_path / "ws"), "hospital_federation", _JOB_CA_SERVER), "startup")
+        job_ca_key = os.path.join(startup_dir, ProvFileName.JOB_CA_KEY)
+        assert stat.S_IMODE(os.stat(job_ca_key).st_mode) == 0o600
+        assert os.path.isfile(os.path.join(startup_dir, ProvFileName.JOB_CA_CERT))
+        load_job_cert_issuer(startup_dir)
+
+    def test_missing_local_job_ca_key_fails(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        signed_zip, request_dir, job_ca_key_path = _make_job_ca_signed_zip(tmp_path)
+        os.remove(job_ca_key_path)
+
+        with pytest.raises(SystemExit) as exc_info:
+            handle_package(_signed_zip_args(signed_zip, tmp_path, request_dir=str(request_dir)))
+
+        assert exc_info.value.code == 1
+        assert "KEY_NOT_FOUND" in capsys.readouterr().err
+
+    def test_job_ca_cert_for_another_key_fails(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        signed_zip, request_dir, job_ca_key_path = _make_job_ca_signed_zip(tmp_path)
+        os.remove(job_ca_key_path)
+        _write_file_nofollow(str(job_ca_key_path), serialize_pri_key(generate_keys()[0]), mode=0o600)
+
+        with pytest.raises(SystemExit) as exc_info:
+            handle_package(_signed_zip_args(signed_zip, tmp_path, request_dir=str(request_dir)))
+
+        assert exc_info.value.code == 1
+        assert "KEY_CERT_MISMATCH" in capsys.readouterr().err
+
+    def test_job_ca_in_client_signed_zip_is_rejected(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        signed_zip, request_dir, _ = _make_job_ca_signed_zip(tmp_path, name="hospital-a", participant_type="client")
+
+        with pytest.raises(SystemExit) as exc_info:
+            handle_package(_signed_zip_args(signed_zip, tmp_path, request_dir=str(request_dir)))
+
+        assert exc_info.value.code == 4
+        assert "must not contain job_ca.crt" in capsys.readouterr().err
+        assert not os.path.exists(_kit_dir(str(tmp_path / "ws"), "hospital_federation", "hospital-a"))

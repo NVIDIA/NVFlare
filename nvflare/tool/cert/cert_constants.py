@@ -20,6 +20,8 @@ CA_INFO_FIELD = "ca_info"
 DEFAULT_PROVISION_VERSION = "00"
 PROVISION_VERSION_FIELD = "provision_version"
 ROOTCA_FINGERPRINT_FIELD = "rootCA_fingerprint"
+JOB_CA_FILE_STEM = "job_ca"
+JOB_CA_CSR_FILE = f"{JOB_CA_FILE_STEM}.csr"
 
 VALID_CERT_TYPES = ("client", "server", "org_admin", "lead", "member")
 ADMIN_CERT_TYPES = (AdminRole.ORG_ADMIN, AdminRole.LEAD, AdminRole.MEMBER)

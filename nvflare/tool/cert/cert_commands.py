@@ -35,9 +35,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.x509.oid import NameOID
 
 from nvflare.apis.utils.format_check import name_check
-from nvflare.lighter.constants import PropKey
+from nvflare.lighter.constants import PropKey, ProvFileName
 from nvflare.lighter.entity import participant_from_dict
-from nvflare.lighter.impl.cert import CertBuilder
+from nvflare.lighter.impl.cert import CertBuilder, build_job_ca_cert, job_ca_subject
 from nvflare.lighter.utils import (
     Identity,
     generate_cert,
@@ -53,6 +53,8 @@ from nvflare.tool.cert.cert_constants import (
     ADMIN_CERT_TYPES,
     CA_INFO_FIELD,
     DEFAULT_PROVISION_VERSION,
+    JOB_CA_CSR_FILE,
+    JOB_CA_FILE_STEM,
     PROVISION_VERSION_FIELD,
     ROOTCA_FINGERPRINT_FIELD,
     VALID_CERT_TYPES,
@@ -139,6 +141,15 @@ def _validate_safe_cert_name(name: str, *, field_label: str, max_length: Optiona
             exit_code=4,
             name=name,
             reason=f"{field_label} must match [A-Za-z0-9][A-Za-z0-9._@-]*.",
+        )
+        return False
+    # <name>.csr/.key/.crt of a participant must never be taken for the server's job CA files
+    if name.lower() == JOB_CA_FILE_STEM:
+        output_error(
+            "INVALID_NAME",
+            exit_code=4,
+            name=name,
+            reason=f"{field_label} '{JOB_CA_FILE_STEM}' is reserved for the server job CA.",
         )
         return False
     return True
@@ -1015,6 +1026,36 @@ def generate_csr_files(name: str, org: str, cert_type: str, output_dir: str, for
     }
 
 
+def _generate_job_ca_csr_files(project: str, out_dir: str, force: bool = False) -> Optional[str]:
+    """Generate the server's job CA private key and CSR beside its own; the key never leaves the server."""
+    key_path = os.path.join(out_dir, ProvFileName.JOB_CA_KEY)
+    csr_path = os.path.join(out_dir, JOB_CA_CSR_FILE)
+    if os.path.exists(key_path) and not force:
+        output_error("KEY_ALREADY_EXISTS", path=key_path)
+        return None
+    if force and (os.path.exists(key_path) or os.path.exists(csr_path)):
+        _backup_existing_csr(out_dir, JOB_CA_FILE_STEM)
+
+    try:
+        pem_key, pem_csr = _generate_csr(job_ca_subject(project))
+    except Exception as e:
+        output_error("CSR_GENERATION_FAILED", detail=str(e))
+        return None
+
+    try:
+        _write_private_key(key_path, pem_key)
+        _write_file_nofollow(csr_path, pem_csr)
+    except OSError as e:
+        try:
+            if os.path.exists(key_path) and not os.path.islink(key_path):
+                os.remove(key_path)
+        except OSError:
+            pass
+        output_error("OUTPUT_DIR_NOT_WRITABLE", path=out_dir, detail=str(e))
+        return None
+    return csr_path
+
+
 def handle_cert_csr(args):
     if getattr(args, "schema", False):
         output_error_message(
@@ -1451,6 +1492,35 @@ def sign_csr_files(
         "rootca_fingerprint_sha256": cert_fingerprint_sha256(ca_cert),
         "public_key_sha256": _cert_public_key_sha256(signed_cert),
     }
+
+
+def _sign_job_ca_csr(csr_path: str, ca_dir: str, project: str, output_dir: str, valid_days: int) -> Optional[str]:
+    """Issue the server's job CA from its CSR public key; the subject and profile are set here, not by the CSR."""
+    csr = _load_and_validate_csr(csr_path)
+    if csr is None:
+        return None
+    try:
+        ca_cert = x509.load_pem_x509_certificate(
+            _read_file_nofollow(os.path.join(ca_dir, "rootCA.pem")), default_backend()
+        )
+        ca_key = load_private_key_file(os.path.join(ca_dir, "rootCA.key"))
+    except Exception as e:
+        output_error("CA_LOAD_FAILED", ca_dir=ca_dir, detail=str(e))
+        return None
+
+    now = _utc_now()
+    ca_not_valid_after = _validate_signing_ca(ca_cert, now)
+    if ca_not_valid_after is None:
+        return None
+    not_valid_after = min(now + datetime.timedelta(days=valid_days or 1095), ca_not_valid_after)
+    cert_path = os.path.join(output_dir, ProvFileName.JOB_CA_CERT)
+    try:
+        cert = build_job_ca_cert(project, ca_cert.subject, ca_key, csr.public_key(), now, not_valid_after)
+        _write_file_nofollow(cert_path, serialize_cert(cert))
+    except Exception as e:
+        output_error("CERT_SIGNING_FAILED", reason=str(e))
+        return None
+    return cert_path
 
 
 def handle_cert_sign(args):
@@ -1909,6 +1979,13 @@ def handle_cert_request(args):
     if not csr_result:
         return 1
 
+    request_zip_members = {}
+    if identity["cert_type"] == "server":
+        job_ca_csr_path = _generate_job_ca_csr_files(project, request_dir, force=getattr(args, "force", False))
+        if not job_ca_csr_path:
+            return 1
+        request_zip_members[JOB_CA_CSR_FILE] = job_ca_csr_path
+
     request_id = uuid.uuid4().hex
     created_at = _utc_ts()
     request_meta = {
@@ -1944,6 +2021,7 @@ def handle_cert_request(args):
                     "request.json": request_json_path,
                     "site.yaml": approval_site_yaml_path,
                     f"{name}.csr": csr_result["csr_path"],
+                    **request_zip_members,
                 },
                 force=getattr(args, "force", False),
             ):
@@ -2033,6 +2111,8 @@ def _read_request_zip(request_zip_path: str, extract_dir: str) -> dict:
             if not _validate_safe_cert_name(name, field_label="Name", max_length=_cert_name_max_length(cert_type)):
                 return None
             expected = {"request.json", "site.yaml", f"{name}.csr"}
+            if cert_type == "server" and JOB_CA_CSR_FILE in names:
+                expected.add(JOB_CA_CSR_FILE)
             if set(names) != expected:
                 output_error_message(
                     "INVALID_ARGS",
@@ -2534,6 +2614,16 @@ def handle_cert_approve(args):
         if sign_result is None:
             return 1
 
+        signed_zip_members = {}
+        job_ca_csr_path = os.path.join(request_dir, JOB_CA_CSR_FILE)
+        if request_meta["cert_type"] == "server" and os.path.exists(job_ca_csr_path):
+            job_ca_cert_path = _sign_job_ca_csr(
+                job_ca_csr_path, args.ca_dir, request_meta["project"], signed_dir, getattr(args, "valid_days", 1095)
+            )
+            if job_ca_cert_path is None:
+                return 1
+            signed_zip_members[ProvFileName.JOB_CA_CERT] = job_ca_cert_path
+
         signed_site_meta = _build_sanitized_approval_site(site_meta)
         signed_site_yaml_path = os.path.join(signed_dir, "site.yaml")
         _write_yaml_file(signed_site_yaml_path, signed_site_meta)
@@ -2601,6 +2691,7 @@ def handle_cert_approve(args):
                 "site.yaml": signed_site_yaml_path,
                 f"{name}.crt": sign_result["signed_cert"],
                 "rootCA.pem": sign_result["rootca"],
+                **signed_zip_members,
             },
             force=getattr(args, "force", False),
         ):
@@ -2644,6 +2735,7 @@ def handle_cert_approve(args):
             "signed_zip": signed_zip_path,
             "request_id": request_meta["request_id"],
             "rootca_fingerprint_sha256": sign_result["rootca_fingerprint_sha256"],
+            "job_ca_issued": bool(signed_zip_members),
             "audit": audit_path or "(not written)",
             "next_step": f"Return {os.path.basename(signed_zip_path)} to the requester.",
         }
