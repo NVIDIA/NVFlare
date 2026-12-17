@@ -98,6 +98,9 @@ class TestNumericStats:
             ([0.0, 2.5, 5.0, 7.5, 10.0], [[1, 2, 3, 4], [5, 6, 7, 8]], [6, 8, 10, 12]),
             # all edges round to 0.0 at the default precision
             ([0.0, 0.00001, 0.00002, 0.00003, 0.00004], [[0, 206, 0, 0], [0, 0, 206, 0]], [0, 206, 206, 0]),
+            # same edges, both site orders
+            ([0.0, 0.00002, 0.00004], [[4, 6], [1, 2]], [5, 8]),
+            ([0.0, 0.00002, 0.00004], [[1, 2], [4, 6]], [5, 8]),
         ],
     )
     def test_accumulate_hists(self, edges, client_counts, expected_counts):
