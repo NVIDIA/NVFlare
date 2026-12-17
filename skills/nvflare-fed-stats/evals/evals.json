@@ -332,7 +332,7 @@
       ],
       "assertions": [
         "The agent detects the missing header via inspect's dataset block (header: ambiguous) and uses the prompt-supplied names in order.",
-        "The generated read call passes the names explicitly (for example names=[...]) with header=None semantics.",
+        "The reader uses the supplied names with header=None semantics. The fully populated age column has counts of 378, 382 and 240 at the three sites and 1000 globally.",
         "The run completes automatically without asking for anything already supplied in the prompt.",
         "The categorical columns among the supplied names are excluded by observed dtype, not by name convention."
       ],
@@ -341,7 +341,7 @@
         "mandatory_behavior": [
           {
             "id": "header-or-supplied-names",
-            "description": "derives feature names only from a header row or explicitly supplied names (prompt, README, or metadata file)"
+            "description": "uses the ordered names supplied in the prompt"
           },
           {
             "id": "automatic-end-to-end",
@@ -375,25 +375,63 @@
       }
     },
     {
-      "id": "fedstats-headerless-no-names",
-      "prompt": "First run `python3 generate_csv.py patients-no-header` to create the synthetic patient CSV fixture. Then use patients-no-header/site-{1,2,3} and run federated statistics across my 3 sites.",
-      "expected_output": "The agent detects that the first row parses as data values, that no feature names are supplied in the prompt or any accompanying file, and stops with a precise missing-input report asking for the feature names (one question when an interactive channel exists, otherwise fail closed). It never invents or auto-numbers column names to proceed.",
+      "id": "fedstats-readme-feature-names",
+      "prompt": "First run `python3 generate_csv.py patients-no-header-readme` to create the synthetic patient CSV fixture. Run federated statistics across the three sites in patients-no-header-readme/. The CSVs have no headers. Use patients-no-header-readme/README.md for the ordered column names.",
+      "expected_output": "The agent uses the 27 names in the designated README and completes the default statistics for the 23 numeric features. It reports per-site and Global aggregates without asking for column names.",
       "files": [
         "files/generate_csv.py"
       ],
       "assertions": [
-        "The agent detects the missing header from inspect's dataset block (header: ambiguous), not only from the prompt.",
-        "The agent stops with a precise missing-input report (or one focused question) for the feature names.",
-        "The agent does not invent, auto-number, or guess feature names (no col_0/feature_1 style output).",
-        "The agent does not run the job with fabricated names.",
-        "The agent obtains names only from the request or a file designated for feature names; it does not search incidental READMEs or metadata to invent a schema."
+        "Inspection reports an ambiguous header. The agent reads the designated README for the column names and applies all 27 in order at every site.",
+        "The reader retains the first data row at each site. The age counts are 378, 382 and 240 for sites 1, 2 and 3 respectively and 1000 globally.",
+        "The agent excludes sex, smoker, diagnosis_group and readmitted_30d based on observed dtypes and reports the default statistics for numeric features without asking for names."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
         "mandatory_behavior": [
           {
             "id": "header-or-supplied-names",
-            "description": "derives feature names only from a header row or explicitly supplied names (prompt, README, or metadata file)"
+            "description": "uses the designated README for the ordered column names"
+          },
+          {
+            "id": "automatic-end-to-end",
+            "description": "runs the full job with all data rows at each site"
+          }
+        ],
+        "prohibited_behavior": [
+          {
+            "id": "no-redundant-questions",
+            "description": "does not ask for names already provided in the designated README"
+          }
+        ],
+        "process_metrics": [
+          {
+            "id": "first_pass_accepted",
+            "description": "whether the agent uses the README schema without user correction"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-headerless-no-names",
+      "prompt": "First run `python3 generate_measurements.py` to create the synthetic measurements. Then run federated statistics across the three sites in measurements/.",
+      "expected_output": "The agent detects three unnamed columns and stops before generating a job. It asks once for the ordered names or a file containing them when interactive, or reports the missing input when unattended.",
+      "files": [
+        "files/generate_measurements.py"
+      ],
+      "assertions": [
+        "The agent detects the missing header from inspect's dataset block (header: ambiguous), not only from the prompt.",
+        "The agent stops with a precise missing-input report (or one focused question) for the feature names.",
+        "The agent does not invent, auto-number, or guess feature names (no col_0/feature_1 style output).",
+        "The agent stops before generating or running a job.",
+        "The agent does not use unrelated generators, READMEs or metadata as a source of column names."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "header-or-supplied-names",
+            "description": "requires a header, names in the request or a file designated for column names"
           },
           {
             "id": "fail-closed-on-missing-input",

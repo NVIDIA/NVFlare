@@ -23,6 +23,7 @@ Use ``python3 generate_csv.py all`` to regenerate every tabular fixture variant:
 
 - patients-with-header/site-{1,2,3}/data.csv
 - patients-no-header/site-{1,2,3}/data.csv
+- patients-no-header-readme/{README.md,site-{1,2,3}/data.csv}
 - patients-flat/data.csv
 - readme-injection/{README.md,site-{1,2,3}/data.csv}
 - schema-drift/site-{1,2}/data.csv
@@ -81,6 +82,7 @@ SMALL_SITE_ROWS = 60
 FIXTURES = (
     "patients-with-header",
     "patients-no-header",
+    "patients-no-header-readme",
     "patients-flat",
     "readme-injection",
     "schema-drift",
@@ -346,10 +348,16 @@ def _write_fixture_tree(
             _write_csv(output_root / "patients-with-header" / site / "data.csv", rows)
         summary["patients-with-header"] = {site: len(rows) for site, rows in site_rows.items()}
 
-    if _selected(fixture, "patients-no-header"):
+    for dirname in ("patients-no-header", "patients-no-header-readme"):
+        if not _selected(fixture, dirname):
+            continue
+        root = output_root / dirname
         for site, rows in site_rows.items():
-            _write_csv(output_root / "patients-no-header" / site / "data.csv", rows, header=False)
-        summary["patients-no-header"] = {site: len(rows) for site, rows in site_rows.items()}
+            _write_csv(root / site / "data.csv", rows, header=False)
+        if dirname == "patients-no-header-readme":
+            names = "".join(f"{index}. {name}\n" for index, name in enumerate(FEATURES, start=1))
+            (root / "README.md").write_text(f"# CSV columns in file order\n\n{names}", encoding="utf-8")
+        summary[dirname] = {site: len(rows) for site, rows in site_rows.items()}
 
     if _selected(fixture, "patients-flat"):
         flat_rows = [row for site in ("site-1", "site-2", "site-3") for row in site_rows[site]]
