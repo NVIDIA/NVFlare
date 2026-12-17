@@ -40,13 +40,13 @@ def event():
     return root, root_key, ca, ca_key
 
 
-def _mint(issuer, issuer_key, name=ALICE, org="participants", role="lead", alt_name=None, ca=False):
+def _mint(issuer, issuer_key, name=ALICE, org="participants", role="lead", alt_name=None, ca=False, issuer_name=None):
     _, public_key = generate_keys()
     now = datetime.datetime.now(datetime.timezone.utc)
     builder = (
         x509.CertificateBuilder()
         .subject_name(x509_name(name, org, role))
-        .issuer_name(issuer.subject)
+        .issuer_name(x509_name(issuer_name) if issuer_name else issuer.subject)
         .public_key(public_key)
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(minutes=1))
@@ -105,6 +105,14 @@ def test_stolen_enrollment_key_cannot_mint_any_other_identity(event, forged):
     name = forged.get("name", ALICE)
     fqcn = new_admin_client_name() if "@" in name else name
     assert _accepted_anywhere(leaf, fqcn) == []
+
+
+@pytest.mark.parametrize("issuer_name", ["NVFlare-Enrollment-CA", "  nvflare-enrollment-ca ", "NVFLARE-ENROLLMENT-CA"])
+def test_issuer_name_variants_a_tls_stack_accepts_stay_restricted(event, issuer_name):
+    _, _, ca, ca_key = event
+    leaf = _mint(ca, ca_key, name="site-1", org="hosts", role=None, issuer_name=issuer_name)
+    assert is_enrolled_credential(leaf)
+    assert _accepted_anywhere(leaf, "site-1") == []
 
 
 def test_enrolled_lead_cannot_claim_a_site_cell(event):

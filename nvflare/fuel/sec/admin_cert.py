@@ -80,12 +80,16 @@ def reject_job_credential(cert: x509.Certificate, intermediate_certs=None):
 
 
 def is_enrolled_credential(cert: x509.Certificate) -> bool:
-    """True if the certificate was issued by the event enrollment CA.
+    """True if the certificate was issued by the enrollment CA.
 
     Chain validation forces a leaf's issuer name to equal its signing CA's subject, and pathlen:0
-    leaves the enrollment CA only self-issued intermediates, which keep that name.
+    leaves the enrollment CA only self-issued intermediates, which keep that name. TLS stacks compare
+    names ignoring case and whitespace runs, so the name is matched the same way.
     """
-    return any(attr.value == ENROLLMENT_CA_NAME for attr in cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME))
+    return any(
+        " ".join(str(attr.value).split()).lower() == ENROLLMENT_CA_NAME
+        for attr in cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
+    )
 
 
 def check_enrolled_credential(cert: x509.Certificate):
