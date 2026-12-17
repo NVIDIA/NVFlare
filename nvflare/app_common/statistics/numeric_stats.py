@@ -246,6 +246,23 @@ def _merge_matching_histogram_infinity_edges(
     return Histogram(existing.hist_type, merged, existing.hist_name) if extended else None
 
 
+def _snap_edge(value: float, reference: float, width: float) -> float:
+    """Return ``reference`` when ``value`` differs from it only by float precision.
+
+    A site that builds its edges with ``np.histogram`` on float32 data gets float32
+    edges, which differ from the float64 edges of the same grid in the last bits.
+    The tolerance follows both the bin width and the edge magnitude, and stays
+    below a quarter of a bin so that different edges of a grid never match. A bin
+    with an infinite edge has no width, so only the magnitude term applies.
+    """
+    if not (isfinite(value) and isfinite(reference)):
+        return value
+    tol = 1e-6 * max(abs(value), abs(reference))
+    if isfinite(width):
+        tol = min(max(1e-3 * width, tol), 0.25 * width)
+    return reference if abs(value - reference) <= tol else value
+
+
 def accumulate_hists(
     metrics: Dict[str, Dict[str, Histogram]], global_hists: Dict[str, Dict[str, Histogram]], precision: int = 4
 ) -> Dict[str, Dict[str, Histogram]]:
@@ -264,6 +281,16 @@ def accumulate_hists(
                 global_hists[ds_name][feature] = g_hist
             else:
                 g_hist = global_hists[ds_name][feature]
+                if len(hist.bins) == len(g_hist.bins):
+                    snapped = []
+                    for i, (old, new) in enumerate(zip(g_hist.bins, hist.bins)):
+                        # a bin with an infinite edge uses the width of a finite neighbor
+                        widths = [b.high_value - b.low_value for b in (old, new, *g_hist.bins[max(i - 1, 0) : i + 2])]
+                        width = next((w for w in widths if isfinite(w)), float("inf"))
+                        low = _snap_edge(new.low_value, old.low_value, width)
+                        high = _snap_edge(new.high_value, old.high_value, width)
+                        snapped.append(Bin(low, high, new.sample_count))
+                    hist = Histogram(hist.hist_type, snapped, hist.hist_name)
                 reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist, precision=None)
                 if reconciled is not None:
                     global_hists[ds_name][feature] = reconciled

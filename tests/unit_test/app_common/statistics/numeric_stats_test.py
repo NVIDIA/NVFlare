@@ -114,6 +114,39 @@ class TestNumericStats:
         assert [b.low_value for b in bins] == edges[:-1]
         assert [b.high_value for b in bins] == edges[1:]
 
+    @pytest.mark.parametrize(
+        "value_range, n_bins, infinite_low",
+        [
+            ((0.1, 0.9), 4, ()),
+            ((37.7, 37.82), 100, ()),
+            ((0.1, 0.9), 4, ("float32",)),
+            ((0.1, 0.9), 4, ("float32", "float64")),
+            ((0.1, 0.7), 2, ("float32", "float64")),
+        ],
+    )
+    def test_accumulate_hists_with_float32_and_float64_edges(self, value_range, n_bins, infinite_low):
+        edges64 = np.histogram_bin_edges(np.empty(0, dtype=np.float64), bins=n_bins, range=value_range).tolist()
+        edges32 = np.histogram_bin_edges(np.empty(0, dtype=np.float32), bins=n_bins, range=value_range).tolist()
+        assert edges32 != edges64
+        if "float32" in infinite_low:
+            edges32[0] = float("-inf")
+        if "float64" in infinite_low:
+            edges64[0] = float("-inf")
+        site64 = [Bin(low, high, 1) for low, high in zip(edges64, edges64[1:])]
+        site32 = [Bin(low, high, 2) for low, high in zip(edges32, edges32[1:])]
+        for first, second in ((site64, site32), (site32, site64)):
+            global_hists = {}
+            for bins in (first, second):
+                global_hists = accumulate_hists({"train": {"x": Histogram(HistogramType.STANDARD, bins)}}, global_hists)
+
+            bins = global_hists["train"]["x"].bins
+            expected_lows = [b.low_value for b in first]
+            if infinite_low:
+                expected_lows[0] = float("-inf")
+            assert [b.sample_count for b in bins] == [3] * n_bins
+            assert [b.low_value for b in bins] == expected_lows
+            assert [b.high_value for b in bins] == [b.high_value for b in first]
+
     def test_accumulate_hists_with_infinite_low_edge(self):
         edges = [0.0, 0.00001, 0.00002, 0.00003, 0.00004]
         global_hists = {}
