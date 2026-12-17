@@ -33,6 +33,12 @@ from cvm.artifacts.bundle import required_acceptance_checks, sign_receipt, verif
 from cvm.build.config import SOURCE
 from cvm.common.contracts import resource_path
 from cvm.common.errors import BuildError
+from cvm.common.gpu_claims import (
+    NRAS_VERSION_CLAIM,
+    NVREMOTE_CLAIMS_VERSION,
+    REMOTE_CLAIMS_VERSION,
+    nras_claims_version,
+)
 from cvm.common.io import canonical, digest_file, read_json, write_json
 from cvm.common.linux import memory_file, run
 from cvm.common.policy import compose
@@ -93,6 +99,7 @@ class HttpTests(unittest.TestCase):
                 },
             }
         cls.build_id = cls.manifest["build_id"]
+        cls.nras_version = nras_claims_version(cls.manifest["contract"])
         cls.rollback_manifest = dict(cls.manifest, build_id=cls.build_id + "-retirement-test")
         policy = compose([cls.manifest, cls.rollback_manifest]).encode()
         api(cls.admin, "POST", "resource-policy", canonical({"policy": encode(policy)}))
@@ -248,9 +255,10 @@ class HttpTests(unittest.TestCase):
                 name: self.draft04_appraisal(appraisal, tee_type if name == "cpu0" else "nvidia")
                 for name, appraisal in claims["submods"].items()
             }
-            for name, appraisal in claims["submods"].items():
-                if name.startswith("gpu"):
-                    appraisal["ear_attester_claims"]["claims"].setdefault("x-nvidia-gpu-claims-version", "4.0")
+            if self.nras_version == NVREMOTE_CLAIMS_VERSION:
+                for name, appraisal in claims["submods"].items():
+                    if name.startswith("gpu"):
+                        appraisal["ear_attester_claims"]["claims"].setdefault(NRAS_VERSION_CLAIM, self.nras_version)
         body = encode(canonical({"alg": "ES256", "jwk": jwk})) + "." + encode(canonical(claims))
         r, s = utils.decode_dss_signature(key.sign(body.encode(), ec.ECDSA(hashes.SHA256())))
         return (body + "." + encode(r.to_bytes(32, "big") + s.to_bytes(32, "big"))).encode()
@@ -399,7 +407,9 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(self.retrieve(digest, path, gpu_submods=valid), secret)
             if self.draft04:
                 nvidia = valid["gpu0"]["ear.veraison.annotated-evidence"]["nvidia"]
-                nvidia["x-nvidia-gpu-claims-version"] = "3.0"
+                nvidia[NRAS_VERSION_CLAIM] = (
+                    REMOTE_CLAIMS_VERSION if self.nras_version == NVREMOTE_CLAIMS_VERSION else NVREMOTE_CLAIMS_VERSION
+                )
                 with self.assertRaises(BuildError):
                     self.retrieve(digest, path, gpu_submods=valid)
             for submods in invalid_submods(policy, count):

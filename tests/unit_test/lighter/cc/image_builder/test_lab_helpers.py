@@ -156,6 +156,19 @@ class LabProfileTests(unittest.TestCase):
             config["nvidia_verifier"],
             {"type": "NvRemote", "nras_url": "https://nras.example.org:8443/nrat"},
         )
+        config = lab_kbs.verifier_config([dict(profile, nras_claims_version="3.0")])
+        self.assertEqual(
+            config["nvidia_verifier"],
+            {"type": "Remote", "verifier_url": "https://nras.example.org:8443/nrat/v4/attest"},
+        )
+        with self.assertRaisesRegex(BuildError, "must use the same NVIDIA verifier URL and mode"):
+            lab_kbs.verifier_config([profile, dict(profile, nras_claims_version="3.0")])
+        with self.assertRaisesRegex(BuildError, "requires Trustee v0.23.0"):
+            lab_kbs.verifier_config(
+                [dict(profile, nras_claims_version="4.0", trustee_commit=lab_kbs.build_config.TRUSTEE_COMMIT)]
+            )
+        with self.assertRaisesRegex(BuildError, "nras_claims_version must be"):
+            lab_kbs.verifier_config([dict(profile, nras_claims_version="5.0")])
         with self.assertRaisesRegex(BuildError, "must end in /v4/attest/gpu"):
             lab_kbs.verifier_config([dict(profile, gpu_attestation_url="https://nras.example.org/other/gpu")])
 

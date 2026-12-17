@@ -116,9 +116,18 @@ Changing supported versions requires a new reviewed profile and acceptance.
 
 ## Use Trustee NvRemote for NRAS claims 4.0
 
-Use a standalone Trustee v0.23.0 service for a GPU profile that requires NRAS
-claims 4.0. The `NvRemote` verifier uses the NVIDIA Attestation SDK with its
-default GPU claims version of 4.0. The older `Remote` verifier requests 3.0.
+Choose the NRAS claims version in the GPU profile and use the matching verifier
+in Trustee's `attestation_service.verifier_config.nvidia_verifier` settings.
+
+| Profile `nras_claims_version` | Trustee version | Verifier and endpoint setting |
+| --- | --- | --- |
+| `"3.0"` | v0.22.0 or v0.23.0 | `Remote` with `verifier_url` set to `https://nras.attestation.nvidia.com/v4/attest` |
+| `"4.0"` | v0.23.0 | `NvRemote` with `nras_url` set to `https://nras.attestation.nvidia.com` |
+
+If the profile omits `nras_claims_version`, CVM Builder uses 3.0 with the
+v0.22.0 pin and 4.0 with the v0.23.0 pin. A Trustee instance uses one NVIDIA
+verifier mode. Use separate instances for profiles that require both modes at
+the same time.
 
 On the x86-64 Trustee host, install the matching NVIDIA Attestation SDK 2.0.0
 runtime and development libraries using the
@@ -150,12 +159,13 @@ Add the following `nvidia_verifier` setting to the existing KBS
 ```
 
 In the GPU profile, set `trustee_commit` to
-`564a3ba51eaedd4734e88e1883a905dd780ee45b` and set `gpu_attestation_url`
+`564a3ba51eaedd4734e88e1883a905dd780ee45b`, set `nras_claims_version` to
+`"4.0"`, and set `gpu_attestation_url`
 to `https://nras.attestation.nvidia.com/v4/attest/gpu`. The existing guest
 selector-client build and its NVAT library are used for evidence collection.
 The new server uses its separately installed SDK to verify that evidence.
-Keep the supplied `gpu_policy.json`. The generated policies for this profile
-also require the signed NRAS claims version to be 4.0.
+Keep the supplied `gpu_policy.json`. The generated policies check the selected
+NRAS claims version in addition to the existing GPU evidence requirements.
 Build and qualify a new bundle against the new Trustee deployment. Trustee
 v0.23.0 issues EAR draft-04 tokens, so use the corresponding CVM Builder runtime,
 generated resource policy, and NVFlare workload verifier together.

@@ -34,6 +34,7 @@ from ..common.contracts import (
     minimum_proof_lifetime,
 )
 from ..common.errors import BuildError, ConfigurationError, require, require_config
+from ..common.gpu_claims import NVREMOTE_CLAIMS_VERSION, REMOTE_CLAIMS_VERSION, nras_claims_version
 from ..common.io import canonical, digest_file, read_json
 from ..common.references import validate_references
 from ..common.services import validate_service
@@ -392,7 +393,7 @@ def validate_gpu_policy(path):
 
     The AS applies these rules to its verified NRAS claims. Require the full
     safe rule set at Stage 1 so a profile cannot omit a required check. The
-    NvRemote policy generator adds its claims-version check separately.
+    policy generator checks the selected claims version separately.
     See config/gpu_policy.json for a conforming policy.
     """
 
@@ -455,6 +456,8 @@ def gpu_inputs(path, value):
 
 def nvidia_verifier_config(profile):
     """Translate a measured GPU endpoint into the selected Trustee verifier's settings."""
+    version = nras_claims_version(profile)
+    require(version in (REMOTE_CLAIMS_VERSION, NVREMOTE_CLAIMS_VERSION), "nras_claims_version must be '3.0' or '4.0'")
     endpoint = urlsplit(profile["gpu_attestation_url"])
     path = endpoint.path.rstrip("/")
     require(
@@ -466,7 +469,8 @@ def nvidia_verifier_config(profile):
         and path.endswith("/gpu"),
         "NVIDIA verifier URL must end in /gpu and use HTTPS without credentials, query, or fragment",
     )
-    if profile.get("trustee_commit") == TRUSTEE_NVREMOTE_COMMIT:
+    if version == NVREMOTE_CLAIMS_VERSION:
+        require(profile.get("trustee_commit") == TRUSTEE_NVREMOTE_COMMIT, "NRAS claims 4.0 requires Trustee v0.23.0")
         suffix = "/v4/attest/gpu"
         require(path.endswith(suffix), "NvRemote GPU URL must end in /v4/attest/gpu")
         url = urlunsplit((endpoint.scheme, endpoint.netloc, path.removesuffix(suffix), "", ""))
@@ -509,6 +513,7 @@ def profile(path):
         "gpu_packages",
         "gpu_attestation_url",
         "gpu_apt_repositories",
+        "nras_claims_version",
         "root_overlay_max_mib",
     }
     unknown = set(value) - allowed
@@ -530,6 +535,9 @@ def profile(path):
     require(re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", value.get("profile_version", "")), "Invalid profile version")
     require(type(value.get("production_ready")) is bool, "production_ready must be boolean")
     require(value.get("gpu") in ("none", "nvidia_cc"), "gpu must be none or nvidia_cc")
+    require(
+        "nras_claims_version" not in value or value["gpu"] == "nvidia_cc", "nras_claims_version requires a GPU profile"
+    )
     require(
         type(value.get("gpu_count")) is int and 1 <= value["gpu_count"] <= 8,
         "gpu_count must be an integer from 1 through 8",
@@ -632,7 +640,7 @@ def profile(path):
         gpu_inputs(path, value)
         validate_gpu_policy(value["gpu_policy"])
         require(urlparse(value.get("gpu_attestation_url", "")).scheme == "https", "GPU attestation requires HTTPS")
-        if value["trustee_commit"] == TRUSTEE_NVREMOTE_COMMIT:
+        if value["trustee_commit"] == TRUSTEE_NVREMOTE_COMMIT or "nras_claims_version" in value:
             nvidia_verifier_config(value)
         gpu_packages = value.get("gpu_packages")
         require(isinstance(gpu_packages, list) and gpu_packages, "Pin GPU driver/toolkit and NVAT packages")

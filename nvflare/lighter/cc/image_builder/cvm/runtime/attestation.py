@@ -27,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa,
 
 from ..common.contracts import CPU_ATTESTATION_TIMEOUT_SECONDS, GPU_ATTESTATION_TIMEOUT_SECONDS, resource_path
 from ..common.errors import BuildError, StartupPhaseError, require
+from ..common.gpu_claims import nras_claims_version
 from ..common.io import write_json
 from ..common.linux import memory_file, run
 from ..common.versions import TRUSTEE_NVREMOTE_COMMIT
@@ -159,7 +160,13 @@ def validate_token(token, config, digest, *, now=None):
             )
         if config.get("gpu") == "nvidia_cc":
 
-            validate_submods(claims["submods"], config["gpu_count"], policy, draft04=draft04)
+            validate_submods(
+                claims["submods"],
+                config["gpu_count"],
+                policy,
+                draft04=draft04,
+                claims_version=nras_claims_version(config),
+            )
         return claims
     except (ValueError, KeyError, TypeError, InvalidSignature, UnicodeError):
         raise BuildError("Invalid or unauthenticated KBS appraisal") from None

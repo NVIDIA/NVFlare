@@ -15,10 +15,17 @@
 """Validate composite GPU claims in an authenticated attestation token."""
 
 from ..common.errors import require
-from ..common.gpu_claims import NRAS_CLAIMS, NRAS_VERSION_CLAIM, NVREMOTE_CLAIMS_VERSION, VECTOR
+from ..common.gpu_claims import (
+    NRAS_CLAIMS,
+    NRAS_LEGACY_VERSION_CLAIM,
+    NRAS_VERSION_CLAIM,
+    NVREMOTE_CLAIMS_VERSION,
+    REMOTE_CLAIMS_VERSION,
+    VECTOR,
+)
 
 
-def validate_submods(submods, count, policy, *, draft04=False):
+def validate_submods(submods, count, policy, *, draft04=False, claims_version=NVREMOTE_CLAIMS_VERSION):
     require(type(count) is int and 1 <= count <= 8, "Invalid GPU count")
     expected = {f"gpu{i}" for i in range(count)}
     require({name for name in submods if name.startswith("gpu")} == expected, "GPU appraisal count mismatch")
@@ -32,7 +39,15 @@ def validate_submods(submods, count, policy, *, draft04=False):
             attester = item["ear_attester_claims"]
             require(attester["tee"] == "nvidia", "Wrong GPU appraisal type")
             nvidia = attester["claims"]
-            require(nvidia.get(NRAS_VERSION_CLAIM) == NVREMOTE_CLAIMS_VERSION, "Wrong NRAS GPU claims version")
+            require(
+                nvidia.get(NRAS_VERSION_CLAIM, REMOTE_CLAIMS_VERSION) == claims_version,
+                "Wrong NRAS GPU claims version",
+            )
+            if claims_version == REMOTE_CLAIMS_VERSION:
+                require(
+                    nvidia.get(NRAS_LEGACY_VERSION_CLAIM, claims_version) == claims_version,
+                    "Wrong NRAS GPU claims version",
+                )
         else:
             require(item["ear.appraisal-policy-id"] == policy, "Wrong GPU appraisal policy")
             require(item["ear.status"] == "affirming", "GPU appraisal denied")

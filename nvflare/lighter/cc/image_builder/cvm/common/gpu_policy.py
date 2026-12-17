@@ -17,11 +17,28 @@
 import json
 
 from .errors import require
-from .gpu_claims import NRAS_CLAIMS, NRAS_VERSION_CLAIM, NVREMOTE_CLAIMS_VERSION, VECTOR
+from .gpu_claims import (
+    NRAS_CLAIMS,
+    NRAS_LEGACY_VERSION_CLAIM,
+    NRAS_VERSION_CLAIM,
+    NVREMOTE_CLAIMS_VERSION,
+    REMOTE_CLAIMS_VERSION,
+    VECTOR,
+)
 from .references import reference_rego
 
 
-def resource_conditions(count, policy, *, draft04=False):
+def _version_conditions(claims, version):
+    if version == NVREMOTE_CLAIMS_VERSION:
+        return [f'    {claims}["{NRAS_VERSION_CLAIM}"] == "{version}"']
+    require(version == REMOTE_CLAIMS_VERSION, "Invalid NRAS claims version")
+    return [
+        f'    object.get({claims}, "{name}", "{version}") == "{version}"'
+        for name in (NRAS_VERSION_CLAIM, NRAS_LEGACY_VERSION_CLAIM)
+    ]
+
+
+def resource_conditions(count, policy, *, draft04=False, claims_version=NVREMOTE_CLAIMS_VERSION):
     require(type(count) is int and 1 <= count <= 8, "Invalid GPU count")
     lines = [f'    count({{name | input["submods"][name]; startswith(name, "gpu")}}) == {count}']
     claims_path = '["ear_attester_claims"]["claims"]' if draft04 else '["ear.veraison.annotated-evidence"]["nvidia"]'
@@ -33,8 +50,8 @@ def resource_conditions(count, policy, *, draft04=False):
                 f'    {item}["ear_appraisal_policy_ids"] == [{policy}]',
                 f'    {item}["ear_status"] == "affirming"',
                 f'    {item}["ear_attester_claims"]["tee"] == "nvidia"',
-                f'    {nvidia}["{NRAS_VERSION_CLAIM}"] == "{NVREMOTE_CLAIMS_VERSION}"',
             ]
+            lines += _version_conditions(nvidia, claims_version)
             vector = f'{item}["ear_trustworthiness_vector"]'
         else:
             lines += [
@@ -54,7 +71,7 @@ def resource_conditions(count, policy, *, draft04=False):
     return lines
 
 
-def render(policy, reference_record, *, nvremote=False):
+def render(policy, reference_record, *, claims_version=REMOTE_CLAIMS_VERSION):
     """Only a completely matching, backend-verified NVIDIA claim set affirms."""
 
     lines = [
@@ -86,8 +103,7 @@ def render(policy, reference_record, *, nvremote=False):
             else:
                 lines.append(f"    {child} == {json.dumps(value)}")
 
-    if nvremote:
-        lines.append(f'    n["{NRAS_VERSION_CLAIM}"] == "{NVREMOTE_CLAIMS_VERSION}"')
+    lines += _version_conditions("n", claims_version)
     constraints(policy["required-claims"], "n")
     # An absent optional claim is permitted, but a supplied false value denies.
     for key, value in sorted(policy["claims-if-present"].items()):
