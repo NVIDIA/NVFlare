@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Convert plain PyTorch training to NVFLARE when the user or nvflare-orient identifies a manual PyTorch loop. Guides Client API adaptation and supplies a client template and FedAvg job-construction example. The example packages project modules and executes local training through recipe.execute(SimEnv(...)); validation runs user-derived Python code and writes simulation logs, models, and result artifacts. Supports requested job export. Templates and snippets implement individual conversion or validation steps, not framework detection. Excludes Lightning, Hugging Face Trainer, general failed-job diagnosis, and deployment provisioning."
+description: "Convert plain PyTorch training to NVFLARE when the user or nvflare-orient-first-if-framework-unknown identifies a manual PyTorch loop. Guides Client API adaptation and supplies a client template and FedAvg job-construction example. The example packages project modules and executes local training through recipe.execute(SimEnv(...)); validation runs user-derived Python code and writes simulation logs, models, and result artifacts. Supports requested job export. Templates and snippets implement individual conversion or validation steps, not framework detection. Excludes Lightning, Hugging Face Trainer, general failed-job diagnosis, and deployment provisioning."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -38,7 +38,7 @@ requests — HE/encrypted aggregation, differential privacy, and privacy filters
 policy; route onward rather than substituting an unprotected recipe or adding only a disclaimer.
 If a request combines federated statistics and model-training conversion,
 treat it as two independent jobs and workflows: do not merge or automatically
-chain them, do not route the combination to `nvflare-orient`, and ask which
+chain them, do not route the combination to `nvflare-orient-first-if-framework-unknown`, and ask which
 workflow to run first before generating or running either job. Recommend
 `nvflare-fed-stats` first only when the user's purpose is to understand data
 distribution; handle conversion later as a separate request.

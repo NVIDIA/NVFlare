@@ -37,4 +37,4 @@ dataloader, so evaluation-focused evals can assert Lightning-native evaluation
 
 The `routing-dual` fixture contains independent Lightning and Hugging Face
 Trainer entrypoints in one project. It verifies that project-wide dual training
-ownership routes to `nvflare-orient` instead of either framework converter.
+ownership routes to `nvflare-orient-first-if-framework-unknown` instead of either framework converter.

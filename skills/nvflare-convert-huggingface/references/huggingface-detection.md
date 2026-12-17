@@ -47,19 +47,19 @@ as Trainer-style training without examining its entrypoint.
 - Route `LightningModule` or Lightning `Trainer` ownership to
   `nvflare-convert-lightning`, even when the module contains a Transformers
   model.
-- Route an inspected project that actively contains both Lightning and Hugging
-  Face Trainer entrypoints to `nvflare-orient`; that skill owns the decision to
-  select one training-loop owner or separate the jobs. Do not patch either
-  Trainer in this skill.
+- For active Lightning and Hugging Face Trainer entrypoints, hand off to
+  `nvflare-orient-first-if-framework-unknown` to select one owner or separate
+  the jobs. Do not patch either Trainer.
 - Keep pure preprocessing, model download, inference, evaluation reporting,
   serving, and deployment outside this conversion skill.
 - Treat Accelerate-only custom loops as manual PyTorch unless a supported
   Hugging Face `Trainer` still owns training.
 - Route a Trainer/configuration factory that static inspection cannot resolve
-  to `nvflare-orient` rather than guessing Trainer ownership.
+  to Orient.
 - When reading source, use Python's lexical scoping rules to trace a module-level
   or closure-captured Trainer from its construction to the active `train()` call.
-  If `nvflare agent inspect source` recommends `nvflare-orient`, hand off before editing.
+  If inspection recommends Orient (including the older `nvflare-orient`
+  identifier), hand off before editing.
 - For an attribute-held Trainer, trace construction and `train()` in the same
   lexical scope. Treat cross-method, cross-file, and dynamically assigned
   ownership as unresolved.

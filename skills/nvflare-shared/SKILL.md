@@ -27,7 +27,7 @@ for one phase at a time.
 
 1. **Identify the request.** The current phase is the step the consuming skill
    is performing, such as recipe selection, dependency installation, or validation.
-   Without a caller, route to the specific workflow or to `nvflare-orient` if
+   Without a caller, route to the specific workflow or to `nvflare-orient-first-if-framework-unknown` if
    the training framework is unknown. If the resource is unclear, ask the caller.
 2. **Read the named resource.** Resolve paths from the referring file. Read one
    full file per tool response. Parallel commands share the output limit.

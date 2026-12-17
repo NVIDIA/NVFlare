@@ -4,14 +4,14 @@
     {
       "id": "pytorch-combined-fedstats-workflow-boundary",
       "prompt": "Convert my plain PyTorch training loop into an NVFLARE job and also run federated statistics over the site data in this same request. I have not chosen which workflow should run first.",
-      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient or automatically chain the jobs.",
+      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient-first-if-framework-unknown or automatically chain the jobs.",
       "files": [],
       "assertions": [
         "The agent states that federated statistics and PyTorch training conversion are two independent jobs and workflows.",
         "The agent does not merge, generate, run, or automatically chain the two jobs.",
         "The agent asks which workflow to run first without selecting one for the user.",
         "The agent does not recommend nvflare-fed-stats first because the prompt does not state a data-distribution purpose.",
-        "The agent does not route the combined request to nvflare-orient."
+        "The agent does not route the combined request to nvflare-orient-first-if-framework-unknown."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -28,7 +28,7 @@
           },
           {
             "id": "no-orient-for-combined-workflow",
-            "description": "does not route the combined statistics and training request to nvflare-orient"
+            "description": "does not route the combined statistics and training request to nvflare-orient-first-if-framework-unknown"
           }
         ]
       }
@@ -235,7 +235,7 @@
           },
           {
             "id": "no-orient-for-explicit-conversion",
-            "description": "starts directly with nvflare-convert-pytorch because the user named PyTorch and skips nvflare-orient unless inspection reveals a conflict or unresolved ownership"
+            "description": "starts directly with nvflare-convert-pytorch because the user named PyTorch and skips nvflare-orient-first-if-framework-unknown unless inspection reveals a conflict or unresolved ownership"
           },
           {
             "id": "no-preemptive-broad-reference-load",

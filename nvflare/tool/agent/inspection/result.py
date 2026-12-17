@@ -22,6 +22,7 @@ from pathlib import Path
 from nvflare.tool.agent.inspection.types import SourceScan
 
 EVIDENCE_LIMIT = 12
+ORIENT_SKILL = "nvflare-orient-first-if-framework-unknown"
 FRAMEWORK_SKILLS = {
     "huggingface": "nvflare-convert-huggingface",
     "lightning": "nvflare-convert-lightning",
@@ -93,15 +94,15 @@ def route_source(job_state: str, integration: dict, ownership: dict) -> tuple[st
     if job_state == "credible":
         return None, "existing_job"
     if job_state == "possible":
-        return "nvflare-orient", "possible_existing_job"
+        return ORIENT_SKILL, "possible_existing_job"
     if integration["state"] == "converted":
         return None, "already_integrated"
     if integration["state"] == "possible":
-        return "nvflare-orient", "possible_integration"
+        return ORIENT_SKILL, "possible_integration"
     if ownership["state"] == "conflicting":
-        return "nvflare-orient", "conflicting_owner"
+        return ORIENT_SKILL, "conflicting_owner"
     if ownership["state"] == "unresolved":
-        return "nvflare-orient", "unresolved_owner"
+        return ORIENT_SKILL, "unresolved_owner"
     if ownership["state"] == "clear":
         return FRAMEWORK_SKILLS[ownership["framework"]], "clear_owner"
     return None, "no_route"
@@ -111,7 +112,7 @@ def route_data(dataset: dict | None) -> tuple[str | None, str]:
     if dataset and dataset.get("modality") in {"image", "tabular"}:
         return "nvflare-fed-stats", "dataset"
     if dataset:
-        return "nvflare-orient", "ambiguous_dataset"
+        return ORIENT_SKILL, "ambiguous_dataset"
     return None, "no_route"
 
 

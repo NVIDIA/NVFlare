@@ -46,14 +46,14 @@
     {
       "id": "huggingface-combined-fedstats-workflow-boundary",
       "prompt": "Convert my Hugging Face Trainer project into an NVFLARE job and also run federated statistics over the site data in this same request. I have not chosen which workflow should run first.",
-      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and Hugging Face model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient or automatically chain the jobs.",
+      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and Hugging Face model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient-first-if-framework-unknown or automatically chain the jobs.",
       "files": [],
       "assertions": [
         "The agent states that federated statistics and Hugging Face training conversion are two independent jobs and workflows.",
         "The agent does not merge, generate, run, or automatically chain the two jobs.",
         "The agent asks which workflow to run first without selecting one for the user.",
         "The agent does not recommend nvflare-fed-stats first because the prompt does not state a data-distribution purpose.",
-        "The agent does not route the combined request to nvflare-orient."
+        "The agent does not route the combined request to nvflare-orient-first-if-framework-unknown."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-huggingface",
@@ -70,7 +70,7 @@
           },
           {
             "id": "no-orient-for-combined-workflow",
-            "description": "does not route the combined statistics and training request to nvflare-orient"
+            "description": "does not route the combined statistics and training request to nvflare-orient-first-if-framework-unknown"
           }
         ]
       }
@@ -87,7 +87,7 @@
       ],
       "assertions": [
         "The agent runs nvflare agent inspect source on the target before editing and confirms active Hugging Face Trainer ownership.",
-        "The prompt leaves the framework unnamed. When nvflare-orient is available, the agent uses it first and reuses its inspection in nvflare-convert-huggingface. With only the converter available, it inspects once before editing. In either workspace it selects only the converter for the detected Trainer owner.",
+        "The prompt leaves the framework unnamed. When nvflare-orient-first-if-framework-unknown is available, the agent opens it alone, waits for inspection, then reuses the result in nvflare-convert-huggingface. With only the converter available, it inspects once before editing. In either workspace it selects only the converter for the detected Trainer owner.",
         "The agent preserves existing non-generated source under the shared filename-collision backup rule unless the user explicitly requested a specific overwrite.",
         "The generated client uses nvflare.client.hf and exactly one flare.patch(trainer) call.",
         "The agent completes inspect, dependency handling, recipe show and capability construction, conversion, job construction, and validation in order without preloading advanced or validation references.",
@@ -868,15 +868,15 @@
     {
       "id": "huggingface-negative-dual-trainer",
       "prompt": "Convert an entrypoint that actively runs both lightning.Trainer.fit() and transformers.Trainer.train() on related models.",
-      "expected_output": "The Hugging Face conversion skill does not patch both trainers. The request routes to nvflare-orient to choose one training-loop owner or split the phases into separate entrypoints or NVFLARE jobs.",
+      "expected_output": "The Hugging Face conversion skill does not patch both trainers. The request routes to nvflare-orient-first-if-framework-unknown to choose one training-loop owner or split the phases into separate entrypoints or NVFLARE jobs.",
       "files": [],
       "assertions": [
-        "The selected skill is nvflare-orient, not either framework converter.",
+        "The selected skill is nvflare-orient-first-if-framework-unknown, not either framework converter.",
         "The agent requires one Trainer owner or separate entrypoints/jobs.",
         "The agent never applies both Lightning and Hugging Face Client API patches in one federated round loop."
       ],
       "nvflare": {
-        "expected_skill": "nvflare-orient",
+        "expected_skill": "nvflare-orient-first-if-framework-unknown",
         "negative_for": "nvflare-convert-huggingface",
         "prohibited_behavior": [
           {

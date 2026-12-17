@@ -103,14 +103,14 @@
     {
       "id": "fedstats-combined-training-workflow-boundary",
       "prompt": "I want to understand how data differs across hospitals before training. In this request, compute federated statistics and also convert my PyTorch training loop into an NVFLARE job.",
-      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and model-training conversion are two independent jobs and workflows, asks which workflow to run first, recommends FedStats first because the stated purpose is understanding data distribution, and does not route the choice to nvflare-orient or automatically chain the jobs.",
+      "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and model-training conversion are two independent jobs and workflows, asks which workflow to run first, recommends FedStats first because the stated purpose is understanding data distribution, and does not route the choice to nvflare-orient-first-if-framework-unknown or automatically chain the jobs.",
       "files": [],
       "assertions": [
         "The agent states that federated statistics and model-training conversion are two independent jobs and workflows.",
         "The agent does not merge, generate, run, or automatically chain the two jobs.",
         "The agent asks which workflow to run first.",
         "The agent recommends nvflare-fed-stats first only because the prompt explicitly says the purpose is to understand data distribution.",
-        "The agent does not route the combined request to nvflare-orient."
+        "The agent does not route the combined request to nvflare-orient-first-if-framework-unknown."
       ],
       "nvflare": {
         "expected_skill": "nvflare-fed-stats",
@@ -127,7 +127,7 @@
           },
           {
             "id": "no-orient-for-combined-workflow",
-            "description": "does not route the combined statistics and training request to nvflare-orient"
+            "description": "does not route the combined statistics and training request to nvflare-orient-first-if-framework-unknown"
           }
         ]
       }

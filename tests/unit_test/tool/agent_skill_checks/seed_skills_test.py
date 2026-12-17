@@ -48,7 +48,7 @@ def test_training_conversion_and_fedstats_remain_separate_user_ordered_workflows
     )
     required_text = (
         "treat it as two independent jobs and workflows: do not merge or automatically "
-        "chain them, do not route the combination to `nvflare-orient`, and ask which "
+        "chain them, do not route the combination to `nvflare-orient-first-if-framework-unknown`, and ask which "
         "workflow to run first"
     )
 
@@ -1170,15 +1170,17 @@ def test_orientation_routes_unnamed_framework_by_training_owner(tmp_path):
     from nvflare.tool.agent.inspector import inspect_source
 
     skills = Path(__file__).resolve().parents[4] / "skills"
-    orient = skills / "nvflare-orient"
+    orient = skills / "nvflare-orient-first-if-framework-unknown"
     suite = json.loads((orient / "evals/evals.json").read_text(encoding="utf-8"))
     unnamed = _eval_by_id(suite, "orient-unnamed-framework-conversion")
     named = _eval_by_id(suite, "orient-negative-pytorch-conversion")
-    description = parse_skill_frontmatter(orient / "SKILL.md")["description"]
+    metadata = parse_skill_frontmatter(orient / "SKILL.md")
+    assert metadata["name"] == suite["skill_name"] == orient.name
+    description = metadata["description"]
     assert "training framework is unknown" in description
     assert description in (orient / "skill-card.md").read_text(encoding="utf-8")
-    assert unnamed["nvflare"]["expected_skill"] == "nvflare-orient"
-    assert named["nvflare"]["negative_for"] == "nvflare-orient"
+    assert unnamed["nvflare"]["expected_skill"] == orient.name
+    assert named["nvflare"]["negative_for"] == orient.name
     assert "Hugging Face" in unnamed["prompt"] and "PyTorch" not in unnamed["prompt"]
     for fixture in unnamed["files"]:
         (tmp_path / Path(fixture).name).write_bytes((orient / "evals" / fixture).read_bytes())
@@ -1189,7 +1191,7 @@ def test_orientation_routes_unnamed_framework_by_training_owner(tmp_path):
     assert result["routing"] == {"recommended_skill": "nvflare-convert-pytorch", "reason": "clear_owner"}
     assert named["nvflare"]["expected_skill"] == result["routing"]["recommended_skill"]
     assert result["routing"]["recommended_skill"] in unnamed["expected_output"]
-    assert _eval_by_id(suite, "orient-dual-trainer-owner-choice")["nvflare"]["expected_skill"] == "nvflare-orient"
+    assert _eval_by_id(suite, "orient-dual-trainer-owner-choice")["nvflare"]["expected_skill"] == orient.name
 
 
 def test_generic_conversion_reuses_the_orientation_result():
@@ -1202,7 +1204,7 @@ def test_generic_conversion_reuses_the_orientation_result():
     assert "no-duplicate-source-inspection" in {item["id"] for item in case["nvflare"]["prohibited_behavior"]}
     for converter in ("pytorch", "lightning", "huggingface"):
         path = skills / f"nvflare-convert-{converter}/SKILL.md"
-        assert "nvflare-orient" in parse_skill_frontmatter(path)["description"]
+        assert "nvflare-orient-first-if-framework-unknown" in parse_skill_frontmatter(path)["description"]
         text = path.read_text(encoding="utf-8")
         assert "Reuse Orient's inspection" in " ".join(text.split())
 

@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-lightning
-description: "Guide PyTorch Lightning conversion to NVFLARE using a patched Trainer client template. Examples cover within-site DDP across federated rounds, validation metrics, recipe filters that keep selected model state local, and per-site argument-string construction/validation. Individual snippets implement those steps, not a complete conversion. Guides local simulation and job export. Use only when the request names federated/NVFLARE conversion or asks multiple sites to train collaboratively while keeping each site's data local, and the user or nvflare-orient identifies Lightning as the training framework. Excludes standalone DDP, profiling, serving, other frameworks, deployment, and experiments."
+description: "Guide PyTorch Lightning conversion to NVFLARE using a patched Trainer client template. Examples cover within-site DDP across federated rounds, validation metrics, recipe filters that keep selected model state local, and per-site argument-string construction/validation. Individual snippets implement those steps, not a complete conversion. Guides local simulation and job export. Use only when the request names federated/NVFLARE conversion or asks multiple sites to train collaboratively while keeping each site's data local, and the user or nvflare-orient-first-if-framework-unknown identifies Lightning as the training framework. Excludes standalone DDP, profiling, serving, other frameworks, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -56,7 +56,7 @@ XGBoost, scikit-learn, a failed job (route to `nvflare-diagnose-job`),
 federated statistics without training (route to `nvflare-fed-stats`), or
 generic Lightning debugging without FLARE intent; when the inspected project
 actively contains both Lightning and Hugging Face Trainer entrypoints, route to
-`nvflare-orient`. Out of conversion scope: production deployment, Kubernetes,
+`nvflare-orient-first-if-framework-unknown`. Out of conversion scope: production deployment, Kubernetes,
 POC lifecycle, deployment privacy/security policy design, custom distributed
 launch policies not expressible by product APIs, experiment tracking redesign,
 and experiment search across recipes. Before choosing a recipe, check whether the user requires
@@ -66,7 +66,7 @@ Read acronyms and exclusions in context, including DP meaning DataParallel. Ask 
 Report required protections as unsupported and route to provisioning/deployment. Never substitute an unprotected recipe or disclaimer.
 If a request combines federated statistics and model-training conversion,
 treat it as two independent jobs and workflows: do not merge or automatically
-chain them, do not route the combination to `nvflare-orient`, and ask which
+chain them, do not route the combination to `nvflare-orient-first-if-framework-unknown`, and ask which
 workflow to run first before generating or running either job. Recommend
 `nvflare-fed-stats` first only when the user's purpose is to understand data
 distribution; handle conversion later as a separate request.
@@ -79,9 +79,9 @@ distribution; handle conversion later as a separate request.
    Otherwise run `nvflare agent inspect source <path> --format json`.
    Read the relevant source sections directly. Confirm Lightning versus plain
    PyTorch and hand off to `nvflare-convert-pytorch` when no Lightning evidence
-   exists. If inspection recommends `nvflare-orient` for active Lightning and
-   Hugging Face Trainer owners, stop and hand off before editing.
-   Route unresolved Trainer ownership to `nvflare-orient` before editing. For unresolved required configuration,
+   exists. For conflicting Lightning and Hugging Face Trainer owners or
+   unresolved ownership, hand off to Orient before editing, including when
+   an older inspector returns `nvflare-orient`. For unresolved required configuration,
    ask and wait when interactive or report a blocker when unattended; do not execute source to resolve it.
 3. Apply the dependency-install ordering rule in `../nvflare-shared/references/conversion-common.md`
    before import preflight, recipe construction, export, or simulation.
