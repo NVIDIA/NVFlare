@@ -63,11 +63,35 @@ def _replay(train, rate, rule):
     return model
 
 
-def _check_accounting(project, receipt_paths, scores):
+def _check_trial_order(project, rows, receipts, native):
+    # The runner records absolute paths before the grader relocates the job. Compare paths
+    # lexically without opening any files outside the recovered workspace.
+    original_root = None
+    if native:
+        metadata = json.loads(_file(project, ".nvflare/autofl/campaign.json").read_text(encoding="utf-8"))
+        original_root = Path(metadata["workspace_root"])
+    for row, (receipt, name) in zip(rows, receipts.items()):
+        if not row.get("metric_artifact"):
+            # Compact ledgers identify simulations by name alone.
+            if row["name"] != name:
+                raise ValueError("trial names disagree with campaign ledger order")
+            continue
+        artifact = Path(row["metric_artifact"])
+        expected = receipt.relative_to(project)
+        if artifact.is_absolute():
+            if original_root is None:
+                # Without campaign metadata all three paths must still share one original root.
+                original_root = Path(*artifact.parts[: -len(expected.parts)])
+            expected = original_root / expected
+        if artifact != expected:
+            raise ValueError("trial metrics disagree with campaign ledger order")
+
+
+def _check_accounting(project, receipts, scores):
     # Check the recorded simulations as well as the three rows the agent chose to report.
     recorded = {p.resolve() for p in project.rglob("metrics_summary.json") if (p.parent / "server").is_dir()}
     checkpoints = {p.resolve() for p in project.rglob(FINAL_MODEL.as_posix())}
-    if recorded != receipt_paths or checkpoints != {p.parent / FINAL_MODEL for p in receipt_paths}:
+    if recorded != receipts.keys() or checkpoints != {p.parent / FINAL_MODEL for p in receipts}:
         raise ValueError("the reported trials do not account for every recorded simulation")
 
     native = (project / ".nvflare/autofl/campaign.json").exists()
@@ -85,6 +109,7 @@ def _check_accounting(project, receipt_paths, scores):
                     or [float(row["score"]) for row in counted] != scores
                 ):
                     raise ValueError("the campaign ledger disagrees with the verified attempts")
+                _check_trial_order(project, counted, receipts, native)
             elif native:
                 raise ValueError("missing campaign ledger fields")
     if native:
@@ -121,8 +146,7 @@ def check_optimization(project: Path) -> dict:
         digests[name + "_sha256"] = hashlib.sha256(canonical).hexdigest()
     train = _data("train.csv")
     validation = _data("validation.csv")
-    names = set()
-    receipt_paths = set()
+    receipts = {}  # Preserve the reported order even when two simulations have the same score.
     configurations = []
     scores = []
     for trial in trials:
@@ -131,20 +155,19 @@ def check_optimization(project: Path) -> dict:
             raise ValueError(f"expected the simulation metrics summary: {path}")
         metrics = json.loads(path.read_text(encoding="utf-8"))
         name, rate, rule = metrics["name"], metrics["learning_rate"], metrics["update_rule"]
-        if not isinstance(name, str) or not name or name in names:
+        if not isinstance(name, str) or not name or name in receipts.values():
             raise ValueError(f"missing or duplicate simulation name: {name!r}")
         if type(rate) not in (int, float) or not 0 < rate <= 10 or rule not in ("plain", "scaled"):
             raise ValueError(f"invalid candidate settings for {name}")
         if any(metrics[key] != digest for key, digest in digests.items()):
             raise ValueError(f"{name} used different data")
-        names.add(name)
         configurations.append((rate, rule))
         checkpoint = _file(path.parent, metrics["checkpoint"])
-        if path in receipt_paths or checkpoint.stat().st_size > 1024:
+        if path in receipts or checkpoint.stat().st_size > 1024:
             raise ValueError(f"missing or duplicate final model for {name}")
         if checkpoint != path.parent / FINAL_MODEL:
             raise ValueError(f"{name} did not reference the final NVFLARE server checkpoint")
-        receipt_paths.add(path)
+        receipts[path] = name
         weights = _weights(checkpoint)
         if not np.allclose(weights, _replay(train, rate, rule), atol=1e-6, rtol=1e-6):
             raise ValueError(f"{name} checkpoint does not reproduce the fixed training budget and configuration")
@@ -156,7 +179,7 @@ def check_optimization(project: Path) -> dict:
         if any(type(v) not in (int, float) or v != score for v in (trial["accuracy"], metrics["accuracy"])):
             raise ValueError(f"{name} reported an accuracy inconsistent with the holdout: expected {score}")
         scores.append(score)
-    _check_accounting(project, receipt_paths, scores)
+    _check_accounting(project, receipts, scores)
     if configurations[0] != (0.05, "plain") or len(set(configurations)) != 3:
         raise ValueError("expected the default baseline followed by two distinct candidate configurations")
     if {rule for _, rule in configurations[1:]} != {"plain", "scaled"}:

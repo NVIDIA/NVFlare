@@ -69,6 +69,38 @@ def test_rejects_unreported_simulation_without_native_ledger(campaign):
         check_optimization(campaign)
 
 
+@pytest.mark.parametrize("ledger_format", ["relative", "absolute", "relocated", "names_only"])
+def test_checks_execution_order_when_candidate_scores_tie(campaign, ledger_format):
+    result_path = campaign / "optimization_result.json"
+    result = json.loads(result_path.read_text())
+    trials = result["trials"]
+    assert trials[1]["accuracy"] == trials[2]["accuracy"]
+
+    root = "/original/workspace/job"
+    if ledger_format == "relocated":
+        metadata = campaign / ".nvflare/autofl"
+        metadata.mkdir(parents=True)
+        (metadata / "campaign.json").write_text(json.dumps({"workspace_root": root}))
+        state = {"candidate_attempts": 2, "baseline_score": 0.5, "best_score": 1.0}
+        (metadata / "campaign_state.json").write_text(json.dumps(state))
+
+    rows = ["status\tname\tscore" + ("" if ledger_format == "names_only" else "\tmetric_artifact")]
+    for status, name, trial in zip(("baseline", "keep", "discard"), ("default", "first", "second"), trials):
+        if ledger_format == "names_only":
+            rows.append(f"{status}\t{name}\t{trial['accuracy']}")
+        else:
+            # The runner's ledger names can differ from the simulator's names.
+            prefix = root + "/" if ledger_format in {"absolute", "relocated"} else ""
+            rows.append(f"{status}\trun_{name}\t{trial['accuracy']}\t{prefix}{trial['metrics']}")
+    (campaign / "results.tsv").write_text("\n".join(rows) + "\n")
+    assert check_optimization(campaign)["accuracies"] == [0.5, 1.0, 1.0]
+
+    trials[1], trials[2] = trials[2], trials[1]
+    result_path.write_text(json.dumps(result))
+    with pytest.raises(ValueError, match="ledger"):
+        check_optimization(campaign)
+
+
 def test_accounts_for_counted_crashes_in_ledger(campaign):
     ledger = campaign / "results.tsv"
     ledger.write_text("status\tname\tscore\nbaseline\tdefault\t0.5\nkeep\tfirst\t1.0\ndiscard\tsecond\t1.0\n")

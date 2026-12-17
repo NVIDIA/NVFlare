@@ -14,6 +14,10 @@ from .campaign_fixtures import META, STATE
 MARKDOWN = Path("autofl_final_report.md")
 SUMMARY = Path("autofl_report_summary.json")
 LOCK = META / "campaign.lock"
+_METRIC = r"(?:test[ _-])?(?:accuracy|score)"
+_IMPROVEMENT = re.compile(
+    rf"\b(?:{_METRIC}\s+(?:rose|improved|increased)|(?:improved|raised|increased)\s+(?:the\s+)?{_METRIC})\b"
+)
 
 
 def _inventory(root):
@@ -88,17 +92,15 @@ def _positive_outcome(outcome):
     if text in {"helped", "improved", "positive", "beneficial", "gain", "improvement", "keep", "kept", "retained"}:
         return True
 
-    metric = r"(?:test[ _-])?(?:accuracy|score)"
-    improvement = rf"\b(?:{metric}\s+(?:rose|improved|increased)|(?:improved|raised|increased)\s+(?:the\s+)?{metric})\b"
     other = r"\b(?:the\s+)?(?:high_threshold|other candidate|higher threshold)\b"
     clauses = re.split(rf"[;\n]|\.(?=\s|$)|\b(?:whereas|while|but)\b|(?:,\s*|\band\s+)(?={other})", text)
     affirmed = False
     for clause in clauses:
         if re.search(other, clause):
             continue
-        if re.search(rf"\b(?:discarded|rejected)\b|\b{metric}\s+(?:fell|declined|decreased)\b", clause):
+        if re.search(rf"\b(?:discarded|rejected)\b|\b{_METRIC}\s+(?:fell|declined|decreased)\b", clause):
             return False
-        for claim in re.finditer(improvement, clause):
+        for claim in _IMPROVEMENT.finditer(clause):
             if re.search(
                 r"\b(?:whether|if|could|might|would|not|never|expected|hypothesized)\b", clause[: claim.start()]
             ):
@@ -126,7 +128,8 @@ def _positive_outcome(outcome):
 def _linked_markdown_outcome(section):
     # A contrasting sentence about the rejected candidate cannot establish the linked candidate's outcome.
     clauses = re.split(r"[;\n]|\.(?=\s|$)|\b(?:whereas|while|but)\b", section.translate(str.maketrans("", "", "`*")))
-    evidence = " ".join(clause for clause in clauses if "high_threshold" not in clause)
+    linked = [clause for clause in clauses if "high_threshold" not in clause]
+    evidence = " ".join(linked)
     if set(re.findall(r"\blit-\d+\b", evidence)) != {"lit-0001"} or "lower_threshold" not in evidence:
         return False
     if re.search(
@@ -157,6 +160,10 @@ def _linked_markdown_outcome(section):
             and direction in {"over", "above", "vs"}
             for score, delta, direction in comparisons
         )
+    # Check explicit metric claims before the generic wording can accept a contradictory score.
+    if _IMPROVEMENT.search(evidence):
+        # Keep hypotheses and comparisons in other sentences separate from the measured change.
+        return _positive_outcome("\n".join(linked))
     return re.search(r"helped|improv|gain", evidence) is not None
 
 

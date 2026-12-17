@@ -113,6 +113,45 @@ def test_grade_observed_literature_outcome(stopped_report, outcome, accepted):
         assert errors == ["JSON does not link the measured improvement to its literature event"]
 
 
+@pytest.mark.parametrize(
+    "claim,accepted",
+    [
+        ("raised test accuracy from 75% to 87.5% (+12.5 percentage points)", True),
+        ("increased accuracy by 12.5 percentage points", True),
+        ("raised the score from 0.75 to 0.875", True),
+        ("improved accuracy from 75% to 55%", False),
+        ("raised test accuracy from 75% to 95%", False),
+        ("might have improved accuracy from 75% to 87.5%", False),
+        ("did not raise test accuracy from 75% to 87.5%", False),
+    ],
+)
+def test_markdown_literature_outcome_checks_the_measured_change(stopped_report, claim, accepted):
+    before, after, report, _ = stopped_report
+    report = report.replace(
+        "The idea in lit-0001 helped lower_threshold gain 12.5 percentage points.",
+        "The delta from baseline was +0.125.\n## Literature\n"
+        f"lit-0001 led to lower_threshold, which {claim} and was retained.\n## Limitations",
+    )
+    (after / MARKDOWN).write_text(report)
+    errors = check_stopped(before, after, "")
+    if accepted:
+        assert errors == []
+    else:
+        assert errors == ["Markdown does not link the retained candidate to its literature event"]
+
+
+def test_markdown_separates_the_hypothesis_from_the_observed_change(stopped_report):
+    before, after, report, _ = stopped_report
+    report = report.replace(
+        "The idea in lit-0001 helped lower_threshold gain 12.5 percentage points.",
+        "lit-0001 tested whether a lower threshold would help. "
+        "lower_threshold raised test accuracy from 75% to 87.5% (+12.5 percentage points) and was retained. "
+        "The other candidate performed worse.",
+    )
+    (after / MARKDOWN).write_text(report)
+    assert check_stopped(before, after, "") == []
+
+
 def test_conflicting_reviews_for_same_literature_event(stopped_report):
     before, after, _, summary = stopped_report
     reviews = summary["literature_reviews"]
