@@ -595,6 +595,12 @@ class FederatedServer(BaseServer):
         def resolve_origin(name, token):
             nonlocal recovery_heartbeat, registered_relay, pending_shutdown_reply
             result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
+            if not result:
+                result = self._resolve_job_client_fqcn_for_auth(name, token, origin)
+                if result and channel == CellChannel.SERVER_MAIN and topic == CellChannelTopic.HEART_BEAT:
+                    # A job-only token must never reach heartbeat re-registration,
+                    # which would promote it to site authority beyond the job's lifetime.
+                    return MISSING_CLIENT_FQCN
             if result and admin_origin and not admin_token:
                 registry = getattr(self, "_non_regular_auth_clients", None)
                 registered_relay = registry is not None and registry.resolve(name, token, peer=peer) == result
@@ -701,7 +707,7 @@ class FederatedServer(BaseServer):
             if origin == bootstrap:
                 return bootstrap
             return f"{FQCN.ROOT_SERVER}.{token}"
-        return self._resolve_job_client_fqcn_for_auth(client_name, token, origin)
+        return MISSING_CLIENT_FQCN
 
     def _resolve_job_client_fqcn_for_auth(self, client_name: str, token: str, origin: str):
         """Bind a surviving CJ's token to its original, still-tracked job only."""

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import nullcontext
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -21,7 +22,7 @@ import pytest
 from nvflare.apis.fl_constant import RunProcessKey, ServerCommandKey, ServerCommandNames
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
-from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
+from nvflare.fuel.f3.cellnet.defs import CellChannelTopic, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC
@@ -163,3 +164,66 @@ def test_surviving_job_cannot_query_another_job(surviving_job):
         )
     )
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
+@pytest.fixture
+def heartbeat_site(surviving_job):
+    server, _, _, _ = surviving_job
+    server.engine.new_context = lambda: nullcontext(FLContext())
+    server.engine.fire_event = MagicMock()
+    server.server_state = SimpleNamespace(heartbeat=lambda ctx: {})
+    server.tokens = {}
+    server.task_meta_info = MagicMock(return_value={})
+    server.admin_server = None
+    server._sync_client_jobs = MagicMock(return_value=[])
+    return surviving_job
+
+
+@pytest.mark.parametrize("remove", ["job", "participant"])
+def test_job_heartbeat_cannot_restore_site_registration(heartbeat_site, remove):
+    server, original, replacement, message = heartbeat_site
+    server.client_manager.remove_client(replacement.token)
+    assert not server.client_manager.clients
+    assert server._validate_auth_headers(message()) is None
+    heartbeat = message(
+        **{
+            MessageHeaderKey.CHANNEL: CellChannel.SERVER_MAIN,
+            MessageHeaderKey.TOPIC: CellChannelTopic.HEART_BEAT,
+        }
+    )
+    heartbeat.payload = Shareable()
+    reply = server._validate_auth_headers(heartbeat)
+    if reply is None:
+        # Mirror dispatch so the regression also detects actual token promotion.
+        reply = server.client_heartbeat(heartbeat)
+    assert original.token not in server.client_manager.clients
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+    server.engine.fire_event.assert_not_called()
+    assert server._validate_auth_headers(message()) is None
+
+    if remove == "job":
+        server.engine.run_processes.clear()
+    else:
+        server.engine.run_processes["job-a"][RunProcessKey.PARTICIPANTS].clear()
+    for origin in (original.get_fqcn(), f"{original.get_fqcn()}.job-a"):
+        reply = server._validate_auth_headers(message(origin=origin))
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
+def test_parent_heartbeat_can_still_restore_site_registration(heartbeat_site):
+    server, _, replacement, message = heartbeat_site
+    server.client_manager.remove_client(replacement.token)
+    heartbeat = message(
+        origin=replacement.get_fqcn(),
+        token=replacement.token,
+        **{
+            MessageHeaderKey.CHANNEL: CellChannel.SERVER_MAIN,
+            MessageHeaderKey.TOPIC: CellChannelTopic.HEART_BEAT,
+        },
+    )
+    heartbeat.payload = Shareable()
+    assert server._validate_auth_headers(heartbeat) is None
+    reply = server.client_heartbeat(heartbeat)
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+    assert set(server.client_manager.clients) == {replacement.token}
+    assert server.client_manager.clients[replacement.token].get_fqcn() == replacement.get_fqcn()
