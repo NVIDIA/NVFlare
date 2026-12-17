@@ -23,9 +23,7 @@ manual training loop, `state_dict` workflow, data loader, checkpoint, or metric 
 into an NVFLARE federated training job. For horizontal FL, the workflow guides
 source inspection, adaptation of `assets/client_with_eval.py` for model exchange
 with `FLModel`, and configuration of requested recipe `aggregator=` hooks.
-The [FedAvg example](references/recipe-selection.md#standard-fedavg-fast-path)
-packages the adapted client for simulation. The validation workflow covers local
-simulation and job export when requested.
+Validate by local simulation or job export as requested.
 
 ## Do Not Use When
 
@@ -47,13 +45,15 @@ distribution; handle conversion later as a separate request.
 
 ## Workflow
 
+Read only what the current step needs. Return one full file per tool response.
+Parallel commands share the output limit. Batch only short excerpts.
+If truncated, fetch the gap with one line of overlap at each end.
+
 1. Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
-   Read one long file per step. Combine only short excerpts needed now.
-   If output is truncated, fetch only the missing lines before continuing.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
-   rerun, authorization, or missing-semantics case; it no longer holds the
-   data-location or partitioning contracts, whose invariants `../nvflare-shared/references/conversion-common.md`
-   owns. Load `../nvflare-shared/references/site-data-and-paths.md` for generated
+   rerun, authorization, or missing-semantics case, since it no longer holds the
+   data-location or partitioning contracts. Use `conversion-common.md` for those
+   rules and `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
 2. Inspect before editing. Reuse Orient's inspection for the same unchanged
    target if complete. Otherwise run `nvflare agent inspect source <path> --format json`.
@@ -79,11 +79,10 @@ distribution; handle conversion later as a separate request.
    `nvflare.app_opt.pt.recipes.fedavg`, never from `nvflare.recipe`. After every
    `recipe show`, load
    `../nvflare-shared/references/pytorch-family-recipe-construction.md` and
-   derive the recipe's construction capabilities. Load
-   `references/recipe-selection.md` only for non-FedAvg or execution-mode
-   details missing from `recipe show`.
-5. Convert training and any source evaluation using
-   `references/pytorch-client-api-conversion.md`: initialize FLARE, receive an
+   derive the recipe's construction capabilities.
+5. Follow `references/pytorch-client-api-conversion.md`, then
+   `../nvflare-shared/references/pytorch-model-exchange.md`. Convert training
+   and any source evaluation. Initialize FLARE, receive an
    `FLModel`, load `params`, run any required evaluation before training, and
    send updated `params`, available `metrics`, and the actual completed local
    optimizer-step count in `NUM_STEPS_CURRENT_ROUND`. Adapt the user's
@@ -95,7 +94,9 @@ distribution; handle conversion later as a separate request.
    unattended run missing those inputs, stop before generating or running the
    job and report which inputs are missing. Apply the step-1 data-location
    rules to the generated client's data argument.
-6. Add or update `job.py` under the shared constructor-serialization rule:
+6. Add or update `job.py`. Load `references/recipe-selection.md` for non-FedAvg
+   recipes. For FedAvg, consult only the [job example](references/recipe-selection.md#standard-fedavg-fast-path)
+   if packaging or simulation details are missing. For model construction,
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
    metric, tensor-transport, server offload, and execution settings derived
@@ -103,17 +104,15 @@ distribution; handle conversion later as a separate request.
    Before simulation or export, package project-local server model modules and
    their local import dependencies with `recipe.add_server_file(...)` or the
    recipe's equivalent server-targeted API; client packaging alone is insufficient.
-7. Validate in a ladder per `../nvflare-shared/references/validation-evidence.md`:
-   compile checks, recipe construction, one final full-run path chosen by the
-   artifact being validated, with export and package inspection only for the
-   selected exported-artifact path. For a local target, inspect the materialized
-   configs and packaging evidence after that run. Use
-   `references/job-validation.md` for PyTorch-specific failures. Stop at the
-   first failed rung for that attempt and record the product error. Follow
-   that reference's scoped-recovery rule before rerunning the failed check
-   and dependent checks on the same final target. Use the environment and
-   permission mechanisms supplied by the agent host; do not inspect or enforce
-   its security boundary.
+7. Once the client and job exist, read `../nvflare-shared/references/validation-evidence.md`,
+   then `references/job-validation.md`. Compile, check recipe construction and
+   run one final validation path, with export and package inspection only for
+   the selected exported-artifact path. For a local target, inspect the materialized
+   configs and packaging evidence after that run. Stop at the first failed
+   check and record the product error. Follow the PyTorch guide's scoped
+   recovery rule before rerunning that check and dependent checks on the
+   same final target. Use the environment and permission mechanisms supplied
+   by the agent host. Do not inspect or enforce its security boundary.
 8. Report the recipe, changed files, validation status, metrics, and exact
    artifact paths. Load
    `../nvflare-shared/references/metrics-and-artifact-reporting.md` only when
@@ -132,9 +131,6 @@ distribution; handle conversion later as a separate request.
   one semantic question when an answer channel exists or fail closed.
   Do not import the source module or instantiate the model to discover values;
   construction checks run later, after the dependency workflow, during validation.
-- Must follow `../nvflare-shared/references/pytorch-model-exchange.md` and
-  `references/pytorch-client-api-conversion.md` for the canonical plain-PyTorch
-  payload and round-loop pattern.
 - Must apply
   `../nvflare-shared/references/pytorch-family-recipe-construction.md` after
   `recipe show`; it is the canonical policy for optional recipe parameters,

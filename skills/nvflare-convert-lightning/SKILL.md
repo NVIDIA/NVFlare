@@ -27,8 +27,9 @@ custom aggregation through the same recipe `aggregator=` hook, and local validat
 ## Standard Path
 
 Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
-Read one long file per step. Combine only short excerpts.
-If output is truncated, fetch only the missing lines before continuing.
+Read one full file per tool response. Parallel commands share the output
+limit. Batch only short excerpts. If truncated, fetch the gap with one line
+of overlap at each end.
 For explicit FedAvg, load only these references in workflow order.
 
 1. During inspection, `references/lightning-detection.md`.

@@ -56,15 +56,16 @@ in the [Hugging Face validation guide](references/huggingface-validation.md#hugg
 
 Complete each workflow phase before loading the next phase's reference.
 Do not preload validation, state/DDP, broad workflow, dependency, or reporting references.
-Read one long file per step. Combine only short excerpts.
-If output is truncated, fetch only the missing lines before continuing.
+Read one full file per tool response. Parallel commands share the output
+limit. Batch only short excerpts. If truncated, fetch the gap with one line
+of overlap at each end.
 
 1. Use only bundled local references. Do not depend on repository examples.
    If a required reference is missing, report the incomplete installation and stop.
    Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the
-   data-location or partitioning contracts, which `../nvflare-shared/references/conversion-common.md` owns.
+   data-location or partitioning contracts. Use `conversion-common.md` for those rules.
    Load `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
 2. Inspect before editing. Select the host CLI in `references/huggingface-detection.md`.
@@ -122,7 +123,8 @@ If output is truncated, fetch only the missing lines before continuing.
    the construction reference. Preserve the job asset's recipe-before-parser
    ordering, `ArgumentParser(allow_abbrev=False)`, and strict `parse_args()`; do
    not use `parse_known_args()`.
-7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md` and `references/huggingface-validation.md`.
+7. Only after generated files exist, load `../nvflare-shared/references/validation-evidence.md`,
+   then `references/huggingface-validation.md`.
    Resolve required artifacts with the maintained resolver before the first preflight or import that loads them.
    If resolution fails, report that validation step as blocked, stop validation, and keep the generated files in the project as an unvalidated draft.
    Give the user a handoff to save from the final report with absolute draft file paths, the job entry point, blocked check, unresolved artifact ID or path and revision if applicable, and partial artifacts.

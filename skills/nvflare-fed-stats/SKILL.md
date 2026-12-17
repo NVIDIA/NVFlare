@@ -48,8 +48,9 @@ silently dropped or approximated.
 
 ## Workflow
 
-Read one long file per step, separate from data listings. Combine only short excerpts needed now.
-If output is truncated, fetch only the missing lines before continuing.
+Read one full file or data listing per tool response. Parallel commands
+share the output limit. Batch only short excerpts. If truncated, fetch the
+gap with one line of overlap at each end.
 
 1. Use the request first, then any settings file the user explicitly
    designates. Read only the designated fields, such as statistic selection,

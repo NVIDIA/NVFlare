@@ -29,10 +29,11 @@ for one phase at a time.
    is performing, such as recipe selection, dependency installation, or validation.
    Without a caller, route to the specific workflow or to `nvflare-orient` if
    the training framework is unknown. If the resource is unclear, ask the caller.
-2. **Read the named resource.** Resolve paths from the referring file. Read
-   only the requested file or section. Read one long file per step. Combine
-   only short excerpts. If truncated, fetch only the missing lines before
-   proceeding. If a required file is missing or unreadable, report its path and stop.
+2. **Read the named resource.** Resolve paths from the referring file. Read one
+   full file per tool response. Parallel commands share the output limit.
+   Batch only short excerpts. If truncated, fetch the gap with one line of
+   overlap at each end. If a required file is missing or unreadable, report
+   its path and stop.
 3. **Apply the requested guidance.** Resolve values using [Inputs](#inputs).
    For a reference, apply only the rule for this phase and the caller's
    documented framework-specific adjustments. For a template, identify the
