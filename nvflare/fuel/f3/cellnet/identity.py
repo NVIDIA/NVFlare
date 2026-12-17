@@ -24,6 +24,7 @@ from nvflare.fuel.f3.cellnet.fqcn import CLIENT_API_ATTACH_LEAF_PREFIX, FQCN
 from nvflare.fuel.f3.drivers.connector_info import Mode
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import SECURE_SCHEMES
+from nvflare.fuel.sec.admin_cert import check_enrolled_credential
 from nvflare.fuel.sec.cert_uri import CELL_URI_KIND, JOB_URI_KIND, cert_uri_values
 from nvflare.fuel.utils.admin_name_utils import is_valid_admin_client_name
 from nvflare.fuel.utils.argument_utils import str2bool
@@ -251,6 +252,7 @@ class CellIdentityResolver:
 
         # A certificate may restrict which cells it can claim (see cell_scopes).
         if peer_cert is not None:
+            check_enrolled_credential(peer_cert)
             scopes = cell_scopes(peer_cert)
             # pathlen:0 permits only self-issued intermediates, which retain the job CA's name.
             # Match the issuer role rather than the signing key so key rollover cannot bypass it.

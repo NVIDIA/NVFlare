@@ -1,0 +1,37 @@
+name: NVFlare enrollment
+run-name: "NVFlare enrollment #${{ github.event.issue.number }}"
+on:
+  issues:
+    types: [opened]
+permissions:
+  contents: read
+jobs:
+  enroll:
+    if: github.event.issue.title == 'NVFlare enrollment'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /enroll.py
+            /project.json
+            /participants.yml
+      - name: Check the signing dependencies
+        run: |
+          if ! /usr/bin/python3 -I -c 'import cryptography.x509, yaml'; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y python3-cryptography python3-yaml
+          fi
+      - name: Sign the enrolled participant's public key
+        env:
+          NVFLARE_ENROLLMENT_KEY: ${{ secrets.NVFLARE_ENROLLMENT_KEY }}
+        run: /usr/bin/python3 -I enroll.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nvflare-${{ github.event.issue.number }}
+          path: client.crt
+          if-no-files-found: error
+          retention-days: 1
