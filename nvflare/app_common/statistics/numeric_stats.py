@@ -259,22 +259,18 @@ def accumulate_hists(
             if feature not in global_hists[ds_name]:
                 g_bins = []
                 for bucket in hist.bins:
-                    g_bins.append(
-                        Bin(
-                            round(bucket.low_value, precision), round(bucket.high_value, precision), bucket.sample_count
-                        )
-                    )
+                    g_bins.append(Bin(bucket.low_value, bucket.high_value, bucket.sample_count))
                 g_hist = Histogram(HistogramType.STANDARD, g_bins)
                 global_hists[ds_name][feature] = g_hist
             else:
                 g_hist = global_hists[ds_name][feature]
-                reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist, precision)
+                reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist, precision=None)
                 if reconciled is not None:
                     global_hists[ds_name][feature] = reconciled
                     continue
                 g_buckets = bins_to_dict(g_hist.bins)
                 for bucket in hist.bins:
-                    bin_range = BinRange(round(bucket.low_value, precision), round(bucket.high_value, precision))
+                    bin_range = BinRange(bucket.low_value, bucket.high_value)
                     if bin_range in g_buckets:
                         g_buckets[bin_range] += bucket.sample_count
                     else:
@@ -283,10 +279,8 @@ def accumulate_hists(
                 # update ordered bins
                 updated_bins = []
                 for gb in g_hist.bins:
-                    bin_range = BinRange(round(gb.low_value, precision), round(gb.high_value, precision))
-                    updated_bins.append(
-                        Bin(round(gb.low_value, precision), round(gb.high_value, precision), g_buckets[bin_range])
-                    )
+                    bin_range = BinRange(gb.low_value, gb.high_value)
+                    updated_bins.append(Bin(gb.low_value, gb.high_value, g_buckets[bin_range]))
 
                 global_hists[ds_name][feature] = Histogram(g_hist.hist_type, updated_bins)
 

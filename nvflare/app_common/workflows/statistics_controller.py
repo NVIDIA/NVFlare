@@ -491,7 +491,8 @@ class StatisticsController(Controller):
 
                     if statistic == StC.STATS_HISTOGRAM:
                         hist: Histogram = self.global_statistics[statistic][ds][feature_name]
-                        result[feature_name][statistic][StC.GLOBAL][ds] = hist.bins
+                        buckets = StatisticsController._apply_histogram_precision(hist.bins, self.precision)
+                        result[feature_name][statistic][StC.GLOBAL][ds] = buckets
                     elif statistic == StC.STATS_QUANTILE:
                         quantiles = self.global_statistics[statistic][ds][feature_name]
                         result[feature_name][statistic][StC.GLOBAL][ds] = quantiles

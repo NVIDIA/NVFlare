@@ -17,9 +17,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType
 from nvflare.app_common.app_constant import StatisticsConstants as StC
 from nvflare.app_common.statistics.min_count_cleanser import MinCountCleanser
 from nvflare.app_common.statistics.numeric_stats import (
+    accumulate_hists,
     exclude_withheld_features,
     get_global_stats,
     get_min_or_max_values,
@@ -89,6 +91,38 @@ class TestNumericStats:
             global_statistics = get_min_or_max_values(statistics, global_statistics, max)
 
         assert global_statistics == {"test": {"Age": 3}, "train": {"Age": 3}}
+
+    @pytest.mark.parametrize(
+        "edges, client_counts, expected_counts",
+        [
+            ([0.0, 2.5, 5.0, 7.5, 10.0], [[1, 2, 3, 4], [5, 6, 7, 8]], [6, 8, 10, 12]),
+            # all edges round to 0.0 at the default precision
+            ([0.0, 0.00001, 0.00002, 0.00003, 0.00004], [[0, 206, 0, 0], [0, 0, 206, 0]], [0, 206, 206, 0]),
+        ],
+    )
+    def test_accumulate_hists(self, edges, client_counts, expected_counts):
+        global_hists = {}
+        for counts in client_counts:
+            bins = [Bin(low, high, count) for low, high, count in zip(edges, edges[1:], counts)]
+            global_hists = accumulate_hists({"train": {"x": Histogram(HistogramType.STANDARD, bins)}}, global_hists)
+
+        bins = global_hists["train"]["x"].bins
+        assert [b.sample_count for b in bins] == expected_counts
+        assert [b.low_value for b in bins] == edges[:-1]
+        assert [b.high_value for b in bins] == edges[1:]
+
+    def test_accumulate_hists_with_infinite_low_edge(self):
+        edges = [0.0, 0.00001, 0.00002, 0.00003, 0.00004]
+        global_hists = {}
+        for low, counts in ((0.0, [1, 2, 0, 0]), (float("-inf"), [3, 0, 4, 0]), (float("-inf"), [5, 0, 0, 6])):
+            client_edges = [low] + edges[1:]
+            bins = [Bin(lo, hi, count) for lo, hi, count in zip(client_edges, client_edges[1:], counts)]
+            global_hists = accumulate_hists({"train": {"x": Histogram(HistogramType.STANDARD, bins)}}, global_hists)
+
+        bins = global_hists["train"]["x"].bins
+        assert [b.sample_count for b in bins] == [9, 2, 4, 6]
+        assert [b.low_value for b in bins] == [float("-inf")] + edges[1:-1]
+        assert [b.high_value for b in bins] == edges[1:]
 
 
 def _client_first_round(values, min_count=10):

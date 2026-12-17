@@ -19,8 +19,9 @@ import pytest
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
-from nvflare.app_common.abstract.statistics_spec import StatisticConfig
+from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType, StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants as SC
+from nvflare.app_common.statistics.numeric_stats import get_global_stats
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
 from nvflare.fuel.utils import fobs
 from tests.timing_utils import isolate_time
@@ -149,6 +150,25 @@ class TestStatisticsController:
         # empty too, and must not vacuously pass as "ok to proceed" either.
         client_statistics = {"count": {"site-1": {}}}
         assert not self.stats_controller._validate_min_clients(1, client_statistics)
+
+    def test_combine_all_statistics_rounds_global_histogram_after_aggregation(self):
+        edges = [0.0, 0.00001, 0.00002, 0.00003, 0.00004]
+        client_hists = {}
+        for client, counts in (("site-1", [0, 206, 0, 0]), ("site-2", [0, 0, 206, 0])):
+            bins = [Bin(low, high, count) for low, high, count in zip(edges, edges[1:], counts)]
+            client_hists[client] = {"train": {"x": Histogram(HistogramType.STANDARD, bins)}}
+        controller = StatisticsController(statistic_configs={SC.STATS_HISTOGRAM: {"*": {"bins": 4}}}, writer_id="")
+        controller.client_statistics = {SC.STATS_HISTOGRAM: client_hists}
+        controller.global_statistics = get_global_stats(
+            {}, controller.client_statistics, SC.STATS_2nd_STATISTICS, controller.statistic_configs
+        )
+
+        result = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
+        global_bins = result[SC.GLOBAL]["train"]
+        client_bins = result["site-1"]["train"]
+
+        assert [b.sample_count for b in global_bins] == [0, 206, 206, 0]
+        assert [(b.low_value, b.high_value) for b in global_bins] == [(b.low_value, b.high_value) for b in client_bins]
 
     def test_control_flow_reports_statistics_phases(self):
         controller = StatisticsController(statistic_configs={SC.STATS_COUNT: {}}, writer_id="writer", min_clients=2)
