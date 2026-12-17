@@ -99,7 +99,7 @@ class LabProfileTests(unittest.TestCase):
                 prepare.prepare(directory, http_only=True)
             process = Mock(pid=1234, **{"poll.return_value": 1})
             with (
-                patch.object(lab_kbs, "provenance", return_value={"source_clean": True}),
+                patch.object(lab_kbs, "provenance", return_value={"source_clean": True, "trustee_commit": "1" * 40}),
                 patch.object(lab_kbs.subprocess, "Popen", return_value=process),
                 contextlib.redirect_stdout(io.StringIO()),
                 self.assertRaisesRegex(RuntimeError, "Lab service exited"),
@@ -143,6 +143,21 @@ class LabProfileTests(unittest.TestCase):
 
         self.assertEqual(result, {"dcap_verifier": {"tcb_update_type": "standard"}})
         self.assertNotIn("nvidia_verifier", result)
+
+    def test_nvremote_lab_kbs_uses_nras_base_url(self):
+        lab_kbs = load_helper("lab_kbs")
+        profile = {
+            "gpu": "nvidia_cc",
+            "trustee_commit": lab_kbs.build_config.TRUSTEE_NVREMOTE_COMMIT,
+            "gpu_attestation_url": "https://nras.example.org:8443/nrat/v4/attest/gpu",
+        }
+        config = lab_kbs.verifier_config([profile])
+        self.assertEqual(
+            config["nvidia_verifier"],
+            {"type": "NvRemote", "nras_url": "https://nras.example.org:8443/nrat"},
+        )
+        with self.assertRaisesRegex(BuildError, "must end in /v4/attest/gpu"):
+            lab_kbs.verifier_config([dict(profile, gpu_attestation_url="https://nras.example.org/other/gpu")])
 
     def test_lab_kbs_rejects_conflicting_nvidia_verifier_urls(self):
         lab_kbs = load_helper("lab_kbs")

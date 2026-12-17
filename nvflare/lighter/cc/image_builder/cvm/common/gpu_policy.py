@@ -17,31 +17,44 @@
 import json
 
 from .errors import require
-from .gpu_claims import NRAS_CLAIMS, VECTOR
+from .gpu_claims import NRAS_CLAIMS, NRAS_VERSION_CLAIM, NVREMOTE_CLAIMS_VERSION, VECTOR
 from .references import reference_rego
 
 
-def resource_conditions(count, policy):
+def resource_conditions(count, policy, *, draft04=False):
     require(type(count) is int and 1 <= count <= 8, "Invalid GPU count")
     lines = [f'    count({{name | input["submods"][name]; startswith(name, "gpu")}}) == {count}']
+    claims_path = '["ear_attester_claims"]["claims"]' if draft04 else '["ear.veraison.annotated-evidence"]["nvidia"]'
     for i in range(count):
         item = f'input["submods"]["gpu{i}"]'
-        nvidia = item + '["ear.veraison.annotated-evidence"]["nvidia"]'
+        nvidia = item + claims_path
+        if draft04:
+            lines += [
+                f'    {item}["ear_appraisal_policy_ids"] == [{policy}]',
+                f'    {item}["ear_status"] == "affirming"',
+                f'    {item}["ear_attester_claims"]["tee"] == "nvidia"',
+                f'    {nvidia}["{NRAS_VERSION_CLAIM}"] == "{NVREMOTE_CLAIMS_VERSION}"',
+            ]
+            vector = f'{item}["ear_trustworthiness_vector"]'
+        else:
+            lines += [
+                f'    {item}["ear.appraisal-policy-id"] == {policy}',
+                f'    {item}["ear.status"] == "affirming"',
+            ]
+            vector = f'{item}["ear.trustworthiness-vector"]'
         lines += [
-            f'    {item}["ear.appraisal-policy-id"] == {policy}',
-            f'    {item}["ear.status"] == "affirming"',
-            *[f'    {item}["ear.trustworthiness-vector"]["{key}"] == {value}' for key, value in VECTOR.items()],
+            *[f'    {vector}["{key}"] == {value}' for key, value in VECTOR.items()],
             *[f'    {nvidia}["{name}"] == true' for name in NRAS_CLAIMS],
             f'    is_string({nvidia}["ueid"])',
             f'    {nvidia}["ueid"] != ""',
         ]
         for j in range(i):
-            other = f'input["submods"]["gpu{j}"]["ear.veraison.annotated-evidence"]["nvidia"]["ueid"]'
+            other = f'input["submods"]["gpu{j}"]{claims_path}["ueid"]'
             lines.append(f'    {nvidia}["ueid"] != {other}')
     return lines
 
 
-def render(policy, reference_record):
+def render(policy, reference_record, *, nvremote=False):
     """Only a completely matching, backend-verified NVIDIA claim set affirms."""
 
     lines = [
@@ -73,6 +86,8 @@ def render(policy, reference_record):
             else:
                 lines.append(f"    {child} == {json.dumps(value)}")
 
+    if nvremote:
+        lines.append(f'    n["{NRAS_VERSION_CLAIM}"] == "{NVREMOTE_CLAIMS_VERSION}"')
     constraints(policy["required-claims"], "n")
     # An absent optional claim is permitted, but a supplied false value denies.
     for key, value in sorted(policy["claims-if-present"].items()):

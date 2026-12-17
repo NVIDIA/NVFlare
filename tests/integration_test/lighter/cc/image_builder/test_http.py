@@ -36,6 +36,7 @@ from cvm.common.errors import BuildError
 from cvm.common.io import canonical, digest_file, read_json, write_json
 from cvm.common.linux import memory_file, run
 from cvm.common.policy import compose
+from cvm.common.versions import TRUSTEE_NVREMOTE_COMMIT
 from cvm.runtime.attestation import unb64url, validate_token
 from cvm.trustee.admin import read_resource_policy, retire, verify_readback
 from cvm.trustee.client import api, delete_resource, encode, upload_resource
@@ -60,6 +61,8 @@ class HttpTests(unittest.TestCase):
         cls.pki = Path(read_json(cls.directory / "lab-state.json")["pki"])
         cls.admin = read_json(cls.directory / "lab-kbs/admin.json")
         cls.resources = read_json(cls.directory / "lab-kbs/resources.json")
+        trustee_commit = read_json(cls.admin["trustee_build"])["trustee_commit"]
+        cls.draft04 = trustee_commit == TRUSTEE_NVREMOTE_COMMIT
         cls.original_policy = read_resource_policy(cls.admin)
         evidence = [
             os.environ.get(name) for name in ("CVM_BUNDLE", "CVM_ACCEPTANCE_RESULT_KEY", "CVM_ACCEPTANCE_OUTPUT")
@@ -81,6 +84,7 @@ class HttpTests(unittest.TestCase):
                 "build_id": "http-test-" + os.urandom(8).hex(),
                 "platform": "intel_tdx",
                 "attestation_policy_id": "default",
+                "contract": {"trustee_commit": trustee_commit},
                 "measurements": {
                     "mr_td": "1" * 96,
                     "rtmr_0": "0" * 96,
@@ -158,6 +162,26 @@ class HttpTests(unittest.TestCase):
             claims["gpu_submods"] = self.gpu_claims(self.manifest, claims.get("policy"))
         return claims
 
+    @staticmethod
+    def draft04_appraisal(appraisal, tee):
+        evidence = appraisal["ear.veraison.annotated-evidence"]
+        attester = {"tee": tee, "claims": evidence.get(tee, {})}
+        if "init_data" in evidence:
+            attester["init_data"] = evidence["init_data"]
+        result = {
+            "ear_appraisal_policy_ids": [appraisal["ear.appraisal-policy-id"]],
+            "ear_status": appraisal["ear.status"],
+            "ear_trustworthiness_vector": appraisal["ear.trustworthiness-vector"],
+            "ear_attester_claims": attester,
+        }
+        if "runtime_data_claims" in evidence:
+            result["ear_verifier_claims"] = {"runtime_data": evidence["runtime_data_claims"]}
+        return result
+
+    def appraisal_policy_ids(self, claims):
+        cpu = claims["submods"]["cpu0"]
+        return cpu["ear_appraisal_policy_ids"] if self.draft04 else [cpu["ear.appraisal-policy-id"]]
+
     def token(self, digest, tee, *, status="affirming", policy=None, expired=False, signer="as", gpu_submods=None):
         key = serialization.load_pem_private_key((self.pki / (signer + ".key")).read_bytes(), None)
         public = key.public_key().public_numbers()
@@ -218,6 +242,15 @@ class HttpTests(unittest.TestCase):
             },
         }
         claims["submods"].update(gpu_submods or {})
+        if self.draft04:
+            tee_type = "tdx" if self.manifest["platform"] == "intel_tdx" else "snp"
+            claims["submods"] = {
+                name: self.draft04_appraisal(appraisal, tee_type if name == "cpu0" else "nvidia")
+                for name, appraisal in claims["submods"].items()
+            }
+            for name, appraisal in claims["submods"].items():
+                if name.startswith("gpu"):
+                    appraisal["ear_attester_claims"]["claims"].setdefault("x-nvidia-gpu-claims-version", "4.0")
         body = encode(canonical({"alg": "ES256", "jwk": jwk})) + "." + encode(canonical(claims))
         r, s = utils.decode_dss_signature(key.sign(body.encode(), ec.ECDSA(hashes.SHA256())))
         return (body + "." + encode(r.to_bytes(32, "big") + s.to_bytes(32, "big"))).encode()
@@ -283,12 +316,14 @@ class HttpTests(unittest.TestCase):
             env=dict(os.environ, RUST_LOG="off"),
         ).strip()
         claims = json.loads(unb64url(token.decode().split(".")[1]))
-        self.assertEqual(claims["submods"]["cpu0"]["ear.appraisal-policy-id"], "default")
+        self.assertEqual(self.appraisal_policy_ids(claims), ["default"])
         config = {
             "token_algorithm": "ES256",
             "token_issuer": "CoCo-Attestation-Service",
             "as_public_key": str(self.directory / "inputs/test-as-public.pem"),
             "attestation_policy_id": "default",
+            "platform": self.manifest["platform"],
+            "trustee_commit": self.manifest["contract"]["trustee_commit"],
         }
         with self.assertRaisesRegex(BuildError, "CPU appraisal denied"):
             validate_token(token, config, bytes(32))
@@ -316,7 +351,7 @@ class HttpTests(unittest.TestCase):
                     env=dict(os.environ, RUST_LOG="off"),
                 ).strip()
                 claims = json.loads(unb64url(token.decode().split(".")[1]))
-                self.assertEqual(claims["submods"]["cpu0"]["ear.appraisal-policy-id"], policy_ids[0])
+                self.assertEqual(self.appraisal_policy_ids(claims), policy_ids)
         selector = self.manifest.get("contract", {}).get("attestation_policy_selector")
         if self.evidence_enabled:
             self.assertEqual(mappings.get(selector), [self.manifest["attestation_policy_id"]])
@@ -348,7 +383,7 @@ class HttpTests(unittest.TestCase):
         if self.manifest.get("contract", {}).get("gpu") != "nvidia_cc" and self.evidence_enabled:
             self.skipTest("GPU-only composite resource-policy acceptance")
         if self.manifest.get("contract", {}).get("gpu") != "nvidia_cc":
-            gpu_manifest = dict(self.manifest, contract={"gpu": "nvidia_cc", "gpu_count": 2})
+            gpu_manifest = dict(self.manifest, contract=dict(self.manifest["contract"], gpu="nvidia_cc", gpu_count=2))
         digest, path, secret = self.create()
         composed = compose(
             [gpu_manifest, self.rollback_manifest] if gpu_manifest is self.manifest else [gpu_manifest]
@@ -362,6 +397,11 @@ class HttpTests(unittest.TestCase):
                 self.retrieve(digest, path, gpu_submods={})
             valid = self.gpu_claims(gpu_manifest)
             self.assertEqual(self.retrieve(digest, path, gpu_submods=valid), secret)
+            if self.draft04:
+                nvidia = valid["gpu0"]["ear.veraison.annotated-evidence"]["nvidia"]
+                nvidia["x-nvidia-gpu-claims-version"] = "3.0"
+                with self.assertRaises(BuildError):
+                    self.retrieve(digest, path, gpu_submods=valid)
             for submods in invalid_submods(policy, count):
                 with self.evidence_case(submods=submods), self.assertRaises(BuildError):
                     self.retrieve(digest, path, gpu_submods=submods)

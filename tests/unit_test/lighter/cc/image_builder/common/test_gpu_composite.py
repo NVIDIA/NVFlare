@@ -27,6 +27,7 @@ import test_contracts
 from cvm.build.config import SOURCE
 from cvm.common.errors import BuildError
 from cvm.common.gpu_policy import render
+from cvm.common.versions import TRUSTEE_NVREMOTE_COMMIT
 from cvm.runtime.attestation import validate_token
 
 TESTS = Path(__file__).resolve().parents[1]
@@ -76,6 +77,54 @@ def invalid_submods(policy, count):
 
 
 class CompositeGuestTests(unittest.TestCase):
+    def test_nvremote_signed_ear_requires_cpu_binding_and_each_gpu_appraisal(self):
+        fixture = test_contracts.TokenTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.config.update(gpu="nvidia_cc", gpu_count=2, trustee_commit=TRUSTEE_NVREMOTE_COMMIT)
+        policy = fixture.config["attestation_policy_id"]
+        vector = {"executables": 3, "hardware": 2, "configuration": 2}
+        digest = bytes(range(32))
+
+        def appraisal(tee, claims, **attester_fields):
+            return {
+                "ear_appraisal_policy_ids": [policy],
+                "ear_status": "affirming",
+                "ear_trustworthiness_vector": vector.copy(),
+                "ear_attester_claims": {"tee": tee, "claims": claims, **attester_fields},
+            }
+
+        for platform, tee, hardware, binding in (
+            ("intel_tdx", "tdx", {"td_attributes": {"debug": False}}, (digest + bytes(16)).hex()),
+            ("amd_sev_snp", "snp", {"policy_debug_allowed": False, "policy_migrate_ma": False}, digest.hex()),
+        ):
+            fixture.config["platform"] = platform
+            with self.subTest(platform=platform):
+                submods = {"cpu0": appraisal(tee, hardware, init_data=binding)}
+                for i in range(2):
+                    gpu = gpu_submod(policy, i)["ear.veraison.annotated-evidence"]["nvidia"]
+                    gpu["x-nvidia-gpu-claims-version"] = "4.0"
+                    submods[f"gpu{i}"] = appraisal("nvidia", gpu)
+                fixture.claims["submods"] = submods
+                validate_token(fixture.token(), fixture.config, digest, now=1001)
+                with self.assertRaisesRegex(BuildError, "binding mismatch"):
+                    validate_token(fixture.token(), fixture.config, bytes(32), now=1001)
+                for key, bad in (
+                    ("ear_appraisal_policy_ids", [policy, "default"]),
+                    ("ear_status", "contraindicated"),
+                    ("ear_attester_claims", {"tee": "sample", "claims": gpu}),
+                ):
+                    fixture.claims["submods"] = dict(submods, gpu1=dict(submods["gpu1"], **{key: bad}))
+                    with self.subTest(field=key), self.assertRaises(BuildError):
+                        validate_token(fixture.token(), fixture.config, digest, now=1001)
+                fixture.claims["submods"] = {"cpu0": submods["cpu0"], "gpu0": submods["gpu0"]}
+                with self.assertRaisesRegex(BuildError, "GPU appraisal count mismatch"):
+                    validate_token(fixture.token(), fixture.config, digest, now=1001)
+                fixture.claims["submods"] = submods
+                gpu.pop("x-nvidia-gpu-claims-version")
+                with self.assertRaisesRegex(BuildError, "Wrong NRAS GPU claims version"):
+                    validate_token(fixture.token(), fixture.config, digest, now=1001)
+
     def test_signed_ear_rejects_each_incomplete_gpu_appraisal(self):
         fixture = test_contracts.TokenTests()
         fixture.setUp()

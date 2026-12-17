@@ -98,9 +98,10 @@ nvidia-smi --query-gpu=driver_version,vbios_version --format=csv,noheader
 
 Inventory is a discovery aid, not attestation or approval. Obtain a fresh,
 signature- and nonce-verified NVIDIA appraisal through the deployed Trustee.
-For each GPU, the signed EAR's
-`submods.gpuN["ear.veraison.annotated-evidence"].nvidia` contains
-`x-nvidia-gpu-driver-version` and `x-nvidia-gpu-vbios-version`. Validate the EAR
+The signed EAR contains `x-nvidia-gpu-driver-version` and
+`x-nvidia-gpu-vbios-version` for each GPU. Trustee v0.22.0 places these under
+`submods.gpuN["ear.veraison.annotated-evidence"].nvidia`. With Trustee
+v0.23.0, read `submods.gpuN.ear_attester_claims.claims`. Validate the EAR
 signature, issuer, lifetime, protocol binding, and affirmative CPU/GPU appraisal
 before using those values. Compare them with the vendor-supported CC hardware,
 driver and firmware/RIM releases and the intended device's reviewed inventory.
@@ -112,6 +113,54 @@ also enforces the report/RIM signature, certificate, measurement, nonce, secure
 boot and debug-state checks. Keep approval evidence outside public deliveries.
 Import the approved lists through the [Trustee reference workflow](TRUSTEE_GUIDE.md#7-install-references-and-policies).
 Changing supported versions requires a new reviewed profile and acceptance.
+
+## Use Trustee NvRemote for NRAS claims 4.0
+
+Use a standalone Trustee v0.23.0 service for a GPU profile that requires NRAS
+claims 4.0. The `NvRemote` verifier uses the NVIDIA Attestation SDK with its
+default GPU claims version of 4.0. The older `Remote` verifier requests 3.0.
+
+On the x86-64 Trustee host, install the matching NVIDIA Attestation SDK 2.0.0
+runtime and development libraries using the
+[NVIDIA release instructions](https://github.com/NVIDIA/attestation-sdk/releases/tag/2026.10.02).
+Build the server from the directory containing `cvmctl`.
+
+```bash
+git clone --branch v0.23.0 https://github.com/confidential-containers/trustee.git /tmp/trustee-nvremote
+test "$(git -C /tmp/trustee-nvremote rev-parse HEAD)" = 564a3ba51eaedd4734e88e1883a905dd780ee45b
+(
+  cd /tmp/trustee-nvremote
+  NVAT_USE_SYSTEM_LIB=1 cargo build --locked --release -p kbs --bin kbs --no-default-features \
+    --features coco-as-builtin,coco-as-nvidia-nvat,attestation-service/snp-verifier,attestation-service/tdx-verifier
+)
+./cvmctl provenance /tmp/trustee-nvremote /tmp/trustee-nvremote/target/release/kbs /tmp/trustee_build.json
+```
+
+Follow the [standalone Trustee deployment guide](TRUSTEE_GUIDE.md) using this
+binary and its build record. In the service installation commands, use
+`/tmp/trustee-nvremote/target/release/kbs` as the source binary.
+Add the following `nvidia_verifier` setting to the existing KBS
+`attestation_service.verifier_config` object.
+
+```json
+{
+  "type": "NvRemote",
+  "nras_url": "https://nras.attestation.nvidia.com"
+}
+```
+
+In the GPU profile, set `trustee_commit` to
+`564a3ba51eaedd4734e88e1883a905dd780ee45b` and set `gpu_attestation_url`
+to `https://nras.attestation.nvidia.com/v4/attest/gpu`. The existing guest
+selector-client build and its NVAT library are used for evidence collection.
+The new server uses its separately installed SDK to verify that evidence.
+Keep the supplied `gpu_policy.json`. The generated policies for this profile
+also require the signed NRAS claims version to be 4.0.
+Build and qualify a new bundle against the new Trustee deployment. Trustee
+v0.23.0 issues EAR draft-04 tokens, so use the corresponding CVM Builder runtime,
+generated resource policy, and NVFlare workload verifier together.
+For an isolated acceptance lab, point `trustee-source` at the v0.23.0 checkout
+and list the updated GPU profile under `profiles` in `lab-state.json`.
 
 ## NVAT source and provenance
 

@@ -44,6 +44,7 @@ from ..common.references import (
     render_reference_policy,
     snp_guest_policy,
 )
+from ..common.versions import TRUSTEE_NVREMOTE_COMMIT
 from ..host.launcher import cbit_position, qemu_command, vfio_gpus
 from ..host.platforms import host_capabilities, select_platform
 from . import config
@@ -341,6 +342,7 @@ def provision(ssh, profile, platform, build_id, job, *, dev=False, source=config
         profile_version=profile["profile_version"],
         build_id=build_id,
         platform=platform,
+        trustee_commit=profile["trustee_commit"],
         kbs_client="/usr/lib/cvm/bin/kbs-client",
         kbs_cert="/etc/cvm/kbs-ca.pem",
         as_public_key="/etc/cvm/as-public.pem",
@@ -667,7 +669,11 @@ def build(
         if profile["gpu"] == "nvidia_cc":
 
             (directory / "gpu_attestation_policy.rego").write_text(
-                render(read_json(profile["gpu_policy"]), reference_id)
+                render(
+                    read_json(profile["gpu_policy"]),
+                    reference_id,
+                    nvremote=profile["trustee_commit"] == TRUSTEE_NVREMOTE_COMMIT,
+                )
             )
             artifacts.append("gpu_attestation_policy.rego")
         if settings.get("shim") and not dev:
