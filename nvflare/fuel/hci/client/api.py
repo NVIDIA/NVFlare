@@ -291,6 +291,13 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.logger = get_obj_logger(self)
         self.conn_sec = admin_config.get(AdminConfigKey.CONNECTION_SECURITY)
+        self._driver_options = {}
+        for config_key, driver_key in (
+            (AdminConfigKey.TLS_VERIFY_HOSTNAME, DriverParams.TLS_VERIFY_HOSTNAME),
+            (AdminConfigKey.GRPC_OPTIONS, DriverParams.GRPC_OPTIONS),
+        ):
+            if config_key in admin_config:
+                self._driver_options[driver_key.value] = admin_config[config_key]
         self.project_name = admin_config.get(AdminConfigKey.PROJECT_NAME)
         self.server_identity = admin_config.get(AdminConfigKey.SERVER_IDENTITY, "server")
         self.scheme = admin_config.get(AdminConfigKey.CONNECTION_SCHEME, "grpc")
@@ -400,6 +407,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
     def _connect_cell(self, timeout):
         my_fqcn = new_admin_client_name()
         credentials = {
+            **self._driver_options,
             DriverParams.CA_CERT.value: self.ca_cert,
             DriverParams.CLIENT_CERT.value: self.client_cert,
             DriverParams.CLIENT_KEY.value: self.client_key,
@@ -415,7 +423,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         flare_decomposers.register()
 
-        self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=} {credentials=}")
+        self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=}")
 
         cell = None
         abort_signal = Signal()

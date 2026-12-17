@@ -296,6 +296,15 @@ This is controlled through the parameter "heartbeat_interval". The unit is secon
 
 This parameter needs to be changed if the network closes idle connection too aggressively.
 
+tls_verify_hostname
+-------------------
+
+Whether a TLS client checks that the server certificate is valid for the host it connects to. When omitted,
+gRPC and asynchronous gRPC check the host name, while TCP and HTTP verify the certificate chain without checking the host name.
+Runtime and startup-kit preflight read the site setting from ``local/comm_config.json`` or its supported format variants.
+If the file omits the setting, they use ``NVFLARE_TLS_VERIFY_HOSTNAME`` when set.
+Set to ``true`` once the listener certificates carry the names this site uses. See :ref:`Communication Security <communication_security>`.
+
 FLARE supports streaming of large messages. With streaming, the message is sliced into chunks and each chunk is sent as an individual message.
 On the receiving end, the chunks are combined into the original large message. The following parameters control the general streaming behavior,
 

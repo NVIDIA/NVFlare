@@ -83,11 +83,14 @@ class TcpDriver(BaseDriver):
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 
-        context = get_ssl_context(params, ssl_server=False)
-        if context:
-            sock = context.wrap_socket(sock)
-
-        sock.connect((host, port))
+        try:
+            context = get_ssl_context(params, ssl_server=False)
+            if context:
+                sock = context.wrap_socket(sock, server_hostname=host if context.check_hostname else None)
+            sock.connect((host, port))
+        except Exception:
+            sock.close()
+            raise
 
         connection = SocketConnection(sock, connector, bool(context))
         self.add_connection(connection)

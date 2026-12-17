@@ -216,6 +216,8 @@ class AdminConfigKey:
     SERVER_IDENTITY = "server_identity"
     CONNECTION_SCHEME = "scheme"
     CONNECTION_SECURITY = "connection_security"
+    TLS_VERIFY_HOSTNAME = "tls_verify_hostname"
+    GRPC_OPTIONS = "grpc_options"
     CLIENT_KEY = "client_key"
     CLIENT_CERT = "client_cert"
     CA_CERT = "ca_cert"

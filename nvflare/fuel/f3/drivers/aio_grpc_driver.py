@@ -38,7 +38,15 @@ from nvflare.security.logging import secure_format_exception, secure_format_trac
 from .base_driver import BaseDriver
 from .driver_params import DriverCap, DriverParams
 from .grpc.streamer_pb2 import Frame
-from .grpc.utils import get_grpc_client_credentials, get_grpc_server_credentials, use_aio_grpc
+from .grpc.utils import (
+    PendingProbeSockets,
+    get_grpc_client_credentials,
+    get_grpc_client_options,
+    get_grpc_server_credentials,
+    get_grpc_site_name_options,
+    prepare_grpc_client_tls_aio,
+    use_aio_grpc,
+)
 from .net_utils import MAX_FRAME_SIZE, get_address, get_tcp_urls, ssl_required
 
 GRPC_DEFAULT_OPTIONS = [
@@ -294,6 +302,7 @@ class AioGrpcDriver(BaseDriver):
                 self.options = my_params.get("options")
         self.logger.debug(f"GRPC Config: options={self.options}")
         self.closing = False
+        self.pending_probes = PendingProbeSockets()
 
     @staticmethod
     def supported_transports() -> List[str]:
@@ -344,18 +353,28 @@ class AioGrpcDriver(BaseDriver):
         self.connector = connector
         params = connector.params
         address = get_address(params)
+        options = params.get(DriverParams.GRPC_OPTIONS, self.options)
+        if options is None and DriverParams.GRPC_OPTIONS in params:
+            options = GRPC_DEFAULT_OPTIONS
 
         self.logger.debug(f"CLIENT: trying to connect {address}")
         connection = None
+        channel = None
         try:
             secure = ssl_required(params)
             if secure:
+                options = get_grpc_site_name_options(params, options)
+                peer_cert, cert_name = await prepare_grpc_client_tls_aio(params, options, self.pending_probes)
+                if self.closing or connector.stopped.is_set():
+                    return
                 channel = grpc.aio.secure_channel(
-                    address, options=self.options, credentials=get_grpc_client_credentials(params)
+                    address,
+                    options=get_grpc_client_options(options, cert_name),
+                    credentials=get_grpc_client_credentials(params, peer_cert=peer_cert),
                 )
                 self.logger.info(f"created secure channel at {address}")
             else:
-                channel = grpc.aio.insecure_channel(address, options=self.options)
+                channel = grpc.aio.insecure_channel(address, options=options)
                 self.logger.info(f"created insecure channel at {address}")
 
             self.logger.debug(f"CLIENT: connected to {address}")
@@ -377,24 +396,31 @@ class AioGrpcDriver(BaseDriver):
             self.logger.debug(conn_ctx.error)
             self.logger.debug(secure_format_traceback())
         finally:
-            if connection:
-                connection.close()
+            try:
+                if connection:
+                    connection.close()
+                elif channel is not None:
+                    await channel.close()
+            finally:
+                conn_ctx.waiter.set()
         self.logger.info(f"finished connection {connection}")
-        conn_ctx.waiter.set()
 
     def connect(self, connector: ConnectorInfo):
         self.logger.debug("CLIENT: connect called")
         aio_ctx = AioContext.get_global_context()
         conn_ctx = _ConnCtx()
-        aio_ctx.run_coro(self._start_connect(connector, aio_ctx, conn_ctx))
-        time.sleep(0.2)
-        while not conn_ctx.conn and not conn_ctx.error:
-            time.sleep(0.1)
+        future = aio_ctx.run_coro(self._start_connect(connector, aio_ctx, conn_ctx))
+        while not conn_ctx.conn and not conn_ctx.error and not conn_ctx.waiter.wait(0.1):
+            if self.closing or connector.stopped.is_set():
+                future.cancel()
+                return
 
         self.logger.debug("CLIENT: connect completed")
         if conn_ctx.error:
             raise CommError(CommError.ERROR, conn_ctx.error)
 
+        if not conn_ctx.conn:
+            return
         self.add_connection(conn_ctx.conn)
         conn_ctx.waiter.wait()
         self.close_connection(conn_ctx.conn)
@@ -404,6 +430,7 @@ class AioGrpcDriver(BaseDriver):
             return
 
         self.closing = True
+        self.pending_probes.cancel()
         self.close_all()
 
         if self.server:
