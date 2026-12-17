@@ -27,6 +27,7 @@ from nvflare.apis.workspace import Workspace
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.net_agent import NetAgent
+from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.drivers.net_utils import SSL_ROOT_CERT, enhance_credential_info
 from nvflare.fuel.f3.message import Message as CellMessage
@@ -129,6 +130,7 @@ def main(args):
         section_files={},
         config_path=[args.workspace],
     )
+    CommConfigurator.set_site_tls_config(os.path.join(args.workspace, WorkspaceConstants.SITE_FOLDER_NAME))
 
     root_cert_path = search_file(SSL_ROOT_CERT, args.workspace)
     if not root_cert_path:

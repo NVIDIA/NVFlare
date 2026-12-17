@@ -158,7 +158,9 @@ class Communicator:
 
         self.conn_manager.register_message_receiver(app_id, receiver)
 
-    def add_connector(self, url: str, mode: Mode, secure: bool = False, resources=None) -> (str, dict):
+    def add_connector(
+        self, url: str, mode: Mode, secure: bool = False, resources=None, *, url_from_peer: bool = False
+    ) -> (str, dict):
         """Load a connector. The driver is selected based on the URL
 
         Args:
@@ -166,6 +168,7 @@ class Communicator:
             mode: Active for connecting, Passive for listening
             secure: True if SSL is required.
             resources: extra resources for creating connection
+            url_from_peer: whether the peer advertised this connector URL
 
         Returns:
             A tuple of (A handle that can be used to delete connector, connector params)
@@ -182,6 +185,8 @@ class Communicator:
             raise CommError(CommError.NOT_SUPPORTED, f"No driver found for URL {url}")
 
         params = parse_url(url)
+        if url_from_peer:
+            params.pop(DriverParams.TLS_VERIFY_HOSTNAME.value, None)
         if resources:
             params.update(resources)
         return self.add_connector_advanced(driver_class(), mode, params, secure, False), params

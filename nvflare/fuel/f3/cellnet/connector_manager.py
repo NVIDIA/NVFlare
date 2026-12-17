@@ -215,7 +215,9 @@ class ConnectorManager:
 
         try:
             if active:
-                handle, conn_params = self.communicator.add_connector(url, Mode.ACTIVE, ssl_required, conn_resources)
+                handle, conn_params = self.communicator.add_connector(
+                    url, Mode.ACTIVE, ssl_required, conn_resources, url_from_peer=adhoc
+                )
                 connect_url = url
             elif url:
                 handle, conn_params = self.communicator.add_connector(url, Mode.PASSIVE, ssl_required, conn_resources)

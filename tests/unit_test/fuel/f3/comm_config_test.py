@@ -12,10 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+from argparse import Namespace
+
 import pytest
 
+from nvflare.apis.workspace import Workspace
 from nvflare.fuel.f3.comm_config import CommConfigurator, load_site_comm_config
+from nvflare.fuel.f3.drivers.driver_params import DriverParams
+from nvflare.fuel.f3.drivers.net_utils import hostname_verification_enabled
 from nvflare.fuel.utils.config_service import ConfigService
+from nvflare.private.fed.app import fl_conf
+from nvflare.tool.package_checker.utils import _client_probe_params
 
 
 @pytest.fixture
@@ -88,3 +96,48 @@ def test_site_loader_matches_runtime_precedence(tmp_path):
     (tmp_path / "comm_config.yaml").write_text("tls_verify_hostname: true")
 
     assert load_site_comm_config(str(tmp_path)) == {"tls_verify_hostname": True}
+
+
+@pytest.mark.parametrize(
+    "site_policy, env_policy, expected",
+    [(None, "true", True), (True, None, True), (False, "true", False), (None, None, None)],
+)
+def test_client_startup_and_preflight_take_hostname_policy_from_the_site(
+    tmp_path, monkeypatch, site_policy, env_policy, expected
+):
+    startup = tmp_path / "startup"
+    local = tmp_path / "local"
+    job = tmp_path / "job-id" / "app_site-1" / "config"
+    startup.mkdir()
+    local.mkdir()
+    job.mkdir(parents=True)
+    (startup / "fed_client.json").write_text(json.dumps({"client": {"connection_security": "clear"}}))
+    (local / "resources.json").write_text("{}")
+    (job / "comm_config.json").write_text('{"tls_verify_hostname": false, "max_message_size": 9000}')
+    if site_policy is not None:
+        (local / "comm_config.json.default").write_text(json.dumps({"tls_verify_hostname": site_policy}))
+    if env_policy is None:
+        monkeypatch.delenv("NVFLARE_TLS_VERIFY_HOSTNAME", raising=False)
+    else:
+        monkeypatch.setenv("NVFLARE_TLS_VERIFY_HOSTNAME", env_policy)
+    monkeypatch.setattr(fl_conf, "set_scope_property", lambda *args: None)
+    ConfigService.reset()
+    CommConfigurator.reset()
+    try:
+        workspace = Workspace(str(tmp_path), "site-1")
+        fl_conf.FLClientStarterConfiger(
+            workspace, Namespace(workspace=str(tmp_path), job_id=None), ["uid=site-1"]
+        ).configure()
+        preflight = _client_probe_params(str(startup))
+
+        assert preflight[DriverParams.TLS_VERIFY_HOSTNAME] is expected
+        runtime = CommConfigurator()
+        assert runtime.get_max_message_size() == 9000
+        assert runtime.get_tls_verify_hostname(default=None) is expected
+        for default in (False, True):
+            assert hostname_verification_enabled(default=default) is hostname_verification_enabled(
+                default=default, params=preflight
+            )
+    finally:
+        ConfigService.reset()
+        CommConfigurator.reset()
