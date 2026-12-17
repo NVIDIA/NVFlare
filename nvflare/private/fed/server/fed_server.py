@@ -701,7 +701,26 @@ class FederatedServer(BaseServer):
             if origin == bootstrap:
                 return bootstrap
             return f"{FQCN.ROOT_SERVER}.{token}"
-        return MISSING_CLIENT_FQCN
+        return self._resolve_job_client_fqcn_for_auth(client_name, token, origin)
+
+    def _resolve_job_client_fqcn_for_auth(self, client_name: str, token: str, origin: str):
+        """Bind a surviving CJ's token to its original, still-tracked job only."""
+        if not isinstance(origin, str) or FQCN.SEPARATOR not in origin:
+            return MISSING_CLIENT_FQCN
+        engine = getattr(self, "engine", None)
+        if engine is None:
+            return MISSING_CLIENT_FQCN
+        job_id = origin.rsplit(FQCN.SEPARATOR, 1)[-1]
+        with engine.lock:
+            info = engine.run_processes.get(job_id)
+            participants = info.get(RunProcessKey.PARTICIPANTS, {}) if info else {}
+            client = participants.get(token)
+            if not client or client.name != client_name or not client.get_fqcn():
+                return MISSING_CLIENT_FQCN
+            job_fqcn = f"{client.get_fqcn()}.{job_id}"
+            if origin != job_fqcn or self.client_manager.is_client_disabled(client_name):
+                return MISSING_CLIENT_FQCN
+            return job_fqcn
 
     def sign_auth_token(self, client_name: str, token: str):
         id_asserter = self._get_id_asserter()
@@ -749,7 +768,16 @@ class FederatedServer(BaseServer):
                     request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
                     request.get_header(CellMessageHeaderKeys.TOKEN),
                 )
-                if not client_fqcn or origin != f"{client_fqcn}.{job_id}":
+                if (not client_fqcn or origin != f"{client_fqcn}.{job_id}") and (
+                    not isinstance(origin, str)
+                    or not origin.endswith(f".{job_id}")
+                    or origin
+                    != self._resolve_job_client_fqcn_for_auth(
+                        request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
+                        request.get_header(CellMessageHeaderKeys.TOKEN),
+                        origin,
+                    )
+                ):
                     return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED)
 
             if job_id in self.engine.run_processes:
