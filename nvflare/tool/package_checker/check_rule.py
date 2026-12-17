@@ -166,7 +166,7 @@ class CheckServerAvailable(CheckRule):
                     f"Can't connect to {scheme} server ({host}:{port})",
                     "Please check if server is up.",
                 )
-        elif scheme in ["http", "https", "tcp", "stcp"]:
+        elif scheme in ["http", "https", "tcp", "stcp", "atcp", "satcp"]:
             # HTTP/HTTPS use WebSocket, TCP/STCP use raw sockets - both checked via socket connection
             if not check_socket_server_running(startup=startup, host=host, port=port, scheme=scheme):
                 return CheckResult(

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import ipaddress
 import os
 import shutil
 
@@ -23,6 +24,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+from nvflare.lighter import utils as lighter_utils
 from nvflare.lighter.impl.cert import serialize_cert
 from nvflare.lighter.utils import load_yaml, sign_folders, verify_folder_signature
 
@@ -164,3 +166,39 @@ class TestSignFolder:
 
         participant = self._get_participant("client", data.get("participants"))
         assert participant.get("client_name") == "client-1"
+
+
+class TestGenerateCert:
+    def test_generate_cert_supports_wildcard_subject_alt_names(self):
+        root_pri_key = rsa.generate_private_key(public_exponent=65537, key_size=2048, backend=default_backend())
+        server_pri_key = rsa.generate_private_key(public_exponent=65537, key_size=2048, backend=default_backend())
+
+        cert = lighter_utils.generate_cert(
+            subject=lighter_utils.Identity("server", "nvidia"),
+            issuer=lighter_utils.Identity("root", "nvidia"),
+            signing_pri_key=root_pri_key,
+            subject_pub_key=server_pri_key.public_key(),
+            server_default_host="server.example.com",
+            server_additional_hosts=["*.cluster.example.com", "10.1.2.3"],
+        )
+
+        sans = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+
+        assert sans.get_values_for_type(x509.DNSName) == ["server.example.com", "*.cluster.example.com"]
+        assert sans.get_values_for_type(x509.IPAddress) == [ipaddress.ip_address("10.1.2.3")]
+
+    @pytest.mark.parametrize(
+        "host_name, cert_name, expected",
+        [
+            ("server.example.com", "server.example.com", True),
+            ("node1.cluster.example.com", "*.cluster.example.com", True),
+            ("NODE1.Cluster.Example.com", "*.cluster.example.com", True),
+            ("cluster.example.com", "*.cluster.example.com", False),
+            ("a.b.cluster.example.com", "*.cluster.example.com", False),
+            ("node1.other.example.com", "*.cluster.example.com", False),
+            ("10.1.2.3", "*.2.3", False),
+            ("other.example.com", "server.example.com", False),
+        ],
+    )
+    def test_host_name_matches_certificate_name(self, host_name, cert_name, expected):
+        assert lighter_utils.host_name_matches(host_name, cert_name) is expected

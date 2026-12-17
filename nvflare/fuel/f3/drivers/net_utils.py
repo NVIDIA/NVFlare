@@ -28,6 +28,8 @@ from nvflare.security.logging import secure_format_exception
 
 log = logging.getLogger(__name__)
 
+_hostname_check_off_logged = False
+
 LO_PORT = 1025
 HI_PORT = 65535
 MAX_ITER_SIZE = 10
@@ -102,12 +104,43 @@ def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
         raise CommError(CommError.BAD_CONFIG, f"{role} certificate parameters are missing for scheme {scheme}")
 
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    ctx.check_hostname = False
+    # A client checks that the server certificate is valid for the host it connects to when the site turns
+    # that on. Server-side contexts authenticate clients by certificate chain only.
+    ctx.check_hostname = not ssl_server and hostname_verification_enabled(params=params)
     ctx.load_verify_locations(ca_path)
     if cert_path:
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
 
     return ctx
+
+
+def hostname_verification_enabled(default=False, params: Optional[dict] = None, *, required=False) -> bool:
+    """Whether a TLS client checks that the server certificate is valid for the host it connects to.
+
+    Drivers supply their existing default when a site omits "tls_verify_hostname" in comm_config.json.
+    A driver can require verification regardless of the configured policy.
+    The certificate chain is verified against trusted roots either way.
+    """
+    global _hostname_check_off_logged
+    # imported here: comm_config imports this module
+    from nvflare.fuel.f3.comm_config import CommConfigurator, parse_tls_verify_hostname
+
+    policy_key = DriverParams.TLS_VERIFY_HOSTNAME.value
+    if params is not None and policy_key in params:
+        # A kit-specific None preserves the driver default without consulting another site.
+        configured = params[policy_key]
+        enabled = default if configured is None else parse_tls_verify_hostname(configured)
+    else:
+        enabled = CommConfigurator().get_tls_verify_hostname(default=default)
+    if enabled or required:
+        return True
+    if not _hostname_check_off_logged:
+        _hostname_check_off_logged = True
+        log.info(
+            "TLS hostname verification is off: the certificate chain is verified without checking the server name. "
+            "Set 'tls_verify_hostname' to true in comm_config.json to turn it on."
+        )
+    return False
 
 
 def get_address(params: dict) -> str:

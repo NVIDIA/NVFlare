@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import ipaddress
 import json
 import os
 import random
@@ -37,6 +38,52 @@ class Identity:
         self.role = role
 
 
+WILDCARD_PREFIX = "*."
+
+
+def is_wildcard_host_name(name) -> bool:
+    """Whether the name is a wildcard certificate name such as *.example.com."""
+    return isinstance(name, str) and name.startswith(WILDCARD_PREFIX)
+
+
+def host_name_matches(host_name: str, cert_name: str) -> bool:
+    """Whether a host name is covered by a name in a certificate.
+
+    A wildcard name such as *.example.com covers exactly one leftmost label, as TLS clients match it:
+    node1.example.com, but neither example.com nor a.b.example.com.
+    """
+    if host_name == cert_name:
+        return True
+    if not is_wildcard_host_name(cert_name) or not isinstance(host_name, str):
+        return False
+    label, _, domain = host_name.partition(".")
+    return bool(label) and "*" not in label and domain.lower() == cert_name[len(WILDCARD_PREFIX) :].lower()
+
+
+def _host_to_subject_alt_name(host: str):
+    try:
+        return x509.IPAddress(ipaddress.ip_address(host))
+    except ValueError:
+        return x509.DNSName(host)
+
+
+def build_subject_alt_names(server_default_host=None, server_additional_hosts=None, fallback_subject_name=None):
+    if isinstance(server_additional_hosts, str):
+        server_additional_hosts = [server_additional_hosts]
+
+    if server_default_host:
+        sans = [_host_to_subject_alt_name(server_default_host)]
+        if server_additional_hosts:
+            for h in server_additional_hosts:
+                if h != server_default_host:
+                    sans.append(_host_to_subject_alt_name(h))
+        return sans
+
+    if not fallback_subject_name:
+        raise ValueError("fallback_subject_name is required when server_default_host is not set")
+    return [x509.DNSName(fallback_subject_name)]
+
+
 def generate_cert(
     subject: Identity,
     issuer: Identity,
@@ -47,9 +94,6 @@ def generate_cert(
     server_default_host=None,
     server_additional_hosts=None,
 ):
-    if isinstance(server_additional_hosts, str):
-        server_additional_hosts = [server_additional_hosts]
-
     x509_subject = x509_name(subject.name, subject.org, subject.role)
     x509_issuer = x509_name(issuer.name, issuer.org, issuer.role)
 
@@ -87,17 +131,8 @@ def generate_cert(
             critical=False,
         )
 
-    if server_default_host:
-        # This is to generate a server cert.
-        # Use SubjectAlternativeName for all host names
-        sans = [x509.DNSName(server_default_host)]
-        if server_additional_hosts:
-            for h in server_additional_hosts:
-                if h != server_default_host:
-                    sans.append(x509.DNSName(h))
-        builder = builder.add_extension(x509.SubjectAlternativeName(sans), critical=False)
-    else:
-        builder = builder.add_extension(x509.SubjectAlternativeName([x509.DNSName(subject.name)]), critical=False)
+    sans = build_subject_alt_names(server_default_host, server_additional_hosts, subject.name)
+    builder = builder.add_extension(x509.SubjectAlternativeName(sans), critical=False)
     return builder.sign(signing_pri_key, hashes.SHA256(), default_backend())
 
 
