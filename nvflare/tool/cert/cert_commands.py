@@ -53,6 +53,7 @@ from nvflare.tool.cert.cert_constants import (
     ADMIN_CERT_TYPES,
     CA_INFO_FIELD,
     DEFAULT_PROVISION_VERSION,
+    JOB_CA_CERT_HASH_FIELD,
     JOB_CA_CSR_FILE,
     JOB_CA_FILE_STEM,
     PROVISION_VERSION_FIELD,
@@ -2656,6 +2657,9 @@ def handle_cert_approve(args):
                 "public_key_sha256": _csr_public_key_sha256(csr),
             },
         }
+        if signed_zip_members:
+            # the signed metadata says a job CA was issued, so its removal from the zip is detected
+            signed_meta["hashes"][JOB_CA_CERT_HASH_FIELD] = _sha256_file(signed_zip_members[ProvFileName.JOB_CA_CERT])
         signed_meta["scheme"] = project_profile["scheme"]
         signed_meta["default_connection_security"] = project_profile["default_connection_security"]
         signed_meta["server"] = project_profile["server"]

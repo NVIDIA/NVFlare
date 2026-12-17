@@ -4113,6 +4113,8 @@ class TestDistributedJobCa:
         startup_dir.mkdir()
         with zipfile.ZipFile(signed_zip) as zf:
             assert "job_ca.crt" in zf.namelist()
+            signed_hashes = json.loads(zf.read("signed.json"))["hashes"]
+            assert signed_hashes["job_ca_certificate_sha256"] == _sha256_bytes(zf.read("job_ca.crt"))
             (startup_dir / "job_ca.crt").write_bytes(zf.read("job_ca.crt"))
             (startup_dir / "rootCA.pem").write_bytes(zf.read("rootCA.pem"))
             server_cert = x509.load_pem_x509_certificate(zf.read(f"{self.SERVER}.crt"), default_backend())
@@ -4144,6 +4146,7 @@ class TestDistributedJobCa:
         assert rc == 0
         with zipfile.ZipFile(signed_zip) as zf:
             assert "job_ca.crt" not in zf.namelist()
+            assert "job_ca_certificate_sha256" not in json.loads(zf.read("signed.json"))["hashes"]
 
     @pytest.mark.parametrize("name", ["job_ca", "JOB_CA"])
     def test_request_rejects_reserved_job_ca_name(self, tmp_path, capsys, name):

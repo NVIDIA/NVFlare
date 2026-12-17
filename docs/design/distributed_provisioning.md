@@ -724,9 +724,11 @@ rootCA.pem         # project root CA certificate
 For a server request with `job_ca.csr`, the signed zip also contains `job_ca.crt`: the
 job CA signed by the root with the `CertBuilder` job CA profile (`CA:TRUE`, `pathlen:0`,
 job-CA marker URI) and the same validity as the server certificate. The approver sets its
-subject and profile and takes only the public key from the CSR. `nvflare package` checks
-that it chains to `rootCA.pem` and matches the local `job_ca.key`, then installs both in
-the server startup kit.
+subject and profile and takes only the public key from the CSR. Its hash is recorded in
+`signed.json` (`hashes.job_ca_certificate_sha256`), so `nvflare package` rejects a signed
+zip whose `job_ca.crt` was removed or replaced. `nvflare package` also checks that it
+chains to `rootCA.pem` and matches the local `job_ca.key`, then installs both in the
+server startup kit.
 
 No private key is included. `project_profile.yaml` is never distributed — its
 `scheme`, `default_connection_security`, and `server` endpoint values are copied into

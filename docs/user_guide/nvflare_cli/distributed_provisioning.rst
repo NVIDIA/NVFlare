@@ -602,8 +602,9 @@ inside the signed zip:
 
 - Participant identity: name, org, type, and role.
 - Signed participant certificate (``*.crt``) and root CA (``rootCA.pem``).
-- For a server, the job CA certificate (``job_ca.crt``), which is itself signed
-  by the root CA and must match the local ``job_ca.key``.
+- For a server, the job CA certificate (``job_ca.crt``): its hash is recorded in
+  ``signed.json``, so packaging rejects a signed zip from which it was removed.
+  It is itself signed by the root CA and must match the local ``job_ca.key``.
 - Signed CA information used by ``nvflare package``.
 - Federation connection parameters: ``scheme``, ``connection_security``, and
   the server endpoint from ``project_profile.yaml``.

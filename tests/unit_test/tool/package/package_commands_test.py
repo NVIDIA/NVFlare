@@ -4819,8 +4819,13 @@ def _make_job_ca_signed_zip(tmp_path, name=_JOB_CA_SERVER, participant_type="ser
         now,
         not_valid_after,
     )
+    job_ca_cert_pem = serialize_cert(job_ca_cert)
     with zipfile.ZipFile(signed_zip, "a") as zf:
-        zf.writestr(ProvFileName.JOB_CA_CERT, serialize_cert(job_ca_cert))
+        zf.writestr(ProvFileName.JOB_CA_CERT, job_ca_cert_pem)
+    _rewrite_signed_zip_metadata(
+        signed_zip,
+        lambda meta: meta["hashes"].update({"job_ca_certificate_sha256": _signed_zip_sha256_bytes(job_ca_cert_pem)}),
+    )
     job_ca_key_path = request_dir / ProvFileName.JOB_CA_KEY
     _write_file_nofollow(str(job_ca_key_path), serialize_pri_key(job_ca_key), mode=0o600)
     return signed_zip, request_dir, job_ca_key_path
@@ -4873,3 +4878,29 @@ class TestSignedZipJobCa:
         assert exc_info.value.code == 4
         assert "must not contain job_ca.crt" in capsys.readouterr().err
         assert not os.path.exists(_kit_dir(str(tmp_path / "ws"), "hospital_federation", "hospital-a"))
+
+    def _assert_job_ca_metadata_mismatch(self, signed_zip, request_dir, tmp_path, capsys):
+        with pytest.raises(SystemExit) as exc_info:
+            handle_package(_signed_zip_args(signed_zip, tmp_path, request_dir=str(request_dir)))
+
+        assert exc_info.value.code == 4
+        assert "job_ca.crt in signed zip does not match the signed metadata" in capsys.readouterr().err
+        assert not os.path.exists(_kit_dir(str(tmp_path / "ws"), "hospital_federation", _JOB_CA_SERVER))
+
+    def test_job_ca_removed_from_signed_zip_is_rejected(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        signed_zip, request_dir, _ = _make_job_ca_signed_zip(tmp_path)
+        with zipfile.ZipFile(signed_zip) as zf:
+            members = {name: zf.read(name) for name in zf.namelist() if name != ProvFileName.JOB_CA_CERT}
+        with zipfile.ZipFile(signed_zip, "w") as zf:
+            for name, content in members.items():
+                zf.writestr(name, content)
+
+        self._assert_job_ca_metadata_mismatch(signed_zip, request_dir, tmp_path, capsys)
+
+    def test_job_ca_absent_from_signed_metadata_is_rejected(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        signed_zip, request_dir, _ = _make_job_ca_signed_zip(tmp_path)
+        _rewrite_signed_zip_metadata(signed_zip, lambda meta: meta["hashes"].pop("job_ca_certificate_sha256"))
+
+        self._assert_job_ca_metadata_mismatch(signed_zip, request_dir, tmp_path, capsys)
