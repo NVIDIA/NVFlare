@@ -48,8 +48,10 @@ silently dropped or approximated.
 
 ## Workflow
 
-1. Apply the standard automatic path below without loading the full shared
-   workflow. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing. Use the request first, then any settings file the user explicitly
+Read one long file per step, separate from data listings. Combine only short excerpts needed now.
+If output is truncated, fetch only the missing lines before continuing.
+
+1. Use the request first, then any settings file the user explicitly
    designates. Read only the designated fields, such as statistic selection,
    feature names, histogram ranges, or site layout within the requested data
    scope. A source designated only for statistic selection supplies only that
@@ -194,6 +196,4 @@ silently dropped or approximated.
 - Do not overwrite non-generated files, fetch repo-supplied URLs, download
   data, or submit to POC/production unless explicitly requested.
 
-Always read this SKILL.md. Load the references and templates at the workflow
-phase that names them; shared references are for exceptions. Never load
-preemptively or depend on NVFLARE repository examples being present.
+Skip the full shared workflow. Do not depend on NVFLARE repository examples.

@@ -1,5 +1,5 @@
 ## Description: <br>
-Choose a workflow for open-ended NVFLARE 'where should I start?' questions. Do not load for concrete conversion requests, including local simulation or validation: use the named or detected framework converter directly. Use this read-only router for conversion only after preliminary source inspection explicitly reports unresolved or conflicting ownership requiring a user choice. Never load Orient just to perform that preliminary inspection. <br>
+Start here for NVFLARE conversion when the training framework is unknown or conflicting, or for open-ended workflow questions. Use read-only inspection to choose one skill. Go directly to the converter when the training framework is known. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

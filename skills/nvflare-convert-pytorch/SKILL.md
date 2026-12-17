@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-pytorch
-description: "Convert plain PyTorch training to NVFLARE when the user names plain PyTorch or preliminary source inspection identifies one plain-PyTorch owner. Guides Client API adaptation and supplies a client template and FedAvg job-construction example. The example packages project modules and executes local training through recipe.execute(SimEnv(...)); validation runs user-derived Python code and writes simulation logs, models, and result artifacts. Supports requested job export. Templates and snippets implement individual conversion or validation steps, not framework detection. Excludes Lightning, Hugging Face Trainer, general failed-job diagnosis, and deployment provisioning."
+description: "Convert plain PyTorch training to NVFLARE when the user or nvflare-orient identifies a manual PyTorch loop. Guides Client API adaptation and supplies a client template and FedAvg job-construction example. The example packages project modules and executes local training through recipe.execute(SimEnv(...)); validation runs user-derived Python code and writes simulation logs, models, and result artifacts. Supports requested job export. Templates and snippets implement individual conversion or validation steps, not framework detection. Excludes Lightning, Hugging Face Trainer, general failed-job diagnosis, and deployment provisioning."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -47,15 +47,17 @@ distribution; handle conversion later as a separate request.
 
 ## Workflow
 
-1. Load `../nvflare-shared/references/conversion-common.md` and apply it for the
-   whole conversion; this SKILL.md states only the framework-specific deltas. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing.
+1. Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
+   Read one long file per step. Combine only short excerpts needed now.
+   If output is truncated, fetch only the missing lines before continuing.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case; it no longer holds the
    data-location or partitioning contracts, whose invariants `../nvflare-shared/references/conversion-common.md`
    owns. Load `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
-2. Inspect before editing with `nvflare agent inspect source <path> --format json`
-   plus direct reading. Fact extraction is static; do not import or execute
+2. Inspect before editing. Reuse Orient's inspection for the same unchanged
+   target if complete. Otherwise run `nvflare agent inspect source <path> --format json`.
+   Read the relevant source sections directly. Do not import or execute
    user training modules to discover fields. Extract: training entrypoint,
    model class path and constructor args, checkpoint behavior, train/eval
    functions, data loading, metric names and denominators, local epochs/steps,
@@ -78,8 +80,8 @@ distribution; handle conversion later as a separate request.
    `recipe show`, load
    `../nvflare-shared/references/pytorch-family-recipe-construction.md` and
    derive the recipe's construction capabilities. Load
-   `references/recipe-selection.md` only when non-FedAvg or execution-mode
-   details are needed.
+   `references/recipe-selection.md` only for non-FedAvg or execution-mode
+   details missing from `recipe show`.
 5. Convert training and any source evaluation using
    `references/pytorch-client-api-conversion.md`: initialize FLARE, receive an
    `FLModel`, load `params`, run any required evaluation before training, and
@@ -162,32 +164,7 @@ distribution; handle conversion later as a separate request.
 - Site partitioning, custom aggregation, the Source Of Truth Boundary, and user
   input/authorization follow `../nvflare-shared/references/conversion-common.md`.
 
-Always read this converter SKILL.md together with
-`../nvflare-shared/references/conversion-common.md`. The standard routing,
-recipe selection, and reporting path is inline, so common FedAvg does not load
-broad policy or algorithm-selection references. Load the client template,
-model-exchange reference, validation reference, and aggregator asset only when
-their phase needs them. Load other detailed references only for exceptions:
-
-- `../nvflare-shared/references/conversion-workflow.md` for the full conversion
-  contract when a case is non-standard;
-- `../nvflare-shared/references/site-data-and-paths.md` only for generated site
-  partitions, relative-path resolution, or per-site data locations;
-- `../nvflare-shared/references/pytorch-family-recipe-selection.md` only for
-  ambiguous or non-FedAvg algorithms, and `references/recipe-selection.md` only
-  for non-FedAvg or execution-mode construction details not supplied by
-  `recipe show`;
-- `../nvflare-shared/references/pytorch-family-recipe-construction.md` after
-  every `recipe show`;
-- `../nvflare-shared/references/dependency-install.md` only when an install is
-  needed;
-- `../nvflare-shared/references/runtime-output-guidance.md` for the triggers in
-  `conversion-common.md`, including filename collisions requiring a separate directory;
-- `../nvflare-shared/references/metrics-and-artifact-reporting.md` only as directed in step 8;
-- `../nvflare-shared/references/validation-evidence.md` before validation, and
-  `../nvflare-shared/references/pytorch-model-exchange.md` only for PyTorch-family exchange;
-- `references/pytorch-client-api-conversion.md` for Client API conversion, and
-  `references/job-validation.md` for PyTorch-specific validation failures.
-
-Do not load every reference preemptively, and do not depend on NVFLARE
-repository examples being present in the user's environment.
+Load `../nvflare-shared/references/dependency-install.md` only when an install
+is needed and `../nvflare-shared/references/runtime-output-guidance.md` for
+the triggers in `conversion-common.md`, including filename collisions requiring
+a separate directory. Do not depend on NVFLARE repository examples.

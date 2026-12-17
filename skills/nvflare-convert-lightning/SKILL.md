@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-lightning
-description: "Guide PyTorch Lightning conversion to NVFLARE using a patched Trainer client template. Examples cover within-site DDP across federated rounds, validation metrics, recipe filters that keep selected model state local, and per-site argument-string construction/validation. Individual snippets implement those steps, not a complete conversion. Guides local simulation and job export. Use only when the request names federated/NVFLARE conversion or asks multiple sites to train collaboratively while keeping each site's data local, and either names Lightning or preliminary source inspection identifies one Lightning owner. Excludes standalone DDP, profiling, serving, other frameworks, deployment, and experiments."
+description: "Guide PyTorch Lightning conversion to NVFLARE using a patched Trainer client template. Examples cover within-site DDP across federated rounds, validation metrics, recipe filters that keep selected model state local, and per-site argument-string construction/validation. Individual snippets implement those steps, not a complete conversion. Guides local simulation and job export. Use only when the request names federated/NVFLARE conversion or asks multiple sites to train collaboratively while keeping each site's data local, and the user or nvflare-orient identifies Lightning as the training framework. Excludes standalone DDP, profiling, serving, other frameworks, deployment, and experiments."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -26,9 +26,10 @@ custom aggregation through the same recipe `aggregator=` hook, and local validat
 
 ## Standard Path
 
-Always read this converter SKILL.md with
-`../nvflare-shared/references/conversion-common.md`. For an explicit-FedAvg
-conversion, load only these references, in workflow order. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing.
+Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
+Read one long file per step. Combine only short excerpts.
+If output is truncated, fetch only the missing lines before continuing.
+For explicit FedAvg, load only these references in workflow order.
 
 1. During inspection, `references/lightning-detection.md`.
 2. For generated splits, relative paths, or per-site data locations,
@@ -72,9 +73,10 @@ distribution; handle conversion later as a separate request.
 ## Workflow
 
 1. Check Use When and Do Not Use When, including privacy intent and combined workflows, before proceeding.
-   Apply `../nvflare-shared/references/conversion-common.md` throughout.
-2. Inspect before editing. Select the host CLI in `references/lightning-detection.md`, then run
-   `nvflare agent inspect source <path> --format json` plus direct source reading. Confirm Lightning versus plain
+2. Inspect before editing. Select the host CLI in `references/lightning-detection.md`.
+   Reuse Orient's inspection for the same unchanged target if complete.
+   Otherwise run `nvflare agent inspect source <path> --format json`.
+   Read the relevant source sections directly. Confirm Lightning versus plain
    PyTorch and hand off to `nvflare-convert-pytorch` when no Lightning evidence
    exists. If inspection recommends `nvflare-orient` for active Lightning and
    Hugging Face Trainer owners, stop and hand off before editing.

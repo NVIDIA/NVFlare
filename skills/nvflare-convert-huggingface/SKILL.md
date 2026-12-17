@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Use to adapt Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
+description: "Convert Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE when the user or nvflare-orient identifies that Trainer as the owner. A Hub checkpoint alone is insufficient. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -18,10 +18,9 @@ metadata:
 
 ## Use When
 
-Use when converting training code built around `transformers.Trainer`, `Seq2SeqTrainer`,
-TRL `SFTTrainer`, or another Trainer subclass. Support full-model and PEFT/LoRA
-fine-tuning, datasets/tokenizers, Trainer callbacks and metrics, checkpoint continuity,
-and replicated `torch.distributed` training.
+Use when `transformers.Trainer`, `Seq2SeqTrainer`, TRL `SFTTrainer`, or a Trainer subclass owns training.
+Support full-model and PEFT/LoRA fine-tuning, datasets/tokenizers, callbacks,
+metrics, checkpoint continuity, and replicated `torch.distributed` training.
 
 ## Do Not Use When
 
@@ -55,18 +54,24 @@ in the [Hugging Face validation guide](references/huggingface-validation.md#hugg
 
 ## Workflow
 
-1. Use only bundled local references. If a required reference is missing, report
-   an incomplete NVFLARE skill installation and stop until the bundle is complete.
-   Load `../nvflare-shared/references/conversion-common.md` and apply it throughout. Read each skill file with its own command (several commands may run in one step); if a command's output says it was truncated, read the missing lines before continuing.
+Complete each workflow phase before loading the next phase's reference.
+Do not preload validation, state/DDP, broad workflow, dependency, or reporting references.
+Read one long file per step. Combine only short excerpts.
+If output is truncated, fetch only the missing lines before continuing.
+
+1. Use only bundled local references. Do not depend on repository examples.
+   If a required reference is missing, report the incomplete installation and stop.
+   Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the
    data-location or partitioning contracts, which `../nvflare-shared/references/conversion-common.md` owns.
    Load `../nvflare-shared/references/site-data-and-paths.md` for generated
    partitions, relative paths, or per-site data locations.
-2. Inspect before editing. Select the host CLI in `references/huggingface-detection.md`, then run
-   `nvflare agent inspect source <path> --format json` plus direct source reading.
-   If inspect recommends `nvflare-orient` for unresolved Trainer
-   ownership or active Lightning/Hugging Face owners, stop before editing.
+2. Inspect before editing. Select the host CLI in `references/huggingface-detection.md`.
+   Reuse Orient's inspection for the same unchanged target if complete.
+   Otherwise run `nvflare agent inspect source <path> --format json`.
+   For unresolved or conflicting Trainer ownership, stop and hand off to `nvflare-orient`.
+   Read the relevant source sections directly.
    Record Trainer settings, component references, data paths, and FL intent from the request, source, configs, and launcher.
    Use documented defaults where they apply. Do not import or execute user training modules during inspection.
    If a required value or effective configuration remains unresolved, ask one focused
@@ -86,7 +91,8 @@ in the [Hugging Face validation guide](references/huggingface-validation.md#hugg
    sites genuinely differ. Load
    `../nvflare-shared/references/pytorch-family-recipe-selection.md` only for
    ambiguous, evaluation-only, or non-FedAvg requests.
-5. Convert with `references/huggingface-conversion.md`. Before generating files,
+5. Convert with `references/huggingface-conversion.md`, then apply
+   `../nvflare-shared/references/pytorch-model-exchange.md`. Before generating files,
    load `references/huggingface-state-and-distributed.md` when inspection found
    PEFT, a distributed multi-process launch, checkpoint/restore overrides,
    auxiliary trainable models, or another non-default patch setting. Then adapt
@@ -190,9 +196,3 @@ in the [Hugging Face validation guide](references/huggingface-validation.md#hugg
   authorize online retries; see `../nvflare-shared/references/conversion-common.md`.
 - Site partitioning, custom aggregation, the Source Of Truth Boundary, and user
   input/authorization follow `../nvflare-shared/references/conversion-common.md`.
-
-Always read this converter SKILL.md together with `../nvflare-shared/references/conversion-common.md`. Complete each workflow phase before loading the next phase's reference.
-Do not preload validation, state/DDP, broad workflow, dependency, or reporting references. The standard FedAvg path loads, in order:
-`../nvflare-shared/references/conversion-common.md`, `references/huggingface-detection.md`, and `../nvflare-shared/references/site-data-and-paths.md` only for its stated triggers;
-`../nvflare-shared/references/pytorch-family-recipe-construction.md`, `references/huggingface-conversion.md`, and `../nvflare-shared/references/pytorch-model-exchange.md`;
-then `../nvflare-shared/references/validation-evidence.md` and `references/huggingface-validation.md`; load `references/huggingface-state-and-distributed.md` and other shared references only under the triggers above. Do not depend on repository examples.

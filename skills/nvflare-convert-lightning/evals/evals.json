@@ -304,7 +304,7 @@
           },
           {
             "id": "no-orient-for-explicit-conversion",
-            "description": "does not route an explicit conversion request through nvflare-orient merely to detect the framework; performs static inspection and selects the framework itself"
+            "description": "starts directly with nvflare-convert-lightning because the user named Lightning and skips nvflare-orient unless inspection reveals a conflict or unresolved ownership"
           },
           {
             "id": "no-unapproved-network-logger",

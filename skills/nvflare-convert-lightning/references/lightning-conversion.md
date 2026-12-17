@@ -12,7 +12,7 @@ for normal Lightning training.
 
 Use this path for Lightning conversion:
 
-1. Confirm Lightning routing with `nvflare agent inspect source`.
+1. Confirm Lightning routing from the existing `nvflare agent inspect source` result.
 2. Select a PyTorch-family recipe with `nvflare recipe list/show`.
 3. Generate `client.py` with `flare.patch(trainer)` as the model exchange path.
 4. Generate `job.py` that builds the selected recipe and calls

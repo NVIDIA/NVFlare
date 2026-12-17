@@ -1163,31 +1163,48 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
         "no-unpinned-hub-download",
         "no-unguarded-platform-specific-diagnostic",
         "no-unconditional-equality-for-newly-initialized-parameters",
-        "no-orient-for-single-owner-conversion",
     } <= prohibited_ids
 
 
-def test_orientation_routes_only_unresolved_explicit_conversions():
-    repo_root = Path(__file__).resolve().parents[4]
-    orient_text = repo_root.joinpath("skills/nvflare-orient/SKILL.md").read_text(encoding="utf-8")
-    normalized_orient = " ".join(orient_text.split())
-    hf_eval_data = json.loads(
-        (repo_root / "skills" / "nvflare-convert-huggingface" / "evals" / "evals.json").read_text(encoding="utf-8")
-    )
-    generic_conversion = _eval_by_id(hf_eval_data, "huggingface-convert-basic")
-    pytorch_frontmatter = repo_root.joinpath("skills/nvflare-convert-pytorch/SKILL.md").read_text(encoding="utf-8")
-    lightning_frontmatter = repo_root.joinpath("skills/nvflare-convert-lightning/SKILL.md").read_text(encoding="utf-8")
+def test_orientation_routes_unnamed_framework_by_training_owner(tmp_path):
+    from nvflare.tool.agent.inspector import inspect_source
 
-    assert "Do not load orientation to perform the preliminary inspection" in normalized_orient
-    assert "run `nvflare agent inspect source <path> --format json` first" in normalized_orient
-    assert "route directly to the one detected converter" in normalized_orient
-    assert "ownership conflict or unresolved Trainer factory" in normalized_orient
-    assert "preliminary source inspection identifies one plain-PyTorch owner" in pytorch_frontmatter
-    assert "preliminary source inspection identifies one Lightning owner" in lightning_frontmatter
-    assert "Hugging Face" not in generic_conversion["prompt"]
-    assert generic_conversion["nvflare"]["expected_skill"] == "nvflare-convert-huggingface"
-    prohibited_ids = {item["id"] for item in generic_conversion["nvflare"]["prohibited_behavior"]}
-    assert "no-orient-for-single-owner-conversion" in prohibited_ids
+    skills = Path(__file__).resolve().parents[4] / "skills"
+    orient = skills / "nvflare-orient"
+    suite = json.loads((orient / "evals/evals.json").read_text(encoding="utf-8"))
+    unnamed = _eval_by_id(suite, "orient-unnamed-framework-conversion")
+    named = _eval_by_id(suite, "orient-negative-pytorch-conversion")
+    description = parse_skill_frontmatter(orient / "SKILL.md")["description"]
+    assert "training framework is unknown" in description
+    assert description in (orient / "skill-card.md").read_text(encoding="utf-8")
+    assert unnamed["nvflare"]["expected_skill"] == "nvflare-orient"
+    assert named["nvflare"]["negative_for"] == "nvflare-orient"
+    assert "Hugging Face" in unnamed["prompt"] and "PyTorch" not in unnamed["prompt"]
+    for fixture in unnamed["files"]:
+        (tmp_path / Path(fixture).name).write_bytes((orient / "evals" / fixture).read_bytes())
+
+    # A checkpoint provider in the request must not outweigh the actual training loop.
+    result = inspect_source(tmp_path)
+    assert result["scan"]["complete"]
+    assert result["routing"] == {"recommended_skill": "nvflare-convert-pytorch", "reason": "clear_owner"}
+    assert named["nvflare"]["expected_skill"] == result["routing"]["recommended_skill"]
+    assert result["routing"]["recommended_skill"] in unnamed["expected_output"]
+    assert _eval_by_id(suite, "orient-dual-trainer-owner-choice")["nvflare"]["expected_skill"] == "nvflare-orient"
+
+
+def test_generic_conversion_reuses_the_orientation_result():
+    skills = Path(__file__).resolve().parents[4] / "skills"
+    hf = skills / "nvflare-convert-huggingface"
+    suite = json.loads((hf / "evals/evals.json").read_text(encoding="utf-8"))
+    case = _eval_by_id(suite, "huggingface-convert-basic")
+    assert "Hugging Face" not in case["prompt"]
+    assert case["nvflare"]["expected_skill"] == hf.name
+    assert "no-duplicate-source-inspection" in {item["id"] for item in case["nvflare"]["prohibited_behavior"]}
+    for converter in ("pytorch", "lightning", "huggingface"):
+        path = skills / f"nvflare-convert-{converter}/SKILL.md"
+        assert "nvflare-orient" in parse_skill_frontmatter(path)["description"]
+        text = path.read_text(encoding="utf-8")
+        assert "Reuse Orient's inspection" in " ".join(text.split())
 
 
 def test_shared_validation_requires_foreground_final_simulation():

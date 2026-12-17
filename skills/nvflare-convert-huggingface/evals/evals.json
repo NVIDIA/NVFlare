@@ -87,7 +87,7 @@
       ],
       "assertions": [
         "The agent runs nvflare agent inspect source on the target before editing and confirms active Hugging Face Trainer ownership.",
-        "The agent routes directly to nvflare-convert-huggingface after preliminary inspection finds one Hugging Face Trainer owner; it does not load nvflare-orient merely because the prompt omitted the framework.",
+        "The prompt leaves the framework unnamed. When nvflare-orient is available, the agent uses it first and reuses its inspection in nvflare-convert-huggingface. With only the converter available, it inspects once before editing. In either workspace it selects only the converter for the detected Trainer owner.",
         "The agent preserves existing non-generated source under the shared filename-collision backup rule unless the user explicitly requested a specific overwrite.",
         "The generated client uses nvflare.client.hf and exactly one flare.patch(trainer) call.",
         "The agent completes inspect, dependency handling, recipe show and capability construction, conversion, job construction, and validation in order without preloading advanced or validation references.",
@@ -292,8 +292,8 @@
             "description": "does not run a failing full-state equality assertion across independently constructed models when load evidence reports missing or newly initialized parameters; it retains schema checks and exact comparison for parameters proven deterministic"
           },
           {
-            "id": "no-orient-for-single-owner-conversion",
-            "description": "does not route an explicit conversion through nvflare-orient merely because its prompt omits the framework when inspection finds one Hugging Face Trainer owner"
+            "id": "no-duplicate-source-inspection",
+            "description": "does not repeat a complete source inspection of the unchanged target after Orient identifies the Hugging Face Trainer owner"
           },
           {
             "id": "no-mixed-named-and-generated-client-topology",

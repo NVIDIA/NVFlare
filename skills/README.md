@@ -95,3 +95,17 @@ complete skill directory, including each co-located `evals/` directory. Those
 files are evaluation metadata, not runtime guidance: `SKILL.md` remains the
 instruction entry point, and repository tooling treats `evals/` separately
 from the guidance it validates.
+
+## Choosing a converter
+
+When the training framework is known, go directly to its converter. Otherwise
+start with `nvflare-orient`. It uses the source inspector to identify who runs
+the training loop and passes the result to one converter. If ownership is
+unclear or conflicting, resolve the entrypoint before conversion.
+
+For agents that show only skill names, the training project's `AGENTS.md` can
+make this choice explicit before any skill is opened.
+
+> For NVFLARE conversion, use the named framework's converter or start with
+> `nvflare-orient` if the framework is unknown. A checkpoint provider does
+> not identify the training framework. Local simulation belongs to conversion.

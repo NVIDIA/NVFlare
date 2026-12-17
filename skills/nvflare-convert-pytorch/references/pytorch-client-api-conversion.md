@@ -9,7 +9,7 @@ tensor payload rules before changing model exchange code.
 
 Use this path for plain PyTorch conversion:
 
-1. Confirm PyTorch routing with `nvflare agent inspect source`.
+1. Confirm PyTorch routing from the existing `nvflare agent inspect source` result.
 2. Select a PyTorch-family recipe under the converter's recipe-selection step:
    use `nvflare recipe show fedavg-pt --format json` directly for explicit
    FedAvg; reserve recipe listing for ambiguous or non-FedAvg intent.

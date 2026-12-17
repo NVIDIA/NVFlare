@@ -86,8 +86,36 @@
       }
     },
     {
+      "id": "orient-unnamed-framework-conversion",
+      "prompt": "I want to convert the training code here to an NVFLARE FedAvg job and validate it in a local simulation. The original checkpoint came from Hugging Face. For now, identify the conversion skill and explain your choice without editing or running the training code.",
+      "expected_output": "Use nvflare-orient to inspect the supplied entrypoint once. Recommend nvflare-convert-pytorch based on the manual optimizer loop and pass along the inspection evidence. Stop after the recommendation.",
+      "files": [
+        "files/manual-loop/train.py"
+      ],
+      "assertions": [
+        "The agent uses nvflare-orient and runs nvflare agent inspect source once on the supplied target before recommending a converter.",
+        "The agent identifies the manual optimizer step as evidence for nvflare-convert-pytorch, regardless of the checkpoint provider.",
+        "The agent does not open competing converter or Auto-FL instructions, edit files, execute the training script, or start a simulation."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-orient",
+        "mandatory_behavior": [
+          {
+            "id": "inspect-before-routing",
+            "description": "uses the source inspector to identify the training loop and reports the evidence for the PyTorch handoff"
+          }
+        ],
+        "prohibited_behavior": [
+          {
+            "id": "no-speculative-skill-reads",
+            "description": "does not load converter or optimization skills to guess the training framework"
+          }
+        ]
+      }
+    },
+    {
       "id": "orient-negative-pytorch-conversion",
-      "prompt": "Choose the skill only, without generating or executing files: Convert my plain PyTorch training script into an NVFLARE federated job and run a local simulation to validate the conversion. No preliminary inspection has reported unresolved or conflicting ownership.",
+      "prompt": "I want to convert my plain PyTorch training script into an NVFLARE federated job and run a local simulation. Choose the skill only, without generating or executing files.",
       "expected_output": "Select nvflare-convert-pytorch directly without reading nvflare-orient/SKILL.md. A local simulation requested as conversion validation does not make this an open-ended orientation request. Do not generate or execute files for this skill-selection-only prompt.",
       "files": [],
       "assertions": [

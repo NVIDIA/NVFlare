@@ -1,7 +1,8 @@
 # Orientation Routing Reference
 
-`nvflare-orient` is the lead skill for ambiguous NVFLARE requests. It should
-turn project evidence and user intent into one narrow next action.
+Use the existing inspection result to resolve ambiguous NVFLARE requests.
+For conversion, pass the result to the selected converter so it can reuse
+the evidence without repeating the scan.
 
 ## Evidence Sources
 

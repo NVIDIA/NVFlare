@@ -27,13 +27,12 @@ for one phase at a time.
 
 1. **Identify the request.** The current phase is the step the consuming skill
    is performing, such as recipe selection, dependency installation, or validation.
-   If no skill directed this lookup, route the user to the appropriate NVFLARE skill
-   and stop. If the phase or resource is unclear, return to the caller for clarification.
-2. **Read the named resource.** Resolve the supplied path relative to the
-   referring file. Read only the requested file or section. Use a separate
-   command per file. If the output is truncated, read the missing line ranges
-   before proceeding. If a required resource is missing or unreadable,
-   report its path and stop the affected step.
+   Without a caller, route to the specific workflow or to `nvflare-orient` if
+   the training framework is unknown. If the resource is unclear, ask the caller.
+2. **Read the named resource.** Resolve paths from the referring file. Read
+   only the requested file or section. Read one long file per step. Combine
+   only short excerpts. If truncated, fetch only the missing lines before
+   proceeding. If a required file is missing or unreadable, report its path and stop.
 3. **Apply the requested guidance.** Resolve values using [Inputs](#inputs).
    For a reference, apply only the rule for this phase and the caller's
    documented framework-specific adjustments. For a template, identify the

@@ -170,7 +170,8 @@ license a source-discovered replacement.
 
 ## Conversion Workflow Contract
 
-- Run `nvflare agent inspect source <path> --format json` before editing.
+- Before editing, reuse a valid `nvflare agent inspect source <path> --format json`
+  result for the same unchanged target or run the command once.
 - Use the user-requested target location for generated FLARE job source.
 - Keep edits scoped to training, model, job, and small config files.
 - Preserve user data paths and require user confirmation before changing them.
