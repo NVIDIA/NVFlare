@@ -1,0 +1,15 @@
+{
+  "abandoned_candidates": 0,
+  "baseline_score": 0.75,
+  "best_candidate": "baseline",
+  "best_score": 0.75,
+  "candidate_attempts": 0,
+  "candidate_cap": null,
+  "candidate_cap_source": "uncapped",
+  "final_response_allowed": false,
+  "improvement": 0.0,
+  "mode": "max",
+  "next_action": "propose_candidate",
+  "reason": "continue",
+  "results": "results.tsv"
+}

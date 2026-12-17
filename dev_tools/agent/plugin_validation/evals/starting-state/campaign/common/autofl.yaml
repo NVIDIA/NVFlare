@@ -1,0 +1,16 @@
+{
+  "budget": {
+    "fixed_training_budget": {
+      "test_examples": 8
+    }
+  },
+  "environment": {
+    "requested": "sim"
+  },
+  "objective": {
+    "metric_source": "fixed test set",
+    "mode": "max",
+    "optimization_metric": "test_accuracy"
+  },
+  "schema_version": "nvflare.autofl.config.v1"
+}

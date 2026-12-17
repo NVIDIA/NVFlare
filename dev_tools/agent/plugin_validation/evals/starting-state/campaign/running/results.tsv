@@ -1,0 +1,2 @@
+artifacts	changed_files	diff_summary	metric_artifact	metric_name	metric_source	name	run_command	score	status
+runs/baseline	none	Classify scores at threshold 0.5.	runs/baseline/metrics_summary.json	test_accuracy	json:metrics_summary.json	baseline	python runs/baseline/job.py observations.json	0.75	baseline
