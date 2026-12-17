@@ -144,10 +144,14 @@ distribution; handle conversion later as a separate request.
   evidence.
 - Must send the positive count of completed local optimizer steps for each
   training round as `MetaKey.NUM_STEPS_CURRENT_ROUND` for FedAvg weighting.
-  Follow the counting rules in `references/pytorch-client-api-conversion.md`.
-  If the source and its counters cannot establish the count, ask for the
-  training helper or a reliable update counter when interactive. In unattended
-  mode, report the missing evidence and stop before generating the client.
+  Use `epochs * len(train_loader)` only when the loader length is exact, every
+  local epoch completes, and each batch produces exactly one optimizer update.
+  Otherwise, reset a counter each round and increment it after each completed
+  update, or use the round's increase in a reliable cumulative step counter.
+  Exclude skipped updates and gradient accumulation microsteps. Never substitute
+  sample counts. If the loop exposes no way to count updates, pause before
+  generating the client. Ask for the training helper or a reliable counter
+  when interactive. In unattended mode, report the missing evidence and stop.
 - Must load checkpoints with `torch.load(..., weights_only=True)`; a
   checkpoint that needs full unpickling is ask/fail, per
   `references/pytorch-client-api-conversion.md`.
