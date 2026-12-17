@@ -16,6 +16,8 @@
 
 
 VECTOR = {"executables": 3, "hardware": 2, "configuration": 2}
+NRAS_VERSION_CLAIM = "x-nvidia-gpu-claims-version"
+NVREMOTE_CLAIMS_VERSION = "4.0"
 
 
 NRAS_CLAIMS = (

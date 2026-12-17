@@ -515,7 +515,10 @@ and must not be used when a policy volume is missing.
 
 For a GPU profile install that bundle's generated GPU policy beside its CPU
 policy. Add `nvidia_verifier` to the existing `verifier_config` object under
-`attestation_service` in `kbs.json`, preserving the DCAP settings:
+`attestation_service` in `kbs.json`, preserving the DCAP settings. For GPUs
+that require NRAS claims 4.0, use the
+[standalone NvRemote configuration](GPU_BUILD.md#use-trustee-nvremote-for-nras-claims-40).
+The following configuration is for Trustee v0.22.0.
 
 ```json
 "verifier_config": {

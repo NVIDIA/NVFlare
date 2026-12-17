@@ -41,6 +41,7 @@ from nvflare.app_opt.confidential_computing.coco_authorizer import (
 )
 from nvflare.app_opt.confidential_computing.trustee_claims import (
     CPU_TEE_EVIDENCE_TYPES,
+    cpu_evidence_type,
     cpu_evidence_type_for_tee,
     cpu_tee_for_evidence_type,
     normalized_init_data,
@@ -199,6 +200,37 @@ def test_valid_proof_accepts_supported_contiguous_gpu_sets(material, gpu_count):
         *(f"gpu{i}" for i in range(gpu_count)),
     }
     assert verifier.verify(token)
+
+
+def test_draft04_workload_proof_uses_signed_binding_and_gpu_type(material):
+    claims, _, verifier, generate, _ = material
+    evidence = claims["submods"]["cpu0"]["ear.veraison.annotated-evidence"]
+    cpu_type = cpu_evidence_type(evidence)
+    claims["submods"]["cpu0"] = {
+        "ear_status": "affirming",
+        "ear_trustworthiness_vector": dict(CPU_TRUST_VECTORS[cpu_type], **{"instance-identity": 0}),
+        "ear_attester_claims": {"tee": cpu_type, "claims": evidence[cpu_type], "init_data": evidence["init_data"]},
+        "ear_verifier_claims": {"runtime_data": evidence["runtime_data_claims"]},
+    }
+    gpu = {
+        "ear_status": "affirming",
+        "ear_trustworthiness_vector": dict(TRUST_VECTOR),
+        "ear_attester_claims": {"tee": "nvidia", "claims": {"x-nvidia-gpu-arch-check": True}},
+    }
+    claims["submods"]["gpu0"] = gpu
+    verifier.workload_constraints = {
+        "site-1": {
+            "init_data": evidence["init_data"][:64],
+            "cpu_tee": cpu_tee_for_evidence_type(cpu_type),
+            "gpu_required": True,
+        }
+    }
+    assert verifier.verify_for_site(generate(), "site-1")
+    verifier.workload_constraints["site-1"]["init_data"] = "b" * 64
+    assert not verifier.verify_for_site(generate(), "site-1")
+    gpu["ear_attester_claims"]["tee"] = "sample"
+    with pytest.raises(CCTokenGenerateError):
+        generate()
 
 
 @pytest.mark.parametrize("audience", [None, "other", "expected"])
