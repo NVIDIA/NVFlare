@@ -15,10 +15,12 @@
 import json
 from unittest.mock import patch
 
+import pytest
+
 from nvflare.tool.package_checker.check_rule import CHECK_PASSED, CheckServerAvailable
 from nvflare.tool.package_checker.nvflare_console_package_checker import NVFlareConsolePackageChecker
 from nvflare.tool.package_checker.package_checker import CheckStatus, PackageChecker
-from nvflare.tool.package_checker.utils import NVFlareRole
+from nvflare.tool.package_checker.utils import NVFlareRole, check_socket_server_running
 
 
 def _write_admin_cert_provider_config(package_dir):
@@ -141,3 +143,21 @@ def test_console_check_falls_back_to_normal_dry_run_for_invalid_config(tmp_path)
 
     assert status == CheckStatus.FAIL
     inherited_check.assert_called_once_with()
+
+
+@pytest.mark.parametrize("verify_hostname", [True, False])
+def test_socket_preflight_uses_site_hostname_policy(tmp_path, verify_hostname):
+    startup = tmp_path / "startup"
+    startup.mkdir()
+    local = tmp_path / "local"
+    local.mkdir()
+    (local / "comm_config.json").write_text(json.dumps({"tls_verify_hostname": verify_hostname}))
+    with (
+        patch("nvflare.tool.package_checker.utils.get_ssl_context") as ssl_context,
+        patch("nvflare.tool.package_checker.utils.socket.create_connection"),
+    ):
+        assert check_socket_server_running(str(startup), "listener.example.com", 8002)
+    params = ssl_context.call_args.args[0]
+    assert params["tls_verify_hostname"] is verify_hostname
+    assert ssl_context.call_args.kwargs == {"ssl_server": False}
+    ssl_context.return_value.wrap_socket.assert_called_once()

@@ -3,7 +3,7 @@
 Tested source: [`6270840c1d32510b22eb91a8a848bfb87246468d`](https://github.com/holgerroth/NVFlare/commit/6270840c1d32510b22eb91a8a848bfb87246468d).
 This separately owned campaign retrained and evaluated **24 prespecified workflows** using the actual SDK loss,
 reference scorer, auditor, context-attribute snapshot filters and reporter. It is a fixed subset validation,
-with no retuning or parameter sweep. The original 525-fit benchmark and November 6 H100 measurements remain
+with no retuning or parameter sweep. The original 525-fit benchmark remains
 separately identified. A later merge from main did not change the six SDK components or research workflow;
 this evidence binds the complete checkout at the exact tested commit, not later framework changes.
 

@@ -85,6 +85,7 @@ class AppConstants(object):
     NON_FINITE_METRIC_KEYS = "non_finite_metric_keys"
     AGGREGATION_TRIGGERED = "_aggregation_triggered"
     AGGREGATION_ACCEPTED = "_aggregation_accepted"
+    ALL_ZERO_STEPS = "_all_zero_steps"
     NUM_REJECTED_RESULTS = "_num_rejected_results"
     TRAIN_SHAREABLE = "_train_shareable_"
     TRAINING_RESULT = "_training_result_"

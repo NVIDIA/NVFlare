@@ -23,6 +23,7 @@ from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_component import FLComponent
 from nvflare.apis.fl_constant import ConfigVarName, FLContextKey, ReservedKey, SystemConfigs, TaskResultReceipt
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD
 from nvflare.apis.job_def import job_from_meta
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_copy
 from nvflare.apis.signal import Signal
@@ -38,6 +39,7 @@ from nvflare.fuel.sec.task_audit import (
 )
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.msg_root_utils import delete_msg_root
+from nvflare.fuel.utils.validation_utils import check_positive_finite_number
 from nvflare.security.logging import secure_format_exception
 from nvflare.widgets.info_collector import GroupInfoCollector, InfoCollector
 
@@ -50,7 +52,9 @@ from .task_manager import TaskCheckStatus, TaskManager
 _TASK_KEY_ENGINE = "___engine"
 _TASK_KEY_MANAGER = "___mgr"
 _TASK_KEY_DONE = "___done"
+_TASK_KEY_EXPIRED = "___expired"
 _CLIENT_TASK_RESULT_RECEIVED = "___result_received"
+_CLIENT_TASK_RESULT_IN_TIME = "___result_in_time"
 _SUBMISSION_CLAIM = "__submission_claim"
 _CLIENT_TASK_JOB_ID = "___job_id"
 _COMPLETED_CLIENT_TASK_CACHE_SIZE = 10000
@@ -106,12 +110,13 @@ class _CompletedClientTaskInfo:
 
 
 class WFCommServer(FLComponent, WFCommSpec):
-    def __init__(self, task_check_period=0.2):
+    def __init__(self, task_check_period=DEFAULT_TASK_CHECK_PERIOD):
         """Manage life cycles of tasks and their destinations.
 
         Args:
             task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
         """
+        check_positive_finite_number("task_check_period", task_check_period)
         super().__init__()
         self.controller = None
         self._engine = None
@@ -127,8 +132,20 @@ class WFCommServer(FLComponent, WFCommSpec):
         self._dead_client_grace = 60.0
         self._dead_clients = {}  # clients reported dead: name => _DeadClientStatus
         self._dead_clients_lock = Lock()  # need lock since dead_clients can be modified from different threads
+        self._simulate_mode = False
+        self._failed_simulator_clients = frozenset()
+        self._aborted_on_simulator_failure = False
         # make sure check_tasks, process_task_request, process_submission does not interfere with each other
         self._controller_lock = Lock()
+
+    @property
+    def task_check_period(self):
+        return self._task_check_period
+
+    @task_check_period.setter
+    def task_check_period(self, value):
+        check_positive_finite_number("task_check_period", value)
+        self._task_check_period = value
 
     def initialize_run(self, fl_ctx: FLContext):
         """Called by runners to initialize controller with information in fl_ctx.
@@ -146,6 +163,7 @@ class WFCommServer(FLComponent, WFCommSpec):
             return
 
         self._engine = engine
+        self._simulate_mode = fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False)
         self._task_audit_base = prepare(
             lambda: build_context(fl_ctx, workflow_id=fl_ctx.get_prop(FLContextKey.WORKFLOW, ""))
         )
@@ -249,7 +267,7 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             self.logger.debug("self._tasks: {}".format(self._tasks))
             for task in self._tasks:
-                if task.completion_status is not None:
+                if self._is_closed(task):
                     # this task is finished (and waiting for the monitor to exit it)
                     continue
 
@@ -449,7 +467,7 @@ class WFCommServer(FLComponent, WFCommSpec):
                     or peer.get_job_id() != job_id
                 ):
                     return None
-                if client_task.task.completion_status is None:
+                if not self._is_closed(client_task.task):
                     fl_ctx.set_prop(
                         FLContextKey.TASK_RESULT_RECEIPT,
                         (
@@ -634,7 +652,8 @@ class WFCommServer(FLComponent, WFCommSpec):
                     )
                     return False
                 approved = self._audit_assignment_context(fl_ctx, client_task=client_task, refine=True)
-                if client_task.task.completion_status is not None:
+                self._expire_if_past_deadline(client_task.task)
+                if self._is_closed(client_task.task):
                     completed = self._remember_completed_client_task(client_task)
                 else:
                     received = client_task.props.get(_CLIENT_TASK_RESULT_RECEIVED, False)
@@ -674,6 +693,28 @@ class WFCommServer(FLComponent, WFCommSpec):
                 return False
             return True  # Established unfenced unknown-task hooks.
 
+    @staticmethod
+    def _expire_if_past_deadline(task: Task):
+        # Apply the task deadline when a result arrives, not only at the next monitor scan, so a result
+        # that arrives after the deadline is treated as late however long task_check_period is. The task
+        # is only marked: the monitor still decides its completion status and runs task_done_cb, so the
+        # workflow cannot finish the task before its callback has run.
+        if task.completion_status is None and task.timeout and task.schedule_time is not None:
+            if time.time() - task.schedule_time >= task.timeout:
+                task.props[_TASK_KEY_EXPIRED] = True
+
+    @staticmethod
+    def _is_closed(task: Task) -> bool:
+        """Whether the task takes no more results: completed, or expired and waiting for the monitor."""
+        return task.completion_status is not None or task.props.get(_TASK_KEY_EXPIRED, False)
+
+    @staticmethod
+    def _expired_before_claim(client_task: ClientTask) -> bool:
+        """Whether the task expired before the client's result was claimed."""
+        return client_task.task.props.get(_TASK_KEY_EXPIRED, False) and not client_task.props.get(
+            _CLIENT_TASK_RESULT_IN_TIME, False
+        )
+
     @collect_events
     def claim_submission(
         self, client: Client, task_name: str, task_id: str, result: Shareable, fl_ctx: FLContext
@@ -688,6 +729,8 @@ class WFCommServer(FLComponent, WFCommSpec):
             client_task = self._client_task_map.get(task_id)
             if client_task is not None:
                 client_task.props[_CLIENT_TASK_RESULT_RECEIVED] = True
+                if not self._is_closed(client_task.task):
+                    client_task.props[_CLIENT_TASK_RESULT_IN_TIME] = True
                 completed = self._completed_client_task_map.get(task_id)
             else:
                 completed = self._get_completed_client_task_info(task_id)
@@ -721,8 +764,10 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             client_task = self._client_task_map.get(task_id)
             if client_task is not None:
-                client_task.result_received_time = time.time()
-                if client_task.task.completion_status is not None:
+                if not self._expired_before_claim(client_task):
+                    # A late result must not count toward the task's exit condition.
+                    client_task.result_received_time = time.time()
+                if self._is_closed(client_task.task):
                     self._remember_completed_client_task(client_task)
 
     @collect_events
@@ -753,7 +798,9 @@ class WFCommServer(FLComponent, WFCommSpec):
         with self._task_lock:
             client_task = self._client_task_map.get(task_id)
             completed = None
-            if client_task is not None and client_task.task.completion_status is not None:
+            if client_task is not None and (
+                client_task.task.completion_status is not None or self._expired_before_claim(client_task)
+            ):
                 completed = self._remember_completed_client_task(client_task)
                 client_task = None
             elif client_task is None:
@@ -855,10 +902,13 @@ class WFCommServer(FLComponent, WFCommSpec):
 
         task.props[_TASK_KEY_MANAGER] = manager
         task.props[_TASK_KEY_ENGINE] = self._engine
-        task.is_standing = True
         task.schedule_time = time.time()
 
         with self._task_lock:
+            if self._aborted_on_simulator_failure:
+                task.completion_status = TaskCompletionStatus.ABORTED
+                return
+            task.is_standing = True
             self._tasks.append(task)
             self.log_info(fl_ctx, "scheduled task {}".format(task.name))
 
@@ -1331,17 +1381,25 @@ class WFCommServer(FLComponent, WFCommSpec):
         self.wait_for_task(task, abort_signal)
 
     def _check_dead_clients(self):
-        if not self._dead_clients:
+        failed_simulator_clients = frozenset()
+        if self._simulate_mode:
+            with self._engine.new_context() as fl_ctx:
+                failed_simulator_clients = fl_ctx.get_prop(FLContextKey.FAILED_SIMULATOR_CLIENTS, frozenset())
+        if not self._dead_clients and not failed_simulator_clients:
             return
 
         now = time.time()
         with self._dead_clients_lock:
+            for client_name in failed_simulator_clients - self._failed_simulator_clients:
+                if client_name not in self._dead_clients:
+                    self._dead_clients[client_name] = _DeadClientStatus()
+            self._failed_simulator_clients = failed_simulator_clients
             for client_name, status in self._dead_clients.items():
                 if status.disconnect_time:
                     # already disconnected
                     continue
 
-                if now - status.report_time < self._dead_client_grace:
+                if client_name not in failed_simulator_clients and now - status.report_time < self._dead_client_grace:
                     # this report is still fresh - consider the client to be still alive
                     continue
 
@@ -1352,18 +1410,32 @@ class WFCommServer(FLComponent, WFCommSpec):
                     fl_ctx.set_prop(FLContextKey.DISCONNECTED_CLIENT_NAME, client_name)
                     self.fire_event(EventType.CLIENT_DISCONNECTED, fl_ctx)
 
+    def _simulator_broadcast_is_unreachable(self, task, manager):
+        failed = self._failed_simulator_clients
+        if not failed or task.timeout or not isinstance(manager, BcastTaskManager):
+            return False
+        # A complete reply is claimed before result filtering. Count it as
+        # still reachable while its result callback and receipt finish.
+        unavailable = failed.difference(
+            ct.client.name for ct in task.client_tasks if ct.props.get(_CLIENT_TASK_RESULT_RECEIVED)
+        )
+        return not manager.can_reach_minimum(task, unavailable)
+
     def _monitor_tasks(self):
         while not self._all_done:
             # determine clients are still active or not
             self._check_dead_clients()
 
-            should_abort_job = self._job_policy_violated()
-            if not should_abort_job:
-                self.check_tasks()
-            else:
+            if self._job_policy_violated():
                 with self._engine.new_context() as fl_ctx:
                     self.system_panic("Aborting job due to deployment policy violation", fl_ctx)
+                if self._failed_simulator_clients:
+                    # Some controllers wait without passing the run abort signal.
+                    with self._task_lock:
+                        self._aborted_on_simulator_failure = True
+                    self.cancel_all_tasks(completion_status=TaskCompletionStatus.ABORTED)
                 return
+            self.check_tasks()
             time.sleep(self._task_check_period)
 
     @collect_events
@@ -1397,6 +1469,11 @@ class WFCommServer(FLComponent, WFCommSpec):
                 # check if task timeout
                 if task.timeout and time.time() - task.schedule_time >= task.timeout:
                     task.completion_status = TaskCompletionStatus.TIMEOUT
+                    exit_tasks.append(task)
+                    continue
+
+                if self._simulator_broadcast_is_unreachable(task, manager):
+                    task.completion_status = TaskCompletionStatus.CLIENT_DEAD
                     exit_tasks.append(task)
                     continue
 
@@ -1485,21 +1562,24 @@ class WFCommServer(FLComponent, WFCommSpec):
         lead_time = ConfigService.get_float_var(
             name=ConfigVarName.DEAD_CLIENT_CHECK_LEAD_TIME, conf=SystemConfigs.APPLICATION_CONF, default=30.0
         )
-        if now - task.schedule_time < lead_time:
-            # due to potential race conditions, we'll wait for at least 1 minute after the task
-            # is started before checking dead clients.
+        lead_time_elapsed = now - task.schedule_time >= lead_time
+        failed = self._failed_simulator_clients
+        if not lead_time_elapsed and not failed:
             return None
+        simulator_broadcast = bool(failed) and isinstance(task.props[_TASK_KEY_MANAGER], BcastTaskManager)
 
         dead_clients = []
         for target in task.targets:
             ct = _get_client_task(target, task)
-            if ct is not None and ct.result_received_time:
-                # response has been received from this client
-                continue
+            if ct is not None:
+                if ct.result_received_time is not None:
+                    continue
+                if failed and ct.props.get(_CLIENT_TASK_RESULT_RECEIVED):
+                    return None  # The server is still processing this result.
 
             # either we have not sent the task to this client or we have not received response
             # is the client already dead?
-            if self.get_client_disconnect_time(target):
+            if (lead_time_elapsed or target in failed) and self.get_client_disconnect_time(target):
                 # this client is dead - remember it
                 dead_clients.append(target)
             else:
@@ -1507,6 +1587,9 @@ class WFCommServer(FLComponent, WFCommSpec):
                 # we let the task continue its course since we still have live clients
                 return None
 
+        if dead_clients and simulator_broadcast and failed.issuperset(dead_clients):
+            # A reachable broadcast keeps its response grace period or timeout.
+            return None
         return dead_clients
 
     @staticmethod
@@ -1573,7 +1656,7 @@ class WFCommServer(FLComponent, WFCommSpec):
     def client_is_active(self, client_name: str, reason: str, fl_ctx: FLContext):
         with self._dead_clients_lock:
             self.log_debug(fl_ctx, f"client {client_name} is active: {reason}")
-            if client_name in self._dead_clients:
+            if client_name in self._dead_clients and client_name not in self._failed_simulator_clients:
                 self.log_info(fl_ctx, f"Client {client_name} is removed from watch list: {reason}")
                 status = self._dead_clients.pop(client_name)
                 if status.disconnect_time:

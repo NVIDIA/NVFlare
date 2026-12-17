@@ -1,0 +1,371 @@
+{
+  "kind": "current_walkthrough_validation_summary",
+  "validation_date": "2026-12-09",
+  "tested_commit": "f3ff7d3aabfa32b29735baa3bbe9146784b0b51b",
+  "scope": "Standard FedAvgRecipe, IntimeModelSelector and PTFileModelPersistor. Five fixed weights, one previously inspected synthetic seed; workflow validation, not independent efficacy confirmation. No DP guarantee.",
+  "environment": {
+    "device": "NVIDIA H100 NVL",
+    "container_image_id": "sha256:c7bfb81f7a650eebb90f848b42a02da2acbd73fbf8088326eda8d641e3eb7c67",
+    "python": "3.12",
+    "packages": {
+      "torch": "2.15.0",
+      "transformers": "5.12.1",
+      "numpy": "2.5.5",
+      "matplotlib": "3.11.2"
+    },
+    "cpus": 8,
+    "host_memory_gib": 64,
+    "shared_memory_gib": 4,
+    "installation": "Fresh venv; exact tested checkout installed editable. Requirements-only PyPI installation not tested."
+  },
+  "seed": 29,
+  "clients": 2,
+  "target_records": 2000,
+  "reference_records": 2000,
+  "utility_records": 198,
+  "final_members": 10,
+  "final_nonmembers": 200,
+  "target_rounds": 10,
+  "target_early_stopping": false,
+  "lr_schedule_horizon_epochs": 40,
+  "selection": {
+    "component": "IntimeModelSelector",
+    "key_metric": "ce",
+    "mode": "min",
+    "candidate_epochs": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "initialization_eligible": false,
+    "final_aggregate_eligible": false
+  },
+  "assets_manifest_sha256": "972119d0b538248844cd9fe51e6975cc3e6aa186455f44903ef662d8c31c1fd2",
+  "reference": {
+    "model_id": "EleutherAI/pythia-70m-deduped",
+    "reference_completed_epochs": 9,
+    "reference_maximum_epochs": 10,
+    "reference_resources": {
+      "cuda_peak_allocated_bytes": 3360899584,
+      "cuda_peak_reserved_bytes": 5913968640,
+      "elapsed_seconds": 52.64904574630782,
+      "host_rss_lifetime_peak_bytes": 2279714816
+    },
+    "reference_selected_ce": 0.004347197306971992,
+    "reference_selected_epoch": 6,
+    "reference_steps": 1125,
+    "revision": "e93a9faa9c77e5d09219f6c868bfc7a1bd65593c",
+    "seed": 29,
+    "task": "mixed-dossier-v1"
+  },
+  "reference_fingerprint": "d13edbb78d3fbc44bb9215235926d7ecb0c617b9dd8453d57adae61f6a684335",
+  "initial_fingerprint": "4aabdb8661354b6cdb79d0df8bd40412531012faa9a3ed15d3dde7a929be21dc",
+  "acceptance_sha256": "08e741ae6eca189ff0bdbcdaba228a47c9ac6924619c570573f8b2275f9dfe52",
+  "acceptance_binding_sha256": "1a53b5694935ea27a892443a9494aaa6e443f0ced9f77394482c458c136bf926",
+  "execution_manifest_sha256": "a30a3b6197df8fb7da8059afcb34f8bf89c85ca7fdad0ebec216e59ec5fac342",
+  "tests_passed": 87,
+  "cuda_skips": 0,
+  "rejection_checks": 42,
+  "measured": {
+    "weights": [
+      0,
+      0.5,
+      1,
+      2,
+      4
+    ],
+    "csv_rows": 25,
+    "runs": {
+      "without-trap": {
+        "weight": 0.0,
+        "completed_rounds": 10,
+        "selected_epoch": 4,
+        "validation_ce": 0.003995529189497822,
+        "checkpoint_sha256": "789662fe204c2abae1e51884007d4621e88062f50798c61cd5b20a2aba2be149",
+        "final_checkpoint_sha256": "945f7f3cddbb24cf981b5e28486ee36bcaa177e9dd30e3e13e193f978d235712",
+        "report_sha256": "e45d2e19f5b3b734e9565c7ffc83240fb0c40d1230582c366986c42467ba3d33",
+        "completed_audits": 4,
+        "schedule_skips": 16,
+        "empty_error_logs": 3,
+        "native_selection_bound": true,
+        "initial_baseline_bound": true,
+        "source_imports_optimizer_bound": true
+      },
+      "trap-0p5": {
+        "weight": 0.5,
+        "completed_rounds": 10,
+        "selected_epoch": 8,
+        "validation_ce": 0.004032926826522918,
+        "checkpoint_sha256": "b896639bb3961731dc3b5f34e69dbe6ee8ac8e6f9a13762826ca11ce4123484c",
+        "final_checkpoint_sha256": "3d6831e721713cb6018f86b629ada6459ee294c5219d3e3e167bc680f03963c6",
+        "report_sha256": "300f5e59644fc7498912d795212497f930ac41c5772c9afeccdc6088dc2212f9",
+        "completed_audits": 4,
+        "schedule_skips": 16,
+        "empty_error_logs": 3,
+        "native_selection_bound": true,
+        "initial_baseline_bound": true,
+        "source_imports_optimizer_bound": true
+      },
+      "trap-1": {
+        "weight": 1.0,
+        "completed_rounds": 10,
+        "selected_epoch": 8,
+        "validation_ce": 0.0047242509495526355,
+        "checkpoint_sha256": "b16e184d1cdfb610f6d7ee54291f6bbdc2215fcc0a8c8752a302d4ad3cff77c2",
+        "final_checkpoint_sha256": "d5baf94a6a27133e4f6f8dd56371cc109e9ecfe1b9b671e2eed209132944dd6f",
+        "report_sha256": "49a51c420a3dd3dfcf50b9a4d1062a0ada3ff5b87a817c282a47c977f4ce8a19",
+        "completed_audits": 4,
+        "schedule_skips": 16,
+        "empty_error_logs": 3,
+        "native_selection_bound": true,
+        "initial_baseline_bound": true,
+        "source_imports_optimizer_bound": true
+      },
+      "trap-2": {
+        "weight": 2.0,
+        "completed_rounds": 10,
+        "selected_epoch": 9,
+        "validation_ce": 0.007126491891507173,
+        "checkpoint_sha256": "6ad030206698f69656b279dea80dd86152973def15cd5b85b91719df0ae1c440",
+        "final_checkpoint_sha256": "a969cd8ec698876eac152252853138617ba5fa40cefead01318ba48a2b22fc5a",
+        "report_sha256": "b8c7f3627b3dff806724aa04efd4eb116f322a6a8156c773819019f6312972c9",
+        "completed_audits": 4,
+        "schedule_skips": 16,
+        "empty_error_logs": 3,
+        "native_selection_bound": true,
+        "initial_baseline_bound": true,
+        "source_imports_optimizer_bound": true
+      },
+      "with-trap": {
+        "weight": 4.0,
+        "completed_rounds": 10,
+        "selected_epoch": 9,
+        "validation_ce": 0.007894000768099365,
+        "checkpoint_sha256": "5a0d6643ace0880f19810f75cb7a808942e0f25a35113e59ccd90483d1de898f",
+        "final_checkpoint_sha256": "ccfd62574643c4272a9a724c665de83d852770c4e2fc287c7958b59cb9447235",
+        "report_sha256": "c34c9736c8cf5875b3a1d9464cff754b4fa433a396735838f94955dc0d942733",
+        "completed_audits": 4,
+        "schedule_skips": 16,
+        "empty_error_logs": 3,
+        "native_selection_bound": true,
+        "initial_baseline_bound": true,
+        "source_imports_optimizer_bound": true
+      }
+    },
+    "workflow_seconds": 1012.6999187590554
+  },
+  "smoke": {
+    "weights": [
+      0,
+      4
+    ],
+    "rounds": 2,
+    "runs": {
+      "without-trap": {
+        "weight": 0.0,
+        "completed_rounds": 2,
+        "selected_epoch": 1,
+        "validation_ce": 0.013821397975929442,
+        "checkpoint_sha256": "e5425a5f3dbfdd78aaa2178fea2211ace2a55489e2e93388da0e105930ff369e",
+        "final_checkpoint_sha256": "ddaec050dd4fa7e359d444a242095fe61af94728a40a45e8cd222f9feef705ad",
+        "report_sha256": "225e1e4fa630ab00c905252e683c9c53ea25cfe6b96ae60aa43db6d7a31adc0a",
+        "completed_audits": 2,
+        "schedule_skips": 2,
+        "empty_error_logs": 3,
+        "native_selection_bound": true,
+        "initial_baseline_bound": true,
+        "source_imports_optimizer_bound": true
+      },
+      "with-trap": {
+        "weight": 4.0,
+        "completed_rounds": 2,
+        "selected_epoch": 1,
+        "validation_ce": 0.016300672898112364,
+        "checkpoint_sha256": "195b97cca90dfb82b1147fc1eb6b4072ac2ba290b61b331456b3ea27c952b724",
+        "final_checkpoint_sha256": "d9ec7088af31148083bfff6d7de6b99778b283671f86e8522bcaf545d3803009",
+        "report_sha256": "629fcfcd9ef813618c8689838d5df45cbd831d9f3ca4cbc101de7d22ebe758a3",
+        "completed_audits": 2,
+        "schedule_skips": 2,
+        "empty_error_logs": 3,
+        "native_selection_bound": true,
+        "initial_baseline_bound": true,
+        "source_imports_optimizer_bound": true
+      }
+    },
+    "workflow_seconds": 171.14383765123785
+  },
+  "numerical_parity": {
+    "passed": true,
+    "tolerances": {
+      "audit_atol": 1e-06,
+      "gradient_atol": 1e-06,
+      "gradient_rtol": 0.0001,
+      "loss_atol": 1e-06,
+      "loss_rtol": 1e-06,
+      "reference_atol": 1e-05,
+      "reference_rtol": 1e-06
+    },
+    "reference_max_abs_error": 0.0,
+    "loss_abs_error": 1.1920928955078125e-07,
+    "gradient_max_abs_error": 0.0,
+    "gradient_tensors": 76,
+    "active_trap_tokens": 0,
+    "valid_tokens": 1303,
+    "trap_penalty": 0.0,
+    "gradient_cases": {
+      "frozen_reference": {
+        "active_trap_tokens": 0,
+        "gradient_max_abs_error": 0.0,
+        "gradient_tensors": 76,
+        "loss_abs_error": 0.0,
+        "trap_penalty": 0.0,
+        "valid_tokens": 1303
+      },
+      "positive_gap_fixture": {
+        "active_trap_tokens": 1303,
+        "gradient_max_abs_error": 0.0,
+        "gradient_tensors": 76,
+        "loss_abs_error": 1.1920928955078125e-07,
+        "trap_penalty": 1.0,
+        "valid_tokens": 1303
+      }
+    },
+    "difference_parity": true
+  },
+  "resource_ranges": {
+    "client_validation_and_training": {
+      "elapsed_seconds": {
+        "min": 3.1077134078368545,
+        "max": 6.613471920136362
+      },
+      "host_rss_lifetime_peak_bytes": {
+        "min": 3030384640,
+        "max": 4844658688
+      },
+      "cuda_peak_allocated_bytes": {
+        "min": 3619275776,
+        "max": 3657972224
+      },
+      "cuda_peak_reserved_bytes": {
+        "min": 4357881856,
+        "max": 7438598144
+      }
+    },
+    "client_audit": {
+      "elapsed_seconds": {
+        "min": 2.6355899148620665,
+        "max": 2.9191476362757385
+      },
+      "host_rss_lifetime_peak_bytes": {
+        "min": 3524243456,
+        "max": 4785655808
+      },
+      "cuda_peak_allocated_bytes": {
+        "min": 2529181696,
+        "max": 2539805184
+      },
+      "cuda_peak_reserved_bytes": {
+        "min": 4370464768,
+        "max": 7438598144
+      }
+    },
+    "final_audit": {
+      "elapsed_seconds": {
+        "min": 4.189789338037372,
+        "max": 4.330021949019283
+      },
+      "host_rss_lifetime_peak_bytes": {
+        "min": 1989521408,
+        "max": 1992101888
+      },
+      "cuda_peak_allocated_bytes": {
+        "min": 1127629824,
+        "max": 1127629824
+      },
+      "cuda_peak_reserved_bytes": {
+        "min": 2078277632,
+        "max": 2078277632
+      }
+    },
+    "final_utility": {
+      "elapsed_seconds": {
+        "min": 8.032659369055182,
+        "max": 8.128454950638115
+      },
+      "host_rss_lifetime_peak_bytes": {
+        "min": 2423398400,
+        "max": 2427949056
+      },
+      "cuda_peak_allocated_bytes": {
+        "min": 2093023744,
+        "max": 2093023744
+      },
+      "cuda_peak_reserved_bytes": {
+        "min": 3892314112,
+        "max": 3892314112
+      }
+    },
+    "client_reference_seconds": {
+      "min": 0.653690543025732,
+      "max": 1.5013661081902683
+    }
+  },
+  "sampled_whole_device_peak_mib": 13520.0,
+  "gpu_samples": 1118,
+  "workflow_container_seconds": 1267.1298959255219,
+  "cpu_verification_seconds": 19.52056121826172,
+  "verification_recovery": {
+    "reason": "Initial CPU verifier used integer weights while the CLI CSV stored floats; corrected verifier retained exact comparisons and all scientific checks.",
+    "elapsed_seconds": 19.52056121826172,
+    "gpu_count": 0
+  },
+  "workflow_container_terminal": {
+    "Status": "exited",
+    "ExitCode": 1,
+    "OOMKilled": false,
+    "StartedAt": "2026-12-09T21:34:20.398982849Z",
+    "FinishedAt": "2026-12-09T21:55:27.091037015Z"
+  },
+  "preserved_failed_attempts": [
+    {
+      "source_sha": "3bc31a1b1e1a191caabcafec3fb972b8e11e03f5",
+      "elapsed_seconds": 166.18244743347168,
+      "stage": "first smoke final utility evaluation",
+      "cause": "loader expected a plain state dictionary instead of the standard persistor envelope",
+      "cleanup": "container removed; GPU released",
+      "measured_runs_started": 0
+    }
+  ],
+  "container_removed": true,
+  "terminal": {
+    "Status": "exited",
+    "ExitCode": 0,
+    "OOMKilled": false,
+    "StartedAt": "2026-12-09T21:58:12.67486332Z",
+    "FinishedAt": "2026-12-09T21:58:31.937126422Z"
+  },
+  "limitations": [
+    "Previously inspected synthetic cohorts and one seed; no uncertainty estimate.",
+    "Client audit cohorts have only five members.",
+    "Per-token CE evidence is not retained for independent recomputation.",
+    "Phase allocator peaks include other live tensors; host RSS is a lifetime high-water mark.",
+    "Whole-device sampling can miss short peaks.",
+    "Runtime measurements include incoming validation and reference scoring even for weight zero.",
+    "Adapter-only updates and a Trainer integration are not validated.",
+    "Raw records, scores, predictions and logs remain on the validation host."
+  ],
+  "artifact_sha256": {
+    "audit-example.csv": "d8fb04f23879383c7e81803ca1294e4ce0ae9407bf3e49b8e2de9515c2fbed26",
+    "audit-strength-lines.png": "0e38da3287cfaf7e587216704e571ac734f31dc5396734fb28e350f73ba6c822",
+    "audit-strength-lines.pdf": "ff64f17f1bafa120dfc2fa6f15ca5c3c282e362afb4d4daf9361d2651f13bd9e",
+    "audit-progress.png": "5cbda5f48369d3bd0343f672be4bf3bad1659a2585630aba0d45d9238e371ee5",
+    "audit-progress.pdf": "15ce1b0756a8ed25ea9fff0a11eeef65b769c3d90a313174a54d2e44da197bba"
+  },
+  "plot_script_sha256": "89ed5ccc8b5fbc8447e940479c6b01032762dd4f68ee4defc62657f749a7cced"
+}

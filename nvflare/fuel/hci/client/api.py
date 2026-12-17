@@ -145,7 +145,11 @@ class _ServerReplyJsonProcessor(object):
         """
         api = self.ctx.get_api()
         if api._debug:
-            api.debug("Server Reply: {}".format(sanitize_cli_output(resp)))
+            debug_response = sanitize_cli_output(resp)
+            meta = debug_response.get(ProtoKey.META) if isinstance(debug_response, dict) else None
+            if isinstance(meta, dict) and MetaKey.FILES in meta:
+                meta[MetaKey.FILES] = "<download list omitted>"
+            api.debug("Server Reply: {}".format(debug_response))
 
         ctx = self.ctx
 
@@ -318,6 +322,13 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.logger = get_obj_logger(self)
         self.conn_sec = admin_config.get(AdminConfigKey.CONNECTION_SECURITY)
+        self._driver_options = {}
+        for config_key, driver_key in (
+            (AdminConfigKey.TLS_VERIFY_HOSTNAME, DriverParams.TLS_VERIFY_HOSTNAME),
+            (AdminConfigKey.GRPC_OPTIONS, DriverParams.GRPC_OPTIONS),
+        ):
+            if config_key in admin_config:
+                self._driver_options[driver_key.value] = admin_config[config_key]
         self.project_name = admin_config.get(AdminConfigKey.PROJECT_NAME)
         self.server_identity = admin_config.get(AdminConfigKey.SERVER_IDENTITY, "server")
         self.scheme = admin_config.get(AdminConfigKey.CONNECTION_SCHEME, "grpc")
@@ -495,6 +506,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
     def _connect_cell(self, timeout):
         my_fqcn = new_admin_client_name()
         credentials = {
+            **self._driver_options,
             DriverParams.CA_CERT.value: self.ca_cert,
             DriverParams.CLIENT_CERT.value: self.client_cert,
             DriverParams.CLIENT_KEY.value: self.client_key,
@@ -510,7 +522,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         flare_decomposers.register()
 
-        self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=} {credentials=}")
+        self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=}")
 
         self.cell = Cell(
             fqcn=my_fqcn,
@@ -944,7 +956,9 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         Args:
             cmd_ctx: The command to execute.
         """
-        self.debug(f"sending command '{cmd_ctx.get_command()}'")
+        # Custom requesters can use arguments such as opaque download grants locally.
+        diagnostic = cmd_ctx.get_command_name() if cmd_ctx.get_requester() else cmd_ctx.get_command()
+        self.debug(f"sending command '{diagnostic}'")
 
         json_processor = _ServerReplyJsonProcessor(cmd_ctx)
         process_json_func = json_processor.process_server_reply

@@ -116,6 +116,8 @@ NVIDIA FLARE enforces the [Developer Certificate of Origin](https://developercer
 
 Sign off each commit with `git commit -s`.
 
+Use your own name and email for your DCO sign-off. Do not add a sign-off on behalf of an AI tool.
+
 ```bash
 git commit -s -m "Describe the change"
 ```

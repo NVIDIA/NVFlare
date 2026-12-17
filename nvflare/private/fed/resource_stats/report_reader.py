@@ -148,6 +148,17 @@ def _read_measurements(record):
     return record
 
 
+def _read_accepted_participant(entry):
+    _read_fields(
+        entry,
+        {"participant_name", "role", "received_at", "reported_at"} | set(PARTICIPANT_MEASUREMENT_FIELDS),
+        {"duration_seconds"},
+    )
+    _read_timestamp(entry["received_at"])
+    _read_timestamp(entry["reported_at"])
+    return _read_measurements(entry)
+
+
 def _read_participants(participants):
     if not isinstance(participants, list) or not 1 <= len(participants) <= MAX_PARTICIPANTS:
         raise ValueError("resource report requires a bounded nonempty participant list")
@@ -158,15 +169,11 @@ def _read_participants(participants):
         base = {"participant_name", "role"}
         status = entry.get("status")
         if "status" not in entry:
-            _read_fields(
-                entry,
-                base | {"received_at", "reported_at"} | set(PARTICIPANT_MEASUREMENT_FIELDS),
-                {"duration_seconds"},
-            )
-            _read_measurements(entry)
-            _read_timestamp(entry["reported_at"])
+            _read_accepted_participant(entry)
         elif status in ("missing", "disabled", "invalid"):
             _read_fields(entry, base | {"status"} | ({"received_at"} if status == "invalid" else set()))
+            if status == "invalid":
+                _read_timestamp(entry["received_at"])
         else:
             raise ValueError("invalid resource participant status")
         name = _read_identifier(entry["participant_name"], PARTICIPANT_NAME_PATTERN)
@@ -175,8 +182,6 @@ def _read_participants(participants):
         names.add(name)
         if entry["role"] not in ("client", "server"):
             raise ValueError("invalid resource participant role")
-        if "received_at" in entry:
-            _read_timestamp(entry["received_at"])
     return sorted(participants, key=lambda entry: (entry["role"], entry["participant_name"]))
 
 
@@ -208,18 +213,30 @@ def _json_object(pairs):
     return value
 
 
-def read_resource_report(data, expected_kind):
-    """Decode one incoming report, checking its shape, bounds and arithmetic."""
-    if not isinstance(data, bytes):
-        raise ValueError("resource report input must be bytes")
-    if len(data) > MAX_RECORD_BYTES[expected_kind]:
-        raise ValueError("resource report exceeds the JSON byte limit")
+def _read_json_object(data):
     try:
         record = json.loads(data.decode("utf-8"), object_pairs_hook=_json_object)
     except (ValueError, RecursionError) as error:
         raise ValueError(f"invalid resource JSON: {error}") from error
     if not isinstance(record, dict):
         raise ValueError("resource report must be an object")
+    return record
+
+
+def read_stored_participant(data, name, role):
+    entry = _read_json_object(data)
+    if entry.get("participant_name") != name or entry.get("role") != role:
+        raise ValueError("stored resource report does not match its participant slot")
+    return _read_accepted_participant(entry)
+
+
+def read_resource_report(data, expected_kind):
+    """Decode one incoming report, checking its shape, bounds and arithmetic."""
+    if not isinstance(data, bytes):
+        raise ValueError("resource report input must be bytes")
+    if len(data) > MAX_RECORD_BYTES[expected_kind]:
+        raise ValueError("resource report exceeds the JSON byte limit")
+    record = _read_json_object(data)
     if record.get("schema_version") != SCHEMA_VERSION:
         raise ValueError("unsupported resource report schema_version")
     if record.get("kind") != expected_kind:

@@ -15,10 +15,10 @@
 from threading import RLock
 
 from nvflare.apis.client import Client
-from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskOperatorKey
-from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.controller_spec import ClientTask, OperatorMethod, Task, TaskCompletionStatus, TaskOperatorKey
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
-from nvflare.apis.impl.controller import Controller
+from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.aggregator import Aggregator
@@ -56,7 +56,7 @@ class ScatterAndGather(Controller):
         train_timeout: int = 0,
         ignore_result_error: bool = None,
         allow_empty_global_weights: bool = False,
-        task_check_period: float = 0.5,
+        task_check_period: float = DEFAULT_TASK_CHECK_PERIOD,
         persist_every_n_rounds: int = 1,
         snapshot_every_n_rounds: int = 1,
         memory_gc_rounds: int = 1,
@@ -90,7 +90,7 @@ class ScatterAndGather(Controller):
             allow_empty_global_weights (bool, optional): whether to allow empty global weights. Some pipelines can have
                 empty global weights at first round, such that clients start training from scratch without any global info.
                 Defaults to False.
-            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.5.
+            task_check_period (float, optional): interval for checking status of tasks. Defaults to 0.2.
             persist_every_n_rounds (int, optional): persist the global model every n rounds. Defaults to 1.
                 If n is 0 then no persist.
             snapshot_every_n_rounds (int, optional): persist the server state every n rounds. Defaults to 1.
@@ -310,6 +310,9 @@ class ScatterAndGather(Controller):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
+                if self._abort_if_training_quorum_unreachable(train_task, fl_ctx):
+                    return
+
                 self.log_info(fl_ctx, "Start aggregation.")
                 aggr_result = self._aggregate_train_results(fl_ctx, abort_signal)
                 if self._check_abort_signal(fl_ctx, abort_signal):
@@ -322,11 +325,18 @@ class ScatterAndGather(Controller):
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
 
-                self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
-                self._global_weights = self.shareable_gen.shareable_to_learnable(aggr_result, fl_ctx)
-                fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
-                fl_ctx.sync_sticky()
-                self.fire_event(AppEventType.AFTER_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                if not aggr_result.get_header(AppConstants.ALL_ZERO_STEPS, False):
+                    self.fire_event(AppEventType.BEFORE_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                    self._global_weights = self.shareable_gen.shareable_to_learnable(aggr_result, fl_ctx)
+                    fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, self._global_weights, private=True, sticky=True)
+                    fl_ctx.sync_sticky()
+                    self.fire_event(AppEventType.AFTER_SHAREABLE_TO_LEARNABLE, fl_ctx)
+                else:
+                    self.log_warning(
+                        fl_ctx,
+                        f"Round {self._current_round} skipped the model update because all accepted replies "
+                        "had zero weight. Keeping the current global model.",
+                    )
 
                 if self._check_abort_signal(fl_ctx, abort_signal):
                     return
@@ -529,6 +539,16 @@ class ScatterAndGather(Controller):
         self.fire_event(AppEventType.AFTER_CONTRIBUTION_ACCEPT, fl_ctx)
 
         return accepted
+
+    def _abort_if_training_quorum_unreachable(self, task: Task, fl_ctx: FLContext) -> bool:
+        if (
+            task.completion_status == TaskCompletionStatus.CLIENT_DEAD
+            and not task.timeout
+            and fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False)
+        ):
+            self.system_panic(f"Aborting job: response minimum unreachable for {task.name}", fl_ctx)
+            return True
+        return False
 
     def _check_abort_signal(self, fl_ctx, abort_signal: Signal):
         if self._phase == AppConstants.PHASE_FINISHED or (abort_signal and abort_signal.triggered):

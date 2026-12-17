@@ -110,10 +110,12 @@ Export recipes with task-scoped execution using ``--export`` or
 :doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>`.
 Local simulation uses job-scoped execution. Process and Docker CJs can use Slurm
 workers when Site IT enables the corresponding Slurm task profile.
-Client API recipes with task-scoped execution must use in-process script
-execution (``launch_external_process=False``). Attach execution and custom or
-legacy Learner executors require job-scoped execution, as do Collab, Flower,
-PSI, and edge recipes.
+Client API recipes support in-process scripts with task-scoped execution.
+Recipes that expose ``launch_once`` also support external trainers with
+``launch_external_process=True`` and ``launch_once=False``. You can also configure
+a per-task external trainer with ``ScriptRunner`` in a ``FedJob``. Attach execution,
+job-long external trainers, custom or legacy Learner executors, and Collab,
+Flower, PSI, and edge recipes require job-scoped execution.
 
 Application State And Evaluation
 --------------------------------
@@ -177,10 +179,13 @@ later in the same task without keeping a mapped tensor alive, or return an
 unchanged tensor from the input. On shared storage that supports hard links,
 NVFlare can stage the unchanged result by linking its input file, without
 materializing the tensor or writing a second copy. If linking fails, the
-worker reads the original file and writes a new result file.
+worker copies the original file and verifies the copy before publishing it.
 
 This option requires a task-lifetime Client API executor with native PyTorch
-exchange on both ends and full-weight results. For PyTorch FedAvg, select
+exchange on both ends and full-weight results. Workers need access to
+``/proc/self/fd`` on Linux or ``/dev/fd`` on macOS to open the verified file
+for memory mapping. If the path is unavailable, input decoding fails before
+the training script starts. For PyTorch FedAvg, select
 ``server_expected_format=ExchangeFormat.PYTORCH`` and keep
 ``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
 
@@ -188,7 +193,7 @@ exchange on both ends and full-weight results. For PyTorch FedAvg, select
 
     recipe.add_client_config({"enable_task_input_disk_offload": True})
 
-The equivalent top-level client JSON field is
+The client script must run in-process. The equivalent top-level client JSON field is
 ``"enable_task_input_disk_offload": true``. It defaults to ``false`` and requires
 task lifetime. Upgrade the Client Parent, Client Job, and workers to a release
 with this option before enabling it. Format conversion and automatic parameter
@@ -1441,7 +1446,7 @@ Add experiment tracking (MLflow, TensorBoard, W&B) to any recipe.
 Add Cross-Site Evaluation
 -------------------------
 
-Add cross-site evaluation to any training recipe.
+Add cross-site evaluation to supported training recipes.
 
 .. code-block:: python
 
@@ -1450,3 +1455,10 @@ Add cross-site evaluation to any training recipe.
     add_cross_site_evaluation(recipe)
     # or limit evaluation to selected clients
     add_cross_site_evaluation(recipe, participating_clients=["site-1", "site-3"])
+
+.. note::
+
+    Disk-backed aggregation does not support model locators or model inventory.
+    Both ``add_cross_site_evaluation()`` and ``add_final_global_evaluation()``
+    raise ``ValueError`` when PyTorch ``FedAvgRecipe`` or ``FedProxRecipe`` is
+    configured with ``enable_disk_aggregation=True``.

@@ -34,11 +34,16 @@ class NonRegularAuthRegistry(EndpointMonitor):
         self._lock = threading.Lock()
         self._bindings = {}
 
+    def _is_live_peer(self, peer):
+        return (
+            peer is not None
+            and peer.state != EndpointState.DISCONNECTED
+            and (self._endpoint_lookup is None or self._endpoint_lookup(peer.name) is peer)
+        )
+
     def register(self, name, token, fqcn, peer):
         with self._lock:
-            if peer is None or peer.state == EndpointState.DISCONNECTED:
-                return
-            if self._endpoint_lookup and self._endpoint_lookup(peer.name) is not peer:
+            if not self._is_live_peer(peer):
                 return
             for existing_token, binding in self._bindings.items():
                 if binding == (name, fqcn, peer):
@@ -53,7 +58,13 @@ class NonRegularAuthRegistry(EndpointMonitor):
     def resolve(self, name, token, peer=None):
         with self._lock:
             binding = self._bindings.get(token)
-            return binding[1] if binding and binding[0] == name and (peer is None or binding[2] is peer) else None
+            if not binding or binding[0] != name or (peer is not None and binding[2] is not peer):
+                return None
+            # Transport state can change before the endpoint monitor runs.
+            if not self._is_live_peer(binding[2]):
+                self._bindings.pop(token)
+                return None
+            return binding[1]
 
     def state_change(self, endpoint):
         if endpoint.state not in (EndpointState.READY, EndpointState.DISCONNECTED):
@@ -68,5 +79,10 @@ class NonRegularAuthRegistry(EndpointMonitor):
                     k: v for k, v in self._bindings.items() if v[2].name != endpoint.name or v[2] is endpoint
                 }
             else:
-                # A late disconnect must not remove the replacement's binding.
-                self._bindings = {k: v for k, v in self._bindings.items() if v[2] is not endpoint}
+                current = self._endpoint_lookup and self._endpoint_lookup(endpoint.name) is endpoint
+                # The current endpoint can disconnect before its READY is delivered.
+                self._bindings = {
+                    k: v
+                    for k, v in self._bindings.items()
+                    if v[2] is not endpoint and (not current or v[2].name != endpoint.name)
+                }

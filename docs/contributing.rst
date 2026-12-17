@@ -129,6 +129,9 @@ NVIDIA FLARE enforces the `Developer Certificate of
 Origin <https://developercertificate.org/>`__ (DCO) on all pull
 requests.
 
+Use your own name and email for your DCO sign-off.
+Do not add a sign-off on behalf of an AI tool.
+
 For a detailed guide on signing commits, please see `Signing
 commits <https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits>`__
 from GitHub.

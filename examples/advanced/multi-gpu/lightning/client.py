@@ -87,18 +87,17 @@ def main():
     flare.patch(trainer)
 
     while True:
-        # Check if FLARE is running and broadcast to all ranks
-        is_running = flare.is_running()
-        is_running = trainer.strategy.broadcast(is_running, src=0)
-
-        if not is_running:
+        # Before the first validate(), broadcast returns its local value.
+        # Nonzero ranks enter validate() to join the DDP process group.
+        is_running = trainer.global_rank != 0 or flare.is_running()
+        if not trainer.strategy.broadcast(is_running, src=0):
             break
 
         # (3) receives FLModel from NVFlare
         # Note that we don't need to pass this input_model to trainer
         # because after flare.patch the trainer.fit/validate will get the
         # global model internally
-        input_model = flare.receive()
+        input_model = flare.receive() if trainer.global_rank == 0 else None
         if input_model:
             print(f"\n[Round={input_model.current_round}, Site={flare.get_site_name()}]")
 

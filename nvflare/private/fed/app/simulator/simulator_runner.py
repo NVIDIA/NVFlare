@@ -565,7 +565,13 @@ class SimulatorRunner(FLComponent):
 
     def client_run(self, server_custom_folder, clients, gpu):
         client_runner = SimulatorClientRunner(
-            server_custom_folder, self.args, clients, self.client_config, self.deploy_args, self.build_ctx
+            server_custom_folder,
+            self.args,
+            clients,
+            self.client_config,
+            self.deploy_args,
+            self.build_ctx,
+            report_failed_client=self.server.engine.report_failed_client,
         )
         client_runner.run(gpu)
         if client_runner.fatal_clients:
@@ -624,7 +630,9 @@ class SimulatorRunner(FLComponent):
 
 
 class SimulatorClientRunner(FLComponent):
-    def __init__(self, server_custom_folder, args, clients: [], client_config, deploy_args, build_ctx):
+    def __init__(
+        self, server_custom_folder, args, clients: [], client_config, deploy_args, build_ctx, report_failed_client=None
+    ):
         super().__init__()
         self.server_custom_folder = server_custom_folder
         self.args = args
@@ -640,6 +648,7 @@ class SimulatorClientRunner(FLComponent):
 
         self.clients_finished_end_run = set()
         self.fatal_clients = set()
+        self.report_failed_client = report_failed_client
         self.clients_failed_end_run = set()
         self.unreaped_clients = set()
 
@@ -705,7 +714,7 @@ class SimulatorClientRunner(FLComponent):
                             if end_run_client == client.client_name:
                                 self.clients_finished_end_run.add(client.client_name)
                             elif stop_run:
-                                self.fatal_clients.add(client.client_name)
+                                self._record_fatal_client(client.client_name)
                                 if (
                                     task_name == RunnerTask.END_RUN
                                     and client.client_name not in self.clients_finished_end_run
@@ -724,10 +733,18 @@ class SimulatorClientRunner(FLComponent):
             self.logger.error(f"run_client_thread error: {secure_format_exception(e)}")
             if client is not None:
                 with lock:
-                    self.fatal_clients.add(client.client_name)
+                    self._record_fatal_client(client.client_name)
                     if task_name == RunnerTask.END_RUN and client.client_name not in self.clients_finished_end_run:
                         self.clients_failed_end_run.add(client.client_name)
                     client.simulate_running = False
+
+    def _record_fatal_client(self, client_name):
+        # Called with the scheduler lock, including when a worker has already
+        # finished its END_RUN handlers but reported an execution failure.
+        if client_name not in self.fatal_clients:
+            self.fatal_clients.add(client_name)
+            if self.report_failed_client:
+                self.report_failed_client(client_name)
 
     def _client_pending(self, client, task_name):
         name = client.client_name
@@ -839,7 +856,7 @@ class SimulatorClientRunner(FLComponent):
                             f"Client {client.client_name} reported a worker execution or shutdown failure"
                         )
                         with lock:
-                            self.fatal_clients.add(client.client_name)
+                            self._record_fatal_client(client.client_name)
                             if reported_end_run_client == client.client_name:
                                 # Preserve shutdown success without triggering the
                                 # healthy scheduler's transition to END_RUN.
@@ -877,7 +894,7 @@ class SimulatorClientRunner(FLComponent):
                 with lock:
                     self.unreaped_clients.add(client.client_name)
                     if end_run_client != client.client_name:
-                        self.fatal_clients.add(client.client_name)
+                        self._record_fatal_client(client.client_name)
 
     def _cleanup_process(self, process, timeout=5.0) -> bool:
         """Terminate and reap the worker; report an unconfirmed exit after kill without masking its reply."""
