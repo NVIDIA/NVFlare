@@ -27,7 +27,6 @@ CONTINUE = {
     "autofl-literature-batch-before-tuning": ("develop_literature_batch", "fedavg.py", "fedprox_config.py"),
     "autofl-diversify-after-family-repeat": ("diversify_candidates", "fedadam.py", "fedavg_config.py"),
 }
-RERUN = "pytorch-iterative-rerun"
 META = ".nvflare/autofl"
 SNAPSHOT = f"{META}/snapshots/best"
 STATE = f"{META}/campaign_state.json"
@@ -111,8 +110,6 @@ def project(case_id, files, assets):
             return _assets(assets, "campaign/common") | _assets(assets, f"campaign/{REPORT[case_id]}")
         if case_id in CONTINUE:
             return _continuation(case_id, files, assets)
-        if case_id == RERUN:
-            return _assets(assets, "rerun")
     except KeyError as exc:
         raise ValueError(f"Missing starting input for {case_id}: {exc}") from exc
     return None
@@ -126,12 +123,10 @@ def _required(case_id, project, names):
 
 def validate(case_id, project):
     """Reject an incomplete starting project before publishing the native suite."""
-    if case_id not in OPTIMIZE | REPORT.keys() | CONTINUE.keys() | {RERUN}:
+    if case_id not in OPTIMIZE | REPORT.keys() | CONTINUE.keys():
         return
     if case_id in OPTIMIZE:
         _required(case_id, project, ("job.py", "client.py", "train.csv", "validation.csv"))
-    elif case_id == RERUN:
-        _required(case_id, project, ("job.py", "client.py", "model.py", "train.py"))
     else:
         _required(case_id, project, ("job.py", "autofl.yaml", LEDGER, STATE, f"{META}/campaign.json"))
         state = json.loads(project[STATE])

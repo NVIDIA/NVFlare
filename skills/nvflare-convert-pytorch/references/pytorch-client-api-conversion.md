@@ -47,6 +47,37 @@ FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
   `../../nvflare-shared/references/pytorch-model-exchange.md`. Do not call
   `model.cpu()`, which moves the persistent model off the training device.
 
+## SCAFFOLD Round Loop
+
+When the user selects `scaffold-pt` for standalone PyTorch code, keep the
+normal Client API loop and add its control-variate exchange:
+
+1. Initialize `PTScaffoldHelper` from `nvflare.app_opt.pt.scaffold` once with
+   the client model after placing it on the training device.
+2. Load the received parameters and retain a copy of the received model for
+   `terms_update`. Load the controls from
+   `input_model.meta[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL]` with
+   `helper.load_global_controls(weights=...)`, converting NumPy values to
+   tensors as needed. Get the round controls with
+   `c_global, c_local = helper.get_params()`.
+3. Use a single learning rate shared across optimizer parameter groups. After
+   each completed optimizer step, call
+   `helper.model_update(model, lr, c_global, c_local)` with the step's learning
+   rate. After local training, call
+   `helper.terms_update(model, mean_lr, c_global, c_local, model_global)` using
+   the retained global model and the mean learning rate of the completed
+   steps. Use the fixed rate when it is constant. The sum of the completed
+   learning rates must be positive.
+4. Send `helper.get_delta_controls()` under
+   `AlgorithmConstants.SCAFFOLD_CTRL_DIFF` in `FLModel.meta`, alongside the
+   completed local step count. Import `AlgorithmConstants` from
+   `nvflare.app_common.app_constant`.
+
+Evaluate the received model before local training as in the paired evaluation
+template. When the source metric is validation accuracy, send that scalar as
+`accuracy` for the recipe's default selector and retain the source metric name
+in reporting.
+
 ## PyTorch Parameter Payload Type
 
 Use the exact outbound payload contract and send snippet in

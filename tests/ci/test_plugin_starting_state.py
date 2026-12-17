@@ -53,7 +53,6 @@ def case_project(member_files, staged, tmp_path):
         "autofl-optimize-existing-job",
         "autofl-natural-phrasing-low-accuracy",
         "autofl-report-optimize-negative",
-        "pytorch-iterative-rerun",
     ],
 )
 def test_existing_job_imports_as_fedavg_with_its_client(case_project, case_id):
@@ -62,15 +61,18 @@ def test_existing_job_imports_as_fedavg_with_its_client(case_project, case_id):
     config = importer["import_job_to_autofl_config"](str(job), workspace_root=str(job.parent))
     assert config["import"]["support"]["status"] == "supported"
     assert (job.parent / config["job"]["train_script"]).is_file()
-    if case_id == "pytorch-iterative-rerun":
-        assert config["job"]["recipe"] == "FedAvgRecipe"
-        assert (job.parent / "model.py").is_file()
-        assert (job.parent / "train.py").is_file()
-    else:
-        assert config["job"]["recipe"] == "NumpyFedAvgRecipe"
-        assert config["objective"]["optimization_metric"] == "accuracy"
-        assert (job.parent / "train.csv").is_file()
-        assert (job.parent / "validation.csv").is_file()
+    assert config["job"]["recipe"] == "NumpyFedAvgRecipe"
+    assert config["objective"]["optimization_metric"] == "accuracy"
+    assert (job.parent / "train.csv").is_file()
+    assert (job.parent / "validation.csv").is_file()
+
+
+def test_scaffold_conversion_starts_with_standalone_pytorch(case_project):
+    project = case_project("pytorch-convert-scaffold")
+    fixture = SKILLS / "nvflare-convert-pytorch/evals/files/eval-pt"
+    assert {path.name for path in project.iterdir()} == {"train.py", "model.py"}
+    for name in ("train.py", "model.py"):
+        assert (project / name).read_bytes() == (fixture / name).read_bytes()
 
 
 @pytest.mark.parametrize(
