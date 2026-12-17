@@ -12,24 +12,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import math
+
 import pytest
 
 torch = pytest.importorskip("torch")
 
+from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+from nvflare.app_common.workflows.base_fedavg import _keeps_model
 from nvflare.app_opt.pt.fedce import FedCEConstants, FedCEModelAggregator, PTFedCEHelper, _normalize
 
 
-def _result(client, update, minus_score, round_number=0):
-    return FLModel(
+def _result(client, update, minus_score, round_number=0, *, steps=None, metrics=None):
+    result = FLModel(
         params={"weight": torch.tensor(update, dtype=torch.float32)},
         params_type=ParamsType.DIFF,
         current_round=round_number,
+        metrics=metrics,
         meta={
             "client_name": client,
             FedCEConstants.MINUS_MODEL_SCORE: minus_score,
         },
     )
+    if steps is not None:
+        result.meta[FLMetaKey.NUM_STEPS_CURRENT_ROUND] = steps
+    return result
 
 
 def test_fedce_weights_favor_higher_minus_model_score():
@@ -44,6 +53,82 @@ def test_fedce_weights_favor_higher_minus_model_score():
     assert sum(weights.values()) == pytest.approx(1.0)
     assert weights["site-1"] > weights["site-2"]
     assert result.params["weight"].tolist() == pytest.approx([weights["site-1"], weights["site-2"]])
+    assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == weights
+
+
+@pytest.mark.parametrize("mode, first_score", [("plus", 0.7), ("times", 0.9)])
+def test_estimate_only_changes_scores_without_changing_fedavg_update_or_metrics(mode, first_score, caplog):
+    aggregator = FedCEModelAggregator(mode=mode, estimate_only=True)
+    for rnd, scores in enumerate([(0.9, 0.1), (0.1, 0.9)]):
+        aggregator.reset_stats()
+        aggregator.accept_model(_result("a", [1, 0], scores[0], rnd, steps=1, metrics={"dice": 0.8}))
+        aggregator.accept_model(_result("b", [0, 1], scores[1], rnd, steps=3, metrics={"dice": 0.4}))
+        with caplog.at_level("INFO"):
+            result = aggregator.aggregate_model()
+
+        assert result.params_type == ParamsType.DIFF
+        torch.testing.assert_close(result.params["weight"], torch.tensor([0.25, 0.75]))
+        assert result.metrics == pytest.approx({"dice": 0.5})
+        expected = first_score if rnd == 0 else 1 - first_score
+        assert PTFedCEHelper.get_contribution_weight(result, "a") == pytest.approx(expected)
+        assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == {"a": 0.25, "b": 0.75}
+
+    # The final round is never dispatched to the clients. Its estimates must be available on the server.
+    records = [json.loads(msg.split("FEDCE_AGGREGATION ")[1]) for msg in caplog.messages if "FEDCE_AGGREGATION " in msg]
+    assert [entry["round"] for entry in records] == [0, 1]
+    assert records[-1][FedCEConstants.CONTRIBUTION_WEIGHTS] == result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
+    assert records[-1][FedCEConstants.AGGREGATION_WEIGHTS] == {"a": 0.25, "b": 0.75}
+
+
+def test_estimate_only_scores_against_current_step_weighted_peers():
+    aggregator = FedCEModelAggregator(mode="times", estimate_only=True)
+    # The missing step count has FedAvg weight one. The zero-step site must not affect either calculation.
+    aggregator.accept_model(_result("a", [1, 0], 1))
+    aggregator.accept_model(_result("b", [1, 0], 1, steps=3))
+    aggregator.accept_model(_result("c", [0, 1], 1, steps=4))
+    aggregator.accept_model(_result("idle", [100, 100], 100, steps=0))
+    result = aggregator.aggregate_model()
+
+    # The other sites' weighted directions are (3, 4), (1, 4) and (4, 0), respectively.
+    novelty = {"a": 1 - 3 / 5, "b": 1 - 1 / math.sqrt(17), "c": 1}
+    expected = {name: score / sum(novelty.values()) for name, score in novelty.items()}
+    assert result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] == pytest.approx(expected)
+    assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == {"a": 0.125, "b": 0.375, "c": 0.5}
+    assert result.meta["nr_aggregated"] == 3
+    torch.testing.assert_close(result.params["weight"], torch.tensor([0.5, 0.5]))
+
+
+def test_estimate_only_minus_model_removes_applied_share_and_drops_absent_clients():
+    aggregator = FedCEModelAggregator(estimate_only=True)
+    aggregator.accept_model(_result("a", [[1, 0]], 0.9, steps=1))
+    aggregator.accept_model(_result("b", [[0, 1]], 0.1, steps=3))
+    first = aggregator.aggregate_model()
+    model = torch.nn.Linear(2, 1, bias=False)
+    model.load_state_dict(first.params)
+    first.current_round = 1
+    weight = PTFedCEHelper.get_aggregation_weight(first, "a")
+    minus = PTFedCEHelper.make_minus_model(model, {"weight": torch.tensor([[1.0, 0.0]])}, weight)
+    torch.testing.assert_close(minus.weight, torch.tensor([[0.0, 1.0]]))
+
+    aggregator.reset_stats()
+    aggregator.accept_model(_result("b", [[1, 0]], 0.2, 1, steps=0))
+    aggregator.accept_model(_result("c", [[0, 1]], 0.8, 1, steps=2))
+    second = aggregator.aggregate_model()
+    assert second.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] == {}
+    assert PTFedCEHelper.get_aggregation_weight(second, "a") == 0
+    assert PTFedCEHelper.get_aggregation_weight(second, "b") == 0
+    assert PTFedCEHelper.get_aggregation_weight(second, "c") == 1
+    assert second.meta["nr_aggregated"] == 1
+
+    aggregator.reset_stats()
+    idle = FLModel(params={}, params_type=ParamsType.DIFF, current_round=2, meta={FLMetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+    assert aggregator.accept_model(idle) is False
+    assert _keeps_model(aggregator.aggregate_model())
+    second.current_round = 3
+    assert PTFedCEHelper.get_aggregation_weight(second, "c") == 0
+    aggregator.reset_stats()
+    with pytest.raises(ValueError, match="empty result"):
+        aggregator.aggregate_model()
 
 
 def test_fedce_reset_keeps_constant_space_cosine_mean_for_next_round():
@@ -138,6 +223,14 @@ def test_fedce_helper_builds_minus_model_and_attaches_score():
 
     assert minus_model.weight.item() == pytest.approx(12.0)
     assert result.meta[FedCEConstants.MINUS_MODEL_SCORE] == pytest.approx(0.8)
+
+
+def test_legacy_coefficients_only_apply_to_known_clients_in_the_preceding_update():
+    model = FLModel(current_round=1, meta={"current_round": 0, "fedce_coef": {"a": 0.7, "b": 0.3}})
+    assert PTFedCEHelper.get_aggregation_weight(model, "a") == pytest.approx(0.7)
+    assert PTFedCEHelper.get_aggregation_weight(model, "c") == 0.0
+    model.current_round = 2
+    assert PTFedCEHelper.get_aggregation_weight(model, "a") == 0.0
 
 
 def test_fedce_helper_reads_weight_and_handles_non_trainable_buffers():

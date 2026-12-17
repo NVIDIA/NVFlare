@@ -469,14 +469,15 @@ FedAvg with secure aggregation using homomorphic encryption.
 FedCE
 =====
 
-``FedCERecipe`` implements contribution-aware aggregation for PyTorch. It estimates each client's
-contribution from gradient-direction novelty and a client-computed leave-one-out (minus-model) score,
-then uses those estimates as aggregation weights.
+``FedCERecipe`` estimates each PyTorch client's contribution from gradient-direction novelty and
+a client-computed leave-one-out (minus-model) score. By default, it uses the estimates to weight
+model updates and metrics. Set ``estimate_only=True`` to measure contributions during standard FedAvg
+training. In either mode, ``fedce_mode`` selects how to combine the two signals (``"plus"`` or ``"times"``).
 
 FedCE requires at least two clients and assumes full participation in every round. Configure
 ``min_clients`` to include all participating clients whenever possible. If the client set changes,
-NVFlare logs a warning, initializes unseen clients with a uniform prior, and carries the most recent
-contribution weights of absent clients forward.
+NVFlare logs a warning. The default mode uses a uniform prior for unseen clients and retains
+the most recent estimates of absent clients.
 
 .. code-block:: python
 
@@ -489,18 +490,41 @@ contribution weights of absent clients forward.
         num_rounds=10,
         train_script="client.py",
         fedce_mode="plus",
+        estimate_only=True,
     )
 
-FedCE requires a compatible client training script. The script must return model differences and set
-``FLModel.meta["fedce_minus_val"]``. The ``PTFedCEHelper`` utility constructs the minus model,
-reads the prior contribution weight from the received model metadata, and attaches the score to the result.
+In estimate-only mode, FedAvg weights updates and metrics by ``NUM_STEPS_CURRENT_ROUND``.
+A missing count gets weight one and a zero count excludes the update. The server measures novelty
+against the other clients' step-weighted updates. The estimates describe this FedAvg run and may
+differ from those observed when FedCE weights the updates.
+
+Each client receives the estimates (``fedce_coef``) and normalized aggregation weights
+(``fedce_aggregation_weights``) for all participating sites. In estimate-only mode, the weights
+reveal the relative number of optimizer steps at each site.
+
+For example, a client with an estimated contribution of 70% and
+25% of the steps must remove its 25% share to reconstruct the model without it. In your client script,
+use the applied weight for this calculation in both modes:
+
+.. code-block:: python
+
+    from nvflare.app_opt.pt.fedce import PTFedCEHelper
+
+    share = PTFedCEHelper.get_aggregation_weight(input_model, client_name)
+    if 0 < share < 1:
+        estimate = PTFedCEHelper.get_contribution_weight(input_model, client_name)
+        minus_model = PTFedCEHelper.make_minus_model(model, previous_local_state, share)
+
+If the client did not contribute or was the sole contributor, skip minus-model validation
+and reporting a new estimate. The model may still carry a previous estimate or a fallback prior.
+The client must still return model differences and set ``FLModel.meta["fedce_minus_val"]``
+using ``PTFedCEHelper.set_minus_model_score``.
 The score must increase with estimated contribution, regardless of the validation metric's direction.
 For a higher-is-better metric such as Dice, use ``1 - minus_model_dice`` so a larger performance drop
 produces a larger score, matching the research implementation. For a lower-is-better metric such as loss,
 use ``minus_model_loss`` because a larger loss after removing the client already indicates greater contribution.
 When ``model`` is supplied as a dict config, pass ``trainable_param_names`` explicitly so contribution
 estimation excludes non-trainable state such as BatchNorm running statistics and counters.
-FedCE is therefore a dedicated algorithm recipe, not a passive option on ``FedAvgRecipe``.
 
 **Example:**
 

@@ -15,6 +15,7 @@
 """PyTorch components for FedCE contribution-aware aggregation."""
 
 import copy
+import json
 import math
 from typing import Dict, List, Optional
 
@@ -26,6 +27,14 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
 )
+from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.workflows.base_fedavg import (
+    BaseFedAvg,
+    _get_num_steps_weight,
+    _is_zero_step_result,
+    _make_unchanged_model_result,
+    _release_params,
+)
 
 
 class FedCEConstants:
@@ -33,6 +42,7 @@ class FedCEConstants:
 
     MINUS_MODEL_SCORE = "fedce_minus_val"
     CONTRIBUTION_WEIGHTS = "fedce_coef"
+    AGGREGATION_WEIGHTS = "fedce_aggregation_weights"
 
 
 def _get_unseen_client_weight(weights: Dict[str, float]) -> float:
@@ -44,6 +54,11 @@ class PTFedCEHelper:
 
     @staticmethod
     def get_contribution_weight(global_model: FLModel, client_name: str, default: Optional[float] = None) -> float:
+        """Read a stored contribution estimate, falling back to a default or a uniform prior.
+
+        Only report this as a new estimate when ``0 < get_aggregation_weight(...) < 1``.
+        A skipped round can retain an earlier estimate.
+        """
         weights = (global_model.meta or {}).get(FedCEConstants.CONTRIBUTION_WEIGHTS, {})
         if client_name in weights:
             return float(weights[client_name])
@@ -52,11 +67,30 @@ class PTFedCEHelper:
         return _get_unseen_client_weight(weights)
 
     @staticmethod
+    def get_aggregation_weight(global_model: FLModel, client_name: str) -> float:
+        """Return the client's share of the preceding update, or zero if it did not contribute.
+
+        Older FedCE models only contain the estimate, which was also the applied weight.
+        Skip minus-model validation for a zero share or a sole contributor (share one).
+        """
+        meta = global_model.meta or {}
+        # FedAvg keeps the global model, including its old metadata, after an all-zero-step round.
+        last_round = meta.get(AppConstants.CURRENT_ROUND)
+        current_round = global_model.current_round
+        if last_round is not None and current_round is not None and last_round < current_round - 1:
+            return 0.0
+        weights = meta.get(FedCEConstants.AGGREGATION_WEIGHTS)
+        if weights is None:
+            return PTFedCEHelper.get_contribution_weight(global_model, client_name, default=0.0)
+        return float(weights.get(client_name, 0.0))
+
+    @staticmethod
     def make_minus_model(global_model, previous_local_state: Dict, contribution_weight: float):
         """Construct the FedCE leave-one-out model for local validation.
 
         ``previous_local_state`` is the client's trained model state from the
-        preceding round. Non-floating buffers are copied from the global model.
+        preceding round. Pass its actual aggregation weight as ``contribution_weight``.
+        Non-floating buffers are copied from the global model.
         """
         if not 0.0 <= contribution_weight < 1.0:
             raise ValueError(f"contribution_weight must be in [0, 1), got {contribution_weight}")
@@ -99,21 +133,22 @@ class FedCEModelAggregator(ModelAggregator):
     """Aggregate client weight differences using FedCE contribution estimates.
 
     FedCE combines two signals: gradient-direction novelty and a client-provided
-    score obtained by validating a leave-one-out ("minus") model. The resulting
-    contribution weights are returned in the global model metadata so clients can
-    construct the next round's minus model.
+    score obtained by validating a leave-one-out ("minus") model. By default,
+    contribution weights determine the aggregate. With ``estimate_only=True``,
+    FedAvg weights determine the gradient consensus, model update and metrics.
+    Both estimates and applied weights are returned in the global model metadata.
 
     Client results must use ``ParamsType.DIFF`` and include
     ``FLModel.meta[FedCEConstants.MINUS_MODEL_SCORE]``.
 
     All clients in a round must return the same parameter names and matching
     shapes. Contribution scores are computed from the configured trainable
-    parameter subset, while the resulting contribution weights are applied to
+    parameter subset, while the aggregation weights are applied to
     every returned parameter, including non-trainable buffers.
 
     FedCE assumes full client participation. If the participating client set
-    changes, the aggregator logs a warning, uses a uniform prior for new
-    clients, and carries forward the last weights of absent clients.
+    changes, the aggregator logs a warning. In the default mode it uses a uniform
+    prior for new clients and retains absent clients' last contribution estimates.
     """
 
     MODES = ("plus", "times")
@@ -123,25 +158,37 @@ class FedCEModelAggregator(ModelAggregator):
         mode: str = "plus",
         trainable_param_names: Optional[List[str]] = None,
         epsilon: float = 1e-6,
+        estimate_only: bool = False,
     ):
         super().__init__()
         if mode not in self.MODES:
             raise ValueError(f"mode must be one of {self.MODES}, got {mode!r}")
         if epsilon <= 0.0:
             raise ValueError(f"epsilon must be greater than 0, got {epsilon}")
+        if not isinstance(estimate_only, bool):
+            raise TypeError("estimate_only must be a bool")
 
         self.mode = mode
+        self.estimate_only = estimate_only
         self.trainable_param_names = list(trainable_param_names or [])
         self.epsilon = epsilon
         self._results: Dict[str, FLModel] = {}
+        self._zero_step_result = None
         self._contribution_weights: Dict[str, float] = {}
         self._cosine_means: Dict[str, float] = {}
         self._cosine_counts: Dict[str, int] = {}
 
     def reset_stats(self):
         self._results = {}
+        self._zero_step_result = None
 
     def accept_model(self, model: FLModel):
+        # The FedAvg controller filters these before calling us. Match it for direct callers too.
+        if self.estimate_only and _is_zero_step_result(model):
+            _release_params(model)
+            self._zero_step_result = _make_unchanged_model_result(model.current_round)
+            return False
+
         client_name = (model.meta or {}).get("client_name")
         if not client_name:
             raise ValueError("FedCE client result is missing FLModel.meta['client_name']")
@@ -168,6 +215,8 @@ class FedCEModelAggregator(ModelAggregator):
 
     def aggregate_model(self) -> FLModel:
         if not self._results:
+            if self._zero_step_result is not None:
+                return self._zero_step_result
             raise ValueError("FedCE cannot aggregate an empty result set")
 
         clients = sorted(self._results)
@@ -175,18 +224,44 @@ class FedCEModelAggregator(ModelAggregator):
         if known_clients and set(clients) != known_clients:
             self.warning(
                 "FedCE detected partial participation or a changing client set. "
-                f"Current clients: {clients}; clients with prior contribution weights: {sorted(known_clients)}. "
-                "Using a uniform prior for new clients and carrying forward weights for absent clients."
+                f"Current clients: {clients}; clients with prior contribution weights: {sorted(known_clients)}."
             )
+        if self.estimate_only:
+            steps = {name: _get_num_steps_weight(model) for name, model in self._results.items()}
+            total = sum(steps.values())
+            applied = {name: value / total for name, value in steps.items()}
+            # A sole contributor has no peers against which to measure novelty.
+            estimates = self._estimate_contributions(clients, applied) if len(clients) > 1 else {}
+            # Preserve FedAvg's arrival order and metric handling, independently of the scores.
+            result = BaseFedAvg.aggregate_fn(list(self._results.values()))
+            self._contribution_weights = estimates
+        else:
+            estimates = self._estimate_contributions(clients, self._get_prior_weights(clients))
+            self._contribution_weights.update(estimates)
+            applied = estimates
+            result = self._aggregate_with_contributions(clients)
+
+        result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] = dict(self._contribution_weights)
+        result.meta[FedCEConstants.AGGREGATION_WEIGHTS] = dict(applied)
+        current_round = self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND) if self.fl_ctx else None
+        result.current_round = current_round if current_round is not None else self._results[clients[0]].current_round
+        record = {
+            "round": result.current_round,
+            FedCEConstants.CONTRIBUTION_WEIGHTS: estimates,
+            FedCEConstants.AGGREGATION_WEIGHTS: applied,
+        }
+        self.info(f"FEDCE_AGGREGATION {json.dumps(record, sort_keys=True)}")
+        return result
+
+    def _estimate_contributions(self, clients: List[str], weights: Dict[str, float]) -> Dict[str, float]:
         param_names = self._get_cosine_param_names(clients)
-        prior_weights = self._get_prior_weights(clients)
-        consensus = self._weighted_vector(clients, prior_weights, param_names)
+        consensus = self._weighted_vector(clients, weights, param_names)
 
         cosine_scores = []
         minus_scores = []
         for client in clients:
             client_vector = self._flatten_params(self._results[client].params, param_names)
-            without_client = consensus - prior_weights[client] * client_vector
+            without_client = consensus - weights[client] * client_vector
             if torch.linalg.vector_norm(client_vector) == 0 or torch.linalg.vector_norm(without_client) == 0:
                 similarity = 0.0
             else:
@@ -205,9 +280,9 @@ class FedCEModelAggregator(ModelAggregator):
             combined = [cosine + minus for cosine, minus in zip(cosine_weights, minus_weights)]
         else:
             combined = [cosine * minus for cosine, minus in zip(cosine_weights, minus_weights)]
-        normalized = _normalize(combined, self.epsilon)
-        self._contribution_weights.update(zip(clients, normalized))
+        return dict(zip(clients, _normalize(combined, self.epsilon)))
 
+    def _aggregate_with_contributions(self, clients: List[str]) -> FLModel:
         params_helper = WeightedAggregationHelper()
         metrics_helper = WeightedAggregationHelper()
         all_metrics = True
@@ -240,10 +315,7 @@ class FedCEModelAggregator(ModelAggregator):
             params_type=ParamsType.DIFF,
             metrics=metrics or None,
             current_round=current_round,
-            meta={
-                FedCEConstants.CONTRIBUTION_WEIGHTS: dict(self._contribution_weights),
-                "nr_aggregated": len(clients),
-            },
+            meta={"nr_aggregated": len(clients)},
         )
 
     def _get_cosine_param_names(self, clients: List[str]) -> List[str]:
@@ -282,9 +354,8 @@ class FedCEModelAggregator(ModelAggregator):
             uniform_weight = 1.0 / len(clients)
             return dict.fromkeys(clients, uniform_weight)
 
-        # Keep the server prior identical to the coefficient an unseen client
-        # used for its minus model. Normalization is unnecessary because these
-        # weights are used only to derive cosine directions.
+        # Preserve the original FedCE prior for new clients. Only the cosine
+        # direction matters here, so the prior need not sum to one.
         unseen_client_weight = _get_unseen_client_weight(self._contribution_weights)
         return {client: self._contribution_weights.get(client, unseen_client_weight) for client in clients}
 

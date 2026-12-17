@@ -194,6 +194,8 @@ run_pytest_mode() {
     local status
     case $test_mode in
         fast)
+            # The FedCE compatibility suite runs the shipped MONAI training script on synthetic data.
+            "${PYTHON_BIN[@]}" -m pip install monai || return $?
             install_dashboard_test_dependencies
             status=$?
             run_pytest fast || status=$?

@@ -55,6 +55,7 @@ def _args(data_root="/tmp/fedce data"):
         batch_size=8,
         cache_rate=1.0,
         data_root=data_root,
+        estimate_only=False,
         fedce_mode="plus",
         learning_rate=1e-3,
         local_epochs=1,
@@ -113,6 +114,7 @@ def test_fedce_research_job_preserves_documented_defaults(job_module):
     assert args.num_threads == len(job_module.CLIENTS)
     assert args.gpu_config == "0,1,0,1,0,1"
     assert args.local_epochs == 1
+    assert args.estimate_only is False
 
 
 def test_fedce_research_unet_preserves_spatial_shape(job_module):
@@ -131,7 +133,7 @@ def test_fedce_research_unet_preserves_spatial_shape(job_module):
 
 
 def test_fedce_research_job_exports_model_configuration(job_module, tmp_path):
-    recipe = job_module.build_recipe(_args())
+    recipe = job_module.build_recipe(job_module._parse_args(["--data-root", "/tmp/data", "--estimate-only"]))
 
     recipe.export(str(tmp_path))
 
@@ -139,6 +141,7 @@ def test_fedce_research_job_exports_model_configuration(job_module, tmp_path):
     server_config = json.loads((job_root / "app" / "config" / "config_fed_server.json").read_text())
     controller = server_config["workflows"][0]
     assert controller["args"]["aggregator"]["path"].endswith("FedCEModelAggregator")
+    assert controller["args"]["aggregator"]["args"]["estimate_only"] is True
     persistor = next(component for component in server_config["components"] if component["id"] == "persistor")
     assert persistor["args"]["model"] == {
         "path": "model.UNet",
