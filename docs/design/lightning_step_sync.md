@@ -323,11 +323,13 @@ class GlobalModelEval(pl.Callback):
         try:
             with torch.no_grad(), torch.random.fork_rng(devices=devices):
                 # Also save/restore Python, NumPy, MPS, or custom DataLoader generator RNGs if used,
-                # and wrap the forward pass in torch.autocast(...) if matching mixed-precision training.
+                # and wrap the forward pass and loss in torch.autocast(...) if matching mixed-precision training.
                 total_loss, total = 0.0, 0
                 for x, y in self.val_loader:
-                    x, y = x.to(pl_module.device), y.to(pl_module.device)
-                    loss = F.cross_entropy(pl_module(x), y, reduction="sum")
+                    x = x.to(device=pl_module.device, dtype=pl_module.dtype)
+                    y = y.to(pl_module.device)
+                    logits = pl_module(x)
+                    loss = F.cross_entropy(logits, y, reduction="sum")
                     total_loss += loss.item()
                     total += y.size(0)
             self._metrics = {"val_loss": total_loss / total} if total else None
@@ -356,7 +358,7 @@ Key considerations for this pattern:
   `pl_module.eval()`, restoring each in `finally:`), use `torch.no_grad()`, preserve shared RNG streams (`torch.random.fork_rng(...)`, plus CUDA/MPS/Python/NumPy/DataLoader generator state if
   applicable), and use an independent validation dataset/loader instance so stateful datasets do not perturb scheduled
   validation.
-- Wrap the forward pass in `torch.autocast(...)` if matching mixed-precision training.
+- Wrap the forward pass and loss in `torch.autocast(...)` if matching mixed-precision training.
 - Scoring time inside `on_fl_model_loaded` counts toward time-based `val_check_interval`; use batch- or epoch-based
   validation to keep cadence tied to training progress.
 

@@ -2972,9 +2972,9 @@ def test_step_sync_global_model_eval_hook_pattern():
 
     val_loader = _loader(4)
 
-    def _expected_loss(round_idx):
+    def _expected_loss(fl_model):
         net = RecordingNet()
-        net.load_state_dict(_round_model(round_idx).params)
+        net.load_state_dict(fl_model.params)
         net.eval()
         total_loss, total = 0.0, 0
         with torch.no_grad():
@@ -3019,7 +3019,9 @@ def test_step_sync_global_model_eval_hook_pattern():
                 fl_model.metrics = self._metrics
                 self._metrics = None
 
-    fake = _FakeFlare(_train_tasks(2))
+    tasks = _train_tasks(2)
+    tasks[1][1].params["fc.bias"] = torch.tensor([0.0, 2.0])
+    fake = _FakeFlare(tasks)
     net = RecordingNet()
     net.frozen = torch.nn.Dropout(0.5)
     net.frozen.eval()
@@ -3027,10 +3029,12 @@ def test_step_sync_global_model_eval_hook_pattern():
     with patch("nvflare.client.is_train", new=fake.is_train):
         _fit_with_step_sync(fake, net, _loader(4), sync_every_n_steps=2, max_epochs=1, callbacks=[eval_cb])
 
+    expected_losses = [_expected_loss(model) for _, model in tasks]
+    assert expected_losses[0] != pytest.approx(expected_losses[1])
     assert eval_cb.seen_at_eval == [0, 2]
     assert eval_cb.mode_history == [(True, False), (True, False), (True, False), (True, False)]
     assert len(fake.sent) == 2
-    assert [m.metrics["val_loss"] for m in fake.sent] == pytest.approx([_expected_loss(0), _expected_loss(1)])
+    assert [m.metrics["val_loss"] for m in fake.sent] == pytest.approx(expected_losses)
     assert all(m.params is not None for m in fake.sent)
 
 
