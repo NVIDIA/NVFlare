@@ -33,6 +33,7 @@ import grpc
 import pytest
 
 from nvflare.fuel.f3 import communicator
+from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.f3.communicator import Communicator
 from nvflare.fuel.f3.drivers.aio_grpc_driver import AioGrpcDriver
 from nvflare.fuel.f3.drivers.aio_http_driver import AioHttpDriver
@@ -53,6 +54,7 @@ from nvflare.fuel.f3.drivers.net_utils import parse_url
 from nvflare.fuel.f3.drivers.socket_conn import SocketConnection
 from nvflare.fuel.f3.drivers.tcp_driver import TcpDriver
 from nvflare.fuel.f3.endpoint import Endpoint, EndpointMonitor, EndpointState
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, serialize_cert, serialize_pri_key
 from nvflare.tool.package_checker.utils import check_grpc_server_running, check_socket_server_running
 
@@ -340,6 +342,47 @@ def test_grpc_preflight_and_runtime_verify_the_configured_certificate_name(start
 
     assert _child_connects(listener, credentials)
     assert check_grpc_server_running(str(startup), target["host"], int(target["port"]))
+
+
+@pytest.mark.parametrize("driver", ["grpcs", "agrpcs"])
+@pytest.mark.parametrize("name_option", ["grpc.ssl_target_name_override", "grpc.default_authority"])
+@pytest.mark.parametrize("site_alias", [False, True], ids=["job-alias", "site-alias"])
+def test_grpc_preflight_and_runtime_share_the_trusted_certificate_name(
+    start_listener, pki, tmp_path, driver, name_option, site_alias
+):
+    listener = start_listener("site-1", driver=driver)
+    target = parse_url(listener)
+    credentials = pki.credentials("site-1.job")
+    workspace = tmp_path / "kit"
+    startup = workspace / "startup"
+    local = workspace / "local"
+    job = workspace / "job-id" / "app_site-1" / "config"
+    startup.mkdir(parents=True)
+    local.mkdir()
+    job.mkdir(parents=True)
+    for key, filename in (("ca_cert", "rootCA.pem"), ("client_cert", "client.crt"), ("client_key", "client.key")):
+        (startup / filename).write_bytes(Path(credentials[key]).read_bytes())
+    (startup / "fed_admin.json").write_text(json.dumps({"admin": {"connection_security": "mtls"}}))
+
+    site_config = {"tls_verify_hostname": True}
+    job_config = {"max_message_size": 9000}
+    alias_config = site_config if site_alias else job_config
+    alias_config["grpc"] = {"options": [[name_option, "site-1"]]}
+    (local / "comm_config.json.default").write_text(json.dumps(site_config))
+    (job / "comm_config.json").write_text(json.dumps(job_config))
+
+    ConfigService.reset()
+    CommConfigurator.reset()
+    try:
+        ConfigService.initialize({}, [str(workspace)])
+        CommConfigurator.set_site_tls_config(str(local))
+
+        assert check_grpc_server_running(str(startup), target["host"], int(target["port"])) is site_alias
+        wait = 15.0 if site_alias else REFUSAL_WAIT
+        assert _child_connects(listener, credentials, wait=wait) is site_alias
+    finally:
+        ConfigService.reset()
+        CommConfigurator.reset()
 
 
 def test_grpc_with_the_check_off_still_verifies_the_ca(start_listener, pki, tmp_path_factory):

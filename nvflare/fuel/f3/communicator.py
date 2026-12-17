@@ -187,6 +187,7 @@ class Communicator:
         params = parse_url(url)
         if url_from_peer:
             params.pop(DriverParams.TLS_VERIFY_HOSTNAME.value, None)
+            params.pop(DriverParams.GRPC_OPTIONS.value, None)
         if resources:
             params.update(resources)
         return self.add_connector_advanced(driver_class(), mode, params, secure, False), params

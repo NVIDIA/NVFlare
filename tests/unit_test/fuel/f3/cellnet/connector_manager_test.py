@@ -75,7 +75,7 @@ def test_forwarded_connection_url_cannot_override_site_hostname_policy(monkeypat
     cell = CoreCell("site-1", "tcps://server.test:9002", secure=True, credentials={})
     monkeypatch.setattr(cell, "_process_reply", MagicMock())
 
-    url = "tcps://peer.test:9002?connect_timeout=5&tls_verify_hostname=false"
+    url = "tcps://peer.test:9002?connect_timeout=5&tls_verify_hostname=false&grpc_options=override"
     message = Message(
         headers={
             MessageHeaderKey.MSG_TYPE: MessageType.REPLY,
@@ -91,6 +91,7 @@ def test_forwarded_connection_url_cannot_override_site_hostname_policy(monkeypat
         params = ad_hoc.get_connection_params()
         assert hostname_verification_enabled(params=params)
         assert DriverParams.TLS_VERIFY_HOSTNAME not in params
+        assert DriverParams.GRPC_OPTIONS not in params
         assert params[DriverParams.CONNECT_TIMEOUT] == "5"
 
         backbone = cell.connector_manager.get_external_connector(url, adhoc=False)
