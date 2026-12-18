@@ -162,9 +162,9 @@ of overlap at each end.
   `eval_accuracy`, and report the source-to-server mapping. For lower-is-better
   selection, use `key_metric_mode="min"` when the recipe exposes that option.
   Use a negated companion only when the option is unavailable.
-- Preserve PEFT configuration and scope exactly. Never infer LoRA targets. For adapter exchange,
-  compare `server_model.state_dict().keys()` (strip only a configured `server_key_prefix`) with
-  `get_peft_model_state_dict(model).keys()` on the Trainer's unwrapped PEFT model before simulation.
+- Preserve PEFT configuration and scope exactly. Never infer LoRA targets. For adapter exchange, use
+  the Trainer's unwrapped PEFT model. Before simulation, require `server_model.state_dict().keys()` to equal
+  `{(server_key_prefix or "") + key for key in get_peft_model_state_dict(model).keys()}`.
   Report missing and unexpected keys and stop on mismatch. Never hide differences with non-strict loading.
 - Must verify that `trainer.model` owns all federated trainable state for
   Trainer subclasses with reference, reward, value-head, or other auxiliary
