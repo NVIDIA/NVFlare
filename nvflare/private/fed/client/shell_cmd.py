@@ -47,9 +47,9 @@ class ShellCommandProcessor(RequestProcessor):
         if not validator:
             output = f"Error: {req.body} is not a supported shell command"
         else:
-            err, _ = validator.validate(shell_cmd_args[1:])
+            err, parsed_args = validator.validate(shell_cmd_args[1:])
             if len(err) > 0:
                 output = f"Error: {err}"
             else:
-                output = execute_command_directly(shell_cmd_args)
+                output = execute_command_directly(validator.get_execution_args(shell_cmd_args, parsed_args))
         return Message(topic="reply_" + req.topic, body=output)
