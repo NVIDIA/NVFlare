@@ -30,6 +30,9 @@ class ShellCommandValidator(object):
         self.arg_validator.err = ""
         return self.arg_validator.validate(args)
 
+    def get_execution_args(self, args: List[str], parsed_args) -> List[str]:
+        return args
+
     def get_usage(self):
         return self.arg_validator.get_usage()
 
@@ -72,6 +75,12 @@ class GrepValidator(ShellCommandValidator):
         val.add_argument("pattern", metavar="pattern", type=str)
         val.add_argument("files", metavar="file", type=str, nargs="+")
         ShellCommandValidator.__init__(self, val)
+
+    def get_execution_args(self, args: List[str], parsed_args) -> List[str]:
+        flags = [("-n", parsed_args.n), ("-i", parsed_args.i), ("-b", parsed_args.b)]
+        options = [flag for flag, enabled in flags if enabled]
+        # Treat the validated pattern and filenames as operands even when they start with a dash.
+        return [args[0], *options, "--", parsed_args.pattern, *parsed_args.files]
 
 
 class CatValidator(ShellCommandValidator):

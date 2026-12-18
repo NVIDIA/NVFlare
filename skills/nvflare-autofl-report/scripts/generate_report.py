@@ -13,7 +13,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Generate a reproducible final report for a stopped Auto-FL campaign."""
+"""Report-generation component for a stopped NVFLARE Auto-FL campaign.
+
+Reads campaign configuration, ledger, state, manifests, and result artifacts;
+checks stopped-state evidence while holding the campaign lock; and writes a
+Markdown report, JSON summary, and optional refreshed PNG through the progress
+plotter. Loads campaign guard/plotter helpers for comparison and visualization.
+Does not train candidates, continue optimization, or submit jobs. Optional
+repository maintainer tests are documented separately in tests/helper_scripts.md
+and are not part of this reporting CLI.
+"""
 
 from __future__ import annotations
 

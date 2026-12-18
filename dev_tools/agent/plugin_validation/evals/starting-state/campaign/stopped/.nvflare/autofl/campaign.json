@@ -1,0 +1,14 @@
+{
+  "best_candidate": "lower_threshold",
+  "best_source_sha256": "6aba7ba7baf0769908a20adfb69d906d4681a35acc4779c598ba91928ee337c0",
+  "fixed_budget_sha256": "9acf80bf44e82562724525ed34f58a4dd9224c55a1b3bb99a799070bb12da2ec",
+  "job": "job.py",
+  "schema_version": "nvflare.autofl.campaign.v1",
+  "settings": {
+    "max_candidates": null,
+    "metric": "test_accuracy",
+    "mode": "max",
+    "target_env": "sim"
+  },
+  "workspace_root": "."
+}
