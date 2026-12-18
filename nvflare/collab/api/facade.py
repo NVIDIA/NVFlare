@@ -11,7 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from .constants import FL_CONTEXT_PROP, ContextKey
+from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType
+from nvflare.apis.utils.analytix_utils import send_analytic_dxo
+from nvflare.fuel.utils.validation_utils import check_non_empty_str
+
+from .constants import EVENT_EMITTER_PROP, FL_CONTEXT_PROP, ContextKey
 from .context import get_call_context as _get_call_context
 from .decorators import classproperty
 from .decorators import final as dec_final
@@ -50,6 +54,33 @@ class Facade:
         """Get the site's live FLContext."""
         ctx = get_call_context()
         return ctx.app.get_prop(FL_CONTEXT_PROP)
+
+    @staticmethod
+    def log_scalar(tag: str, value, *, step: int) -> None:
+        """Emit a numeric metric from the current site at a nonnegative step.
+
+        Call from a live Collab function. Configure receivers and optional
+        client forwarding with nvflare.recipe.add_experiment_tracking.
+        Returning from this call does not confirm delivery or storage.
+        """
+        app = get_call_context().app
+        fl_ctx = app.get_prop(FL_CONTEXT_PROP)
+        emitter = app.get_prop(EVENT_EMITTER_PROP)
+        engine = fl_ctx.get_engine() if fl_ctx is not None else None
+        if engine is None or emitter is None:
+            raise RuntimeError("Scalar logging requires a live FLARE site")
+
+        check_non_empty_str("tag", tag)
+        data = AnalyticsData(tag, value, AnalyticsDataType.SCALAR, global_step=step)
+        # Check after scalar normalization so bool tensors are rejected too.
+        if data.step is None or isinstance(data.step, bool):
+            raise TypeError("step must be a nonnegative integer")
+        if isinstance(data.value, bool):
+            raise TypeError("value must be a numeric scalar")
+
+        # The site's FLContext is shared. Give concurrent calls separate event data.
+        with engine.new_context() as event_ctx:
+            send_analytic_dxo(emitter, data.to_dxo(), event_ctx)
 
     @classproperty
     def caller(cls):

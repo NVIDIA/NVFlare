@@ -1,0 +1,147 @@
+# Track client losses and their mean with the Collab API
+
+Two CPU clients train one shared number for six rounds. Compare their losses with the
+coordinator's mean in TensorBoard, MLflow or Weights & Biases (W&B). The same
+Collab API calls work with all three. No dataset, GPU or account is required.
+
+## Install
+
+In a fresh virtual environment, install NVFlare with all three tracking
+backends and download the example.
+
+```bash
+python -m pip install "nvflare[TRACKING]"
+nvflare examples get collab-experiment-tracking
+cd collab-experiment-tracking
+```
+
+For a source checkout, run these commands from the repository root.
+For just the default example, use `python -m pip install -e . tensorboard`
+for the installation step.
+
+```bash
+python -m pip install -e ".[TRACKING]"
+cd examples/advanced/collab/experiment_tracking
+```
+
+## Code Structure
+
+- [workload.py](workload.py) defines the trainer and coordinator.
+- [job.py](job.py) configures the recipe and starts the simulator.
+- [QA.md](QA.md) explains how to inspect every saved series and test forwarding.
+
+## Data and Model
+
+The initial prediction is zero. The two synthetic targets are 1 and 5. Each
+client moves halfway from the shared prediction to its own target. The server
+averages the two updates so the next prediction moves halfway toward 3.
+
+## Client Code
+
+In [Trainer.train](workload.py), each client logs the squared error **before**
+the update. It also returns the loss so the coordinator can compute the mean.
+Returning the updated prediction creates no metric for it.
+
+```python
+@collab.publish
+def train(self, prediction, step):
+    target = collab.get_app_prop("target")
+    loss = (prediction - target) ** 2
+    collab.log_scalar("train/loss", loss, step=step)
+    return (prediction + target) / 2, loss
+```
+
+## Server-Side Workflow
+
+In [Coordinator.run](workload.py), `collab.clients.train(prediction, step)` calls
+both sites. After checking both replies, the coordinator computes its own series.
+
+```python
+prediction = sum(weight for weight, _ in updates) / len(updates)
+mean_loss = sum(loss for _, loss in updates) / len(updates)
+collab.log_scalar("federated/mean_loss", mean_loss, step=step)
+```
+
+## Job Recipe Code
+
+[The recipe](job.py) assigns a target to each site, selects the receiver and
+runs `recipe.execute(SimEnv(clients=recipe.configured_sites()))`.
+
+```python
+recipe = CollabRecipe(
+    job_name=f"collab_{args.tracker}_{args.placement}", client=Trainer(), server=Coordinator(), min_clients=2
+)
+recipe.set_per_site_config({"site-1": {"target": 1.0}, "site-2": {"target": 5.0}})
+```
+
+For the default placement, the tracking setup in your own recipe can be as short as
+
+```python
+from nvflare.recipe import add_experiment_tracking
+
+add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
+```
+
+Forwarding sends all standard analytics events from the selected clients to
+subscribed server receivers. Use it only for metrics approved for sharing.
+Returning values to the coordinator is a separate choice in the training code.
+
+## Run Job
+
+Run a command from this folder and wait for the simulation to finish.
+
+```bash
+python job.py
+python job.py --tracker mlflow
+python job.py --tracker wandb
+```
+
+| Default | Value |
+| --- | --- |
+| Tracker | TensorBoard |
+| Placement | `central` |
+| Clients | `site-1` and `site-2` |
+| Rounds | 6, numbered 0 through 5 |
+
+## Output
+
+The simulator prints its workspace, normally
+`/tmp/nvflare/simulation/collab_<tracker>_<placement>`.
+
+- **TensorBoard** — Run the printed `tensorboard --logdir=...` command. Open
+  Scalars and select both client runs for `train/loss`. The server writes to
+  `server/simulate_job/tb_events/`.
+- **MLflow** — Run the printed `mlflow ui --backend-store-uri ...` command.
+  Open the job's experiment and compare the three runs. The simulator uses
+  `server/simulate_job/mlflow.db`.
+- **W&B** — The example uses offline mode. By default each receiver writes to
+  its own `wandb/` directory under the simulator workspace. Leave `WANDB_DIR`
+  unset to inspect the printed paths with the [offline reader](QA.md#offline-wb).
+
+At step 0 the two losses are **1 and 25**, and the mean is **13**. By step 5
+the mean is about **4.009**. The [manual checks](QA.md) list all 18 values.
+
+## Customize the Run
+
+| `--placement` | What the server records | What each client records locally |
+| --- | --- | --- |
+| `central` | Both losses and their mean | Nothing |
+| `server` | Only the mean | Nothing |
+| `clients` | Nothing | Its own loss |
+| `both` | Both losses and their mean | Its own loss |
+
+Try `python job.py --tracker mlflow --placement clients`. Each client gets its
+own database. Use `python job.py --help` for all options.
+
+## Export and Deploy
+
+Run `python job.py --export --export-dir ./fl_job` to inspect the generated
+apps before deployment. Match the two configured names to the actual sites
+before export. Each site must authorize bring-your-own-code (BYOC). Install
+the selected backend at each receiver and follow the [deployment guide](https://nvflare.readthedocs.io/en/main/real_world_fl.html)
+for an existing FLARE project. Keep credentials out of the exported job.
+
+## Next Steps
+
+Follow the [manual QA plan](QA.md) to verify where metrics go. Then add a
+`collab.log_scalar` call to a published method in your own workflow.

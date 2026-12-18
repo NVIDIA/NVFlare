@@ -15,7 +15,7 @@ from typing import Any, Dict, List
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.collab.api.app import App
-from nvflare.collab.api.constants import FL_CONTEXT_PROP
+from nvflare.collab.api.constants import EVENT_EMITTER_PROP, FL_CONTEXT_PROP
 
 
 class CollabAdaptor:
@@ -36,6 +36,8 @@ class CollabAdaptor:
         # recipe config. Add it after the site app is created so every Collab
         # function at this site can access it through the facade.
         app.set_prop(FL_CONTEXT_PROP, fl_ctx)
+        # The site's live controller or executor fires local analytics events.
+        app.set_prop(EVENT_EMITTER_PROP, self)
         engine = fl_ctx.get_engine()
         if self.collab_obj_ids:
             for cid in self.collab_obj_ids:

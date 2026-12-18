@@ -205,16 +205,23 @@ Shared helpers:
 
 Utility helpers:
 
-``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None)``
-   Add supported experiment tracking receivers such as TensorBoard, MLflow, or
-   Weights & Biases. With ``client_side=True``, ``clients`` limits which sites
-   receive the client-side receiver; call once per site with different
-   ``tracking_config`` values for per-site tracking destinations. For MLflow,
-   omitting ``tracking_config`` uses local storage and defaults the experiment
+``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None, *, forward_client_metrics=False)``
+   Add TensorBoard, MLflow or Weights & Biases receivers. Use ``client_side=True``
+   to record metrics locally and ``forward_client_metrics=True`` to send standard
+   client analytics events to subscribed server receivers. Forwarding requires
+   ``server_side=True``. Existing forwarding routes stay in place.
+
+   With per-site client apps, ``clients`` selects the sites where this call adds
+   local receivers, forwarding or both. For different local destinations, call
+   once per site with ``server_side=False`` and that site's ``tracking_config``.
+   See :ref:`experiment_tracking` for examples.
+
+   For MLflow, omitting ``tracking_config`` uses the site's configured study
+   backend or job-local SQLite and defaults the experiment
    name to ``<recipe-name>-experiment``. The run-name suffix defaults to
    ``<recipe-name>-Server`` for server-side tracking and
    ``<recipe-name>-Client`` for client-side tracking. Keep tracking credentials
-   in the executing site's environment or mounted secret files; never put them
+   in the executing site's environment or mounted secret files. Never put them
    in ``tracking_config``.
 
 ``add_cross_site_evaluation(recipe, submit_model_timeout=600, validation_timeout=6000, participating_clients=None)``

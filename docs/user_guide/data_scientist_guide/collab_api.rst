@@ -197,6 +197,25 @@ returns the site names supplied through per-site configuration. It does not
 infer clients from an execution environment; when no per-site configuration
 is set, provide ``num_clients`` or ``clients`` directly to ``SimEnv``.
 
+Track experiment metrics
+------------------------
+
+Inside a published method or the coordinator's ``@collab.main`` function, call
+``collab.log_scalar("train/loss", loss, step=round_number)``. Each site records
+its own value. Returning a loss to the coordinator is separate from logging it.
+
+To compare sites in TensorBoard, configure the recipe before execution or export.
+
+.. code-block:: python
+
+   from nvflare.recipe import add_experiment_tracking
+
+   add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
+
+This forwards all standard analytics events from the clients. See
+:ref:`experiment_tracking` for client-only tracking, site selection and a
+two-client example with TensorBoard, MLflow and W&B.
+
 Advanced Usage
 --------------
 

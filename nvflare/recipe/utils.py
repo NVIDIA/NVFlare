@@ -17,12 +17,15 @@ import importlib
 import json
 import os
 import warnings
+from importlib.util import find_spec
 from typing import Any, Dict, List, Optional
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.dxo import DataKind
 from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME, USER_SETTABLE_JOB_META_KEYS, JobMetaKey
-from nvflare.fuel.utils.import_utils import optional_import
+from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
+from nvflare.app_common.widgets.streaming import AnalyticsReceiver
+from nvflare.fuel.utils.class_utils import get_component_init_parameters
 from nvflare.fuel.utils.secret_utils import warn_on_potential_secrets, warn_on_unsupported_secret_refs
 from nvflare.job_config.api import FedJob, validate_target_name
 from nvflare.job_config.fed_job_config import FedJobConfig
@@ -346,6 +349,43 @@ def _has_cross_site_eval_workflow(job: FedJob) -> bool:
     return False
 
 
+def _forwards_analytics(component) -> bool:
+    return (
+        isinstance(component, ConvertToFedEvent)
+        and component.fed_event_prefix == FED_EVENT_PREFIX
+        and ANALYTIC_EVENT_TYPE in component.events_to_convert
+    )
+
+
+def _add_tracking_receiver(job: FedJob, target: str, receiver: AnalyticsReceiver) -> None:
+    # Compare the same constructor settings as job export, including defaults.
+    app = job._deploy_map.get(target)
+    if app and isinstance(receiver, AnalyticsReceiver):
+        fields = get_component_init_parameters(receiver).keys() - {"self", "events", "args", "kwargs"}
+        for existing in app.app_config.components.values():
+            if type(existing) is not type(receiver) or set(existing.events) != set(receiver.events):
+                continue
+            if all(getattr(existing, key) == getattr(receiver, key) for key in fields):
+                return
+    if target == SERVER_SITE_NAME:
+        job.to_server(receiver, "receiver")
+    else:
+        job.to(receiver, target, id="client_receiver")
+
+
+def _forward_client_metrics(job: FedJob, targets: List[str]) -> None:
+    # Some native jobs auto-install their converter when creating a client app.
+    # Reusing that object lets FedJob deduplicate it even on the first placement.
+    converter = getattr(job, "convert_to_fed_event", None)
+    if not _forwards_analytics(converter):
+        converter = ConvertToFedEvent([ANALYTIC_EVENT_TYPE])
+    for site in targets:
+        app = job._deploy_map.get(site)
+        if app and any(_forwards_analytics(c) for c in app.app_config.components.values()):
+            continue
+        job.to(converter, site, id="event_to_fed")
+
+
 def add_experiment_tracking(
     recipe: Recipe,
     tracking_type: str,
@@ -353,6 +393,8 @@ def add_experiment_tracking(
     client_side: bool = False,
     server_side: bool = True,
     clients: Optional[List[str]] = None,
+    *,
+    forward_client_metrics: bool = False,
 ):
     """Add experiment tracking to a recipe.
 
@@ -368,15 +410,21 @@ def add_experiment_tracking(
             authentication through the executing site's environment or a mounted secret
             instead.
         client_side: If True, add tracking to clients (each client tracks locally).
-        server_side: If True, add tracking to server (aggregates metrics from all clients). Default: True.
-        clients: Optional list of client names for client-side tracking. If None, the
-            client-side receiver is added to all clients. Only valid with client_side=True.
+        server_side: If True, install a server receiver. This alone does not enable forwarding.
+        clients: Sites on which to add local receivers and/or forwarding. Defaults to all.
+            Requires client_side=True or forward_client_metrics=True.
             To give sites different receiver configs (e.g. per-site experiment names), call this
             function once per site with that site's tracking_config and clients=[site].
             Targeting specific clients requires the recipe's client apps to be per-site
             (call set_per_site_config immediately after constructing a supported recipe), and
             each name must match an existing per-site client app; with the default
             all-clients topology or unknown site names, targeted placement raises ValueError.
+        forward_client_metrics: With server-side tracking, forward local analytics events
+            from the selected clients to all subscribed server receivers. This applies
+            to the standard analytics event type, regardless of tag. Existing routes
+            are preserved even when this flag is False or a site is omitted.
+            With client_side=True, the local receiver subscribes to local analytics
+            and any explicit events list configures the server receiver.
 
     Examples:
         # Server-side MLflow tracking with local storage and recipe-derived names
@@ -385,8 +433,8 @@ def add_experiment_tracking(
         # Client-side tracking only (each client tracks independently)
         add_experiment_tracking(recipe, "mlflow", client_side=True, server_side=False)
 
-        # Both server and client tracking
-        add_experiment_tracking(recipe, "mlflow", {...}, client_side=True, server_side=True)
+        # Compare client losses and the coordinator's metrics on the server
+        add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
 
         # Per-site client tracking configs (one call per site)
         add_experiment_tracking(
@@ -415,49 +463,61 @@ def add_experiment_tracking(
         recipe_name = getattr(recipe, "name", None) or getattr(recipe._job, "name", None) or "nvflare"
         kw_args.setdefault("experiment_name", f"{recipe_name}-experiment")
 
+    if not isinstance(forward_client_metrics, bool):
+        raise TypeError("forward_client_metrics must be a bool")
+    if forward_client_metrics and not server_side:
+        raise ValueError("forward_client_metrics requires server_side=True")
+
     if not server_side and not client_side:
         raise ValueError("At least one of server_side or client_side must be True")
 
     if clients is not None:
-        if not client_side:
-            raise ValueError("clients is only used for client-side tracking; set client_side=True")
+        if not (client_side or forward_client_metrics):
+            raise ValueError("clients requires client_side=True or forward_client_metrics=True")
         if not isinstance(clients, list) or not all(isinstance(c, str) for c in clients):
             raise TypeError(f"clients must be a list of str, got {clients!r}")
         if not clients:
             raise ValueError("clients must not be empty; omit it to add tracking to all clients")
 
-    _, flag = optional_import(TRACKING_REGISTRY[tracking_type]["package"])
-    if not flag:
-        raise ValueError(
-            f"{TRACKING_REGISTRY[tracking_type]['package']} is not installed. Please install it using `pip install {TRACKING_REGISTRY[tracking_type]['package']}`"
-        )
+    tracker = TRACKING_REGISTRY[tracking_type]
+    package = tracker["package"]
+    spec = find_spec(package)
+    # A local wandb/ output directory can look like an installed namespace package.
+    if spec is None or spec.origin is None:
+        raise ValueError(f"{package} is not installed. Install it using `pip install {package}`.")
+    module = importlib.import_module(tracker["receiver_module"])
+    receiver_class = getattr(module, tracker["receiver_class"])
 
-    module = importlib.import_module(TRACKING_REGISTRY[tracking_type]["receiver_module"])
-    receiver_class = getattr(module, TRACKING_REGISTRY[tracking_type]["receiver_class"])
-
-    # Add server-side tracking
-    if server_side:
-        server_config = copy.deepcopy(tracking_config)
-        if tracking_type == "mlflow":
-            server_config["kw_args"].setdefault("run_name", f"{recipe_name}-Server")
-        receiver = receiver_class(**server_config)
-        recipe._job.to_server(receiver, "receiver")
-
-    # Add client-side tracking
     if client_side:
-        # For client-side tracking, need to configure local events
-        # Deep copy to avoid shared mutable state (tracking_config may contain nested dicts)
-        client_config = copy.deepcopy(tracking_config)
+        client_config = copy.deepcopy(tracking_config) if server_side else tracking_config
         if tracking_type == "mlflow":
             client_config["kw_args"].setdefault("run_name", f"{recipe_name}-Client")
-        # Override events to track local analytics (not federated)
-        if "events" not in client_config:
+        # Outgoing federated events have no peer origin on the sending client.
+        if forward_client_metrics or "events" not in client_config:
             client_config["events"] = [ANALYTIC_EVENT_TYPE]
-
         client_receiver = receiver_class(**client_config)
-        # Route through the recipe placement layer so existing per-site client apps
-        # are preserved (to_clients would target ALL_SITES even when per-site apps exist).
-        recipe._add_to_client_apps(client_receiver, clients=clients, id="client_receiver")
+
+    if server_side:
+        server_config = tracking_config
+        if tracking_type == "mlflow":
+            server_config["kw_args"].setdefault("run_name", f"{recipe_name}-Server")
+        if recipe._track_server_metrics and tracking_type in ("mlflow", "wandb"):
+            server_config.setdefault("track_server", True)
+        events = server_config.get("events")
+        fed_event = FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE
+        if forward_client_metrics and events is not None and fed_event not in events:
+            raise ValueError(f"forward_client_metrics requires the server receiver to subscribe to {fed_event}")
+        receiver = receiver_class(**server_config)
+
+    # Validate the selection before adding any receiver or forwarding route.
+    targets = recipe._client_app_targets(clients) if client_side or forward_client_metrics else []
+    if server_side:
+        _add_tracking_receiver(recipe._job, SERVER_SITE_NAME, receiver)
+    if client_side:
+        for site in targets:
+            _add_tracking_receiver(recipe._job, site, client_receiver)
+    if forward_client_metrics:
+        _forward_client_metrics(recipe._job, targets)
 
 
 def _reject_disk_aggregation_evaluation(recipe: Recipe, helper_name: str) -> None:

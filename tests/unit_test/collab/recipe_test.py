@@ -13,16 +13,20 @@
 # limitations under the License.
 
 import importlib
+import json
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.collab import CollabRecipe, collab
 from nvflare.collab.api import ClientApp, ModuleWrapper, ServerApp
 from nvflare.collab.api.decorators import supports_context
+from nvflare.recipe import add_experiment_tracking
 
 
 @collab.main
@@ -66,6 +70,25 @@ def _make_module(name):
 def test_recipe_rejects_empty_job_name(job_name):
     with pytest.raises(ValueError, match="job_name must not be empty"):
         CollabRecipe(job_name=job_name)
+
+
+@pytest.mark.parametrize("per_site", [False, True])
+def test_client_defaults_update_prepared_executors_without_overwriting_site_values(per_site):
+    module = _make_module("late_defaults_module")
+    recipe = CollabRecipe(job_name="late_defaults", server=module, client=module)
+    if per_site:
+        recipe.set_per_site_config({"site-1": {"interval": 3}, "site-2": {"other": 1}})
+    recipe.set_client_prop("interval", 7)
+    recipe.add_client_config({"format_version": 2})
+    recipe.set_client_prop("interval", 0)
+    recipe.set_client_prop("enabled", True)
+    job = recipe.finalize()
+
+    expected = {"site-1": 3, "site-2": 0} if per_site else {"@ALL": 0}
+    for site, interval in expected.items():
+        props = job._deploy_map[site].app_config.executors[0].executor.props
+        assert props["enabled"] is True
+        assert props["interval"] == interval
 
 
 def test_recipe_uses_caller_module_for_missing_server_and_client():
@@ -203,6 +226,56 @@ def test_recipe_materializes_only_each_sites_config_into_targeted_executor_props
     assert site_2_executor.props == {"shared": "value", "learning_rate": 0.02}
     assert "__per_site_config__" not in site_1_executor.props
     assert "__per_site_config__" not in site_2_executor.props
+
+
+class _TrackingApp:
+    @collab.main
+    def run(self):
+        pass
+
+    @collab.publish
+    def train(self):
+        pass
+
+
+@pytest.mark.parametrize("tracking_first", [False, True])
+@pytest.mark.parametrize(
+    "tracker,receiver",
+    [("tensorboard", "TBAnalyticsReceiver"), ("mlflow", "MLflowReceiver"), ("wandb", "WandBReceiver")],
+)
+def test_tracking_export_preserves_properties_and_places_each_component_once(
+    tracker, receiver, tracking_first, tmp_path
+):
+    if find_spec(tracker) is None:
+        pytest.skip(f"{tracker} not installed")
+    config = {
+        "mlflow": {"buffer_flush_time": 3},
+        "wandb": {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}},
+    }.get(tracker)
+    recipe = CollabRecipe("tracking", server=_TrackingApp(), client=_TrackingApp())
+    recipe.set_per_site_config({"site-1": {"rate": 0.1}, "site-2": {}})
+    if not tracking_first:
+        recipe.set_client_prop("rate", 0.2)
+    for clients in (["site-1"], None):
+        add_experiment_tracking(recipe, tracker, config, clients=clients, client_side=True, forward_client_metrics=True)
+    if tracking_first:
+        recipe.set_client_prop("rate", 0.2)
+    recipe.export(str(tmp_path))
+
+    root = tmp_path / "tracking"
+    server = json.loads((root / "app_server/config/config_fed_server.json").read_text())
+    receivers = [c for c in server["components"] if c["path"].endswith(f".{receiver}")]
+    assert len(receivers) == 1
+    if tracker != "tensorboard":
+        assert receivers[0]["args"]["track_server"] is True
+    if tracker == "mlflow":
+        assert receivers[0]["args"]["buffer_flush_time"] == 3
+    assert set(receivers[0]["args"]["events"]) == {ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"}
+    for site, rate in (("site-1", 0.1), ("site-2", 0.2)):
+        client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
+        assert client["executors"][0]["executor"]["args"]["props"] == {"rate": rate}
+        components = [c["path"].split(".")[-1] for c in client["components"]]
+        assert components.count(receiver) == components.count("ConvertToFedEvent") == 1
 
 
 def test_exported_module_package_imports_in_clean_process(tmp_path, monkeypatch):
