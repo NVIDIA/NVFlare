@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Lock, current_thread
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 from nvflare.apis.client import Client
@@ -35,15 +37,16 @@ from nvflare.app_common.workflows.fedavg import FedAvg
 from tests.timing_utils import isolate_time
 
 
-def deliver(controller, task, params, name="site"):
+def deliver(controller, task, params, name="site", metrics=None):
     client_task = ClientTask(Client(name, "test-token"), task)
     task.before_task_sent_cb(client_task, controller.fl_ctx)
-    client_task.result = FLModelUtils.to_shareable(FLModel(params=params, metrics={"loss": 1.0}))
+    metrics = {"loss": 1.0} if metrics is None else metrics
+    client_task.result = FLModelUtils.to_shareable(FLModel(params=params, metrics=metrics))
     task.result_received_cb(client_task, controller.fl_ctx)
     return controller.fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED)
 
 
-def prepare_controller(monkeypatch, model, rounds=1, custom=False):
+def prepare_controller(monkeypatch, model, rounds=1, custom=False, **fedavg_kwargs):
     aggregator = None
     if custom:
         helper = WeightedAggregationHelper()
@@ -51,7 +54,7 @@ def prepare_controller(monkeypatch, model, rounds=1, custom=False):
         aggregator.reset_stats.side_effect = helper.reset_stats
         aggregator.accept_model.side_effect = lambda result: helper.add(result.params, 1.0, "site", 0)
         aggregator.aggregate_model.side_effect = lambda: FLModel(params=helper.get_result())
-    controller = FedAvg(num_clients=2, num_rounds=rounds, model=model, aggregator=aggregator)
+    controller = FedAvg(num_clients=2, num_rounds=rounds, model=model, aggregator=aggregator, **fedavg_kwargs)
     controller.fl_ctx = FLContext()
     controller.abort_signal = Signal()
     monkeypatch.setattr(controller, "sample_clients", lambda _: ["good", "bad"])
@@ -251,6 +254,129 @@ def test_custom_callback_failure_through_communicator_prevents_publication(monke
     controller.aggregator.aggregate_model.assert_not_called()
     update.assert_not_called()
     save.assert_not_called()
+
+
+def run_metric_rounds(monkeypatch, round_metrics, rounds=5, patience=2, **fedavg_kwargs):
+    """Run FedAvg's built-in aggregation and controller loop; round_metrics(i) gives (good, bad) client metrics.
+
+    Returns the rounds played, the saved accuracies and every warning message.
+    """
+    controller = prepare_controller(
+        monkeypatch,
+        FLModel(params={"a": 0.0}),
+        rounds=rounds,
+        stop_cond="accuracy >= 0.99",
+        patience=patience,
+        **fedavg_kwargs,
+    )
+    saved, played = [], []
+    monkeypatch.setattr(controller, "save_model", lambda model: saved.append(model.metrics["accuracy"]))
+    warning = Mock()
+    monkeypatch.setattr(controller, "warning", warning)
+
+    def broadcast(task, **kwargs):
+        good, bad = round_metrics(len(played))
+        played.append(controller.current_round)
+        assert deliver(controller, task, {"a": 1.0}, "good", good) is True
+        assert deliver(controller, task, {"a": 1.0}, "bad", bad) is True
+
+    monkeypatch.setattr(controller, "broadcast", broadcast)
+    controller.run()
+    return played, saved, [c.args[0] for c in warning.call_args_list]
+
+
+def no_checkpoint_warnings(warnings):
+    return [w for w in warnings if "produced no checkpoint" in w]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [
+        pytest.param(({"accuracy": math.nan}, {"accuracy": math.nan}), id="nan-only-metric"),
+        pytest.param(
+            ({"accuracy": math.nan, "loss": 1.0}, {"accuracy": -math.inf, "loss": 2.0}), id="with-finite-loss"
+        ),
+        pytest.param(({"accuracy": math.nan, "loss": 1.0}, {"loss": 2.0}), id="mixed-nan-and-omitted"),
+        pytest.param(({"accuracy": np.array([np.inf])}, {"accuracy": np.array([np.inf])}), id="single-element-arrays"),
+    ],
+)
+def test_rounds_with_only_non_finite_target_count_toward_patience(monkeypatch, later):
+    """After a finite best, rounds where every reported target value is non-finite exhaust patience."""
+    played, saved, warnings = run_metric_rounds(
+        monkeypatch, lambda i: ({"accuracy": 0.5}, {"accuracy": 0.5}) if i == 0 else later
+    )
+    assert played == [0, 1, 2]  # one finite best round, then patience=2 non-finite rounds
+    assert saved == [0.5]
+    assert no_checkpoint_warnings(warnings) == []
+
+
+def test_rounds_without_target_do_not_count_toward_patience(monkeypatch):
+    """A target genuinely omitted by every client keeps the existing behavior: the run reaches num_rounds."""
+    played, saved, _ = run_metric_rounds(
+        monkeypatch, lambda i: ({"accuracy": 0.5}, {"accuracy": 0.5}) if i == 0 else ({"loss": 1.0}, {"loss": 2.0})
+    )
+    assert played == [0, 1, 2, 3, 4]
+    assert saved == [0.5]
+
+
+def test_non_finite_target_round_does_not_carry_into_later_rounds(monkeypatch):
+    """Only the NaN round counts toward patience=2; later rounds omitting the target do not inherit its keys."""
+    by_round = [{"accuracy": 0.5}, {"accuracy": math.nan}, {"loss": 1.0}, {"loss": 1.0}, {"accuracy": 0.98}]
+    played, saved, _ = run_metric_rounds(monkeypatch, lambda i: (by_round[i], by_round[i]))
+    assert played == [0, 1, 2, 3, 4]
+    assert saved == [0.5, 0.98]
+
+
+@pytest.mark.parametrize(
+    "metrics",
+    [
+        pytest.param({"accuracy": math.nan, "loss": 1.0}, id="never-finite"),
+        pytest.param({"loss": 1.0}, id="never-reported"),
+    ],
+)
+def test_no_checkpoint_reported_when_target_never_finite(monkeypatch, metrics):
+    played, saved, warnings = run_metric_rounds(monkeypatch, lambda i: (metrics, metrics), rounds=2, patience=None)
+    assert played == [0, 1]
+    assert saved == []
+    assert len(no_checkpoint_warnings(warnings)) == 1
+
+
+@pytest.mark.parametrize(
+    "good_round_1, bad_round_1, played_rounds, saved_accuracies",
+    [
+        # Reviewer scenario: only the zero-weight client reports the target, as NaN; the round must not count.
+        pytest.param({"loss": 1.0}, {"accuracy": math.nan, "loss": 1.0}, [0, 1, 2], [0.5, 0.98], id="muted-nan"),
+        pytest.param({"loss": 1.0}, {"loss": 1.0}, [0, 1, 2], [0.5, 0.98], id="muted-omits"),
+        # Control: a positive-weight NaN target still counts toward patience=1 and stops before round 2.
+        pytest.param({"accuracy": math.nan, "loss": 1.0}, {"loss": 1.0}, [0, 1], [0.5], id="positive-nan"),
+        pytest.param(
+            {"accuracy": math.nan, "loss": 1.0}, {"accuracy": math.nan, "loss": 1.0}, [0, 1], [0.5], id="both-nan"
+        ),
+    ],
+)
+def test_zero_weight_client_non_finite_target_does_not_count_toward_patience(
+    monkeypatch, good_round_1, bad_round_1, played_rounds, saved_accuracies
+):
+    """aggregation_weights={"bad": 0.0}, patience=1: only positive-weight clients drive patience and selection."""
+
+    def round_metrics(i):
+        if i == 1:
+            return good_round_1, bad_round_1
+        # The zero-weight client's finite accuracy never changes the aggregated value.
+        return {"accuracy": (0.5, None, 0.98)[i], "loss": 1.0}, {"accuracy": 0.25, "loss": 1.0}
+
+    played, saved, warnings = run_metric_rounds(
+        monkeypatch, round_metrics, rounds=3, patience=1, aggregation_weights={"bad": 0.0}
+    )
+    assert played == played_rounds
+    assert saved == saved_accuracies
+    # The per-client warning still fires for every client that sent a non-finite value, whatever its weight.
+    expected = [
+        f"Skipping non-finite value of metric 'accuracy' from client '{name}'."
+        for name, metrics in (("good", good_round_1), ("bad", bad_round_1))
+        if "accuracy" in metrics
+    ]
+    assert [w for w in warnings if w.startswith("Skipping non-finite")] == expected
 
 
 @pytest.fixture(autouse=True)
