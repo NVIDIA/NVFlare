@@ -34,6 +34,7 @@ from nvflare.apis.workspace import Workspace
 from nvflare.app_common.logging.constants import LIVE_LOG_TOPIC, Channels
 from nvflare.app_common.logging.job_log_receiver import JobLogReceiver
 from nvflare.app_common.streamers.log_streamer import KEY_FILE_NAME
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.private.fed.server.job_runner import JobRunner
 
 
@@ -68,6 +69,12 @@ def test_job_log_receiver_uses_trusted_peer_identity_for_storage(tmp_path, file_
     fl_ctx.put(key=ReservedKey.RUN_NUM, value="server_job", private=True, sticky=False)
     fl_ctx.put(key=ReservedKey.ENGINE, value=engine, private=True, sticky=False)
     fl_ctx.put(key=FLContextKey.CLIENT_NAME, value="trusted_client", private=True, sticky=False)
+    fl_ctx.set_prop(
+        InternalFLContextKey.AUX_MESSAGE_ORIGIN,
+        f"{peer_ctx.get_identity_name()}.{peer_ctx.get_job_id()}",
+        private=True,
+        sticky=False,
+    )
     fl_ctx.set_peer_context(peer_ctx)
 
     stream_ctx = {
@@ -114,6 +121,12 @@ def _make_recv_fl_ctx(client_name="trusted_client", site_allows: bool = True):
     fl_ctx.put(key=ReservedKey.IDENTITY_NAME, value="server", private=True, sticky=False)
     fl_ctx.put(key=ReservedKey.ENGINE, value=engine, private=True, sticky=False)
     fl_ctx.put(key=FLContextKey.CLIENT_NAME, value=client_name, private=True, sticky=False)
+    fl_ctx.set_prop(
+        InternalFLContextKey.AUX_MESSAGE_ORIGIN,
+        f"{peer_ctx.get_identity_name()}.{peer_ctx.get_job_id()}",
+        private=True,
+        sticky=False,
+    )
     fl_ctx.set_peer_context(peer_ctx)
     return fl_ctx
 
@@ -274,7 +287,9 @@ def test_receiver_rejects_invalid_path_components(tmp_path, component, value):
     if component == "job":
         fl_ctx.get_peer_context().put(ReservedKey.RUN_NUM, value, private=True, sticky=False)
     stream = {KEY_FILE_NAME: value if component == "file" else "log.txt"}
-    with pytest.raises(ValueError, match="Invalid client log path component"):
+    # Invalid job claims fail the trusted-origin check before path handling.
+    expected = "Log stream job" if component == "job" else "Invalid client log path component"
+    with pytest.raises(ValueError, match=expected):
         JobLogReceiver(dest_dir=str(tmp_path))._on_chunk_received(b"overwrite", stream, fl_ctx)
     assert list(tmp_path.iterdir()) == []
 

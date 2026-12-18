@@ -56,7 +56,13 @@ from nvflare.fuel.f3.cellnet.identity import ADMIN_LISTENER_KEY
 from nvflare.fuel.f3.cellnet.net_agent import NetAgent
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
-from nvflare.fuel.f3.streaming.stream_const import STREAM_ACK_TOPIC, STREAM_CHANNEL, STREAM_DATA_TOPIC, StreamHeaderKey
+from nvflare.fuel.f3.streaming.stream_const import (
+    STREAM_ACK_TOPIC,
+    STREAM_CHANNEL,
+    STREAM_DATA_TOPIC,
+    STREAM_ERROR_TOPIC,
+    StreamHeaderKey,
+)
 from nvflare.fuel.sec.admin_cert import admin_cert_expiry
 from nvflare.fuel.sec.authn import add_authentication_headers, is_message_origin_trusted, strip_authentication_headers
 from nvflare.fuel.utils.admin_name_utils import is_valid_admin_client_name
@@ -82,6 +88,7 @@ from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
 from nvflare.private.fed.server.server_runner import ServerRunner
 from nvflare.private.fed.utils.identity_utils import TokenVerifier
 from nvflare.private.fed.utils.job_cert_utils import workspace_transfer_cell_name
+from nvflare.private.stream_runner import TOPIC_STREAM_ABORT, TOPIC_STREAM_REQUEST
 from nvflare.security.logging import secure_format_exception
 from nvflare.widgets.fed_event import ServerFedEventRunner
 
@@ -595,6 +602,10 @@ class FederatedServer(BaseServer):
         def resolve_origin(name, token):
             nonlocal recovery_heartbeat, registered_relay, pending_shutdown_reply
             result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
+            if not result:
+                result = self._resolve_job_client_fqcn_for_auth(name, token, origin)
+                if result and not self._job_token_allows_message(message, result):
+                    return MISSING_CLIENT_FQCN
             if result and admin_origin and not admin_token:
                 registry = getattr(self, "_non_regular_auth_clients", None)
                 registered_relay = registry is not None and registry.resolve(name, token, peer=peer) == result
@@ -703,6 +714,66 @@ class FederatedServer(BaseServer):
             return f"{FQCN.ROOT_SERVER}.{token}"
         return MISSING_CLIENT_FQCN
 
+    def _resolve_job_client_fqcn_for_auth(self, client_name: str, token: str, origin: str):
+        """Bind a surviving CJ's token to its original, still-tracked job only."""
+        if not isinstance(origin, str) or FQCN.SEPARATOR not in origin:
+            return MISSING_CLIENT_FQCN
+        engine = getattr(self, "engine", None)
+        if engine is None:
+            return MISSING_CLIENT_FQCN
+        job_id = origin.rsplit(FQCN.SEPARATOR, 1)[-1]
+        with engine.lock:
+            info = engine.run_processes.get(job_id)
+            participants = info.get(RunProcessKey.PARTICIPANTS, {}) if info else {}
+            client = participants.get(token)
+            if not client or client.name != client_name or not client.get_fqcn():
+                return MISSING_CLIENT_FQCN
+            job_fqcn = f"{client.get_fqcn()}.{job_id}"
+            if origin != job_fqcn or self.client_manager.is_client_disabled(client_name):
+                return MISSING_CLIENT_FQCN
+            return job_fqcn
+
+    def _job_token_allows_message(self, message: Message, job_origin: str) -> bool:
+        """Keep superseded credentials within one job and its parent recovery/log paths."""
+        channel = message.get_header(MessageHeaderKey.CHANNEL)
+        topic = message.get_header(MessageHeaderKey.TOPIC)
+        if channel == STREAM_CHANNEL and topic == STREAM_DATA_TOPIC:
+            channel = message.get_header(StreamHeaderKey.CHANNEL)
+            topic = message.get_header(StreamHeaderKey.TOPIC)
+        # Bulk dispatch restores inner channels without rerunning this filter.
+        # Site lifecycle operations must never promote a job-only credential.
+        if channel in (CellChannel.CELLNET, CellChannel.SERVER_MAIN):
+            return False
+        job_id = job_origin.rsplit(FQCN.SEPARATOR, 1)[-1]
+        destination = message.get_header(MessageHeaderKey.DESTINATION)
+        server_job = f"{FQCN.ROOT_SERVER}.{job_id}"
+        if isinstance(destination, str) and (destination == server_job or FQCN.is_ancestor(server_job, destination)):
+            return True
+        if destination != FQCN.ROOT_SERVER:
+            # Peer-to-peer algorithms route through the server too. Trust only
+            # destinations derived from this job's server-owned participants.
+            if not isinstance(destination, str):
+                return False
+            with self.engine.lock:
+                info = self.engine.run_processes.get(job_id)
+                participants = info.get(RunProcessKey.PARTICIPANTS, {}) if info else {}
+                for client in participants.values():
+                    fqcn = client.get_fqcn()
+                    if fqcn:
+                        peer_job = f"{fqcn}.{job_id}"
+                        if destination == peer_job or FQCN.is_ancestor(peer_job, destination):
+                            return True
+            return False
+        if channel == STREAM_CHANNEL and topic in (STREAM_ACK_TOPIC, STREAM_ERROR_TOPIC):
+            return True
+        if channel == CellChannel.AUX_COMMUNICATION:
+            return topic in (TOPIC_STREAM_REQUEST, TOPIC_STREAM_ABORT)
+        return (
+            channel == CellChannel.SERVER_PARENT_LISTENER
+            and topic == ServerCommandNames.GET_CLIENTS
+            and message.get_header(CellMessageHeaderKeys.JOB_ID) == job_id
+        )
+
     def sign_auth_token(self, client_name: str, token: str):
         id_asserter = self._get_id_asserter()
         if not id_asserter:
@@ -749,7 +820,16 @@ class FederatedServer(BaseServer):
                     request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
                     request.get_header(CellMessageHeaderKeys.TOKEN),
                 )
-                if not client_fqcn or origin != f"{client_fqcn}.{job_id}":
+                if (not client_fqcn or origin != f"{client_fqcn}.{job_id}") and (
+                    not isinstance(origin, str)
+                    or not origin.endswith(f".{job_id}")
+                    or origin
+                    != self._resolve_job_client_fqcn_for_auth(
+                        request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
+                        request.get_header(CellMessageHeaderKeys.TOKEN),
+                        origin,
+                    )
+                ):
                     return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED)
 
             if job_id in self.engine.run_processes:

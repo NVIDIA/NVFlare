@@ -36,6 +36,7 @@ from nvflare.app_common.logging.constants import (
 from nvflare.app_common.logging.log_staging import ClientLogStaging, lock_file, private_directory
 from nvflare.app_common.streamers.log_streamer import LogStreamer
 from nvflare.fuel.utils.app_config_utils import get_positive_float_var
+from nvflare.private.defs import InternalFLContextKey
 from nvflare.widgets.widget import Widget
 
 # Cap on the number of (client, job_id) pairs we remember for "log once"
@@ -213,7 +214,19 @@ class JobLogReceiver(Widget):
         client = fl_ctx.get_prop(FLContextKey.CLIENT_NAME)
         if peer_ctx is None or not isinstance(client, str) or peer_ctx.get_identity_name() != client:
             raise ValueError("Log stream identity does not match the authenticated sender")
-        return client, peer_ctx.get_job_id()
+        job_id = peer_ctx.get_job_id()
+        origin = fl_ctx.get_prop(InternalFLContextKey.AUX_MESSAGE_ORIGIN)
+        if not isinstance(origin, str) or not origin:
+            raise ValueError("Log stream job does not match the authenticated origin")
+        if not origin.rpartition(".")[0] or origin.rpartition(".")[2] != job_id:
+            # The active client parent also uploads completed error logs. Its
+            # server-owned site origin may represent multiple jobs; a CJ's may not.
+            engine = fl_ctx.get_engine()
+            getter = getattr(engine, "get_client_from_name", None)
+            registered = getter(client) if callable(getter) else None
+            if registered is None or origin != registered.get_fqcn():
+                raise ValueError("Log stream job does not match the authenticated origin")
+        return client, job_id
 
     def _is_site_allowed_to_stream(self, client_name: str, fl_ctx: FLContext) -> bool:
         """Look up the registered Client and check its site_config (forwarded
