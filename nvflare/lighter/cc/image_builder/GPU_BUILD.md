@@ -6,9 +6,26 @@ image from [BUILD_GUIDE.md](BUILD_GUIDE.md). No NVIDIA repository or library nee
 to be preinstalled in that image. Keep the resulting public inputs and build
 record with the reviewed profile.
 
+## GPU attestation prerequisites
+
+The Ubuntu package example below uses NVIDIA driver `580.196.07`. NRAS
+requires claims version 4.0 or later for evidence from this driver. The
+currently pinned Trustee v0.22.0 requests claims version 3.0, which NRAS
+rejects with error `4024`. Use these pins for build validation. GPU
+acceptance requires a reviewed Trustee revision that requests the newer
+claims version.
+
+Before acceptance, verify that NVIDIA publishes a Driver RIM for the exact GPU
+architecture and driver version, and a VBIOS RIM for the installed firmware.
+For example, `NV_GPU_DRIVER_GH100_580.196.07` covers GH100. A GB202 deployment
+requires a GB202 Driver RIM for its driver. [NVIDIA RIM index](https://rim.attestation.nvidia.com/v1/rim/ids)
+
 ## Authenticated package sources
 
-The Ubuntu repositories supply the guest kernel and NVIDIA driver packages.
+The Ubuntu `resolute-updates` and `resolute-security` pockets both supply the
+matching guest kernel and NVIDIA driver packages. For the complete example
+profile, enable `main`, `restricted`, and `universe` for `resolute`,
+`resolute-updates`, and `resolute-security` in the guest build environment.
 NVIDIA Container Toolkit requires its own repository, described in
 [NVIDIA's installation guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 Fetch the public signing key and verify the reviewed keyring bytes before use:
@@ -27,9 +44,12 @@ The primary key fingerprint is
 `C95B321B61E88C1809C4F759DDCAE044F796ECB0`. A rotated key requires a reviewed
 profile update; do not replace the digest automatically when verification fails.
 Set these fields in a copy of `config/cvm_profile.yml`. Update the existing
-`platforms` entries shown below; do not add a second `platforms` mapping:
+`platforms` entries in place. In `required_system_packages`, replace the two
+existing kernel pins with `linux-image-7.0.0-44-generic=7.0.0-44.44` and
+`linux-modules-7.0.0-44-generic=7.0.0-44.44`, keeping the other entries.
 
 ```yaml
+kernel_version: 7.0.0-44-generic
 gpu: nvidia_cc
 gpu_count: 1
 gpu_policy: gpu_policy.json
@@ -50,12 +70,12 @@ gpu_apt_repositories:
     keyring: ../inputs/nvidia_container.gpg
     keyring_sha256: 425822bb25bfa7f5ce96e598a7bbd27db128649e4113017b3ff765b98b43b166
 gpu_packages:
-  - linux-modules-nvidia-580-open-7.0.0-31-generic=7.0.0-31.31+1
-  - nvidia-kernel-common-580=580.178.04-0ubuntu0.26.04.1
-  - libnvidia-compute-580=580.178.04-0ubuntu0.26.04.1
-  - nvidia-compute-utils-580=580.178.04-0ubuntu0.26.04.1
-  - nvidia-utils-580=580.178.04-0ubuntu0.26.04.1
-  - libnvidia-cfg1-580=580.178.04-0ubuntu0.26.04.1
+  - linux-modules-nvidia-580-open-7.0.0-44-generic=7.0.0-44.44+1
+  - nvidia-kernel-common-580=580.196.07-0ubuntu0.26.04.1
+  - libnvidia-compute-580=580.196.07-0ubuntu0.26.04.1
+  - nvidia-compute-utils-580=580.196.07-0ubuntu0.26.04.1
+  - nvidia-utils-580=580.196.07-0ubuntu0.26.04.1
+  - libnvidia-cfg1-580=580.196.07-0ubuntu0.26.04.1
   - libnvidia-container1=1.20.0-1
   - libnvidia-container-tools=1.20.0-1
   - nvidia-container-toolkit-base=1.20.0-1
