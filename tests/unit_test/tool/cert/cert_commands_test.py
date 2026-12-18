@@ -4093,6 +4093,7 @@ class TestDistributedJobCa:
         assert _public_key_der(csr.public_key()) == _public_key_der(load_private_key_file(str(job_ca_key)).public_key())
         with zipfile.ZipFile(request_dir / f"{self.SERVER}.request.zip") as zf:
             assert set(zf.namelist()) == {"request.json", "site.yaml", f"{self.SERVER}.csr", "job_ca.csr"}
+            assert json.loads(zf.read("request.json"))["job_ca_csr_sha256"] == _sha256_bytes(zf.read("job_ca.csr"))
 
     def test_client_request_has_no_job_ca(self, tmp_path):
         request_dir = self._request(tmp_path, "site-3", "client")
@@ -4115,6 +4116,7 @@ class TestDistributedJobCa:
             assert "job_ca.crt" in zf.namelist()
             signed_hashes = json.loads(zf.read("signed.json"))["hashes"]
             assert signed_hashes["job_ca_certificate_sha256"] == _sha256_bytes(zf.read("job_ca.crt"))
+            assert signed_hashes["job_ca_csr_sha256"] == _sha256_file(request_dir / "job_ca.csr")
             (startup_dir / "job_ca.crt").write_bytes(zf.read("job_ca.crt"))
             (startup_dir / "rootCA.pem").write_bytes(zf.read("rootCA.pem"))
             server_cert = x509.load_pem_x509_certificate(zf.read(f"{self.SERVER}.crt"), default_backend())
@@ -4137,16 +4139,41 @@ class TestDistributedJobCa:
         assert "request zip must contain only" in capsys.readouterr().err
         assert not (client_dir / "site-3.signed.zip").exists()
 
-    def test_approve_server_request_without_job_ca_csr(self, tmp_path):
+    def test_approve_older_server_request_without_job_ca(self, tmp_path):
         request_dir = self._request(tmp_path, self.SERVER, "server")
-        _rewrite_zip(request_dir / f"{self.SERVER}.request.zip", drop=("job_ca.csr",))
+        request_zip = request_dir / f"{self.SERVER}.request.zip"
+        with zipfile.ZipFile(request_zip) as zf:
+            request_meta = json.loads(zf.read("request.json"))
+        del request_meta["job_ca_csr_sha256"]
+        _rewrite_zip(request_zip, drop=("job_ca.csr",), add={"request.json": json.dumps(request_meta)})
 
         rc, signed_zip = self._approve(request_dir, self.SERVER)
 
         assert rc == 0
         with zipfile.ZipFile(signed_zip) as zf:
             assert "job_ca.crt" not in zf.namelist()
-            assert "job_ca_certificate_sha256" not in json.loads(zf.read("signed.json"))["hashes"]
+            signed_hashes = json.loads(zf.read("signed.json"))["hashes"]
+        assert not {"job_ca_csr_sha256", "job_ca_certificate_sha256"} & set(signed_hashes)
+
+    def _assert_approve_rejects_job_ca_binding(self, request_dir, capsys):
+        with pytest.raises(SystemExit):
+            self._approve(request_dir, self.SERVER)
+
+        assert "job_ca_csr_sha256 does not match job_ca.csr" in capsys.readouterr().err
+        assert not (request_dir / f"{self.SERVER}.signed.zip").exists()
+
+    def test_approve_rejects_server_request_with_job_ca_csr_removed(self, tmp_path, capsys):
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+        _rewrite_zip(request_dir / f"{self.SERVER}.request.zip", drop=("job_ca.csr",))
+
+        self._assert_approve_rejects_job_ca_binding(request_dir, capsys)
+
+    def test_approve_rejects_server_request_with_job_ca_csr_replaced(self, tmp_path, capsys):
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+        _, other_csr = _generate_csr(f"job_ca.{self.PROJECT}")
+        _rewrite_zip(request_dir / f"{self.SERVER}.request.zip", add={"job_ca.csr": other_csr})
+
+        self._assert_approve_rejects_job_ca_binding(request_dir, capsys)
 
     @pytest.mark.parametrize("name", ["job_ca", "JOB_CA"])
     def test_request_rejects_reserved_job_ca_name(self, tmp_path, capsys, name):

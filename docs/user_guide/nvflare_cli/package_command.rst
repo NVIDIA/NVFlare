@@ -66,6 +66,8 @@ The command validates that:
   endpoint, scheme, connection security, or ``ca_info`` fields are trusted;
 - the signed zip does not contain private keys;
 - the local private key matches the signed certificate;
+- the job CA request recorded in the local ``request.json`` is the one the
+  signed zip approves (both absent for a request made before job CA support);
 - for a server signed zip whose ``signed.json`` records a job CA,
   ``job_ca.crt`` is present with the recorded hash, the local ``job_ca.key``
   matches it and it chains to ``rootCA.pem``; both are installed in the server

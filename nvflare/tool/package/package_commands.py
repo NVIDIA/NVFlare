@@ -50,6 +50,7 @@ from nvflare.tool.cert.cert_constants import (
     CA_INFO_FIELD,
     DEFAULT_PROVISION_VERSION,
     JOB_CA_CERT_HASH_FIELD,
+    JOB_CA_CSR_HASH_FIELD,
     KIT_TYPE_TO_ROLE,
     PROVISION_VERSION_FIELD,
     ROOTCA_FINGERPRINT_FIELD,
@@ -1548,8 +1549,12 @@ def _load_signed_zip(input_path: str):
                     exit_code=4,
                 )
                 return signed_meta, site_meta, cert_name, file_contents
-            has_job_ca = ProvFileName.JOB_CA_CERT in names
-            cert_names = sorted(n for n in names if n.endswith(".crt") and n != ProvFileName.JOB_CA_CERT)
+            cert_names = sorted(n for n in names if n.endswith(".crt"))
+            # job_ca.crt is the job CA only beside a participant certificate; alone it is the
+            # certificate of a participant approved under that name before it was reserved
+            has_job_ca = len(cert_names) == 2 and ProvFileName.JOB_CA_CERT in cert_names
+            if has_job_ca:
+                cert_names.remove(ProvFileName.JOB_CA_CERT)
             if len(cert_names) != 1:
                 output_error_message(
                     "INVALID_SIGNED_ZIP",
@@ -2141,6 +2146,12 @@ def _validate_local_request_metadata(request_meta: dict, signed_meta: dict) -> b
     signed_csr_hash = _expected_hash(signed_meta, "csr")
     if signed_csr_hash and _normalize_hash(request_meta["csr_sha256"]) != signed_csr_hash:
         _request_metadata_mismatch("csr_sha256 differs")
+        return False
+
+    # the approval must answer the job CA request this server made: the same one, or none if it made none
+    requested_job_ca = _normalize_hash(request_meta.get(JOB_CA_CSR_HASH_FIELD) or "")
+    if requested_job_ca != _expected_hash(signed_meta, JOB_CA_CSR_HASH_FIELD):
+        _request_metadata_mismatch(f"{JOB_CA_CSR_HASH_FIELD} differs")
         return False
     return True
 

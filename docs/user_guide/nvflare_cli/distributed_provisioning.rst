@@ -60,10 +60,26 @@ startup kit.
    ``nvflare cert approve`` signs it with the root CA, and ``nvflare package``
    installs ``job_ca.crt`` and ``job_ca.key`` in the server startup kit. The
    exchange stays one request zip and one signed zip. The server admin and the
-   Project Admin both need a release with job CA support. A server kit packaged
-   by an earlier release has no job CA: run ``nvflare cert request --force``
-   for the server again, then approve and package, to run jobs in secure mode.
-   The participant name ``job_ca`` is reserved.
+   Project Admin both need a release with job CA support. The participant name
+   ``job_ca`` is reserved.
+
+   A server kit packaged by an earlier release has no job CA. To add it, repeat
+   the three steps for the server with ``--force`` at each one, because the
+   earlier request, signed zip and kit are still in place:
+
+   .. code-block:: shell
+
+      # server admin
+      nvflare cert request --participant server.yaml --force
+      # Project Admin
+      nvflare cert approve <server>/<server>.request.zip --ca-dir ./ca --profile project_profile.yaml --force
+      # server admin
+      nvflare package <server>/<server>.signed.zip --fingerprint <rootca_fingerprint_sha256> --force
+
+   ``cert request --force`` moves the previous server key and CSR to
+   ``<server>/.bak/`` and issues a new server key, so the server certificate is
+   re-issued under the same root CA. Client and admin kits stay as they are.
+   Redeploy the new server kit.
 
 *******************************************
 Before You Start: Record Connection Details
@@ -589,6 +605,12 @@ For a server, the request folder also holds ``job_ca.key`` (stays local) and
 ``job_ca.csr``, the request zip also carries ``job_ca.csr``, and the signed zip
 also carries ``job_ca.crt``. The Project Admin sets the job CA subject and
 profile; only the public key is taken from the CSR.
+
+``request.json`` records the hash of ``job_ca.csr``. ``nvflare cert approve``
+refuses a server request whose job CA CSR is missing or differs from that hash,
+and copies the hash into ``signed.json``. ``nvflare package`` compares it with
+the local ``request.json``, so a server that requested a job CA only accepts an
+approval for that same request.
 
 The request zip and signed zip must not contain ``*.key`` files. The signed zip
 is not a startup kit; it is the approval response used by ``nvflare package``.

@@ -55,6 +55,7 @@ from nvflare.tool.cert.cert_constants import (
     DEFAULT_PROVISION_VERSION,
     JOB_CA_CERT_HASH_FIELD,
     JOB_CA_CSR_FILE,
+    JOB_CA_CSR_HASH_FIELD,
     JOB_CA_FILE_STEM,
     PROVISION_VERSION_FIELD,
     ROOTCA_FINGERPRINT_FIELD,
@@ -1495,6 +1496,27 @@ def sign_csr_files(
     }
 
 
+def _job_ca_csr_to_sign(request_meta: dict, request_dir: str):
+    """The job CA CSR a server request names by hash: its path, "" when the request has none, None when they disagree.
+
+    The CSR and its hash in the request metadata come together or not at all, so a request whose
+    job CA CSR was removed or replaced is refused instead of approved without (or with another) job CA.
+    """
+    csr_path = os.path.join(request_dir, JOB_CA_CSR_FILE)
+    has_csr = request_meta["cert_type"] == "server" and os.path.exists(csr_path)
+    expected = request_meta.get(JOB_CA_CSR_HASH_FIELD)
+    if bool(expected) != has_csr or (has_csr and _sha256_file(csr_path) != expected):
+        output_error_message(
+            "INVALID_ARGS",
+            "Invalid arguments.",
+            _USAGE_HINT,
+            exit_code=4,
+            detail=f"request metadata {JOB_CA_CSR_HASH_FIELD} does not match {JOB_CA_CSR_FILE} in the request zip",
+        )
+        return None
+    return csr_path if has_csr else ""
+
+
 def _sign_job_ca_csr(csr_path: str, ca_dir: str, project: str, output_dir: str, valid_days: int) -> Optional[str]:
     """Issue the server's job CA from its CSR public key; the subject and profile are set here, not by the CSR."""
     csr = _load_and_validate_csr(csr_path)
@@ -2003,6 +2025,8 @@ def handle_cert_request(args):
         "csr_sha256": csr_result["csr_sha256"],
         "public_key_sha256": csr_result["public_key_sha256"],
     }
+    if request_zip_members:
+        request_meta[JOB_CA_CSR_HASH_FIELD] = _sha256_file(request_zip_members[JOB_CA_CSR_FILE])
     site_meta = local_site
     approval_site_meta = _build_sanitized_approval_site(site_meta)
 
@@ -2573,6 +2597,9 @@ def handle_cert_approve(args):
         csr = _validate_request_metadata(request_meta, site_meta, site_yaml_path, csr_path)
         if csr is None:
             return 1
+        job_ca_csr_path = _job_ca_csr_to_sign(request_meta, request_dir)
+        if job_ca_csr_path is None:
+            return 1
         ca_meta = _validate_request_project_matches_ca(args.ca_dir, request_meta["project"])
         if ca_meta is None:
             return 1
@@ -2616,8 +2643,7 @@ def handle_cert_approve(args):
             return 1
 
         signed_zip_members = {}
-        job_ca_csr_path = os.path.join(request_dir, JOB_CA_CSR_FILE)
-        if request_meta["cert_type"] == "server" and os.path.exists(job_ca_csr_path):
+        if job_ca_csr_path:
             job_ca_cert_path = _sign_job_ca_csr(
                 job_ca_csr_path, args.ca_dir, request_meta["project"], signed_dir, getattr(args, "valid_days", 1095)
             )
@@ -2658,7 +2684,9 @@ def handle_cert_approve(args):
             },
         }
         if signed_zip_members:
-            # the signed metadata says a job CA was issued, so its removal from the zip is detected
+            # the signed metadata says which job CA request was approved and what was issued for it,
+            # so the requester detects a job CA that was dropped or swapped on either leg
+            signed_meta["hashes"][JOB_CA_CSR_HASH_FIELD] = request_meta[JOB_CA_CSR_HASH_FIELD]
             signed_meta["hashes"][JOB_CA_CERT_HASH_FIELD] = _sha256_file(signed_zip_members[ProvFileName.JOB_CA_CERT])
         signed_meta["scheme"] = project_profile["scheme"]
         signed_meta["default_connection_security"] = project_profile["default_connection_security"]

@@ -194,7 +194,8 @@ The distributed ``nvflare cert`` / ``nvflare package`` workflow
 ``nvflare cert approve`` signs the job CA with the root CA, and
 ``nvflare package`` installs ``job_ca.crt`` and ``job_ca.key`` in the server
 kit. A server kit packaged by an earlier release has no job CA; request,
-approve and package the server again.
+approve and package the server again with ``--force`` at each step, as shown in
+:ref:`distributed_provisioning`.
 
 If you operate your own PKI you can issue the job CA yourself. The server only
 requires that ``startup/job_ca.crt`` and ``startup/job_ca.key`` exist and that
