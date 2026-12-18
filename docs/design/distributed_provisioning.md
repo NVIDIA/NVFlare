@@ -724,13 +724,19 @@ rootCA.pem         # project root CA certificate
 For a server request with `job_ca.csr`, the signed zip also contains `job_ca.crt`: the
 job CA signed by the root with the `CertBuilder` job CA profile (`CA:TRUE`, `pathlen:0`,
 job-CA marker URI) and the same validity as the server certificate. The approver sets its
-subject and profile and takes only the public key from the CSR. The job CA CSR is bound
-to the request the same way as the participant CSR: `request.json` records
-`job_ca_csr_sha256`, `approve` refuses a server request whose `job_ca.csr` is missing or
-differs from it, and copies it into `signed.json`, where `nvflare package` compares it
-with the local `request.json`. A request made before job CA support has neither the hash
-nor the CSR and is approved without a job CA. The certificate hash is recorded in
-`signed.json` (`hashes.job_ca_certificate_sha256`), so `nvflare package` rejects a signed
+subject and profile and takes only the public key from the CSR.
+
+The job CA CSR is bound to the server key. `request.json` records `job_ca_csr_sha256` and
+`job_ca_csr_signature`: the server private key's signature over the SHA-256 digests of the
+server CSR and the job CA CSR. `request.json` itself is unsigned, so `approve` verifies
+that signature with the public key of the server CSR before issuing anything. A job CA is
+therefore only issued for a key the approved server key vouched for; a `job_ca.csr` that
+was removed, or replaced together with its hash, is refused. `approve` copies the CSR
+hash into `signed.json`, where `nvflare package` compares it with the local
+`request.json`. A request made before job CA support has none of these and is approved
+without a job CA. The certificate hash is recorded in
+`signed.json` (`hashes.job_ca_certificate_sha256`). `nvflare package` requires the CSR
+hash, the certificate hash and `job_ca.crt` together or not at all, so it rejects a signed
 zip whose `job_ca.crt` was removed or replaced. `nvflare package` also checks that it
 chains to `rootCA.pem` and matches the local `job_ca.key`, then installs both in the
 server startup kit.

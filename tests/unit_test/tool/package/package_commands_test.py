@@ -4958,3 +4958,17 @@ class TestSignedZipJobCa:
             "client.crt",
             "client.key",
         ]
+
+    def test_approval_naming_a_job_ca_request_without_a_certificate_is_rejected(self, tmp_path, capsys, monkeypatch):
+        monkeypatch.setattr(cli_output, "_output_format", "txt")
+        signed_zip, request_dir, _ = _make_v2_signed_zip(
+            tmp_path,
+            _job_ca_participant_definition(_JOB_CA_SERVER, "server"),
+            server_endpoint={"host": _JOB_CA_SERVER, "fed_learn_port": 8002, "admin_port": 8003},
+        )
+        _rewrite_signed_zip_metadata(
+            signed_zip, lambda meta: meta["hashes"].update({"job_ca_csr_sha256": _JOB_CA_CSR_SHA256})
+        )
+        _update_local_request_json(request_dir, {"job_ca_csr_sha256": _JOB_CA_CSR_SHA256})
+
+        self._assert_job_ca_metadata_mismatch(signed_zip, request_dir, tmp_path, capsys)

@@ -606,11 +606,14 @@ For a server, the request folder also holds ``job_ca.key`` (stays local) and
 also carries ``job_ca.crt``. The Project Admin sets the job CA subject and
 profile; only the public key is taken from the CSR.
 
-``request.json`` records the hash of ``job_ca.csr``. ``nvflare cert approve``
-refuses a server request whose job CA CSR is missing or differs from that hash,
-and copies the hash into ``signed.json``. ``nvflare package`` compares it with
-the local ``request.json``, so a server that requested a job CA only accepts an
-approval for that same request.
+``request.json`` records the hash of ``job_ca.csr`` and a signature, made with
+the server's private key, over the hashes of both CSRs. ``nvflare cert approve``
+verifies that signature with the public key in the server CSR before it issues
+the job CA, so a job CA is only issued for a key the approved server vouched
+for: a request whose job CA CSR was removed or replaced, with or without its
+hash, is refused. Approval copies the hash into ``signed.json``, and
+``nvflare package`` compares it with the local ``request.json``, so a server
+that requested a job CA only accepts an approval for that same request.
 
 The request zip and signed zip must not contain ``*.key`` files. The signed zip
 is not a startup kit; it is the approval response used by ``nvflare package``.

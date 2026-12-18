@@ -46,6 +46,7 @@ from nvflare.lighter.utils import (
     serialize_cert,
     serialize_pri_key,
     sign_content,
+    verify_content,
     x509_name,
 )
 from nvflare.tool import cli_output
@@ -56,6 +57,7 @@ from nvflare.tool.cert.cert_constants import (
     JOB_CA_CERT_HASH_FIELD,
     JOB_CA_CSR_FILE,
     JOB_CA_CSR_HASH_FIELD,
+    JOB_CA_CSR_SIGNATURE_FIELD,
     JOB_CA_FILE_STEM,
     PROVISION_VERSION_FIELD,
     ROOTCA_FINGERPRINT_FIELD,
@@ -519,16 +521,21 @@ def _generate_csr(name: str, org: str = None, role: str = None):
 
 def _write_private_key(path: str, pem_bytes: bytes) -> None:
     """Write private key PEM to path with 0600 permissions set atomically at creation."""
+    _write_new_file(path, pem_bytes, 0o600)
+
+
+def _write_new_file(path: str, content: bytes, mode: int) -> None:
+    """Create path with mode and write content; fails with FileExistsError and leaves an existing file alone."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
-    fd = os.open(path, flags, 0o600)
+    fd = os.open(path, flags, mode)
     try:
         if hasattr(os, "fchmod"):
-            os.fchmod(fd, 0o600)
+            os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as f:
             fd = -1  # ownership transferred to f
-            f.write(pem_bytes)
+            f.write(content)
     except BaseException:
         if fd != -1:
             os.close(fd)
@@ -1032,11 +1039,12 @@ def _generate_job_ca_csr_files(project: str, out_dir: str, force: bool = False) 
     """Generate the server's job CA private key and CSR beside its own; the key never leaves the server."""
     key_path = os.path.join(out_dir, ProvFileName.JOB_CA_KEY)
     csr_path = os.path.join(out_dir, JOB_CA_CSR_FILE)
-    if os.path.exists(key_path) and not force:
-        output_error("KEY_ALREADY_EXISTS", path=key_path)
+    if force:
+        if os.path.exists(key_path) or os.path.exists(csr_path):
+            _backup_existing_csr(out_dir, JOB_CA_FILE_STEM)
+    elif os.path.exists(key_path) or os.path.exists(csr_path):
+        output_error("KEY_ALREADY_EXISTS", path=key_path if os.path.exists(key_path) else csr_path)
         return None
-    if force and (os.path.exists(key_path) or os.path.exists(csr_path)):
-        _backup_existing_csr(out_dir, JOB_CA_FILE_STEM)
 
     try:
         pem_key, pem_csr = _generate_csr(job_ca_subject(project))
@@ -1044,18 +1052,32 @@ def _generate_job_ca_csr_files(project: str, out_dir: str, force: bool = False) 
         output_error("CSR_GENERATION_FAILED", detail=str(e))
         return None
 
+    # Both files are created exclusively: one that appeared since the check above belongs to
+    # another request and is left as it is.
     try:
         _write_private_key(key_path, pem_key)
-        _write_file_nofollow(csr_path, pem_csr)
+    except FileExistsError:
+        output_error("KEY_ALREADY_EXISTS", path=key_path)
+        return None
     except OSError as e:
-        try:
-            if os.path.exists(key_path) and not os.path.islink(key_path):
-                os.remove(key_path)
-        except OSError:
-            pass
+        output_error("OUTPUT_DIR_NOT_WRITABLE", path=out_dir, detail=str(e))
+        return None
+    try:
+        _write_new_file(csr_path, pem_csr, 0o644)
+    except OSError as e:
+        _remove_own_file(key_path, pem_key)
         output_error("OUTPUT_DIR_NOT_WRITABLE", path=out_dir, detail=str(e))
         return None
     return csr_path
+
+
+def _remove_own_file(path: str, content: bytes) -> None:
+    """Remove a file this call created, unless it has been replaced since."""
+    try:
+        if not os.path.islink(path) and _read_file_nofollow(path) == content:
+            os.remove(path)
+    except (OSError, _UnsafeZipSourceError):
+        pass
 
 
 def handle_cert_csr(args):
@@ -1496,23 +1518,38 @@ def sign_csr_files(
     }
 
 
-def _job_ca_csr_to_sign(request_meta: dict, request_dir: str):
-    """The job CA CSR a server request names by hash: its path, "" when the request has none, None when they disagree.
+def _job_ca_request_manifest(server_csr_sha256: str, job_ca_csr_sha256: str) -> bytes:
+    """What the server key signs to claim a job CA request as its own: the digests of both CSRs."""
+    return f"nvflare.cert.job_ca_request\n{server_csr_sha256}\n{job_ca_csr_sha256}\n".encode("ascii")
 
-    The CSR and its hash in the request metadata come together or not at all, so a request whose
-    job CA CSR was removed or replaced is refused instead of approved without (or with another) job CA.
+
+def _job_ca_csr_to_sign(
+    request_meta: dict, request_dir: str, server_csr_path: str, server_csr: x509.CertificateSigningRequest
+):
+    """The job CA CSR of a server request: its path, "" when the request has none, None when it is refused.
+
+    The CSR and its hash in the request metadata come together or not at all, and the key of the
+    server CSR must have signed the pair of CSR digests. The request metadata is not signed, so only
+    that signature shows the job CA key belongs to the server being approved: a job CA CSR that was
+    removed, or replaced together with its hash, is refused before anything is issued.
     """
     csr_path = os.path.join(request_dir, JOB_CA_CSR_FILE)
     has_csr = request_meta["cert_type"] == "server" and os.path.exists(csr_path)
     expected = request_meta.get(JOB_CA_CSR_HASH_FIELD)
+    detail = None
     if bool(expected) != has_csr or (has_csr and _sha256_file(csr_path) != expected):
-        output_error_message(
-            "INVALID_ARGS",
-            "Invalid arguments.",
-            _USAGE_HINT,
-            exit_code=4,
-            detail=f"request metadata {JOB_CA_CSR_HASH_FIELD} does not match {JOB_CA_CSR_FILE} in the request zip",
-        )
+        detail = f"request metadata {JOB_CA_CSR_HASH_FIELD} does not match {JOB_CA_CSR_FILE} in the request zip"
+    elif has_csr:
+        try:
+            verify_content(
+                _job_ca_request_manifest(_sha256_file(server_csr_path), expected),
+                request_meta.get(JOB_CA_CSR_SIGNATURE_FIELD),
+                server_csr.public_key(),
+            )
+        except Exception:
+            detail = f"{JOB_CA_CSR_FILE} is not signed by the key of the server CSR ({JOB_CA_CSR_SIGNATURE_FIELD})"
+    if detail:
+        output_error_message("INVALID_ARGS", "Invalid arguments.", _USAGE_HINT, exit_code=4, detail=detail)
         return None
     return csr_path if has_csr else ""
 
@@ -2026,7 +2063,16 @@ def handle_cert_request(args):
         "public_key_sha256": csr_result["public_key_sha256"],
     }
     if request_zip_members:
-        request_meta[JOB_CA_CSR_HASH_FIELD] = _sha256_file(request_zip_members[JOB_CA_CSR_FILE])
+        job_ca_csr_sha256 = _sha256_file(request_zip_members[JOB_CA_CSR_FILE])
+        request_meta[JOB_CA_CSR_HASH_FIELD] = job_ca_csr_sha256
+        try:
+            request_meta[JOB_CA_CSR_SIGNATURE_FIELD] = sign_content(
+                _job_ca_request_manifest(csr_result["csr_sha256"], job_ca_csr_sha256),
+                load_private_key_file(csr_result["key_path"]),
+            )
+        except Exception as e:
+            output_error("CSR_GENERATION_FAILED", detail=f"cannot sign the job CA request with the server key: {e}")
+            return 1
     site_meta = local_site
     approval_site_meta = _build_sanitized_approval_site(site_meta)
 
@@ -2597,7 +2643,7 @@ def handle_cert_approve(args):
         csr = _validate_request_metadata(request_meta, site_meta, site_yaml_path, csr_path)
         if csr is None:
             return 1
-        job_ca_csr_path = _job_ca_csr_to_sign(request_meta, request_dir)
+        job_ca_csr_path = _job_ca_csr_to_sign(request_meta, request_dir, csr_path, csr)
         if job_ca_csr_path is None:
             return 1
         ca_meta = _validate_request_project_matches_ca(args.ca_dir, request_meta["project"])

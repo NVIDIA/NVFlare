@@ -37,10 +37,12 @@ from cryptography.x509.oid import NameOID
 # Ensure parsers are initialized by importing cert_cli (registers module-level parser refs)
 import nvflare.tool.cert.cert_cli  # noqa: F401
 from nvflare.lighter.constants import PropKey
-from nvflare.lighter.utils import load_crt, load_private_key_file, serialize_cert, verify_cert_chain
+from nvflare.lighter.utils import load_crt, load_private_key_file, serialize_cert, sign_content, verify_cert_chain
 from nvflare.tool import cli_output
 from nvflare.tool.cert.cert_commands import (
     _generate_csr,
+    _generate_job_ca_csr_files,
+    _job_ca_request_manifest,
     _load_and_validate_csr,
     _load_project_profile,
     _load_single_site_yaml,
@@ -4209,3 +4211,72 @@ class TestDistributedJobCa:
         with zipfile.ZipFile(signed_zip) as zf:
             cert = x509.load_pem_x509_certificate(zf.read("job_ca.crt"), default_backend())
         assert cert.extensions.get_extension_for_class(BasicConstraints).value.ca is False
+
+    @pytest.mark.parametrize("resign_with_replacement_key", [False, True])
+    def test_approve_rejects_job_ca_csr_replaced_together_with_its_hash(
+        self, tmp_path, capsys, resign_with_replacement_key
+    ):
+        # request.json is not signed: only the server key's signature ties the job CA CSR to the server CSR
+        request_dir = self._request(tmp_path, self.SERVER, "server")
+        request_zip = request_dir / f"{self.SERVER}.request.zip"
+        with zipfile.ZipFile(request_zip) as zf:
+            request_meta = json.loads(zf.read("request.json"))
+            server_csr = zf.read(f"{self.SERVER}.csr")
+        other_key, other_csr = _generate_csr(f"job_ca.{self.PROJECT}")
+        request_meta["job_ca_csr_sha256"] = _sha256_bytes(other_csr)
+        if resign_with_replacement_key:
+            request_meta["job_ca_csr_signature"] = sign_content(
+                _job_ca_request_manifest(_sha256_bytes(server_csr), _sha256_bytes(other_csr)),
+                serialization.load_pem_private_key(other_key, password=None),
+            )
+        _rewrite_zip(request_zip, add={"job_ca.csr": other_csr, "request.json": json.dumps(request_meta)})
+        with zipfile.ZipFile(request_zip) as zf:
+            assert zf.read(f"{self.SERVER}.csr") == server_csr
+
+        with pytest.raises(SystemExit):
+            self._approve(request_dir, self.SERVER)
+
+        assert "job_ca.csr is not signed by the key of the server CSR" in capsys.readouterr().err
+        assert not (request_dir / f"{self.SERVER}.signed.zip").exists()
+
+    def test_job_ca_key_created_by_another_request_survives(self, tmp_path, capsys):
+        other_key = b"another request's job CA key"
+
+        def generate_while_another_request_writes(*args, **kwargs):
+            (tmp_path / "job_ca.key").write_bytes(other_key)
+            return _generate_csr(*args, **kwargs)
+
+        with patch("nvflare.tool.cert.cert_commands._generate_csr", side_effect=generate_while_another_request_writes):
+            with pytest.raises(SystemExit):
+                _generate_job_ca_csr_files(self.PROJECT, str(tmp_path))
+
+        assert "KEY_ALREADY_EXISTS" in capsys.readouterr().err
+        assert (tmp_path / "job_ca.key").read_bytes() == other_key
+        assert not (tmp_path / "job_ca.csr").exists()
+
+    def test_existing_job_ca_csr_survives_without_force(self, tmp_path, capsys):
+        existing_csr = b"an earlier job CA CSR"
+        (tmp_path / "job_ca.csr").write_bytes(existing_csr)
+
+        with pytest.raises(SystemExit):
+            _generate_job_ca_csr_files(self.PROJECT, str(tmp_path))
+
+        assert "KEY_ALREADY_EXISTS" in capsys.readouterr().err
+        assert (tmp_path / "job_ca.csr").read_bytes() == existing_csr
+        assert not (tmp_path / "job_ca.key").exists()
+
+    def test_job_ca_csr_created_by_another_request_survives(self, tmp_path, capsys):
+        other_csr = b"another request's job CA CSR"
+
+        def generate_while_another_request_writes(*args, **kwargs):
+            (tmp_path / "job_ca.csr").write_bytes(other_csr)
+            return _generate_csr(*args, **kwargs)
+
+        with patch("nvflare.tool.cert.cert_commands._generate_csr", side_effect=generate_while_another_request_writes):
+            with pytest.raises(SystemExit):
+                _generate_job_ca_csr_files(self.PROJECT, str(tmp_path))
+
+        assert "OUTPUT_DIR_NOT_WRITABLE" in capsys.readouterr().err
+        assert (tmp_path / "job_ca.csr").read_bytes() == other_csr
+        # the key this call created is removed again; nothing of the other request is touched
+        assert not (tmp_path / "job_ca.key").exists()

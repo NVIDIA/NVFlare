@@ -1431,10 +1431,12 @@ def _validate_signed_hashes(signed_meta: dict, file_contents: dict) -> bool:
             )
             return False
 
-    # The job CA is optional, but the signed metadata decides: a recorded hash requires the file and vice versa.
+    # A job CA approval is the approved request hash, the certificate hash and the certificate:
+    # all three together, or none for a request made before job CA support.
     expected = _expected_hash(signed_meta, JOB_CA_CERT_HASH_FIELD)
     job_ca_cert = file_contents.get(ProvFileName.JOB_CA_CERT)
-    if bool(expected) != (job_ca_cert is not None) or (expected and _hash_bytes(job_ca_cert) != expected):
+    job_ca_items = (bool(_expected_hash(signed_meta, JOB_CA_CSR_HASH_FIELD)), bool(expected), job_ca_cert is not None)
+    if len(set(job_ca_items)) != 1 or (expected and _hash_bytes(job_ca_cert) != expected):
         output_error_message(
             "INVALID_SIGNED_ZIP",
             f"{ProvFileName.JOB_CA_CERT} in signed zip does not match the signed metadata.",

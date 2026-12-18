@@ -249,8 +249,9 @@ Return the signed zip to the requester.
 For a server request that carries ``job_ca.csr``, approval also signs the job
 CA with the root CA and adds ``job_ca.crt`` to the signed zip. It is valid for
 the same ``--valid-days`` as the server certificate. The CSR must match the
-hash recorded in ``request.json``; a server request whose job CA CSR was
-removed or replaced is refused.
+hash recorded in ``request.json`` and carry the signature of the server key
+over both CSR hashes; a server request whose job CA CSR was removed or
+replaced is refused.
 
 ``signed.json.sig`` is a Project Admin CA signature over ``signed.json``.
 ``nvflare package`` verifies this signature before trusting the approved
