@@ -132,9 +132,11 @@ reaches the applicable phase, and stop at the first failure.
 - Compare state-dict key sets, shapes, and dtypes without training.
   Limit these checks and the value checks below to the exchanged state.
   Require exact full-model key agreement only for full-model exchange.
-  For adapter exchange, compare the server's exported state with
+  For adapter exchange, use the state from
   `get_peft_model_state_dict(model)` on the Trainer's unwrapped PEFT model.
-  Follow `huggingface-state-and-distributed.md` for prefix and ownership checks.
+  Prepend any configured `server_key_prefix` to every Trainer key before
+  comparing with the server's unchanged exported keys. Follow
+  `huggingface-state-and-distributed.md` for ownership checks.
   Stop and report any key, shape or dtype mismatch.
 - Before comparing values, classify checkpoint-loaded versus missing or newly
   initialized parameters from source evidence and the available model load

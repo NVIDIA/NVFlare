@@ -115,10 +115,15 @@ class ImageIntensityStatistics(Statistics):
         # ADAPTATION POINT: replace with the loader for the site's format
         # (pydicom for DICOM, nibabel for NIfTI); keep the returned array as
         # raw intensities.
-        from PIL import Image
+        from PIL import Image, TiffImagePlugin
 
         try:
             with Image.open(path) as image:
+                # Pillow can pass a malformed rational strip offset to the decoder as a file position.
+                if image.format == "TIFF" and any(
+                    not isinstance(offset, int) for offset in image.tag_v2.get(TiffImagePlugin.STRIPOFFSETS, ())
+                ):
+                    raise OSError("Invalid TIFF strip offset")
                 image.load()
         except (ValueError, SyntaxError) as exc:
             # Pillow can signal malformed chunks with either exception.

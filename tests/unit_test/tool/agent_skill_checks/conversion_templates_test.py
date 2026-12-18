@@ -171,7 +171,7 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
     assert client.failure_count("data", "intensity") == 1
 
 
-@pytest.mark.parametrize("corruption", ["invalid-signature", "short-ihdr"])
+@pytest.mark.parametrize("corruption", ["invalid-signature", "short-ihdr", "rational-strip-offset"])
 def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(tmp_path, monkeypatch, corruption):
     image = pytest.importorskip("PIL.Image")
     from nvflare.apis.fl_constant import ReservedKey
@@ -180,15 +180,21 @@ def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(
     module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
     site = tmp_path / "site-1"
     site.mkdir()
-    late = site / "patient-late.png"
-    for path in (late, site / "patient-readable.png"):
-        image.new("L", (2, 2), color=90).save(path)
+    mode, suffix = ("I;16", ".tiff") if corruption == "rational-strip-offset" else ("L", ".png")
+    late = site / f"patient-late{suffix}"
+    for path in (late, site / f"patient-readable{suffix}"):
+        image.new(mode, (2, 2), color=90).save(path)
     corrupt = b"invalid"
     if corruption == "short-ihdr":
         # Pillow raises ValueError if the PNG header declares fewer than 13 bytes.
         corrupt = bytearray(late.read_bytes())
         corrupt[11] = 12
-    (site / "patient-initial.png").write_bytes(corrupt)
+    elif corruption == "rational-strip-offset":
+        # Change the little-endian StripOffsets tag (273) from LONG to RATIONAL.
+        data = late.read_bytes()
+        corrupt = data.replace(b"\x11\x01\x04\x00", b"\x11\x01\x05\x00", 1)
+        assert corrupt != data
+    (site / f"patient-initial{suffix}").write_bytes(corrupt)
     context = FLContext()
     context.put(key=ReservedKey.IDENTITY_NAME, value=site.name, private=False, sticky=False)
     client = module.ImageIntensityStatistics(str(tmp_path))
@@ -203,6 +209,22 @@ def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(
         assert client.failure_count("data", "intensity") == 2
     assert len(messages) == 1
     assert "patient" not in messages[0] and str(site.resolve()) not in messages[0]
+
+
+def test_fedstats_image_valid_tiff_propagates_unexpected_decoder_type_error(tmp_path, monkeypatch):
+    image = pytest.importorskip("PIL.Image")
+    from PIL import TiffImagePlugin
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    path = tmp_path / "valid.tiff"
+    image.new("I;16", (2, 2), color=90).save(path)
+
+    def broken_decode(self):
+        raise TypeError("decoder bug")
+
+    monkeypatch.setattr(TiffImagePlugin.TiffImageFile, "load", broken_decode)
+    with pytest.raises(TypeError, match="decoder bug"):
+        module.ImageIntensityStatistics._load_image(path)
 
 
 @pytest.mark.parametrize("phase", ["initialize", "decode", "histogram"])

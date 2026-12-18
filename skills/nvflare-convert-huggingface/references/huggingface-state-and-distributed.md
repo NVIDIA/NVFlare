@@ -13,12 +13,16 @@ The server model must expose exactly the exchanged keyspace. For adapter exchang
 the same base model and PEFT configuration and have its `state_dict()` /
 `load_state_dict()` use `get_peft_model_state_dict()` and
 `set_peft_model_state_dict()`. Preserve adapter name and every LoRA/configuration
-value. Before simulation, compare the server's exported adapter keys with
-`get_peft_model_state_dict(model).keys()` on the Trainer's unwrapped PEFT model.
+value. Obtain adapter keys from `get_peft_model_state_dict(model).keys()` on
+the Trainer's unwrapped PEFT model.
 The full Trainer state includes frozen base weights outside adapter exchange.
-Strip a configured `server_key_prefix` only for a known wrapper namespace.
-Stop on duplicate keys after stripping or any mismatch. Report missing and
-unexpected keys and correct the model construction before retrying.
+
+Use `server_key_prefix` only for a known wrapper namespace. Before simulation,
+prepend the configured prefix (default empty) to every outgoing Trainer key
+and compare the resulting set directly with `server_model.state_dict().keys()`.
+Stripping the prefix from server keys can hide a mix of prefixed and
+unprefixed keys. On mismatch, stop, report missing and unexpected keys,
+and correct the model construction before retrying.
 
 Some Trainer subclasses own auxiliary reference, reward, critic, or value-head
 models in addition to `trainer.model`. Before conversion, inspect which of those
