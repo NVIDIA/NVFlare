@@ -23,6 +23,5 @@ class ContextKey:
 MAKE_CLIENT_APP_METHOD = "make_client_app"
 
 
-# Runtime-only app properties shared by the site's Collab calls.
+# Reserved app-prop key carrying the site's live FLContext.
 FL_CONTEXT_PROP = "__fl_context__"
-EVENT_EMITTER_PROP = "__event_emitter__"

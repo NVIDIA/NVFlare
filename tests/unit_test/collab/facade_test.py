@@ -56,6 +56,25 @@ def test_facade_requires_active_call_context(accessor):
         accessor()
 
 
+def test_logging_delegates_to_the_current_app_without_a_flare_context():
+    first = App(object(), "log")
+    second = App(object(), "other")
+    first._log_analytics = MagicMock()
+    second._log_analytics = MagicMock()
+
+    with first.new_context("server", "log"):
+        with second.new_context("server", "other"):
+            collab.log_metrics({"loss": 0.5}, step=0)
+        collab.log("score", 2, AnalyticsDataType.SCALAR, global_step=1, walltime=10)
+
+    first._log_analytics.assert_called_once_with(
+        "score", 2, AnalyticsDataType.SCALAR, writer=LogWriterName.TORCH_TB, global_step=1, walltime=10
+    )
+    second._log_analytics.assert_called_once_with(
+        "metrics", {"loss": 0.5}, AnalyticsDataType.METRICS, writer=LogWriterName.MLFLOW, global_step=0
+    )
+
+
 @pytest.fixture
 def metric_site():
     app = App(object(), "site")

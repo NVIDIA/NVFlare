@@ -14,12 +14,9 @@
 
 from typing import Optional
 
-from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
-from nvflare.apis.utils.analytix_utils import send_analytic_dxo
-from nvflare.app_common.utils.file_utils import validate_artifact_path
-from nvflare.fuel.utils.validation_utils import check_non_empty_str
+from nvflare.apis.analytix import AnalyticsDataType, LogWriterName
 
-from .constants import EVENT_EMITTER_PROP, FL_CONTEXT_PROP, ContextKey
+from .constants import FL_CONTEXT_PROP, ContextKey
 from .context import get_call_context as _get_call_context
 from .decorators import classproperty
 from .decorators import final as dec_final
@@ -67,35 +64,10 @@ class Facade:
         ``global_step`` for time series. The site supplies the record origin.
         Delivery is best effort. Only log data approved for the configured destinations.
         """
-        app = get_call_context().app
-        fl_ctx = app.get_prop(FL_CONTEXT_PROP)
-        emitter = app.get_prop(EVENT_EMITTER_PROP)
-        engine = fl_ctx.get_engine() if fl_ctx is not None else None
-        if engine is None or emitter is None:
+        log_analytics = get_call_context().app._log_analytics
+        if log_analytics is None:
             raise RuntimeError("Experiment tracking requires a live FLARE site")
-
-        check_non_empty_str("key", key)
-        if not isinstance(writer, LogWriterName):
-            raise TypeError("writer must be a LogWriterName")
-        if data_type == AnalyticsDataType.MODEL:
-            raise ValueError("Experiment tracking does not support model payloads")
-        data = AnalyticsData(key, value, data_type, sender=writer, **kwargs)
-        if data_type == AnalyticsDataType.TEXT and data.path is not None:
-            validate_artifact_path(data.path)
-        if isinstance(data.step, bool):
-            raise TypeError("step must be a nonnegative integer")
-        if data_type in (
-            AnalyticsDataType.METRICS,
-            AnalyticsDataType.SCALARS,
-            AnalyticsDataType.PARAMETERS,
-            AnalyticsDataType.TAGS,
-        ):
-            for name in data.value:
-                check_non_empty_str("record name", name)
-
-        # Client and coordinator calls can overlap. Never share their event data.
-        with engine.new_context() as event_ctx:
-            send_analytic_dxo(emitter, data.to_dxo(), event_ctx)
+        log_analytics(key, value, data_type, writer=writer, **kwargs)
 
     @staticmethod
     def log_scalar(tag: str, value, *, step: int) -> None:
