@@ -17,7 +17,6 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from nvflare.apis.analytix import COLLAB_SCALAR_EVENT
 from nvflare.apis.job_def import ALL_SITES
 from nvflare.collab.api.app import App, ClientApp, ServerApp
 from nvflare.collab.api.module_wrapper import ModuleWrapper, resolve_server_client, wrap_if_module
@@ -29,7 +28,7 @@ from nvflare.recipe.spec import Recipe
 
 
 class CollabRecipe(Recipe):
-    _metric_event = COLLAB_SCALAR_EVENT
+    _track_server_analytics = True
 
     def __init__(
         self,

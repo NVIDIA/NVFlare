@@ -20,12 +20,13 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from nvflare.apis.analytix import COLLAB_SCALAR_EVENT, TrackConst
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName, TrackConst
 from nvflare.apis.dxo import from_shareable
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey
 from nvflare.apis.fl_context import FLContextManager
-from nvflare.app_common.widgets.streaming import AnalyticsReceiver
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
+from nvflare.app_common.widgets.streaming import AnalyticsReceiver, AnalyticsSender
 from nvflare.collab import collab
 from nvflare.collab.api.app import App
 from nvflare.collab.api.context import set_call_context
@@ -101,7 +102,7 @@ def test_log_scalar_only_emits_the_requested_record(metric_site):
         collab.set_app_prop("other", "private site data")
         collab.log_scalar("loss", np.float32(0.5), step=np.int64(0))
     event, ctx = engine.fire_event.call_args.args
-    assert event == COLLAB_SCALAR_EVENT
+    assert event == ANALYTIC_EVENT_TYPE
     assert ctx.get_identity_name() == "site"
     assert site_ctx.get_prop(FLContextKey.EVENT_DATA) is previous
     assert from_shareable(ctx.get_prop(FLContextKey.EVENT_DATA)).data == {
@@ -112,11 +113,104 @@ def test_log_scalar_only_emits_the_requested_record(metric_site):
     }
 
 
+@pytest.mark.parametrize(
+    "emit, kind, key, value, step",
+    [
+        (lambda: collab.log_metric("loss", 0.5, step=3), AnalyticsDataType.METRIC, "loss", 0.5, 3),
+        (
+            lambda: collab.log_metrics({"loss": np.float32(0.5), "n": 3}, step=0),
+            AnalyticsDataType.METRICS,
+            "metrics",
+            {"loss": 0.5, "n": 3},
+            0,
+        ),
+        (
+            lambda: collab.log_scalars("scores", {"f1": 0.75}, step=4),
+            AnalyticsDataType.SCALARS,
+            "scores",
+            {"f1": 0.75},
+            4,
+        ),
+        (lambda: collab.log_param("lr", 0.01), AnalyticsDataType.PARAMETER, "lr", 0.01, None),
+        (lambda: collab.log_params({"epochs": 2}), AnalyticsDataType.PARAMETERS, "params", {"epochs": 2}, None),
+        (lambda: collab.set_tag("split", "test"), AnalyticsDataType.TAG, "split", "test", None),
+        (lambda: collab.set_tags({"seed": 2}), AnalyticsDataType.TAGS, "tags", {"seed": 2}, None),
+        (lambda: collab.log_text("report", "notes/run.txt"), AnalyticsDataType.TEXT, "notes/run.txt", "report", None),
+    ],
+)
+def test_tracking_uses_standard_analytics_forwarding(metric_site, emit, kind, key, value, step):
+    app, engine, _ = metric_site
+    with app.new_context("server", "site"):
+        emit()
+
+    event, ctx = engine.fire_event.call_args.args
+    assert event == ANALYTIC_EVENT_TYPE
+    engine.fire_event.reset_mock()
+    ConvertToFedEvent([ANALYTIC_EVENT_TYPE]).handle_event(event, ctx)
+    engine.fire_event.assert_called_once_with(f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
+    writer = LogWriterName.TORCH_TB if kind == AnalyticsDataType.SCALARS else LogWriterName.MLFLOW
+    record = AnalyticsData.from_dxo(from_shareable(ctx.get_prop(FLContextKey.EVENT_DATA)), receiver=writer)
+    assert (record.sender, record.data_type, record.tag, record.value, record.step) == (writer, kind, key, value, step)
+    if kind == AnalyticsDataType.TEXT:
+        assert record.path == "notes/run.txt"
+
+
+def test_collab_and_native_writers_emit_the_same_scalar(metric_site):
+    app, engine, site_ctx = metric_site
+    sender = AnalyticsSender()
+    sender.handle_event(EventType.ABOUT_TO_START_RUN, site_ctx)
+    sender.add("accuracy", 0.75, AnalyticsDataType.SCALAR, global_step=2)
+    with app.new_context("server", "site"):
+        collab.log_scalar("accuracy", 0.75, step=2)
+
+    native, wrapped = engine.fire_event.call_args_list
+    assert native.args[0] == wrapped.args[0] == ANALYTIC_EVENT_TYPE
+    assert native.args[1] is not wrapped.args[1]
+    records = [from_shareable(call.args[1].get_prop(FLContextKey.EVENT_DATA)) for call in (native, wrapped)]
+    assert records[0].data == records[1].data
+    assert records[0].meta == records[1].meta
+
+
+def test_generic_log_preserves_writer_options(metric_site):
+    app, engine, _ = metric_site
+    with app.new_context("server", "site"):
+        collab.log("score", 0.25, AnalyticsDataType.SCALAR, global_step=2, walltime=10, new_style=True)
+    event, ctx = engine.fire_event.call_args.args
+    assert event == ANALYTIC_EVENT_TYPE
+    record = AnalyticsData.from_dxo(from_shareable(ctx.get_prop(FLContextKey.EVENT_DATA)))
+    assert record.kwargs == {"global_step": 2, "walltime": 10, "new_style": True}
+
+
+@pytest.mark.parametrize(
+    "emit, error",
+    [
+        (lambda: collab.log_metric("score", True), TypeError),
+        (lambda: collab.log_metrics({"score": np.bool_(False)}), TypeError),
+        (lambda: collab.log_metrics({"score": 1.0}, step=-1), ValueError),
+        (lambda: collab.log_metrics({"": 1.0}), ValueError),
+        (lambda: collab.log_scalars("scores", {"loss": 1}, step=None), TypeError),
+        (lambda: collab.log_params("epochs"), TypeError),
+        (lambda: collab.log_params({1: "epochs"}), TypeError),
+        (lambda: collab.set_tags({" ": "validation"}), ValueError),
+        (lambda: collab.set_tags(["seed"]), TypeError),
+        (lambda: collab.log_text(42, "notes.txt"), TypeError),
+        (lambda: collab.log_text("bad", "../notes.txt"), ValueError),
+        (lambda: collab.log("score", 0.5, AnalyticsDataType.METRIC, writer="bad"), TypeError),
+        (lambda: collab.log("model", {"w": 2}, AnalyticsDataType.MODEL), ValueError),
+    ],
+)
+def test_invalid_tracking_record_fails_before_dispatch(metric_site, emit, error):
+    app, engine, _ = metric_site
+    with app.new_context("site", "site"), pytest.raises(error):
+        emit()
+    engine.fire_event.assert_not_called()
+
+
 @pytest.mark.skipif(not HAS_TENSORBOARD, reason="TensorBoard not installed")
 def test_concurrent_metrics_keep_their_own_tag_value_and_step(metric_site, tmp_path):
     app, engine, site_ctx = metric_site
     engine.get_workspace.return_value.get_run_dir.return_value = str(tmp_path)
-    receiver = TBAnalyticsReceiver(events=[COLLAB_SCALAR_EVENT])
+    receiver = TBAnalyticsReceiver()
     receiver.handle_event(EventType.START_RUN, site_ctx)
     ready = Barrier(2)
 
@@ -153,7 +247,7 @@ class _BrokenReceiver(AnalyticsReceiver):
 
 def test_receiver_save_error_is_logged_and_training_can_continue(metric_site, caplog):
     app, engine, site_ctx = metric_site
-    receiver = _BrokenReceiver(events=[COLLAB_SCALAR_EVENT])
+    receiver = _BrokenReceiver()
     receiver.handle_event(EventType.START_RUN, site_ctx)
     engine.fire_event.side_effect = receiver.handle_event
     with app.new_context("site", "site"):

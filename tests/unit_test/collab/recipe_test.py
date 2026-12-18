@@ -22,7 +22,8 @@ from types import ModuleType
 
 import pytest
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, COLLAB_SCALAR_EVENT
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
+from nvflare.app_common.widgets.convert_to_fed_event import ConvertToFedEvent
 from nvflare.collab import CollabRecipe, collab
 from nvflare.collab.api import ClientApp, ModuleWrapper, ServerApp
 from nvflare.collab.api.decorators import supports_context
@@ -246,7 +247,8 @@ class _TrackingApp:
 def test_tracking_export_preserves_properties_and_places_each_component_once(
     tracker, receiver, tracking_first, tmp_path
 ):
-    if find_spec(tracker) is None:
+    spec = find_spec(tracker)
+    if spec is None or spec.origin is None:
         pytest.skip(f"{tracker} not installed")
     config = {
         "mlflow": {"buffer_flush_time": 3},
@@ -257,7 +259,8 @@ def test_tracking_export_preserves_properties_and_places_each_component_once(
     if not tracking_first:
         recipe.set_client_prop("rate", 0.2)
     for clients in (["site-1"], None):
-        add_experiment_tracking(recipe, tracker, config, clients=clients, client_side=True, forward_client_metrics=True)
+        add_experiment_tracking(recipe, tracker, config, clients=clients, client_metrics="client")
+        add_experiment_tracking(recipe, tracker, config, clients=clients, client_metrics="server")
     if tracking_first:
         recipe.set_client_prop("rate", 0.2)
     recipe.export(str(tmp_path))
@@ -270,27 +273,48 @@ def test_tracking_export_preserves_properties_and_places_each_component_once(
         assert receivers[0]["args"]["track_server"] is True
     if tracker == "mlflow":
         assert receivers[0]["args"]["buffer_flush_time"] == 3
-    events = {COLLAB_SCALAR_EVENT, f"fed.{COLLAB_SCALAR_EVENT}", f"fed.{ANALYTIC_EVENT_TYPE}"}
-    if tracker == "tensorboard":
-        events.add(ANALYTIC_EVENT_TYPE)
-    assert set(receivers[0]["args"]["events"]) == events
+    assert set(receivers[0]["args"]["events"]) == {ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"}
     for site, rate in (("site-1", 0.1), ("site-2", 0.2)):
         client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
         assert client["executors"][0]["executor"]["args"]["props"] == {"rate": rate}
         components = [c["path"].split(".")[-1] for c in client["components"]]
         assert components.count(receiver) == components.count("ConvertToFedEvent") == 1
         route = client["components"][components.index("ConvertToFedEvent")]["args"]
-        assert route["events_to_convert"] == [COLLAB_SCALAR_EVENT]
-        assert route["metrics_only"] is True
-        assert set(client["components"][components.index(receiver)]["args"]["events"]) == {
-            ANALYTIC_EVENT_TYPE,
-            COLLAB_SCALAR_EVENT,
-        }
+        assert route["events_to_convert"] == [ANALYTIC_EVENT_TYPE]
+        assert client["components"][components.index(receiver)]["args"]["events"] == [ANALYTIC_EVENT_TYPE]
+
+
+@pytest.mark.skipif(find_spec("tensorboard") is None, reason="TensorBoard not installed")
+@pytest.mark.parametrize("client_metrics", ["client", "server"])
+@pytest.mark.parametrize("existing_route", [False, True])
+def test_tracking_export_forwards_only_when_requested_and_preserves_routes(client_metrics, existing_route, tmp_path):
+    recipe = CollabRecipe("placement", server=_TrackingApp(), client=_TrackingApp())
+    recipe.set_per_site_config({"site-1": {}, "site-2": {}})
+    if existing_route:
+        recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
+    add_experiment_tracking(recipe, "tensorboard", client_metrics=client_metrics, clients=["site-1"])
+    recipe.export(str(tmp_path))
+
+    root = tmp_path / "placement"
+    server = json.loads((root / "app_server/config/config_fed_server.json").read_text())
+    receivers = [c for c in server["components"] if c["path"].endswith(".TBAnalyticsReceiver")]
+    assert len(receivers) == int(client_metrics == "server")
+
+    for site in ("site-1", "site-2"):
+        client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
+        receivers = [c for c in client["components"] if c["path"].endswith(".TBAnalyticsReceiver")]
+        routes = [c for c in client["components"] if c["path"].endswith(".ConvertToFedEvent")]
+        assert len(receivers) == int(site == "site-1" and client_metrics == "client")
+        assert len(routes) == int(site == "site-1" and (existing_route or client_metrics == "server"))
+        if routes:
+            assert routes[0]["id"] == ("existing" if existing_route else "event_to_fed")
+            assert routes[0]["args"]["events_to_convert"] == [ANALYTIC_EVENT_TYPE]
 
 
 @pytest.mark.parametrize("tracker", ["mlflow", "wandb"])
 def test_explicit_legacy_events_do_not_opt_in_to_server_capture(tracker):
-    if find_spec(tracker) is None:
+    spec = find_spec(tracker)
+    if spec is None or spec.origin is None:
         pytest.skip(f"{tracker} not installed")
     recipe = CollabRecipe("legacy", server=_TrackingApp(), client=_TrackingApp())
     config = {"events": [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]}

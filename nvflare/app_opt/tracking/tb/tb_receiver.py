@@ -18,7 +18,7 @@ from typing import List, Optional
 
 from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType
 from nvflare.apis.dxo import from_shareable
-from nvflare.apis.fl_constant import EventScope, FLContextKey
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.tracking._tb_args import normalize_scalar_options
@@ -76,7 +76,10 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
         self.root_log_dir = None
 
     def initialize(self, fl_ctx: FLContext):
-        workspace = fl_ctx.get_engine().get_workspace()
+        engine = fl_ctx.get_engine()
+        if fl_ctx.get_process_type() == ProcessType.SERVER_JOB:
+            self._set_server_record_origin(fl_ctx, [c.name for c in engine.get_clients()])
+        workspace = engine.get_workspace()
         run_dir = workspace.get_run_dir(fl_ctx.get_job_id())
         root_log_dir = resolve_path_under_root(run_dir, self.tb_folder, "tb_folder")
         os.makedirs(root_log_dir, exist_ok=True)
@@ -117,7 +120,7 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
         if fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) == EventScope.FEDERATION:
             if os.path.basename(record_origin) != record_origin or record_origin in ("", ".", ".."):
                 raise ValueError("TensorBoard record origin must be a site name")
-            local_name = fl_ctx.get_identity_name()
+            local_name = self._server_record_origin or fl_ctx.get_identity_name()
             if record_origin == local_name:
                 return
             case_collision = record_origin.casefold() == local_name.casefold()
@@ -133,12 +136,7 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
             writer = TensorBoardEventWriter(log_dir=peer_log_dir)
             self.writers_table[record_origin] = writer
 
-        # do different things depending on the type in dxo
-        self.log_debug(
-            fl_ctx,
-            f"try to save data {analytic_data} from {record_origin}",
-            fire_event=False,
-        )
+        self.log_debug(fl_ctx, f"Saving {analytic_data.data_type} record from {record_origin}", fire_event=False)
         data_records = self._convert_to_records(analytic_data, fl_ctx)
 
         for data_record in data_records:

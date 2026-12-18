@@ -7,12 +7,15 @@ Experiment Tracking
 FLARE supports TensorBoard, MLflow and Weights & Biases (W&B). Choose where
 to run the receivers that write your experiment records.
 
-* **Decentralized tracking** gives each client its own receiver. Sites can
-  manage their own tracking destinations. Comparing metrics across sites
-  requires access to those destinations.
-* **Centralized tracking** uses a receiver on the FL server to record
-  metrics from participating clients. You can compare sites in one dashboard
-  when the clients forward their metrics to the server.
+* **Decentralized tracking** with ``client_metrics="client"`` gives each
+  client its own receiver. Sites can manage their own tracking destinations.
+  Comparing records across sites requires access to those destinations.
+* **Centralized tracking** with ``client_metrics="server"`` routes standard
+  analytics events to a receiver on the FLARE server. You can compare sites
+  in one dashboard. These events can include parameters, text and tags as
+  well as numeric metrics.
+
+See :ref:`add_experiment_tracking <recipe_tracking_options>` for recipe options.
 
 You can run receivers on both clients and the server. Before logging sensitive
 data, check both the forwarding routes in your job and the backend each

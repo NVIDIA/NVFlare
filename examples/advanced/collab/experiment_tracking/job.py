@@ -31,19 +31,24 @@ def main():
         help="Use TensorBoard (default), local MLflow or offline W&B.",
     )
     parser.add_argument(
-        "--placement",
-        choices=["central", "clients", "server", "both"],
-        default="central",
-        help="central records all three series on the server (default). server records only the mean. "
-        "clients keeps each loss at its site. both combines central and clients.",
+        "--client-metrics",
+        choices=["client", "server"],
+        default="server",
+        help="Run a receiver at each client, or forward client analytics to the server receiver "
+        "alongside coordinator records (default). Either receiver can use a remote tracking service.",
     )
     args = parser.parse_args()
 
     recipe = CollabRecipe(
-        job_name=f"collab_{args.tracker}_{args.placement}", client=Trainer(), server=Coordinator(), min_clients=2
+        job_name=f"collab_{args.tracker}_{args.client_metrics}",
+        client=Trainer(),
+        server=Coordinator(),
+        min_clients=2,
     )
     # Each client measures squared error against its own synthetic training target.
     recipe.set_per_site_config({"site-1": {"target_value": 1.0}, "site-2": {"target_value": 5.0}})
+    recipe.set_client_prop("tracker", args.tracker)
+    recipe.set_server_prop("tracker", args.tracker)
     config = None
     if args.tracker == "wandb":
         config = {
@@ -51,14 +56,7 @@ def main():
             "wandb_args": {"project": "collab-tracking", "name": recipe.name, "job_type": "train"},
         }
 
-    add_experiment_tracking(
-        recipe,
-        args.tracker,
-        tracking_config=config,
-        client_side=args.placement in ("clients", "both"),
-        server_side=args.placement != "clients",
-        forward_client_metrics=args.placement in ("central", "both"),
-    )
+    add_experiment_tracking(recipe, args.tracker, tracking_config=config, client_metrics=args.client_metrics)
     run = recipe.execute(SimEnv(clients=recipe.configured_sites()))
     result = run.get_result()
     if not result:

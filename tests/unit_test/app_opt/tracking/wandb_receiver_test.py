@@ -368,9 +368,10 @@ def test_local_metrics_start_one_coordinator_run_in_the_same_group(context, monk
     sdk.init.return_value.finish.assert_called_once_with()
 
 
-def test_federated_metrics_cannot_start_or_write_a_coordinator_run(context, monkeypatch):
+@pytest.mark.parametrize("project_name", ["server", "site-1"])
+def test_federated_metrics_cannot_start_or_write_a_coordinator_run(context, monkeypatch, project_name):
     queues, _ = capture_workers(monkeypatch)
-    context.get_identity_name.return_value = "server"
+    context.get_identity_name.return_value = project_name
     receiver = subject.WandBReceiver(args(), track_server=True)
     receiver.handle_event(EventType.START_RUN, context)
     data = AnalyticsData("loss", 1, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
@@ -391,7 +392,7 @@ def test_federated_metrics_cannot_start_or_write_a_coordinator_run(context, monk
     assert queues[2].put.call_count == 2  # init and one local metric
 
 
-def test_coordinator_ignores_parameters_before_and_after_first_metric(context, monkeypatch):
+def test_parameters_start_a_coordinator_run_and_reach_the_same_queue_as_metrics(context, monkeypatch):
     queues, _ = capture_workers(monkeypatch)
     context.get_identity_name.return_value = "server"
     context.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL}.get
@@ -401,13 +402,18 @@ def test_coordinator_ignores_parameters_before_and_after_first_metric(context, m
     param = AnalyticsData("config", "other writer", AnalyticsDataType.PARAMETER).to_dxo().to_shareable()
     params = AnalyticsData("configs", {"key": "value"}, AnalyticsDataType.PARAMETERS).to_dxo().to_shareable()
 
-    receiver.save(context, param, "server")
+    note = AnalyticsData("text", "unsupported", AnalyticsDataType.TEXT).to_dxo().to_shareable()
+    receiver.save(context, note, "server")
     assert len(queues) == 2
-    receiver.save(context, metric, "server")
     receiver.save(context, param, "server")
+    assert len(queues) == 3
+    receiver.save(context, metric, "server")
     receiver.save(context, params, "server")
-    assert [c.args[0].task_type for c in queues[2].put.call_args_list] == ["init", "log"]
-    assert queues[2].put.call_args.args[0].task_data == {"mean": 2.0}
+    assert [c.args[0] for c in queues[2].put.call_args_list[1:]] == [
+        subject.WandBTask("server", "log", {"config": "other writer"}, None),
+        subject.WandBTask("server", "log", {"mean": 2.0}, 1),
+        subject.WandBTask("server", "log", {"key": "value"}, None),
+    ]
     receiver.save(context, param, "site-1")
     assert queues[0].put.call_args.args[0].task_data == {"config": "other writer"}
     receiver.save(context, params, "site-1")

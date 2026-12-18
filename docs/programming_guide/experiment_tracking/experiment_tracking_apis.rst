@@ -7,8 +7,10 @@ Experiment Tracking APIs
 .. figure:: ../../resources/experiment_tracking_diagram.png
     :height: 500px
 
-To track training metrics such as accuracy or loss or AUC, we need to log these metrics with one of the experiment tracking systems.
-Here we will discuss the following topics:
+Use these writers in a Client API training script. For equivalent calls
+inside Collab trainers and coordinators, see :ref:`experiment_tracking_collab`.
+The :ref:`Recipe API <recipe_tracking_options>` can configure the receivers
+and forwarding described below.
 
 - Logging metrics with MLflow, TensorBoard, or Weights & Biases
 - Streaming metrics to the FL server
@@ -113,8 +115,11 @@ federated analytics events directly; they do not require a separate
 ``MetricRelay``, metrics ``CellPipe``, or ``ExternalConfigurator``.
 
 
-On the server, configure the experiment tracking system in ``config_fed_server.json`` using one of the following receivers.
-Note that any of the receivers can be used regardless of the which writer is used.
+Each receiver can handle numeric metrics from any writer. Support for
+other records depends on the backend. For example, MLflow stores logged
+text as an artifact, while TensorBoard displays it as a text summary.
+
+On the server, configure one of these receivers in ``config_fed_server.json``.
 
 - ``MLflowReceiver`` for MLflow
 - ``TBAnalyticsReceiver`` for TensorBoard
@@ -149,7 +154,10 @@ and lets the tracking backend select the artifact location.
 For other jobs, ``tracking_uri=None`` creates ``mlflow.db`` in the receiving site's
 job result directory. An explicit job-local SQLite database must resolve
 inside that directory. Job-local artifact paths must stay inside the job run
-directory. A FileStore backend requires a site-configured study endpoint.
+directory. For local and remote stores, ``log_text`` takes a run-relative
+POSIX file path such as ``notes/training.txt``. Avoid absolute paths,
+parent references and URL components. A FileStore backend requires a
+site-configured study endpoint.
 If the installed MLflow version requires FileStore opt-in, set
 ``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's environment.
 

@@ -50,8 +50,10 @@ env = SimEnv(num_clients=2)
 run = recipe.execute(env)
 ```
 
-Only the placement flags are needed here because this example intentionally
-tracks on clients. For default server-side MLflow tracking, the complete call is:
+The example uses the existing placement flags. In a new recipe,
+`add_experiment_tracking(recipe, "mlflow", client_metrics="client")`
+installs the same client receivers. For server-side MLflow tracking on
+this FedAvg recipe, use the default call with its existing forwarding routes.
 
 ```python
 add_experiment_tracking(recipe, "mlflow")

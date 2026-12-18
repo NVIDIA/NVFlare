@@ -11,8 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from nvflare.apis.analytix import COLLAB_SCALAR_EVENT, AnalyticsData, AnalyticsDataType
+
+from typing import Optional
+
+from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.utils.analytix_utils import send_analytic_dxo
+from nvflare.app_common.utils.file_utils import validate_artifact_path
 from nvflare.fuel.utils.validation_utils import check_non_empty_str
 
 from .constants import EVENT_EMITTER_PROP, FL_CONTEXT_PROP, ContextKey
@@ -56,31 +60,99 @@ class Facade:
         return ctx.app.get_prop(FL_CONTEXT_PROP)
 
     @staticmethod
-    def log_scalar(tag: str, value, *, step: int) -> None:
-        """Emit a numeric metric from the current site at a nonnegative step.
+    def log(key: str, value, data_type: AnalyticsDataType, *, writer=LogWriterName.TORCH_TB, **kwargs) -> None:
+        """Emit a standard FLARE analytics record from a live client or coordinator.
 
-        Call from a live Collab function. Configure receivers and optional
-        client forwarding with nvflare.recipe.add_experiment_tracking.
-        Returning from this call does not confirm delivery or storage.
+        Use the same data types and writer options as the Client API, including
+        ``global_step`` for time series. The site supplies the record origin.
+        Delivery is best effort. Only log data approved for the configured destinations.
         """
         app = get_call_context().app
         fl_ctx = app.get_prop(FL_CONTEXT_PROP)
         emitter = app.get_prop(EVENT_EMITTER_PROP)
         engine = fl_ctx.get_engine() if fl_ctx is not None else None
         if engine is None or emitter is None:
-            raise RuntimeError("Scalar logging requires a live FLARE site")
+            raise RuntimeError("Experiment tracking requires a live FLARE site")
 
-        check_non_empty_str("tag", tag)
-        data = AnalyticsData(tag, value, AnalyticsDataType.SCALAR, global_step=step)
-        # Check after scalar normalization so bool tensors are rejected too.
-        if data.step is None or isinstance(data.step, bool):
+        check_non_empty_str("key", key)
+        if not isinstance(writer, LogWriterName):
+            raise TypeError("writer must be a LogWriterName")
+        if data_type == AnalyticsDataType.MODEL:
+            raise ValueError("Experiment tracking does not support model payloads")
+        data = AnalyticsData(key, value, data_type, sender=writer, **kwargs)
+        if data_type == AnalyticsDataType.TEXT and data.path is not None:
+            validate_artifact_path(data.path)
+        if isinstance(data.step, bool):
             raise TypeError("step must be a nonnegative integer")
-        if isinstance(data.value, bool):
+        # Check after normalization so bool tensors are rejected too.
+        if data_type in (AnalyticsDataType.SCALAR, AnalyticsDataType.METRIC) and isinstance(data.value, bool):
             raise TypeError("value must be a numeric scalar")
+        if data_type in (AnalyticsDataType.SCALARS, AnalyticsDataType.METRICS):
+            if any(isinstance(number, bool) for number in data.value.values()):
+                raise TypeError("metric values must be numeric scalars")
+        if data_type in (
+            AnalyticsDataType.SCALARS,
+            AnalyticsDataType.METRICS,
+            AnalyticsDataType.PARAMETERS,
+            AnalyticsDataType.TAGS,
+        ):
+            for name in data.value:
+                check_non_empty_str("record name", name)
 
-        # The site's FLContext is shared. Give concurrent calls separate event data.
+        # Client and coordinator calls can overlap. Never share their event data.
         with engine.new_context() as event_ctx:
-            send_analytic_dxo(emitter, data.to_dxo(), event_ctx, event_type=COLLAB_SCALAR_EVENT)
+            send_analytic_dxo(emitter, data.to_dxo(), event_ctx)
+
+    @staticmethod
+    def log_scalar(tag: str, value, *, step: int) -> None:
+        """Log a numeric value at an explicit nonnegative step."""
+        if step is None:
+            raise TypeError("step must be a nonnegative integer")
+        Facade.log(tag, value, AnalyticsDataType.SCALAR, global_step=step)
+
+    @staticmethod
+    def log_scalars(main_tag: str, tag_scalar_dict: dict, *, step: int) -> None:
+        """Log a TensorBoard group of named scalars at one step."""
+        if step is None:
+            raise TypeError("step must be a nonnegative integer")
+        Facade.log(main_tag, tag_scalar_dict, AnalyticsDataType.SCALARS, global_step=step)
+
+    @staticmethod
+    def log_metric(key: str, value: float, step: Optional[int] = None) -> None:
+        """Log one metric, optionally specifying the training step."""
+        Facade.log(key, value, AnalyticsDataType.METRIC, writer=LogWriterName.MLFLOW, global_step=step)
+
+    @staticmethod
+    def log_metrics(metrics: dict, step: Optional[int] = None) -> None:
+        """Log a dictionary of metrics together at the same step."""
+        Facade.log("metrics", metrics, AnalyticsDataType.METRICS, writer=LogWriterName.MLFLOW, global_step=step)
+
+    @staticmethod
+    def log_param(key: str, value) -> None:
+        """Log an experiment parameter."""
+        Facade.log(key, value, AnalyticsDataType.PARAMETER, writer=LogWriterName.MLFLOW)
+
+    @staticmethod
+    def log_params(values: dict) -> None:
+        """Log a dictionary of experiment parameters."""
+        Facade.log("params", values, AnalyticsDataType.PARAMETERS, writer=LogWriterName.MLFLOW)
+
+    @staticmethod
+    def log_text(text: str, artifact_file_path: str) -> None:
+        """Log text as an MLflow run-relative artifact or a TensorBoard text summary."""
+        Facade.log(
+            artifact_file_path, text, AnalyticsDataType.TEXT, writer=LogWriterName.MLFLOW, path=artifact_file_path
+        )
+
+    @staticmethod
+    def set_tag(key: str, tag) -> None:
+        """Set one MLflow run tag."""
+        Facade.log(key, tag, AnalyticsDataType.TAG, writer=LogWriterName.MLFLOW)
+
+    @staticmethod
+    def set_tags(tags: dict) -> None:
+        """Set a dictionary of MLflow run tags."""
+        Facade.log("tags", tags, AnalyticsDataType.TAGS, writer=LogWriterName.MLFLOW)
 
     @classproperty
     def caller(cls):

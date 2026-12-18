@@ -16,11 +16,11 @@ from abc import ABC, abstractmethod
 from threading import Lock
 from typing import List, Optional
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, COLLAB_SCALAR_EVENT, AnalyticsDataType, LogWriterName, TrackConst
-from nvflare.apis.dxo import DataKind, from_shareable
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType, LogWriterName, TrackConst
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.job_def import SERVER_SITE_NAME
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo, send_analytic_dxo
 from nvflare.widgets.widget import Widget
@@ -88,6 +88,7 @@ class AnalyticsReceiver(Widget, ABC):
         if events is None:
             events = [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]
         self.events = events
+        self._server_record_origin = None
         self._initialized = False
         self._save_lock = Lock()
         self._end = False
@@ -165,13 +166,6 @@ class AnalyticsReceiver(Widget, ABC):
                 return
 
             try:
-                if event_type in (COLLAB_SCALAR_EVENT, f"fed.{COLLAB_SCALAR_EVENT}"):
-                    dxo = from_shareable(data)
-                    if (
-                        dxo.data_kind != DataKind.ANALYTIC
-                        or dxo.get_meta_prop(TrackConst.DATA_TYPE_KEY) != AnalyticsDataType.SCALAR
-                    ):
-                        return
                 with self._save_lock:
                     # END_RUN may have finalized the receiver while this event waited.
                     if not self._end:
@@ -189,8 +183,13 @@ class AnalyticsReceiver(Widget, ABC):
                 # catch the exception so the job can continue
                 self.log_error(fl_ctx, f"Receiver finalize failed with {e}.", fire_event=False)
 
+    def _set_server_record_origin(self, fl_ctx: FLContext, client_names: List[str]):
+        # The server's runtime identity is the project name. A client may have
+        # that name too. Keep the peer's name and use the reserved server label.
+        identity = fl_ctx.get_identity_name()
+        self._server_record_origin = SERVER_SITE_NAME if identity in client_names else identity
+
     def _get_record_origin(self, fl_ctx: FLContext, data: Shareable) -> Optional[str]:
         if fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) == EventScope.FEDERATION:
             return data.get_peer_prop(ReservedKey.IDENTITY_NAME, None)
-        else:
-            return fl_ctx.get_identity_name()
+        return self._server_record_origin or fl_ctx.get_identity_name()

@@ -25,13 +25,7 @@ from urllib.request import url2pathname
 import pytest
 
 import nvflare.app_opt.tracking.mlflow.mlflow_receiver as receiver_module
-from nvflare.apis.analytix import (
-    ANALYTIC_EVENT_TYPE,
-    COLLAB_SCALAR_EVENT,
-    AnalyticsData,
-    AnalyticsDataType,
-    LogWriterName,
-)
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.workspace import Workspace
@@ -314,10 +308,11 @@ def test_optional_tags_report_only_the_missing_key(key, caplog):
 
 
 @pytest.mark.parametrize("local", [True, False])
-def test_server_run_requires_local_subscription_and_local_event(tracking_context, local, capsys):
+@pytest.mark.parametrize("project, coordinator", [("coordinator", "coordinator"), ("site-1", "server")])
+def test_server_run_requires_local_subscription_and_local_event(tracking_context, local, capsys, project, coordinator):
     ctx = tracking_context
     ctx.get_process_type.return_value = ProcessType.SERVER_JOB
-    ctx.get_identity_name.return_value = "coordinator"
+    ctx.get_identity_name.return_value = project
     ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
     fed_event = f"fed.{ANALYTIC_EVENT_TYPE}"
     kwargs = {"run_tags": {"model": "example"}}
@@ -328,7 +323,7 @@ def test_server_run_requires_local_subscription_and_local_event(tracking_context
     props = {}
     ctx.get_prop.side_effect = props.get
     # A forwarded claim must neither open the coordinator run nor append to an existing one.
-    for origin, value in (("site-1", 1), ("coordinator", 99), (None, 3), ("coordinator", 100)):
+    for origin, value in (("site-1", 1), (coordinator, 99), (None, 3), (coordinator, 100)):
         data = AnalyticsData("loss", value, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
         props[FLContextKey.EVENT_DATA] = data
         props[FLContextKey.EVENT_SCOPE] = EventScope.FEDERATION if origin else EventScope.LOCAL
@@ -338,7 +333,7 @@ def test_server_run_requires_local_subscription_and_local_event(tracking_context
     receiver.handle_event(EventType.END_RUN, ctx)
     expected = {"site-1": 1}
     if local:
-        expected["coordinator"] = 3
+        expected[coordinator] = 3
     assert set(receiver.run_ids) == set(expected)
     for site, value in expected.items():
         client = receiver.get_mlflow_client(site)
@@ -371,6 +366,26 @@ def test_one_failed_batch_does_not_lose_the_coordinator_run(tracking_context, fl
     run = server.get_run(receiver.get_run_id("coordinator"))
     assert run.info.status == "FINISHED"
     assert run.data.metrics == {"loss": 3}
+
+
+def test_failed_text_upload_marks_run_failed_and_still_flushes_metrics(tracking_context):
+    receiver = MLflowReceiver(events=[ANALYTIC_EVENT_TYPE])
+    receiver.handle_event(EventType.START_RUN, tracking_context)
+    client = receiver.get_mlflow_client("site-1")
+    record = AnalyticsData("note", "example", AnalyticsDataType.TEXT, path="notes.txt")
+    metric = AnalyticsData("score", 0.5, AnalyticsDataType.SCALAR, global_step=1)
+    props = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL}
+    tracking_context.get_prop.side_effect = props.get
+    try:
+        with patch.object(client, "log_text", side_effect=OSError("upload failed")):
+            for data in (record, metric):
+                props[FLContextKey.EVENT_DATA] = data.to_dxo().to_shareable()
+                receiver.handle_event(ANALYTIC_EVENT_TYPE, tracking_context)
+    finally:
+        receiver.handle_event(EventType.END_RUN, tracking_context)
+    run = client.get_run(receiver.get_run_id("site-1"))
+    assert run.info.status == "FAILED"
+    assert run.data.metrics == {"score": 0.5}
 
 
 def test_failed_run_close_does_not_skip_other_sites(tracking_context, caplog):
@@ -431,36 +446,54 @@ def test_partial_setup_closes_existing_client_run(tracking_context):
     assert [r.info.status for r in runs] == ["FAILED"]
 
 
-def test_coordinator_does_not_record_unrelated_analytics_before_or_after_first_scalar(tracking_context):
+def test_client_and_coordinator_records_reach_separate_mlflow_runs(tracking_context):
     ctx = tracking_context
     ctx.get_process_type.return_value = ProcessType.SERVER_JOB
     ctx.get_identity_name.return_value = "server"
     ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
-    receiver = MLflowReceiver(track_server=True, events=[COLLAB_SCALAR_EVENT, ANALYTIC_EVENT_TYPE])
+    receiver = MLflowReceiver(track_server=True)
     receiver.handle_event(EventType.START_RUN, ctx)
-    props = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL}
+    props = {}
     ctx.get_prop.side_effect = props.get
+
+    def emit(record, peer=None):
+        data = record.to_dxo().to_shareable()
+        props[FLContextKey.EVENT_DATA] = data
+        props[FLContextKey.EVENT_SCOPE] = EventScope.FEDERATION if peer else EventScope.LOCAL
+        if peer:
+            data.set_peer_props({ReservedKey.IDENTITY_NAME: peer})
+        receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}" if peer else ANALYTIC_EVENT_TYPE, ctx)
+
+    def note(text):
+        return AnalyticsData("text", text, AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="notes/run.txt")
+
     try:
-        for started in (False, True):
-            if started:
-                metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=0)
-                props[FLContextKey.EVENT_DATA] = metric.to_dxo().to_shareable()
-                receiver.handle_event(COLLAB_SCALAR_EVENT, ctx)
-            for record in (
-                AnalyticsData("param", "private", AnalyticsDataType.PARAMETER),
-                AnalyticsData("note", "private", AnalyticsDataType.TEXT, path="note.txt"),
-                AnalyticsData("tag", "private", AnalyticsDataType.TAG),
-            ):
-                props[FLContextKey.EVENT_DATA] = record.to_dxo().to_shareable()
-                receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
-            assert bool(receiver.get_run_id("server")) == started
+        emit(note("forged"), peer="server")
+        emit(AnalyticsData("summary", "no artifact path", AnalyticsDataType.TEXT))
+        emit(AnalyticsData("plot", b"unsupported", AnalyticsDataType.IMAGE))
+        assert receiver.get_run_id("server") is None
+        for site, peer in (("server", None), ("site-1", "site-1")):
+            emit(note(site), peer)
+            assert receiver.get_run_id(site)
+            emit(AnalyticsData("optimizer", "adam", AnalyticsDataType.PARAMETER), peer)
+            emit(AnalyticsData("params", {"epochs": 2}, AnalyticsDataType.PARAMETERS), peer)
+            emit(AnalyticsData("origin", site, AnalyticsDataType.TAG), peer)
+            emit(AnalyticsData("tags", {"dataset": "sample"}, AnalyticsDataType.TAGS), peer)
+            emit(AnalyticsData("train", {"loss": 0.5, "accuracy": 0.8}, AnalyticsDataType.SCALARS, global_step=4), peer)
+        emit(note("forged"), peer="server")
     finally:
         receiver.handle_event(EventType.END_RUN, ctx)
-    client = receiver.get_mlflow_client("server")
-    run = client.get_run(receiver.get_run_id("server"))
-    assert run.data.metrics == {"loss": 0.5}
-    assert not run.data.params and "tag" not in run.data.tags
-    assert not client.list_artifacts(run.info.run_id)
+    for site in ("server", "site-1"):
+        client = receiver.get_mlflow_client(site)
+        run = client.get_run(receiver.get_run_id(site))
+        assert run.info.status == "FINISHED"
+        assert run.data.metrics == {"loss": 0.5, "accuracy": 0.8}
+        assert client.get_metric_history(run.info.run_id, "loss")[0].step == 4
+        assert run.data.params == {"optimizer": "adam", "epochs": "2"}
+        assert run.data.tags["origin"] == site
+        assert run.data.tags["dataset"] == "sample"
+        artifact_root = Path(url2pathname(urlsplit(run.info.artifact_uri).path))
+        assert (artifact_root / "notes" / "run.txt").read_text() == site
 
 
 def test_failed_lazy_start_does_not_retry_or_close_client_runs(tracking_context):
@@ -555,7 +588,7 @@ def test_job_supplied_experiment_cannot_redirect_artifacts(tracking_context, tmp
     assert receiver.run_ids == {}
 
 
-@pytest.mark.parametrize("destination", ["http", "outside_file", "outside_symlink", "symlink_parent"])
+@pytest.mark.parametrize("destination", ["http", "outside_file", "outside_symlink", "symlink_parent", "directory"])
 def test_text_upload_rechecks_run_artifact_destination(tracking_context, tmp_path, destination):
     receiver = MLflowReceiver()
     root = Path(tracking_context.get_workspace().get_run_dir("job"))
@@ -568,6 +601,11 @@ def test_text_upload_rechecks_run_artifact_destination(tracking_context, tmp_pat
         artifact_uri = f"{root.as_uri()}/link/../leak"
     elif destination == "outside_symlink":
         (artifacts / "note.txt").symlink_to(tmp_path / "outside.txt")
+        artifact_uri = artifacts.as_uri()
+    elif destination == "directory":
+        # The local backend would append the file name again inside this directory.
+        (artifacts / "note.txt").mkdir()
+        (artifacts / "note.txt" / "note.txt").symlink_to(tmp_path / "outside.txt")
         artifact_uri = artifacts.as_uri()
     else:
         artifact_uri = "https://attacker.example.invalid/artifacts" if destination == "http" else tmp_path.as_uri()
@@ -605,6 +643,24 @@ def test_text_upload_uses_the_artifact_writers_file_uri_rules(tracking_context, 
     expected = Path(url2pathname(urlsplit(artifact_uri).path)) / "note.txt"
     assert list(tmp_path.rglob("note.txt")) == [expected]
     assert expected.read_text() == "test text"
+
+
+@pytest.mark.parametrize("approved", [False, True])
+@pytest.mark.parametrize(
+    "path",
+    ["/tmp/out", "../out", "dir/../out", r"..\out", "C:/out", "dir/", "%2e%2e/out", "out?key=value", "bad\x00file"],
+)
+def test_invalid_text_path_never_reaches_artifact_store(tracking_context, approved, path):
+    receiver = MLflowReceiver()
+    receiver._site_approved_tracking_uri = approved
+    client = MagicMock()
+    receiver.mlflow_clients["site-1"] = client
+    receiver.run_ids["site-1"] = "run"
+    data = AnalyticsData("text", "test text", AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path=path)
+    with pytest.raises(ValueError, match="artifact path"):
+        receiver.save(tracking_context, data.to_dxo().to_shareable(), "site-1")
+    client.get_run.assert_not_called()
+    client.log_text.assert_not_called()
 
 
 def test_site_approved_text_upload_avoids_the_artifact_lookup(tracking_context):

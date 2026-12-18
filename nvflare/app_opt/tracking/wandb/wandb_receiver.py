@@ -204,7 +204,7 @@ class WandBReceiver(AnalyticsReceiver):
         process_timeout: float = 10.0,
         track_server: bool = False,
     ):
-        """Set track_server to start a separate run on the first local server metric.
+        """Set track_server to start a separate run on the first local server metric or parameter.
 
         Each worker buffers up to 1,024 pending tasks. If that queue fills, new
         records are dropped with a warning per site so training can continue.
@@ -214,7 +214,6 @@ class WandBReceiver(AnalyticsReceiver):
         if not isinstance(track_server, bool):
             raise TypeError("track_server must be a bool")
         self.track_server = track_server
-        self._server_name = None
         self._worker_args = None
         self._job_id_tag = None
         self.mode = mode
@@ -285,8 +284,7 @@ class WandBReceiver(AnalyticsReceiver):
             if not clients:
                 raise RuntimeError("No clients found in server context")
             site_names = [c.name for c in clients]
-            if self.track_server:
-                self._server_name = fl_ctx.get_identity_name()
+            self._set_server_record_origin(fl_ctx, site_names)
         else:
             # Client context - track only this client
             site_name = fl_ctx.get_identity_name()
@@ -378,12 +376,17 @@ class WandBReceiver(AnalyticsReceiver):
         if not data:
             return
 
-        if self._server_name and record_origin == self._server_name:
-            if fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) != EventScope.LOCAL:
+        if data.data_type in (AnalyticsDataType.PARAMETER, AnalyticsDataType.METRIC):
+            log_data = {data.tag: data.value}
+        elif data.data_type in (AnalyticsDataType.PARAMETERS, AnalyticsDataType.METRICS):
+            log_data = data.value
+        else:
+            return
+
+        if self._server_record_origin and record_origin == self._server_record_origin:
+            if not self.track_server or fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) != EventScope.LOCAL:
                 return
-            if data.data_type not in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
-                return
-            # A failed run retains its process entry so later metrics cannot restart it.
+            # A failed run retains its process entry so later records cannot restart it.
             if record_origin not in self.processes:
                 self._start_run(fl_ctx, record_origin)
 
@@ -398,12 +401,6 @@ class WandBReceiver(AnalyticsReceiver):
             self.log_error(
                 fl_ctx, f"W&B worker for {record_origin} exited with code {process.exitcode}.", fire_event=False
             )
-            return
-        if data.data_type in (AnalyticsDataType.PARAMETER, AnalyticsDataType.METRIC):
-            log_data = {data.tag: data.value}
-        elif data.data_type in (AnalyticsDataType.PARAMETERS, AnalyticsDataType.METRICS):
-            log_data = data.value
-        else:
             return
         task = WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step)
         try:

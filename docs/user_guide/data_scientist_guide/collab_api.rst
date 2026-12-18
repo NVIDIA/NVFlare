@@ -75,8 +75,9 @@ Facade Members
   configuration.
 * ``collab.get_prop()`` / ``collab.set_prop()`` -- sharing data within a
   single call context.
-* ``collab.log_scalar(tag, value, step=...)`` emits a numeric metric at the
-  current site. See `Track experiment metrics`_.
+* ``collab.log_metrics()``, ``collab.log_params()``, ``collab.log_text()`` and
+  ``collab.set_tags()`` send experiment records from the current site.
+  See `Track experiments`_.
 
 Lifecycle Decorators
 ^^^^^^^^^^^^^^^^^^^^
@@ -199,26 +200,32 @@ returns the site names supplied through per-site configuration. It does not
 infer clients from an execution environment; when no per-site configuration
 is set, provide ``num_clients`` or ``clients`` directly to ``SimEnv``.
 
-Track experiment metrics
-------------------------
+Track experiments
+-----------------
 
-Inside a published method or the coordinator's ``@collab.main`` function, call
-``collab.log_scalar("train/loss", loss, step=round_number)``. Each site emits
-its own value. Returning a loss to the coordinator is separate from logging it.
-
-To compare sites in TensorBoard, configure the recipe before execution or export.
+To compare client and coordinator records in MLflow, configure the recipe
+before execution or export.
 
 .. code-block:: python
 
    from nvflare.recipe import add_experiment_tracking
 
-   add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
+   add_experiment_tracking(recipe, "mlflow", client_metrics="server")
 
-This forwards client ``collab.log_scalar`` events to the server. With the
-default ``forward_client_metrics=False``, a new Collab recipe records only
-the coordinator's metrics on the server. Existing forwarding routes stay
-active. See :ref:`all receiver and forwarding options <recipe_tracking_options>`
-and :ref:`experiment_tracking_collab`.
+In a published method or the coordinator's ``@collab.main`` function, log
+settings at the start of a run and measurements as training progresses.
+
+.. code-block:: python
+
+   if step == 0:
+       collab.log_param("optimizer", "sgd")
+       collab.log_text("Fixed learning rate.", "notes/training.txt")
+   collab.log_metrics({"train/loss": loss, "train/accuracy": accuracy}, step=step)
+
+Use ``client_metrics="client"`` to install client receivers instead.
+Existing forwarding routes remain active. See :ref:`experiment_tracking_collab`
+for supported records and :ref:`tracking options <recipe_tracking_options>`
+for deployment choices.
 
 Advanced Usage
 --------------
@@ -398,8 +405,8 @@ Examples
     <examples/advanced/collab/response_callbacks>` -- in-time aggregation
     using a response callback within each round.
   * :github_nvflare_link:`experiment_tracking
-    <examples/advanced/collab/experiment_tracking>` -- compare client losses
-    with the coordinator's mean in TensorBoard, MLflow or W&B.
+    <examples/advanced/collab/experiment_tracking>` -- record run settings
+    and compare client and coordinator metrics in TensorBoard, MLflow or W&B.
   * ``swarm`` -- decentralized swarm learning with client-to-client calls.
   * ``pt_cifar10`` -- synchronous PyTorch FedAvg, FedProx, and SCAFFOLD
     variants with direct client calls.

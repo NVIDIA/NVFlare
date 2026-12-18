@@ -22,9 +22,9 @@ import numpy as np
 import pytest
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, COLLAB_SCALAR_EVENT, AnalyticsDataType
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import EventScope, FLContextKey, ReservedKey
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
 from nvflare.app_opt.tracking.tb import tb_event_writer
@@ -74,27 +74,39 @@ class TestTBAnalyticsReceiver:
         finally:
             receiver.finalize(fl_ctx)
 
-    def test_forwarded_collab_event_cannot_carry_other_analytics(self, tmp_path):
-        event = f"fed.{COLLAB_SCALAR_EVENT}"
-        receiver = TBAnalyticsReceiver(events=[event])
+    def test_forwarded_text_and_scalar_share_the_standard_event(self, tmp_path, caplog):
+        receiver = TBAnalyticsReceiver()
+        caplog.set_level("DEBUG", logger=receiver.logger.name)
         ctx = _make_fl_ctx(tmp_path / "run")
         ctx.get_identity_name = Mock(return_value="server")
         ctx.set_prop(FLContextKey.EVENT_SCOPE, EventScope.FEDERATION, private=True, sticky=False)
         receiver.handle_event(EventType.START_RUN, ctx)
         try:
-            for kind, value in ((AnalyticsDataType.TEXT, "private"), (AnalyticsDataType.SCALAR, 1.0)):
-                data = create_analytic_dxo("loss", value, kind, global_step=0).to_shareable()
+            for tag, value, kind in (
+                ("notes/run.txt", "private training note", AnalyticsDataType.TEXT),
+                ("loss", 1.0, AnalyticsDataType.SCALAR),
+            ):
+                data = create_analytic_dxo(tag, value, kind, global_step=2).to_shareable()
                 data.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
                 ctx.set_prop(FLContextKey.EVENT_DATA, data, private=True, sticky=False)
-                receiver.handle_event(event, ctx)
-                assert bool(receiver.writers_table) == (kind == AnalyticsDataType.SCALAR)
+                receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
         finally:
             receiver.handle_event(EventType.END_RUN, ctx)
+        records = _read_accumulator(tmp_path / "run" / "tb_events" / "site-1")
+        assert [(e.step, e.value) for e in records.Scalars("loss")] == [(2, 1.0)]
+        assert [(e.step, e.tensor_proto.string_val[0]) for e in records.Tensors("notes/run.txt")] == [
+            (2, b"private training note")
+        ]
+        assert "site-1" in caplog.text
+        assert "private training note" not in caplog.text
 
-    def test_forwarded_metrics_cannot_write_the_coordinator_series(self, tmp_path):
+    @pytest.mark.parametrize("project_name", ["server", "site-1"])
+    def test_forwarded_metrics_cannot_write_the_coordinator_series(self, tmp_path, project_name):
         receiver = TBAnalyticsReceiver()
         fl_ctx = _make_fl_ctx(tmp_path / "run")
-        fl_ctx.get_identity_name = Mock(return_value="server")
+        fl_ctx.get_identity_name = Mock(return_value=project_name)
+        fl_ctx.get_process_type = Mock(return_value=ProcessType.SERVER_JOB)
+        fl_ctx.get_engine().get_clients.return_value = [SimpleNamespace(name="site-1")]
         receiver.handle_event(EventType.START_RUN, fl_ctx)
         try:
             for step, origin in enumerate((None, "server", "site-1/../server", "site-1", "SERVER", "Server")):
