@@ -39,12 +39,15 @@ FIXTURES = ROOT / "tests/unit_test/lighter/cc/image_builder/fixtures"
 def policy_engine(tmp_path_factory):
     configured = os.environ.get("CVM_POLICY_EVAL")
     if configured:
-        engine = Path(configured)
+        engine = Path(configured).resolve()
         assert engine.is_file(), f"CVM_POLICY_EVAL does not exist: {engine}"
         return engine
     cargo = shutil.which("cargo")
     if not cargo:
-        pytest.skip("Pinned Regorus tests require Cargo or CVM_POLICY_EVAL; see integration README")
+        message = "Pinned Regorus tests require Cargo or CVM_POLICY_EVAL; see integration README"
+        if os.environ.get("CVM_POLICY_EVAL_REQUIRED") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
     target = tmp_path_factory.mktemp("cvm-policy-engine")
     result = run_owned_process(
         [
@@ -53,7 +56,7 @@ def policy_engine(tmp_path_factory):
             "--locked",
             "--release",
             "--manifest-path",
-            str(FIXTURES.parent / "policy_engine/Cargo.toml"),
+            str(Path(__file__).with_name("cvm_policy_engine") / "Cargo.toml"),
             "--target-dir",
             str(target),
         ],
@@ -115,6 +118,13 @@ def test_gpu_appraisal_enforces_version(evaluate, gpu_claims, policy_version, cl
         gpu_claims["x-nvidia-gpu-claims-version"] = claim_version
     expected = claim_version == policy_version or (policy_version == "3.0" and claim_version is None)
     assert appraisal(policy_version, gpu_claims, evaluate) is expected
+
+
+@pytest.mark.parametrize(("version", "expected"), [("3.0", False), ("4.0", True)])
+def test_gpu_appraisal_with_legacy_version_field(evaluate, gpu_claims, version, expected):
+    gpu_claims["x-nvidia-gpu-claims-version"] = version
+    gpu_claims["x-nvidia-ver"] = "4.0"
+    assert appraisal(version, gpu_claims, evaluate) is expected
 
 
 @pytest.mark.parametrize("policy_version", ["3.0", "4.0"])

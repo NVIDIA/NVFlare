@@ -1,10 +1,10 @@
 # Deploy upstream Trustee for CVM vault keys
 
-CVM Builder uses the **upstream CoCo Trustee v0.22.0 service**, the Trustee
-release paired with **CoCo v0.23.0**. There is no CVM Trustee server fork. A
+Shared CoCo deployments use **upstream Trustee v0.22.0** with **CoCo v0.23.0**.
+Standalone GPU deployments can use upstream Trustee v0.23.0 for NvRemote. A
 reviewed client-only patch exposes guest-components' upstream attestation-policy
 selector through the standalone `kbs-client` CLI. You may share the Trustee
-instance already managed by CoCo or deploy the same upstream KBS as a standalone
+instance already managed by CoCo or deploy upstream KBS as a standalone
 service for `bare_metal_cvm`. CVM Builder installs no backend service, sidecar,
 or systemd unit. The operator owns the service manager or container deployment;
 the repository supplies a complete base KBS configuration, policies, reference
@@ -30,6 +30,10 @@ separate instances and credentials.
 | Trustee | v0.22.0 / `512fed65642015b849f38fb13bfdec7806639987` |
 | Guest-components used by CVM kbs-client | `706cd996d2f3ef746c3ec378741d6d953b08740f` (upstream selector API) |
 | Policy engine | Regorus 0.11.0 |
+| Standalone GPU Trustee with NvRemote | v0.23.0 / `564a3ba51eaedd4734e88e1883a905dd780ee45b` (Regorus 0.13.0) |
+
+The CoCo image and selector-client commands below use the v0.22.0 pin.
+For the v0.23.0 standalone server, use the [NvRemote build and configuration](GPU_BUILD.md#use-trustee-nvremote-for-nras-claims-40).
 
 Use the release commit in every shared CoCo/CVM service. The CoCo deployment
 example consumes an existing Trustee; it does not build or install the service.
@@ -802,8 +806,10 @@ provenance beside the binary extracted from that image, and add its immutable
 }
 ```
 
-A clean native server instead records `"source_clean": true` in both build and
-deployment receipts and omits the CoCo recipe and image fields. Mixing the clean
+A clean native server records `"source_clean": true` in both build and
+deployment receipts and omits the CoCo recipe and image fields. For a native
+NvRemote deployment, both receipts use the v0.23.0 source commit
+`564a3ba51eaedd4734e88e1883a905dd780ee45b`. Mixing the clean
 binary record with the patched CoCo image, or naming a different running image,
 fails before policy publication.
 

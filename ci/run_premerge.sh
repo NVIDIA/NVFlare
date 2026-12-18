@@ -20,6 +20,7 @@
 
 set -ex
 BUILD_TYPE=all
+source "$(dirname "${BASH_SOURCE[0]}")/cvm_policy_test_setup.sh"
 PYTEST_ARGS=(-v --log-cli-level=INFO --capture=no)
 
 # CRITICAL: Set gRPC environment variables before ANY imports that might use gRPC.
@@ -64,6 +65,7 @@ remove_dns_entries() {
 integration_test() {
     echo "Run integration test..."
     local status
+    local repo_root="$PWD"
     add_dns_entries
     testFolder="tests/integration_test"
     rm -rf /tmp/nvflare*
@@ -72,8 +74,14 @@ integration_test() {
     NVFLARE_TEST_FRAMEWORK=numpy pipenv run python -m pytest "${PYTEST_ARGS[@]}" --junitxml=./integration_test.xml system_test.py
     status=$?
     if [[ $status -eq 0 ]]; then
+        local policy_setup_status=0
+        install_cvm_policy_test_dependencies "${repo_root}" || policy_setup_status=$?
         pipenv run python -m pytest "${PYTEST_ARGS[@]}" --junitxml=./fast_integration_test.xml fast
         status=$?
+        if [[ $policy_setup_status -ne 0 ]]; then
+            echo "ERROR: CVM policy evaluator setup failed (exit $policy_setup_status)" >&2
+            status=$policy_setup_status
+        fi
     fi
     set -e
     popd

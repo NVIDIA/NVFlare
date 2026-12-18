@@ -107,5 +107,7 @@ def render(policy, reference_record, *, claims_version=REMOTE_CLAIMS_VERSION):
     constraints(policy["required-claims"], "n")
     # An absent optional claim is permitted, but a supplied false value denies.
     for key, value in sorted(policy["claims-if-present"].items()):
+        if key in (NRAS_VERSION_CLAIM, NRAS_LEGACY_VERSION_CLAIM):
+            continue
         lines.append(f"    object.get(n, {json.dumps(key)}, {json.dumps(value)}) == {json.dumps(value)}")
     return "\n".join(lines + ["}", ""])

@@ -640,7 +640,11 @@ def profile(path):
         gpu_inputs(path, value)
         validate_gpu_policy(value["gpu_policy"])
         require(urlparse(value.get("gpu_attestation_url", "")).scheme == "https", "GPU attestation requires HTTPS")
-        if value["trustee_commit"] == TRUSTEE_NVREMOTE_COMMIT or "nras_claims_version" in value:
+        version = nras_claims_version(value)
+        require(
+            version in (REMOTE_CLAIMS_VERSION, NVREMOTE_CLAIMS_VERSION), "nras_claims_version must be '3.0' or '4.0'"
+        )
+        if value["trustee_commit"] == TRUSTEE_NVREMOTE_COMMIT or version == NVREMOTE_CLAIMS_VERSION:
             nvidia_verifier_config(value)
         gpu_packages = value.get("gpu_packages")
         require(isinstance(gpu_packages, list) and gpu_packages, "Pin GPU driver/toolkit and NVAT packages")
