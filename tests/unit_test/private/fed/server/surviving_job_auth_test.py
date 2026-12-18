@@ -35,7 +35,7 @@ from nvflare.fuel.f3.streaming.stream_const import (
     StreamHeaderKey,
 )
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
-from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, ClientType, new_cell_message
+from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, ClientType, InternalFLContextKey, new_cell_message
 from nvflare.private.fed.server.client_manager import ClientManager
 from nvflare.private.fed.server.fed_server import FederatedServer
 from nvflare.private.stream_runner import TOPIC_STREAM_REQUEST
@@ -340,3 +340,66 @@ def test_job_token_keeps_tracked_peer_destinations(surviving_job, destination, t
         message(**{MessageHeaderKey.DESTINATION: destination, MessageHeaderKey.TOPIC: topic})
     )
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
+@pytest.mark.parametrize("topic", [STREAM_ACK_TOPIC, STREAM_ERROR_TOPIC])
+def test_job_parent_stream_control_frames(surviving_job, topic):
+    server, _, _, message = surviving_job
+    assert server._validate_auth_headers(message(**{MessageHeaderKey.TOPIC: topic})) is None
+
+
+@pytest.mark.parametrize("claimed_job", ["job-b", None, "site-1.job-a"])
+def test_parent_log_stream_cannot_write_another_job(surviving_job, tmp_path, claimed_job):
+    from nvflare.apis.fl_constant import FLContextKey, WorkspaceConstants
+    from nvflare.app_common.logging.job_log_receiver import JobLogReceiver
+    from nvflare.app_common.streamers.log_streamer import KEY_FILE_NAME
+
+    server, original, _, message = surviving_job
+    request = message()
+    assert server._validate_auth_headers(request) is None
+    receiver = JobLogReceiver(dest_dir=str(tmp_path))
+    other_log = tmp_path / "job-b" / original.name / WorkspaceConstants.LOG_FILE_NAME
+    other_log.parent.mkdir(parents=True)
+    other_log.write_bytes(b"original log\n")
+    peer_context = FLContext()
+    peer_context.set_prop(ReservedKey.IDENTITY_NAME, original.name)
+    peer_context.set_prop(ReservedKey.RUN_NUM, claimed_job)
+    context = FLContext()
+    context.set_prop(FLContextKey.CLIENT_NAME, original.name)
+    context.set_prop(InternalFLContextKey.AUX_MESSAGE_ORIGIN, request.get_header(MessageHeaderKey.ORIGIN))
+    context.set_peer_context(peer_context)
+    with pytest.raises(ValueError, match="Log stream job"):
+        receiver._on_chunk_received(b"forged log\n", {KEY_FILE_NAME: WorkspaceConstants.LOG_FILE_NAME}, context)
+    assert other_log.read_bytes() == b"original log\n"
+    assert receiver._stream_files == {}
+
+
+def test_registered_parent_can_upload_completed_job_log(surviving_job, monkeypatch):
+    from nvflare.apis.fl_constant import FLContextKey, WorkspaceConstants
+    from nvflare.app_common.logging.job_log_receiver import JobLogReceiver
+    from nvflare.app_common.logging.site_log_streamer import SiteLogStreamer
+    from nvflare.app_common.streamers.log_streamer import LogStreamer
+
+    server, _, replacement, _ = surviving_job
+    sender_context = FLContext()
+    sender_context.set_prop(ReservedKey.IDENTITY_NAME, replacement.name)
+    sender_context.set_prop(ReservedKey.RUN_NUM, "completed-job")
+    receiver = JobLogReceiver()
+    received = []
+    engine = SimpleNamespace(get_client_from_name=lambda name: server.client_manager.name_to_clients.get(name))
+
+    def deliver_completed_log(**kwargs):
+        context = FLContext()
+        context.set_prop(ReservedKey.ENGINE, engine)
+        context.set_prop(FLContextKey.CLIENT_NAME, replacement.name)
+        context.set_prop(InternalFLContextKey.AUX_MESSAGE_ORIGIN, replacement.get_fqcn())
+        context.set_peer_context(kwargs["fl_ctx"])
+        received.append(receiver._get_trusted_stream_identity(context))
+
+    monkeypatch.setattr(LogStreamer, "stream_log", deliver_completed_log)
+    uploader = SiteLogStreamer(log_file_name=WorkspaceConstants.ERROR_LOG_FILE_NAME)
+    uploader._stream_completed_log(sender_context, "error_log.txt", replacement.name, "completed-job")
+    assert received == [(replacement.name, "completed-job")]
+    server.client_manager.remove_client(replacement.token)
+    uploader._stream_completed_log(sender_context, "error_log.txt", replacement.name, "completed-job")
+    assert received == [(replacement.name, "completed-job")]
