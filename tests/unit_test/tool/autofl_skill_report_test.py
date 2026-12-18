@@ -807,6 +807,49 @@ def test_report_refreshes_campaign_local_artifacts_after_copy(
     assert str(copied / name) in (copied / "autofl_final_report.md").read_text()
 
 
+@pytest.mark.parametrize("with_metadata", [False, True])
+def test_local_plot_refresh_preserves_another_campaigns_export_during_render(tmp_path, monkeypatch, with_metadata):
+    reporter = _load_reporter()
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for campaign in (first, second):
+        campaign.mkdir()
+        _write_campaign(campaign)
+    plot = first / "progress.png"
+    if with_metadata:
+        metadata = {
+            "schema_version": "nvflare.autofl.campaign.v1",
+            "workspace_root": str(first),
+            "settings": {"progress": plot.name},
+        }
+        (first / ".nvflare/autofl/campaign.json").write_text(json.dumps(metadata))
+
+    local = reporter.parse_args([str(first)])
+    shared = reporter.parse_args([str(second), "--progress", str(plot)])
+
+    def render(results, output, metric, mode):
+        output.write_bytes(reporter.PNG_SIGNATURE + results.parent.name.encode())
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    for _ in range(2):
+        summary = reporter.generate(local)
+        assert "progress_plot_receipt" not in summary["artifacts"]
+        assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"first"
+
+    def swap_during_render(results, output, metric, mode):
+        if results.parent == first:
+            plot.rename(first / "archived.png")
+            reporter.generate(shared)
+        render(results, output, metric, mode)
+
+    monkeypatch.setattr(reporter, "refresh_plot", swap_during_render)
+    with pytest.raises(ValueError, match="progress plot destination changed during export"):
+        reporter.generate(local)
+    assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"second"
+    refreshed = reporter.generate(shared)
+    assert refreshed["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(plot)
+
+
 @pytest.mark.parametrize("progress", ["../shared.png", "absolute"])
 def test_saved_progress_path_cannot_claim_another_campaigns_external_plot(tmp_path, monkeypatch, progress):
     reporter = _load_reporter()
@@ -2305,6 +2348,30 @@ def test_report_keeps_existing_plot_when_refresh_fails(tmp_path, monkeypatch):
 
     assert tmp_path.joinpath("progress.png").read_bytes() == b"\x89PNG\r\n\x1a\nexisting plot"
     assert any("plotter not found" in warning for warning in summary["warnings"])
+    assert summary["artifacts"]["progress_plot_available"] is True
+
+
+def test_report_keeps_local_plot_when_replace_fails(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    plot = tmp_path / "progress.png"
+    original = plot.read_bytes()
+    replace = os.replace
+
+    def render(results, output, metric, mode):
+        output.write_bytes(reporter.PNG_SIGNATURE + b"new plot")
+
+    def deny_plot_replace(staged, output):
+        if output == plot:
+            raise PermissionError("plot is read-only")
+        replace(staged, output)
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    monkeypatch.setattr(reporter.os, "replace", deny_plot_replace)
+    summary = reporter.generate(reporter.parse_args([str(tmp_path)]))
+
+    assert plot.read_bytes() == original
+    assert any("plot is read-only" in warning for warning in summary["warnings"])
     assert summary["artifacts"]["progress_plot_available"] is True
 
 

@@ -1674,6 +1674,16 @@ def publish_report_plot(
             if current:
                 require_current_plot(output, current)
             return warning, current
+        if current is None and output in destinations.existing:
+            # Local runner plots remain refreshable without a receipt when the campaign is copied.
+            try:
+                with locked_export_directory(output):
+                    if export_identity(output) != destinations.existing[output]:
+                        raise ValueError(f"progress plot destination changed during export: {output}")
+                    os.replace(staged, output)
+            except OSError as exc:
+                return f"Could not publish the progress plot at {output}: {exc}", None
+            return None, None
         if current is None and os.path.lexists(output):
             raise ValueError(f"progress plot destination appeared during export: {output}")
         # The summary can identify either inode if publication is interrupted before or after the rename.
@@ -2319,16 +2329,13 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             "Preserved the copied plot without refreshing it. Choose a fresh plot filename to render it again."
         )
         summary["artifacts"]["preserved_plot_sha256"] = destinations.preserved_digest
-    elif progress_path not in destinations.existing or destinations.current_plot:
+    else:
         plot_warning, receipt = publish_report_plot(
             results_path, progress_path, metric, mode, summary, summary_path, destinations
         )
-        available = receipt is not None and is_png(progress_path)
+        available = (receipt is not None or progress_path in destinations.existing) and is_png(progress_path)
         if receipt:
             summary["artifacts"]["progress_plot_receipt"] = receipt
-    else:
-        plot_warning = refresh_plot(results_path, progress_path, metric, mode)
-        available = is_png(progress_path)
     summary["artifacts"]["progress_plot_available"] = available
     if plot_warning:
         warnings.append(plot_warning)
