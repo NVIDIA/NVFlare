@@ -19,17 +19,26 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from nvflare.apis.fl_constant import RunProcessKey, ServerCommandKey, ServerCommandNames
+from nvflare.apis.client import Client
+from nvflare.apis.fl_constant import ReservedKey, ReservedTopic, RunProcessKey, ServerCommandKey, ServerCommandNames
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.fuel.f3.cellnet.core_cell import CoreCell, TargetMessage
 from nvflare.fuel.f3.cellnet.defs import CellChannelTopic, MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.cellnet.defs import ReturnCode as F3ReturnCode
 from nvflare.fuel.f3.endpoint import Endpoint
-from nvflare.fuel.f3.streaming.stream_const import STREAM_CHANNEL, STREAM_DATA_TOPIC
+from nvflare.fuel.f3.streaming.stream_const import (
+    STREAM_ACK_TOPIC,
+    STREAM_CHANNEL,
+    STREAM_DATA_TOPIC,
+    STREAM_ERROR_TOPIC,
+    StreamHeaderKey,
+)
 from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
 from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, ClientType, new_cell_message
 from nvflare.private.fed.server.client_manager import ClientManager
 from nvflare.private.fed.server.fed_server import FederatedServer
+from nvflare.private.stream_runner import TOPIC_STREAM_REQUEST
 
 
 @pytest.fixture(scope="module")
@@ -72,6 +81,8 @@ def surviving_job(request, signing_identity):
                 MessageHeaderKey.DESTINATION: "server",
                 MessageHeaderKey.CHANNEL: STREAM_CHANNEL,
                 MessageHeaderKey.TOPIC: STREAM_DATA_TOPIC,
+                StreamHeaderKey.CHANNEL: CellChannel.AUX_COMMUNICATION,
+                StreamHeaderKey.TOPIC: TOPIC_STREAM_REQUEST,
                 CellMessageHeaderKeys.CLIENT_NAME: name,
                 CellMessageHeaderKeys.TOKEN: token,
                 CellMessageHeaderKeys.TOKEN_SIGNATURE: signature or sign_content(name + token, key),
@@ -227,3 +238,105 @@ def test_parent_heartbeat_can_still_restore_site_registration(heartbeat_site):
     assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
     assert set(server.client_manager.clients) == {replacement.token}
     assert server.client_manager.clients[replacement.token].get_fqcn() == replacement.get_fqcn()
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_job_bulk_heartbeat_cannot_restore_registration(heartbeat_site, streamed):
+    server, original, replacement, message = heartbeat_site
+    server.client_manager.remove_client(replacement.token)
+    inner = TargetMessage(
+        "server", CellChannel.SERVER_MAIN, CellChannelTopic.HEART_BEAT, new_cell_message({}, Shareable())
+    )
+    bulk = message(
+        **{
+            MessageHeaderKey.CHANNEL: STREAM_CHANNEL if streamed else CellChannel.CELLNET,
+            MessageHeaderKey.TOPIC: STREAM_DATA_TOPIC if streamed else "bulk",
+            StreamHeaderKey.CHANNEL: CellChannel.CELLNET,
+            StreamHeaderKey.TOPIC: "bulk",
+        }
+    )
+    bulk.payload = [inner.to_dict()]
+    dispatch = MagicMock(side_effect=lambda origin, message: server.client_heartbeat(message))
+    cell = SimpleNamespace(logger=MagicMock(), get_fqcn=lambda: "server", _process_request=dispatch)
+    reply = server._validate_auth_headers(bulk)
+    if reply is None:
+        CoreCell._process_one_bulk(cell, bulk)
+    assert original.token not in server.client_manager.clients
+    assert reply is not None
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+    dispatch.assert_not_called()
+    assert server._validate_auth_headers(message()) is None
+    server.engine.run_processes.clear()
+    reply = server._validate_auth_headers(message())
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
+@pytest.mark.parametrize("destination", ["server.job-b", "server.job-b.child", "site-2.job-b"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_job_token_cannot_forward_heartbeat_to_other_job(surviving_job, destination, streamed):
+    from nvflare.apis.impl.wf_comm_server import WFCommServer
+    from nvflare.private.fed.server.server_runner import ServerRunner
+
+    server, original, _, message = surviving_job
+    # Use the real job heartbeat handler and watch-list mutation on the target.
+    communicator = object.__new__(WFCommServer)
+    communicator._dead_clients_lock = Lock()
+    status = SimpleNamespace(disconnect_time=None)
+    communicator._dead_clients = {original.name: status}
+    communicator._failed_simulator_clients = set()
+    communicator.log_debug = MagicMock()
+    communicator.log_info = MagicMock()
+    runner = object.__new__(ServerRunner)
+    runner.log_debug = MagicMock()
+    runner.wf_lock = Lock()
+    runner.current_wf = SimpleNamespace(controller=SimpleNamespace(communicator=communicator))
+    context = FLContext()
+    peer_context = FLContext()
+    peer_context.set_prop(ReservedKey.IDENTITY_NAME, original.name)
+    peer_context.set_prop(ReservedKey.RUN_NUM, "job-a")
+    context.set_peer_context(peer_context)
+    forward = MagicMock(
+        side_effect=lambda: runner._handle_job_heartbeat(ReservedTopic.JOB_HEART_BEAT, Shareable(), context)
+    )
+    request = message(
+        **{
+            MessageHeaderKey.DESTINATION: destination,
+            MessageHeaderKey.CHANNEL: STREAM_CHANNEL if streamed else CellChannel.AUX_COMMUNICATION,
+            MessageHeaderKey.TOPIC: STREAM_DATA_TOPIC if streamed else ReservedTopic.JOB_HEART_BEAT,
+            StreamHeaderKey.CHANNEL: CellChannel.AUX_COMMUNICATION,
+            StreamHeaderKey.TOPIC: ReservedTopic.JOB_HEART_BEAT,
+        }
+    )
+    reply = server._validate_auth_headers(request)
+    if reply is None:
+        forward()
+    assert communicator._dead_clients == {original.name: status}
+    forward.assert_not_called()
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
+
+
+@pytest.mark.parametrize("destination", ["server.job-a", "server.job-a.child"])
+def test_job_token_keeps_same_job_destination(surviving_job, destination):
+    server, _, _, message = surviving_job
+    assert server._validate_auth_headers(message(**{MessageHeaderKey.DESTINATION: destination})) is None
+
+
+@pytest.mark.parametrize("destination", ["site-2.job-a", "relay.site-2.job-a", "site-2.job-a.child"])
+@pytest.mark.parametrize("topic", [STREAM_DATA_TOPIC, STREAM_ACK_TOPIC, STREAM_ERROR_TOPIC])
+def test_job_token_keeps_tracked_peer_destinations(surviving_job, destination, topic):
+    server, _, _, message = surviving_job
+    peer = Client("site-2", "peer-token")
+    peer.set_fqcn(destination.split(".job-a")[0])
+    participants = server.engine.run_processes["job-a"][RunProcessKey.PARTICIPANTS]
+    participants[peer.token] = peer
+    assert (
+        server._validate_auth_headers(
+            message(**{MessageHeaderKey.DESTINATION: destination, MessageHeaderKey.TOPIC: topic})
+        )
+        is None
+    )
+    participants.pop(peer.token)
+    reply = server._validate_auth_headers(
+        message(**{MessageHeaderKey.DESTINATION: destination, MessageHeaderKey.TOPIC: topic})
+    )
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
