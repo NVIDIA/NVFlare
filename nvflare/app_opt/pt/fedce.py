@@ -29,11 +29,12 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.workflows.base_fedavg import (
-    BaseFedAvg,
     _get_num_steps_weight,
     _is_zero_step_result,
     _make_unchanged_model_result,
     _release_params,
+    accumulate_fedavg_result,
+    make_fedavg_metrics_aggregation_info,
 )
 
 
@@ -138,6 +139,27 @@ def _normalize(values: Sequence[Optional[float]], epsilon: float) -> List[float]
     return [value / total for value in clipped]
 
 
+# Limit FP64 scoring scratch space across all clients, independent of the model size.
+_SCORE_BUFFER_BYTES = 4 * 1024 * 1024
+
+
+def _tensor_blocks(tensors, limit):
+    """Split matching tensors into views, including when flattening would require a copy."""
+    if tensors[0].numel() <= limit:
+        yield tensors
+        return
+    dim = next(i for i, size in enumerate(tensors[0].shape) if size > 1)
+    for half in zip(*(tensor.chunk(2, dim=dim) for tensor in tensors)):
+        yield from _tensor_blocks(half, limit)
+
+
+def _as_tensor(value):
+    materialize = getattr(value, "materialize", None)
+    if callable(materialize):
+        value = materialize()
+    return torch.as_tensor(value).detach()
+
+
 class FedCEModelAggregator(ModelAggregator):
     """Aggregate client weight differences using FedCE contribution estimates.
 
@@ -146,6 +168,9 @@ class FedCEModelAggregator(ModelAggregator):
     contribution weights determine the aggregate. With ``estimate_only=True``,
     FedAvg weights determine the gradient consensus, model update and metrics.
     Both estimates and applied weights are returned in the global model metadata.
+    Estimate-only mode rejects incompatible shapes during FedAvg accumulation
+    and scores accepted updates in FP64 blocks on the server CPU. The original
+    tensor precision is preserved for model transfer and aggregation.
 
     Client results must use ``ParamsType.DIFF`` and include
     ``FLModel.meta[FedCEConstants.MINUS_MODEL_SCORE]``. A value of ``None`` gives
@@ -183,15 +208,17 @@ class FedCEModelAggregator(ModelAggregator):
         self.estimate_only = estimate_only
         self.trainable_param_names = list(trainable_param_names or [])
         self.epsilon = epsilon
-        self._results: Dict[str, FLModel] = {}
-        self._zero_step_result = None
+        self._warned_metric_keys = set()
         self._contribution_weights: Dict[str, float] = {}
         self._cosine_means: Dict[str, float] = {}
         self._cosine_counts: Dict[str, int] = {}
+        self.reset_stats()
 
     def reset_stats(self):
-        self._results = {}
+        self._results: Dict[str, FLModel] = {}
         self._zero_step_result = None
+        self._fedavg_params = None
+        self._fedavg_metrics = None
 
     def accept_model(self, model: FLModel):
         # The FedAvg controller filters these before calling us. Match it for direct callers too.
@@ -216,6 +243,23 @@ class FedCEModelAggregator(ModelAggregator):
             )
         if client_name in self._results:
             raise ValueError(f"FedCE received more than one result from client {client_name!r} in the same round")
+        if self.estimate_only:
+            if not self._results:
+                self._fedavg_params = WeightedAggregationHelper()
+                self._fedavg_metrics = WeightedAggregationHelper()
+            if not accumulate_fedavg_result(
+                model,
+                self._fedavg_params,
+                self._fedavg_metrics,
+                weight=_get_num_steps_weight(model),
+                current_round=model.current_round,
+                warning=self.warning,
+                warned_metric_keys=self._warned_metric_keys,
+            ):
+                return False
+            if model.metrics is None:
+                self._fedavg_metrics = None
+
         # BaseModelController copies the outgoing model metadata into the
         # returned model's ``props`` entry before invoking this aggregator.
         task_meta = model.meta.get("props", {})
@@ -243,8 +287,17 @@ class FedCEModelAggregator(ModelAggregator):
             applied = {name: value / total for name, value in steps.items()}
             # A sole contributor has no peers against which to measure novelty.
             estimates = self._estimate_contributions(clients, applied) if len(clients) > 1 else {}
-            # Preserve FedAvg's arrival order and metric handling, independently of the scores.
-            result = BaseFedAvg.aggregate_fn(list(self._results.values()))
+            metrics = self._fedavg_metrics.get_result() if self._fedavg_metrics is not None else None
+            result = FLModel(
+                params=self._fedavg_params.get_result(),
+                params_type=ParamsType.DIFF,
+                metrics=metrics or None,
+                meta={
+                    "nr_aggregated": len(clients),
+                    AppConstants.CURRENT_ROUND: next(iter(self._results.values())).current_round,
+                    AppConstants.METRICS_AGGREGATION_INFO: make_fedavg_metrics_aggregation_info(),
+                },
+            )
             self._contribution_weights = estimates
         else:
             estimates = self._estimate_contributions(clients, self._get_prior_weights(clients))
@@ -266,17 +319,14 @@ class FedCEModelAggregator(ModelAggregator):
 
     def _estimate_contributions(self, clients: List[str], weights: Dict[str, float]) -> Dict[str, float]:
         param_names = self._get_cosine_param_names(clients)
-        consensus = self._weighted_vector(clients, weights, param_names)
+        if self.estimate_only:
+            similarities = self._peer_cosines(clients, weights, param_names)
+        else:
+            similarities = self._fedce_cosines(clients, weights, param_names)
 
         cosine_scores = []
         minus_scores = []
-        for client in clients:
-            client_vector = self._flatten_params(self._results[client].params, param_names)
-            without_client = consensus - weights[client] * client_vector
-            if torch.linalg.vector_norm(client_vector) == 0 or torch.linalg.vector_norm(without_client) == 0:
-                similarity = 0.0
-            else:
-                similarity = float(torch.cosine_similarity(client_vector, without_client, dim=0).item())
+        for client, similarity in zip(clients, similarities):
             count = self._cosine_counts.get(client, 0) + 1
             previous_mean = self._cosine_means.get(client, 0.0)
             mean_similarity = previous_mean + (similarity - previous_mean) / count
@@ -370,6 +420,56 @@ class FedCEModelAggregator(ModelAggregator):
         unseen_client_weight = _get_unseen_client_weight(self._contribution_weights)
         return {client: self._contribution_weights.get(client, unseen_client_weight) for client in clients}
 
+    def _peer_cosines(self, clients: List[str], weights: Dict[str, float], param_names: List[str]) -> List[float]:
+        """Compute estimate-only cosines without subtracting a client's own update from a rounded sum."""
+        n = len(clients)
+        # One row per update and prefix, plus one running suffix. Only this CPU workspace uses FP64.
+        rows = 2 * n + 1
+        width = max(1, _SCORE_BUFFER_BYTES // (rows * torch.float64.itemsize))
+        buffer = torch.empty((rows, width), dtype=torch.float64, device="cpu")
+        products = [0.0] * n
+        norms_sq = [0.0] * n
+        peer_norms_sq = [0.0] * n
+        shares = [weights[client] for client in clients]
+        for name in param_names:
+            tensors = [_as_tensor(self._results[client].params[name]) for client in clients]
+            for parts in _tensor_blocks(tensors, width):
+                block = buffer[:, : parts[0].numel()]
+                values, prefixes, suffix = block[:n], block[n : 2 * n], block[-1]
+                for value, part in zip(values, parts):
+                    value.view_as(part).copy_(part)
+
+                # Each peer sum joins clients before and after i. Neither side includes i.
+                prefixes[0].zero_()
+                for i in range(1, n):
+                    torch.add(prefixes[i - 1], values[i - 1], alpha=shares[i - 1], out=prefixes[i])
+                suffix.zero_()
+                for i in reversed(range(n)):
+                    peers = prefixes[i].add_(suffix)
+                    value = values[i]
+                    products[i] += torch.dot(value, peers).item()
+                    norms_sq[i] += torch.dot(value, value).item()
+                    peer_norms_sq[i] += torch.dot(peers, peers).item()
+                    suffix.add_(value, alpha=shares[i])
+
+        # Normalize once across the whole trainable model, including every tensor block.
+        similarities = []
+        for product, norm_sq, peer_norm_sq in zip(products, norms_sq, peer_norms_sq):
+            denominator = math.sqrt(norm_sq) * math.sqrt(peer_norm_sq)
+            similarities.append(product / denominator if denominator else 0.0)
+        return similarities
+
+    def _fedce_cosines(self, clients: List[str], weights: Dict[str, float], param_names: List[str]):
+        """Preserve the original FedCE calculation when estimates determine the aggregate."""
+        consensus = self._weighted_vector(clients, weights, param_names)
+        for client in clients:
+            client_vector = self._flatten_params(self._results[client].params, param_names)
+            without_client = consensus - weights[client] * client_vector
+            if torch.linalg.vector_norm(client_vector) == 0 or torch.linalg.vector_norm(without_client) == 0:
+                yield 0.0
+            else:
+                yield float(torch.cosine_similarity(client_vector, without_client, dim=0).item())
+
     def _weighted_vector(self, clients: List[str], weights: Dict[str, float], param_names: List[str]):
         result = None
         for client in clients:
@@ -380,18 +480,11 @@ class FedCEModelAggregator(ModelAggregator):
 
     @staticmethod
     def _get_param_shape(value) -> tuple:
-        materialize = getattr(value, "materialize", None)
-        if callable(materialize):
-            value = materialize()
-        return tuple(torch.as_tensor(value).shape)
+        return tuple(_as_tensor(value).shape)
 
     @staticmethod
     def _flatten_params(params: Dict, param_names: List[str]) -> torch.Tensor:
         tensors = []
         for name in param_names:
-            value = params[name]
-            materialize = getattr(value, "materialize", None)
-            if callable(materialize):
-                value = materialize()
-            tensors.append(torch.as_tensor(value).detach().reshape(-1).to(device="cpu", dtype=torch.float32))
+            tensors.append(_as_tensor(params[name]).reshape(-1).to(device="cpu", dtype=torch.float32))
         return torch.cat(tensors)

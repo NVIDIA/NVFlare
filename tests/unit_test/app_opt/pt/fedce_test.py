@@ -21,7 +21,10 @@ torch = pytest.importorskip("torch")
 
 from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+from nvflare.app_common.aggregators.weighted_aggregation_helper import WeightedAggregationHelper
 from nvflare.app_common.workflows.base_fedavg import _keeps_model
+from nvflare.app_common.workflows.fedavg import FedAvg
+from nvflare.app_opt.pt import fedce
 from nvflare.app_opt.pt.fedce import FedCEConstants, FedCEModelAggregator, PTFedCEHelper, _normalize
 
 
@@ -102,6 +105,91 @@ def test_missing_minus_score_gets_neutral_validation_weight(mode, estimate_only,
     assert weights == pytest.approx({"a": expected_a, "b": 2 / 3 - expected_a, "c": 1 / 3})
     if estimate_only:
         assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == pytest.approx({"a": 1 / 6, "b": 2 / 6, "c": 3 / 6})
+
+
+@pytest.mark.parametrize("mode", ["plus", "times"])
+def test_estimate_only_preserves_small_opposing_peer_update(mode):
+    aggregator = FedCEModelAggregator(mode=mode, estimate_only=True)
+    # The second term disappears when added to the first in float32.
+    aggregator.accept_model(_result("a", [1.0], 0.5, steps=128))
+    aggregator.accept_model(_result("b", [-2e-6], 0.5, steps=1))
+    result = aggregator.aggregate_model()
+
+    assert aggregator._cosine_means == pytest.approx({"a": -1.0, "b": -1.0})
+    assert result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] == pytest.approx({"a": 0.5, "b": 0.5})
+    assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == pytest.approx({"a": 128 / 129, "b": 1 / 129})
+    assert result.params["weight"].dtype == torch.float32
+
+
+def test_estimate_only_block_cosines_match_direct_peer_sums(monkeypatch):
+    # Force several blocks per strided tensor and include a scalar in the same cosine.
+    monkeypatch.setattr(fedce, "_SCORE_BUFFER_BYTES", 7 * 3 * 8)
+    aggregator = FedCEModelAggregator(estimate_only=True)
+    steps = {"a": 2, "b": 3, "c": 5}
+    vectors = {}
+    for site, weight in steps.items():
+        row = _result(site, [], 0.5, steps=weight)
+        matrix = (torch.arange(20, dtype=torch.float32).reshape(4, 5) - 3 * weight).T
+        bias = torch.tensor(float(weight))
+        row.params = {"matrix": matrix, "bias": bias}
+        vectors[site] = torch.cat([matrix.flatten(), bias.view(1)]).double()
+        aggregator.accept_model(row)
+
+    aggregator.aggregate_model()
+    for site, vector in vectors.items():
+        peers = sum(steps[other] * update for other, update in vectors.items() if other != site)
+        expected = torch.cosine_similarity(vector, peers, dim=0).item()
+        assert aggregator._cosine_means[site] == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize("bad_component", ["params", "metrics"])
+def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component):
+    def aggregate(aggregator):
+        controller = FedAvg(num_clients=3, aggregator=aggregator)
+        controller.current_round = 0
+        controller._expected_count = 3
+        if aggregator is None:
+            controller._aggr_helper = WeightedAggregationHelper()
+            controller._aggr_metrics_helper = WeightedAggregationHelper()
+        first = _result("a", [1, 0], 0.5, steps=1, metrics={"dice": torch.tensor([0.2, 0.4])})
+        last = _result("b", [0, 1], 0.5, steps=3, metrics={"dice": torch.tensor([0.6, 0.8])})
+        if bad_component == "params":
+            rejected = _result("c", [99], 1.0, steps=40, metrics=None)
+        else:
+            rejected = _result("c", [99, 99], 1.0, steps=40, metrics={"dice": torch.tensor([0.9])})
+        accepted = [controller._aggregate_one_result(row) for row in (first, rejected, last)]
+        assert accepted == [True, False, True]
+        return controller._get_aggregated_result()
+
+    baseline = aggregate(None)
+    aggregator = FedCEModelAggregator(estimate_only=True)
+    result = aggregate(aggregator)
+    torch.testing.assert_close(result.params["weight"], baseline.params["weight"], rtol=0, atol=0)
+    torch.testing.assert_close(result.metrics["dice"], baseline.metrics["dice"], rtol=0, atol=0)
+    assert result.meta["nr_aggregated"] == baseline.meta["nr_aggregated"] == 2
+    assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == {"a": 0.25, "b": 0.75}
+    assert result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] == pytest.approx({"a": 0.5, "b": 0.5})
+    assert aggregator._cosine_counts == {"a": 1, "b": 1}
+
+
+def test_estimate_only_missing_metrics_disable_shape_checks_until_reset():
+    aggregator = FedCEModelAggregator(estimate_only=True)
+    for rnd in (0, 1):
+        aggregator.reset_stats()
+        aggregator.accept_model(_result("a", [1], 0.5, rnd, metrics={"dice": torch.ones(2)}))
+        if rnd == 0:
+            aggregator.accept_model(_result("b", [2], 0.5, rnd, metrics=None))
+        accepted = aggregator.accept_model(_result("c", [3], 0.5, rnd, metrics={"dice": torch.ones(1)}))
+        result = aggregator.aggregate_model()
+        if rnd == 0:
+            assert accepted is not False
+            assert result.metrics is None
+            assert result.meta["nr_aggregated"] == 3
+        else:
+            assert accepted is False
+            torch.testing.assert_close(result.metrics["dice"], torch.ones(2))
+            assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == {"a": 1.0}
+            assert result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] == {}
 
 
 @pytest.mark.parametrize("score", [1, None])

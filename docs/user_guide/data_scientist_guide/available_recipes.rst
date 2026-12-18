@@ -494,9 +494,14 @@ the most recent estimates of absent clients.
     )
 
 In estimate-only mode, FedAvg weights updates and metrics by ``NUM_STEPS_CURRENT_ROUND``.
-A missing count gets weight one and a zero count excludes the update. The server measures novelty
-against the other clients' step-weighted updates. The estimates describe this FedAvg run and may
-differ from those observed when FedCE weights the updates.
+A missing count gets weight one and a zero count excludes the update. FedAvg rejects a result
+with an incompatible parameter or metric shape before it affects the aggregate or estimates.
+
+The server compares each accepted update with the step-weighted sum of the other clients' updates.
+It computes these sums in blocks using a shared FP64 buffer on the server CPU (about 4 MiB).
+This calculation leaves message sizes and aggregation precision unchanged. The server still
+retains the accepted updates or their disk references until scoring. The estimates describe this
+FedAvg run and may differ from those observed when FedCE weights the updates.
 
 Each client receives the estimates (``fedce_coef``) and normalized aggregation weights
 (``fedce_aggregation_weights``) for all participating sites. In estimate-only mode, the weights
