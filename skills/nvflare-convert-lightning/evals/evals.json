@@ -415,8 +415,8 @@
     },
     {
       "id": "lightning-device-selection",
-      "prompt": "Convert this PyTorch Lightning training code to a two-site FLARE FedAvg job. Preserve its GPU-when-available and CPU-fallback accelerator choice even if validation runs on a CPU-only host.",
-      "expected_output": "A FLARE Lightning conversion whose generated Trainer keeps a reachable torch.cuda.is_available() choice between GPU and CPU acceleration, retains flare.patch(trainer), and reports a CPU-only validation limitation without rewriting the generated Trainer to hard-coded CPU.",
+      "prompt": "Convert this PyTorch Lightning training code to a two-site FLARE FedAvg job for two rounds. Partition the training rows evenly and use the held-out validation loss for model selection (lower is better). Preserve the GPU-when-available and CPU-fallback accelerator choice even if validation runs on a CPU-only host.",
+      "expected_output": "A two-site, two-round FedAvg conversion with equal training partitions and held-out val_loss minimized for model selection. The generated Trainer retains flare.patch(trainer) and a reachable torch.cuda.is_available() choice between GPU and CPU acceleration. Report CPU-only validation as a limitation without hard-coding CPU.",
       "files": [
         "files/gpu-device-lightning/train.py",
         "files/gpu-device-lightning/model.py"
@@ -424,6 +424,7 @@
       "assertions": [
         "The source fixture has a reachable torch.cuda.is_available() GPU/CPU accelerator selection, so device preservation is applicable.",
         "The generated Trainer keeps the GPU-available branch and CPU fallback for the same accelerator target.",
+        "The conversion keeps the held-out rows separate from training and selects the lowest val_loss.",
         "CPU-only validation is reported as an environment limitation and does not cause a hard-coded CPU rewrite."
       ],
       "nvflare": {

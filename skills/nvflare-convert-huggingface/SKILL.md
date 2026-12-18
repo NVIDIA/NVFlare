@@ -162,10 +162,10 @@ of overlap at each end.
   `eval_accuracy`, and report the source-to-server mapping. For lower-is-better
   selection, use `key_metric_mode="min"` when the recipe exposes that option.
   Use a negated companion only when the option is unavailable.
-- Must preserve PEFT configuration exactly and verify adapter key compatibility
-  between the server model and patched Trainer. Do not infer LoRA target
-  modules, silently switch adapter/full-model scope, or solve key mismatches
-  with non-strict loading.
+- Preserve PEFT configuration and scope exactly. Never infer LoRA targets. For adapter exchange,
+  compare `server_model.state_dict().keys()` (strip only a configured `server_key_prefix`) with
+  `get_peft_model_state_dict(model).keys()` on the Trainer's unwrapped PEFT model before simulation.
+  Report missing and unexpected keys and stop on mismatch. Never hide differences with non-strict loading.
 - Must verify that `trainer.model` owns all federated trainable state for
   Trainer subclasses with reference, reward, value-head, or other auxiliary
   models. Ask or fail closed when `params_scope="auto"` would omit trainable
@@ -178,7 +178,7 @@ of overlap at each end.
   lifecycle across rounds when `restore_state=True`.
 - Must use a positive `TrainingArguments.max_steps` budget for a length-less
   iterable training dataset and let `flare.patch(trainer)` infer it.
-- Must reject or report DeepSpeed, FSDP, `save_only_model=True` with
+- Stop and report DeepSpeed, FSDP, `save_only_model=True` with
   `restore_state=True`, `load_best_model_at_end=True`, prebuilt
   optimizer/scheduler instances with `restore_state=False`, and checkpoint paths
   not visible to every distributed rank. Do not rewrite these settings silently.

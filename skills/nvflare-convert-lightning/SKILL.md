@@ -90,9 +90,9 @@ distribution; handle conversion later as a separate request.
    block (e.g., `download=False`). If either condition is false or uncertain, follow the shared
    dependency workflow for that package. Never execute project code to resolve uncertainty.
    Probe only modules used by the reviewed paths. Keep optional probes separate and exit-zero when unavailable. If blocked, use the detection reference's draft path.
-4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
-   construction, callbacks, checkpointing, validation/test steps and dataloaders, metrics, loggers, partitions,
-   distributed process-spawning evidence, custom aggregation intent, and shared model constructor values.
+4. Inspect Trainer construction. Preserve `accelerator` and `devices`, including runtime GPU/CPU selection even on CPU-only hosts.
+   Identify the `LightningModule`, `LightningDataModule`, callbacks, checkpointing, validation/test steps and loaders,
+   metrics, loggers, partitions, distributed launch, custom aggregation intent, and shared model constructor values.
 5. Reuse the PyTorch recipe family; Lightning is not a separate recipe family.
    For the standard case — the user explicitly requests FedAvg and inspection
    identifies Lightning — run `nvflare recipe show fedavg-pt --format json`

@@ -171,6 +171,77 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
     assert client.failure_count("data", "intensity") == 1
 
 
+@pytest.mark.parametrize("corruption", ["invalid-signature", "short-ihdr"])
+def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(tmp_path, monkeypatch, corruption):
+    image = pytest.importorskip("PIL.Image")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    site = tmp_path / "site-1"
+    site.mkdir()
+    late = site / "patient-late.png"
+    for path in (late, site / "patient-readable.png"):
+        image.new("L", (2, 2), color=90).save(path)
+    corrupt = b"invalid"
+    if corruption == "short-ihdr":
+        # Pillow raises ValueError if the PNG header declares fewer than 13 bytes.
+        corrupt = bytearray(late.read_bytes())
+        corrupt[11] = 12
+    (site / "patient-initial.png").write_bytes(corrupt)
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value=site.name, private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(tmp_path))
+    messages = []
+    monkeypatch.setattr(client, "log_warning", lambda ctx, msg, **kwargs: messages.append(msg))
+    client.initialize(context)
+    assert client.failure_count("data", "intensity") == 1
+    late.write_bytes(corrupt)
+    for _ in range(2):
+        histogram = client.histogram("data", "intensity", 2, 0, 256)
+        assert [bucket.sample_count for bucket in histogram.bins] == [4, 0]
+        assert client.failure_count("data", "intensity") == 2
+    assert len(messages) == 1
+    assert "patient" not in messages[0] and str(site.resolve()) not in messages[0]
+
+
+@pytest.mark.parametrize("phase", ["initialize", "decode", "histogram"])
+def test_fedstats_image_errors_do_not_masquerade_as_corruption(tmp_path, monkeypatch, phase):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    site = tmp_path / "site-1"
+    site.mkdir()
+    (site / "image.png").touch()
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value=site.name, private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(tmp_path))
+
+    def broken_loader(path):
+        raise RuntimeError("loader bug")
+
+    def broken_histogram(arr, bins):
+        raise OSError("histogram backend failed")
+
+    if phase == "initialize":
+        monkeypatch.setattr(client, "_load_image", broken_loader)
+        with pytest.raises(RuntimeError, match="loader bug"):
+            client.initialize(context)
+    else:
+        monkeypatch.setattr(client, "_load_image", lambda path: np.array([10]))
+        client.initialize(context)
+        if phase == "decode":
+            monkeypatch.setattr(client, "_load_image", broken_loader)
+        else:
+            monkeypatch.setattr(np, "histogram", broken_histogram)
+        with pytest.raises(RuntimeError if phase == "decode" else OSError):
+            client.histogram("data", "intensity", 2, 0, 256)
+    assert client.failure_count("data", "intensity") == 0
+
+
 @pytest.mark.parametrize(
     ("dtype", "extension", "values", "value_range"),
     [
