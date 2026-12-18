@@ -261,3 +261,16 @@ class TestAccumulateHists:
             (0.0, 1.0, 2),
             (1.0, 2.0, 1),
         ]
+
+    def test_merges_ranges_that_round_together_in_the_first_client(self):
+        # narrow bins can round to the same range, and the rebuild reads the
+        # accumulated bins back through a dict, so a duplicate range loses a count
+        narrow = Histogram(HistogramType.STANDARD, [Bin(0.00001, 0.00002, 5), Bin(0.00002, 0.00003, 5)])
+        empty = Histogram(HistogramType.STANDARD, [])
+
+        merged = accumulate_hists({"train": {"x": narrow}}, {})
+        merged = accumulate_hists({"train": {"x": empty}}, merged)
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in merged["train"]["x"].bins] == [
+            (0.0, 0.0, 10),
+        ]

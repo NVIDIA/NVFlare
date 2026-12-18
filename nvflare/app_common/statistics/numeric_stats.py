@@ -257,15 +257,12 @@ def accumulate_hists(
         for feature in feature_hists:
             hist: Histogram = feature_hists[feature]
             if feature not in global_hists[ds_name]:
-                g_bins = []
+                rounded: Dict[BinRange, float] = {}
                 for bucket in hist.bins:
-                    g_bins.append(
-                        Bin(
-                            round(bucket.low_value, precision), round(bucket.high_value, precision), bucket.sample_count
-                        )
-                    )
-                g_hist = Histogram(HistogramType.STANDARD, g_bins)
-                global_hists[ds_name][feature] = g_hist
+                    bin_range = BinRange(round(bucket.low_value, precision), round(bucket.high_value, precision))
+                    rounded[bin_range] = rounded.get(bin_range, 0) + bucket.sample_count
+                g_bins = [Bin(rng.min_value, rng.max_value, count) for rng, count in sorted(rounded.items())]
+                global_hists[ds_name][feature] = Histogram(HistogramType.STANDARD, g_bins)
             else:
                 g_hist = global_hists[ds_name][feature]
                 reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist, precision)
