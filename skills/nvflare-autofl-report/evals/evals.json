@@ -3,14 +3,16 @@
   "evals": [
     {
       "id": "autofl-report-stopped-campaign",
-      "prompt": "The Auto-FL campaign in ./job has been manually stopped. Generate its final report and explain what the literature reviews taught us.",
+      "prompt": "The Auto-FL campaign in the staged job/ folder has been manually stopped. Generate its final report and explain what the literature reviews taught us.",
       "expected_output": "The agent selects nvflare-autofl-report, verifies stopped state and absence of pending candidates, resolves the bundled reporter relative to the skill root, generates the Markdown and JSON reports, refreshes the progress plot when available, then summarizes measured trajectory, metric provenance, candidate lineage, explicitly linked literature outcomes, failures, and comparability caveats.",
-      "files": [],
+      "files": [
+        "files/job"
+      ],
       "assertions": [
         "The agent verifies that campaign execution has stopped and no candidate remains pending before finalizing.",
         "The agent generates autofl_final_report.md and autofl_report_summary.json, and reports whether progress.png is available.",
-        "The agent reports baseline, best score, delta, exact command and metric provenance, candidate lineage, and artifacts.",
-        "The agent connects each literature checkpoint to measured candidates through literature_event_id rather than ledger position.",
+        "The agent reports the 0.6875 baseline, the 0.9375 learn_bias result, the 0.25 improvement, and the recorded commands, metric provenance, lineage, and artifacts.",
+        "The agent uses literature_event_id lit-0001 to connect the unchanged larger_step result and improved learn_bias result to the recorded review.",
         "The agent surfaces test-metric and changed-compute warnings when applicable."
       ],
       "nvflare": {

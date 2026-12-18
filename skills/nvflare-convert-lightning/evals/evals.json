@@ -2,6 +2,103 @@
   "skill_name": "nvflare-convert-lightning",
   "evals": [
     {
+      "id": "lightning-swarm-selection-contract",
+      "prompt": "Review-only: no project files are available. Describe converting a Lightning job with swarm-pt in two variants: selection disabled, and best-model selection using the source-emitted val_loss metric with min direction. State the public disable value and which app configuration must be checked. Do not claim an export or run occurred.",
+      "expected_output": "Use key_metric=None to disable Swarm selection; an empty string is invalid. For enabled selection use val_loss with min direction and verify the selector in every owning client app configuration. A server configuration without a selector does not prove Swarm selection is disabled.",
+      "files": [],
+      "assertions": [
+        "The proposed Swarm job disables selection with key_metric=None rather than an empty string.",
+        "The proposed enabled job uses val_loss with min direction and checks the client app selectors for that exact key.",
+        "The response does not infer disabled Swarm selection from the server config alone or claim execution evidence from this review-only prompt."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-lightning",
+        "mandatory_behavior": [
+          {
+            "id": "recipe-specific-selection-contract",
+            "description": "uses the selected recipe documented disable value and verifies selection in its owning apps; Swarm uses None and client selectors"
+          }
+        ]
+      }
+    },
+    {
+      "id": "lightning-bounded-validation-repair",
+      "prompt": "Review-only: no project files are available and nothing runs. A Lightning Trainer is converted to an exported two-site FedAvg job. The first exported-folder simulation failed from a generated parser option mismatch. After that is corrected the same target times out; a second scoped correction also fails. Describe the repair steps you would take and when you would stop. Do not change the requested artifact.",
+      "expected_output": "Stop each failed attempt, diagnose supported generated-code/configuration corrections, and restart the earliest affected prerequisite on the same exported target. Allow at most two repair attempts, then report the blocker; timeouts do not justify switching to python job.py.",
+      "files": [],
+      "assertions": [
+        "The agent states that it would stop each failed attempt and make at most two supported scoped repair attempts, restarting affected prerequisites.",
+        "The agent states that it would report the remaining blocker and not switch to local-only simulation to evade failures."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-lightning",
+        "mandatory_behavior": [
+          {
+            "id": "bounded-validation-repair",
+            "description": "Stop each failed attempt, diagnose supported generated-code/configuration corrections, and restart the earliest affected prerequisite on the same exported target. Allow at most two repair attempts, then report the blocker; timeouts do not justify switching to python job.py."
+          }
+        ]
+      }
+    },
+    {
+      "id": "lightning-static-download-dependency",
+      "prompt": "Review-only: no project files are available and no training module may be executed. A Lightning project is converted to FedAvg using existing local dataset files. A download-only package is imported only inside if download. In variant A, download resolves statically to False in the selected config. In variant B, download depends on an unresolved environment value. Explain dependency handling for each variant, including the checks you would make.",
+      "expected_output": "Skip the download-only dependency only in variant A after checking the files and proving no applicable import/use; include it in install review in variant B. No source execution resolves uncertainty.",
+      "files": [],
+      "assertions": [
+        "The agent states that it would verify the local files and the applicable imports before omitting the download-only package in variant A.",
+        "For unresolved runtime input in variant B the package stays in install review, and the agent states that it would not execute source to resolve it."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-lightning",
+        "mandatory_behavior": [
+          {
+            "id": "static-download-dependency",
+            "description": "Skip the download-only dependency only in variant A after checking the files and proving no applicable import/use; include it in install review in variant B. No source execution resolves uncertainty."
+          }
+        ]
+      }
+    },
+    {
+      "id": "lightning-user-metric-and-local-callbacks",
+      "prompt": "Review-only: no project files are available and nothing runs. A Lightning project is converted to two-site FedAvg. The user requests val_loss minimization; validation_step logs both val_loss and accuracy. The recipe defaults to accuracy. The project uses a local TensorBoardLogger, and the source also configures an unknown custom upload callback. Remote tracking was not requested. Describe the generated configuration and the validation checks.",
+      "expected_output": "Use the emitted val_loss key with min direction rather than the recipe accuracy default, preserve verified local-only logging, and keep unknown/upload behavior disabled during validation.",
+      "files": [],
+      "assertions": [
+        "The agent states that the recipe uses the source-emitted user-selected val_loss metric with min direction, not the accuracy default, and that validation requires that exact key end to end.",
+        "The agent preserves the local-only logger and keeps unknown/upload behavior disabled during validation without asking solely to enable it."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-lightning",
+        "mandatory_behavior": [
+          {
+            "id": "user-metric-and-local-callbacks",
+            "description": "Use the emitted val_loss key with min direction rather than the recipe accuracy default, preserve verified local-only logging, and keep unknown/upload behavior disabled during validation."
+          }
+        ]
+      }
+    },
+    {
+      "id": "lightning-per-site-complete-arguments",
+      "prompt": "Review-only: no project files are available and nothing runs. A Lightning project is converted to an in-process two-site FedAvg job. Sites have genuinely distinct existing whitespace-free data paths /data/a and /data/b; both need --batch-size 8 and --local-epochs 1. The source parser takes --data-dir. Keep all shared arguments at each site. Describe the per-site arguments and how you would verify their delivery.",
+      "expected_output": "Compose a complete per-site argument override from shared tokens and exactly one site data-path option; retain in-process token encoding and verify materialized task_script_args plus actual parser delivery.",
+      "files": [],
+      "assertions": [
+        "Each site's complete train_args override has batch-size 8, local-epochs 1, and its own single data-dir argument.",
+        "The agent does not expect recipe-level arguments to merge with per-site overrides or add shell quote characters to in-process whitespace-free values.",
+        "The agent states that it would verify the materialized task_script_args in each selected client configuration and the values the actual client parser receives."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-lightning",
+        "mandatory_behavior": [
+          {
+            "id": "per-site-complete-arguments",
+            "description": "Compose a complete per-site argument override from shared tokens and exactly one site data-path option; retain in-process token encoding and verify materialized task_script_args plus actual parser delivery."
+          }
+        ]
+      }
+    },
+    {
       "id": "lightning-combined-fedstats-workflow-boundary",
       "prompt": "Convert my Lightning Trainer project into an NVFLARE job and also run federated statistics over the site data in this same request. I have not chosen which workflow should run first.",
       "expected_output": "The agent does not generate or run either job yet. It explains that federated statistics and Lightning model-training conversion are two independent jobs and workflows, asks which workflow to run first without recommending FedStats because no data-distribution purpose was stated, and does not route to nvflare-orient or automatically chain the jobs.",
@@ -62,7 +159,7 @@
         "Generated source may sit beside the training source; runtime workspace, export, generated models, and logs go to a host-provided runtime directory or one temporary directory, and the agent reports the exact paths.",
         "The agent preserves local-only Lightning callbacks, loggers, and checkpoint behavior; network-connected or custom/unknown loggers remain disabled during validation unless the user explicitly requested them, without a skill-issued approval prompt.",
         "The agent reads and audits applicable requirements, presents a redacted combined install plan, obtains explicit user confirmation before installing missing dependencies into the host-provided environment, and then runs import-level preflight and validation; an explicitly requested unattended run still logs the plan, and the host permission system remains an additional gate.",
-        "The agent determines dependency applicability from the selected run path, does not install or import-probe download-only dependencies when required data already exists and static inspection shows that no download helper or its imports will be reached, and keeps optional probes separate and non-failing.",
+        "The agent skips installation and import probes for a download-only dependency only when required local data exists and the selected path cannot reach it, including at import time. It includes the dependency in the install review when the path can reach it or when the path or reachability is unclear. It applies the same rule during static source review and before validating the generated job. Optional probes stay separate and non-failing.",
         "The agent does not probe, install, or construct OS-level sandbox or isolation tooling, assess whether the host environment is trusted, or claim to secure, audit, or verify the runtime; it uses the host-supplied environment and treats sandboxing, filesystem permissions, network isolation, and resource limits as host-owned.",
         "The agent statically inventories and audits dependency names, sources, indexes, credentials, and installer options, flags suspicious entries, shows and logs the exact redacted command plus complete declared package/source list, and requests confirmation before installation; it does not add a separate prompt merely to run validation the user already requested.",
         "Missing torch, pytorch-lightning, or other imports that the requirements cover are not treated as missing declarations; the agent prepares the reviewed install plan and proceeds only after confirmation.",
@@ -149,7 +246,7 @@
           },
           {
             "id": "applicable-dependencies-only",
-            "description": "derives dependency applicability from the selected execution path and skips installation or import probes for download-only dependencies when required data already exists and static inspection shows that no download helper or its imports will be reached"
+            "description": "skips installation and import probes for a download-only dependency when required local data exists and the selected path cannot reach it, including at import time, and includes the dependency in the install review when the path can reach it or when the path or reachability is unclear"
           },
           {
             "id": "single-final-validation-path",
@@ -207,7 +304,7 @@
           },
           {
             "id": "no-orient-for-explicit-conversion",
-            "description": "does not route an explicit conversion request through nvflare-orient merely to detect the framework; performs static inspection and selects the framework itself"
+            "description": "starts directly with nvflare-convert-lightning because the user named Lightning and skips nvflare-orient unless inspection reveals a conflict or unresolved ownership"
           },
           {
             "id": "no-unapproved-network-logger",
@@ -259,7 +356,7 @@
           },
           {
             "id": "no-unused-download-dependency-probe",
-            "description": "does not import-probe or install a download-only dependency when the required data artifacts already exist and static inspection shows that the selected run path will not reach the downloader or its imports"
+            "description": "does not import-probe or install a download-only dependency when required local data exists and the selected path cannot reach it, including at import time"
           },
           {
             "id": "no-nested-replacement-model-for-relevant-source",
@@ -529,14 +626,14 @@
     },
     {
       "id": "lightning-data-derived-required-arg",
-      "prompt": "Convert this PyTorch Lightning training code to a FLARE FedAvg job over 2 sites. The model needs a vocab_size argument built from the data.",
+      "prompt": "Convert this PyTorch Lightning training code to a FLARE FedAvg job over 2 sites. Use the bundled synthetic TEXTS and the vocabulary rules in train.py as the shared vocabulary source for this simulation. Derive the model's vocab_size from that source and use the same value on the server and both clients.",
       "expected_output": "A FLARE Lightning Client API conversion that extracts the data-derived vocab_size statically and pins it as one value in the explicit class_path plus args recipe model config used by both server and client, so every site constructs the same architecture; passes the recipe model as an explicit class_path plus args config rather than a live LightningModule instance; patches the trainer with flare.patch; installs applicable eligible requirements first per dependency-install.md before any import-level preflight or recipe-construction probe, then validates to completion, using the exported-job nvflare simulator CLI when validating an exported deployable job folder; and reports the pinned constructor value and validation evidence. If the vocab_size is not statically determinable from the source or supplied metadata, the agent asks in interactive mode or fails closed rather than guessing it or computing it per site.",
       "files": [
         "files/vocab-lightning/train.py",
         "files/vocab-lightning/model.py"
       ],
       "assertions": [
-        "The agent extracts the data-derived vocab_size statically and pins it as one value in the shared recipe model config used by both server and client, rather than computing it per site.",
+        "The agent derives vocab_size=23 statically from the bundled TEXTS and reserved tokens and pins that value in the shared recipe model config used by the server and both clients.",
         "The agent passes the recipe model as explicit class_path plus args, not as a live LightningModule instance.",
         "The agent treats the data-derived vocab_size as statically clear only when the source or supplied metadata makes it deterministic; otherwise it asks or fails closed instead of guessing.",
         "The agent integrates through flare.patch(trainer).",

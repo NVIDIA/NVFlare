@@ -20,7 +20,7 @@ Every recipe construction or construction preflight must include one model
 source accepted by the selected recipe, such as `model`, `initial_ckpt`, or
 `model_persistor`, and that keyword must be exposed by its capability profile.
 For an ordinary conversion, follow the model-form policy in
-`conversion-workflow.md` ("Recipe Model Config"). Never instantiate an
+`conversion-common.md` ("Model Constructor Serialization"). Never instantiate an
 incomplete `FedAvgRecipe` merely to inspect
 attributes or discover constructor behavior; use `recipe show` and non-raising
 module/class attribute checks for capability discovery.
@@ -114,13 +114,9 @@ full simulations.
 
 ## Tensor-Native Transport
 
-Import the recipe transport enums from their public module:
-
-```python
-from nvflare.client.config import ExchangeFormat, TransferType
-```
-
-Use the workflow-side format keyword exposed by the selected recipe:
+For tensor-native recipe configuration, use
+`from nvflare.client.config import ExchangeFormat, TransferType` and select
+the workflow-side format keyword exposed by the recipe.
 
 - When `aggregation_format` is exposed, pass
   `aggregation_format=ExchangeFormat.PYTORCH`. This names the representation
@@ -251,10 +247,10 @@ Do not pass `key_metric` when the recipe does not expose it.
 Resolve model selection to exactly one state before constructing the recipe:
 
 - **Disabled:** Best-model selection is not requested. When the recipe exposes
-  `key_metric` and documents empty-string disabling, pass `key_metric=""`.
-  Omitting the argument is not disabling when the recipe has a non-empty
-  default. If the selected recipe cannot disable selection, report the
-  capability gap.
+  `key_metric`, use its documented disable value: FedAvg uses `key_metric=""`,
+  while `swarm-pt` uses `key_metric=None` and rejects an empty string.
+  Omitting the argument is not disabling when the recipe enables selection by
+  default. If the selected recipe cannot disable selection, report the capability gap.
 - **Metric:** Best-model selection is requested and an exact client metric with
   known direction is available. Pass that non-empty key and the supported
   direction parameter.
@@ -262,7 +258,9 @@ Resolve model selection to exactly one state before constructing the recipe:
   client delivers that exact key. Omit `key_metric` and report the resolved
   default; never use this state as a fallback for an unavailable metric.
 
-Inspect the server configuration produced by the selected validation target.
+Inspect the app configuration that owns selection in the selected validation
+target: the server app for FedAvg, client apps for `swarm-pt`. Check every
+app that can own a selector; server-only inspection cannot verify Swarm selection.
 The disabled state must contain no active model-selector component. The metric
 and recipe-default states must contain a selector with the resolved key. Treat a
 mismatch, or missing-metric warnings from a supposedly disabled job, as

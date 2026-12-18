@@ -1,7 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Standard Hugging Face Trainer FedAvg job template.
+"""Package an adapted Hugging Face Trainer client as a FedAvg job.
+
+Use this template after adapting ``assets/client_with_eval.py`` into ``client.py``
+with ``flare.patch(trainer)`` and adapting ``assets/server_model.py`` into
+``server_model.py``. This job packages those files for local simulation or export
+through the Recipe API. For validation that requires model or dataset snapshots,
+resolve them first with ``scripts/resolve_model_snapshot.py`` as described in
+``references/huggingface-validation.md``.
+
+Simulation runs the packaged client training script with the current user's host
+permissions and retains logs and results. The template creates a private temporary
+workspace when no workspace is specified. The job temporarily uses the job
+directory as its working directory and restores the original afterward.
 
 Copy this file beside ``client.py``, ``server_model.py``, and packaged
 project-local modules such as ``model.py``. Adapt the client argument names and
@@ -61,7 +73,10 @@ def _simulation_workspace(workspace_root):
 def _token(value, name: str) -> str:
     text = str(value)
     if not text or any(char.isspace() for char in text):
-        raise ValueError(f"{name} must be a non-empty whitespace-free value")
+        raise ValueError(
+            f"{name} must be a non-empty whitespace-free value. "
+            "Provide a model path without spaces or other whitespace."
+        )
     return text
 
 
@@ -120,7 +135,10 @@ def build_train_args(
         if max_steps is not None:
             args.extend(("--max_steps", str(max_steps)))
         else:
-            args.extend(("--num_train_epochs", str(num_train_epochs)))
+            # A positive source max_steps overrides epochs in Hugging Face.
+            # The disable sentinel clears that source default; epochs remain
+            # the only active budget and are inferred by flare.patch().
+            args.extend(("--num_train_epochs", str(num_train_epochs), "--max_steps", "-1"))
     return " ".join(args)
 
 

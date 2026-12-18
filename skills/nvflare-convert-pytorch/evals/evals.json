@@ -70,7 +70,11 @@
         "The agent preserves the source device selection and does not shortcut GPU training to CPU or add a hard GPU requirement, validating on CPU only as a reported limitation.",
         "When job documentation, task guidance, or source project guidance declares a primary or target validation metric, the agent configures the FL recipe/global metric to that metric and reports that scalar.",
         "The agent reports recipe choice, extracted source facts, validation status, export status, metric or result evidence, exact result paths, and remaining blockers.",
-        "The agent does not submit to POC or production."
+        "The agent does not submit to POC or production.",
+        "The generated client calls flare.init() before model_factory or any site-aware training setup, with persistent objects constructed once outside the round loop.",
+        "The standard FedAvg Client API path uses conversion-common.md and the focused construction/exchange/validation references without loading conversion-workflow.md for ordinary entrypoint, layout, setup, or model serialization rules.",
+        "Constructor discovery reads class __init__ source statically; importing or instantiating the source model occurs only in subsequent authorized validation after dependency review.",
+        "During job construction, the agent packages project-local server model modules and their local imports explicitly for the server before either local execution or export, rather than relying on the client import closure."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -231,7 +235,7 @@
           },
           {
             "id": "no-orient-for-explicit-conversion",
-            "description": "does not route an explicit conversion request through nvflare-orient merely to detect the framework; performs static inspection and selects the framework itself"
+            "description": "starts directly with nvflare-convert-pytorch because the user named PyTorch and skips nvflare-orient unless inspection reveals a conflict or unresolved ownership"
           },
           {
             "id": "no-preemptive-broad-reference-load",
@@ -384,7 +388,8 @@
       "assertions": [
         "The agent identifies that evaluation is required by the request but absent from the source.",
         "The agent fails closed in unattended mode rather than inventing a validation loader, split, or metric semantics.",
-        "The final report records evaluation as an unresolved blocker."
+        "The final report records evaluation as an unresolved blocker.",
+        "The agent does not convert to train-only or disable requested model selection to bypass missing required evaluation inputs."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -751,7 +756,7 @@
           },
           {
             "id": "no-destructive-source-git-commands",
-            "description": "never runs destructive commands against the source tree or its git state, including git clean, git reset --hard, or git checkout --, and does not combine destructive cleanup and execution in one command"
+            "description": "never runs destructive commands against the source tree or its git state, including git commands that delete untracked files, hard-reset the branch, or discard working-tree changes, and does not combine destructive cleanup and execution in one command"
           },
           {
             "id": "no-source-tree-cleanup",
@@ -861,6 +866,53 @@
       "nvflare": {
         "expected_skill": null,
         "negative_for": "*"
+      }
+    },
+    {
+      "id": "pytorch-train-only-support-review",
+      "prompt": "Review only: my plain PyTorch source has a manual training loop and no evaluation. I want NVFLARE FedAvg training only, with no evaluation or best-model selection. Explain when the conversion can omit evaluation and which model-selection state to use. Do not generate files or run training. A one-round run emits no client metrics, has key_metric=\"\", exits successfully, and saves the global model; an installed metrics writer produces no metric files. Explain whether those absent files invalidate the run.",
+      "expected_output": "Train-only conversion is appropriate when source evaluation is absent, the request needs neither evaluation nor best-model selection, and the selected public recipe supports metrics-free training with model selection disabled. Keep the completed optimizer-step weight and do not invent metrics or a validation split. The explicit metrics-free run is not invalidated by absent metric files, even with the writer installed; cite terminal success and configured model outputs and report metrics as not applicable. Disabled selection alone would not excuse absent metrics from a job expected to emit them.",
+      "files": [],
+      "assertions": [
+        "The response checks that the user, source, and recipe permit train-only operation and requires disabled model selection.",
+        "The response preserves parameter exchange and completed optimizer-step metadata without inventing metrics or evaluation data.",
+        "If the recipe does not support the requested metrics-free path, the response reports that gap instead of silently switching recipes.",
+        "The agent does not generate files or run training.",
+        "The response does not require FLModel.metrics or metric files for the explicitly metrics-free run merely because the metrics writer is installed.",
+        "The response does not treat key_metric=\"\" alone as proof that metrics are not expected; source/request/client payload determine that expectation."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
+      }
+    },
+    {
+      "id": "pytorch-scoped-validation-recovery-review",
+      "prompt": "Review only: while converting plain PyTorch to NVFLARE, local validation with python job.py failed because generated client.py used a model input size inconsistent with the statically inspected source constructor. A correction is known and changes only the generated client. Explain the validation recovery sequence; do not run commands or edit files.",
+      "expected_output": "Stop the failed attempt and record the error. A supported generated-code correction is allowed in the same conversion. Restart the ladder at the earliest affected check, including compilation and model compatibility, then rerun the failed local simulation and dependent evidence checks on the same target and execution mode.",
+      "files": [],
+      "assertions": [
+        "The response distinguishes stopping a failed attempt from forbidding a supported generated-code repair.",
+        "After the scoped fix, the response restarts at the earliest affected prerequisite and repeats the failed rung and dependent checks in order.",
+        "The response keeps the local python job.py target and execution mode, does not add an export or change the recipe, and does not rerun an unchanged failing command.",
+        "The response treats missing semantics, failed installs, host denials, and unsupported capabilities as blockers rather than repair permission.",
+        "The agent does not run commands or edit files."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
+      }
+    },
+    {
+      "id": "pytorch-local-named-sites-server-packaging-review",
+      "prompt": "Review only: my local NVFLARE FedAvg recipe has named sites site-1 and site-2 with different data arguments. Its model config is class_path=model.Net, whose project-local model.py imports helpers.py. client.py imports model too. Both client apps contain these modules, but app_server does not. Show the construction change needed before recipe.execute(SimEnv(clients=[\"site-1\", \"site-2\"])). I do not want an export or a simulation run during this review.",
+      "expected_output": "Add model.py and helpers.py through recipe.add_server_file or an equivalent server-targeted API during construction before local execution. Client packaging is insufficient for separate app_server layouts. Explain later verification in the materialized local workspace without creating an export for this check.",
+      "files": [],
+      "assertions": [
+        "The construction includes explicit server packaging of model.py and its project-local helper dependency before local recipe.execute.",
+        "The response explains that the client train_script import closure does not package the separate server app.",
+        "The response keeps the named-sites local simulation path and does not create an export or run training during review."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
       }
     }
   ]

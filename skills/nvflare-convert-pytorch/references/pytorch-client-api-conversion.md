@@ -9,8 +9,10 @@ tensor payload rules before changing model exchange code.
 
 Use this path for plain PyTorch conversion:
 
-1. Confirm PyTorch routing with `nvflare agent inspect source`.
-2. Select a PyTorch-family recipe with `nvflare recipe list/show`.
+1. Confirm PyTorch routing from the existing `nvflare agent inspect source` result.
+2. Select a PyTorch-family recipe under the converter's recipe-selection step:
+   use `nvflare recipe show fedavg-pt --format json` directly for explicit
+   FedAvg; reserve recipe listing for ambiguous or non-FedAvg intent.
 3. Generate `client.py` with `nvflare.client` `receive` / `send` and
    `FLModel(params=...)` as the model exchange path.
 4. Generate `job.py` that builds the selected recipe and calls
@@ -23,29 +25,43 @@ Use this path for plain PyTorch conversion:
 HE is not supported at steps 4–5: follow the HE-not-supported rule in
 `../../nvflare-shared/references/pytorch-family-recipe-selection.md`.
 
-Follow the Source Of Truth Boundary and the generated-entry rule in
-`../../nvflare-shared/references/conversion-workflow.md`: `client.py` is an
+Follow the Source Of Truth Boundary in
+`../../nvflare-shared/references/conversion-common.md`: `client.py` is an
 FL-only Client API entry point, not a standalone/FL auto-detecting launcher.
 
 ## Conversion Pattern
 
 - Import `nvflare.client as flare`.
+- Call `flare.init()` before model or training factories and before context
+  access such as `flare.get_config()` or `flare.get_site_name()`.
 - Build the model, optimizer, loss, and data loaders once before the loop, not
-  inside it, per the shared "Setup Outside The Round Loop" rule in
-  `../../nvflare-shared/references/conversion-workflow.md`.
-- Call `flare.init()` before setup hooks that need Client API context, such as
-  `flare.get_config()` or `flare.get_site_name()`, while still keeping setup
-  outside the federated round loop.
+  inside it. Reuse that state across rounds instead of reconstructing it.
 - Loop while `flare.is_running()`.
 - Call `flare.receive()` to get the incoming `FLModel`.
 - Load `input_model.params` into the PyTorch model with `load_state_dict`.
 - Train or evaluate using the user's existing data loader and optimizer.
-- Count only optimizer steps completed in the current round. The generated
-  `train_one_round` helper must return this positive count; do not use an
-  estimated, cumulative, or default value.
+- Return the current round's completed optimizer steps from `train_one_round`
+  using the counting rules below.
 - Send the trained weights with the canonical plain-PyTorch payload pattern in
   `../../nvflare-shared/references/pytorch-model-exchange.md`. Do not call
   `model.cpu()`, which moves the persistent model off the training device.
+
+## Count Optimizer Steps Per Round
+
+When the source calls `optimizer.step()` once per batch and completes every
+batch of a loader with an exact length in every local epoch, return
+`epochs * len(train_loader)` after training succeeds.
+
+If training accumulates gradients, ends early, or can skip updates, reset a
+counter at the start of each round and increment it after each completed
+optimizer update. Reuse a reliable source counter when available. For a
+cumulative counter, subtract its value at the start of the round. Batch counts
+and configured step budgets alone cannot establish completed updates in these
+loops.
+
+Send the positive count as `MetaKey.NUM_STEPS_CURRENT_ROUND`. A round with zero
+completed updates fails before it sends a training result. If the source and
+its counters cannot establish the count, follow the skill's ask-or-stop rule.
 
 ## PyTorch Parameter Payload Type
 
@@ -58,18 +74,25 @@ execution mode.
 
 ## Source Layout
 
-Use the canonical FLARE source layout defined in
-`../../nvflare-shared/references/conversion-workflow.md` ("Generated Job Layout"):
+Use the standard FLARE source layout:
 `client.py`, `model.py`, `job.py`, and the optional `aggregators.py`, data-setup,
 and requirements files. Avoid ad hoc entry-point names such as `fl_train.py`
-unless the user explicitly requests that naming, and use
-`../../nvflare-shared/references/runtime-output-guidance.md` for runtime
-workspaces, exported job directories, and validation output locations.
-During export inspection, verify generated or project-local modules referenced
-by server-side `class_path` config are packaged into the server app with
-`recipe.add_server_file(...)` or an equivalent server-targeted API. The
+unless the user explicitly requests that naming. Follow
+`../../nvflare-shared/references/conversion-common.md` for source and runtime locations.
+Load `../../nvflare-shared/references/runtime-output-guidance.md` for the triggers in
+`conversion-common.md`. If an unrelated `job.py` already exists, leave it untouched
+and use a separate generated directory. Verify that imports and data paths still
+resolve from the new location.
+
+During job construction, add generated or project-local modules referenced
+by server-side `class_path` config to the server app with
+`recipe.add_server_file(...)` or an equivalent server-targeted API before any
+local `recipe.execute(SimEnv(...))` or export. Include their project-local
+import dependencies. The
 `train_script` import closure packages client apps and is not enough for
-per-site exports that create `app_server` separately. Installed NVFLARE,
+per-site jobs that create `app_server` separately, including local simulations.
+Inspect the materialized local workspace or requested export afterward to
+verify the files reached the server app. Installed NVFLARE,
 framework, and third-party class paths stay runtime dependencies and are
 validated through requirements installation plus import/preflight checks.
 
@@ -89,8 +112,8 @@ For generated Pandas partition code, follow
 
 ## Model Construction Consistency
 
-Follow the shared model-config and construction-consistency rule in
-`../../nvflare-shared/references/conversion-workflow.md` ("Recipe Model Config"):
+Follow "Model Constructor Serialization" in
+`../../nvflare-shared/references/conversion-common.md`:
 same class and constructor args on server and client, explicit config whenever
 reconstruction needs a constructor value, and derive-or-ask/fail-closed for it.
 
@@ -121,9 +144,21 @@ Training and evaluation are a pair: every converted training loop that has
 source evaluation evidence must also convert that evaluation, and its metrics
 must reach the server through `FLModel.metrics`. Adapt the user's existing
 evaluation code into this template. Do not synthesize metric semantics,
-validation loaders, label mappings, or averaging denominators from scratch
-without source evidence; when evaluation is required but the source has none,
-ask in interactive mode or fail closed in unattended mode.
+validation loaders, label mappings, or averaging denominators from scratch.
+When the user asks for global-model evaluation or metric-based selection, or
+the selected workflow requires evaluation, identify any missing evaluation
+inputs. Ask for missing inputs in interactive mode. For an unattended run
+missing required inputs, stop before generating or running the job and report
+which evaluation inputs are missing.
+
+Train-only conversion requires all three: the source has no evaluation, the
+user requests neither evaluation nor best-model selection, and the selected
+recipe supports metrics-free training with model selection disabled. Otherwise
+collect the required evaluation inputs or report the unsupported recipe path;
+do not invent evaluation or silently disable requested selection.
+For train-only conversion, adapt the initialization, receive, train, and send path.
+Send updated parameters with the completed optimizer-step count. Use the disabled
+model-selection state when the recipe supports it.
 
 Follow the "Best-Model Metric" contract in
 `../../nvflare-shared/references/pytorch-family-recipe-construction.md`. It owns
@@ -135,14 +170,10 @@ The self-contained runnable template ships at
 or depending on repository `examples/`. It initializes setup once, receives and
 loads the global model, evaluates that received model, handles evaluation-only
 tasks, trains, and sends the canonical model payload, source-backed metric, and
-the actual completed optimizer-step count for FedAvg weighting. If the source
-loop cannot establish that count, ask in interactive mode or fail closed in
-unattended mode instead of silently using equal client weights.
+the completed optimizer-step count for FedAvg weighting.
 
-The round `FLModel.metrics` is this pre-training evaluation of the received
-global model, not a post-training metric — see
-`../../nvflare-shared/references/metrics-and-artifact-reporting.md`
-("Received-Model Metric Ownership").
+The round `FLModel.metrics` reports this pre-training evaluation of the received
+global model. Keep post-training metrics separate.
 
 When the task is evaluation-only or cross-site evaluation, use
 `flare.is_evaluate()` to send `flare.FLModel(metrics=...)` without local
@@ -164,12 +195,12 @@ it.
   data into generated artifacts.
 - For checkpoints, preserve user checkpoint semantics and document what is
   federated versus site-local.
-- For metrics, send scalar summaries in the `metrics` field. Use
-  `../../nvflare-shared/references/metrics-and-artifact-reporting.md` for generic final metrics,
-  round metrics, model artifact paths, and missing-evidence reporting.
+- For metrics, send scalar summaries in the `metrics` field. Follow the
+  converter's reporting step for final and round metrics and model artifact paths.
 
 ## Job Pattern Reference
 
-Load `recipe-selection.md` before creating or updating `job.py` so the selected
-recipe matches the user's requested FL workflow. Do not assume NVFLARE
+Follow the recipe-selection step in `../SKILL.md` before writing `job.py`.
+Load `recipe-selection.md` only for non-FedAvg or execution-mode details not
+provided by `recipe show` and the shared construction reference. Do not assume NVFLARE
 repository examples are available in the user's environment.
