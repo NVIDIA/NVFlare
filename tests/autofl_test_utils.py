@@ -88,6 +88,8 @@ def _initialize_fake_campaign(runner, tmp_path, monkeypatch, *, target_env="sim"
 
     monkeypatch.setattr(runner, "run_job", fake_run)
     argv = ["initialize", str(job), "--env", target_env]
+    if target_env == "sim":
+        argv.append("--confirm-isolation")
     assert runner.main(argv) == 0
     return job, client, config
 

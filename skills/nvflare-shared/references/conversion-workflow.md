@@ -24,7 +24,7 @@ Load the smaller shared references when the task reaches that phase:
 - `runtime-output-guidance.md` before choosing generated source, export, or
   runtime workspace locations;
 - `validation-evidence.md` before validation and final conversion acceptance;
-- `metrics-and-artifact-reporting.md` before final metric or artifact reporting.
+- `metrics-and-artifact-reporting.md` only when the converter's reporting step calls for it.
 
 ## Natural Request Parsing
 
@@ -141,8 +141,11 @@ patch pattern, exchange format expectations, generated layout, validation
 evidence, and safety rules. Use `nvflare agent inspect source <path> --format json`
 for static project evidence. For current recipe parameters, use
 `nvflare recipe show <recipe-name> --format json`. Use
-`nvflare recipe list --format json` only when explicit framework and algorithm
-intent do not already determine the recipe.
+`nvflare recipe list --format json` only when the recipe is not already
+determined by an explicit public key or by the request plus a documented
+framework/algorithm mapping. For PyTorch-family conversion, add `--framework
+pytorch` and follow `pytorch-family-recipe-selection.md`. A named algorithm
+without a known recipe mapping can still require catalog discovery.
 
 Do not use NVFLARE library source or docstrings to choose or override the
 conversion strategy, exchange pattern, recipe execution pattern, or generated
@@ -167,7 +170,8 @@ license a source-discovered replacement.
 
 ## Conversion Workflow Contract
 
-- Run `nvflare agent inspect source <path> --format json` before editing.
+- Before editing, reuse a valid `nvflare agent inspect source <path> --format json`
+  result for the same unchanged target or run the command once.
 - Use the user-requested target location for generated FLARE job source.
 - Keep edits scoped to training, model, job, and small config files.
 - Preserve user data paths and require user confirmation before changing them.
@@ -236,15 +240,24 @@ imports or directly uses any source file or module that defines model, data, or
 training logic, that file is relevant source, not unrelated code. Prefer the
 canonical generated names (`client.py`, `model.py`, `job.py`,
 `aggregators.py`), but preserve relevant source semantics by importing the
-existing module, mechanically copying or renaming it into the generated layout,
-adding a thin wrapper, or making a small targeted edit. Do not create a nested
-generated job directory or synthesize a replacement implementation of the model,
-data, or training stack solely because a canonical generated filename already
-exists.
+existing module unchanged, copying needed code into new generated files, or
+adding a new thin wrapper. The shared source-preservation rule takes
+precedence: do not edit relevant source merely to satisfy canonical filenames.
+For a training entry point named `client.py`, apply its verified backup rule
+(`original_client.py`, then the first unused numeric suffix) before generating
+the federated `client.py`; keep the backup unchanged and reference-only. Never
+import, execute, or package the backup; adapt needed code into generated files
+per the shared preservation rule. Prefer co-location and
+reuse when no overwrite is needed. Do not synthesize a replacement model, data,
+or training stack solely because a canonical generated filename already exists;
+use the preservation fallback below when co-location would overwrite source.
 
-Write the generated FLARE job into a separate output directory only when the
-user requested that target, the source root is read-only, or the same-name file
-is statically unrelated to the detected training program. Use
+Write the generated FLARE job into a separate output directory when the user
+requested that target, the source root is read-only, or an occupied generated
+name cannot be reused without editing source. Follow the `client.py` backup
+exception above when that name is the training entry point. A genuine collision
+requiring preservation also overrides the co-location preference, even when the
+occupied file is relevant to training. Use
 `runtime-output-guidance.md` for generated source, runtime workspace, and export
 directory placement.
 
@@ -345,6 +358,9 @@ A generated custom aggregator must:
 - operate on `FLModel.params`, preserve or intentionally set
   `FLModel.params_type`, and carry finite numeric/bool client metrics into the
   aggregated `FLModel.metrics`;
+- reject different shapes for the same parameter key (after lazy materialization)
+  and mixed full-model/difference contributions before changing round state;
+  do not rely on broadcasting or relabel an aggregate with the last client's type;
 - use `FLModel.meta` such as `NUM_STEPS_CURRENT_ROUND` when weighting needs
   client contribution metadata;
 - when accepted client models contain supported scalar `FLModel.metrics`,
@@ -359,39 +375,49 @@ the custom aggregator drops `FLModel.metrics`, server-side metrics artifacts
 such as `metrics_summary.json` can silently disappear even though training
 finished successfully.
 
-When the aggregator weights by client contribution, the client must send that
-metadata; the plain Client API does not populate it automatically. Include it
-in the sent model's meta, for example:
+The step-weighted aggregator reads the contribution weight from
+`FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]`. Its source depends on the
+client integration:
 
-```python
-from nvflare.apis.dxo import MetaKey
+- Plain PyTorch clients count completed optimizer steps in the local training
+  loop and send that count using the [model-exchange example](pytorch-model-exchange.md#tensor-payload-rule).
+- The patched Lightning Trainer sends the round's optimizer-step delta by
+  default. Algorithm-specific or client-supplied metadata can provide the value.
+- The patched Hugging Face Trainer uses a positive token-count delta when token
+  tracking is enabled. Otherwise it uses the Trainer step delta scaled by batch
+  size, gradient accumulation, and world size. Client metadata can override it.
 
-flare.send(flare.FLModel(params=params, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: num_steps}))
-```
+Use one weight unit across all sites and rounds, matching the requested
+weighting. Check each site's counting logic, settings, and fallback behavior
+before running the job. The metadata key carries a number without its unit.
+Hugging Face can fall back from tokens to a batch-scaled step count even with
+token tracking enabled.
 
-Without this send, a step-weighted aggregator silently degrades to an unweighted
-mean (missing metadata defaults to weight 1).
+For optimizer-step weighting, use the actual completed optimizer updates in
+each local round. Exclude skipped updates and gradient-accumulation microsteps.
+Carry the count through the existing Client API payload, using a supported
+metadata override for a patched trainer when needed.
 
-```python
-from nvflare.app_common.abstract.fl_model import FLModel
-from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
+For requested optimizer-step weighting, pass
+`aggregator=WeightedAggregator(strict_step_weights=True)` using the
+[runnable aggregator](../assets/aggregator.py). Strict mode rejects missing,
+non-finite, or nonpositive weights before adding a contribution. FedAvg skips
+zero-step results before invoking the custom aggregator. The template's
+default mode substitutes weight 1 for missing or invalid weights.
+Verify the weight unit separately and fail weighted validation with the reason
+if the units differ, the weights are unverifiable, or strict mode rejects a
+contribution.
 
+If strict mode raises a weight validation error during simulation, stop
+validation at aggregation. FedAvg fails the round before publishing an
+aggregate. Preserve the server log and report the weight error, with the
+affected site and round when available. Check the client's round counter and
+metadata override. Rerun only after correcting and verifying the weight, with
+strict mode and the configured sites intact.
 
-class WeightedAggregator(ModelAggregator):
-    def accept_model(self, model: FLModel):
-        ...  # accumulate model.params and supported model.metrics using model.meta weights
-
-    def aggregate_model(self) -> FLModel:
-        ...  # return params and aggregated metrics; keep params_type consistent
-
-    def reset_stats(self):
-        ...  # clear accumulators between rounds
-```
-
-A runnable step-weighted example ships alongside this reference at
-`../assets/aggregator.py`; adapt it rather than inventing a new structure. Weighted, robust, FedOpt-style, or
-adapter-aware variants are acceptable when they fit this `FLModel` exchange
-contract. An algorithm that needs new
+Adapt the runnable aggregator to the requested method. Weighted, robust,
+FedOpt-style, or adapter-aware variants are acceptable when they fit this
+`FLModel` exchange contract. An algorithm that needs new
 client/server exchange semantics also needs the matching client transformation
 and validation evidence; otherwise ask in interactive mode or fail closed in
 unattended mode. Generated server-side aggregation code is still custom code:
@@ -404,7 +430,8 @@ Generated conversion output must be rerunnable. A second conversion run updates
 the generated files in the chosen output directory predictably, preserves or
 clearly reports user edits to generated files, and never overwrites a
 non-generated project file unless the user explicitly requested that specific
-overwrite. Do not ask solely to authorize an overwrite; preserve the file and
+overwrite or the verified `client.py` backup procedure above has preserved its
+full contents first. Do not ask solely to authorize an overwrite; preserve the file and
 report the conflict. Iterative reruns may update conversion parameters and
 generated code, but they must not duplicate FLARE imports, `flare.init()`,
 receive/send loops, recipe construction, or generated helper definitions.
@@ -428,7 +455,10 @@ Load `validation-evidence.md` for the complete local-validation path, command se
 
 This is a hard rule for every conversion skill, framework-agnostic. If the host
 denies execution or an install fails, report the conversion as an unvalidated
-draft with that real failure as the blocker rather than looping on it.
+draft with that real failure as the blocker rather than looping on it. The
+explicit Timeout Handoff Exception in `validation-evidence.md` permits a final
+blocked/timed-out report after budget expiry even when cancellation cannot be
+confirmed; the completion requirements below otherwise remain in force.
 
 - Run the final local validation command in the **foreground** and let it run to
   completion in the same step. For exported-job validation, that command is the
@@ -444,12 +474,12 @@ draft with that real failure as the blocker rather than looping on it.
   before it finishes and before any metrics are written.
 - Do not rely on being notified after your final response. If tooling forces
   background execution or you must use it for a non-final probe, you are
-  responsible for polling for the terminal artifact within the same turn and
-  confirming completion before you finalize; in a non-interactive run there is
+  responsible for polling within the recorded budget and confirming completion
+  before reporting success, or using the explicit timeout handoff at expiry; in a non-interactive run there is
   no later turn in which a notification can arrive.
-- If the run genuinely exceeds the allowed time, report it as blocked or timed
-  out with the current command status and log/artifact evidence. A timed-out or
-  still-running simulation is not a success.
+- Apply the wall-clock budget in `validation-evidence.md` ("Simulation Time Budget").
+  If it expires, report blocked/timed-out status with current process and
+  log/artifact evidence. A timed-out or still-running simulation is not a success.
 
 ## Export
 
@@ -471,7 +501,8 @@ Do not add these externally visible effects unless the user explicitly requested
 them; when requested, attempt them under the host permission system rather than
 issuing a separate skill prompt:
 
-- overwriting existing non-generated project files;
+- overwriting existing non-generated project files, except replacing a training
+  `client.py` only after the verified backup procedure above;
 - fetching repo-supplied URLs or downloading data;
 - changing private data paths, replacing dataset access, or using non-fixture
   data for validation;
@@ -488,7 +519,7 @@ runtime-start commands from a conversion skill.
 
 ## Reporting
 
-Follow `validation-evidence.md` and `metrics-and-artifact-reporting.md`. If
+Follow `validation-evidence.md` and the converter's reporting step. If
 `python job.py` cannot run, the conversion may still be saved as a draft, but
 report it as unvalidated and name the concrete blocker.
 

@@ -1,8 +1,12 @@
 # Fixture Source Notes
 
-All fixtures in this directory are synthetic. They were authored for the
-literature exploration-batch and candidate-diversification process evals and
-carry no data from real campaigns.
+All fixtures in this directory use synthetic data. The `demo/` job runs NumPy
+FedAvg with two clients, two rounds, and separate seeded training and validation
+splits. Both live campaign cases and the case that must wait for isolation
+confirmation stage the job and its client.
+
+The remaining fixtures cover the literature exploration batch and candidate
+diversification.
 
 The `*_state.json` fixtures follow the `nvflare.autofl.campaign_state.v1`
 schema written by `skills/nvflare-autofl/scripts/campaign_guard.py`

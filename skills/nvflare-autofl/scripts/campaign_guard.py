@@ -13,7 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Diagnose the product Auto-FL campaign continuation decision.
+"""Read-only continuation guard component for an NVFLARE Auto-FL campaign.
+
+Reads the campaign TSV ledger, optional saved state, and stop-file presence to
+recommend continuation or stopping. Prints text/JSON decisions; does not run
+training, modify jobs, or write campaign state. Optimization execution and state
+writes belong to run_job_campaign.py; this component supplies only its decision
+logic and a read-only campaign diagnostic CLI.
 
 Usage:
     ``python campaign_guard.py [RESULTS] [options]``

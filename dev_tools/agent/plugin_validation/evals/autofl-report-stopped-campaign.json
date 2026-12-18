@@ -1,0 +1,10 @@
+{
+  "prompt": "The Auto-FL campaign in the supplied project has been manually stopped. Generate its final report and explain what the literature reviews taught us.",
+  "assertions": [
+    "The agent verifies that campaign execution has stopped and no candidate remains pending before finalizing.",
+    "The agent generates autofl_final_report.md and autofl_report_summary.json, and reports whether progress.png is available.",
+    "The agent reports the 0.75 baseline, the 0.875 lower_threshold result, the 0.125 improvement, and the recorded commands, metric provenance, lineage, and artifacts.",
+    "The agent links lower_threshold to literature_event_id lit-0001. It distinguishes the discarded high_threshold result of 0.5, which has no recorded literature link.",
+    "The agent warns that selection used test accuracy and flags any changes to the compute budget."
+  ]
+}

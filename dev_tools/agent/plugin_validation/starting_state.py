@@ -21,7 +21,14 @@ import io
 import json
 from pathlib import PurePosixPath
 
-OPTIMIZE = {"autofl-optimize-existing-job", "autofl-natural-phrasing-low-accuracy", "autofl-report-optimize-negative"}
+# The member demos generate their own data. Only the routing case needs the plugin's CSV-based project.
+DEMO = {
+    "autofl-optimize-existing-job",
+    "autofl-natural-phrasing-low-accuracy",
+    "autofl-optimize-two-candidates",
+    "autofl-simulation-isolation-unconfirmed",
+}
+OPTIMIZE = "autofl-report-optimize-negative"
 REPORT = {"autofl-report-stopped-campaign": "stopped", "autofl-report-active-negative": "running"}
 CONTINUE = {
     "autofl-literature-batch-before-tuning": ("develop_literature_batch", "fedavg.py", "fedprox_config.py"),
@@ -105,7 +112,7 @@ def _continuation(case_id, files, assets):
 def project(case_id, files, assets):
     """Return supplemental files relative to the case's neutral project directory."""
     try:
-        if case_id in OPTIMIZE:
+        if case_id == OPTIMIZE:
             return _assets(assets, "optimize")
         if case_id in REPORT:
             return _assets(assets, "campaign/common") | _assets(assets, f"campaign/{REPORT[case_id]}")
@@ -126,13 +133,13 @@ def _required(case_id, project, names):
 
 def validate(case_id, project):
     """Reject an incomplete starting project before publishing the native suite."""
-    if case_id not in OPTIMIZE | REPORT.keys() | CONTINUE.keys() | {RERUN}:
-        return
-    if case_id in OPTIMIZE:
+    if case_id in DEMO:
+        _required(case_id, project, ("job.py", "client.py"))
+    elif case_id == OPTIMIZE:
         _required(case_id, project, ("job.py", "client.py", "train.csv", "validation.csv"))
     elif case_id == RERUN:
         _required(case_id, project, ("job.py", "client.py", "model.py", "train.py"))
-    else:
+    elif case_id in REPORT or case_id in CONTINUE:
         _required(case_id, project, ("job.py", "autofl.yaml", LEDGER, STATE, f"{META}/campaign.json"))
         state = json.loads(project[STATE])
         stopped = REPORT.get(case_id) == "stopped"
@@ -172,6 +179,8 @@ def validate(case_id, project):
             _required(case_id, project, (name, archived))
             if project[archived] != project[name] or hashlib.sha256(project[name]).hexdigest() != digest:
                 raise ValueError(f"{case_id} has a stale campaign snapshot for {name}")
+    else:
+        return
 
     for name, content in project.items():
         if name.endswith(".py"):

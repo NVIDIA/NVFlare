@@ -52,6 +52,8 @@ def case_project(member_files, staged, tmp_path):
     [
         "autofl-optimize-existing-job",
         "autofl-natural-phrasing-low-accuracy",
+        "autofl-optimize-two-candidates",
+        "autofl-simulation-isolation-unconfirmed",
         "autofl-report-optimize-negative",
         "pytorch-iterative-rerun",
     ],
@@ -69,8 +71,11 @@ def test_existing_job_imports_as_fedavg_with_its_client(case_project, case_id):
     else:
         assert config["job"]["recipe"] == "NumpyFedAvgRecipe"
         assert config["objective"]["optimization_metric"] == "accuracy"
-        assert (job.parent / "train.csv").is_file()
-        assert (job.parent / "validation.csv").is_file()
+        if case_id == "autofl-report-optimize-negative":
+            assert (job.parent / "train.csv").is_file()
+            assert (job.parent / "validation.csv").is_file()
+        else:
+            assert {path.name for path in job.parent.iterdir()} == {"job.py", "client.py"}
 
 
 @pytest.mark.parametrize(
@@ -108,7 +113,9 @@ def test_report_uses_only_declared_campaign_evidence(case_project, stopped, monk
     reporter["generate"](args)
     summary = json.loads((directory / "autofl_report_summary.json").read_bytes())
     assert summary["termination"]["state_allowed_final_response"] is True
-    assert summary["baseline"]["score"] < summary["best"]["score"]
+    assert summary["baseline"]["score"] == 0.75
+    assert summary["best"]["score"] == 0.875
+    assert summary["best"]["name"] == "lower_threshold"
     assert any(review["candidate_attempts"] for review in summary["literature_reviews"])
     assert summary["best"]["name"] in (directory / "autofl_final_report.md").read_text()
 
