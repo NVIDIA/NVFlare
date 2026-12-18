@@ -55,26 +55,32 @@ exported-job validation.
   or `nvidia-smi` to a required command where their absence changes its status.
 - If validation cannot run, save the conversion as a draft and report the
   concrete blocker.
-- After successful simulation, follow `metrics-and-artifact-reporting.md`.
+- Always check the terminal evidence and configured outputs below. After a
+  successful simulation, follow the converter's reporting step to decide when
+  to load `metrics-and-artifact-reporting.md`.
 
 ## Terminal Simulation Evidence
 
 Run the final simulation with `run_in_background: false`; never finalize with an
-active simulation. This framework-neutral rule applies to every converter that
-loads this reference. The final validation must finish in the same step before
-you report success.
+active simulation except for the explicit Timeout Handoff Exception below. This
+framework-neutral rule applies to every converter that loads this reference.
+The final validation must finish in the same step before you report success.
 
 Prefer foreground execution for the final run. Do not depend on a background
 task notifying you after your final answer: in a non-interactive run the task
 ends with your final message, so a backgrounded run can be killed before it
 finishes and before metrics are written. If you do background a run, you must
 poll for the terminal artifact within the same turn, record the exit code, and
-confirm completion before reporting success — never finalize on a still-running
-or "will be notified" basis.
+confirm completion before reporting success — never report success on a
+still-running or "will be notified" basis. A final timeout handoff is permitted
+only under the exception below; it is not a pending-status or success report.
 
 Required success evidence is process exit code 0, terminal FL evidence such as
-the server log reaching a Finished state, and workflow-native metric evidence.
-For FedAvg/FedOpt/FedProx/SCAFFOLD-style training workflows that install the
+the server log reaching a Finished state, and the selected job's configured
+outputs. Determine whether that job is expected to emit metrics from the user
+request, source evaluation/progress metrics, generated client payload, and
+selected recipe. For jobs expected to emit metrics, also require workflow-native metric evidence.
+For metric-bearing FedAvg/FedOpt/FedProx/SCAFFOLD-style training workflows that install the
 metrics artifact writer or emit aggregation events, this means server-side
 artifacts such as `metrics_summary.json` or `round_metrics.jsonl`. For public
 recipes whose contract does not emit those artifacts by default, collect the
@@ -83,13 +89,21 @@ artifacts showing returned per-site metrics; for Cyclic or Swarm workflows,
 their documented result logs, workflow artifacts, or other selected-recipe
 metric outputs. When a run exits 0 and reaches a terminal finished state, a
 missing expected metrics artifact is a validation failure only if the selected
-recipe/workflow installs that writer or otherwise documents that artifact as an
-output. A prose explanation can substitute for metrics only for blocked/timed-out
-runs, explicitly metrics-free workflows, or metric-bearing workflows whose
+job is expected to emit metrics and its active metrics writer or documented
+recipe output contract requires that artifact. Installing a writer alone does
+not require an explicitly metrics-free train-only job to create metric files.
+For that job, verify disabled selection, terminal training, and configured model
+outputs, report metrics as not applicable, and skip missing-artifact recovery
+for metric files. Do not synthesize metrics or
+reclassify a job as metrics-free to excuse missing required metrics. Disabling
+selection using the recipe's documented disable value alone does not make a metric-bearing client metrics-free.
+A prose explanation can substitute for metrics only for blocked/timed-out
+runs, explicitly metrics-free jobs, or metric-bearing workflows whose
 selected public recipe exposes only non-artifact metric evidence; in the last
 case cite the recipe and the exact native evidence used. Progress messages,
 scheduled wakeups, "standing by"/"I'll wait" statements, and active processes
-are not completion evidence and are not valid final answers.
+are not completion evidence or valid pending-status final answers. The explicit
+timeout handoff below is the sole exception for reporting an active/unknown process.
 
 Do not pipe the final validation command through `tail`, `grep`, or another
 command that can hide the simulator or `python job.py` exit status. Redirect the
@@ -105,9 +119,37 @@ plus exported config/server-log evidence; if custom aggregation needs visible
 runtime proof, make the aggregator template log through its FLComponent logger
 before the first full run.
 
-If the run exceeds the allowed time, report it as blocked or timed out with the
-current command status, log evidence, and artifact evidence. Do not describe a
-timed-out or still-running simulation as done.
+## Simulation Time Budget
+
+Before launching the selected final validation command, record its maximum
+wall-clock duration in seconds alongside the target. Use an explicit user limit
+or a hard runtime limit supplied by the host; when both apply, use the shorter.
+When neither supplies a limit, use **3,600 seconds**. This is a validation budget,
+not a recipe round/task timeout. Do not invent an environment variable or recipe
+parameter to configure it, or change training settings to make the run fit.
+
+Measure from command launch, including framework/process startup, until the
+command exits. A tool's polling/yield interval is not a simulation deadline;
+continue polling the same run within the recorded budget. Use the host's
+supported command timeout/cancellation mechanism to enforce the budget. Do not
+silently reset or extend it because progress logs appear; an explicitly
+requested extension must be recorded.
+
+### Timeout Handoff Exception
+
+At expiry, stop waiting for success, use the supported cancellation mechanism
+for the owned validation command, and preserve its logs/artifacts. Report it as
+blocked or timed out with elapsed time, the recorded limit, current process
+status, and log/artifact evidence. If cancellation cannot be confirmed, explicitly
+report that the process remains active or its status is unknown; do not claim it
+stopped. This blocked/timed-out handoff may be the final response even when the
+process remains active or its status is unknown, overriding the ordinary rule
+against finalizing with an active simulation. It requires the recorded budget
+to have expired and the supported cancellation attempt/status to be reported;
+it never permits a success claim or an early pending-status final response.
+Do not start a duplicate run or describe a timed-out/still-running
+simulation as done. A later authorized repair attempt records a fresh budget
+under the consuming skill's recovery rules.
 
 ## Preflight Before Full Simulation
 
@@ -180,9 +222,12 @@ After the selected final run succeeds, inspect its materialized artifact to:
 
 - verify the server model retains its audited class path and complete
   constructor args; recipe construction alone does not prove serialization;
-- compare the resolved model-selection state with the produced server config:
+- compare the resolved model-selection state with every produced app config
+  that owns selection (server for FedAvg; clients for `swarm-pt`):
   disabled means no active model selector, while metric or deliberately
-  accepted recipe-default selection means a selector with the resolved key;
+  accepted recipe-default selection means a selector with the resolved key.
+  Use the selected recipe's documented disable value (`""` for FedAvg, `None`
+  for Swarm), and do not infer disabled selection from the server app alone;
 - verify generated files required by server and client code are packaged in the
   server/client app folders.
 
@@ -214,10 +259,11 @@ Before calling a generated job correct, report:
 - local validation command, process exit code, and terminal-state evidence;
 - export command, export directory, and exported folder inspection result when
   export is in scope;
-- metric values from the workflow-native metric evidence; for exit-0 terminal
-  runs, treat missing server-side metrics artifacts as failed validation only
-  when the selected recipe/workflow installs those artifacts or documents them
-  as outputs. For FedEval, Cyclic, Swarm, and similar workflows without those
+- metric values from the workflow-native metric evidence when the job is expected
+  to emit metrics; missing files fail validation only when they are expected
+  outputs of that metric-bearing job. For an explicitly metrics-free train-only
+  job, report metrics as not applicable and cite terminal training and configured
+  model outputs. For FedEval, Cyclic, Swarm, and similar workflows without those
   artifacts by default, report the recipe-native metric logs/artifacts used
   instead;
 - exact evidence paths for simulation workspace, generated result files,

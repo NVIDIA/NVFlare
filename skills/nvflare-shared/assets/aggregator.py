@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Packaged custom-aggregation template: a step-weighted ``ModelAggregator``.
+"""Server-side step-weighted ``ModelAggregator`` template for NVFLARE jobs.
+
+The skill's site-data, recipe, and model-exchange guides are separate
+reference files listed in ``../SKILL.md``.
 
 Copy and adapt this into a generated ``aggregators.py`` when the conversion
 needs custom aggregation. Wire it through the recipe ``aggregator=`` parameter
@@ -11,11 +14,29 @@ algorithm table, and it fits the standard ``FLModel`` exchange contract by
 carrying both params and finite numeric or boolean metrics into the aggregated
 ``FLModel``. If any client omits ``FLModel.metrics`` entirely, the round returns
 no metrics; when every client provides a metrics dictionary, each metric key is
-averaged over only the clients that reported that key. It needs no client-side
-change beyond sending step-count metadata.
+averaged over only the clients that reported that key.
+
+The aggregator reads each contribution weight from
+``FLModel.meta[MetaKey.NUM_STEPS_CURRENT_ROUND]``. Supply weights in one unit
+across all sites, using completed optimizer updates for step weighting. The
+template uses weight 1 for missing or invalid values, including zero, by
+default. Enable ``strict_step_weights`` to require a finite positive weight on
+every contribution received by this aggregator.
+Non-finite model parameters or weighted parameter means, different shapes for
+the same parameter key, and mixed ``FULL``/``DIFF`` parameter types raise
+``ValueError`` before changing the accumulated round state. Shapes are checked
+after lazy materialization, without permitting tensor broadcasting. Rejection
+lets the controller report aggregation failure rather than publish a
+contaminated model.
+Atomic acceptance stages another model-sized parameter mapping; budget server
+memory for that mapping and the per-tensor finiteness scans.
+See Custom Aggregation in ``../references/conversion-workflow.md`` for the
+weight sources and validation checks for each client integration.
 """
 
 import math
+
+import numpy as np
 
 from nvflare.apis.dxo import MetaKey
 from nvflare.app_common.abstract.fl_model import FLModel
@@ -34,15 +55,13 @@ def _finite_number(value, allow_bool=False, allow_string=True):
     return number if math.isfinite(number) else None
 
 
-def _step_weight(model: FLModel) -> float:
-    # Mirror the product's base_fedavg._get_num_steps_weight: use the client's
-    # step count only when it is a finite positive number; otherwise fall back
-    # to 1.0. Reject bool (a bool is an int in Python) and non-numeric/None, and
-    # never let negative or non-finite metadata corrupt the weighted average.
+def _step_weight(model: FLModel, strict_step_weights: bool) -> float:
     weight = _finite_number((model.meta or {}).get(MetaKey.NUM_STEPS_CURRENT_ROUND))
-    if weight is None:
-        return 1.0
-    return weight if weight > 0 else 1.0
+    if weight is not None and weight > 0:
+        return weight
+    if strict_step_weights:
+        raise ValueError("Step-weighted aggregation requires a finite positive NUM_STEPS_CURRENT_ROUND.")
+    return 1.0
 
 
 def _merge_log_weight(old_log_weight, weight):
@@ -50,9 +69,7 @@ def _merge_log_weight(old_log_weight, weight):
     if old_log_weight == new_log_weight:
         return old_log_weight + math.log(2.0), 0.5
     max_log_weight = max(old_log_weight, new_log_weight)
-    total_log_weight = max_log_weight + math.log1p(
-        math.exp(min(old_log_weight, new_log_weight) - max_log_weight)
-    )
+    total_log_weight = max_log_weight + math.log1p(math.exp(min(old_log_weight, new_log_weight) - max_log_weight))
     return total_log_weight, math.exp(new_log_weight - total_log_weight)
 
 
@@ -66,11 +83,21 @@ def _materialize(value):
     return materialize_fn() if callable(materialize_fn) else value
 
 
+def _all_finite(value):
+    # Use the native tensor operation for torch, including CUDA/bfloat16,
+    # without moving model parameters to NumPy or detaching them.
+    isfinite = getattr(value, "isfinite", None)
+    if callable(isfinite):
+        return bool(isfinite().all().item())
+    return bool(np.isfinite(value).all())
+
+
 class WeightedAggregator(ModelAggregator):
     """Average client updates weighted by each client's local step count."""
 
-    def __init__(self):
+    def __init__(self, strict_step_weights: bool = False):
         super().__init__()
+        self.strict_step_weights = strict_step_weights
         self.reset_stats()
 
     def reset_stats(self):
@@ -111,19 +138,41 @@ class WeightedAggregator(ModelAggregator):
         self._metric_log_weight[name] = total_log_weight
 
     def accept_model(self, model: FLModel):
-        weight = _step_weight(model)
-        self._params_type = model.params_type
+        if self._accepted and model.params_type != self._params_type:
+            raise ValueError(
+                f"Cannot aggregate mixed parameter types: expected {self._params_type!r}, got {model.params_type!r}."
+            )
+        weight = _step_weight(model, self.strict_step_weights)
+        pending_means = {}
+        pending_weights = {}
         for key, value in model.params.items():
             value = _materialize(value)
+            if not _all_finite(value):
+                raise ValueError(f"Cannot aggregate non-finite parameter {key!r}.")
             if key in self._param_mean:
+                # np.shape reads native tensor shapes without converting their
+                # contents, including tensors that reside on an accelerator.
+                expected_shape = np.shape(self._param_mean[key])
+                incoming_shape = np.shape(value)
+                if incoming_shape != expected_shape:
+                    raise ValueError(
+                        f"Parameter {key!r} shape mismatch: expected {expected_shape}, got {incoming_shape}."
+                    )
                 total_log_weight, new_fraction = _merge_log_weight(self._key_log_weight[key], weight)
-                self._param_mean[key] = (
-                    self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
-                )
-                self._key_log_weight[key] = total_log_weight
+                mean = self._param_mean[key] * (1.0 - new_fraction) + value * new_fraction
             else:
-                self._param_mean[key] = value * 1.0
-                self._key_log_weight[key] = math.log(weight)
+                mean = value * 1.0
+                total_log_weight = math.log(weight)
+            if not _all_finite(mean):
+                raise ValueError(f"Cannot aggregate parameter {key!r}: weighted mean is non-finite.")
+            pending_means[key] = mean
+            pending_weights[key] = total_log_weight
+        # A later invalid tensor must not leave earlier keys, weights, metrics,
+        # or the parameter type partially updated by this contribution.
+        self._param_mean.update(pending_means)
+        self._key_log_weight.update(pending_weights)
+        if not self._accepted:
+            self._params_type = model.params_type
         if model.metrics is None:
             self._all_metrics = False
         elif self._all_metrics:

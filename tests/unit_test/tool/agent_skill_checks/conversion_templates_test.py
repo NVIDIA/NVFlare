@@ -52,6 +52,245 @@ class _FloatOverflow:
         raise OverflowError("step count too large")
 
 
+@pytest.mark.parametrize("link_directory", [False, True], ids=["file-symlink", "directory-symlink"])
+def test_fedstats_tabular_client_rejects_csv_alias_excluded_by_inspection(tmp_path, monkeypatch, link_directory):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.tool.agent.inspector import inspect_data
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    site_1 = tmp_path / "site-1"
+    site_2 = tmp_path / "site-2"
+    for site in (site_1, site_2):
+        site.mkdir()
+        (site / "data.csv").write_text("value\n1\n", encoding="utf-8")
+    try:
+        if link_directory:
+            (site_1 / "alias").symlink_to(site_2, target_is_directory=True)
+            filename = "alias/data.csv"
+        else:
+            (site_1 / "alias.csv").symlink_to(site_2 / "data.csv")
+            filename = "alias.csv"
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Symlink creation is unavailable: {error}")
+
+    sites = inspect_data(tmp_path)["dataset"]["sites"]
+    assert {site["name"]: site["tabular_files"] for site in sites} == {"site-1": 1, "site-2": 1}
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.TabularStatistics(filename, str(tmp_path))
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("CSV loading followed a symlink excluded by inspection")
+
+    monkeypatch.setattr(module.pd, "read_csv", unexpected_read)
+    with pytest.raises(ValueError, match="without symlinks"):
+        client.load_data(context)
+
+
+@pytest.mark.parametrize("link_root", [False, True], ids=["direct-root", "symlink-root"])
+def test_fedstats_tabular_client_requires_a_regular_csv_within_the_site(tmp_path, link_root):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "df_stats_client.py")
+    root = tmp_path / "dataset"
+    site = root / "site-1"
+    nested = site / "nested"
+    nested.mkdir(parents=True)
+    (nested / "data.csv").write_text("value\n23\n", encoding="utf-8")
+    (site / "directory.csv").mkdir()
+    if link_root:
+        mount = tmp_path / "mount"
+        try:
+            mount.symlink_to(root, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            pytest.skip(f"Symlink creation is unavailable: {error}")
+        root = mount
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+
+    data = module.TabularStatistics("nested/data.csv", str(root)).load_data(context)
+    assert data["data"]["value"].tolist() == [23]
+    with pytest.raises(ValueError, match="relative to"):
+        module.TabularStatistics("../site-1/nested/data.csv", str(root)).load_data(context)
+    with pytest.raises(FileNotFoundError, match="regular file"):
+        module.TabularStatistics("directory.csv", str(root)).load_data(context)
+
+
+@pytest.mark.parametrize("link_root", [False, True], ids=["direct-root", "symlink-root"])
+def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatch, link_root):
+    import numpy as np
+
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.tool.agent.inspector import inspect_data
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve() / "dataset"
+    site = root / "site-1"
+    image = site / "image.png"
+    nested = site / "nested" / "second.png"
+    nested.parent.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_image = outside / "outside.png"
+    for path in (image, nested, outside_image):
+        path.touch()
+    mount = tmp_path / "mount" if link_root else root
+    try:
+        if link_root:
+            mount.symlink_to(root, target_is_directory=True)
+        (site / "alias.png").symlink_to(image)
+        (site / "outside.png").symlink_to(outside_image)
+        (site / "outside-dir").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Symlink creation is unavailable: {error}")
+
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(mount))
+    decoded = []
+
+    def load_image(path):
+        decoded.append(path)
+        return np.array([1], dtype=np.uint8)
+
+    monkeypatch.setattr(client, "_load_image", load_image)
+    inspected = inspect_data(mount.resolve())["dataset"]["sites"][0]["image_files"]
+    client.initialize(context)
+    assert client.count("data", "intensity") == inspected == 2
+    assert decoded == [image, nested]
+
+    nested.unlink()
+    nested.symlink_to(outside_image)
+    decoded.clear()
+    histogram = client.histogram("data", "intensity", 2, 0, 256)
+    assert decoded == [image]
+    assert [bucket.sample_count for bucket in histogram.bins] == [1, 0]
+    assert client.failure_count("data", "intensity") == 1
+
+
+@pytest.mark.parametrize(
+    ("dtype", "extension", "values", "value_range"),
+    [
+        ("bool", ".png", [0, 0, 1, 1], (0, 2)),
+        ("bool", ".tiff", [0, 0, 1, 1], (0, 2)),
+        ("uint8", ".png", [0, 127, 128, 255], (0, 256)),
+        ("uint16", ".png", [0, 32767, 32768, 65535], (0, 65536)),
+        ("uint16", ".tiff", [0, 32767, 32768, 65535], (0, 65536)),
+        ("int32", ".tiff", [-1000, -1, 0, 1000], (-1024, 1024)),
+        ("float32", ".tiff", [0.0, 0.25, 0.5, 0.75], (0, 1)),
+    ],
+)
+def test_fedstats_image_histogram_preserves_scalar_intensities(tmp_path, dtype, extension, values, value_range):
+    import numpy as np
+
+    image = pytest.importorskip("PIL.Image")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve()
+    site = root / "site-1"
+    site.mkdir()
+    path = site / f"image{extension}"
+    pixels = np.array(values, dtype=dtype).reshape(2, 2)
+    image.fromarray(pixels).save(path)
+    if dtype == "bool":
+        with image.open(path) as stored:
+            assert stored.mode == "1"
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(root))
+
+    client.initialize(context)
+    np.testing.assert_array_equal(client._read_image(path), pixels)
+    histogram = client.histogram("data", "intensity", 2, *value_range)
+
+    assert client.count("data", "intensity") == 1
+    assert client.failure_count("data", "intensity") == 0
+    assert [bucket.sample_count for bucket in histogram.bins] == [2, 2]
+    assert [(bucket.low_value, bucket.high_value) for bucket in histogram.bins] == [
+        (value_range[0], sum(value_range) / 2),
+        (sum(value_range) / 2, value_range[1]),
+    ]
+
+
+def test_fedstats_image_histogram_aggregates_mixed_site_dtypes(tmp_path):
+    import numpy as np
+
+    image = pytest.importorskip("PIL.Image")
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+    from nvflare.app_common.statistics.numeric_stats import accumulate_hists
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    global_hists = {}
+    for site_name, dtype in (("site-1", np.uint16), ("site-2", np.float32)):
+        site = tmp_path / site_name
+        site.mkdir()
+        image.fromarray(np.full((1, 206), 2500, dtype=dtype)).save(site / "pixels.tiff")
+        context = FLContext()
+        context.put(key=ReservedKey.IDENTITY_NAME, value=site_name, private=False, sticky=False)
+        client = module.ImageIntensityStatistics(str(tmp_path))
+        client.initialize(context)
+
+        # The bin containing 2500 starts at 2457.6, which rounds differently in float32.
+        histogram = client.histogram("data", "intensity", 20, 0, 4096)
+        assert client.failure_count("data", "intensity") == 0
+        assert histogram.bins[12].sample_count == 206
+        global_hists = accumulate_hists({"data": {"intensity": histogram}}, global_hists)
+
+    assert [bucket.sample_count for bucket in global_hists["data"]["intensity"].bins] == [0] * 12 + [412] + [0] * 7
+
+
+def test_fedstats_color_images_still_use_8bit_grayscale(tmp_path):
+    import numpy as np
+
+    image = pytest.importorskip("PIL.Image")
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    path = tmp_path / "color.png"
+    pixels = np.array([[[255, 0, 0], [0, 255, 0]], [[0, 0, 255], [255, 255, 255]]], dtype=np.uint8)
+    image.fromarray(pixels).save(path)
+
+    decoded = module.ImageIntensityStatistics._load_image(path)
+
+    assert decoded.dtype == np.uint8
+    np.testing.assert_array_equal(decoded, [[76, 150], [29, 255]])
+
+
+def test_fedstats_image_client_rejects_incomplete_site_traversal(tmp_path, monkeypatch):
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.apis.fl_context import FLContext
+
+    module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
+    root = tmp_path.resolve()
+    site = root / "site-1"
+    unreadable = site / "nested"
+    unreadable.mkdir(parents=True)
+    (site / "first.png").touch()
+    (unreadable / "second.png").touch()
+    scandir = module.os.scandir
+
+    def scan_directory(path):
+        if path in (unreadable, str(unreadable)):
+            raise PermissionError("Cannot enumerate nested image directory")
+        return scandir(path)
+
+    context = FLContext()
+    context.put(key=ReservedKey.IDENTITY_NAME, value="site-1", private=False, sticky=False)
+    client = module.ImageIntensityStatistics(str(root))
+    decoded = []
+    monkeypatch.setattr(client, "_read_image", decoded.append)
+    monkeypatch.setattr(module.os, "scandir", scan_directory)
+
+    with pytest.raises(PermissionError, match="Cannot enumerate nested image directory"):
+        client.initialize(context)
+    assert client.image_paths is None
+    assert not decoded
+
+
 def test_huggingface_model_resolver_returns_existing_local_path(tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     model_dir = tmp_path / "model"
@@ -182,6 +421,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/model",
             "revision": None,
         }
@@ -193,6 +433,7 @@ def test_huggingface_model_resolver_does_not_treat_existing_hub_id_as_local(monk
 
 def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypatch, capsys):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     calls = []
 
     class _CacheMiss(Exception):
@@ -211,6 +452,7 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/model",
             "revision": None,
         }
@@ -227,8 +469,32 @@ def test_huggingface_model_resolver_reports_cache_miss_without_failing(monkeypat
     }
 
 
+@pytest.mark.parametrize(
+    "hub_offline,transformers_offline,revision",
+    [("0", "1", None), ("1", "0", "a" * 40)],
+    ids=["transformers-offline-metadata", "hub-offline-pinned"],
+)
+def test_huggingface_model_resolver_blocks_download_when_offline(
+    monkeypatch, hub_offline, transformers_offline, revision
+):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", hub_offline)
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", transformers_offline)
+
+    def unexpected_hub_call(*args, **kwargs):
+        pytest.fail("Offline mode must block before Hub metadata lookup or snapshot loading")
+
+    monkeypatch.setattr(module, "_resolve_hub_revision", unexpected_hub_call)
+    monkeypatch.setattr(module, "_load_huggingface_hub", unexpected_hub_call)
+
+    with pytest.raises(ValueError, match="blocked by Hugging Face offline mode"):
+        module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
+
+
 def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "a" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
     snapshot_dir.mkdir(parents=True)
@@ -255,6 +521,7 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
         {
             "cache_dir": str(tmp_path),
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/model",
             "revision": revision,
         }
@@ -272,6 +539,8 @@ def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypa
 
 def test_huggingface_model_resolver_resolves_revision_for_authorized_download(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "b" * 40
     snapshot_dir = tmp_path / "models--org--model" / "snapshots" / revision
     snapshot_dir.mkdir(parents=True)
@@ -293,6 +562,7 @@ def test_huggingface_model_resolver_resolves_revision_for_authorized_download(mo
         {
             "cache_dir": None,
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/model",
             "revision": revision,
         }
@@ -307,8 +577,9 @@ def test_huggingface_model_resolver_uses_public_api_for_revision_lookup(monkeypa
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def model_info(self, *, repo_id):
+        def model_info(self, *, repo_id, token):
             assert repo_id == "org/model"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -339,6 +610,7 @@ def test_huggingface_model_resolver_uses_dataset_repo_type_for_cache_only_lookup
         {
             "cache_dir": None,
             "local_files_only": True,
+            "token": False,
             "repo_id": "org/data",
             "repo_type": "dataset",
             "revision": None,
@@ -354,8 +626,9 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
     hub_module = types.ModuleType("huggingface_hub")
 
     class _HfApi:
-        def dataset_info(self, *, repo_id):
+        def dataset_info(self, *, repo_id, token):
             assert repo_id == "org/data"
+            assert token is False
             return types.SimpleNamespace(sha=revision)
 
     hub_module.HfApi = _HfApi
@@ -366,6 +639,8 @@ def test_huggingface_model_resolver_uses_dataset_api_for_revision_lookup(monkeyp
 
 def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
     revision = "f" * 40
     dataset_snapshot = tmp_path / "datasets--org--data" / "snapshots" / revision
     dataset_snapshot.mkdir(parents=True)
@@ -396,6 +671,7 @@ def test_huggingface_model_resolver_downloads_pinned_dataset_only_when_authorize
         {
             "cache_dir": None,
             "local_files_only": False,
+            "token": False,
             "repo_id": "org/data",
             "repo_type": "dataset",
             "revision": revision,
@@ -421,6 +697,8 @@ def test_huggingface_model_resolver_requires_immutable_revision_for_download(mon
 
 def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(monkeypatch):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
 
     class _CacheMiss(Exception):
         pass
@@ -483,6 +761,59 @@ def test_cyclic_parameterized_model_config_exports_normalized_path(tmp_path):
         "path": "torch.nn.Linear",
         "args": {"in_features": 2, "out_features": 1},
     }
+
+
+@pytest.mark.parametrize("recipe_name", ["fedavg-pt", "swarm-pt"])
+@pytest.mark.parametrize("selection_enabled", [False, True])
+def test_recipe_selection_contract_uses_documented_disable_value_and_owner(tmp_path, recipe_name, selection_enabled):
+    pytest.importorskip("torch")
+    from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
+    from nvflare.app_opt.pt.recipes.swarm import SwarmLearningRecipe
+
+    train_script = tmp_path / "client.py"
+    train_script.write_text("pass\n", encoding="utf-8")
+    swarm = recipe_name == "swarm-pt"
+    recipe_class = SwarmLearningRecipe if swarm else FedAvgRecipe
+    recipe = recipe_class(
+        name="selection-contract",
+        model={"class_path": "torch.nn.Linear", "args": {"in_features": 2, "out_features": 1}},
+        train_script=str(train_script),
+        min_clients=2,
+        num_rounds=1,
+        key_metric="val_loss" if selection_enabled else (None if swarm else ""),
+        key_metric_mode="min",
+    )
+    export_root = tmp_path / "export"
+    recipe.export(str(export_root))
+
+    def selectors(value):
+        found = []
+        if isinstance(value, dict):
+            if str(value.get("path", "")).endswith(".IntimeModelSelector"):
+                found.append(value)
+            for child in value.values():
+                found.extend(selectors(child))
+        elif isinstance(value, list):
+            for child in value:
+                found.extend(selectors(child))
+        return found
+
+    config_paths = list((export_root / recipe.name).rglob("config_fed_*.json"))
+    assert any(path.name == "config_fed_client.json" for path in config_paths)
+    assert any(path.name == "config_fed_server.json" for path in config_paths)
+    owner_config = "config_fed_client.json" if swarm else "config_fed_server.json"
+    selector_configs = []
+    for path in config_paths:
+        configured = selectors(json.loads(path.read_text(encoding="utf-8")))
+        if configured:
+            selector_configs.append(path.name)
+            assert all(selector["args"]["key_metric"] == "val_loss" for selector in configured)
+            assert all(selector["args"]["negate_key_metric"] is True for selector in configured)
+    if selection_enabled:
+        assert selector_configs
+        assert set(selector_configs) == {owner_config}
+    else:
+        assert selector_configs == []
 
 
 def test_pytorch_eval_template_computes_metric_against_toy_model():
@@ -551,6 +882,35 @@ def test_pytorch_eval_template_initializes_flare_before_training_setup():
     assert setup_line is not None
     assert loop_line is not None
     assert init_line < setup_line < loop_line
+
+
+def test_pytorch_model_factory_can_use_initialized_site_context(monkeypatch):
+    module = _load_module(PT_TEMPLATES / "client_with_eval.py")
+    events = []
+
+    def site_name():
+        assert events == ["init"], "model factory used Client API context before initialization"
+        return "site-1"
+
+    class Model:
+        def __init__(self):
+            events.append(module.flare.get_site_name())
+
+        def to(self, device):
+            events.append(f"device:{device}")
+
+    def training_setup(model, device):
+        assert isinstance(model, Model)
+        assert device == "cpu"
+        events.append("training-setup")
+
+    monkeypatch.setattr(module.flare, "init", lambda: events.append("init"))
+    monkeypatch.setattr(module.flare, "get_site_name", site_name)
+    monkeypatch.setattr(module.flare, "is_running", lambda: False)
+
+    module.main(Model, training_setup, lambda *_: pytest.fail("no round was started"), val_loader=())
+
+    assert events == ["init", "site-1", "device:cpu", "training-setup"]
 
 
 def test_pytorch_eval_template_sends_completed_round_steps_for_fedavg(monkeypatch):
@@ -902,13 +1262,50 @@ def test_huggingface_job_template_supports_one_resolved_budget_mode():
     assert "--max_steps 7" in requested_steps
     assert "--num_train_epochs" not in requested_steps
     assert "--num_train_epochs 3.0" in requested_epochs
-    assert "--max_steps" not in requested_epochs
+    assert "--max_steps -1" in requested_epochs
     assert "--max_steps" not in preserved_source
     assert "--num_train_epochs" not in preserved_source
     assert all("--rank" not in args for args in (requested_steps, requested_epochs, preserved_source))
 
     with pytest.raises(ValueError, match="only one"):
         module.build_train_args("local-model", 2, max_steps=7, num_train_epochs=3.0)
+
+
+@pytest.mark.parametrize(
+    ("budget", "expected_steps", "expected_epochs"),
+    [
+        ({"max_steps": 7}, 7, 1.0),
+        ({"num_train_epochs": 3.0}, -1, 3.0),
+        ({"preserve_source_budget": True}, 57, 1.0),
+        ({}, 10, 1.0),
+    ],
+)
+def test_huggingface_generated_budget_overrides_source_parser_defaults(
+    tmp_path, budget, expected_steps, expected_epochs
+):
+    transformers = pytest.importorskip("transformers", reason="requires the real Hugging Face argument parser")
+    module = _load_module(HF_TEMPLATES / "job.py")
+
+    @dataclass
+    class SourceTrainingArguments(transformers.TrainingArguments):
+        max_steps: int = 57
+        num_train_epochs: float = 1.0
+
+    @dataclass
+    class ProjectArguments:
+        model_name_or_path: str = "source-model"
+        num_clients: int = 1
+
+    parser = transformers.HfArgumentParser((ProjectArguments, SourceTrainingArguments))
+    generated_args = module.build_train_args("local-model", 2, **budget)
+    project_args, training_args = parser.parse_args_into_dataclasses(
+        generated_args.split() + ["--output_dir", str(tmp_path), "--report_to", "none", "--use_cpu"]
+    )
+
+    assert project_args.model_name_or_path == "local-model"
+    assert project_args.num_clients == 2
+    assert training_args.max_steps == expected_steps
+    assert training_args.num_train_epochs == expected_epochs
 
 
 @pytest.mark.parametrize("max_steps", [True, 0, -1, 1.5])
@@ -962,7 +1359,7 @@ def test_huggingface_job_template_cli_rejects_invalid_budgets(monkeypatch, optio
 def test_huggingface_job_template_rejects_unrepresentable_in_process_arguments():
     module = _load_module(HF_TEMPLATES / "job.py")
 
-    with pytest.raises(ValueError, match="whitespace-free"):
+    with pytest.raises(ValueError, match="Provide a model path without spaces or other whitespace"):
         module.build_train_args("model with spaces", 2)
 
 
@@ -1186,18 +1583,24 @@ def test_lightning_local_persistent_state_filters_both_directions_across_rounds(
         assert client.site_local.item() == pytest.approx(41.0)
 
 
-def test_custom_aggregator_template_step_weighted_average():
+def test_custom_aggregator_template_strict_weights_use_fedavg_zero_step_handling():
     import numpy as np
 
     from nvflare.apis.dxo import MetaKey
     from nvflare.app_common.abstract.fl_model import FLModel
+    from nvflare.app_common.workflows.fedavg import FedAvg
 
     module = _load_module(SHARED_TEMPLATES / "aggregator.py")
-    aggregator = module.WeightedAggregator()
+    aggregator = module.WeightedAggregator(strict_step_weights=True)
+    controller = FedAvg(num_clients=3, aggregator=aggregator)
 
-    aggregator.accept_model(FLModel(params={"w": np.array([2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
-    aggregator.accept_model(FLModel(params={"w": np.array([4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: "3"}))
-    result = aggregator.aggregate_model()
+    zero_steps = FLModel(params={"w": np.array([100.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+    assert controller._aggregate_one_result(zero_steps) is False
+    controller._aggregate_one_result(FLModel(params={"w": np.array([2.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    controller._aggregate_one_result(
+        FLModel(params={"w": np.array([4.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: "3"})
+    )
+    result = controller._get_aggregated_result()
 
     # (2*1 + 4*3) / (1 + 3) = 14 / 4 = 3.5
     assert result.params["w"][0] == pytest.approx(3.5)
@@ -1344,6 +1747,126 @@ def test_custom_aggregator_template_keeps_extreme_weighted_params_finite():
     assert result.params["w"][0] == pytest.approx(0.7)
 
 
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("lazy", [False, True])
+def test_custom_aggregator_rejects_nonfinite_contribution_without_partial_update(backend, invalid, lazy):
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+
+    array = np.array if backend == "numpy" else pytest.importorskip("torch").tensor
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    aggregator = module.WeightedAggregator()
+    aggregator.accept_model(FLModel(params={"w": array([2.0])}, params_type=ParamsType.FULL, metrics={"score": 0.5}))
+
+    class LazyRef:
+        def materialize(self):
+            return array([invalid])
+
+    bad = FLModel(
+        params={"w": array([10.0]), "new": array([4.0]), "bad": LazyRef() if lazy else array([invalid])},
+        params_type=ParamsType.FULL,
+        metrics=None,
+        meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 9},
+    )
+    with pytest.raises(ValueError, match="non-finite parameter 'bad'"):
+        aggregator.accept_model(bad)
+
+    result = aggregator.aggregate_model()
+    assert set(result.params) == {"w"}
+    assert result.params["w"].tolist() == [2.0]
+    assert result.params_type == ParamsType.FULL
+    assert result.metrics == {"score": 0.5}
+    # Aggregation reset must also leave the next round usable.
+    aggregator.accept_model(FLModel(params={"w": array([6.0])}, metrics={"score": 0.9}))
+    assert aggregator.aggregate_model().params["w"].tolist() == [6.0]
+
+
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+@pytest.mark.parametrize("lazy", [False, True])
+@pytest.mark.parametrize("bad_values", [[[20.0, 40.0]], 8.0], ids=["extra-dimension", "scalar"])
+def test_custom_aggregator_rejects_broadcast_shapes_atomically(backend, lazy, bad_values):
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.fl_model import FLModel
+
+    array = np.array if backend == "numpy" else pytest.importorskip("torch").tensor
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    aggregator = module.WeightedAggregator()
+    aggregator.accept_model(FLModel(params={"early": array([2.0]), "w": array([2.0, 4.0])}, metrics={"score": 0.5}))
+
+    class LazyRef:
+        def materialize(self):
+            return array(bad_values)
+
+    with pytest.raises(ValueError, match="Parameter 'w' shape mismatch"):
+        aggregator.accept_model(
+            FLModel(
+                params={"early": array([100.0]), "new": array([4.0]), "w": LazyRef() if lazy else array(bad_values)},
+                metrics=None,
+                meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 9},
+            )
+        )
+
+    assert aggregator._accepted == 1
+    aggregator.accept_model(
+        FLModel(
+            params={"early": array([6.0]), "w": array([6.0, 8.0])},
+            metrics={"score": 0.9},
+            meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 3},
+        )
+    )
+    result = aggregator.aggregate_model()
+    assert set(result.params) == {"early", "w"}
+    assert result.params["early"].tolist() == pytest.approx([5.0])
+    assert result.params["w"].tolist() == pytest.approx([5.0, 7.0])
+    assert result.metrics == pytest.approx({"score": 0.8})
+
+
+@pytest.mark.parametrize("first_type, rejected_type", [("FULL", "DIFF"), ("DIFF", "FULL")])
+def test_custom_aggregator_rejects_mixed_parameter_types_and_resets(first_type, rejected_type):
+    import numpy as np
+
+    from nvflare.apis.dxo import MetaKey
+    from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+
+    module = _load_module(SHARED_TEMPLATES / "aggregator.py")
+    aggregator = module.WeightedAggregator()
+    aggregator.accept_model(FLModel(params={"w": np.array([2.0])}, params_type=first_type, metrics={"score": 0.5}))
+    with pytest.raises(ValueError, match="mixed parameter types"):
+        aggregator.accept_model(
+            FLModel(
+                params={"w": np.array([100.0]), "new": np.array([4.0])},
+                params_type=rejected_type,
+                metrics=None,
+                meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 9},
+            )
+        )
+    assert aggregator._accepted == 1
+    aggregator.accept_model(
+        FLModel(
+            params={"w": np.array([6.0])},
+            params_type=first_type,
+            metrics={"score": 0.9},
+            meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 3},
+        )
+    )
+    result = aggregator.aggregate_model()
+    assert set(result.params) == {"w"}
+    assert result.params["w"].tolist() == pytest.approx([5.0])
+    assert result.params_type == ParamsType(first_type)
+    assert result.metrics == pytest.approx({"score": 0.8})
+
+    # A new round may consistently use the other parameter type and shape.
+    aggregator.accept_model(FLModel(params={"w": np.array([[7.0]])}, params_type=rejected_type))
+    next_round = aggregator.aggregate_model()
+    assert next_round.params_type == ParamsType(rejected_type)
+    assert next_round.params["w"].tolist() == [[7.0]]
+
+
 def test_custom_aggregator_template_materializes_lazy_disk_offload_refs():
     # With enable_tensor_disk_offload=True, params can arrive as lazy references
     # exposing materialize() instead of in-memory arrays. The template must
@@ -1415,7 +1938,7 @@ def test_custom_aggregator_template_averages_per_key_with_mismatched_keys():
         pytest.param(_FloatOverflow(), id="overflow"),
     ],
 )
-def test_custom_aggregator_template_falls_back_to_unit_weight_for_bad_step_counts(bad_steps):
+def test_custom_aggregator_template_handles_bad_step_counts_by_mode(bad_steps):
     # Negative / non-finite / non-numeric / bool / missing / overflowing step
     # metadata must fall back to weight 1.0 (never corrupt or crash the average).
     import numpy as np
@@ -1433,6 +1956,12 @@ def test_custom_aggregator_template_falls_back_to_unit_weight_for_bad_step_count
 
     # Both weights coerced to 1.0 -> plain mean (2 + 4) / 2 = 3.0.
     assert result.params["w"][0] == pytest.approx(3.0)
+
+    strict = module.WeightedAggregator(strict_step_weights=True)
+    strict.accept_model(FLModel(params={"w": np.array([1.0])}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 1}))
+    with pytest.raises(ValueError, match="finite positive NUM_STEPS_CURRENT_ROUND"):
+        strict.accept_model(FLModel(params={"w": np.array([4.0])}, meta=meta))
+    assert strict.aggregate_model().params["w"][0] == pytest.approx(1.0)
 
 
 def test_custom_aggregator_template_resets_between_rounds():
@@ -1675,6 +2204,53 @@ def test_lightning_template_skips_pre_fit_validation_only_for_cyclic(recipe_algo
         trainer_factory=_FakeTrainer,
         recipe_algorithm=recipe_algorithm,
     )
+
+    assert calls == expected_calls
+
+
+@pytest.mark.parametrize("reference", ["lightning-conversion.md", "lightning-ddp-and-tracking.md"])
+@pytest.mark.parametrize("recipe_algorithm, expected_calls", [("fedavg", ["validate", "fit"]), ("cyclic", ["fit"])])
+def test_lightning_reference_round_loops_follow_recipe_evaluation_policy(
+    monkeypatch, reference, recipe_algorithm, expected_calls
+):
+    module = _load_module(LIGHTNING_TEMPLATES / "lightning_client.py")
+    reference_text = (LIGHTNING_TEMPLATES.parent / "references" / reference).read_text(encoding="utf-8")
+    code = reference_text.split("```python\n", 1)[1].split("```", 1)[0]
+    calls = []
+
+    class Trainer:
+        strategy = types.SimpleNamespace(broadcast=lambda value, src: value)
+
+        def __init__(self, *args):
+            pass
+
+        def validate(self, *args, **kwargs):
+            calls.append("validate")
+            return [{"val_loss": 0.5}]
+
+        def fit(self, *args, **kwargs):
+            calls.append("fit")
+
+        def test(self, *args, **kwargs):
+            return []
+
+    running = iter([True, False])
+    monkeypatch.setattr(module.flare, "init", lambda: None)
+    monkeypatch.setattr(module.flare, "patch", lambda trainer: None)
+    monkeypatch.setattr(module.flare, "receive", lambda: None)
+    monkeypatch.setattr(module.flare, "is_running", lambda: next(running))
+    scope = {
+        "flare": module.flare,
+        "Trainer": Trainer,
+        "trainer": Trainer(),
+        "model": object(),
+        "datamodule": object(),
+        "recipe_algorithm": recipe_algorithm,
+        "should_evaluate_before_train": module.should_evaluate_before_train,
+        "validate_global_model": module.validate_global_model,
+    }
+
+    exec(compile(code, reference, "exec"), scope)
 
     assert calls == expected_calls
 

@@ -208,6 +208,63 @@ The two kinds of validation differ:
   validation during training. Its metrics, and ``ModelCheckpoint`` or ``EarlyStopping`` callbacks that
   monitor them, describe the local model.
 
+To score each received global model in step mode (for example, for server-side model selection such as
+``IntimeModelSelector``), disable ``train_with_evaluation`` and evaluate in a callback using
+``on_fl_model_loaded`` and ``on_fl_before_send``. For single-device and replicated DDP training, rank 0
+can run a full, unsharded evaluation loader with a forward pass free of distributed collectives:
+
+.. code-block:: python
+
+    class GlobalModelEval(pl.Callback):
+        def __init__(self, val_loader):
+            self.val_loader = val_loader  # independent dataset/loader from scheduled val_dataloaders
+            self._metrics = None
+
+        def on_fl_model_loaded(self, trainer, pl_module, fl_model):
+            self._metrics = None
+            if trainer.global_rank != 0 or not flare.is_train():
+                return
+            devices = [pl_module.device] if pl_module.device.type == "cuda" else []
+            training_modes = {m: m.training for m in pl_module.modules()}
+            pl_module.eval()
+            try:
+                with torch.no_grad(), torch.random.fork_rng(devices=devices):
+                    # Also save/restore Python, NumPy, MPS, or custom DataLoader generator RNGs if used,
+                    # and wrap the forward pass and loss in torch.autocast(...) if matching mixed-precision training.
+                    total_loss, total = 0.0, 0
+                    for x, y in self.val_loader:
+                        x = x.to(device=pl_module.device, dtype=pl_module.dtype)
+                        y = y.to(pl_module.device)
+                        logits = pl_module(x)
+                        loss = F.cross_entropy(logits, y, reduction="sum")
+                        total_loss += loss.item()
+                        total += y.size(0)
+                self._metrics = {"val_loss": total_loss / total} if total else None
+            finally:
+                for m, mode in training_modes.items():
+                    m.training = mode
+
+        def on_fl_before_send(self, trainer, pl_module, fl_model):
+            if fl_model is not None and self._metrics is not None:
+                fl_model.metrics = self._metrics
+                self._metrics = None
+
+Because ``GlobalModelEval`` reports ``val_loss``, configure the server's model selector to match:
+
+* For recipes (e.g., ``FedAvgRecipe``): set ``key_metric="val_loss"`` and ``key_metric_mode="min"`` (the
+  default ``key_metric="accuracy"`` ignores ``val_loss``, and setting ``key_metric="val_loss"`` alone
+  treats higher loss as better).
+* For ``IntimeModelSelector`` directly: set ``IntimeModelSelector(key_metric="val_loss", negate_key_metric=True)``
+  (the selector defaults to ``val_accuracy``).
+
+Check ``flare.is_train()`` on rank 0 because ``on_fl_model_loaded`` also fires for evaluate tasks and
+a pre-fit ``validate()`` can load the first training model before ``fit()`` starts. Use an independent
+validation dataset and loader instance so stateful datasets do not perturb scheduled validation,
+preserve module training modes and RNG streams, and wrap the forward pass and loss in ``torch.autocast`` if
+matching mixed-precision training. Scoring time inside ``on_fl_model_loaded`` counts toward
+time-based ``val_check_interval``; use batch- or epoch-based validation to keep cadence tied to training
+progress.
+
 The global model can still be evaluated after training: evaluate tasks such as cross-site evaluation are
 answered by ``trainer.validate()`` after ``fit()``, as shown below.
 

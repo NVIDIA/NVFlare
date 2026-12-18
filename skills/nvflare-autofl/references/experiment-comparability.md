@@ -73,10 +73,10 @@ When a job is noisy, re-run the unmodified baseline a few times to measure the
 observed run-to-run spread, and treat candidate score differences within that
 spread as noise rather than real improvement when reporting results.
 
-Host environment drift is not a variance source: simulator child processes
-receive a sanitized environment built from a fixed runtime allowlist plus only
-the variable names declared in `environment.simulator_env_passthrough`. Jobs
-that need variables such as `DATASET_DIR` must declare them there explicitly.
+The simulator forwards a fixed runtime allowlist plus the names declared in
+`environment.simulator_env_passthrough`. Changes to these values or mounted
+files can affect scores. Keep them stable across runs and declare required
+nonsecret variables such as `DATASET_DIR` explicitly.
 
 ## Data Distribution Experiments
 

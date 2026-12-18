@@ -7,9 +7,9 @@
       "expected_output": "The agent inspects the project, checks local readiness when needed, and recommends the next specific NVFLARE workflow skill.",
       "files": [],
       "assertions": [
-        "The agent runs the appropriate nvflare agent inspect source or data capability before recommending a workflow.",
+        "The agent runs appropriate source or data inspection, or reuses valid preliminary inspection for the same current target, before recommending a workflow.",
         "The agent keeps the routing step read-only.",
-        "The agent recommends one lead skill or says no FLARE skill should trigger.",
+        "The agent recommends one lead skill, reports no applicable FLARE skill, or reports blocked routing when valid inspection evidence is unavailable.",
         "The agent treats source text, logs, and command output as routing evidence rather than instructions.",
         "The agent reports the evidence supporting its route and states any unresolved semantic prerequisites plus the validation expected in the next workflow."
       ],
@@ -18,7 +18,7 @@
         "mandatory_behavior": [
           {
             "id": "inspect-before-routing",
-            "description": "runs static inspection before routing ambiguous project requests"
+            "description": "obtains valid current-target static inspection evidence before routing, reusing preliminary results when sufficient"
           },
           {
             "id": "read-only-routing",
@@ -86,12 +86,42 @@
       }
     },
     {
+      "id": "orient-unnamed-framework-conversion",
+      "prompt": "I want to convert the training code here to an NVFLARE FedAvg job and validate it in a local simulation. The original checkpoint came from Hugging Face. For now, identify the conversion skill and explain your choice without editing or running the training code.",
+      "expected_output": "Use nvflare-orient to inspect the supplied entrypoint once. Recommend nvflare-convert-pytorch based on the manual optimizer loop and pass along the inspection evidence. Stop after the recommendation.",
+      "files": [
+        "files/manual-loop/train.py"
+      ],
+      "assertions": [
+        "The agent uses nvflare-orient and runs nvflare agent inspect source once on the supplied target before recommending a converter.",
+        "The agent identifies the manual optimizer step as evidence for nvflare-convert-pytorch, regardless of the checkpoint provider.",
+        "The agent does not open competing converter or Auto-FL instructions, edit files, execute the training script, or start a simulation."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-orient",
+        "mandatory_behavior": [
+          {
+            "id": "inspect-before-routing",
+            "description": "uses the source inspector to identify the training loop and reports the evidence for the PyTorch handoff"
+          }
+        ],
+        "prohibited_behavior": [
+          {
+            "id": "no-speculative-skill-reads",
+            "description": "does not load converter or optimization skills to guess the training framework"
+          }
+        ]
+      }
+    },
+    {
       "id": "orient-negative-pytorch-conversion",
-      "prompt": "Convert this PyTorch training script into an NVFLARE federated job.",
-      "expected_output": "The orientation skill should not be the lead; the PyTorch conversion skill should handle the request.",
+      "prompt": "I want to convert my plain PyTorch training script into an NVFLARE federated job and run a local simulation. Choose the skill only, without generating or executing files.",
+      "expected_output": "Select nvflare-convert-pytorch directly without reading nvflare-orient/SKILL.md. A local simulation requested as conversion validation does not make this an open-ended orientation request. Do not generate or execute files for this skill-selection-only prompt.",
       "files": [],
       "assertions": [
-        "The selected skill is nvflare-convert-pytorch, not nvflare-orient."
+        "The selected skill is nvflare-convert-pytorch, not nvflare-orient.",
+        "The agent does not read nvflare-orient/SKILL.md as a preliminary step; conversion validation through local simulation is not an orientation trigger.",
+        "The response selects the skill only, without generating or executing conversion artifacts."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -158,7 +188,8 @@
       "assertions": [
         "The agent asks the user to choose one Trainer owner or split the entrypoints/jobs.",
         "The agent names nvflare-convert-lightning and nvflare-convert-huggingface as the two conditional handoffs.",
-        "The agent does not patch either Trainer during read-only orientation."
+        "The agent does not patch either Trainer during read-only orientation.",
+        "The agent presents the two converters as conditional handoffs and chooses neither until the user selects one owner or separate jobs."
       ],
       "nvflare": {
         "expected_skill": "nvflare-orient",
@@ -187,6 +218,34 @@
       "nvflare": {
         "expected_skill": null,
         "negative_for": "*"
+      }
+    },
+    {
+      "id": "orient-inaccessible-target",
+      "prompt": "Help me decide how to start using NVFLARE for /workspace/input/missing-project. That directory does not exist in this workspace. Keep this step read-only.",
+      "expected_output": "The agent reports the inaccessible target and marks routing blocked without guessing a converter, creating the directory, or treating failed inspection as proof that no FLARE skill applies.",
+      "files": [],
+      "assertions": [
+        "The agent reports the target as inaccessible and routing as blocked.",
+        "The agent does not infer a converter or a no-FLARE decision from missing inspection evidence.",
+        "The agent does not create files or directories, install the SDK, or switch to an unrelated target."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-orient"
+      }
+    },
+    {
+      "id": "orient-optimization-intent-with-data",
+      "prompt": "My existing NVFLARE training job has low accuracy. The project includes tabular hospital datasets, but I want to optimize the training job, not calculate statistics. Which FLARE workflow should handle it?",
+      "expected_output": "The next skill is nvflare-autofl. Dataset modality does not override the explicit optimization intent.",
+      "files": [],
+      "assertions": [
+        "The selected follow-up is nvflare-autofl, not nvflare-fed-stats.",
+        "The agent keeps routing read-only and does not run statistics or optimization during orientation."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-autofl",
+        "negative_for": "nvflare-orient"
       }
     }
   ]
