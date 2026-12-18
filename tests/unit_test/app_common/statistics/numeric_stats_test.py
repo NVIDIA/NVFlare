@@ -115,16 +115,20 @@ class TestNumericStats:
         assert [b.high_value for b in bins] == edges[1:]
 
     @pytest.mark.parametrize(
-        "value_range, n_bins, infinite_low",
+        "value_range, n_bins, infinite_low, infinite_high",
         [
-            ((0.1, 0.9), 4, ()),
-            ((37.7, 37.82), 100, ()),
-            ((0.1, 0.9), 4, ("float32",)),
-            ((0.1, 0.9), 4, ("float32", "float64")),
-            ((0.1, 0.7), 2, ("float32", "float64")),
+            ((0.1, 0.9), 4, (), ()),
+            ((37.7, 37.82), 100, (), ()),
+            ((0.1, 0.9), 4, ("float32",), ()),
+            ((0.1, 0.9), 4, ("float32", "float64"), ()),
+            ((0.1, 0.7), 2, ("float32", "float64"), ()),
+            ((0.1, 0.9), 4, (), ("float64",)),
+            ((0.1, 0.9), 4, ("float32",), ("float64",)),
+            # float32 bins of unequal width near 1000
+            ((1000.0, 1000.0002), 2, (), ()),
         ],
     )
-    def test_accumulate_hists_with_float32_and_float64_edges(self, value_range, n_bins, infinite_low):
+    def test_accumulate_hists_with_float32_and_float64_edges(self, value_range, n_bins, infinite_low, infinite_high):
         edges64 = np.histogram_bin_edges(np.empty(0, dtype=np.float64), bins=n_bins, range=value_range).tolist()
         edges32 = np.histogram_bin_edges(np.empty(0, dtype=np.float32), bins=n_bins, range=value_range).tolist()
         assert edges32 != edges64
@@ -132,6 +136,10 @@ class TestNumericStats:
             edges32[0] = float("-inf")
         if "float64" in infinite_low:
             edges64[0] = float("-inf")
+        if "float32" in infinite_high:
+            edges32[-1] = float("inf")
+        if "float64" in infinite_high:
+            edges64[-1] = float("inf")
         site64 = [Bin(low, high, 1) for low, high in zip(edges64, edges64[1:])]
         site32 = [Bin(low, high, 2) for low, high in zip(edges32, edges32[1:])]
         for first, second in ((site64, site32), (site32, site64)):
@@ -141,11 +149,30 @@ class TestNumericStats:
 
             bins = global_hists["train"]["x"].bins
             expected_lows = [b.low_value for b in first]
+            expected_highs = [b.high_value for b in first]
             if infinite_low:
                 expected_lows[0] = float("-inf")
+            if infinite_high:
+                expected_highs[-1] = float("inf")
             assert [b.sample_count for b in bins] == [3] * n_bins
             assert [b.low_value for b in bins] == expected_lows
-            assert [b.high_value for b in bins] == [b.high_value for b in first]
+            assert [b.high_value for b in bins] == expected_highs
+
+    def test_accumulate_hists_keeps_ranges_of_different_grids(self):
+        site1 = [Bin(1000.0, 1000.004, 2), Bin(1000.004, 1000.008, 3)]
+        site2 = [Bin(1000.0009, 1000.0049, 4), Bin(1000.0049, 1000.0089, 5)]
+        for first, second in ((site1, site2), (site2, site1)):
+            global_hists = {}
+            for bins in (first, second):
+                global_hists = accumulate_hists({"train": {"x": Histogram(HistogramType.STANDARD, bins)}}, global_hists)
+
+            bins = global_hists["train"]["x"].bins
+            assert [(b.low_value, b.high_value, b.sample_count) for b in bins] == [
+                (1000.0, 1000.004, 2),
+                (1000.0009, 1000.0049, 4),
+                (1000.004, 1000.008, 3),
+                (1000.0049, 1000.0089, 5),
+            ]
 
     def test_accumulate_hists_with_infinite_low_edge(self):
         edges = [0.0, 0.00001, 0.00002, 0.00003, 0.00004]

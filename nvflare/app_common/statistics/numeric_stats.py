@@ -246,21 +246,47 @@ def _merge_matching_histogram_infinity_edges(
     return Histogram(existing.hist_type, merged, existing.hist_name) if extended else None
 
 
-def _snap_edge(value: float, reference: float, width: float) -> float:
-    """Return ``reference`` when ``value`` differs from it only by float precision.
+def _align_float32_grid(existing: Histogram, incoming: Histogram) -> Histogram:
+    """Align standard grids only when one is the float32 representation of the other.
 
-    A site that builds its edges with ``np.histogram`` on float32 data gets float32
-    edges, which differ from the float64 edges of the same grid in the last bits.
-    The tolerance follows both the bin width and the edge magnitude, and stays
-    below a quarter of a bin so that different edges of a grid never match. A bin
-    with an infinite edge has no width, so only the magnitude term applies.
+    A shared boundary must match on both sides. Compare the entire grid in one
+    direction, leaving infinite outer edges for the existing reconciliation step.
     """
-    if not (isfinite(value) and isfinite(reference)):
-        return value
-    tol = 1e-6 * max(abs(value), abs(reference))
-    if isfinite(width):
-        tol = min(max(1e-3 * width, tol), 0.25 * width)
-    return reference if abs(value - reference) <= tol else value
+    import numpy as np
+
+    if (
+        existing.hist_type != HistogramType.STANDARD
+        or incoming.hist_type != HistogramType.STANDARD
+        or len(existing.bins) != len(incoming.bins)
+        or not existing.bins
+    ):
+        return incoming
+
+    old = np.asarray([(b.low_value, b.high_value) for b in existing.bins], dtype=np.float64)
+    new = np.asarray([(b.low_value, b.high_value) for b in incoming.bins], dtype=np.float64)
+
+    if np.array_equal(old, new):
+        return incoming
+
+    # The first/last bucket may have been extended to include infinite samples.
+    if old[0, 0] == -np.inf or new[0, 0] == -np.inf:
+        old[0, 0] = new[0, 0] = -np.inf
+    if old[-1, 1] == np.inf or new[-1, 1] == np.inf:
+        old[-1, 1] = new[-1, 1] = np.inf
+
+    with np.errstate(over="ignore", under="ignore"):
+        if not (np.array_equal(old.astype(np.float32), new) or np.array_equal(new.astype(np.float32), old)):
+            return incoming
+
+    bins = [
+        Bin(
+            ref.low_value if isfinite(b.low_value) else b.low_value,
+            ref.high_value if isfinite(b.high_value) else b.high_value,
+            b.sample_count,
+        )
+        for ref, b in zip(existing.bins, incoming.bins)
+    ]
+    return Histogram(incoming.hist_type, bins, incoming.hist_name)
 
 
 def accumulate_hists(
@@ -281,16 +307,7 @@ def accumulate_hists(
                 global_hists[ds_name][feature] = g_hist
             else:
                 g_hist = global_hists[ds_name][feature]
-                if len(hist.bins) == len(g_hist.bins):
-                    snapped = []
-                    for i, (old, new) in enumerate(zip(g_hist.bins, hist.bins)):
-                        # a bin with an infinite edge uses the width of a finite neighbor
-                        widths = [b.high_value - b.low_value for b in (old, new, *g_hist.bins[max(i - 1, 0) : i + 2])]
-                        width = next((w for w in widths if isfinite(w)), float("inf"))
-                        low = _snap_edge(new.low_value, old.low_value, width)
-                        high = _snap_edge(new.high_value, old.high_value, width)
-                        snapped.append(Bin(low, high, new.sample_count))
-                    hist = Histogram(hist.hist_type, snapped, hist.hist_name)
+                hist = _align_float32_grid(g_hist, hist)
                 reconciled = _merge_matching_histogram_infinity_edges(g_hist, hist, precision=None)
                 if reconciled is not None:
                     global_hists[ds_name][feature] = reconciled
@@ -303,11 +320,7 @@ def accumulate_hists(
                     else:
                         g_buckets[bin_range] = bucket.sample_count
 
-                # update ordered bins
-                updated_bins = []
-                for gb in g_hist.bins:
-                    bin_range = BinRange(gb.low_value, gb.high_value)
-                    updated_bins.append(Bin(gb.low_value, gb.high_value, g_buckets[bin_range]))
+                updated_bins = [Bin(r.min_value, r.max_value, count) for r, count in sorted(g_buckets.items())]
 
                 global_hists[ds_name][feature] = Histogram(g_hist.hist_type, updated_bins)
 

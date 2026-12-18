@@ -505,15 +505,17 @@ class StatisticsController(Controller):
 
     @staticmethod
     def _apply_histogram_precision(bins: List[Bin], precision) -> List[Bin]:
+        # Keep a single consistent grid if the requested display precision
+        # would give distinct edges the same label.
+        rounded_edges = {}
         buckets = []
         for bucket in bins:
-            buckets.append(
-                Bin(
-                    round(bucket.low_value, precision),
-                    round(bucket.high_value, precision),
-                    bucket.sample_count,
-                )
-            )
+            low = round(bucket.low_value, precision)
+            high = round(bucket.high_value, precision)
+            for rounded, raw in ((low, bucket.low_value), (high, bucket.high_value)):
+                if rounded_edges.setdefault(rounded, raw) != raw:
+                    return list(bins)
+            buckets.append(Bin(low, high, bucket.sample_count))
         return buckets
 
     @staticmethod

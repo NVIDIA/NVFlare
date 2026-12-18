@@ -151,7 +151,7 @@ class TestStatisticsController:
         client_statistics = {"count": {"site-1": {}}}
         assert not self.stats_controller._validate_min_clients(1, client_statistics)
 
-    def test_combine_all_statistics_rounds_global_histogram_after_aggregation(self):
+    def test_combine_all_statistics_keeps_histogram_edges_that_round_together(self):
         edges = [0.0, 0.00001, 0.00002, 0.00003, 0.00004]
         client_hists = {}
         for client, counts in (("site-1", [0, 206, 0, 0]), ("site-2", [0, 0, 206, 0])):
@@ -168,16 +168,27 @@ class TestStatisticsController:
         client_bins = result["site-1"]["train"]
 
         assert [b.sample_count for b in global_bins] == [0, 206, 206, 0]
-        assert [(b.low_value, b.high_value) for b in global_bins] == [(b.low_value, b.high_value) for b in client_bins]
+        assert [(b.low_value, b.high_value) for b in global_bins] == list(zip(edges, edges[1:]))
+        assert [(b.low_value, b.high_value) for b in client_bins] == list(zip(edges, edges[1:]))
 
-    def test_combine_all_statistics_rounds_global_histogram_with_configured_precision(self):
-        edges = [0.0, 1 / 3, 2 / 3, 1.0]
+    @pytest.mark.parametrize(
+        "precision, edges, expected_edges",
+        [
+            (2, [0.0, 1 / 3, 2 / 3, 1.0], [0.0, 0.33, 0.67, 1.0]),
+            (6, [0.0, 1 / 3, 2 / 3, 1.0], [0.0, 0.333333, 0.666667, 1.0]),
+            # 0.006 and 0.011 both round to 0.01, so the original edges are kept
+            (2, [0.001, 0.006, 0.011], [0.001, 0.006, 0.011]),
+        ],
+    )
+    def test_combine_all_statistics_rounds_global_histogram_with_configured_precision(
+        self, precision, edges, expected_edges
+    ):
         client_hists = {}
         for client in ("site-1", "site-2"):
             bins = [Bin(low, high, 1) for low, high in zip(edges, edges[1:])]
             client_hists[client] = {"train": {"x": Histogram(HistogramType.STANDARD, bins)}}
         controller = StatisticsController(
-            statistic_configs={SC.STATS_HISTOGRAM: {"*": {"bins": 3}}}, writer_id="", precision=2
+            statistic_configs={SC.STATS_HISTOGRAM: {"*": {"bins": len(edges) - 1}}}, writer_id="", precision=precision
         )
         controller.client_statistics = {SC.STATS_HISTOGRAM: client_hists}
         controller.global_statistics = get_global_stats(
@@ -187,10 +198,13 @@ class TestStatisticsController:
         global_bins = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM][SC.GLOBAL]["train"]
 
         assert [(b.low_value, b.high_value, b.sample_count) for b in global_bins] == [
-            (0.0, 0.33, 2),
-            (0.33, 0.67, 2),
-            (0.67, 1.0, 2),
+            (low, high, 2) for low, high in zip(expected_edges, expected_edges[1:])
         ]
+
+    def test_apply_histogram_precision_keeps_overlapping_ranges_apart(self):
+        # global ranges from two grids that do not line up; 0.0099 and 0.0101 both round to 0.01
+        bins = [Bin(0.0, 0.0101, 1), Bin(0.0099, 0.02, 1)]
+        assert StatisticsController._apply_histogram_precision(bins, 2) == bins
 
     def test_control_flow_reports_statistics_phases(self):
         controller = StatisticsController(statistic_configs={SC.STATS_COUNT: {}}, writer_id="writer", min_clients=2)
