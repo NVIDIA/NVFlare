@@ -96,6 +96,11 @@ def test_invalid_worker_timeout_is_rejected_before_launch(timeout, error):
         subject.WandBReceiver(args(), process_timeout=timeout)
 
 
+def test_string_false_cannot_enable_coordinator_tracking():
+    with pytest.raises(TypeError, match="track_server"):
+        subject.WandBReceiver(args(), track_server="False")
+
+
 def test_default_backend_is_explicitly_pinned_to_sdk_default(context):
     config = subject.WandBReceiver(args())._get_wandb_args(context)
     assert config["settings"]["base_url"] == wandb.Settings().base_url
@@ -259,10 +264,12 @@ def test_worker_is_not_started_if_enqueueing_init_fails(context, monkeypatch):
     queue.close.assert_called_once()
 
 
-def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch):
+def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch, caplog):
     queue = MagicMock()
     queue.get.side_effect = [
         subject.WandBTask("site-1", "init", {}, 0),
+        # A burst of updates for the same step should produce one record with the latest value.
+        *(subject.WandBTask("site-1", "log", {"loss": i}, 0) for i in range(500)),
         subject.WandBTask("site-1", "log", {"loss": 0.25}, 0),
         subject.WandBTask("site-1", "log", {"accuracy": 0.75}, None),
         subject.WandBTask("site-1", "log", {"loss": 0.125}, 1),
@@ -273,7 +280,10 @@ def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch):
     monkeypatch.setattr(wandb, "init", MagicMock(return_value=run))
     monkeypatch.setattr(wandb, "log", log)
 
-    subject._process_queue_tasks(queue, "[site=site-1]")
+    with caplog.at_level("INFO", logger=subject.logger.name):
+        subject._process_queue_tasks(queue, "[site=site-1]")
+
+    assert "[site=site-1] processed 500 tasks" in caplog.text
 
     assert log.call_args_list == [call({"loss": 0.25, "accuracy": 0.75}, 0), call({"loss": 0.125}, 1)]
     run.finish.assert_called_once_with()
@@ -400,7 +410,24 @@ def test_coordinator_ignores_parameters_before_and_after_first_metric(context, m
     assert queues[2].put.call_args.args[0].task_data == {"mean": 2.0}
     receiver.save(context, param, "site-1")
     assert queues[0].put.call_args.args[0].task_data == {"config": "other writer"}
+    receiver.save(context, params, "site-1")
+    assert queues[0].put.call_args.args[0].task_data == {"key": "value"}
     receiver.finalize(context)
+
+
+def test_client_metric_groups_keep_their_step_and_skip_text(context, monkeypatch):
+    queues, _ = capture_workers(monkeypatch)
+    receiver = subject.WandBReceiver(args())
+    receiver.initialize(context)
+    values = {"loss": 0.5, "accuracy": 0.8}
+    group = AnalyticsData("train", values, AnalyticsDataType.SCALARS, global_step=3)
+    note = AnalyticsData("note", "local", AnalyticsDataType.TEXT)
+    for record in (group, note):
+        receiver.save(context, record.to_dxo().to_shareable(), "site-1")
+    receiver.finalize(context)
+    tasks = [c.args[0] for c in queues[0].put.call_args_list]
+    assert [t.task_type for t in tasks] == ["init", "log", "stop"]
+    assert tasks[1] == subject.WandBTask("site-1", "log", values, 3)
 
 
 @pytest.mark.parametrize("origin", ["site-1", "server"])
@@ -514,7 +541,29 @@ def test_lazy_worker_init_failure_preserves_client_workers(context, monkeypatch)
         queue.close.assert_called_once_with()
 
 
-def test_failure_sending_stop_still_reaps_all_workers_and_joins_log_forwarders(context, monkeypatch):
+@pytest.mark.parametrize("join_error", [False, True])
+def test_worker_failure_at_shutdown_does_not_skip_healthy_site(context, monkeypatch, join_error, caplog):
+    queues, processes = capture_workers(monkeypatch)
+    receiver = subject.WandBReceiver(args())
+    receiver.initialize(context)
+    processes[0].exitcode = 1
+    if join_error:
+        processes[0].join.side_effect = OSError("cannot join")
+
+    receiver.finalize(context)
+
+    expected = "Cannot join W&B worker for site-1" if join_error else "W&B worker for site-1 exited with code 1"
+    assert expected in caplog.text
+    assert queues[0].put.call_count == 1  # Only init, no stop for an exited worker.
+    queues[0].cancel_join_thread.assert_called_once_with()
+    assert queues[1].put.call_args.args[0].task_type == "stop"
+    processes[1].join.assert_called_once_with(receiver.process_timeout)
+    for queue in queues:
+        queue.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("needs_kill", [False, True])
+def test_failure_sending_stop_still_reaps_all_workers_and_joins_log_forwarders(context, monkeypatch, needs_kill):
     queues, processes = capture_workers(monkeypatch)
     forwarders = [MagicMock(), MagicMock()]
     monkeypatch.setattr(subject, "Thread", MagicMock(side_effect=forwarders))
@@ -522,13 +571,18 @@ def test_failure_sending_stop_still_reaps_all_workers_and_joins_log_forwarders(c
     receiver.initialize(context)
     queues[0].put.side_effect = OSError("broken pipe")
     queues[0].close.side_effect = OSError("cannot close")
-    processes[0].is_alive.side_effect = [True, False]
-    processes[0].terminate.side_effect = lambda: setattr(processes[0], "exitcode", -15)
+    processes[0].is_alive.side_effect = [True, needs_kill]
+    processes[0].join.side_effect = None
+    if needs_kill:
+        processes[0].kill.side_effect = lambda: setattr(processes[0], "exitcode", -9)
+    else:
+        processes[0].terminate.side_effect = lambda: setattr(processes[0], "exitcode", -15)
     receiver.finalize(context)
     receiver.finalize(context)
     assert queues[1].put.call_args.args[0].task_type == "stop"
     processes[0].terminate.assert_called_once_with()
-    assert processes[0].join.call_args_list == [call(receiver.process_timeout)] * 2
+    assert processes[0].kill.called is needs_kill
+    assert processes[0].join.call_args_list == [call(receiver.process_timeout)] * (3 if needs_kill else 2)
     processes[1].terminate.assert_not_called()
     processes[1].join.assert_called_once_with(receiver.process_timeout)
     queues[0].cancel_join_thread.assert_called_once_with()

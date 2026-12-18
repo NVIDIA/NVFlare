@@ -75,6 +75,8 @@ Facade Members
   configuration.
 * ``collab.get_prop()`` / ``collab.set_prop()`` -- sharing data within a
   single call context.
+* ``collab.log_scalar(tag, value, step=...)`` emits a numeric metric at the
+  current site. See `Track experiment metrics`_.
 
 Lifecycle Decorators
 ^^^^^^^^^^^^^^^^^^^^
@@ -212,9 +214,11 @@ To compare sites in TensorBoard, configure the recipe before execution or export
 
    add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
 
-This forwards client ``collab.log_scalar`` events to the server. See
-:ref:`experiment_tracking_collab` for client receivers, site selection and a
-two-client example with TensorBoard, MLflow and W&B.
+This forwards client ``collab.log_scalar`` events to the server. With the
+default ``forward_client_metrics=False``, a new Collab recipe records only
+the coordinator's metrics on the server. Existing forwarding routes stay
+active. See :ref:`all receiver and forwarding options <recipe_tracking_options>`
+and :ref:`experiment_tracking_collab`.
 
 Advanced Usage
 --------------
@@ -393,6 +397,9 @@ Examples
   * :github_nvflare_link:`response_callbacks
     <examples/advanced/collab/response_callbacks>` -- in-time aggregation
     using a response callback within each round.
+  * :github_nvflare_link:`experiment_tracking
+    <examples/advanced/collab/experiment_tracking>` -- compare client losses
+    with the coordinator's mean in TensorBoard, MLflow or W&B.
   * ``swarm`` -- decentralized swarm learning with client-to-client calls.
   * ``pt_cifar10`` -- synchronous PyTorch FedAvg, FedProx, and SCAFFOLD
     variants with direct client calls.

@@ -283,6 +283,7 @@ def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, proces
     tracking_context.get_engine().get_clients.return_value = [SimpleNamespace(name="site-1")]
     receiver = MLflowReceiver(tracking_uri=job_uri)
     with patch.object(receiver_module, "MlflowClient") as client, patch("mlflow.set_tracking_uri") as set_global:
+        client.return_value.create_run.return_value.info.run_id = "study-run"
         receiver.initialize(tracking_context)
         client.assert_called_once_with(tracking_uri=endpoints[study])
         set_global.assert_not_called()
@@ -294,6 +295,22 @@ def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, proces
 
     _set_job_study(tracking_context, "unconfigured")
     assert MLflowReceiver(tracking_uri=job_uri)._get_tracking_uri(tracking_context).endswith("/job/mlflow.db")
+
+
+def test_string_false_cannot_enable_coordinator_tracking():
+    with pytest.raises(TypeError, match="track_server"):
+        MLflowReceiver(track_server="False")
+
+
+@pytest.mark.parametrize("key", ["experiment_tags", "run_tags"])
+def test_optional_tags_report_only_the_missing_key(key, caplog):
+    receiver = MLflowReceiver()
+    with caplog.at_level("DEBUG", logger=receiver.logger.name):
+        assert receiver._get_tags(key, {"run_name": "private-value"}) == {}
+    assert key in caplog.text
+    assert "private-value" not in caplog.text
+    with pytest.raises(ValueError, match=key):
+        receiver._get_tags(key, {key: "invalid"})
 
 
 @pytest.mark.parametrize("local", [True, False])
@@ -310,7 +327,8 @@ def test_server_run_requires_local_subscription_and_local_event(tracking_context
     assert "run_tags" not in capsys.readouterr().out
     props = {}
     ctx.get_prop.side_effect = props.get
-    for origin, value in (("site-1", 1), ("coordinator", 99), (None, 3)):
+    # A forwarded claim must neither open the coordinator run nor append to an existing one.
+    for origin, value in (("site-1", 1), ("coordinator", 99), (None, 3), ("coordinator", 100)):
         data = AnalyticsData("loss", value, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
         props[FLContextKey.EVENT_DATA] = data
         props[FLContextKey.EVENT_SCOPE] = EventScope.FEDERATION if origin else EventScope.LOCAL
@@ -353,6 +371,48 @@ def test_one_failed_batch_does_not_lose_the_coordinator_run(tracking_context, fl
     run = server.get_run(receiver.get_run_id("coordinator"))
     assert run.info.status == "FINISHED"
     assert run.data.metrics == {"loss": 3}
+
+
+def test_failed_run_close_does_not_skip_other_sites(tracking_context, caplog):
+    receiver = MLflowReceiver()
+    first, second = MagicMock(), MagicMock()
+    receiver.mlflow_clients = {"site-1": first, "site-2": second}
+    receiver.run_ids = {"site-1": "first", "site-2": "second"}
+    first.set_terminated.side_effect = OSError("unavailable")
+
+    receiver.finalize(tracking_context)
+
+    assert "MLflow run close failed for site-1" in caplog.text
+    second.set_terminated.assert_called_once_with("second", status="FINISHED")
+
+
+@pytest.mark.parametrize("invalid_id", [None, "", "  "])
+def test_missing_run_id_never_reaches_flush_or_termination(tracking_context, invalid_id):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "coordinator"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    receiver = MLflowReceiver(track_server=True)
+    receiver.handle_event(EventType.START_RUN, ctx)
+    client = receiver.get_mlflow_client("site-1")
+    client_id = receiver.get_run_id("site-1")
+    server = receiver.get_mlflow_client("coordinator")
+    info = SimpleNamespace(run_id=invalid_id, artifact_uri=client.get_run(client_id).info.artifact_uri)
+    metric = AnalyticsData("mean", 1, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
+    ctx.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL, FLContextKey.EVENT_DATA: metric}.get
+    with (
+        patch.object(server, "create_run", return_value=SimpleNamespace(info=info)) as create,
+        patch.object(server, "log_batch") as flush,
+        patch.object(server, "set_terminated") as terminate,
+    ):
+        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
+        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
+        receiver.handle_event(EventType.END_RUN, ctx)
+    create.assert_called_once()
+    flush.assert_not_called()
+    terminate.assert_not_called()
+    assert receiver.run_ids == {"site-1": client_id}
+    assert client.get_run(client_id).info.status == "FINISHED"
 
 
 def test_partial_setup_closes_existing_client_run(tracking_context):

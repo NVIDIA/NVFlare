@@ -42,7 +42,8 @@ def main():
     recipe = CollabRecipe(
         job_name=f"collab_{args.tracker}_{args.placement}", client=Trainer(), server=Coordinator(), min_clients=2
     )
-    recipe.set_per_site_config({"site-1": {"target": 1.0}, "site-2": {"target": 5.0}})
+    # Each client measures squared error against its own synthetic training target.
+    recipe.set_per_site_config({"site-1": {"target_value": 1.0}, "site-2": {"target_value": 5.0}})
     config = None
     if args.tracker == "wandb":
         config = {

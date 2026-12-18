@@ -28,13 +28,14 @@ cd examples/advanced/collab/experiment_tracking
 
 - [workload.py](workload.py) defines the trainer and coordinator.
 - [job.py](job.py) configures the recipe and starts the simulator.
-- [QA.md](QA.md) explains how to inspect every saved series and test forwarding.
 
 ## Data and Model
 
-The initial prediction is zero. The two synthetic targets are 1 and 5. Each
-client moves halfway from the shared prediction to its own target. The server
-averages the two updates so the next prediction moves halfway toward 3.
+Each client has one synthetic training label, stored in the example's
+`target_value` property. Site 1 tries to predict **1** and site 2 tries to
+predict **5**. Starting from zero, each client moves the shared prediction
+halfway toward its label. The server averages the updates, moving the
+prediction halfway toward 3 each round.
 
 ## Client Code
 
@@ -45,7 +46,7 @@ Returning the updated prediction creates no metric for it.
 ```python
 @collab.publish
 def train(self, prediction, step):
-    target = collab.get_app_prop("target")
+    target = collab.get_app_prop("target_value")
     loss = (prediction - target) ** 2
     collab.log_scalar("train/loss", loss, step=step)
     return (prediction + target) / 2, loss
@@ -71,7 +72,7 @@ runs `recipe.execute(SimEnv(clients=recipe.configured_sites()))`.
 recipe = CollabRecipe(
     job_name=f"collab_{args.tracker}_{args.placement}", client=Trainer(), server=Coordinator(), min_clients=2
 )
-recipe.set_per_site_config({"site-1": {"target": 1.0}, "site-2": {"target": 5.0}})
+recipe.set_per_site_config({"site-1": {"target_value": 1.0}, "site-2": {"target_value": 5.0}})
 ```
 
 For the default placement, the tracking setup in your own recipe can be as short as
@@ -115,12 +116,12 @@ The simulator prints its workspace, normally
 - **MLflow** — Run the printed `mlflow ui --backend-store-uri ...` command.
   Open the job's experiment and compare the three runs. The simulator uses
   `server/simulate_job/mlflow.db`.
-- **W&B** — The example uses offline mode. By default each receiver writes to
-  its own `wandb/` directory under the simulator workspace. Leave `WANDB_DIR`
-  unset to inspect the printed paths with the [offline reader](QA.md#offline-wb).
+- **W&B** — The example uses offline mode and prints the output directories.
+  Leave `WANDB_DIR` unset to keep each receiver's files in its own `wandb/`
+  directory under the simulator workspace.
 
 At step 0 the two losses are **1 and 25**, and the mean is **13**. By step 5
-the mean is about **4.009**. The [manual checks](QA.md) list all 18 values.
+the mean is about **4.009**.
 
 ## Customize the Run
 
@@ -144,5 +145,5 @@ for an existing FLARE project. Keep credentials out of the exported job.
 
 ## Next Steps
 
-Follow the [manual QA plan](QA.md) to verify where metrics go. Then add a
-`collab.log_scalar` call to a published method in your own workflow.
+Add `collab.log_scalar` to a published method in your own workflow. Choose
+where to record that metric with the [Collab tracking guide](https://nvflare.readthedocs.io/en/main/programming_guide/experiment_tracking/experiment_tracking_collab.html).

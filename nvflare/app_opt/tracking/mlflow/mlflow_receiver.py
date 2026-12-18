@@ -74,10 +74,10 @@ class MLflowReceiver(AnalyticsReceiver):
             kw_args (Optional[dict], optional): keyword arguments:
                 "experiment_name" (str): Specifies the experiment name. If not specified, the default name of "FLARE FL Experiment" will be used.
                 "run_name" (str): Specifies the run name
-                "experiment_tags" (dict): Tags used when creating the MLflow experiment.
+                "experiment_tags" (dict, optional): Tags used when creating the MLflow experiment.
                 "mlflow.note.content" is a special MLflow tag. When provided, it displays as experiment
                 description field on the MLflow UI. You can use Markdown syntax for the description.
-                "run_tags" (str): Tags used when creating the MLflow run. "mlflow.note.content" is a special MLflow tag.
+                "run_tags" (dict, optional): Tags used when creating the MLflow run. "mlflow.note.content" is a special MLflow tag.
                 When provided, it displays as run description field on the MLflow UI.
                 You can use Markdown syntax for the description.
             artifact_location (Optional[str], optional): Relative artifact location for job-local tracking.
@@ -272,7 +272,11 @@ class MLflowReceiver(AnalyticsReceiver):
         run_name = self._get_run_name(self.kw_args, site_name, self._job_id_tag, job_name)
         tags = self._get_run_tags(self.kw_args, self._job_id_tag, run_name)
         run = self.mlflow_clients[site_name].create_run(experiment_id=self.experiment_id, run_name=run_name, tags=tags)
-        self.run_ids[site_name] = run.info.run_id
+        run_id = run.info.run_id
+        if not isinstance(run_id, str) or not run_id.strip():
+            raise RuntimeError(f"MLflow returned no valid run ID for site {site_name}.")
+        # Register the run before artifact validation so a failed setup can still close it.
+        self.run_ids[site_name] = run_id
         self._validate_artifact_uri(run.info.artifact_uri, fl_ctx)
         self.buffer[site_name] = {
             AnalyticsDataType.METRICS: [],
@@ -301,7 +305,10 @@ class MLflowReceiver(AnalyticsReceiver):
         return job_id
 
     def _get_tags(self, tag_key: str, kwargs: dict):
-        tags = kwargs.get(tag_key, {})
+        if tag_key not in kwargs:
+            self.logger.debug("Optional MLflow setting '%s' was omitted.", tag_key)
+            return {}
+        tags = kwargs[tag_key]
         if not isinstance(tags, dict):
             raise ValueError(f"{tag_key} must be a dict")
         # Each run adds its own identifiers to a copy of the configured tags.
@@ -365,6 +372,7 @@ class MLflowReceiver(AnalyticsReceiver):
         if not data:
             return
         if self._server_name and record_origin == self._server_name:
+            # A forwarded event can claim the coordinator's name. Only a local event may write its run.
             if not self.track_server or fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) != EventScope.LOCAL:
                 return
             if data.data_type not in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):

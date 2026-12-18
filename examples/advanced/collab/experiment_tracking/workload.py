@@ -18,7 +18,7 @@ from nvflare.collab import collab
 class Trainer:
     @collab.publish
     def train(self, prediction, step):
-        target = collab.get_app_prop("target")
+        target = collab.get_app_prop("target_value")
         loss = (prediction - target) ** 2
         collab.log_scalar("train/loss", loss, step=step)
         return (prediction + target) / 2, loss

@@ -205,24 +205,40 @@ Shared helpers:
 
 Utility helpers:
 
+.. _recipe_tracking_options:
+
 ``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None, *, forward_client_metrics=False)``
-   Add TensorBoard, MLflow or Weights & Biases receivers. The default adds
-   a server receiver. Use ``client_side=True`` to add receivers to clients and
-   ``server_side=False`` to omit the server receiver.
+   Add TensorBoard, MLflow or Weights & Biases receivers. ``client_side`` and
+   ``server_side`` choose where receivers run. The default
+   ``forward_client_metrics=False`` leaves forwarding unchanged. For example,
+   FedAvg recipes can already send standard analytics from every client to
+   the server, even when you add only client receivers.
 
-   With ``server_side=True``, set ``forward_client_metrics=True`` to add
-   forwarding to subscribed server receivers. On a Collab recipe this forwards
-   ``collab.log_scalar`` events. On other recipes it forwards numeric scalars
-   and metrics, including groups of values.
+   Set ``forward_client_metrics=True`` to forward client metrics to subscribed
+   server receivers. The helper reuses an existing route when available.
+   A new route forwards ``collab.log_scalar`` events on Collab recipes or
+   numeric scalars and metrics, including groups of values, on other recipes.
 
-   With per-site client apps, ``clients`` selects the sites where this call adds
-   receivers, forwarding or both. For different client destinations, call
-   once per site with ``client_side=True, server_side=False`` and that site's
-   ``tracking_config``.
+   =============== =============== ========================== ===============================================
+   ``client_side`` ``server_side`` ``forward_client_metrics`` What this call configures
+   =============== =============== ========================== ===============================================
+   False           True            False                      Server receiver only (default)
+   False           True            True                       Server receiver and forwarding
+   True            False           False                      Client receivers only
+   True            True            False                      Client and server receivers
+   True            True            True                       Receivers on both sides and forwarding
+   False           False           False                      Invalid (no receiver selected)
+   False           False           True                       Invalid (forwarding requires a server receiver)
+   True            False           True                       Invalid (forwarding requires a server receiver)
+   =============== =============== ========================== ===============================================
 
-   Existing routes remain active. For example, FedAvg can already forward
-   all standard analytics events from every site, even with client receivers
-   only. See :ref:`experiment_tracking` for deployment choices.
+   Invalid combinations raise ``ValueError`` before the helper installs any
+   receivers. See :ref:`experiment_tracking` for deployment choices.
+
+   With per-site client apps, ``clients`` selects where this call adds client
+   receivers, forwarding or both. Existing routes at other sites stay active.
+   For different client destinations, call once per site with
+   ``client_side=True, server_side=False`` and that site's ``tracking_config``.
 
    For MLflow, omitting ``tracking_config`` uses the site's configured study
    backend or job-local SQLite and defaults the experiment

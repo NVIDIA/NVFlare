@@ -39,7 +39,9 @@ configure your :ref:`CollabRecipe <collab_api>` before execution or export.
 
    add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
 
-For a new Collab recipe, choose one of these configurations.
+On a new Collab recipe, the default ``forward_client_metrics=False``
+leaves client losses off the server dashboard. The coordinator can still
+compute and log the mean from the replies.
 
 .. list-table::
    :header-rows: 1
@@ -56,9 +58,15 @@ For a new Collab recipe, choose one of these configurations.
    * - ``client_side=True, server_side=False``
      - Nothing
      - Its own loss
+   * - ``client_side=True``
+     - Coordinator mean
+     - Its own loss
    * - ``client_side=True, forward_client_metrics=True``
      - Client losses and coordinator mean
      - Its own loss
+
+See the :ref:`Recipe API reference <recipe_tracking_options>` for all
+flag combinations and their requirements.
 
 To select sites, call ``recipe.set_per_site_config(...)`` immediately after
 creating the recipe. Then pass ``clients=["site-1"]``, for example, to
