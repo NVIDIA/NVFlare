@@ -2543,6 +2543,30 @@ def test_candidate_permission_only_drift_restores_live_permissions(tmp_path, mon
     assert client.read_text() == "ALGORITHM = 'baseline'\n"
 
 
+@pytest.mark.parametrize("parent_name", ["src", "src.py"])
+def test_rollback_preserves_file_blocking_managed_parent_and_restores_siblings(tmp_path, parent_name):
+    runner = _load_runner()
+    config = _campaign_config()
+    client = tmp_path / "client.py"
+    client.write_text("baseline")
+    parent = tmp_path / parent_name
+    parent.mkdir()
+    nested = parent / "model.py"
+    nested.write_text("original")
+    versions = runner.capture_managed_source_versions(tmp_path, config)
+
+    client.write_text("candidate")
+    nested.unlink()
+    parent.rmdir()
+    parent.write_text("unrelated")
+
+    with pytest.raises(ValueError, match="unexpected workspace entry") as error:
+        runner.restore_managed_source_versions(tmp_path, config, versions)
+    assert str(parent) in str(error.value)
+    assert parent.read_text() == "unrelated"
+    assert client.read_text() == "baseline"
+
+
 def test_candidate_rollback_restores_siblings_and_preserves_unexpected_directory(tmp_path, monkeypatch, capsys):
     runner = _load_runner()
     job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)

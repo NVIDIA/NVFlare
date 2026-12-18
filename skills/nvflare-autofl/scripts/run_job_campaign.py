@@ -1251,7 +1251,8 @@ def managed_source_drift(expected: Dict[str, str], actual: Dict[str, str]) -> Li
     return sorted(path for path in set(expected) | set(actual) if expected.get(path) != actual.get(path))
 
 
-def ensure_managed_parent_directories(workspace: Path, relative: str) -> None:
+def ensure_managed_parent_directories(workspace: Path, relative: str) -> Optional[Path]:
+    """Create missing parents and return the first entry that blocks safe restoration."""
     current = workspace
     for part in Path(validated_lexical_relative_path(relative)).parts[:-1]:
         current /= part
@@ -1264,7 +1265,8 @@ def ensure_managed_parent_directories(workspace: Path, relative: str) -> None:
             current.unlink()
             current.mkdir(mode=0o700)
         elif not stat.S_ISDIR(mode):
-            raise ValueError(f"cannot restore directory over unexpected workspace entry: {current}")
+            return current
+    return None
 
 
 def restore_managed_source_versions(
@@ -1275,22 +1277,25 @@ def restore_managed_source_versions(
         for path, version in versions.items()
     }
     current_paths = managed_source_paths_from_validated(workspace, config, list(expected))
-    blocked_directories = set()
+    conflicts = {}
     restorable = {}
     for relative in current_paths:
         path = workspace / relative
-        # Paths are sorted parent-first. A matching source inside a collision belongs to that directory.
-        if any(parent in blocked_directories for parent in path.parents):
+        # Paths are sorted parent-first. Leave the entire conflicting subtree untouched.
+        if any(parent in conflicts for parent in path.parents):
             continue
-        ensure_managed_parent_directories(workspace, relative)
-        if not path.is_symlink() and path.is_dir():
-            blocked_directories.add(path)
+        blocker = ensure_managed_parent_directories(workspace, relative)
+        if blocker is not None:
+            # A parent named src.py can also match the pattern for newly created sources.
+            restorable.pop(blocker, None)
+            conflicts[blocker] = f"cannot restore directory over unexpected workspace entry: {blocker}"
+        elif not path.is_symlink() and path.is_dir():
+            conflicts[path] = f"cannot restore managed file over unexpected directory: {path}"
         else:
             restorable[path] = expected.get(relative)
     restore_file_versions(restorable)
-    if blocked_directories:
-        paths = ", ".join(str(path) for path in sorted(blocked_directories))
-        raise ValueError(f"cannot restore managed files over unexpected directory paths: {paths}")
+    if conflicts:
+        raise ValueError("\n".join(conflicts.values()))
 
 
 def file_map(root: Path) -> Dict[str, str]:
