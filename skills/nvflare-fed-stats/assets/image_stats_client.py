@@ -119,11 +119,13 @@ class ImageIntensityStatistics(Statistics):
 
         try:
             with Image.open(path) as image:
-                # Pillow can pass a malformed rational strip offset to the decoder as a file position.
+                # Pillow can pass malformed strip or tile offsets to the decoder as file positions.
                 if image.format == "TIFF" and any(
-                    not isinstance(offset, int) for offset in image.tag_v2.get(TiffImagePlugin.STRIPOFFSETS, ())
+                    not isinstance(offset, int)
+                    for tag in (TiffImagePlugin.STRIPOFFSETS, TiffImagePlugin.TILEOFFSETS)
+                    for offset in image.tag_v2.get(tag, ())
                 ):
-                    raise OSError("Invalid TIFF strip offset")
+                    raise OSError("Invalid TIFF strip or tile offset")
                 image.load()
         except (ValueError, SyntaxError) as exc:
             # Pillow can signal malformed chunks with either exception.
