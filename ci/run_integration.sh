@@ -165,10 +165,37 @@ run_tensorflow_test() {
     return $status
 }
 
+install_cvm_policy_test_dependencies() {
+    # Fast integration collects the engine-backed CVM suite by directory.
+    # Keep its compiler out of the unit/premerge dependency set.
+    if [[ -n "${CVM_POLICY_EVAL:-}" ]]; then
+        [[ -x "${CVM_POLICY_EVAL}" ]] || return 1
+        return 0
+    fi
+    export PATH="${CARGO_HOME:-${HOME}/.cargo}/bin:${PATH}"
+    if command -v rustup >/dev/null 2>&1; then
+        rustup toolchain install 1.100.1 --profile minimal || return $?
+    else
+        local installer
+        installer=$(mktemp) || return $?
+        if ! curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "${installer}"; then
+            rm -f "${installer}"
+            return 1
+        fi
+        if ! sh "${installer}" -y --profile minimal --default-toolchain 1.100.1 --no-modify-path; then
+            rm -f "${installer}"
+            return 1
+        fi
+        rm -f "${installer}"
+    fi
+    export RUSTUP_TOOLCHAIN=1.100.1
+}
+
 run_pytest_mode() {
     local test_mode=$1
     case $test_mode in
         fast)
+            install_cvm_policy_test_dependencies || return $?
             run_pytest fast
             ;;
         slow)
