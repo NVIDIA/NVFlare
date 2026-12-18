@@ -389,12 +389,15 @@ def is_campaign_report(path: Path, locations: List[Tuple[str, ...]]) -> bool:
 ExportIdentity = Tuple[int, int, int, int]
 
 
+def file_identity(info: os.stat_result) -> ExportIdentity:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def export_identity(path: Path) -> Optional[ExportIdentity]:
     try:
-        info = path.lstat()
+        return file_identity(path.lstat())
     except FileNotFoundError:
         return None
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 @contextmanager
@@ -1621,9 +1624,11 @@ def is_png(path: Path) -> bool:
         return False
 
 
-def plot_receipt(path: Path) -> Dict[str, Any]:
+def plot_receipt(path: Path, *, expected: Optional[ExportIdentity] = None) -> Dict[str, Any]:
     with path.open("rb") as stream:
         info = os.fstat(stream.fileno())
+        if expected is not None and file_identity(info) != expected:
+            raise ValueError(f"progress plot destination changed during export: {path}")
         digest = hashlib.sha256()
         for block in iter(lambda: stream.read(128 * 1024), b""):
             digest.update(block)
@@ -1668,22 +1673,18 @@ def publish_report_plot(
     except OSError as exc:
         return f"Could not stage the progress plot at {output}: {exc}", current
     with staging as directory:
+        if current is None and output in destinations.existing:
+            # A first refresh can be interrupted during rendering, before a staged PNG exists.
+            current = plot_receipt(output, expected=destinations.existing[output])
+            original = {**summary["artifacts"], "progress_plot_receipt": current}
+            write_summary(summary_path, {**summary, "artifacts": original}, destinations.existing)
         staged = Path(directory) / output.name
         warning = refresh_plot(results, staged, metric, mode)
         if warning or not is_png(staged):
             if current:
                 require_current_plot(output, current)
-            return warning, current
-        if current is None and output in destinations.existing:
-            # Local runner plots remain refreshable without a receipt when the campaign is copied.
-            try:
-                with locked_export_directory(output):
-                    if export_identity(output) != destinations.existing[output]:
-                        raise ValueError(f"progress plot destination changed during export: {output}")
-                    os.replace(staged, output)
-            except OSError as exc:
-                return f"Could not publish the progress plot at {output}: {exc}", None
-            return None, None
+            # An untouched runner plot remains refreshable after a campaign copy.
+            return warning, destinations.current_plot
         if current is None and os.path.lexists(output):
             raise ValueError(f"progress plot destination appeared during export: {output}")
         # The summary can identify either inode if publication is interrupted before or after the rename.

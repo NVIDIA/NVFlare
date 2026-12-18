@@ -520,12 +520,14 @@ def test_interrupted_custom_export_cannot_claim_identical_plot_from_another_writ
     assert plot.read_bytes() == png
 
 
-@pytest.mark.parametrize("legacy_summary", [False, True])
+@pytest.mark.parametrize(
+    "destination,legacy_summary", [("shared.png", False), ("shared.png", True), ("first/progress.png", False)]
+)
 def test_plot_path_reused_by_another_campaign_is_not_owned_by_the_previous_export(
-    tmp_path, monkeypatch, legacy_summary
+    tmp_path, monkeypatch, destination, legacy_summary
 ):
     reporter = _load_reporter()
-    plot = tmp_path / "shared.png"
+    plot = tmp_path / destination
     commands = []
     for name in ["first", "second"]:
         campaign = tmp_path / name
@@ -552,20 +554,24 @@ def test_plot_path_reused_by_another_campaign_is_not_owned_by_the_previous_expor
 
 
 @pytest.mark.parametrize("interrupt_after_replace", [False, True])
-def test_interrupted_custom_plot_refresh_preserves_ownership_on_both_sides_of_replace(
-    tmp_path, monkeypatch, interrupt_after_replace
+@pytest.mark.parametrize("filename", ["loss.png", "progress.png"])
+def test_interrupted_plot_refresh_preserves_ownership_on_both_sides_of_replace(
+    tmp_path, monkeypatch, interrupt_after_replace, filename
 ):
     reporter = _load_reporter()
     _write_campaign(tmp_path)
-    plot = tmp_path / "loss.png"
+    plot = tmp_path / filename
     args = reporter.parse_args([str(tmp_path), "--progress", str(plot)])
-    plots = iter([b"first", b"interrupted", b"retried"])
+    first_refresh = filename == "progress.png"
+    plots = iter([b"interrupted", b"retried"] if first_refresh else [b"first", b"interrupted", b"retried"])
 
     def render(ledger, output, metric, mode):
         output.write_bytes(reporter.PNG_SIGNATURE + next(plots))
 
     monkeypatch.setattr(reporter, "refresh_plot", render)
-    reporter.generate(args)
+    if not first_refresh:
+        reporter.generate(args)
+    original = plot.read_bytes()
     replace = os.replace
 
     def interrupt_refresh(staged, destination):
@@ -578,7 +584,7 @@ def test_interrupted_custom_plot_refresh_preserves_ownership_on_both_sides_of_re
         patch.setattr(reporter.os, "replace", interrupt_refresh)
         with pytest.raises(KeyboardInterrupt):
             reporter.generate(args)
-    assert plot.read_bytes() == reporter.PNG_SIGNATURE + (b"interrupted" if interrupt_after_replace else b"first")
+    assert plot.read_bytes() == (reporter.PNG_SIGNATURE + b"interrupted" if interrupt_after_replace else original)
     result = reporter.generate(args)
     assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"retried"
     assert reporter.plot_receipt(plot) == result["artifacts"]["progress_plot_receipt"]
@@ -610,10 +616,15 @@ def test_report_preserves_export_created_after_validation(tmp_path, monkeypatch,
     _write_campaign(tmp_path)
     destination = tmp_path / name
 
-    def concurrent_export(*args):
-        destination.write_text("other campaign")
+    validate = reporter.validate_report_destinations
 
-    monkeypatch.setattr(reporter, "refresh_plot", concurrent_export)
+    def concurrent_export(*args):
+        destinations = validate(*args)
+        destination.write_text("other campaign")
+        return destinations
+
+    monkeypatch.setattr(reporter, "validate_report_destinations", concurrent_export)
+    monkeypatch.setattr(reporter, "refresh_plot", lambda *args: None)
     with pytest.raises(FileExistsError):
         reporter.generate(reporter.parse_args([str(tmp_path), flag, str(destination)]))
     assert destination.read_text() == "other campaign"
@@ -807,8 +818,33 @@ def test_report_refreshes_campaign_local_artifacts_after_copy(
     assert str(copied / name) in (copied / "autofl_final_report.md").read_text()
 
 
+def test_first_local_plot_refresh_checks_the_file_opened_for_the_receipt(tmp_path, monkeypatch):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    plot = tmp_path / "progress.png"
+    validate = reporter.validate_report_destinations
+
+    def swap_after_validation(*args):
+        destinations = validate(*args)
+        plot.rename(tmp_path / "archived.png")
+        plot.write_bytes(reporter.PNG_SIGNATURE + b"replacement")
+        return destinations
+
+    monkeypatch.setattr(reporter, "validate_report_destinations", swap_after_validation)
+    monkeypatch.setattr(reporter, "refresh_plot", lambda *args: pytest.fail("plot must not run"))
+    with pytest.raises(ValueError, match="progress plot destination changed during export"):
+        reporter.generate(reporter.parse_args([str(tmp_path)]))
+    assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"replacement"
+    assert not (tmp_path / "autofl_report_summary.json").exists()
+
+
 @pytest.mark.parametrize("with_metadata", [False, True])
-def test_local_plot_refresh_preserves_another_campaigns_export_during_render(tmp_path, monkeypatch, with_metadata):
+@pytest.mark.parametrize(
+    "prior_reports,outcome", [(0, "rendered"), (2, "rendered"), (0, "warning"), (0, "interrupted")]
+)
+def test_local_plot_refresh_preserves_another_campaigns_export_on_retry(
+    tmp_path, monkeypatch, with_metadata, prior_reports, outcome
+):
     reporter = _load_reporter()
     first = tmp_path / "first"
     second = tmp_path / "second"
@@ -831,23 +867,36 @@ def test_local_plot_refresh_preserves_another_campaigns_export_during_render(tmp
         output.write_bytes(reporter.PNG_SIGNATURE + results.parent.name.encode())
 
     monkeypatch.setattr(reporter, "refresh_plot", render)
-    for _ in range(2):
+    for _ in range(prior_reports):
         summary = reporter.generate(local)
-        assert "progress_plot_receipt" not in summary["artifacts"]
         assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"first"
+        assert summary["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(plot)
 
     def swap_during_render(results, output, metric, mode):
         if results.parent == first:
             plot.rename(first / "archived.png")
             reporter.generate(shared)
+            if outcome == "warning":
+                return "Plotting dependency unavailable"
+            if outcome == "interrupted":
+                raise KeyboardInterrupt
         render(results, output, metric, mode)
 
-    monkeypatch.setattr(reporter, "refresh_plot", swap_during_render)
-    with pytest.raises(ValueError, match="progress plot destination changed during export"):
-        reporter.generate(local)
+    with monkeypatch.context() as patch:
+        patch.setattr(reporter, "refresh_plot", swap_during_render)
+        if outcome == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                reporter.generate(local)
+        else:
+            with pytest.raises(ValueError, match="progress plot destination changed during export"):
+                reporter.generate(local)
     assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"second"
     refreshed = reporter.generate(shared)
+    with pytest.raises(ValueError, match="--progress would replace an unrecognized file"):
+        reporter.generate(local)
     assert refreshed["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(plot)
+    retried = reporter.generate(shared)
+    assert retried["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(plot)
 
 
 @pytest.mark.parametrize("progress", ["../shared.png", "absolute"])
@@ -952,12 +1001,16 @@ def test_relocated_campaign_cannot_refresh_an_external_runner_plot(tmp_path, mon
     assert shared.read_bytes() == content
 
 
-def test_copied_campaign_preserves_report_created_runner_plot_across_repeated_copies(tmp_path, monkeypatch):
+@pytest.mark.parametrize("existing_plot", [False, True])
+def test_copied_campaign_preserves_report_created_runner_plot_across_repeated_copies(
+    tmp_path, monkeypatch, existing_plot
+):
     reporter = _load_reporter()
     source = tmp_path / "source"
     source.mkdir()
     _write_campaign(source)
-    (source / "progress.png").unlink()
+    if not existing_plot:
+        (source / "progress.png").unlink()
     metadata = {
         "schema_version": "nvflare.autofl.campaign.v1",
         "workspace_root": str(source),

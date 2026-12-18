@@ -188,8 +188,13 @@ The reporter checks the file identity and checksum in the summary or in the
 runner's `.nvflare/autofl/progress_receipt.json`. The runner and reporter update
 that receipt when they publish the runner's configured external plot. They
 record the previous and staged files so a refresh can recover after interruption.
-Only campaign-local plots can use legacy path or missing-Pillow placeholder
-evidence. For an external plot without a matching receipt, choose a new filename.
+The first refresh of a campaign-local runner plot can use its legacy path or
+the missing-Pillow placeholder. The reporter records the original plot's
+identity and checksum in the summary before rendering, then adds the staged
+plot's receipt before replacement. A retry using that summary rejects a
+different file at the same path, even if its contents match. Choose a fresh
+`--progress` filename if another writer or a resumed campaign replaced the
+plot, or if an external plot has no matching receipt.
 
 To refresh a Markdown report or JSON summary, the recorded ledger, campaign
 state, and destination must match the current export. Use fresh filenames for
