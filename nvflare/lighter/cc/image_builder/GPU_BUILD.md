@@ -8,7 +8,10 @@ record with the reviewed profile.
 
 ## Authenticated package sources
 
-The Ubuntu repositories supply the guest kernel and NVIDIA driver packages.
+The Ubuntu `resolute-updates` and `resolute-security` pockets both supply the
+matching guest kernel and NVIDIA driver packages. For the complete example
+profile, enable `main`, `restricted`, and `universe` for `resolute`,
+`resolute-updates`, and `resolute-security` in the guest build environment.
 NVIDIA Container Toolkit requires its own repository, described in
 [NVIDIA's installation guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 Fetch the public signing key and verify the reviewed keyring bytes before use:
@@ -27,9 +30,12 @@ The primary key fingerprint is
 `C95B321B61E88C1809C4F759DDCAE044F796ECB0`. A rotated key requires a reviewed
 profile update; do not replace the digest automatically when verification fails.
 Set these fields in a copy of `config/cvm_profile.yml`. Update the existing
-`platforms` entries shown below; do not add a second `platforms` mapping:
+`platforms` entries in place. In `required_system_packages`, replace the two
+existing kernel pins with `linux-image-7.0.0-44-generic=7.0.0-44.44` and
+`linux-modules-7.0.0-44-generic=7.0.0-44.44`, keeping the other entries.
 
 ```yaml
+kernel_version: 7.0.0-44-generic
 gpu: nvidia_cc
 gpu_count: 1
 gpu_policy: gpu_policy.json
@@ -50,12 +56,12 @@ gpu_apt_repositories:
     keyring: ../inputs/nvidia_container.gpg
     keyring_sha256: 425822bb25bfa7f5ce96e598a7bbd27db128649e4113017b3ff765b98b43b166
 gpu_packages:
-  - linux-modules-nvidia-580-open-7.0.0-31-generic=7.0.0-31.31+1
-  - nvidia-kernel-common-580=580.178.04-0ubuntu0.26.04.1
-  - libnvidia-compute-580=580.178.04-0ubuntu0.26.04.1
-  - nvidia-compute-utils-580=580.178.04-0ubuntu0.26.04.1
-  - nvidia-utils-580=580.178.04-0ubuntu0.26.04.1
-  - libnvidia-cfg1-580=580.178.04-0ubuntu0.26.04.1
+  - linux-modules-nvidia-580-open-7.0.0-44-generic=7.0.0-44.44+1
+  - nvidia-kernel-common-580=580.196.07-0ubuntu0.26.04.1
+  - libnvidia-compute-580=580.196.07-0ubuntu0.26.04.1
+  - nvidia-compute-utils-580=580.196.07-0ubuntu0.26.04.1
+  - nvidia-utils-580=580.196.07-0ubuntu0.26.04.1
+  - libnvidia-cfg1-580=580.196.07-0ubuntu0.26.04.1
   - libnvidia-container1=1.20.0-1
   - libnvidia-container-tools=1.20.0-1
   - nvidia-container-toolkit-base=1.20.0-1
@@ -98,9 +104,10 @@ nvidia-smi --query-gpu=driver_version,vbios_version --format=csv,noheader
 
 Inventory is a discovery aid, not attestation or approval. Obtain a fresh,
 signature- and nonce-verified NVIDIA appraisal through the deployed Trustee.
-For each GPU, the signed EAR's
-`submods.gpuN["ear.veraison.annotated-evidence"].nvidia` contains
-`x-nvidia-gpu-driver-version` and `x-nvidia-gpu-vbios-version`. Validate the EAR
+The signed EAR contains `x-nvidia-gpu-driver-version` and
+`x-nvidia-gpu-vbios-version` for each GPU. Trustee v0.22.0 places these under
+`submods.gpuN["ear.veraison.annotated-evidence"].nvidia`. With Trustee
+v0.23.0, read `submods.gpuN.ear_attester_claims.claims`. Validate the EAR
 signature, issuer, lifetime, protocol binding, and affirmative CPU/GPU appraisal
 before using those values. Compare them with the vendor-supported CC hardware,
 driver and firmware/RIM releases and the intended device's reviewed inventory.
@@ -112,6 +119,77 @@ also enforces the report/RIM signature, certificate, measurement, nonce, secure
 boot and debug-state checks. Keep approval evidence outside public deliveries.
 Import the approved lists through the [Trustee reference workflow](TRUSTEE_GUIDE.md#7-install-references-and-policies).
 Changing supported versions requires a new reviewed profile and acceptance.
+
+## Use Trustee NvRemote for NRAS claims 4.0
+
+Choose the NRAS claims version in the GPU profile and use the matching verifier
+in Trustee's `attestation_service.verifier_config.nvidia_verifier` settings.
+
+| Profile `nras_claims_version` | Trustee version | Verifier and endpoint setting |
+| --- | --- | --- |
+| `"3.0"` | v0.22.0 or v0.23.0 | `Remote` with `verifier_url` set to `https://nras.attestation.nvidia.com/v4/attest` |
+| `"4.0"` | v0.23.0 | `NvRemote` with `nras_url` set to `https://nras.attestation.nvidia.com` |
+
+If the profile omits `nras_claims_version`, CVM Builder uses 3.0 with the
+v0.22.0 pin and 4.0 with the v0.23.0 pin. A Trustee instance uses one NVIDIA
+verifier mode. Use separate instances for profiles that require both modes at
+the same time.
+
+The Ubuntu package example above uses driver `580.196.07`, which requires
+NRAS claims 4.0. Use the NvRemote profile and Trustee settings below for
+acceptance with this driver. Check the [NVIDIA RIM index](https://rim.attestation.nvidia.com/v1/rim/ids)
+for the exact GPU architecture, driver, and VBIOS before qualifying a profile.
+
+On the Ubuntu 24.04 x86-64 Trustee build host, use Rust 1.95.0 or newer
+and the build dependencies from the [Trustee v0.23.0 KBS Dockerfile](https://github.com/confidential-containers/trustee/blob/v0.23.0/kbs/docker/Dockerfile),
+including `libsgx-dcap-quote-verify-dev` from Intel’s SGX repository,
+`libtss2-dev`, `protobuf-compiler`, and `libclang-dev`. Configure the
+signed [NVIDIA CUDA Ubuntu 24.04 repository](https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/)
+using its CUDA keyring package, then install `libnvat` and `libnvat-dev`
+at version 2.0.0. The deployed Trustee host also needs the 2.0.0 runtime
+library. Build the server from the directory containing `cvmctl`.
+
+```bash
+git clone --branch v0.23.0 https://github.com/confidential-containers/trustee.git /tmp/trustee-nvremote
+test "$(git -C /tmp/trustee-nvremote rev-parse HEAD)" = 564a3ba51eaedd4734e88e1883a905dd780ee45b
+(
+  cd /tmp/trustee-nvremote
+  NVAT_USE_SYSTEM_LIB=1 cargo build --locked --release -p kbs --bin kbs --no-default-features \
+    --features coco-as-builtin,coco-as-nvidia-nvat,attestation-service/snp-verifier,attestation-service/tdx-verifier
+)
+./cvmctl provenance /tmp/trustee-nvremote /tmp/trustee-nvremote/target/release/kbs /tmp/trustee_build.json
+```
+
+Follow the [standalone Trustee deployment guide](TRUSTEE_GUIDE.md) using this
+binary and its build record. In the service installation commands, use
+`/tmp/trustee-nvremote/target/release/kbs` as the source binary.
+Add the following `nvidia_verifier` setting to the existing KBS
+`attestation_service.verifier_config` object.
+
+```json
+{
+  "type": "NvRemote",
+  "nras_url": "https://nras.attestation.nvidia.com"
+}
+```
+
+In the GPU profile, set `trustee_commit` to
+`564a3ba51eaedd4734e88e1883a905dd780ee45b`, set `nras_claims_version` to
+`"4.0"`, and set `gpu_attestation_url`
+to `https://nras.attestation.nvidia.com/v4/attest/gpu`. The existing guest
+selector-client build and its NVAT library are used for evidence collection.
+The new server uses its separately installed SDK to verify that evidence.
+Keep the supplied `gpu_policy.json`. The generated policies check the selected
+NRAS claims version in addition to the existing GPU evidence requirements.
+Build and qualify a new bundle against the new Trustee deployment. To extend
+a GPU profile set built before its measured contract recorded
+`nras_claims_version`, choose a new `profile_version` and rebuild all enabled
+platforms with the same contract. Existing approved bundles can continue
+using their original profile and Trustee configuration. Trustee
+v0.23.0 issues EAR draft-04 tokens, so use the corresponding CVM Builder runtime,
+generated resource policy, and NVFlare workload verifier together.
+For an isolated acceptance lab, point `trustee-source` at the v0.23.0 checkout
+and list the updated GPU profile under `profiles` in `lab-state.json`.
 
 ## NVAT source and provenance
 
