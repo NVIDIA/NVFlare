@@ -15,10 +15,12 @@
 import importlib.util
 import json
 import os
+import runpy
 import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -115,6 +117,18 @@ def test_fedce_research_job_preserves_documented_defaults(job_module):
     assert args.gpu_config == "0,1,0,1,0,1"
     assert args.local_epochs == 1
     assert args.estimate_only is False
+
+
+def test_fedce_research_client_distinguishes_placeholder_from_measured_dice(job_module, monkeypatch):
+    # Score history only needs NumPy. The fast integration suite exercises the real MONAI training loop.
+    for name in ("data", "inferers", "losses", "metrics", "transforms", "utils"):
+        monkeypatch.setitem(sys.modules, f"monai.{name}", Mock())
+    score = runpy.run_path(str(job_module.HERE / "client.py"))["_historical_minus_score"]
+
+    assert score({0: 0.0}, current_round=0) == 1.0
+    assert score({0: 0.0}, current_round=2) is None
+    assert score({0: 0.0, 2: 0.0}, current_round=2) == 1.0
+    assert score({0: 0.0, 2: 0.8}, current_round=3) == pytest.approx(0.6)
 
 
 def test_fedce_research_unet_preserves_spatial_shape(job_module):

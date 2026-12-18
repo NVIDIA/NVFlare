@@ -518,7 +518,10 @@ use the applied weight for this calculation in both modes:
 If the client did not contribute or was the sole contributor, skip minus-model validation
 and reporting a new estimate. The model may still carry a previous estimate or a fallback prior.
 The client must still return model differences and set ``FLModel.meta["fedce_minus_val"]``
-using ``PTFedCEHelper.set_minus_model_score``.
+using ``PTFedCEHelper.set_minus_model_score``. If no validation history is available, pass
+``None`` as the score. The server gives that client an equal share of the validation signal
+and still measures its gradient novelty. A score of zero counts as a measurement.
+
 The score must increase with estimated contribution, regardless of the validation metric's direction.
 For a higher-is-better metric such as Dice, use ``1 - minus_model_dice`` so a larger performance drop
 produces a larger score, matching the research implementation. For a lower-is-better metric such as loss,

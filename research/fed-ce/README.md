@@ -97,6 +97,11 @@ Run `tensorboard --logdir /tmp/nvflare/fedce_estimate_only` and compare `FedCE_C
 the preceding round's values. The server logs `FEDCE_AGGREGATION` with `fedce_coef` and
 `fedce_aggregation_weights` at aggregation time, including the final round.
 
+The client skips leave-one-out validation if it did not contribute to the previous update or was
+the only contributor. After round zero, a client with no measured Dice reports `historical_minus_score`
+as `null` and gets an equal share of the validation signal. Once it has a measurement, the client
+uses its running average, including the original round-zero initialization, even if a later round is skipped.
+
 ## Results on six clients for FedCE
 
 ### Metrics and FedCE contribution estimation curves

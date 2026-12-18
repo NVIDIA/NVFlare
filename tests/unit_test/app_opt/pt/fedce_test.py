@@ -31,11 +31,9 @@ def _result(client, update, minus_score, round_number=0, *, steps=None, metrics=
         params_type=ParamsType.DIFF,
         current_round=round_number,
         metrics=metrics,
-        meta={
-            "client_name": client,
-            FedCEConstants.MINUS_MODEL_SCORE: minus_score,
-        },
+        meta={"client_name": client},
     )
+    PTFedCEHelper.set_minus_model_score(result, minus_score)
     if steps is not None:
         result.meta[FLMetaKey.NUM_STEPS_CURRENT_ROUND] = steps
     return result
@@ -80,12 +78,39 @@ def test_estimate_only_changes_scores_without_changing_fedavg_update_or_metrics(
     assert records[-1][FedCEConstants.AGGREGATION_WEIGHTS] == {"a": 0.25, "b": 0.75}
 
 
-def test_estimate_only_scores_against_current_step_weighted_peers():
+@pytest.mark.parametrize("estimate_only", [False, True])
+@pytest.mark.parametrize(
+    "mode, score_a, score_b, expected_a",
+    [
+        ("plus", 0.6, 0.6, 1 / 3),
+        ("times", 0.6, 0.6, 1 / 3),
+        ("plus", 0.2, 0.6, 1 / 4),
+        ("times", 0.2, 0.6, 1 / 6),
+        ("plus", None, None, 1 / 3),
+        ("times", None, None, 1 / 3),
+    ],
+)
+def test_missing_minus_score_gets_neutral_validation_weight(mode, estimate_only, score_a, score_b, expected_a):
+    aggregator = FedCEModelAggregator(mode=mode, estimate_only=estimate_only)
+    # Orthogonal updates give each site the same novelty, isolating the validation signal.
+    aggregator.accept_model(_result("a", [1, 0, 0], score_a, round_number=2, steps=1))
+    aggregator.accept_model(_result("b", [0, 1, 0], score_b, round_number=2, steps=2))
+    aggregator.accept_model(_result("c", [0, 0, 1], None, round_number=2, steps=3))
+
+    result = aggregator.aggregate_model()
+    weights = result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS]
+    assert weights == pytest.approx({"a": expected_a, "b": 2 / 3 - expected_a, "c": 1 / 3})
+    if estimate_only:
+        assert result.meta[FedCEConstants.AGGREGATION_WEIGHTS] == pytest.approx({"a": 1 / 6, "b": 2 / 6, "c": 3 / 6})
+
+
+@pytest.mark.parametrize("score", [1, None])
+def test_estimate_only_scores_against_current_step_weighted_peers(score):
     aggregator = FedCEModelAggregator(mode="times", estimate_only=True)
     # The missing step count has FedAvg weight one. The zero-step site must not affect either calculation.
-    aggregator.accept_model(_result("a", [1, 0], 1))
-    aggregator.accept_model(_result("b", [1, 0], 1, steps=3))
-    aggregator.accept_model(_result("c", [0, 1], 1, steps=4))
+    aggregator.accept_model(_result("a", [1, 0], score))
+    aggregator.accept_model(_result("b", [1, 0], score, steps=3))
+    aggregator.accept_model(_result("c", [0, 1], score, steps=4))
     aggregator.accept_model(_result("idle", [100, 100], 100, steps=0))
     result = aggregator.aggregate_model()
 
@@ -265,7 +290,11 @@ def test_fedce_helper_rejects_invalid_contribution_weight(weight):
         PTFedCEHelper.make_minus_model(torch.nn.Linear(1, 1), {}, weight)
 
 
-@pytest.mark.parametrize("values", [[], [float("nan")], [float("inf")]])
+def test_fedce_normalize_distinguishes_zero_from_missing_after_clipping():
+    assert _normalize([0.0, None, 0.6], epsilon=0.2) == pytest.approx([1 / 6, 1 / 3, 1 / 2])
+
+
+@pytest.mark.parametrize("values", [[], [float("nan")], [float("inf")], [None, float("-inf")]])
 def test_fedce_normalize_rejects_invalid_values(values):
     with pytest.raises(ValueError):
         _normalize(values, epsilon=1e-6)

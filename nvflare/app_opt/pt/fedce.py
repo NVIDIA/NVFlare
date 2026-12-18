@@ -17,7 +17,7 @@
 import copy
 import json
 import math
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 import torch
 
@@ -113,18 +113,27 @@ class PTFedCEHelper:
         return minus_model
 
     @staticmethod
-    def set_minus_model_score(result: FLModel, score: float) -> FLModel:
-        """Attach a contribution score, where larger values mean greater contribution."""
-        result.meta[FedCEConstants.MINUS_MODEL_SCORE] = float(score)
+    def set_minus_model_score(result: FLModel, score: Optional[float]) -> FLModel:
+        """Attach a score where larger values mean greater contribution.
+
+        Pass ``None`` if no validation score is available. The server then assigns
+        this client a uniform share of the validation signal.
+        """
+        result.meta[FedCEConstants.MINUS_MODEL_SCORE] = None if score is None else float(score)
         return result
 
 
-def _normalize(values: List[float], epsilon: float) -> List[float]:
+def _normalize(values: Sequence[Optional[float]], epsilon: float) -> List[float]:
     if not values:
         raise ValueError("cannot normalize an empty value list")
-    if any(not math.isfinite(float(value)) for value in values):
+    if any(value is not None and not math.isfinite(float(value)) for value in values):
         raise ValueError(f"FedCE contribution values must be finite, got {values}")
-    clipped = [max(float(value), epsilon) for value in values]
+    clipped = [max(float(value), epsilon) if value is not None else None for value in values]
+    if None in clipped:
+        # The mean gives each missing score 1/N of the signal and preserves the observed ratios.
+        observed = [value for value in clipped if value is not None]
+        neutral = sum(observed) / len(observed) if observed else 1.0
+        clipped = [neutral if value is None else value for value in clipped]
     total = sum(clipped)
     return [value / total for value in clipped]
 
@@ -139,7 +148,9 @@ class FedCEModelAggregator(ModelAggregator):
     Both estimates and applied weights are returned in the global model metadata.
 
     Client results must use ``ParamsType.DIFF`` and include
-    ``FLModel.meta[FedCEConstants.MINUS_MODEL_SCORE]``.
+    ``FLModel.meta[FedCEConstants.MINUS_MODEL_SCORE]``. A value of ``None`` gives
+    the client a uniform share of the validation signal. Gradient novelty is
+    still measured from its update.
 
     All clients in a round must return the same parameter names and matching
     shapes. Contribution scores are computed from the configured trainable
@@ -272,7 +283,7 @@ class FedCEModelAggregator(ModelAggregator):
             self._cosine_counts[client] = count
             self._cosine_means[client] = mean_similarity
             cosine_scores.append(max(0.0, 1.0 - mean_similarity))
-            minus_scores.append(float(self._results[client].meta[FedCEConstants.MINUS_MODEL_SCORE]))
+            minus_scores.append(self._results[client].meta[FedCEConstants.MINUS_MODEL_SCORE])
 
         cosine_weights = _normalize(cosine_scores, self.epsilon)
         minus_weights = _normalize(minus_scores, self.epsilon)

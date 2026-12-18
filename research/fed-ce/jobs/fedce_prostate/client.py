@@ -166,6 +166,13 @@ def _model_difference(trained_state, initial_state):
     return difference
 
 
+def _historical_minus_score(minus_scores, current_round):
+    # Round zero initializes the original FedCE average but is not a validation measurement.
+    if current_round > 0 and not any(rnd > 0 for rnd in minus_scores):
+        return None
+    return 1.0 - float(np.mean(list(minus_scores.values())))
+
+
 def _restore_state(checkpoint, optimizer, *, job_id, client_name, current_round):
     if checkpoint["input"] is None:
         if current_round != 0:
@@ -286,7 +293,7 @@ def main(args):
         trained_state = model.state_dict()
         model_diff = _model_difference(trained_state, initial_state)
         previous_local_state = {name: value.detach().cpu().clone() for name, value in trained_state.items()}
-        historical_minus_score = 1.0 - float(np.mean(list(minus_scores.values())))
+        historical_minus_score = _historical_minus_score(minus_scores, current_round)
 
         result = FLModel(
             params=model_diff,
