@@ -460,6 +460,14 @@ def add_experiment_tracking(
         recipe._add_to_client_apps(client_receiver, clients=clients, id="client_receiver")
 
 
+def _reject_disk_aggregation_evaluation(recipe: Recipe, helper_name: str) -> None:
+    if getattr(recipe, "enable_disk_aggregation", False):
+        raise ValueError(
+            f"{helper_name} is not supported when enable_disk_aggregation=True: "
+            "disk-backed aggregation does not support model locators or model inventory."
+        )
+
+
 def add_final_global_evaluation(
     recipe: Recipe,
     participating_clients: Optional[List[str]] = None,
@@ -481,7 +489,8 @@ def add_final_global_evaluation(
     Raises:
         TypeError: If ``participating_clients`` is not a list of strings.
         ValueError: If ``participating_clients`` is empty, the recipe is not
-            PyTorch, or the recipe has no model persistor.
+            PyTorch, the recipe enables disk-backed aggregation, or the recipe has
+            no model persistor.
         RuntimeError: If a cross-site evaluation workflow is already configured.
     """
     from nvflare.app_common.widgets.validation_json_generator import ValidationJsonGenerator
@@ -491,6 +500,8 @@ def add_final_global_evaluation(
 
     if getattr(recipe, "_cse_added", False) or _has_cross_site_eval_workflow(recipe._job):
         raise RuntimeError("a cross-site evaluation workflow is already configured for this recipe")
+
+    _reject_disk_aggregation_evaluation(recipe, "add_final_global_evaluation")
 
     if getattr(recipe, "framework", None) != FrameworkType.PYTORCH:
         raise ValueError("final global evaluation currently supports PyTorch recipes only")
@@ -640,7 +651,8 @@ def add_cross_site_evaluation(
             all clients connected at controller start are used.
 
     Raises:
-        ValueError: If the recipe doesn't have a framework attribute or uses an unsupported framework.
+        ValueError: If the recipe doesn't have a framework attribute, uses an unsupported framework,
+            or enables disk-backed aggregation.
         RuntimeError: If cross-site evaluation has already been added to this recipe.
 
     Note:
@@ -672,6 +684,8 @@ def add_cross_site_evaluation(
             "model locators, validators, and controllers, which can cause unexpected behavior. "
             "Please call this function only once per recipe instance."
         )
+
+    _reject_disk_aggregation_evaluation(recipe, "add_cross_site_evaluation")
 
     # Auto-detect framework from recipe
     if not hasattr(recipe, "framework"):

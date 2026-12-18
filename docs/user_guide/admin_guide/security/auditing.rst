@@ -128,6 +128,21 @@ See the `security and administration event catalog
 boundaries, attribution limits, and validation coverage.
 
 
+Evaluation Execution and Result Handling
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Selected client evaluation handlers record the learner call or built-in
+validation branch and the reply they prepare. The server records handling
+of evaluation replies and selected result and summary writes. Reply
+preparation establishes a local result. The records exclude measurements,
+names, model values, and paths. See the :doc:`evaluation execution and result
+catalog </design/audit_evaluation_results_coverage>`.
+
+.. toctree::
+    :hidden:
+
+    /design/audit_evaluation_results_coverage
+
+
 Task Execution and Workflow Results
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Task and workflow records retain the same eight possible fields. New actions

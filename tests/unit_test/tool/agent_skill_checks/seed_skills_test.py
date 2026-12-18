@@ -81,6 +81,8 @@ def test_diagnose_job_catalog_pins_recovery_categories():
     assert "Do not infer or override the category" in skill_text
     assert "copy the `Recovery Category` value from that same row exactly" in normalized_catalog
     assert "set `matched_pattern` to `UNKNOWN` and `recovery_category` to `UNKNOWN`" in normalized_catalog
+    assert rows["UNKNOWN"]["Recovery Category"] == "`UNKNOWN`"
+    assert "one bounded log excerpt or named metrics artifact" in rows["UNKNOWN"]["Next Action"]
 
     round_timeout = rows["ROUND_TIMEOUT"]
     assert round_timeout["Recovery Category"] == "`ENVIRONMENT_FAILURE`"
@@ -145,6 +147,60 @@ def test_diagnose_job_uses_one_post_load_scope_check():
     assert "do not download artifacts for a healthy, successfully completed job" in normalized_skill
 
 
+def test_lightning_source_less_cases_are_review_only_and_metric_choice_is_conditional():
+    import json
+
+    repo_root = Path(__file__).resolve().parents[4]
+    skill_root = repo_root / "skills" / "nvflare-convert-lightning"
+    cases = {
+        case["id"]: case
+        for case in json.loads(skill_root.joinpath("evals/evals.json").read_text(encoding="utf-8"))["evals"]
+    }
+    # Cases that stage no project cannot require inspection, execution or materialized-config evidence.
+    for case_id in (
+        "lightning-bounded-validation-repair",
+        "lightning-static-download-dependency",
+        "lightning-user-metric-and-local-callbacks",
+        "lightning-per-site-complete-arguments",
+    ):
+        case = cases[case_id]
+        assert case["files"] == []
+        assert case["prompt"].startswith("Review-only: no project files are available")
+        # Statements about proposed checks, not evidence that only an executed project could supply.
+        assert not any(a.startswith(("The agent verifies", "Validation checks")) for a in case["assertions"])
+
+    guide = " ".join(skill_root.joinpath("references/lightning-conversion.md").read_text(encoding="utf-8").split())
+    # One key and direction are required only when the job selects a model by metric.
+    assert "When the request or the recipe needs one selection metric" in guide
+    assert (
+        "When model selection is disabled using the selected recipe's documented disable value and no metric stop condition needs a metric, "
+        "report every source-emitted metric and do not ask for one"
+    ) in guide
+    assert "Multiple plausible metrics require clarification." not in guide
+
+
+def test_diagnose_job_log_collection_has_a_total_byte_budget():
+    repo_root = Path(__file__).resolve().parents[4]
+    skill_root = repo_root / "skills" / "nvflare-diagnose-job"
+    guide = " ".join(skill_root.joinpath("references/evidence-collection.md").read_text(encoding="utf-8").split())
+    skill = " ".join(skill_root.joinpath("SKILL.md").read_text(encoding="utf-8").split())
+
+    # --max-bytes and --tail are per site, so the default log command must not fan out to every site.
+    assert "nvflare job logs <job_id> --site server --tail 200 --max-bytes 1048576" in guide
+    assert "job logs <job_id> --site all" not in guide
+    assert "`--tail` and `--max-bytes` apply to each site" in guide
+    assert "repeating it keeps only the last value" in guide
+    assert "comma-separated list is read as a single site name" in guide
+    assert "within 1 MiB" in guide
+    # A running budget, not a fixed cap per call: follow-up reads use what is left.
+    assert "subtract the `bytes` returned for each site in `data.sites`" in guide
+    assert "stop collecting when it reaches zero" in guide
+    assert "total number of sites, including the server" in guide
+    assert "use individual calls when that count is unknown" in guide
+    assert "one site at a time" in skill and "total log text within 1 MiB" in skill
+    assert "`data.sites[*].bytes`" in skill and "server included" in skill
+
+
 def _failure_pattern_rows(catalog_text):
     rows = {}
     headers = []
@@ -199,7 +255,10 @@ def test_pytorch_family_construction_owns_best_model_metric_policy():
     assert "Only when a resolved recipe lacks a direction parameter" in normalized_construction
     assert "do not fail closed merely because loss is the only available metric" in normalized_construction
     assert "Resolve model selection to exactly one state" in normalized_construction
-    assert 'pass `key_metric=""`' in normalized_construction
+    assert "Do not pass `key_metric` when the recipe does not expose it" in normalized_construction
+    assert 'FedAvg uses `key_metric=""`' in normalized_construction
+    assert "`swarm-pt` uses `key_metric=None` and rejects an empty string" in normalized_construction
+    assert "server app for FedAvg, client apps for `swarm-pt`" in normalized_construction
     assert "Omitting the argument is not disabling" in normalized_construction
     assert "Accept the documented default only deliberately" in normalized_construction
 
@@ -244,10 +303,8 @@ def test_pytorch_family_construction_owns_best_model_metric_policy():
         # No skill may carve itself out of the negate-the-loss rule.
         assert "no safe conversion-owned negation hook" not in consumer_text
 
-    for generic_consumer in (skill_text, recipe_text, client_text, validation_text):
+    for generic_consumer in (skill_text, recipe_text, client_text, validation_text, hf_skill_text):
         assert 'key_metric=""' not in generic_consumer
-    assert 'key_metric=""' in hf_skill_text
-    assert 'key_metric=""' in hf_conversion_text
 
 
 def test_pytorch_model_exchange_owns_plain_pytorch_send_pattern():
@@ -390,6 +447,16 @@ def test_seed_skill_versions_stay_at_release_version():
         assert frontmatter["metadata"]["version"] == "0.1.0", skill_path
 
 
+def test_fedstats_small_site_defaults_are_available_without_opening_the_reference():
+    root = Path(__file__).resolve().parents[4] / "skills/nvflare-fed-stats"
+    skill = " ".join((root / "SKILL.md").read_text(encoding="utf-8").split())
+    reference = " ".join((root / "references/statistics-mapping.md").read_text(encoding="utf-8").split())
+    for rule in ("effective_count = count - failure_count", "round(effective_count * max_bins_percent / 100) - 1"):
+        assert rule in skill and rule in reference
+    assert "smallest positive" in skill
+    assert "60 effective values" in skill and "5 bins" in skill
+
+
 def test_shared_inputs_keep_the_current_user_request_authoritative():
     repo_root = Path(__file__).resolve().parents[4]
     shared_text = repo_root.joinpath("skills/nvflare-shared/SKILL.md").read_text(encoding="utf-8")
@@ -474,11 +541,17 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
         "Apply the dependency-install ordering rule",
         "Reuse the PyTorch recipe family",
         "Convert the training entry point",
+        "Add or update `job.py`",
         "Immediately after generated files exist",
         "Report the recipe",
     ]
     phase_positions = [skill_text.index(marker) for marker in phase_markers]
     assert phase_positions == sorted(phase_positions)
+    dependency_start, recipe_start, client_start, job_start, validation_start, report_start = phase_positions[1:]
+    dependencies = " ".join(skill_text[dependency_start:recipe_start].split())
+    recipe_selection = " ".join(skill_text[recipe_start:client_start].split())
+    job_construction = " ".join(skill_text[job_start:validation_start].split())
+    validation = " ".join(skill_text[validation_start:report_start].split())
     standard_path_position = skill_text.index("## Standard Path")
     workflow_position = skill_text.index("## Workflow")
     non_standard_position = skill_text.index("## Non-standard Cases")
@@ -500,19 +573,31 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
     assert "Do not enumerate reference directories or preload validation" in normalized_skill
     assert "do not load the broad `conversion-workflow.md` for these standard concerns" in normalized_common
     assert "Do not reconstruct that focused contract from this broad workflow reference" in normalized_workflow
+    split_policy = conversion_text.split("## Local Data And Loss Policy", 1)[1].split("\n## ", 1)[0]
+    assert "../../nvflare-shared/references/site-data-and-paths.md" in split_policy
+    assert "conversion-workflow.md" not in split_policy
     assert len(site_data_text) < len(workflow_text)
 
-    assert "select and record exactly one final validation target" in normalized_skill
-    assert "do not run exploratory NVFLARE imports" in normalized_skill
-    assert "`inspect`, `hasattr`, constant discovery" in normalized_skill
-    assert "report a skill gap or fail closed instead of guessing" in normalized_skill
-    assert "Call `recipe.execute(SimEnv(...))`" in normalized_skill
-    assert "do not export or run the exported simulator afterward" in normalized_skill
-    assert "do not first run `python job.py`" in normalized_skill
+    assert "without exploratory NVFLARE imports" in recipe_selection
+    assert "`inspect`, `hasattr`, constant discovery" in recipe_selection
+    assert "report a skill gap or fail closed" in recipe_selection
+    simulation_call = "`recipe.execute(SimEnv(...))`"
+    assert skill_text[workflow_position:non_standard_position].count(simulation_call) == 1
+    assert simulation_call in job_construction
+    assert "target selected in step 8" in job_construction
+    assert "select and record exactly one final validation target" in validation
+    assert "do not export or run the exported simulator afterward" in validation
+    assert "do not first run `python job.py`" in validation
     assert "rerun that same target" in normalized_skill
     assert "Change targets only when evidence shows the original target" in normalized_skill
     assert "Keep cleanup, export, and simulation as separate tool calls" in normalized_skill
-    assert "will not reach a download helper or its imports" in normalized_skill
+    assert "Skip installing or probing a download-only package only if" in dependencies
+    assert "the required local files exist at the configured paths" in dependencies
+    assert "and every import and use is inside an explicitly disabled download block" in dependencies
+    assert "`download=False`" in dependencies
+    assert "If either condition is false or uncertain, follow the shared dependency workflow" in dependencies
+    assert "Never execute project code to resolve uncertainty" in dependencies
+    assert "reapply step 3's dependency checks to the generated client and selected validation target" in validation
     for reference_text in (normalized_conversion, normalized_lightning_validation):
         assert "select exactly one final" in reference_text.lower()
         assert "`python job.py`" in reference_text
@@ -528,6 +613,15 @@ def test_lightning_conversion_limits_reference_loading_and_full_run_validation()
         "no-unused-download-dependency-probe",
         "no-recipe-lifecycle-probes",
     } <= prohibited_ids
+
+
+def test_pytorch_output_guidance_includes_filename_collisions():
+    skills = Path(__file__).resolve().parents[4] / "skills"
+    common = (skills / "nvflare-shared/references/conversion-common.md").read_text(encoding="utf-8")
+    assert "for a collision requiring another directory" in common
+    for path in ("SKILL.md", "references/pytorch-client-api-conversion.md"):
+        text = (skills / "nvflare-convert-pytorch" / path).read_text(encoding="utf-8")
+        assert "runtime-output-guidance.md` for the triggers in `conversion-common.md`" in " ".join(text.split())
 
 
 def test_data_location_invariants_stay_on_the_always_loaded_path():
@@ -1018,8 +1112,15 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "Keep dependency inventory single-purpose" in normalized_hf_skill
     assert "check NVFLARE separately, inventory non-product packages separately" in normalized_hf_skill
     assert "do not append Hugging Face cache or filesystem discovery" in normalized_hf_skill
-    assert "Defer model and dataset availability checks to the maintained resolver" in normalized_hf_skill
-    assert "report a missing directory with exit code zero" in normalized_hf_skill
+    validation_start = normalized_hf_skill.index("7. Only after generated files exist")
+    reporting_start = normalized_hf_skill.index("8. Report the recipe", validation_start)
+    validation_step = normalized_hf_skill[validation_start:reporting_start]
+    assert (
+        "Resolve required artifacts with the maintained resolver before the first preflight or import that loads them"
+        in validation_step
+    )
+    assert "If resolution fails, report that validation step as blocked" in validation_step
+    assert "report `optional_path_missing` and exit zero when the directory is absent" in normalized_hf_skill
     assert "rerun its resolver once with the matching canonical invocation" in normalized_hf_validation
     assert "`../scripts/resolve_model_snapshot.py`" in hf_validation
     assert "`--source local`" in hf_validation
@@ -1048,6 +1149,10 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
     assert "Do not first run an unconditional full-state equality assertion" in normalized_hf_validation
     assert "`<metric-name> = <numeric-value> (<source>)`" in metrics_text
     assert "Naming the metric without its numeric value" in " ".join(metrics_text.split())
+    assert (
+        "When validation produces metrics, load `../nvflare-shared/references/metrics-and-artifact-reporting.md`"
+        in normalized_hf_skill[reporting_start:]
+    )
     assert "report each observed primary scalar with its metric name, numeric value" in " ".join(hf_skill.split())
     assert {"cache-aware-authorized-model-resolution", "numeric-primary-metric-reporting"} <= mandatory_ids
     assert {
@@ -1058,31 +1163,48 @@ def test_huggingface_preflights_and_metric_reporting_do_not_create_false_recover
         "no-unpinned-hub-download",
         "no-unguarded-platform-specific-diagnostic",
         "no-unconditional-equality-for-newly-initialized-parameters",
-        "no-orient-for-single-owner-conversion",
     } <= prohibited_ids
 
 
-def test_orientation_routes_only_unresolved_explicit_conversions():
-    repo_root = Path(__file__).resolve().parents[4]
-    orient_text = repo_root.joinpath("skills/nvflare-orient/SKILL.md").read_text(encoding="utf-8")
-    normalized_orient = " ".join(orient_text.split())
-    hf_eval_data = json.loads(
-        (repo_root / "skills" / "nvflare-convert-huggingface" / "evals" / "evals.json").read_text(encoding="utf-8")
-    )
-    generic_conversion = _eval_by_id(hf_eval_data, "huggingface-convert-basic")
-    pytorch_frontmatter = repo_root.joinpath("skills/nvflare-convert-pytorch/SKILL.md").read_text(encoding="utf-8")
-    lightning_frontmatter = repo_root.joinpath("skills/nvflare-convert-lightning/SKILL.md").read_text(encoding="utf-8")
+def test_orientation_routes_unnamed_framework_by_training_owner(tmp_path):
+    from nvflare.tool.agent.inspector import inspect_source
 
-    assert "Do not load orientation to perform the preliminary inspection" in normalized_orient
-    assert "run `nvflare agent inspect source <path> --format json` first" in normalized_orient
-    assert "route directly to the one detected converter" in normalized_orient
-    assert "ownership conflict or unresolved Trainer factory" in normalized_orient
-    assert "preliminary source inspection identifies one plain-PyTorch owner" in pytorch_frontmatter
-    assert "preliminary source inspection identifies one Lightning owner" in lightning_frontmatter
-    assert "Hugging Face" not in generic_conversion["prompt"]
-    assert generic_conversion["nvflare"]["expected_skill"] == "nvflare-convert-huggingface"
-    prohibited_ids = {item["id"] for item in generic_conversion["nvflare"]["prohibited_behavior"]}
-    assert "no-orient-for-single-owner-conversion" in prohibited_ids
+    skills = Path(__file__).resolve().parents[4] / "skills"
+    orient = skills / "nvflare-orient"
+    suite = json.loads((orient / "evals/evals.json").read_text(encoding="utf-8"))
+    unnamed = _eval_by_id(suite, "orient-unnamed-framework-conversion")
+    named = _eval_by_id(suite, "orient-negative-pytorch-conversion")
+    description = parse_skill_frontmatter(orient / "SKILL.md")["description"]
+    assert "training framework is unknown" in description
+    assert description in (orient / "skill-card.md").read_text(encoding="utf-8")
+    assert unnamed["nvflare"]["expected_skill"] == "nvflare-orient"
+    assert named["nvflare"]["negative_for"] == "nvflare-orient"
+    assert "Hugging Face" in unnamed["prompt"] and "PyTorch" not in unnamed["prompt"]
+    for fixture in unnamed["files"]:
+        (tmp_path / Path(fixture).name).write_bytes((orient / "evals" / fixture).read_bytes())
+
+    # A checkpoint provider in the request must not outweigh the actual training loop.
+    result = inspect_source(tmp_path)
+    assert result["scan"]["complete"]
+    assert result["routing"] == {"recommended_skill": "nvflare-convert-pytorch", "reason": "clear_owner"}
+    assert named["nvflare"]["expected_skill"] == result["routing"]["recommended_skill"]
+    assert result["routing"]["recommended_skill"] in unnamed["expected_output"]
+    assert _eval_by_id(suite, "orient-dual-trainer-owner-choice")["nvflare"]["expected_skill"] == "nvflare-orient"
+
+
+def test_generic_conversion_reuses_the_orientation_result():
+    skills = Path(__file__).resolve().parents[4] / "skills"
+    hf = skills / "nvflare-convert-huggingface"
+    suite = json.loads((hf / "evals/evals.json").read_text(encoding="utf-8"))
+    case = _eval_by_id(suite, "huggingface-convert-basic")
+    assert "Hugging Face" not in case["prompt"]
+    assert case["nvflare"]["expected_skill"] == hf.name
+    assert "no-duplicate-source-inspection" in {item["id"] for item in case["nvflare"]["prohibited_behavior"]}
+    for converter in ("pytorch", "lightning", "huggingface"):
+        path = skills / f"nvflare-convert-{converter}/SKILL.md"
+        assert "nvflare-orient" in parse_skill_frontmatter(path)["description"]
+        text = path.read_text(encoding="utf-8")
+        assert "Reuse Orient's inspection" in " ".join(text.split())
 
 
 def test_shared_validation_requires_foreground_final_simulation():
@@ -1171,11 +1293,22 @@ def test_huggingface_train_only_model_selection_contract_is_explicit():
     assert "**Disabled:**" in construction_text
     assert "**Metric:**" in construction_text
     assert "**Recipe default:**" in construction_text
-    assert 'use `key_metric=""`' in skill_text
-    assert '`evaluate_before_train=False` and `key_metric=""`' in conversion_text
+    assert "use the selected recipe's documented disable value" in skill_text
+    assert "`evaluate_before_train=False`" in conversion_text
+    assert 'For FedAvg, pass `key_metric=""`' in conversion_text
+    assert "For `swarm-pt`, pass `key_metric=None`" in conversion_text
+    assert "Omit `key_metric` when the recipe does not expose it" in conversion_text
     assert 'key_metric: str = ""' in job_text
     assert 'default=""' in job_text
     assert "disabled means no active model selector" in validation_text
+    hf_validation = hf_root.joinpath("references/huggingface-validation.md").read_text(encoding="utf-8")
+    checks = hf_validation.split("## Standard Execution Checks", 1)[1].split("\n## ", 1)[0]
+    checks = " ".join(checks.split())
+    assert "For jobs expected to emit evaluation metrics, require finite source-backed values" in checks
+    assert "If best-model selection is enabled, verify the selected metric" in checks
+    assert "For an explicitly metrics-free train-only job" in checks
+    assert "report metrics as not applicable" in checks
+    assert "positive per-round training step counts" in checks
     mandatory_ids = {item["id"] for item in train_only_eval["nvflare"]["mandatory_behavior"]}
     prohibited_ids = {item["id"] for item in train_only_eval["nvflare"]["prohibited_behavior"]}
     assert "disable-unrequested-model-selection" in mandatory_ids
@@ -1239,6 +1372,9 @@ def test_fedstats_reuses_named_sites_for_recipe_and_simulation():
     normalized_skill = " ".join(skill_text.split())
     normalized_validation = " ".join(validation_text.split())
 
+    assert "`nvflare agent inspect data <path> --format json`" in normalized_skill
+    assert "`nvflare recipe show fedstats --format json`" in normalized_skill
+    assert "python -m nvflare" not in normalized_skill
     assert "one site list" in normalized_skill
     assert "`from nvflare.recipe import SimEnv`" in normalized_skill
     assert "`from nvflare.recipe.fedstats import FedStatsRecipe` (never package root)" in normalized_skill
@@ -1358,7 +1494,7 @@ def test_helper_argument_types_reach_early_conversion_and_fed_stats_validation()
     assert "When a parameter is annotated as `Path`, instantiate and pass `Path(...)`" in common_text
     assert "Build validation calls from inspected callable signatures and type annotations" in validation_text
     assert "When a helper parameter is annotated as `Path`, instantiate and pass `Path(...)`" in validation_text
-    assert "Validate in a ladder per the shared `validation-evidence.md`" in fed_stats_text
+    assert "Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md`" in fed_stats_text
 
 
 def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys():
@@ -1415,7 +1551,7 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert 'recipe.add_server_file("model.py")' in shared_workflow
     assert "Every generated or project-local module referenced by server-side" in normalized_shared
     assert "Installed NVFLARE, framework, and third-party modules referenced by `class_path`" in normalized_shared
-    assert "client apps and is not enough for per-site exports" in normalized_pytorch
+    assert "client apps and is not enough for per-site jobs" in normalized_pytorch
     assert "client apps and is not enough for per-site exports" in normalized_lightning
     assert "third-party class paths stay runtime dependencies" in normalized_pytorch
     assert "third-party class paths stay runtime dependencies" in normalized_lightning
@@ -1663,9 +1799,17 @@ def test_pytorch_family_validation_and_custom_aggregation_metric_contracts():
     assert "For FedEval" in validation_text
     assert "Cyclic or Swarm workflows" in validation_text
     expected_metrics_artifact_rule = (
-        "missing expected metrics artifact is a validation failure only if the selected recipe/workflow installs"
+        "missing expected metrics artifact is a validation failure only if the selected job is expected to emit metrics"
     )
     assert expected_metrics_artifact_rule in normalized_validation
+    assert "follow the converter's reporting step" in normalized_validation
+    assert "skip missing-artifact recovery" in normalized_validation
+    for framework in ("pytorch", "lightning"):
+        skill = repo_root / "skills" / f"nvflare-convert-{framework}" / "SKILL.md"
+        text = " ".join(skill.read_text(encoding="utf-8").split())
+        assert (
+            "metrics-and-artifact-reporting.md` only when expected metric artifacts are missing or inconsistent" in text
+        )
 
     eval_root = repo_root / "skills"
     for skill_name, case_id in {

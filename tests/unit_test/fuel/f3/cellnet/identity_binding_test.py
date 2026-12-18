@@ -46,7 +46,7 @@ from nvflare.fuel.f3.cellnet.identity import (
 )
 from nvflare.fuel.f3.cellnet.utils import make_reply
 from nvflare.fuel.f3.comm_error import CommError
-from nvflare.fuel.f3.connection import Connection
+from nvflare.fuel.f3.connection import Connection, ConnState
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.f3.message import Message
@@ -70,6 +70,7 @@ class _FakeConnection:
     ):
         self.name = "CN-test"
         self.closed = False
+        self.state = ConnState.CONNECTED
         self.connector = SimpleNamespace(
             mode=mode,
             params={
@@ -90,6 +91,7 @@ class _FakeConnection:
 
     def close(self):
         self.closed = True
+        self.state = ConnState.CLOSED
 
 
 def _cert_pem(common_name: str):

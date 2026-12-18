@@ -711,9 +711,155 @@ sub_start_sh: |
   SECONDS=0
   lst=-400
   restart_count=0
+  copier_pid=
+
+  stderr_log="$WORKSPACE/server-stderr.log"
+  prepare_server_stderr() {
+    [[ "{~~type~~}" == "server" ]] || return 1
+    if [[ -e "$stderr_log" && ! -f "$stderr_log" ]]; then
+      echo "Cannot capture server stderr: '$stderr_log' is not a regular file." >&2
+      return 1
+    fi
+    (umask 077; : >> "$stderr_log")
+  }
+
+  copy_server_stderr() {
+    trap '' PIPE INT TERM
+    exec python3 -c '
+  import os
+  import queue
+  import sys
+  import threading
+
+  console = queue.Queue(maxsize=16)
+
+  def write_all(fd, data):
+      data = memoryview(data)
+      while data:
+          data = data[os.write(fd, data):]
+
+  def forward():
+      try:
+          for chunk in iter(console.get, None):
+              write_all(1, chunk)
+      except OSError:
+          pass
+
+  def enqueue(chunk):
+      try:
+          console.put_nowait(chunk)
+      except queue.Full:
+          pass
+
+  writer = threading.Thread(target=forward, daemon=True)
+  writer.start()
+  path = sys.argv[1]
+  try:
+      log = os.open(path, os.O_WRONLY | os.O_APPEND)
+  except OSError as error:
+      enqueue(f"Cannot capture server stderr: {error}\n".encode())
+      log = None
+
+  while chunk := os.read(0, 65536):
+      if log is not None:
+          try:
+              write_all(log, chunk)
+          except OSError as error:
+              os.close(log)
+              log = None
+              enqueue(f"Cannot capture server stderr: {error}\n".encode())
+      enqueue(chunk)
+
+  if log is not None:
+      os.close(log)
+  try:
+      console.put(None, timeout=0.5)
+  except queue.Full:
+      pass
+  writer.join(timeout=0.5)
+  ' "$stderr_log" >&2
+  }
 
   start_python() {
-    exec python3 -u -m nvflare.private.fed.app.{~~type~~}.{~~app_name~~} -m "$WORKSPACE" -s fed_{~~type~~}.json --set secure_train=true {~~cln_uid~~} org={~~org_name~~} config_folder={~~config_folder~~}
+    local -a args=(-u -m nvflare.private.fed.app.{~~type~~}.{~~app_name~~} -m "$WORKSPACE" -s fed_{~~type~~}.json --set secure_train=true {~~cln_uid~~} org={~~org_name~~} config_folder={~~config_folder~~})
+    if [[ "$1" == "restore_sigint" ]]; then
+      # Bash can ignore SIGINT in asynchronous commands. Restore it before exec.
+      exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("python3", ["python3", *sys.argv[1:]])' "${args[@]}"
+    fi
+    exec python3 "${args[@]}"
+  }
+
+  open_server_stderr() {
+    prepare_server_stderr || return 1
+    local pipe_dir
+    pipe_dir=$(mktemp -d "$WORKSPACE/.server-stderr.XXXXXXXX") || return 1
+    if ! mkfifo "$pipe_dir/stderr"; then
+      rmdir "$pipe_dir"
+      return 1
+    fi
+    copy_server_stderr < "$pipe_dir/stderr" &
+    copier_pid=$!
+    exec 3> "$pipe_dir/stderr"
+    rm -f "$pipe_dir/stderr"
+    rmdir "$pipe_dir"
+    return 0
+  }
+
+  drain_server_stderr() {
+    if [[ -n "$copier_pid" ]]; then
+      # Job processes can inherit the writer and outlive the server. Give the copier
+      # time to copy pending diagnostics without blocking restart or shutdown.
+      local drain_deadline=$((SECONDS + 3))
+      while kill -0 "$copier_pid" 2>/dev/null; do
+        if ((SECONDS >= drain_deadline)); then
+          # The console pipe may itself be full. Do not write to it here.
+          kill -KILL "$copier_pid" 2>/dev/null || true
+          break
+        fi
+        sleep 0.05
+      done
+      wait "$copier_pid" 2>/dev/null || true
+      copier_pid=
+    fi
+  }
+
+  start_once() {
+    # Keep the shell alive as container PID 1 until the native stderr pipe
+    # has drained. The child retains the original Python exit status.
+    local server_pid server_status pending_signal=
+    forward_signal() {
+      pending_signal=$1
+      [[ -z "$server_pid" ]] || kill -s "$pending_signal" "$server_pid" 2>/dev/null || true
+    }
+    trap 'forward_signal TERM' TERM
+    trap 'forward_signal INT' INT
+    if ! open_server_stderr; then
+      trap - TERM INT
+      start_python
+      return $?
+    fi
+    start_python restore_sigint 2>&3 3>&- &
+    server_pid=$!
+    exec 3>&-
+    if [[ -n "$pending_signal" ]]; then
+      kill -s "$pending_signal" "$server_pid" 2>/dev/null || true
+    fi
+    while true; do
+      pending_signal=
+      wait "$server_pid"
+      server_status=$?
+      [[ -n "$pending_signal" ]] || break
+    done
+    trap '' TERM INT
+    drain_server_stderr
+    return "$server_status"
+  }
+
+  start_supervised_python() {
+    if prepare_server_stderr; then
+      exec 2> >(copy_server_stderr)
+    fi
+    start_python
   }
 
   start_fl() {
@@ -731,8 +877,19 @@ sub_start_sh: |
       exit
     fi
     lst=$SECONDS
-    start_python 2>&1 &
-    pid=$!
+    if [[ "$doForeground" == "true" ]]; then
+      if open_server_stderr 2>&1; then
+        start_python 2>&3 3>&- &
+        pid=$!
+        exec 3>&-
+      else
+        start_python 2>&1 &
+        pid=$!
+      fi
+    else
+      start_supervised_python 2>&1 &
+      pid=$!
+    fi
     printf '%s\n' "$pid" > "$WORKSPACE/pid.fl"
     echo "new pid ${pid}"
   }
@@ -754,6 +911,7 @@ sub_start_sh: |
       done
       kill -KILL "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
+      drain_server_stderr
       rm -f "$WORKSPACE/pid.fl" "$WORKSPACE/shutdown.fl" "$WORKSPACE/restart.fl"
       return
     fi
@@ -771,7 +929,7 @@ sub_start_sh: |
   if [[ "$doOnce" == "true" ]]; then
     echo "Start NVFlare directly"
     rm -f "$WORKSPACE/pid.fl" "$WORKSPACE/shutdown.fl" "$WORKSPACE/restart.fl" 2> /dev/null 1>&2
-    start_python
+    start_once
     exit $?
   fi
 
@@ -783,7 +941,9 @@ sub_start_sh: |
     # terminate its child and return, including while the supervisor is waiting.
     stop_container() {
       trap '' TERM INT
+      exec 3>&-
       stop_fl
+      drain_server_stderr
       rm -f "$WORKSPACE/daemon_pid.fl"
       exit 0
     }
@@ -808,6 +968,7 @@ sub_start_sh: |
     pid=`cat "$WORKSPACE/pid.fl"`
     kill -0 ${pid} 2> /dev/null 1>&2
     if [[ $? -ne 0 ]]; then
+      drain_server_stderr
       if [[ -f "$WORKSPACE/shutdown.fl" ]]; then
         echo "Gracefully shutdown."
         break
@@ -1013,6 +1174,27 @@ cloud_script_header: |
       echo ""
       exit 1
     fi
+  }
+
+  function native_cloud_setup_script() {
+    local runtime_dir kit_dir
+    printf -v runtime_dir '%q' "$1"
+    printf -v kit_dir '%q' "$2"
+    cat <<EOF
+  mkdir -p $runtime_dir &&
+  wget -q -O $runtime_dir/install-uv.sh https://astral.sh/uv/0.13.13/install.sh &&
+  UV_UNMANAGED_INSTALL=$runtime_dir sh $runtime_dir/install-uv.sh &&
+  rm $runtime_dir/install-uv.sh &&
+  UV_PYTHON_INSTALL_DIR=$runtime_dir/python $runtime_dir/uv venv --managed-python --python 3.12 --seed $runtime_dir/venv &&
+  touch $kit_dir/startup/requirements.txt &&
+  $runtime_dir/venv/bin/python -m pip install nvflare -r $kit_dir/startup/requirements.txt &&
+  cat > $runtime_dir/start.sh <<'NVFLARE_START' &&
+  #!/usr/bin/env bash
+  export PATH=$runtime_dir/venv/bin:"\$PATH"
+  exec $kit_dir/startup/start.sh "\$@"
+  NVFLARE_START
+  chmod +x $runtime_dir/start.sh
+  EOF
   }
 
   # parse arguments

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -321,8 +322,14 @@ class TestStaticFileBuilder:
         """The watchdog must record and reap the FL Python process, not a Bash wrapper."""
         sub_start = _load_master_template()["sub_start_sh"]
 
-        assert "exec python3 -u -m nvflare.private.fed.app." in sub_start
-        assert "  start_python 2>&1 &\n  pid=$!\n" in sub_start
+        python_launcher = sub_start.split("start_python() {\n", 1)[1].split("\n}", 1)[0]
+        assert "local -a args=(-u -m nvflare.private.fed.app." in python_launcher
+        assert 'exec python3 "${args[@]}"' in python_launcher
+        assert re.search(r"(?m)^( +)start_python 2>&3 3>&- &\n\1pid=\$!$", sub_start)
+        assert re.search(r"(?m)^( +)start_python 2>&1 &\n\1pid=\$!$", sub_start)
+        assert re.search(r"(?m)^( +)start_supervised_python 2>&1 &\n\1pid=\$!$", sub_start)
+        supervised_launcher = sub_start.split("start_supervised_python() {\n", 1)[1].split("\n}", 1)[0]
+        assert supervised_launcher.endswith("\n  start_python")
         assert 'printf \'%s\\n\' "$pid" > "$WORKSPACE/pid.fl"' in sub_start
         assert "(start_python 2>&1 & echo $! >&3 )" not in sub_start
         assert 'wait "$pid" 2> /dev/null' in sub_start
@@ -382,6 +389,45 @@ class TestStaticFileBuilder:
 
         assert permissions["project_admin"] == "any"
         assert permissions["lead"]["byoc"] == "any"
+
+    def test_master_template_cc_authz_denies_byoc_to_all_roles(self):
+        import yaml
+
+        from nvflare.apis.fl_constant import AdminCommandNames
+        from nvflare.fuel.sec.authz import AuthzContext, Person
+        from nvflare.security.security import FLAuthorizer
+
+        template = _load_master_template()
+        policy = yaml.safe_load(template["cc_authz"])
+        permissions = policy["permissions"]
+
+        assert permissions["project_admin"]["byoc"] == "none"
+        assert permissions["org_admin"]["byoc"] == "none"
+        assert permissions["lead"]["byoc"] == "none"
+
+        authorizer = FLAuthorizer(for_org="site_org", policy_config=policy)
+        for role in ("project_admin", "org_admin", "lead", "member"):
+            authorized, _ = authorizer.authorize(
+                AuthzContext(
+                    user=Person("user", "user_org", role),
+                    submitter=Person("user", "user_org", role),
+                    right="byoc",
+                )
+            )
+            assert not authorized
+
+        project_admin = Person("project_admin", "project_org", "project_admin")
+        for name, right in vars(AdminCommandNames).items():
+            if name.startswith("_") or not isinstance(right, str):
+                continue
+            authorized, error = authorizer.authorize(
+                AuthzContext(
+                    user=project_admin,
+                    submitter=project_admin,
+                    right=right,
+                )
+            )
+            assert authorized, f"project_admin lost the '{right}' right: {error}"
 
     def test_master_template_allows_non_edge_regression_components(self):
         """Pin the specific paths that regressed in 2.8.0rc4 (PR #4701 fallout).
@@ -457,3 +503,24 @@ class TestStaticFileBuilder:
                     "package prefix covering it, to class_allow_list; list the corresponding *_locator "
                     "component instead."
                 )
+
+    @pytest.mark.parametrize(
+        "host_name, host_names, valid",
+        [
+            ("node7.cluster.example.com", ["*.cluster.example.com"], True),
+            ("node7.cluster.example.com", "*.cluster.example.com", True),
+            ("alias.example.com", ["*.cluster.example.com", "alias.example.com"], True),
+            ("server.example.com", ["*.cluster.example.com"], True),  # the default host
+            ("node7.other.example.com", ["*.cluster.example.com"], False),
+            ("a.b.cluster.example.com", ["*.cluster.example.com"], False),
+            ("node7.cluster.example.com", None, False),
+        ],
+    )
+    def test_connect_host_is_validated_against_wildcard_host_names(self, host_name, host_names, valid):
+        err = StaticFileBuilder._validate_host_name_against_listener(
+            host_name=host_name,
+            listener_name="server",
+            listener_default_host="server.example.com",
+            listener_available_host_names=host_names,
+        )
+        assert (err == "") is valid

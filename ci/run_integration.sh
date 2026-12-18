@@ -140,10 +140,14 @@ print("xgboost.federated import succeeded")
 PY
 }
 
-install_dashboard_browser() {
+install_dashboard_test_dependencies() {
     echo "Installing Playwright Chromium for the Dashboard browser tests..."
     "${PYTHON_BIN[@]}" -m pip install "playwright==${PLAYWRIGHT_VERSION}" || return $?
-    "${PYTHON_BIN[@]}" -m playwright install --with-deps chromium
+    "${PYTHON_BIN[@]}" -m playwright install --with-deps chromium || return $?
+    if [[ -n "${JENKINS_URL:-}" ]] && ! command -v zip >/dev/null 2>&1; then
+        # Chromium dependency setup already refreshed the APT index.
+        apt-get install --yes --no-install-recommends --no-remove zip
+    fi
 }
 
 run_flower_runtime_tests() {
@@ -190,7 +194,7 @@ run_pytest_mode() {
     local status
     case $test_mode in
         fast)
-            install_dashboard_browser
+            install_dashboard_test_dependencies
             status=$?
             run_pytest fast || status=$?
             run_flower_runtime_tests || status=$?

@@ -14,13 +14,13 @@ The currently available modes for **job lifetime** are:
 | `external_process` | Cell | Trainer process/group launched by the CJ | Available |
 | `attach` | Cell | Independently started and externally owned trainer | Available |
 
-Execution mode describes how Client API code connects to its executor;
-`execution_lifetime` describes how long compute stays alive. They are separate
-settings, but not every combination is supported. With task lifetime, the
-supported in-process Client API script runs in the **task worker's main thread**,
-not a thread in resident CJ. The worker uses the shared InProcessClientAPI adapter
-and durable file handoff; `external_process` and `attach` task sessions are rejected.
-See [direct task-worker computation](task_worker_lifecycle.md#direct-computation-without-a-nested-trainer).
+Execution mode describes how Client API code connects to its executor.
+`execution_lifetime` describes how long compute stays alive. With task lifetime,
+`in_process` runs the script on the task worker's main thread. In
+`external_process` with `launch_once=False`, the task worker launches a Python
+script or a single-node `torchrun` group. Both task paths stage results on disk.
+Attach and job-long trainer sessions use job lifetime.
+See [Client API task workers](task_worker_lifecycle.md#client-api-task-workers).
 
 Job-mode external-process/Attach sessions currently use the transport paths
 described below. Whether to retain, simplify or remove pass-through, including
@@ -411,10 +411,16 @@ thread from publishing into, or shutting down, a successor job after the DataBus
 its API. A genuinely unbound helper thread retains the compatibility fallback to the current
 process default; ownership-sensitive helper work should pass an explicit `ctx`.
 
-A persistent (`launch_once=True`) script that returns or raises without re-entering
-`receive()`/`is_running()` must call `flare.shutdown()` in a `finally` block. The same applies to a
-per-task script that exits before its result is accepted; otherwise the backend's bounded forced
-reaping remains the safety net.
+In `external_process` mode, launched `CellClientAPI` sessions register a `threading._register_atexit`
+exit hook that shuts down active sessions when the main thread returns, before Python joins
+non-daemon worker threads. A persistent (`launch_once=True`) or per-task external-process script
+that returns or raises without re-entering `receive()`/`is_running()` therefore shuts down cleanly
+without an explicit `flare.shutdown()` in a `finally` block; scripts that call `flare` from worker
+threads must join those threads before the main thread returns. In `attach` mode, a persistent
+(`launch_once=True`) script that returns or raises without re-entering `receive()`/`is_running()`
+must still call `flare.shutdown()` in a `finally` block (and the same applies if an exit hook
+cannot be registered), with the backend's bounded forced reaping as the safety net for launched
+processes.
 
 The trainer also monitors CJ heartbeat/Cell availability. A session failure unblocks Client API
 calls rather than leaving the trainer waiting indefinitely.

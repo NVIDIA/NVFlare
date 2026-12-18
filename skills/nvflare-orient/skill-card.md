@@ -1,5 +1,5 @@
 ## Description: <br>
-Route open-ended NVFLARE advice and only conversion requests whose preliminary source inspection reports unresolved or conflicting ownership; never load this skill merely to inspect a concrete conversion request before selecting its detected framework converter. <br>
+Start here for NVFLARE conversion when the training framework is unknown or conflicting, or for open-ended workflow questions. Use read-only inspection to choose one skill. Go directly to the converter when the training framework is known. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 

@@ -39,6 +39,8 @@ debugging.
      context, or asks about a running FLARE system.
 2. If mode or evidence is ambiguous, ask for the missing mode, job ID, local
    log path, simulation output path, or startup-kit context before diagnosing.
+   Require at least one concrete evidence source. If none is available,
+   report the missing input and stop without assigning a cause.
 3. For simulation mode, inspect local artifacts only. Use
    `nvflare agent inspect source <path> --format json` when a project or job path is
    available, then read bounded local logs and generated job/config artifacts.
@@ -46,12 +48,20 @@ debugging.
    `simulate_job/metrics/` directory for `metrics_summary.json` and
    `round_metrics.jsonl` before falling back to logs for metric evidence.
 4. For POC/production mode, collect bounded job and system evidence through the
-   FLARE CLI, using `--tail`, `--since`, or `--max-bytes` for logs. For
-   terminal jobs with the reported failure signal, use
-   `nvflare job download <job_id> -o <dir> --format json` and read
-   `data.artifacts.global_model`, `data.artifacts.metrics_summary`, and
-   `data.artifacts.round_metrics` when present. This is bounded failure-evidence
-   collection for diagnosis; do not download artifacts for a healthy,
+   FLARE CLI: request logs one site at a time, `--site server` first, with
+   `--tail 200 --max-bytes 1048576`. The caps apply per site and `--site` takes
+   one name, so keep total log text within 1 MiB: subtract the bytes each call
+   returns (`data.sites[*].bytes`), use the remainder for the next site, and stop
+   at zero. For `--site all`, divide the remainder by the total site count,
+   server included. Add `--since` when the failure window is known. Verify bounds
+   before using the output, and report truncation. This is bounded
+   failure-evidence collection for diagnosis.
+   Prefer already downloaded metrics artifacts. `nvflare job download` has
+   no byte cap and can retrieve the whole result, so run it only when the
+   user explicitly requested that full download and designated a destination.
+   Otherwise report remote artifact collection as unavailable and request the
+   named metrics files or a bounded log excerpt; continue with available evidence.
+   Use download JSON artifact paths when present; do not download artifacts for a healthy,
    successfully completed job.
 5. Match evidence against the packaged failure-pattern catalog before
    interpreting raw logs.
@@ -73,10 +83,12 @@ debugging.
   independent evidence before assigning a root cause.
 - Must distinguish simulation from POC/production before choosing evidence
   commands.
-- Must use simulation server metrics artifacts when present and production
-  `nvflare job download` artifacts when available, instead of inventing metric
-  or model paths.
+- Must use available simulation server metrics and production download JSON
+  artifact paths instead of inventing paths. Apply the reference's artifact
+  read limits; report model presence without loading its tensor contents.
 - Must keep log evidence bounded and report truncation or missing site logs.
+  A time filter alone is not a size bound. If output cannot be bounded, mark
+  the source partial or unavailable and request a bounded excerpt.
 - Must avoid confident root-cause claims when required site evidence is missing.
 - Must select `recovery_category` by copying the category from the matched
   failure-pattern catalog row exactly. Do not infer or override the category

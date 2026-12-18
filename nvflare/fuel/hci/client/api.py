@@ -14,11 +14,11 @@
 
 from __future__ import annotations
 
-import os
-import shutil
+import tempfile
 import threading
 import time
 import traceback
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
@@ -33,6 +33,7 @@ from nvflare.apis.fl_constant import (
     ReturnCode,
 )
 from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.fl_exception import FLCommunicationError
 from nvflare.apis.job_def import DEFAULT_STUDY
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.signal import Signal
@@ -144,7 +145,11 @@ class _ServerReplyJsonProcessor(object):
         """
         api = self.ctx.get_api()
         if api._debug:
-            api.debug("Server Reply: {}".format(sanitize_cli_output(resp)))
+            debug_response = sanitize_cli_output(resp)
+            meta = debug_response.get(ProtoKey.META) if isinstance(debug_response, dict) else None
+            if isinstance(meta, dict) and MetaKey.FILES in meta:
+                meta[MetaKey.FILES] = "<download list omitted>"
+            api.debug("Server Reply: {}".format(debug_response))
 
         ctx = self.ctx
 
@@ -212,8 +217,11 @@ class _LoginReplyProcessor(ReplyProcessor):
 class _CmdListReplyProcessor(ReplyProcessor):
     """Reply processor to register available commands after getting back a table of commands from the server."""
 
+    def __init__(self, command_register: CommandRegister):
+        self.command_register = command_register
+        self.received = False
+
     def process_table(self, ctx: CommandContext, table: Table):
-        api = ctx.get_api()
         for i in range(len(table.rows)):
             if i == 0:
                 # this is header
@@ -238,7 +246,7 @@ class _CmdListReplyProcessor(ReplyProcessor):
             # if confirm == 'auth' and not client.require_login:
             # the user is not authenticated - skip this command
             # continue
-            api.server_cmd_reg.add_command(
+            self.command_register.add_command(
                 scope_name=scope,
                 cmd_name=cmd_name,
                 desc=desc,
@@ -251,7 +259,7 @@ class _CmdListReplyProcessor(ReplyProcessor):
                 map_client_cmd=True,
             )
 
-        api.server_cmd_received = True
+        self.received = True
 
 
 class _AdminCellReconnectMonitor(EndpointMonitor):
@@ -314,6 +322,13 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.logger = get_obj_logger(self)
         self.conn_sec = admin_config.get(AdminConfigKey.CONNECTION_SECURITY)
+        self._driver_options = {}
+        for config_key, driver_key in (
+            (AdminConfigKey.TLS_VERIFY_HOSTNAME, DriverParams.TLS_VERIFY_HOSTNAME),
+            (AdminConfigKey.GRPC_OPTIONS, DriverParams.GRPC_OPTIONS),
+        ):
+            if config_key in admin_config:
+                self._driver_options[driver_key.value] = admin_config[config_key]
         self.project_name = admin_config.get(AdminConfigKey.PROJECT_NAME)
         self.server_identity = admin_config.get(AdminConfigKey.SERVER_IDENTITY, "server")
         self.scheme = admin_config.get(AdminConfigKey.CONNECTION_SCHEME, "grpc")
@@ -372,7 +387,6 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         self.server_cmd_reg = CommandRegister(app_ctx=self)
         self.client_cmd_reg = CommandRegister(app_ctx=self)
-        self.server_cmd_received = False
 
         self.all_cmds = []
         self.cmd_modules = cmd_modules
@@ -420,6 +434,9 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         renewing = self.admin_cert_files is not None
         if renewing:
+            if self.cell and self.token:
+                with suppress(Exception):
+                    self.server_execute(InternalCommands.LOGOUT)
             self._reset_cell()
             self.closed = False
             self.shutdown_asked = False
@@ -489,6 +506,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
     def _connect_cell(self, timeout):
         my_fqcn = new_admin_client_name()
         credentials = {
+            **self._driver_options,
             DriverParams.CA_CERT.value: self.ca_cert,
             DriverParams.CLIENT_CERT.value: self.client_cert,
             DriverParams.CLIENT_KEY.value: self.client_key,
@@ -504,7 +522,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
 
         flare_decomposers.register()
 
-        self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=} {credentials=}")
+        self.debug(f"Creating cell: {my_fqcn=} {root_url=} {secure_conn=}")
 
         self.cell = Cell(
             fqcn=my_fqcn,
@@ -592,27 +610,25 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             return return_message
 
     def download_file(self, source_fqcn: str, ref_id: str, file_name: str):
-        err, file_path = downloader.download_file(
-            cell=self.cell,
-            ref_id=ref_id,
-            from_fqcn=source_fqcn,
-            per_request_timeout=self.file_download_progress_timeout,
-            abort_signal=self.session_abort_signal,
-        )
-        if err:
-            if file_path:
-                try:
-                    Path(file_path).unlink(missing_ok=True)
-                except OSError as ex:
-                    self.logger.error(f"failed to remove partial download: {secure_format_exception(ex)}")
-            self._print_hci(f"failed to receive file {file_name}: {err}")
-            return None
+        destination = Path(file_name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".nvflare-download-", dir=destination.parent) as staging:
+            err, file_path = downloader.download_file(
+                cell=self.cell,
+                ref_id=ref_id,
+                from_fqcn=source_fqcn,
+                per_request_timeout=self.file_download_progress_timeout,
+                location=staging,
+                abort_signal=self.session_abort_signal,
+            )
+            if err:
+                self._print_hci(f"failed to receive file {file_name}: {err}")
+                return None
 
-        file_stats = os.stat(file_path)
-        num_bytes_received = file_stats.st_size
-        Path(os.path.dirname(file_name)).mkdir(parents=True, exist_ok=True)
-        shutil.move(file_path, file_name)
-        return num_bytes_received
+            received = Path(file_path)
+            size = received.stat().st_size
+            received.replace(destination)
+            return size
 
     def get_cell(self):
         return self.cell
@@ -678,7 +694,12 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             resp = self._user_login()
 
             status = resp.get(ResultKey.STATUS)
-            if status in [APIStatus.SUCCESS, APIStatus.ERROR_AUTHENTICATION, APIStatus.ERROR_CERT]:
+            if status in (
+                APIStatus.SUCCESS,
+                APIStatus.ERROR_AUTHENTICATION,
+                APIStatus.ERROR_CERT,
+                APIStatus.ERROR_INACTIVE_SESSION,
+            ):
                 if status == APIStatus.SUCCESS:
                     self.fire_session_event(EventType.LOGIN_SUCCESS)
                 else:
@@ -698,6 +719,8 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             self.fire_session_event(EventType.BEFORE_LOGIN)
             result = self._try_login()
             self.debug(f"login status: {result.get(ResultKey.STATUS)}")
+        except FLCommunicationError as e:
+            result = {ResultKey.STATUS: APIStatus.ERROR_SERVER_CONNECTION, ResultKey.DETAILS: str(e)}
         except Exception as e:
             result = {
                 ResultKey.STATUS: APIStatus.ERROR_RUNTIME,
@@ -750,17 +773,16 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         if self.cell:
             self.cell.stop()
 
-    def _get_command_list_from_server(self) -> bool:
-        self.server_cmd_received = False
-        self.server_execute(InternalCommands.GET_CMD_LIST, _CmdListReplyProcessor())
-        self.server_cmd_reg.finalize(self.register_command)
-        if not self.server_cmd_received:
-            return False
-        return True
+    def _get_command_list_from_server(self) -> Optional[CommandRegister]:
+        command_register = CommandRegister(app_ctx=self)
+        processor = _CmdListReplyProcessor(command_register)
+        self.server_execute(InternalCommands.GET_CMD_LIST, processor)
+        return command_register if processor.received else None
 
     def _after_login(self) -> dict:
-        result = self._get_command_list_from_server()
-        if not result:
+        # Preserve command lookup for retries until a new table is ready.
+        server_cmd_reg = self._get_command_list_from_server()
+        if not server_cmd_reg:
             return {
                 ResultKey.STATUS: APIStatus.ERROR_RUNTIME,
                 ResultKey.DETAILS: "Can't fetch command list from server.",
@@ -769,17 +791,21 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         # prepare client modules
         # we may have additional dynamically created cmd modules based on server commands
         extra_module_specs = []
-        if self.server_cmd_reg.mapped_cmds:
-            for c in self.server_cmd_reg.mapped_cmds:
+        if server_cmd_reg.mapped_cmds:
+            for c in server_cmd_reg.mapped_cmds:
                 for m in self.cmd_modules:
                     new_module_spec = m.generate_module_spec(c)
                     if new_module_spec is not None:
                         extra_module_specs.append(new_module_spec)
 
+        self.client_cmd_reg = CommandRegister(app_ctx=self)
+        self.all_cmds.clear()
+        server_cmd_reg.finalize(self.register_command)
         self._load_client_cmds_from_modules(self.cmd_modules)
         if extra_module_specs:
             self._load_client_cmds_from_module_specs(extra_module_specs)
         self.client_cmd_reg.finalize(self.register_command)
+        self.server_cmd_reg = server_cmd_reg
         self.server_sess_active = True
         return {ResultKey.STATUS: APIStatus.SUCCESS, ResultKey.DETAILS: "Login success"}
 
@@ -815,6 +841,15 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
             self._reset_cell()
         if not self.cell:
             self.connect()
+        result = self._login_on_cell()
+        if result.get(ResultKey.STATUS) == APIStatus.ERROR_INACTIVE_SESSION:
+            # An explicit login can recover from a restart that discarded our registration.
+            self._reset_cell()
+            self.connect()
+            result = self._login_on_cell()
+        return result
+
+    def _login_on_cell(self):
         command = f"{InternalCommands.CERT_LOGIN} {self.user_name}"
         id_asserter = IdentityAsserter(private_key_file=self.client_key, cert_file=self.client_cert)
         cn_signature = id_asserter.sign_common_name(nonce="")
@@ -827,7 +862,9 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         }
 
         self.login_result = None
-        self.server_execute(command, _LoginReplyProcessor(), headers=headers)
+        result = self.server_execute(command, _LoginReplyProcessor(), headers=headers)
+        if result and result.get(ResultKey.STATUS) == APIStatus.ERROR_INACTIVE_SESSION:
+            return result
         if self.login_result is None:
             return {
                 ResultKey.STATUS: APIStatus.ERROR_RUNTIME,
@@ -896,6 +933,13 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
                 request=request,
                 timeout=timeout,
             )
+            if (
+                isinstance(cell_reply, CellMessage)
+                and cell_reply.get_header(MessageHeaderKey.RETURN_CODE) == CellReturnCode.INVALID_SESSION
+            ):
+                self.server_sess_active = False
+                process_json_func(make_error(ReplyKeyword.SESSION_INACTIVE))
+                return
             reply = cell_reply.payload
 
         if reply:
@@ -912,7 +956,9 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         Args:
             cmd_ctx: The command to execute.
         """
-        self.debug(f"sending command '{cmd_ctx.get_command()}'")
+        # Custom requesters can use arguments such as opaque download grants locally.
+        diagnostic = cmd_ctx.get_command_name() if cmd_ctx.get_requester() else cmd_ctx.get_command()
+        self.debug(f"sending command '{diagnostic}'")
 
         json_processor = _ServerReplyJsonProcessor(cmd_ctx)
         process_json_func = json_processor.process_server_reply
@@ -1026,6 +1072,11 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
                 fl_ctx=fl_ctx,
                 targets=[FQCN.ROOT_SERVER],  # to server
             )
+            if rc == CellReturnCode.INVALID_SESSION:
+                self.server_sess_active = False
+                error = Connection()
+                error.append_error(ReplyKeyword.SESSION_INACTIVE)
+                return error.close()
             if rc != ReturnCode.OK:
                 self.logger.error(f"failed to stream file to server: {rc}")
                 return None
@@ -1096,9 +1147,11 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
         if self.in_logout and command != InternalCommands.LOGOUT:
             return {ResultKey.STATUS: APIStatus.SUCCESS, ResultKey.DETAILS: "session is logging out"}
 
-        recovery_error = self._recover_cell_session()
-        if recovery_error:
-            return recovery_error
+        # Logout during certificate renewal belongs to the existing Cell.
+        if command != InternalCommands.LOGOUT:
+            recovery_error = self._recover_cell_session()
+            if recovery_error:
+                return recovery_error
 
         args = split_to_args(command)
         if cmd_ctx:
@@ -1152,7 +1205,7 @@ class AdminAPI(AdminAPISpec, StreamableEngine):
                 if t == ProtoKey.STRING or t == ProtoKey.ERROR:
                     reply_data_list.append(d[ProtoKey.DATA])
         reply_data_full_response = "\n".join(reply_data_list)
-        if ReplyKeyword.SESSION_INACTIVE in reply_data_full_response:
+        if ReplyKeyword.SESSION_INACTIVE in reply_data_list:
             return APIStatus.ERROR_INACTIVE_SESSION
         if ReplyKeyword.WRONG_SERVER in reply_data_full_response:
             return APIStatus.ERROR_SERVER_CONNECTION

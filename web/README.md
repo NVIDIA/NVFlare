@@ -23,6 +23,25 @@ npm run preview
 npm run build
 ```
 
+## Search indexing
+
+Production builds generate `sitemap-index.xml` and `sitemap-0.xml` with
+`@astrojs/sitemap`. The shared HTML layout advertises the index. Both the sitemap
+and page canonicals use the configured deployment base: `/NVFlare/` for `main`
+and `/NVFlare/version/<branch>/` for release branches.
+
+After deployment, confirm the sitemap and its listed pages return HTTP 200, then
+submit [the main website sitemap](https://nvidia.github.io/NVFlare/sitemap-index.xml)
+in the website's Google Search Console property under **Sitemaps**. Submission is
+a dashboard action; merging this change does not submit it automatically.
+
+Read the Docs already publishes [its own sitemap](https://nvflare.readthedocs.io/sitemap.xml).
+Submit it separately in the documentation property's Search Console. Sphinx uses
+`READTHEDOCS_CANONICAL_URL` for each build's canonical host, language, and version;
+local builds without that variable omit the canonical link. Use URL Inspection
+after deployment to compare the declared and Google-selected canonical URLs of
+the homepage, federated-learning introduction, and quickstart.
+
 ## Project Structure
 
 ```

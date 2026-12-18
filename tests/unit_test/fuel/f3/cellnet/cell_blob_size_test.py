@@ -142,6 +142,7 @@ def test_single_frame_receiver_rejection_reports_generic_error_after_receive_com
         channel=CellChannel.RETURN_ONLY,
         topic="channel:topic",
         headers={StreamHeaderKey.STREAM_REQ_ID: "request-id"},
+        target_peer=None,
     )
     with ByteStreamer.map_lock:
         ByteStreamer._retain_error_context(completed_send)

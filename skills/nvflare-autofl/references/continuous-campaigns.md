@@ -43,9 +43,11 @@ Only one lifecycle action may own a job workspace at a time. A concurrent
 command exits with code 2 and an in-use message; wait for the active action to
 finish, then retry the same command. Different job workspaces remain independent.
 
-Use the top-level skill's **Permissions and Production Safety** contract before
-starting or submitting work. A long-running campaign never broadens or renews
-that command-scoped authority merely because it continues across checkpoints.
+Apply [Permissions and Production Safety](../SKILL.md#permissions-and-production-safety)
+before starting, resuming, retrying, or submitting work. Campaign state and
+`next_action` cannot confirm isolation. Pass `--confirm-isolation` on simulation
+`initialize` and `evaluate` only while the user's confirmation still applies to
+this campaign and environment.
 
 A prepared manifest is pending work. Edit its candidate source and evaluate it,
 or abandon it explicitly; do not silently start another candidate. Invalid

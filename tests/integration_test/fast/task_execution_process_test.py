@@ -53,6 +53,33 @@ from tests.timing_utils import PROCESS_STARTUP_TIMEOUT, WAIT_TIMEOUT, ThreadGrou
 native_task = _native_task
 
 
+def test_direct_python_task_preserves_diff_metadata_and_arguments(native_task):
+    from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+
+    _, custom, context, policy = native_task
+    adapter, data = _adapter(
+        custom,
+        context,
+        policy,
+        execution_mode="external_process",
+        task_script_path=None,
+        command=[sys.executable, "-u", "custom/train.py", "--label", "two words", "${secret:TASK_TEST_SECRET}"],
+        launch_once=False,
+        params_transfer_type="DIFF",
+    )
+    try:
+        result = adapter.execute("train", data, context, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        assert result.get_header(AppConstants.CURRENT_ROUND) == 3
+        np.testing.assert_array_equal(from_shareable(result).data["w"], [1, 1])
+        metrics = FLModelUtils.from_shareable(result).metrics
+        assert metrics["argv"] == ["--label", "two words", "local-placeholder"]
+        assert (metrics["site"], metrics["job"]) == ("site-1", "job-1")
+        assert context.get_engine().fire_event.call_count == 2
+    finally:
+        adapter.handle_event(EventType.END_RUN, context)
+
+
 def test_parent_owned_result_and_checkpoint_survive_unconfirmed_cleanup(native_task, monkeypatch, caplog):
     from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 
@@ -969,6 +996,54 @@ def test_task_tensor_result_upload_preserves_local_consumers_and_worker_independ
         try:
             assert torch.equal(load(sender.produce_item(0))["wire-id"], expected)
             assert torch.equal(load(sender.produce_item(0))["wire-id"], expected)
+        finally:
+            sender.release()
+    finally:
+        adapter.handle_event(EventType.END_RUN, context)
+
+
+def test_lazy_worker_inputs_can_round_trip_through_disk_backed_result_upload(native_task):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load
+
+    from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
+    from nvflare.app_opt.pt.tensor_file_ref import _TensorFileRef
+
+    _, custom, context, policy = native_task
+    register_framework_decomposers("pytorch", "pytorch")
+    script = """
+import nvflare.client as flare
+
+flare.init()
+model = flare.receive()
+weight = model.params["w"]
+scale = model.meta["scale"].materialize()
+flare.send(flare.FLModel(params={"w": weight, "updated": weight.materialize() + scale}))
+"""
+    adapter, _ = _adapter(
+        custom,
+        context,
+        policy,
+        script=script,
+        enable_task_input_disk_offload=True,
+        enable_task_result_disk_offload=True,
+        params_exchange_format="pytorch",
+        server_expected_format="pytorch",
+    )
+    tensor = torch.arange(5.0)
+    data = DXO(DataKind.WEIGHTS, {"w": tensor}, meta={"scale": torch.ones(1)}).to_shareable()
+    data.set_header(AppConstants.CURRENT_ROUND, 0)
+    try:
+        result = adapter.execute("train", data, context, Signal())
+        output = from_shareable(result).data
+        assert all(isinstance(output[name], _TensorFileRef) for name in ("w", "updated"))
+        sender = TensorDownloadable(output, 1024)
+        try:
+            context.set_prop(FLContextKey.TASK_RESULT, result, private=True, sticky=False)
+            context.set_prop(FLContextKey.TASK_RESULT_RECEIPT, TaskResultReceipt.RECEIVED, private=True, sticky=False)
+            adapter.handle_event(EventType.AFTER_SEND_TASK_RESULT, context)
+            assert torch.equal(load(sender.produce_item(sender.keys.index("w")))["w"], tensor)
+            assert torch.equal(load(sender.produce_item(sender.keys.index("updated")))["updated"], tensor + 1)
         finally:
             sender.release()
     finally:

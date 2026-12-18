@@ -12,10 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from types import SimpleNamespace
+
 import pytest
 
+from nvflare.dashboard.application import blob
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE
 from nvflare.dashboard.application.models import Project, db
+from nvflare.dashboard.application.store import Store
+from tests.dashboard_test_utils import KIT_PIN
+
+SERVER_KIT_URL = FLARE_DASHBOARD_NAMESPACE + "/api/v1/servers/1/blob"
 
 
 class TestProject:
@@ -61,6 +68,39 @@ class TestProject:
         assert response.status_code == 200
         assert response.json["project"]
         assert "cc_mode" not in response.json["project"]
+
+    @pytest.mark.parametrize(
+        "body", [{}, [], {"pin": 1234}, {"pin": "a" * 31}, {"pin": "a" * 129}, {"pin": KIT_PIN + "\n"}]
+    )
+    def test_server_kit_rejects_invalid_pin(self, client, auth_header, body):
+        response = client.post(SERVER_KIT_URL, headers=auth_header, json=body)
+        assert response.status_code == 400
+        assert "pin" in response.json["errors"]
+        assert "Content-Disposition" not in response.headers
+
+    @pytest.mark.parametrize("has_result_dir", [False, True])
+    def test_server_download_fails_when_provisioning_produces_no_kit(
+        self, app, client, auth_header, monkeypatch, tmp_path, has_result_dir
+    ):
+        result_dir = str(tmp_path) if has_result_dir else None
+        context = SimpleNamespace(get_result_location=lambda: result_dir)
+        provisioner = SimpleNamespace(provision=lambda *_args, **_kwargs: context)
+        monkeypatch.setattr(blob, "_get_provisioner", lambda *_args: provisioner)
+
+        with app.app_context():
+            project = Project.query.first()
+            original = {column.name: getattr(project, column.name) for column in Project.__table__.columns}
+        try:
+            with app.app_context():
+                Store.set_project({"short_name": "missing_kit", "server1": "localhost", "frozen": True})
+            with pytest.raises(RuntimeError, match="Provisioning did not create the startup kit directory"):
+                client.post(SERVER_KIT_URL, headers=auth_header, json={"pin": KIT_PIN})
+        finally:
+            with app.app_context():
+                project = Project.query.first()
+                for name, value in original.items():
+                    setattr(project, name, value)
+                db.session.commit()
 
     @pytest.mark.parametrize("legacy_cc_mode", [False, True])
     def test_patch_project_ignores_legacy_cc_mode(self, app, client, auth_header, legacy_cc_mode):

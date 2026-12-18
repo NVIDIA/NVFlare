@@ -25,7 +25,6 @@ import subprocess
 import sys
 import threading
 import time
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import psutil
@@ -682,7 +681,7 @@ def test_connection_limit_rejects_excess_and_recovers(server_factory):
             sock.close()
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Observes Linux /proc wait channel for the pre-exec launch fence")
+@pytest.mark.skipif(os.name != "posix", reason="Flower integration requires POSIX process groups")
 def test_guard_retains_launch_before_owner_marker_is_installed(tmp_path):
     with (tmp_path / "job.log").open("w+") as log, OwnedProcesses(grace=2) as owner:
         job = owner.start(
@@ -705,13 +704,15 @@ def test_guard_retains_launch_before_owner_marker_is_installed(tmp_path):
         os.killpg(job.pid, signal.SIGKILL)
         job.wait(timeout=10)
 
-        # Observe the guard blocked on the launch pipe after job EOF. This
-        # establishes the startup race without a scheduling sleep before resume.
+        # Wait until the guard starts reading the launch fence after job EOF.
+        # The stopped target still holds the write end until it can exec.
+        launch_fence_waiting = tmp_path / "launch-fence-waiting"
+
         def waiting_for_launch():
             assert process_running(guard), "guard exited before launch ownership was established"
-            return "pipe_read" in Path(f"/proc/{guard.pid}/wchan").read_text()
+            return launch_fence_waiting.exists()
 
-        wait_for(waiting_for_launch, timeout=15)
+        wait_for(waiting_for_launch, timeout=15, message="guard did not start reading the launch fence")
         target.send_signal(signal.SIGCONT)
         wait_for(lambda: not process_running(target) and not process_running(guard), timeout=15)
 

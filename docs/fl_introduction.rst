@@ -10,6 +10,15 @@ What is Federated Learning?
 Federated Learning is a distributed learning paradigm where training occurs across multiple clients, each with their own local datasets.
 This enables the creation of common robust models without sharing sensitive local data, helping solve issues of data privacy and security.
 
+Try Federated Learning in Python
+================================
+
+NVIDIA FLARE is an open-source Python SDK for federated learning with frameworks
+such as PyTorch, TensorFlow, and XGBoost. Start with the
+:doc:`federated learning in Python quickstart <quickstart>` to train a PyTorch
+model with two simulated clients on your computer. The example runs on CPU with
+synthetic data and walks through the model updates, aggregation, and results.
+
 How does Federated Learning Work?
 =================================
 The federated learning (FL) server orchestrates the collaboration of multiple clients by first sending an initial model to the FL clients.

@@ -117,6 +117,10 @@ def is_mtls_connection(params: dict) -> bool:
     return conn_security == ConnectionSecurity.MTLS
 
 
+def is_passive_mtls_connection(connection) -> bool:
+    return connection.connector.mode == Mode.PASSIVE and is_mtls_connection(connection.connector.params)
+
+
 def is_mtls_config(credentials: dict, secure: bool) -> bool:
     if not secure:
         return False

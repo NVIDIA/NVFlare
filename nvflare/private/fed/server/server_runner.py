@@ -28,7 +28,7 @@ from nvflare.apis.utils.fl_context_utils import add_job_audit_event
 from nvflare.apis.utils.reliable_message import ReliableMessage
 from nvflare.apis.utils.task_utils import apply_filters
 from nvflare.fuel.f3.streaming.download_service import DownloadService
-from nvflare.fuel.sec import task_audit
+from nvflare.fuel.sec import evaluation_audit, task_audit
 from nvflare.fuel.utils.fobs.decomposers.via_downloader import contains_lazy_download_ref
 from nvflare.fuel.utils.job_utils import build_client_hierarchy
 from nvflare.private.defs import SpecialTaskName, TaskConstant
@@ -167,7 +167,8 @@ class ServerRunner(TBI):
 
                 stage = "control"
                 with self.engine.new_context() as fl_ctx:
-                    wf.controller.control_flow(self.abort_signal, fl_ctx)
+                    with task_audit.use_context(audit_context), evaluation_audit.use_context("output", audit_context):
+                        wf.controller.control_flow(self.abort_signal, fl_ctx)
                     task_audit.record("workflow.control.returned", context=audit_context)
                     if self.abort_signal.triggered:
                         task_audit.record(
@@ -631,6 +632,7 @@ class ServerRunner(TBI):
             return
         if not communicator.claim_submission(client, task_name, task_id, result, fl_ctx):
             return
+        approved_result_context = task_audit.current_context()
 
         rc = result.get_return_code(default=ReturnCode.OK)
         if rc in self.ABORT_RETURN_CODES:
@@ -718,9 +720,10 @@ class ServerRunner(TBI):
                 self.fire_event(EventType.BEFORE_PROCESS_SUBMISSION, fl_ctx)
 
                 handling_stage = "communicator"
-                communicator.process_submission(
-                    client=client, task_name=task_name, task_id=task_id, result=result, fl_ctx=fl_ctx
-                )
+                with evaluation_audit.use_context("result", approved_result_context):
+                    communicator.process_submission(
+                        client=client, task_name=task_name, task_id=task_id, result=result, fl_ctx=fl_ctx
+                    )
                 task_audit.record("task.result.handling_returned")
                 handling_stage = "after_communicator"
                 self.log_info(

@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
 
 from nvflare.fuel.sec.cert_uri import CA_URI_KIND, JOB_CA_URI_VALUE, cert_uri_values
-from nvflare.lighter.constants import CtxKey, ParticipantType, ProvFileName
+from nvflare.lighter.constants import CtxKey, ParticipantType, PropKey, ProvFileName
 from nvflare.lighter.entity import Participant, Project
 from nvflare.lighter.impl.cert import CertBuilder
 from nvflare.lighter.impl.workspace import WorkspaceBuilder
@@ -307,3 +307,112 @@ def test_expired_job_ca_regenerated_on_reprovision(tmp_path):
     new_cert = load_crt(str(_kit_dir(workspace, "server1") / ProvFileName.JOB_CA_CERT))
     assert new_cert.serial_number != expired_cert.serial_number
     assert new_cert.not_valid_after_utc > now
+
+
+def _cert_state_file(workspace):
+    return workspace / "test-project" / "state" / "cert.json"
+
+
+@pytest.fixture
+def default_umask():
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+def test_certificate_state_is_created_owner_only(tmp_path, default_umask):
+    workspace = tmp_path / "workspace"
+
+    ctx = _provision(workspace, CertBuilder())
+
+    assert not ctx.get(CtxKey.BUILD_ERROR)
+    assert stat.S_IMODE(os.stat(_cert_state_file(workspace)).st_mode) == 0o600
+
+
+def test_reprovision_makes_legacy_certificate_state_owner_only(tmp_path, default_umask):
+    workspace = tmp_path / "workspace"
+    _provision(workspace, CertBuilder())
+    state_file = _cert_state_file(workspace)
+    os.chmod(state_file, 0o644)
+    saved_root_key = json.loads(state_file.read_text())[CtxKey.ROOT_PRI_KEY]
+
+    ctx = _provision(workspace, CertBuilder())
+
+    assert not ctx.get(CtxKey.BUILD_ERROR)
+    assert stat.S_IMODE(os.stat(state_file).st_mode) == 0o600
+    assert json.loads(state_file.read_text())[CtxKey.ROOT_PRI_KEY] == saved_root_key
+    assert not os.path.exists(f"{state_file}.tmp")
+
+
+def test_provisioned_certificates_carry_wildcard_host_names(tmp_path):
+    project = Project(
+        name="test-project",
+        description="wildcard host names",
+        participants=[
+            Participant(
+                type=ParticipantType.SERVER,
+                name="server1",
+                org="test_org",
+                props={"host_names": ["*.fl.example.com", "10.1.2.3"]},
+            ),
+            Participant(
+                type=ParticipantType.CLIENT,
+                name="site-1",
+                org="test_org",
+                props={
+                    "listening_host": {
+                        "default_host": "node1.cluster.example.com",
+                        "host_names": ["*.cluster.example.com"],
+                        "port": 8102,
+                    }
+                },
+            ),
+        ],
+    )
+
+    Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()]).provision(project)
+
+    def dns_names(cert):
+        return cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value.get_values_for_type(
+            x509.DNSName
+        )
+
+    assert dns_names(_server_cert(tmp_path)) == ["server1", "*.fl.example.com"]
+    listener_cert = load_crt(str(_kit_dir(tmp_path, "site-1") / "server.crt"))
+    assert dns_names(listener_cert) == ["node1.cluster.example.com", "*.cluster.example.com"]
+
+
+@pytest.mark.parametrize("legacy_no_san", [False, True])
+def test_reprovision_refreshes_changed_server_names_under_existing_ca(tmp_path, legacy_no_san):
+    project = _make_project()
+    provisioner = Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()])
+    assert not provisioner.provision(project).get(CtxKey.BUILD_ERROR)
+    old_cert = _server_cert(tmp_path)
+    root_pem = (_kit_dir(tmp_path, "server1") / "rootCA.pem").read_bytes()
+
+    server = project.get_server()
+    if legacy_no_san:
+        state_file = _cert_state_file(tmp_path)
+        state = json.loads(state_file.read_text())
+        root_key = load_private_key(state[CtxKey.ROOT_PRI_KEY])
+        legacy_cert = (
+            x509.CertificateBuilder()
+            .subject_name(old_cert.subject)
+            .issuer_name(old_cert.issuer)
+            .public_key(old_cert.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(old_cert.not_valid_before_utc)
+            .not_valid_after(old_cert.not_valid_after_utc)
+            .sign(root_key, hashes.SHA256())
+        )
+        state[server.subject]["cert"] = serialize_cert(legacy_cert).decode("ascii")
+        state_file.write_text(json.dumps(state))
+    server.set_prop(PropKey.HOST_NAMES, ["*.cluster.example.com"])
+    provisioner = Provisioner(str(tmp_path), [WorkspaceBuilder(), CertBuilder()])
+    assert not provisioner.provision(project).get(CtxKey.BUILD_ERROR)
+    reprovisioned_kit = tmp_path / "test-project" / "prod_01" / "server1" / "startup"
+    new_cert = load_crt(str(reprovisioned_kit / "server.crt"))
+    names = new_cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert names.get_values_for_type(x509.DNSName) == ["server1", "*.cluster.example.com"]
+    assert new_cert.public_key() == old_cert.public_key()
+    assert (reprovisioned_kit / "rootCA.pem").read_bytes() == root_pem

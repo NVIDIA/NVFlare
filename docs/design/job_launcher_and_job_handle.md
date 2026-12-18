@@ -51,6 +51,7 @@ Abstract base class representing a running job (`class JobHandleSpec(ABC)`).
 | `terminate()` | `() -> None` | Stop the job immediately. |
 | `poll()` | `() -> JobReturnCode` | Non-blocking query for current return code. Returns `UNKNOWN` while running. |
 | `wait()` | `() -> None` | Block until the job finishes. |
+| `last_observation_is_live()` | `() -> bool` | Optional, I/O-free diagnostic hint from the latest backend observation. Defaults to `False`; never authorizes completion or resource release. |
 
 ### 2.2 JobLauncherSpec
 
@@ -377,10 +378,10 @@ JobLauncherSpec (FLComponent, ABC)
 
 | Method | Implementation |
 |--------|---------------|
-| `terminate()` | `delete_namespaced_pod(grace_period_seconds=0)`. Always sets `terminal_state = TERMINATED` regardless of outcome. |
-| `poll()` | Returns `terminal_state` if set; otherwise calls `_query_state()` mapped through `JOB_RETURN_CODE_MAPPING`. |
-| `wait()` | Loops `_query_state()`; sets `terminal_state` when `SUCCEEDED` or `TERMINATED`; sleeps 1s. No timeout. |
-| `_query_phase()` | Calls `read_namespaced_pod`. On 404: sets `terminal_state = TERMINATED`. Returns `PodPhase.UNKNOWN` on any error. |
+| `terminate()` | Closes task admission and requests graceful Pod deletion with the captured UID precondition. Retains ownership on uncertainty. |
+| `poll()` | Observes the exact Pod UID and reconciles its finalizer and credential Secret. Returns `UNKNOWN` until cleanup completes, preserving the application result. |
+| `wait()` | Polls with a 60-second uncertainty/cancellation budget and remaining-budget API timeouts. Healthy live observations renew the ordinary-execution window. Timeout retains the handle for retry. |
+| `_query_phase()` | Uses identity-checked Pod observations. A missing protected UID after externally removed finalizer permits operator release without physical shutdown proof or automatic restart. Unverified protection remains pending. |
 | `enter_states()` | Polls every 1s. Exits on: (1) stuck-in-pending → delete pod and preserve `EXCEPTION` return code, (2) terminal pod phase → set `terminal_state`, (3) wall-clock timeout → delete pod and preserve `EXCEPTION` return code. Returns `True` on state reached, `False` otherwise. |
 
 Pod phase mapping:

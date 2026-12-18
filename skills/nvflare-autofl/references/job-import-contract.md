@@ -1,12 +1,11 @@
 # Job Import Contract
 
-The importer parses `job.py` without executing it. When the job selects its
-training recipe through CLI control flow, pass the same fixed selector to the
-runner through `--base-args`, for example:
-
-```bash
-python "$RUNNER" initialize ./job.py --base-args "--mode training" [other options]
-```
+The importer parses `job.py` without executing it. Auto-FL initialization can
+then run the baseline. Follow the [campaign instructions](../SKILL.md#instructions)
+and complete [simulation isolation and command approval](../SKILL.md#permissions-and-production-safety).
+If the existing job selects FedAvg with `--recipe fedavg`, append
+`--base-args "--recipe fedavg"` to the runner's `initialize` command.
+Use only selector arguments that the job itself accepts.
 
 The importer applies recognized argparse overrides while resolving simple
 `if`/`elif` branches, and the runner preserves those arguments for every
@@ -70,11 +69,13 @@ Simulator child processes — baseline and candidate runs and the runner's
 capability probe — do not inherit the full host environment. The runner
 forwards a fixed runtime allowlist (interpreter and virtualenv/conda paths,
 `HOME` and temp directories, locale, proxy and CA-bundle settings, threading
-limits, CUDA/NVIDIA device visibility, and dynamic-library paths), so host
-secrets never reach campaign-executed code and host-environment drift cannot
-silently change candidate behavior. Declare job-specific variables such as
-`DATASET_DIR` by name in `environment.simulator_env_passthrough` in
-`autofl.yaml`; values are read from the host at run time and never stored.
+limits, CUDA/NVIDIA device visibility, and dynamic-library paths). Filtering
+reduces accidental exposure. Baseline and candidate code can still read
+forwarded credentials, files under `HOME`, and accessible host mounts.
+Keep secrets out of the confirmed container or VM, including its proxy
+settings and mounted directories. Declare only required nonsecret variables
+such as `DATASET_DIR` by name in `environment.simulator_env_passthrough` in
+`autofl.yaml`. The runner reads their values at runtime. Job code can log them.
 Generated configs include `simulator_env_passthrough: []`, a missing field
 means no extra variables, and entries that are not valid environment-variable
 names fail closed.

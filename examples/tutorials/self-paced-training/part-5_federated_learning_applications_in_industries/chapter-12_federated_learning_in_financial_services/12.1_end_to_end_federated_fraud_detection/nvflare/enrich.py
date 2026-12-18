@@ -89,7 +89,7 @@ def enrichment(input_dir, site_name) -> dict:
         ds_df.set_index("Time", inplace=True)
 
         resampled_df = (
-            ds_df.resample("1H")
+            ds_df.resample("1h")
             .agg(trans_volume=("UETR", "count"), total_amount=("Amount", "sum"), average_amount=("Amount", "mean"))
             .reset_index()
         )
@@ -109,7 +109,7 @@ def enrichment(input_dir, site_name) -> dict:
 
 
 def add_enrich_feature(ds_df, ds_name, hist_summary_df, resampled_df, key, new_feature, results):
-    c_df = ds_df[[key]].resample("1H").agg({key: "first"}).reset_index()
+    c_df = ds_df[[key]].resample("1h").agg({key: "first"}).reset_index()
     # Add Currency_Country to the resampled data by joining with the original DataFrame
     resampled_df2 = pd.merge(resampled_df, c_df, on="Time")
     resampled_df3 = pd.merge(resampled_df2, hist_summary_df, on=key)

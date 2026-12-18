@@ -33,6 +33,7 @@ from nvflare.lighter.spec import Builder
 from nvflare.lighter.utils import (
     Identity,
     bounded_validity,
+    build_subject_alt_names,
     generate_cert,
     generate_keys,
     load_crt_bytes,
@@ -107,8 +108,9 @@ class _CertState:
 
     def persist(self):
         cert_file = os.path.join(self.state_dir, self.CERT_STATE_FILE)
-        with open(cert_file, "wt") as f:
-            json.dump(self.content, f)
+        tmp_file = cert_file + ".tmp"
+        write_pri_key_file(tmp_file, json.dumps(self.content).encode())
+        os.replace(tmp_file, cert_file)
 
 
 class CertBuilder(Builder):
@@ -324,6 +326,18 @@ class CertBuilder(Builder):
                 subject_pri_key.encode("ascii"), password=None, backend=default_backend()
             )
 
+            if participant.type == ParticipantType.SERVER:
+                expected_names = build_subject_alt_names(
+                    participant.get_default_host(), participant.get_prop(PropKey.HOST_NAMES), subject
+                )
+                try:
+                    current_names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+                except x509.ExtensionNotFound:
+                    current_names = ()
+                if set(current_names) != set(expected_names):
+                    cert = self._generate_participant_cert(participant, pri_key.public_key())
+                    self.persistent_state.add_subject_cert(subject, serialize_cert(cert).decode("ascii"))
+
             if participant.type == ParticipantType.ADMIN:
                 cn_list = cert.subject.get_attributes_for_oid(NameOID.UNSTRUCTURED_NAME)
                 for cn in cn_list:
@@ -485,6 +499,9 @@ class CertBuilder(Builder):
 
     def get_pri_key_cert(self, participant: Participant):
         pri_key, pub_key = generate_keys()
+        return pri_key, self._generate_participant_cert(participant, pub_key)
+
+    def _generate_participant_cert(self, participant: Participant, pub_key):
         subject = participant.subject
         subject_org = participant.org
         if participant.type == ParticipantType.ADMIN:
@@ -495,7 +512,7 @@ class CertBuilder(Builder):
         now, not_valid_after = self._bounded_not_valid_after(participant.name)
 
         server = participant if participant.type == ParticipantType.SERVER else None
-        cert = self._generate_cert(
+        return self._generate_cert(
             subject,
             subject_org,
             self.issuer,
@@ -506,7 +523,6 @@ class CertBuilder(Builder):
             not_valid_before=now,
             not_valid_after=not_valid_after,
         )
-        return pri_key, cert
 
     @staticmethod
     def _generate_cert(

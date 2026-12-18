@@ -22,6 +22,7 @@ WORKSPACE = "workspace"
 WORKSPACE_ZIP = "workspace.zip"
 OUTPUTS = "outputs"  # the job's outputs, stored apart from the rest of the workspace when the job ends
 OUTPUTS_ZIP = "outputs.zip"  # the outputs archive in a full download, unzipped into the workspace folder
+RESOURCE_STATS = "RESOURCE_STATS"
 
 
 class DataTypes(Enum):
@@ -38,6 +39,10 @@ class DataTypes(Enum):
 
 
 VALID_COMPONENT_PREFIXES = [prefix.value for prefix in DataTypes]
+
+
+def is_resource_component(name: str) -> bool:
+    return name == RESOURCE_STATS or name.startswith(f"{RESOURCE_STATS}_")
 
 
 class StorageException(Exception):
@@ -271,9 +276,12 @@ class StorageSpec(ABC):
         Args:
             component_name: component name
         """
-        valid_components = {DATA, META, WORKSPACE, OUTPUTS, *VALID_COMPONENT_PREFIXES}
+        valid_components = {DATA, META, WORKSPACE, OUTPUTS, RESOURCE_STATS, *VALID_COMPONENT_PREFIXES}
         if component_name in valid_components:
             return True
+        if is_resource_component(component_name):
+            digest = component_name[len(RESOURCE_STATS) + 1 :]
+            return len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
         if any(component_name.startswith(prefix + "_") for prefix in VALID_COMPONENT_PREFIXES):
             return True
         return False

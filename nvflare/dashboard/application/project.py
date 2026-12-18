@@ -21,7 +21,7 @@ from werkzeug.exceptions import NotFound
 from nvflare.dashboard.application.constants import FLARE_DASHBOARD_NAMESPACE
 
 from . import jwt
-from .blob import gen_server_blob
+from .blob import gen_server_blob, get_download_pin
 from .store import Store, is_project_admin
 
 
@@ -116,7 +116,7 @@ def login():
 @jwt_required()
 def server_blob(id):
     if is_project_admin(Store.get_requester(get_jwt_identity())):
-        pin = request.json.get("pin")
+        pin = get_download_pin(request.json)
         fileobj, filename = gen_server_blob(pin)
         response = make_response(fileobj.read())
         response.headers.set("Content-Type", "zip")

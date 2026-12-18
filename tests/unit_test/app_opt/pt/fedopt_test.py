@@ -116,3 +116,12 @@ def test_fedopt_numpy_buffer_update_falls_back_to_model_state_when_base_weights_
 
     assert isinstance(weights["offset"], np.ndarray)
     assert np.allclose(weights["offset"], model_state["offset"].numpy() + model_diff["offset"])
+
+
+def test_fedopt_default_optimizer_args_use_dict_config_type():
+    generator = PTFedOptModelShareableGenerator()
+    assert generator.optimizer_args["path"] == "torch.optim.SGD"
+    assert generator.optimizer_args["args"] == {"lr": 1.0}
+    # config_type "dict" keeps the component builder from instantiating SGD at config-load
+    # time, before the model parameters are available at runtime.
+    assert generator.optimizer_args["config_type"] == "dict"

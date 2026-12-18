@@ -18,9 +18,17 @@ import logging
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from .capacity import encode_client_capacity
 from .cert import Entity, make_root_cert
 from .models import Client, Organization, Project, Role, User, db
-from .validation import CLIENT_NAMES, SERVER_NAMES, USER_NAMES, DashboardError, validate_names
+from .validation import (
+    CLIENT_NAMES,
+    SERVER_NAMES,
+    USER_NAMES,
+    DashboardError,
+    validate_names,
+    validate_provisioning_properties,
+)
 
 log = logging.getLogger(__name__)
 
@@ -133,23 +141,21 @@ class Store(object):
         if project.frozen:
             return {"status": "Project is frozen"}
         validate_names(req, SERVER_NAMES, allow_empty=("server1",))
+        provisioning_props = validate_provisioning_properties(req)
         if req.get("frozen"):
             validate_names({"server1": req.get("server1", project.server1)}, SERVER_NAMES)
+        if "short_name" in req or req.get("frozen"):
+            validate_names(
+                {"short_name": req.get("short_name", project.short_name)}, {"short_name": "project_short_name"}
+            )
         req.pop("id", None)
 
-        short_name = req.pop("short_name", "")
-        if short_name:
-            if len(short_name) > 16:
-                short_name = short_name[:16]
-            project.short_name = short_name
+        if "short_name" in req:
+            project.short_name = req.pop("short_name")
 
-        proj_props = req.pop("project_props", None)
-        if proj_props:
-            project.project_props = json.dumps(proj_props)
-
-        server_props = req.pop("server_props", None)
-        if server_props:
-            project.server_props = json.dumps(server_props)
+        for field, props in provisioning_props.items():
+            req.pop(field)
+            setattr(project, field, json.dumps(props))
 
         for k, v in req.items():
             if k in _PROJECT_WRITABLE:
@@ -215,6 +221,7 @@ class Store(object):
         cls.require_site_owner(user)
         if not is_project_admin(user) and req["organization"] != user.organization.name:
             raise DashboardError("Client sites must use your registered organization.")
+        capacity = encode_client_capacity(req["capacity"]) if "capacity" in req else None
         creator_id = user.id
         name = req.get("name")
         organization = req.get("organization", "")
@@ -227,9 +234,8 @@ class Store(object):
         client = Client(name=name, description=description, creator_id=creator_id)
         client.organization_id = org.id
 
-        capacity = req.get("capacity")
-        if capacity:
-            client.capacity = json.dumps(capacity)
+        if capacity is not None:
+            client.capacity = capacity
 
         props = req.get("props")
         if props:
@@ -277,6 +283,7 @@ class Store(object):
     @classmethod
     def patch_client_by_project_admin(cls, id, req):
         validate_names(req, CLIENT_NAMES)
+        capacity = encode_client_capacity(req["capacity"]) if "capacity" in req else None
         client = Client.query.get(id)
 
         organization = req.pop("organization", None)
@@ -284,9 +291,8 @@ class Store(object):
             org = get_or_create(db.session, Organization, name=organization)
             client.organization_id = org.id
 
-        capacity = req.pop("capacity", None)
-        if capacity:
-            client.capacity = json.dumps(capacity)
+        if capacity is not None:
+            client.capacity = capacity
 
         props = req.pop("props", None)
         if props:
@@ -307,14 +313,14 @@ class Store(object):
     @classmethod
     def patch_client_by_creator(cls, id, req):
         validate_names(req, {"name": "client"})
+        capacity = encode_client_capacity(req["capacity"]) if "capacity" in req else None
         client = Client.query.get(id)
         _ = req.pop("approval_state", None)
         _ = req.pop("organization", None)
 
         values = {k: v for k, v in req.items() if k in {"name", "description"}}
-        capacity = req.pop("capacity", None)
-        if capacity:
-            values["capacity"] = json.dumps(capacity)
+        if capacity is not None:
+            values["capacity"] = capacity
 
         props = req.pop("props", None)
         if props:

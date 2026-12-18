@@ -24,7 +24,7 @@ import msgpack
 
 from nvflare.fuel.utils.class_loader import get_class_name, load_class
 from nvflare.fuel.utils.fobs.builtin_decomposers import BUILTIN_DECOMPOSERS, BUILTIN_TYPES
-from nvflare.fuel.utils.fobs.datum import DatumManager
+from nvflare.fuel.utils.fobs.datum import Datum, DatumManager, DatumType
 from nvflare.fuel.utils.fobs.decomposer import (
     DataClassDecomposer,
     Decomposer,
@@ -220,7 +220,18 @@ class Packer:
             data = internalizer.internalize(data)
 
         decomposer = _decomposers[type_name]
-        return decomposer.recompose(data, self.manager)
+        result = decomposer.recompose(data, self.manager)
+        if isinstance(result, Datum):
+            datum_type = getattr(result, "datum_type", None)
+            if datum_type is DatumType.FILE:
+                # Only a file section can supply a receiver-local path. A custom
+                # decomposer can return a file datum already resolved by the manager.
+                datum_id = getattr(result, "datum_id", None)
+                if not (self.manager and isinstance(datum_id, str) and self.manager.get_datum(datum_id) is result):
+                    raise ValueError("File datum must come from a LOBS file section")
+            elif datum_type is not DatumType.TEXT and datum_type is not DatumType.BLOB:
+                raise ValueError("Invalid datum type")
+        return result
 
 
 def add_type_name_whitelist(*type_names: str) -> None:

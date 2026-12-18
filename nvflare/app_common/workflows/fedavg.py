@@ -18,7 +18,7 @@ from threading import Lock
 from typing import Any, Dict, Optional, Set, Union
 
 from nvflare.apis.controller_spec import TaskCompletionStatus
-from nvflare.apis.fl_constant import FLMetaKey
+from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
@@ -168,6 +168,12 @@ class FedAvg(BaseFedAvg):
         self._zero_step_count: int = 0
         self._params_type = None  # Only store params_type, not full result
         self._site_metric_weights: Dict[str, Dict[str, Any]] = {}
+        self._train_task = None
+
+    def _prepare_task(self, data, task_name, timeout, callback):
+        task = super()._prepare_task(data=data, task_name=task_name, timeout=timeout, callback=callback)
+        self._train_task = task
+        return task
 
     def run(self) -> None:
         disk_offload_context = None
@@ -250,12 +256,17 @@ class FedAvg(BaseFedAvg):
 
                 # Non-blocking send with callback for streaming aggregation
                 set_fedprox_metadata(model, self.fedprox_mu)
-                self.send_model(
-                    task_name=self.task_name,
-                    targets=clients,
-                    data=model,
-                    callback=aggregate_one_result,
-                )
+                self._train_task = None
+                try:
+                    self.send_model(
+                        task_name=self.task_name,
+                        targets=clients,
+                        data=model,
+                        callback=aggregate_one_result,
+                    )
+                    train_task = self._train_task
+                finally:
+                    self._train_task = None
 
                 # Wait for all results to be processed
                 while self.get_num_standing_tasks():
@@ -274,6 +285,16 @@ class FedAvg(BaseFedAvg):
                     round_state["closed"] = True
                     if round_state["failed"]:
                         raise RuntimeError("FedAvg aggregation failed; refusing to update or save the model")
+
+                if self.fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False):
+                    if self.abort_signal.triggered:
+                        return
+                    if (
+                        train_task is not None
+                        and not train_task.timeout
+                        and train_task.completion_status == TaskCompletionStatus.CLIENT_DEAD
+                    ):
+                        raise RuntimeError(f"Aborting job: response minimum unreachable for {train_task.name}")
 
                 self.event(AppEventType.BEFORE_AGGREGATION)
 

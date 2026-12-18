@@ -132,11 +132,24 @@ def test_live_run_ignores_an_inherited_plan_variable(monkeypatch, tmp_path):
     plan_file = tmp_path / "plan.json"
     plan_file.write_text(json.dumps(FIXED_PLAN))
     monkeypatch.setenv("NVFLARE_FEDBUFF_SIMULATION_PLAN", str(plan_file))
-    recipe = _recipe(monkeypatch)
+    recipe = _recipe(monkeypatch, buffer_size=1)
+    job = recipe.finalize()
     seen = []
-    _run(recipe, _env(tmp_path / "planned"), lambda job: seen.append(_plan_prop(job)))
-    _run(recipe, SimEnv(num_clients=1, workspace_root=str(tmp_path / "live")), lambda job: seen.append(_plan_prop(job)))
+
+    def launch(*_args, **_kwargs):
+        seen.append(_plan_prop(job))
+        return 0
+
+    # Keep FedJob.simulator_run in the call path and replace only the lower-level simulator launch.
+    with patch.object(job.job, "simulator_run", side_effect=launch) as simulator:
+        recipe.run(_env(tmp_path / "planned", num_clients=2))
+        recipe.run(SimEnv(num_clients=2, workspace_root=str(tmp_path / "live")))
+
     assert seen[0] is not None and seen[1] is None
+    assert [(call.kwargs["clients"], call.kwargs["n_clients"]) for call in simulator.call_args_list] == [
+        ("site-1,site-2", 2),
+        ("site-1,site-2", 2),
+    ]
 
 
 @pytest.mark.parametrize("num_clients,explicit,expected", [(1, None, 1), (4, None, 2), (4, 1, 1)])
@@ -348,7 +361,14 @@ def test_meta_props_min_clients_is_capped_and_restored(monkeypatch, tmp_path, va
 
 
 @pytest.mark.parametrize(
-    "value,error", [(1_000_001, "min_clients 1000001 must be less than"), ("x", "invalid min_clients 'x'")]
+    "value,error",
+    [
+        (1_000_001, "min_clients 1000001 must be less than"),
+        ("x", "invalid min_clients 'x'"),
+        (True, "invalid min_clients True"),
+        (False, "invalid min_clients False"),
+        (float("inf"), "invalid min_clients inf"),
+    ],
 )
 def test_invalid_meta_props_min_clients_is_rejected_before_launch(monkeypatch, tmp_path, value, error):
     recipe = _recipe(monkeypatch)
@@ -357,6 +377,16 @@ def test_invalid_meta_props_min_clients_is_rejected_before_launch(monkeypatch, t
         with pytest.raises(ValueError, match=error):
             recipe.run(_env(tmp_path, num_clients=2))
     launch.assert_not_called()
+
+
+def test_none_configured_min_clients_is_preserved_during_planned_run(monkeypatch, tmp_path):
+    recipe = _recipe(monkeypatch)
+    job_config = recipe.finalize().job
+    job_config.min_clients = None
+    seen = {}
+    _run(recipe, _env(tmp_path, num_clients=2), lambda job: seen.setdefault("min_clients", job.job.min_clients))
+    assert seen["min_clients"] is None
+    assert job_config.min_clients is None
 
 
 @pytest.mark.parametrize("fail", [False, True])

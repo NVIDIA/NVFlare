@@ -16,16 +16,19 @@
 
 import json
 import os
+import select
 import shlex
 import signal
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.tie.process_mgr import CommandDescriptor
+from nvflare.app_opt.flower import process_guard
 from nvflare.app_opt.flower.process import FlowerProcessManager
 from tests.timing_utils import wait_for
 
@@ -58,6 +61,19 @@ def guarded_job(run_dir):
     os._exit(0)
 
 
+def observe_guard_launch_fence(owner, launch_fence, waiting_path):
+    read = os.read
+
+    def observe_read(fd, size):
+        # EOF is readable too. Signal only when the real fence read will block.
+        if fd == launch_fence and os.get_blocking(fd) and not select.select([fd], [], [], 0)[0]:
+            Path(waiting_path).touch()
+        return read(fd, size)
+
+    with patch.object(process_guard.os, "read", observe_read):
+        process_guard.main(owner, launch_fence)
+
+
 def guarded_job_during_launch(run_dir):
     root = Path(run_dir)
     context = MagicMock(spec=FLContext)
@@ -67,16 +83,28 @@ def guarded_job_during_launch(run_dir):
     )
     popen = subprocess.Popen
 
-    def pause_before_exec():
+    def pause_before_exec(pass_fds):
         # Model the real close_fds -> execve gap, before the owner environment
         # is installed and while the job's Popen still waits for exec completion.
-        os.close(manager._guard.stdin.fileno())
+        # Python runs preexec_fn before close_fds, so close these pipe ends here.
+        for fd in (manager._guard.stdin.fileno(), manager._spawn_fence):
+            if fd not in pass_fds:
+                os.close(fd)
         (root / "launch.json").write_text(json.dumps({"target": os.getpid(), "guard": manager._guard.pid}))
         os.kill(os.getpid(), signal.SIGSTOP)
 
     def launch(args, **kwargs):
         if manager._guard is not None:
-            kwargs["preexec_fn"] = pause_before_exec
+            kwargs["preexec_fn"] = partial(pause_before_exec, kwargs.get("pass_fds", ()))
+        else:
+            owner, launch_fence = args[-2:]
+            waiting_path = root / "launch-fence-waiting"
+            args = [
+                sys.executable,
+                "-c",
+                "from tests.flower_process_test_utils import observe_guard_launch_fence; "
+                f"observe_guard_launch_fence({owner!r}, {int(launch_fence)}, {str(waiting_path)!r})",
+            ]
         return popen(args, **kwargs)
 
     # This single-threaded test interpreter alone uses preexec_fn. The product
