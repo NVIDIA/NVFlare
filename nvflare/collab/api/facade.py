@@ -84,15 +84,9 @@ class Facade:
             validate_artifact_path(data.path)
         if isinstance(data.step, bool):
             raise TypeError("step must be a nonnegative integer")
-        # Check after normalization so bool tensors are rejected too.
-        if data_type in (AnalyticsDataType.SCALAR, AnalyticsDataType.METRIC) and isinstance(data.value, bool):
-            raise TypeError("value must be a numeric scalar")
-        if data_type in (AnalyticsDataType.SCALARS, AnalyticsDataType.METRICS):
-            if any(isinstance(number, bool) for number in data.value.values()):
-                raise TypeError("metric values must be numeric scalars")
         if data_type in (
-            AnalyticsDataType.SCALARS,
             AnalyticsDataType.METRICS,
+            AnalyticsDataType.SCALARS,
             AnalyticsDataType.PARAMETERS,
             AnalyticsDataType.TAGS,
         ):

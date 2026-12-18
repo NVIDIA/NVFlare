@@ -74,7 +74,6 @@ def metric_site():
         (3, 1, 0, TypeError),
         ("loss", {"value": 1}, 0, TypeError),
         ("loss", np.array([1.0]), 0, TypeError),
-        ("loss", np.bool_(True), 0, TypeError),
         ("loss", 1, False, TypeError),
         ("loss", 1, None, TypeError),
         ("loss", 1, -1, ValueError),
@@ -155,13 +154,14 @@ def test_tracking_uses_standard_analytics_forwarding(metric_site, emit, kind, ke
         assert record.path == "notes/run.txt"
 
 
-def test_collab_and_native_writers_emit_the_same_scalar(metric_site):
+@pytest.mark.parametrize("value", [0.75, np.bool_(True)])
+def test_collab_and_native_writers_emit_the_same_scalar(metric_site, value):
     app, engine, site_ctx = metric_site
     sender = AnalyticsSender()
     sender.handle_event(EventType.ABOUT_TO_START_RUN, site_ctx)
-    sender.add("accuracy", 0.75, AnalyticsDataType.SCALAR, global_step=2)
+    sender.add("accuracy", value, AnalyticsDataType.SCALAR, global_step=2)
     with app.new_context("server", "site"):
-        collab.log_scalar("accuracy", 0.75, step=2)
+        collab.log_scalar("accuracy", value, step=2)
 
     native, wrapped = engine.fire_event.call_args_list
     assert native.args[0] == wrapped.args[0] == ANALYTIC_EVENT_TYPE
@@ -184,8 +184,6 @@ def test_generic_log_preserves_writer_options(metric_site):
 @pytest.mark.parametrize(
     "emit, error",
     [
-        (lambda: collab.log_metric("score", True), TypeError),
-        (lambda: collab.log_metrics({"score": np.bool_(False)}), TypeError),
         (lambda: collab.log_metrics({"score": 1.0}, step=-1), ValueError),
         (lambda: collab.log_metrics({"": 1.0}), ValueError),
         (lambda: collab.log_scalars("scores", {"loss": 1}, step=None), TypeError),

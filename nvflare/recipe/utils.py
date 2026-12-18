@@ -17,7 +17,6 @@ import importlib
 import json
 import os
 import warnings
-from importlib.util import find_spec
 from typing import Any, Dict, List, Literal, Optional
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
@@ -26,6 +25,7 @@ from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME, USER_SETTABLE_JOB_
 from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
 from nvflare.fuel.utils.class_utils import get_component_init_parameters
+from nvflare.fuel.utils.import_utils import optional_import
 from nvflare.fuel.utils.secret_utils import warn_on_potential_secrets, warn_on_unsupported_secret_refs
 from nvflare.job_config.api import FedJob, validate_target_name
 from nvflare.job_config.fed_job_config import FedJobConfig
@@ -357,33 +357,34 @@ def _forwards_analytics(component) -> bool:
     )
 
 
-def _add_tracking_receiver(job: FedJob, target: str, receiver: AnalyticsReceiver) -> None:
-    # Compare the same constructor settings as job export, including defaults.
+def _site_components(job: FedJob, target: str):
     app = job._deploy_map.get(target)
-    if app and isinstance(receiver, AnalyticsReceiver):
-        fields = get_component_init_parameters(receiver).keys() - {"self", "events", "args", "kwargs"}
-        for existing in app.app_config.components.values():
-            if type(existing) is not type(receiver) or set(existing.events) != set(receiver.events):
-                continue
-            if all(getattr(existing, key) == getattr(receiver, key) for key in fields):
-                return
-    if target == SERVER_SITE_NAME:
-        job.to_server(receiver, "receiver")
-    else:
-        job.to(receiver, target, id="client_receiver")
+    return app.app_config.components.values() if app else ()
+
+
+def _add_tracking_receiver(job: FedJob, target: str, receiver: AnalyticsReceiver) -> None:
+    # Native recipes can already supply a receiver. Match its exported settings,
+    # including defaults, so a second destination still gets its own receiver.
+    for existing in _site_components(job, target):
+        if type(existing) is not type(receiver) or not isinstance(existing, AnalyticsReceiver):
+            continue
+        if set(existing.events) != set(receiver.events):
+            continue
+        settings = get_component_init_parameters(receiver).keys() - {"self", "events", "args", "kwargs"}
+        if all(getattr(existing, name) == getattr(receiver, name) for name in settings):
+            return
+    job.to(receiver, target, id="receiver" if target == SERVER_SITE_NAME else "client_receiver")
 
 
 def _forward_client_analytics(job: FedJob, targets: List[str]) -> None:
-    # Some native jobs auto-install their converter when creating a client app.
-    # Reusing that object lets FedJob deduplicate it even on the first placement.
+    # BaseFedJob adds its own converter when the first component creates the app.
+    # FedJob recognizes the same object and installs it only once.
     converter = getattr(job, "convert_to_fed_event", None)
     if not _forwards_analytics(converter):
         converter = ConvertToFedEvent([ANALYTIC_EVENT_TYPE])
     for site in targets:
-        app = job._deploy_map.get(site)
-        if app and any(_forwards_analytics(c) for c in app.app_config.components.values()):
-            continue
-        job.to(converter, site, id="event_to_fed")
+        if not any(_forwards_analytics(c) for c in _site_components(job, site)):
+            job.to(converter, site, id="event_to_fed")
 
 
 def add_experiment_tracking(
@@ -435,16 +436,6 @@ def add_experiment_tracking(
 
         # Install only a server receiver, preserving existing routes.
         add_experiment_tracking(recipe, "mlflow")
-
-        # Configure independent receiver destinations for selected sites.
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-1-experiment"}},
-            client_metrics="client", clients=["site-1"],
-        )
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-2-experiment"}},
-            client_metrics="client", clients=["site-2"],
-        )
     """
     tracking_config = tracking_config or {}
     warn_on_potential_secrets(tracking_config, context="tracking_config")
@@ -452,7 +443,7 @@ def add_experiment_tracking(
     if tracking_type not in TRACKING_REGISTRY:
         raise ValueError(f"Invalid tracking type: {tracking_type}")
 
-    tracking_config = copy.deepcopy(tracking_config) if tracking_config else {}
+    tracking_config = copy.deepcopy(tracking_config)
     if tracking_type == "mlflow":
         kw_args = tracking_config.get("kw_args")
         if kw_args is None:
@@ -484,14 +475,11 @@ def add_experiment_tracking(
             raise ValueError("clients requires client_side=True or client_metrics")
         if not isinstance(clients, list) or not all(isinstance(c, str) for c in clients):
             raise TypeError(f"clients must be a list of str, got {clients!r}")
-        if not clients:
-            raise ValueError("clients must not be empty; omit it to add tracking to all clients")
 
     tracker = TRACKING_REGISTRY[tracking_type]
     package = tracker["package"]
-    spec = find_spec(package)
-    # A local wandb/ output directory can look like an installed namespace package.
-    if spec is None or spec.origin is None:
+    _, installed = optional_import(package)
+    if not installed:
         raise ValueError(f"{package} is not installed. Install it using `pip install {package}`.")
     module = importlib.import_module(tracker["receiver_module"])
     receiver_class = getattr(module, tracker["receiver_class"])

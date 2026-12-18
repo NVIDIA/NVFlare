@@ -113,7 +113,7 @@ class MLflowReceiver(AnalyticsReceiver):
         self.time_start = 0
         self.time_since_flush = 0
         self.buffer_flush_time = buffer_flush_time
-        self._failed_sites = set()
+        self._failed_starts = set()
 
     def _get_tracking_uri(self, fl_ctx: FLContext):
         self._site_approved_tracking_uri = False
@@ -229,7 +229,7 @@ class MLflowReceiver(AnalyticsReceiver):
                 self.mlflow_clients[self._server_record_origin] = MlflowClient(tracking_uri=tracking_uri)
         except Exception:
             # START_RUN failures do not receive a matching finalize call.
-            self._failed_sites.update(self.run_ids)
+            self._failed_starts.update(self.run_ids)
             self._terminate_runs(fl_ctx)
             self.run_ids.clear()
             raise
@@ -382,12 +382,12 @@ class MLflowReceiver(AnalyticsReceiver):
             # The receiver serializes saves. A failed start must not be retried
             # with a partially initialized run or interfere with client runs.
             if record_origin not in self.buffer:
-                if record_origin in self._failed_sites:
+                if record_origin in self._failed_starts:
                     return
                 try:
                     self._start_run(record_origin, fl_ctx)
                 except Exception:
-                    self._failed_sites.add(record_origin)
+                    self._failed_starts.add(record_origin)
                     raise
         if self.time_start == 0:
             self.time_start = timeit.default_timer()
@@ -400,17 +400,13 @@ class MLflowReceiver(AnalyticsReceiver):
             if not run_id:
                 raise RuntimeError(f"run_id is missing for site {record_origin}.")
 
-            try:
-                if not self._site_approved_tracking_uri:
-                    artifact_root = self._validate_artifact_uri(mlflow_client.get_run(run_id).info.artifact_uri, fl_ctx)
-                    target = resolve_path_under_root(artifact_root, data.path, "MLflow artifact file")
-                    # MLflow copies into an existing directory, which would change the checked destination.
-                    if os.path.exists(target) and not os.path.isfile(target):
-                        raise ValueError("MLflow artifact destination must be a file")
-                mlflow_client.log_text(run_id=run_id, text=data.value, artifact_file=data.path)
-            except Exception:
-                self._failed_sites.add(record_origin)
-                raise
+            if not self._site_approved_tracking_uri:
+                artifact_root = self._validate_artifact_uri(mlflow_client.get_run(run_id).info.artifact_uri, fl_ctx)
+                target = resolve_path_under_root(artifact_root, data.path, "MLflow artifact file")
+                # MLflow copies into an existing directory, which would change the checked destination.
+                if os.path.exists(target) and not os.path.isfile(target):
+                    raise ValueError("MLflow artifact destination must be a file")
+            mlflow_client.log_text(run_id=run_id, text=data.value, artifact_file=data.path)
         else:
             self.buffer_data(data, record_origin)
             self.time_since_flush += timeit.default_timer() - self.time_start
@@ -478,9 +474,6 @@ class MLflowReceiver(AnalyticsReceiver):
 
         try:
             mlflow_client.log_batch(run_id=run_id, metrics=metrics_arr, params=params_arr, tags=tags_arr)
-        except Exception:
-            self._failed_sites.add(record_origin)
-            raise
         finally:
             self.time_start = 0
             self.time_since_flush = 0
@@ -495,13 +488,12 @@ class MLflowReceiver(AnalyticsReceiver):
             try:
                 self.flush_buffers(site)
             except Exception as e:
-                self._failed_sites.add(site)
                 self.log_error(fl_ctx, f"MLflow flush failed for {site} ({type(e).__name__}).", fire_event=False)
         self._terminate_runs(fl_ctx)
 
     def _terminate_runs(self, fl_ctx: FLContext):
         for site, run_id in self.run_ids.items():
-            status = "FAILED" if site in self._failed_sites else "FINISHED"
+            status = "FAILED" if site in self._failed_starts else "FINISHED"
             try:
                 self.mlflow_clients[site].set_terminated(run_id, status=status)
             except Exception as e:

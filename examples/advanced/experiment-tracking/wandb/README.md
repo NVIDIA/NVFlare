@@ -350,10 +350,8 @@ python3 -c "import wandb; wandb.login()"
 
 ### Metrics Not Appearing
 
-Check the receiver logs for offline fallback, worker failures or dropped
-records. Each W&B worker can queue up to 1,024 pending tasks. When a queue
-fills, the receiver warns once for that site and drops new records until
-space becomes available.
+Check that `mode` is `"online"` and inspect the receiver logs for offline
+fallback or worker failures.
 
 ### Multiple Clients Same Run
 

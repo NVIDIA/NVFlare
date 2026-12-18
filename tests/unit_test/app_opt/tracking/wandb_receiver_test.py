@@ -16,7 +16,6 @@ import json
 import pickle
 from copy import deepcopy
 from pathlib import Path
-from queue import Full
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -66,8 +65,8 @@ def approve(context, value, default=False):
 def capture_workers(monkeypatch):
     queues, processes = [], []
 
-    def make_queue(maxsize=0):
-        queue = MagicMock(maxsize=maxsize)
+    def make_queue():
+        queue = MagicMock()
         queues.append(queue)
         return queue
 
@@ -453,6 +452,7 @@ def test_worker_exit_disables_only_its_own_queue(context, monkeypatch, origin):
     assert receiver.get_task_queue(origin) is None
     assert len(processes) == (3 if origin == "server" else 2)
     assert failed.put.call_count == 2
+    failed.cancel_join_thread.assert_called_once_with()
     failed.close.assert_called_once_with()
     receiver.save(context, metric, "site-2")
     assert queues[1].put.call_args.args[0].task_type == "log"
@@ -474,24 +474,6 @@ def test_finalized_receiver_cannot_start_a_late_coordinator_worker(context, monk
     receiver.save(context, metric, "server")
     assert len(queues) == 2
     assert not receiver.queues
-
-
-def test_full_queue_drops_without_blocking_and_recovers(context, monkeypatch):
-    queues, _ = capture_workers(monkeypatch)
-    receiver = subject.WandBReceiver(args())
-    receiver.log_warning = MagicMock()
-    receiver.initialize(context)
-    assert queues[0].maxsize > 0
-    queues[0].put.side_effect = [Full, Full, None, None]
-    for step in range(3):
-        metric = AnalyticsData("loss", step, AnalyticsDataType.SCALAR, global_step=step).to_dxo().to_shareable()
-        receiver.save(context, metric, "site-1")
-    for attempt in queues[0].put.call_args_list[1:]:
-        assert attempt.kwargs["block"] is False
-    assert queues[0].put.call_args.args[0].step == 2
-    receiver.log_warning.assert_called_once()
-    receiver.finalize(context)
-    assert queues[0].put.call_args.kwargs["timeout"] == receiver.process_timeout
 
 
 def test_existing_server_receivers_do_not_publish_local_metrics(context, monkeypatch):

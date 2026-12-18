@@ -17,7 +17,7 @@
 import json
 import sys
 from pathlib import Path
-from queue import Queue
+from queue import SimpleQueue
 from types import SimpleNamespace
 
 from nvflare.apis.fl_constant import ProcessType, ReservedKey
@@ -53,7 +53,7 @@ def main(config_file):
     # Exercise production initialization and queue processing separately in this
     # interpreter. W&B's own SDK runtime and its HTTP requests remain real.
     subject.Process = DeferredProcess
-    subject.Queue = Queue
+    subject.Queue = SimpleQueue
     args = {
         "name": "inert",
         "project": "test",

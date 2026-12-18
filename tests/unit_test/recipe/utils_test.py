@@ -950,8 +950,8 @@ class TestAddExperimentTrackingClients:
                 clients=["site-1"],
             )
 
-    def test_output_folder_does_not_count_as_installed_sdk(self, monkeypatch):
-        monkeypatch.setattr(utils_mod, "find_spec", lambda package: SimpleNamespace(origin=None))
+    def test_missing_tracking_package_reports_install_command(self, monkeypatch):
+        monkeypatch.setattr(utils_mod, "optional_import", lambda package: (None, False))
         with pytest.raises(ValueError, match="pip install wandb"):
             add_experiment_tracking(self._make_recipe(), "wandb")
 

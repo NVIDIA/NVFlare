@@ -1,14 +1,12 @@
 # Track experiments with the Collab API
 
-Two CPU clients train one shared number over six rounds. Record the training
-settings, compare losses across sites and save a note about the method.
-The example uses the Collab and Recipe APIs with TensorBoard, MLflow or
-offline Weights & Biases (W&B). It needs no dataset, GPU or account.
+Use the Collab and Recipe APIs to compare two clients' losses with their
+mean in TensorBoard, MLflow or offline Weights & Biases (W&B). This CPU
+simulation needs no dataset, GPU or account.
 
 ## Install
 
-In a fresh virtual environment, install NVFlare with the tracking backends
-and download the example.
+In a fresh virtual environment, install NVFlare and download the example.
 
 ```bash
 python -m pip install "nvflare[TRACKING]"
@@ -16,8 +14,7 @@ nvflare examples get collab-experiment-tracking
 cd collab-experiment-tracking
 ```
 
-For a source checkout, start at the repository root. To run just the
-default example, you can install with `python -m pip install -e . tensorboard`.
+For a source checkout, start at the repository root.
 
 ```bash
 python -m pip install -e ".[TRACKING]"
@@ -31,49 +28,30 @@ cd examples/advanced/collab/experiment_tracking
 
 ## Data
 
-Each client has one synthetic training label. The recipe sets `target_value`
-to **1** for `site-1` and **5** for `site-2`.
+[job.py](job.py) sets the synthetic target to **1** at `site-1` and **5** at `site-2`.
 
 ## Model
 
-The shared prediction starts at zero. Each client moves it halfway toward
-its label. Averaging the two updates moves the prediction halfway toward 3
-each round.
+Starting from zero, each client moves a shared prediction halfway toward
+its target. The coordinator averages the two updates each round.
 
 ## Client Code
 
-[Trainer.train](workload.py) records the settings once and logs the squared
-error before each update.
+[Trainer.train](workload.py) logs settings once, then records squared error
+before each update. It returns both the updated prediction and the loss.
 
 ```python
-if step == 0:
-    collab.log_params({"objective": "squared_error", "update_fraction": 0.5})
-    log_run_info("trainer", "Measure squared error before each update.")
 loss = (prediction - target) ** 2
 collab.log_scalar("train/loss", loss, step=step)
 return (prediction + target) / 2, loss
 ```
 
-The [run information helper](workload.py) writes text for TensorBoard and
-MLflow and adds a role tag for MLflow.
-
-```python
-def log_run_info(role, description):
-    tracker = collab.get_app_prop("tracker")
-    if tracker in ("mlflow", "tensorboard"):
-        collab.log_text(description, "notes/method.txt")
-    if tracker == "mlflow":
-        collab.set_tag("role", role)
-```
-
 ## Server-Side Workflow
 
-[Coordinator.run](workload.py) records the round count and a note about
-averaging. It calls both trainers, checks their replies and computes the
-mean and range of their losses. The coordinator logs each series explicitly.
+[Coordinator.run](workload.py) calls both trainers for six rounds.
+It computes and logs the mean and range from their replies.
 
 ```python
-prediction = sum(weight for weight, _ in updates) / len(updates)
 losses = [loss for _, loss in updates]
 collab.log_metric("federated/mean_loss", sum(losses) / len(losses), step=step)
 collab.log_metrics({"min_loss": min(losses), "max_loss": max(losses)}, step=step)
@@ -81,26 +59,26 @@ collab.log_metrics({"min_loss": min(losses), "max_loss": max(losses)}, step=step
 
 ## Job Recipe Code
 
-[The recipe](job.py) passes the receiver choice directly to the tracking helper.
+[job.py](job.py) passes `--client-metrics` directly to the tracking helper.
 
 ```python
 add_experiment_tracking(recipe, args.tracker, tracking_config=config, client_metrics=args.client_metrics)
+run = recipe.execute(SimEnv(clients=recipe.configured_sites()))
 ```
 
-| `--client-metrics` | Where this example records experiment data |
+| `--client-metrics` | Records saved by this example |
 | --- | --- |
-| `server` (default) | A receiver on the FLARE server records each client's analytics and the coordinator's own records. |
-| `client` | Each client's receiver records its own analytics. This job has no server receiver. |
+| `server` (default) | One server receiver records both clients and the coordinator separately. |
+| `client` | Each client's receiver records its own data. There is no server receiver. |
 
-Either receiver can use a remote tracking service. The server choice
-forwards **all standard analytics events** from the selected clients,
-including text, parameters and events from other writers. Existing routes
-stay active with either choice. Both modes return each loss to the
-coordinator in the training reply so it can calculate the mean.
+Either receiver can use a remote service. Server forwarding includes all
+standard analytics events, even text and parameters from other writers.
+Existing routes stay active. Both modes return losses to the coordinator
+in training replies.
 
 ## Run Job
 
-Run one of these commands from this folder.
+Run the TensorBoard default or choose another backend and receiver location.
 
 ```bash
 python job.py
@@ -131,8 +109,8 @@ the mean is about **4.009**.
 
 ## Customize the Run
 
-Use `python job.py --help` to see both choices. Try changing the two
-`target_value` settings in [job.py](job.py) and compare the resulting curves.
+Run `python job.py --help` for all options. Change `target_value` in
+[job.py](job.py) to compare different loss curves.
 
 ## Export and Deploy
 
@@ -145,4 +123,5 @@ for an existing FLARE project. Keep credentials out of the exported job.
 ## Next Steps
 
 See the [Collab tracking guide](https://nvflare.readthedocs.io/en/main/programming_guide/experiment_tracking/experiment_tracking_collab.html)
-for supported record types, site selection and advanced receiver configurations.
+for supported record types and the [Recipe API](https://nvflare.readthedocs.io/en/main/user_guide/data_scientist_guide/recipe_api.html#recipe-tracking-options)
+for receiver settings.

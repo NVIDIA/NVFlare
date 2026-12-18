@@ -1431,36 +1431,15 @@ Utility Functions
 Add Experiment Tracking
 -----------------------
 
-Choose where FLARE handles client analytics. To record each client's
-events at its own site, install a client receiver.
+Use :ref:`add_experiment_tracking <recipe_tracking_options>` with TensorBoard,
+MLflow or W&B. For example, forward client analytics to a server receiver
+and compare the sites in TensorBoard.
 
 .. code-block:: python
 
     from nvflare.recipe import add_experiment_tracking
 
-    add_experiment_tracking(recipe, "tensorboard", client_metrics="client")
-
-To compare sites on the server, choose a server receiver with forwarding.
-For example, use MLflow or offline W&B.
-
-.. code-block:: python
-
-    add_experiment_tracking(recipe, "mlflow", client_metrics="server")
-    # Or use offline W&B
-    add_experiment_tracking(
-        recipe,
-        "wandb",
-        client_metrics="server",
-        tracking_config={
-            "mode": "offline",
-            "wandb_args": {"project": "training", "name": recipe.name, "job_type": "train"},
-        },
-    )
-
-Existing event routes stay active. See
-:ref:`tracking options <recipe_tracking_options>` for defaults, per-site
-configuration and the types of records that travel to the server.
-For a runnable example, see :ref:`experiment_tracking_collab`.
+    add_experiment_tracking(recipe, "tensorboard", client_metrics="server")
 
 Add Cross-Site Evaluation
 -------------------------

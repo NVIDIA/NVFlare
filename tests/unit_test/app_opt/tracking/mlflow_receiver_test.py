@@ -362,13 +362,13 @@ def test_one_failed_batch_does_not_lose_the_coordinator_run(tracking_context, fl
             props[FLContextKey.EVENT_SCOPE] = EventScope.LOCAL if local else EventScope.FEDERATION
             receiver.handle_event(ANALYTIC_EVENT_TYPE if local else f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
         receiver.handle_event(EventType.END_RUN, ctx)
-    assert site.get_run(receiver.get_run_id("site-1")).info.status == "FAILED"
+    assert site.get_run(receiver.get_run_id("site-1")).info.status == "FINISHED"
     run = server.get_run(receiver.get_run_id("coordinator"))
     assert run.info.status == "FINISHED"
     assert run.data.metrics == {"loss": 3}
 
 
-def test_failed_text_upload_marks_run_failed_and_still_flushes_metrics(tracking_context):
+def test_failed_text_upload_preserves_run_status_and_still_flushes_metrics(tracking_context):
     receiver = MLflowReceiver(events=[ANALYTIC_EVENT_TYPE])
     receiver.handle_event(EventType.START_RUN, tracking_context)
     client = receiver.get_mlflow_client("site-1")
@@ -384,7 +384,7 @@ def test_failed_text_upload_marks_run_failed_and_still_flushes_metrics(tracking_
     finally:
         receiver.handle_event(EventType.END_RUN, tracking_context)
     run = client.get_run(receiver.get_run_id("site-1"))
-    assert run.info.status == "FAILED"
+    assert run.info.status == "FINISHED"
     assert run.data.metrics == {"score": 0.5}
 
 

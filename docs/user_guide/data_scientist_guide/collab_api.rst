@@ -75,9 +75,8 @@ Facade Members
   configuration.
 * ``collab.get_prop()`` / ``collab.set_prop()`` -- sharing data within a
   single call context.
-* ``collab.log_metrics()``, ``collab.log_params()``, ``collab.log_text()`` and
-  ``collab.set_tags()`` send experiment records from the current site.
-  See `Track experiments`_.
+* :ref:`Experiment tracking <experiment_tracking_collab>` -- log metrics,
+  parameters, text and tags from a trainer or coordinator.
 
 Lifecycle Decorators
 ^^^^^^^^^^^^^^^^^^^^
@@ -199,33 +198,6 @@ above. ``recipe.configured_sites()`` is also inherited from ``Recipe`` and
 returns the site names supplied through per-site configuration. It does not
 infer clients from an execution environment; when no per-site configuration
 is set, provide ``num_clients`` or ``clients`` directly to ``SimEnv``.
-
-Track experiments
------------------
-
-To compare client and coordinator records in MLflow, configure the recipe
-before execution or export.
-
-.. code-block:: python
-
-   from nvflare.recipe import add_experiment_tracking
-
-   add_experiment_tracking(recipe, "mlflow", client_metrics="server")
-
-In a published method or the coordinator's ``@collab.main`` function, log
-settings at the start of a run and measurements as training progresses.
-
-.. code-block:: python
-
-   if step == 0:
-       collab.log_param("optimizer", "sgd")
-       collab.log_text("Fixed learning rate.", "notes/training.txt")
-   collab.log_metrics({"train/loss": loss, "train/accuracy": accuracy}, step=step)
-
-Use ``client_metrics="client"`` to install client receivers instead.
-Existing forwarding routes remain active. See :ref:`experiment_tracking_collab`
-for supported records and :ref:`tracking options <recipe_tracking_options>`
-for deployment choices.
 
 Advanced Usage
 --------------

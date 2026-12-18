@@ -17,12 +17,10 @@ import logging
 import os
 import time
 from configparser import ConfigParser
-from contextlib import nullcontext
 from copy import deepcopy
 from logging.handlers import QueueHandler
 from multiprocessing import Pipe, Process, Queue
 from pathlib import Path
-from queue import Full
 from threading import Thread
 from typing import List, NamedTuple, Optional
 from urllib.parse import urlsplit
@@ -40,7 +38,6 @@ from nvflare.fuel.utils.validation_utils import check_positive_finite_number
 from nvflare.private.fed.resource_stats.cpu_consumed import mark_child_cpu_coverage_uncertain
 
 logger = logging.getLogger(__name__)
-_MAX_PENDING_TASKS = 1024
 
 
 class WandBTask(NamedTuple):
@@ -204,11 +201,7 @@ class WandBReceiver(AnalyticsReceiver):
         process_timeout: float = 10.0,
         track_server: bool = False,
     ):
-        """Set track_server to start a separate run on the first local server metric or parameter.
-
-        Each worker buffers up to 1,024 pending tasks. If that queue fills, new
-        records are dropped with a warning per site so training can continue.
-        """
+        """Set track_server to start a separate run on the first local server metric or parameter."""
         super().__init__(events=events)
         check_positive_finite_number("process_timeout", process_timeout)
         if not isinstance(track_server, bool):
@@ -221,7 +214,6 @@ class WandBReceiver(AnalyticsReceiver):
         self.queues = {}
         self.processes = {}
         self._log_threads = []
-        self._overflow_sites = set()
         self._finalized = False
         self.process_timeout = process_timeout
 
@@ -331,16 +323,11 @@ class WandBReceiver(AnalyticsReceiver):
         self._start_worker(task, f"[run={self._job_id_tag}, site={site_name}]")
 
     def _start_worker(self, task: WandBTask, log_prefix: str):
-        queue = Queue(maxsize=_MAX_PENDING_TASKS)
+        queue = Queue()
         log_reader, log_writer = Pipe(duplex=False)
         try:
-            # Only the child reads tasks and writes logs. Close the parent's
-            # duplicate ends after launch (or on failure) so neither thread can
-            # block on its own pipe after a worker dies. multiprocessing.Queue
-            # exposes its read end only via _reader on CPython.
-            if hasattr(queue, "_ignore_epipe"):
-                queue._ignore_epipe = True
-            with log_writer, getattr(queue, "_reader", nullcontext()):
+            # Release the parent's write end after launch so worker exit signals EOF.
+            with log_writer:
                 queue.put(task)
                 process = Process(target=_run_worker, args=(queue, log_prefix, log_writer))
                 process.start()
@@ -396,19 +383,14 @@ class WandBReceiver(AnalyticsReceiver):
         process = self.processes[record_origin]
         if process.exitcode is not None:
             del self.queues[record_origin]
+            q.cancel_join_thread()
             q.close()
             process.join(0)
             self.log_error(
                 fl_ctx, f"W&B worker for {record_origin} exited with code {process.exitcode}.", fire_event=False
             )
             return
-        task = WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step)
-        try:
-            q.put(task, block=False)
-        except Full:
-            if record_origin not in self._overflow_sites:
-                self._overflow_sites.add(record_origin)
-                self.log_warning(fl_ctx, f"W&B queue full for {record_origin}. Dropping records.", fire_event=False)
+        q.put(WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step))
 
     def finalize(self, fl_ctx: FLContext):
         """Flush and reap each worker, even if another site's queue is unavailable."""
@@ -418,9 +400,7 @@ class WandBReceiver(AnalyticsReceiver):
         for site, queue in self.queues.items():
             try:
                 if self.processes[site].exitcode is None:
-                    # Give a saturated worker time to drain and flush its final step.
-                    stop = WandBTask(task_owner=site, task_type="stop", task_data={}, step=0)
-                    queue.put(stop, timeout=self.process_timeout)
+                    queue.put(WandBTask(task_owner=site, task_type="stop", task_data={}, step=0))
             except Exception as ex:
                 self.log_error(fl_ctx, f"Cannot stop W&B worker for {site} ({type(ex).__name__}).", fire_event=False)
 
