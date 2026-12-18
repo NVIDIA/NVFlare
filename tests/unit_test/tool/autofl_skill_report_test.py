@@ -619,6 +619,70 @@ def test_report_preserves_export_created_after_validation(tmp_path, monkeypatch,
     assert destination.read_text() == "other campaign"
 
 
+@pytest.mark.parametrize(
+    "flag,name,render_png",
+    [
+        pytest.param("--output", "shared.md", False, id="markdown"),
+        pytest.param("--summary-json", "shared.json", False, id="final-summary"),
+        pytest.param("--summary-json", "shared.json", True, id="pending-summary"),
+    ],
+)
+def test_report_preserves_export_replaced_during_render(tmp_path, monkeypatch, flag, name, render_png):
+    reporter = _load_reporter()
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    for campaign in (first, second):
+        campaign.mkdir()
+        _write_campaign(campaign)
+    destination = tmp_path / name
+    # Prepare the other campaign's export at the same path, then move it aside.
+    _generate(reporter, second, monkeypatch, flag, str(destination))
+    replacement = destination.rename(tmp_path / "replacement")
+    expected = replacement.read_bytes()
+    plot = first / "custom.png"
+    flags = [flag, str(destination), "--progress", str(plot)]
+    _generate(reporter, first, monkeypatch, *flags)
+    assert destination.read_bytes() != expected
+
+    def swap_during_render(ledger, output, metric, mode):
+        replacement.replace(destination)
+        if render_png:
+            output.write_bytes(reporter.PNG_SIGNATURE + b"first campaign")
+
+    monkeypatch.setattr(reporter, "refresh_plot", swap_during_render)
+    with pytest.raises(ValueError, match="destination changed during export"):
+        reporter.generate(reporter.parse_args([str(first), *flags]))
+    assert destination.read_bytes() == expected
+    assert not plot.exists()
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new-summary", "existing-summary"])
+def test_report_preserves_replacement_after_pending_summary(tmp_path, monkeypatch, existing):
+    reporter = _load_reporter()
+    _write_campaign(tmp_path)
+    destination = tmp_path / "shared.json"
+    flags = ["--summary-json", str(destination), "--progress", "custom.png"]
+    if existing:
+        _generate(reporter, tmp_path, monkeypatch, *flags)
+
+    def render(ledger, output, metric, mode):
+        output.write_bytes(reporter.PNG_SIGNATURE + b"campaign plot")
+
+    markdown = reporter.report_markdown
+
+    def swap_before_final_summary(summary, records):
+        assert "pending_progress_plot" in json.loads(destination.read_bytes())["artifacts"]
+        destination.rename(tmp_path / "archived.json")
+        destination.write_text("other campaign")
+        return markdown(summary, records)
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    monkeypatch.setattr(reporter, "report_markdown", swap_before_final_summary)
+    with pytest.raises(ValueError, match="destination changed during export"):
+        reporter.generate(reporter.parse_args([str(tmp_path), *flags]))
+    assert destination.read_text() == "other campaign"
+
+
 @pytest.mark.parametrize("plot_available", [False, True])
 def test_new_plot_preserves_other_campaigns_concurrent_export(tmp_path, monkeypatch, plot_available):
     reporter = _load_reporter()

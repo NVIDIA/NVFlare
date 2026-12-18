@@ -382,9 +382,32 @@ def is_campaign_report(path: Path, locations: List[Tuple[str, ...]]) -> bool:
     )
 
 
+# Renaming or linking a staged file preserves these fields, unlike ctime.
+ExportIdentity = Tuple[int, int, int, int]
+
+
+def export_identity(path: Path) -> Optional[ExportIdentity]:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@contextmanager
+def locked_export_directory(path: Path) -> Iterator[None]:
+    """Serialize the final check and publication across different campaign locks."""
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
 def validate_report_destinations(
     outputs: Dict[str, Path], root: Path, results: Path, state: Path
-) -> Tuple[set[str], Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
+) -> Tuple[Dict[Path, ExportIdentity], Optional[Dict[str, Any]], Optional[str], Optional[Path]]:
     suffixes = {"output": ".md", "summary-json": ".json", "progress": ".png"}
     for option, path in outputs.items():
         for component in (path, *path.parents):
@@ -408,7 +431,9 @@ def validate_report_destinations(
         workspace = metadata.get("workspace_root")
         if isinstance(workspace, str) and Path(workspace).is_absolute():
             recorded_root = Path(workspace)
-    previous = read_provenance(outputs["summary-json"])
+    # Bind authorization to the files present before reading ownership evidence.
+    existing = {path: identity for path in outputs.values() if (identity := export_identity(path)) is not None}
+    previous = read_provenance(outputs["summary-json"]) if outputs["summary-json"] in existing else {}
     artifacts = previous.get("artifacts")
     is_summary = same_plot = False
     relocated = recorded_root if recorded_root != root else None
@@ -431,10 +456,8 @@ def validate_report_destinations(
     copied_digest = artifacts.get("preserved_plot_sha256") if same_plot else None
     preserved_digest = None
     current_plot = None
-    fresh = set()
     for option, path in outputs.items():
-        if not path.exists():
-            fresh.add(option)
+        if path not in existing:
             continue
         if path.is_file():
             if option == "output" and is_campaign_report(
@@ -462,7 +485,7 @@ def validate_report_destinations(
                 elif is_runner_plot(path, root, recorded_root, metadata):
                     continue
         raise ValueError(f"report output --{option} would replace an unrecognized file; choose a new filename: {path}")
-    return fresh, current_plot, preserved_digest, relocated
+    return existing, current_plot, preserved_digest, relocated
 
 
 @contextmanager
@@ -1584,8 +1607,10 @@ def require_current_plot(path: Path, receipt: Dict[str, Any]) -> None:
         raise ValueError(f"progress plot destination changed during export: {path}")
 
 
-def write_summary(path: Path, summary: Dict[str, Any], create_only: bool = False) -> None:
-    atomic_write_text(path, json.dumps(summary, indent=2, sort_keys=True) + "\n", create_only=create_only)
+def write_summary(path: Path, summary: Dict[str, Any], existing: Dict[Path, ExportIdentity]) -> None:
+    # The final write may replace only the pending summary that this invocation published.
+    text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+    existing[path] = atomic_write_text(path, text, expected=existing.get(path))
 
 
 def link_new_export(staged: Path, output: Path) -> None:
@@ -1606,7 +1631,7 @@ def publish_report_plot(
     mode: str,
     summary: Dict[str, Any],
     summary_path: Path,
-    fresh: set[str],
+    existing: Dict[Path, ExportIdentity],
     current: Optional[Dict[str, Any]],
 ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     try:
@@ -1629,14 +1654,14 @@ def publish_report_plot(
         if current:
             artifacts["progress_plot_receipt"] = current
         pending = {**summary, "artifacts": artifacts}
-        write_summary(summary_path, pending, create_only="summary-json" in fresh)
-        fresh.discard("summary-json")
+        write_summary(summary_path, pending, existing)
         try:
-            if current is None:
-                link_new_export(staged, output)
-            else:
-                require_current_plot(output, current)
-                os.replace(staged, output)
+            with locked_export_directory(output):
+                if current is None:
+                    link_new_export(staged, output)
+                else:
+                    require_current_plot(output, current)
+                    os.replace(staged, output)
         except FileExistsError as exc:
             raise ValueError(f"progress plot destination appeared during export: {output}") from exc
         except OSError as exc:
@@ -1672,7 +1697,7 @@ def read_agent_context(path: Optional[Path], args: argparse.Namespace) -> Dict[s
     return context
 
 
-def atomic_write_text(path: Path, text: str, *, create_only: bool = False) -> None:
+def atomic_write_text(path: Path, text: str, *, expected: Optional[ExportIdentity] = None) -> ExportIdentity:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
     try:
@@ -1681,11 +1706,17 @@ def atomic_write_text(path: Path, text: str, *, create_only: bool = False) -> No
         ) as f:
             temp_path = Path(f.name)
             f.write(text)
-        if create_only:
-            # Another campaign may have published into a shared export directory since validation.
-            link_new_export(temp_path, path)
-        else:
-            os.replace(temp_path, path)
+        staged = export_identity(temp_path)
+        if staged is None:
+            raise FileNotFoundError(temp_path)
+        with locked_export_directory(path):
+            if expected is None:
+                link_new_export(temp_path, path)
+            else:
+                if export_identity(path) != expected:
+                    raise ValueError(f"report destination changed during export: {path}")
+                os.replace(temp_path, path)
+        return staged
     finally:
         if temp_path and temp_path.exists():
             temp_path.unlink()
@@ -2143,7 +2174,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     }
     validate_output_paths(outputs, protected_paths)
     validate_output_create_patterns(outputs, root, allowed_create_patterns)
-    fresh, current_plot, preserved_digest, relocated = validate_report_destinations(
+    existing, current_plot, preserved_digest, relocated = validate_report_destinations(
         outputs, root, results_path, state_path
     )
     verify_no_pending_candidates(root, state, records)
@@ -2259,9 +2290,9 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             "Preserved the copied plot without refreshing it. Choose a fresh plot filename to render it again."
         )
         summary["artifacts"]["preserved_plot_sha256"] = preserved_digest
-    elif "progress" in fresh or current_plot:
+    elif progress_path not in existing or current_plot:
         plot_warning, receipt = publish_report_plot(
-            results_path, progress_path, metric, mode, summary, summary_path, fresh, current_plot
+            results_path, progress_path, metric, mode, summary, summary_path, existing, current_plot
         )
         available = receipt is not None
         if receipt:
@@ -2277,8 +2308,8 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             f"Progress plot at {progress_path} is missing or is not a valid PNG; the report was generated without "
             "embedding it."
         )
-    atomic_write_text(report_path, report_markdown(summary, records), create_only="output" in fresh)
-    write_summary(summary_path, summary, create_only="summary-json" in fresh)
+    atomic_write_text(report_path, report_markdown(summary, records), expected=existing.get(report_path))
+    write_summary(summary_path, summary, existing)
     return summary
 
 
