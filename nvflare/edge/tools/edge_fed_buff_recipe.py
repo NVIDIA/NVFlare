@@ -227,7 +227,9 @@ class EdgeFedBuffRecipe(Recipe):
         simulation_config: Configuration for simulated devices settings (optional).
         custom_source_root: Path to custom source code (optional).
         device_wait_timeout: Timeout in seconds for waiting for sufficient devices
-            to join before stopping the job. None means wait indefinitely.
+            to join or for assigned devices to report updates without progress
+            before stopping the job (should exceed expected device training time).
+            None means wait indefinitely.
             WARNING: when device_reuse=False with a finite device pool, leaving this
             as None can cause the job to hang indefinitely once the pool is exhausted.
             In that case, set an explicit timeout (e.g., 300.0 seconds).

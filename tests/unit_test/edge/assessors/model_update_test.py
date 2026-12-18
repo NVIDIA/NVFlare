@@ -267,6 +267,55 @@ def test_custom_device_manager_retains_finite_timeout_behavior(monkeypatch):
     assert device_manager.current_selection == {"d2": 1}
 
 
+def test_device_wait_timeout_stops_job_when_assigned_devices_abandon(monkeypatch):
+    """Issue #5451: device_wait_timeout must fire when assigned devices never report, even without a refill."""
+    mock_time = MagicMock(return_value=0.0)
+    monkeypatch.setattr("nvflare.edge.assessors.model_update.time.time", mock_time)
+
+    # Case 1: min_hole_to_fill=1, both selected devices go silent (0 holes, no refill attempt)
+    assessor, _, device_manager, fl_ctx = _setup(num_updates_for_model=2, device_reuse=False)
+    assessor.device_wait_timeout = 10
+
+    accepted, _ = assessor.process_child_update(_report(0, devices=_devices(["A", "B"])), fl_ctx)
+    assert accepted is True
+    assert set(device_manager.current_selection) == {"A", "B"}
+    assert assessor.device_wait_start_time is None
+
+    mock_time.return_value = 900.0
+    accepted, _ = assessor.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx)
+    assert accepted is False
+    assert assessor.assess(fl_ctx) == Assessment.WORKFLOW_DONE
+
+    # Case 2: min_hole_to_fill=2, one device reports but the second stays silent below the refill threshold
+    mock_time.return_value = 0.0
+    assessor2, _, device_manager2, fl_ctx2 = _setup(num_updates_for_model=2, device_reuse=False)
+    device_manager2.min_hole_to_fill = 2
+    assessor2.device_wait_timeout = 10
+
+    assessor2.process_child_update(_report(0, devices=_devices(["A", "B"])), fl_ctx2)
+    mock_time.return_value = 5.0
+    accepted, _ = assessor2.process_child_update(_report(1, model_updates={1: _model_update(1, ["A"])}), fl_ctx2)
+    assert accepted is True
+    assert set(device_manager2.current_selection) == {"B"}
+    assert assessor2.assess(fl_ctx2) == Assessment.CONTINUE
+
+    # A completing at 5.0 restarted the 10s deadline (expires after 15.0, not 10.0)
+    mock_time.return_value = 11.0
+    assert assessor2.assess(fl_ctx2) == Assessment.CONTINUE
+
+    mock_time.return_value = 16.0
+    accepted, _ = assessor2.process_child_update(_report(1, devices=_devices(["C"])), fl_ctx2)
+    assert accepted is False
+    assert assessor2.assess(fl_ctx2) == Assessment.WORKFLOW_DONE
+
+    # Case 3: without device_wait_timeout, waiting remains indefinite
+    mock_time.return_value = 0.0
+    assessor3, _, _, fl_ctx3 = _setup(num_updates_for_model=2, device_reuse=False)
+    assessor3.process_child_update(_report(0, devices=_devices(["A", "B"])), fl_ctx3)
+    mock_time.return_value = 900.0
+    assert assessor3.assess(fl_ctx3) == Assessment.CONTINUE
+
+
 @pytest.fixture(autouse=True)
 def _isolate_module_clock(monkeypatch):
     isolate_time(monkeypatch, "nvflare.edge.assessors.model_update")
