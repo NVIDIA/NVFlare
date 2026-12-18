@@ -116,6 +116,7 @@ CAMPAIGN_METADATA_SCHEMA_VERSION = "nvflare.autofl.campaign.v1"
 METRIC_DIRECTION_CONTRACT_VERSION = 1
 FRESH_CAMPAIGN_GUIDANCE = "Keep the existing .nvflare/autofl history and initialize the job in a fresh workspace."
 CAMPAIGN_METADATA_PATH = ".nvflare/autofl/campaign.json"
+PROGRESS_RECEIPT_PATH = ".nvflare/autofl/progress_receipt.json"
 CANDIDATE_ROOT = ".nvflare/autofl/candidates"
 BEST_SNAPSHOT_ROOT = ".nvflare/autofl/snapshots/best"
 ALLOWED_CREATE_PATTERNS = ["**/*.py"]
@@ -2041,6 +2042,12 @@ def validate_saved_campaign_output(
         raise ValueError("campaign metadata has an invalid output_root")
     if status_state is None:
         validate_run_output_root(resolve_output_path(workspace, value))
+        progress = settings.get("progress", "progress.png")
+        if not isinstance(progress, str) or not progress:
+            raise ValueError("campaign metadata has an invalid progress path")
+        external = external_progress(workspace, resolve_output_path(workspace, progress))
+        if external:
+            external.current()
     else:
         # Status refreshes campaign state but does not write trial artifacts.
         state = settings.get("state", status_state)
@@ -3234,6 +3241,100 @@ def write_progress(path: Path, records: List[RunRecord], metric_label: str, mode
         write_progress_fallback(path, records, metric_label, mode)
 
 
+def progress_file_receipt(path: Path) -> Dict[str, Any]:
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        digest = hashlib.file_digest(stream, "sha256")
+    return {"device": info.st_dev, "inode": info.st_ino, "mtime_ns": info.st_mtime_ns, "sha256": digest.hexdigest()}
+
+
+class ExternalProgress:
+    """Remember which external plot this workspace published, independently of report filenames."""
+
+    def __init__(self, workspace: Path, output: Path):
+        self.output = output
+        self.path = workspace / PROGRESS_RECEIPT_PATH
+        validate_physical_output_path(self.path)
+        self.owner = {
+            "schema_version": "nvflare.autofl.progress.v1",
+            "workspace_root": str(workspace),
+            "progress": str(output.resolve()),
+        }
+        self.receipts = []
+        self.original = self.receipt_identity()
+        if self.original is not None:
+            saved = read_json(self.path)
+            if any(saved.get(key) != value for key, value in self.owner.items()):
+                raise ValueError(f"progress receipt belongs to another campaign or destination: {self.path}")
+            self.receipts = [saved.get("previous"), saved.get("staged")]
+
+    def receipt_identity(self) -> Optional[Tuple[int, int, int, int]]:
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"expected a single regular progress receipt: {self.path}")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def current(self) -> Optional[Dict[str, Any]]:
+        validate_physical_output_path(self.output)
+        if not self.output.exists():
+            return None
+        if self.receipts and self.output.is_file():
+            observed = progress_file_receipt(self.output)
+            if observed in self.receipts:
+                return observed
+        raise ValueError(
+            f"cannot verify ownership of external progress plot: {self.output}. "
+            "For a new campaign choose a new filename. For an existing campaign recover the original plot "
+            "or use a fresh workspace."
+        )
+
+    def record(self, previous: Optional[Dict[str, Any]], staged: Dict[str, Any]) -> None:
+        # Keep both identities across the publication boundary so either side of an interruption is recoverable.
+        validate_physical_output_path(self.path)
+        if self.receipt_identity() != self.original:
+            raise ValueError(f"progress receipt changed during export: {self.path}")
+        write_json(self.path, {**self.owner, "previous": previous, "staged": staged})
+
+
+def external_progress(workspace: Path, path: Path) -> Optional[ExternalProgress]:
+    validate_physical_output_path(path)
+    if path.resolve().is_relative_to(workspace):
+        return None
+    if fcntl is None:
+        raise ValueError("external progress plots require POSIX directory locks")
+    return ExternalProgress(workspace, path)
+
+
+def publish_progress(workspace: Path, path: Path, records: List[RunRecord], metric: str, mode: str) -> None:
+    external = external_progress(workspace, path)
+    if external is None:
+        write_progress(path, records, metric, mode)
+        return
+
+    current = external.current()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        write_progress(staged, records, metric, mode)
+        receipt = progress_file_receipt(staged)
+        # Use the same short directory lock as the reporter, after rendering.
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            external.record(current, receipt)
+            if current is None:
+                os.link(staged, path)
+            else:
+                if external.current() != current:
+                    raise ValueError(f"progress plot destination changed during export: {path}")
+                os.replace(staged, path)
+        finally:
+            os.close(fd)
+
+
 def write_report(path: Path, config: Dict[str, Any], records: List[RunRecord], args: argparse.Namespace) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = objective_mode(config, args.metric)
@@ -3722,8 +3823,9 @@ def refresh_campaign_artifacts(
         }
     )
     write_json(paths["state"], state)
-    write_progress(paths["progress"], records, optimization_metric(config, args.metric), mode)
     write_report(paths["report"], config, records, args)
+    # Publish external plots last. A generic rollback must never replace another writer's export.
+    publish_progress(paths["workspace"], paths["progress"], records, optimization_metric(config, args.metric), mode)
     return state
 
 
@@ -3780,6 +3882,9 @@ def prepare_initial_campaign(args: argparse.Namespace, job: Path) -> None:
         raise ValueError("--confirm-user-approved-cap-change is not valid for an initial campaign cap")
     paths = campaign_paths(args, job)
     validate_run_output_root(paths["output_root"])
+    external = external_progress(job.parent, paths["progress"])
+    if external:
+        external.current()
     schema = load_mutation_schema(job.parent)
     timeout, _ = campaign_timeout(args, schema)
     config = import_job_config(
@@ -4271,7 +4376,7 @@ def finalize_candidate_result(
                 campaign_metadata_path(job.parent),
                 paths["results"],
                 paths["state"],
-                paths["progress"],
+                *([paths["progress"]] if paths["progress"].resolve().is_relative_to(job.parent) else []),
                 paths["report"],
                 patch_path,
             ]

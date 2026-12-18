@@ -3906,6 +3906,56 @@ def test_initialize_retries_after_snapshot_failure_only_with_its_own_receipt(
     assert receipt.stat().st_mtime_ns == info.st_mtime_ns
 
 
+def test_runner_refreshes_its_own_external_plot_and_rejects_another_campaign(tmp_path, monkeypatch):
+    runner = _load_runner()
+    owner = tmp_path / "owner/job.py"
+    other = tmp_path / "other/job.py"
+    for job in (owner, other):
+        job.parent.mkdir()
+        job.write_text("print('job')\n")
+    shared = tmp_path / "shared.png"
+    options = ["--confirm-isolation", "--progress", str(shared)]
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+
+    def render(path, *args):
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + content)
+
+    monkeypatch.setattr(runner, "write_progress", render)
+    content = b"owner"
+    assert runner.main(["initialize", str(owner), *options]) == 0
+    original = shared.read_bytes()
+    assert original.endswith(content)
+
+    content = b"other"
+    assert runner.main(["initialize", str(other), *options]) == 2
+    assert shared.read_bytes() == original
+
+    content = b"refreshed"
+    assert runner.main(["prepare", str(owner), "--name", "draft", "--hypothesis", "adjust learning rate"]) == 0
+    assert shared.read_bytes().endswith(content)
+
+
+def test_runner_rechecks_external_plot_after_recording_receipt(tmp_path, monkeypatch):
+    runner = _load_runner()
+    root = tmp_path / "job"
+    (root / ".nvflare/autofl").mkdir(parents=True)
+    plot = tmp_path / "shared.png"
+    monkeypatch.setattr(runner, "write_progress", lambda path, *args: path.write_bytes(b"owner"))
+    runner.publish_progress(root, plot, [], "accuracy", "max")
+    record = runner.ExternalProgress.record
+
+    def swap_after_recording(export, previous, staged):
+        record(export, previous, staged)
+        plot.rename(tmp_path / "previous.png")
+        plot.write_bytes(b"another campaign")
+
+    monkeypatch.setattr(runner.ExternalProgress, "record", swap_after_recording)
+    with pytest.raises(ValueError, match="cannot verify ownership"):
+        runner.publish_progress(root, plot, [], "accuracy", "max")
+    assert plot.read_bytes() == b"another campaign"
+
+
 def test_initialize_revalidates_saved_external_output_root_before_writing(tmp_path, monkeypatch, capsys):
     runner = _load_runner()
     workspace = tmp_path / "job"

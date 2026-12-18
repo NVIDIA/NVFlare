@@ -61,7 +61,16 @@ The runner preserves owner, group, and ordinary permission bits when restoring
 source. It stops if a file has an access-control list, multiple hard links, or
 extended attributes such as Finder tags or Linux user attributes. It also stops
 if the replacement cannot retain the original security labels or permissions,
-or if a directory occupies the file's path.
+or if a directory occupies the file's path. Rollback attempts the remaining
+independent files and reports all conflicts. A candidate with an incomplete
+rollback stays pending for recovery.
+
+For an external `--progress` plot, choose an unused filename at initialization.
+The runner and reporter record the file identity and checksum in
+`.nvflare/autofl/progress_receipt.json` and verify ownership before replacement.
+An existing campaign keeps its configured path. If another writer has reused
+it, preserve the other file and recover the original plot or use a fresh
+workspace. Campaign-local plots continue to work with older campaigns.
 
 During a long `evaluate` action, monitor the process plus
 `autofl_runs/<candidate>/run.log`. If that directory already exists, the new

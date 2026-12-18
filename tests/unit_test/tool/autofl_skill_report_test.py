@@ -808,6 +808,87 @@ def test_report_refreshes_campaign_local_artifacts_after_copy(
 
 
 @pytest.mark.parametrize("progress", ["../shared.png", "absolute"])
+def test_saved_progress_path_cannot_claim_another_campaigns_external_plot(tmp_path, monkeypatch, progress):
+    reporter = _load_reporter()
+    owner = tmp_path / "owner"
+    other = tmp_path / "other"
+    for campaign in (owner, other):
+        campaign.mkdir()
+        _write_campaign(campaign)
+    shared = tmp_path / "shared.png"
+    metadata = {
+        "schema_version": "nvflare.autofl.campaign.v1",
+        "workspace_root": str(other),
+        "settings": {"progress": str(shared) if progress == "absolute" else progress},
+    }
+    (other / ".nvflare/autofl/campaign.json").write_text(json.dumps(metadata))
+
+    def render(results, path, metric, mode):
+        path.write_bytes(reporter.PNG_SIGNATURE + results.parent.name.encode() + revision)
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    revision = b"1"
+    owner_args = reporter.parse_args([str(owner), "--progress", str(shared)])
+    reporter.generate(owner_args)
+    assert shared.read_bytes() == reporter.PNG_SIGNATURE + b"owner1"
+    with pytest.raises(ValueError, match="choose a new filename"):
+        reporter.generate(reporter.parse_args([str(other), "--progress", str(shared)]))
+    assert shared.read_bytes() == reporter.PNG_SIGNATURE + b"owner1"
+    assert not (other / "autofl_report_summary.json").exists()
+    assert not (other / "autofl_final_report.md").exists()
+
+    revision = b"2"
+    reporter.generate(owner_args)
+    assert shared.read_bytes() == reporter.PNG_SIGNATURE + b"owner2"
+
+
+@pytest.mark.parametrize("replace_during", ["report", "runner"])
+def test_runner_and_reporter_share_external_plot_receipts_and_recheck_before_publish(
+    tmp_path, monkeypatch, replace_during
+):
+    runner = _load_autofl_script("run_job_campaign")
+    reporter = _load_reporter()
+    root = tmp_path / "job"
+    root.mkdir()
+    _write_campaign(root)
+    plot = tmp_path / "shared.png"
+    metadata = {
+        "schema_version": runner.CAMPAIGN_METADATA_SCHEMA_VERSION,
+        "workspace_root": str(root),
+        "settings": {"progress": str(plot)},
+    }
+    (root / runner.CAMPAIGN_METADATA_PATH).write_text(json.dumps(metadata))
+    command = reporter.parse_args([str(root), "--progress", str(plot), "--summary-json", "custom.json"])
+
+    def render(output, marker):
+        output.write_bytes(reporter.PNG_SIGNATURE + marker)
+        if swap:
+            plot.rename(tmp_path / "archived.png")
+            plot.write_bytes(reporter.PNG_SIGNATURE + b"other")
+
+    monkeypatch.setattr(runner, "write_progress", lambda path, *args: render(path, b"runner"))
+    monkeypatch.setattr(reporter, "refresh_plot", lambda ledger, path, *args: render(path, b"report"))
+    swap = False
+    runner.publish_progress(root, plot, [], "accuracy", "max")
+    for _ in range(2):
+        summary = reporter.generate(command)
+        assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"report"
+        assert reporter.plot_receipt(plot) == summary["artifacts"]["progress_plot_receipt"]
+        runner.publish_progress(root, plot, [], "accuracy", "max")
+        assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"runner"
+
+    swap = True
+    with pytest.raises(ValueError, match="destination changed|cannot verify ownership"):
+        if replace_during == "report":
+            reporter.generate(command)
+        else:
+            runner.publish_progress(root, plot, [], "accuracy", "max")
+    assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"other"
+    with pytest.raises(ValueError, match="choose a new filename"):
+        reporter.generate(command)
+
+
+@pytest.mark.parametrize("progress", ["../shared.png", "absolute"])
 def test_relocated_campaign_cannot_refresh_an_external_runner_plot(tmp_path, monkeypatch, progress):
     reporter = _load_reporter()
     original = tmp_path / "original"

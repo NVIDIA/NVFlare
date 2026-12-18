@@ -183,19 +183,24 @@ Custom Markdown, summary, and plot exports use `.md`, `.json`, and `.png`
 respectively. Each destination can be inside the campaign or in a separate
 export directory. Use the physical path to that directory. The helper rejects
 symbolic links in output paths except for the standard macOS `/tmp` and
-`/var` aliases. To refresh a custom PNG, use the same summary and plot paths
-as the previous report or the progress path recorded by the campaign runner.
-The runner's missing-Pillow placeholder can also be refreshed. To refresh an
-existing Markdown report or JSON summary, its recorded ledger, campaign state,
-and destination must match the current export. Use fresh filenames for a
-different campaign or if a previous summary exceeds the 16 MiB verification limit.
-New exports require a writable directory on a filesystem that supports hard
-links. The summary records the file identity and checksum of the exported PNG.
-Each refresh records both the existing and staged plots until it finishes, so
-an interrupted export can be retried with the same paths. If someone replaces
-the PNG, or a custom export has an older summary without a file receipt, choose
-a fresh plot filename. The campaign runner's own progress path can still be
-refreshed using its recorded settings. After copying or moving a campaign,
+`/var` aliases. To refresh a custom PNG, reuse the previous summary and plot paths.
+The reporter checks the file identity and checksum in the summary or in the
+runner's `.nvflare/autofl/progress_receipt.json`. The runner and reporter update
+that receipt when they publish the runner's configured external plot. They
+record the previous and staged files so a refresh can recover after interruption.
+Only campaign-local plots can use legacy path or missing-Pillow placeholder
+evidence. For an external plot without a matching receipt, choose a new filename.
+
+To refresh a Markdown report or JSON summary, the recorded ledger, campaign
+state, and destination must match the current export. Use fresh filenames for
+a different campaign or if a previous summary exceeds the 16 MiB verification
+limit. New exports require a writable directory on a filesystem that supports
+hard links. Cooperating writers lock the destination directory during publication.
+The reporter rechecks each file before replacing it, including the pending
+summary written while refreshing a plot. If another writer has replaced an
+export, preserve that file and choose a fresh destination.
+
+After copying or moving a campaign,
 the helper recognizes the runner plot and previous Markdown and JSON reports
 at their original positions within the copied directory. Use fresh destinations
 for exports that were stored outside that directory. If copying changed the
