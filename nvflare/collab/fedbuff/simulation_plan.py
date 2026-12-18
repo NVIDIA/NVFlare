@@ -232,32 +232,35 @@ def validate_simulation_plan(value: dict) -> dict:
         }:
             raise ValueError("unsupported async_execution control")
         names = async_plan.get("logical_sequence")
-        arrivals = async_plan.get("arrival_sequence")
         if not isinstance(names, list) or not names or any(not isinstance(n, str) or not n for n in names):
             raise ValueError("async_execution.logical_sequence must list nonempty client names")
-        timing = async_plan.get("timing")
-        if (arrivals is None) == (timing is None):
+        has_arrivals = "arrival_sequence" in async_plan
+        has_timing = "timing" in async_plan
+        if has_arrivals == has_timing:
             raise ValueError("async_execution requires exactly one of arrival_sequence or timing")
-        if arrivals is not None and (
-            not isinstance(arrivals, list)
-            or any(type(i) is not int for i in arrivals)
-            or sorted(arrivals) != list(range(len(names)))
-        ):
-            raise ValueError("async_execution.arrival_sequence must permute the assignment IDs")
-        seeds = async_plan.get("train_seeds")
-        if seeds is not None and (
-            not isinstance(seeds, list) or len(seeds) != len(names) or any(type(s) is not int or s < 0 for s in seeds)
-        ):
-            raise ValueError("async_execution.train_seeds must contain one nonnegative integer per assignment")
         result[ASYNC_EXECUTION] = {"logical_sequence": list(names)}
-        if arrivals is not None:
+        if has_arrivals:
+            arrivals = async_plan["arrival_sequence"]
+            if (
+                not isinstance(arrivals, list)
+                or any(type(i) is not int for i in arrivals)
+                or sorted(arrivals) != list(range(len(names)))
+            ):
+                raise ValueError("async_execution.arrival_sequence must permute the assignment IDs")
             result[ASYNC_EXECUTION]["arrival_sequence"] = list(arrivals)
         else:
-            result[ASYNC_EXECUTION]["timing"] = _validate_timing(timing, names)
-        if seeds is not None:
+            result[ASYNC_EXECUTION]["timing"] = _validate_timing(async_plan["timing"], names)
+        if "train_seeds" in async_plan:
+            seeds = async_plan["train_seeds"]
+            if (
+                not isinstance(seeds, list)
+                or len(seeds) != len(names)
+                or any(type(s) is not int or s < 0 for s in seeds)
+            ):
+                raise ValueError("async_execution.train_seeds must contain one nonnegative integer per assignment")
             result[ASYNC_EXECUTION]["train_seeds"] = list(seeds)
-        versions = async_plan.get("base_versions")
-        if versions is not None:
+        if "base_versions" in async_plan:
+            versions = async_plan["base_versions"]
             if (
                 not isinstance(versions, list)
                 or len(versions) != len(names)
@@ -270,8 +273,8 @@ def validate_simulation_plan(value: dict) -> dict:
             if type(retain) is not bool:
                 raise ValueError("async_execution.retain_artifacts must be a boolean")
             result[ASYNC_EXECUTION]["retain_artifacts"] = retain
-        sites = async_plan.get("physical_sites")
-        if sites is not None:
+        if "physical_sites" in async_plan:
+            sites = async_plan["physical_sites"]
             if (
                 not isinstance(sites, list)
                 or len(sites) != len(names)

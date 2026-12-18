@@ -17,6 +17,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 
@@ -195,6 +196,24 @@ def _generate(reporter, tmp_path, monkeypatch, *extra):
     monkeypatch.setattr(reporter, "refresh_plot", lambda *args, **kwargs: None)
     args = reporter.parse_args([str(tmp_path), *extra])
     return reporter.generate(args)
+
+
+def test_stopped_campaign_eval_fixture_generates_a_report(tmp_path, monkeypatch):
+    evals_root = Path(__file__).parents[3] / "skills" / "nvflare-autofl-report" / "evals"
+    evals = json.loads((evals_root / "evals.json").read_text(encoding="utf-8"))["evals"]
+    case = next(case for case in evals if case["id"] == "autofl-report-stopped-campaign")
+    assert case["files"] == ["files/job"]
+    job = tmp_path / "job"
+    copytree(evals_root / case["files"][0], job)
+
+    summary = _generate(_load_reporter(), job, monkeypatch)
+
+    assert summary["baseline"]["score"] == 0.6875
+    assert summary["best"]["name"] == "learn_bias"
+    assert summary["best"]["score"] == 0.9375
+    assert summary["best"]["literature_event_id"] == "lit-0001"
+    assert (job / "autofl_final_report.md").is_file()
+    assert (job / "autofl_report_summary.json").is_file()
 
 
 def _set_minimization_contract(tmp_path):

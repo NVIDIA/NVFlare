@@ -14,11 +14,13 @@
 
 import asyncio
 import datetime
+import errno
 import ipaddress
 import socket
 import ssl
 import threading
-from unittest.mock import AsyncMock, MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from cryptography import x509
@@ -101,6 +103,29 @@ def test_probe_connect_reserves_time_for_fallback_address(monkeypatch):
     ipv6.close.assert_called_once()
     ipv4.connect.assert_called_once_with(("127.0.0.1", 8443))
     ipv4.settimeout.assert_called_once_with(5.0)
+
+
+def test_probe_connect_tries_ipv4_when_ipv6_socket_creation_fails(monkeypatch):
+    ipv4 = MagicMock()
+    ipv4_address = ("127.0.0.1", 8443)
+    pending = MagicMock(closed=False)
+    pending.resolve_addresses.return_value = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", 8443, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ipv4_address),
+    ]
+    open_socket = MagicMock(side_effect=[OSError(errno.EAFNOSUPPORT, "IPv6 unavailable"), ipv4])
+    monkeypatch.setattr(grpc_utils, "socket", SimpleNamespace(socket=open_socket))
+
+    assert grpc_utils._connect_raw("example", 8443, None, pending) is ipv4
+
+    assert open_socket.call_args_list == [
+        call(socket.AF_INET6, socket.SOCK_STREAM, 0),
+        call(socket.AF_INET, socket.SOCK_STREAM, 0),
+    ]
+    pending.register.assert_called_once_with(ipv4)
+    pending.release.assert_not_called()
+    ipv4.connect.assert_called_once_with(ipv4_address)
+    ipv4.close.assert_not_called()
 
 
 def test_probe_deadline_is_shared_across_proxy_response_reads(monkeypatch):

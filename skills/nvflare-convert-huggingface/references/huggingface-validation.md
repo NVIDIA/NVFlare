@@ -74,8 +74,13 @@ reaches the applicable phase, and stop at the first failure.
   root so resolution never depends on the validation command's working
   directory. An absolute local identifier must omit `--source-root`; the option
   resolves relative identifiers and is not a sandbox boundary.
-- Only when the user authorizes downloading the specific public Hub artifact if
-  uncached, rerun its resolver once with the matching canonical invocation:
+- Before requesting approval, tell the user which model or dataset ID, type,
+  and revision will be sent to the configured Hub endpoint. Hub requests can
+  include client metadata such as library and Python versions. When
+  `HF_HUB_OFFLINE` or `TRANSFORMERS_OFFLINE` is enabled, use cache-only
+  resolution. In an online environment, once the user authorizes downloading
+  the specific public Hub artifact, rerun its resolver once with the matching
+  canonical invocation:
 
   ```bash
   python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
@@ -86,7 +91,9 @@ reaches the applicable phase, and stop at the first failure.
   `HfApi().model_info(...).sha` or
   `HfApi().dataset_info(...).sha` result, validates the full immutable
   40-character commit SHA, and passes it to `snapshot_download`. An already
-  audited full SHA may instead be supplied with `--revision`. For a model
+  audited full SHA may instead be supplied with `--revision`. Hub requests
+  send the repository ID, type, and applicable revision without a Hub token.
+  The local source root and cache directory stay on the host. For a model
   repository, use the returned immutable `revision` and `resolved_path` for the
   server and every client. For a dataset repository, pass `resolved_path` only
   to a source-compatible local dataset loader; if the source cannot load that
@@ -153,10 +160,16 @@ reaches the applicable phase, and stop at the first failure.
   final foreground simulation path. Do not add separate Recipe-method,
   argument-transport, simulator-process, or export-dispatch probes when the
   maintained job asset compiles and the public validation rungs pass.
-- Require terminal completion evidence, positive per-round training step
-  counts, and finite source-backed evaluation metrics for the claimed stage.
-- Confirm the requested budget appears once, metrics advance across requested
-  rounds, and server artifacts contain the selected metric.
+- Require terminal completion evidence and the configured model outputs. For
+  training, verify positive per-round training step counts and confirm the
+  requested budget appears once.
+- For jobs expected to emit evaluation metrics, require finite source-backed
+  values for each scheduled evaluation round, even when model selection is
+  disabled. If best-model selection is enabled, verify the selected metric in
+  the recipe's required evidence (server artifacts for FedAvg).
+- For an explicitly metrics-free train-only job, verify that the client skips
+  evaluation and no model selector is active. Skip metric-file checks and
+  report metrics as not applicable.
 
 ## Conditional Execution Checks
 
@@ -181,6 +194,6 @@ reaches the applicable phase, and stop at the first failure.
 
 ## Report
 
-Report commands, exit codes, terminal status, metric keys/values, parameter
-scope, checkpoint mode, process/rank count, exact workspace/export/result paths,
-and unresolved validation blockers with concrete reasons.
+Report commands, exit codes, terminal status, applicable metric keys and values,
+parameter scope, checkpoint mode, process/rank count, exact workspace/export/result
+paths, and unresolved validation blockers with concrete reasons.
