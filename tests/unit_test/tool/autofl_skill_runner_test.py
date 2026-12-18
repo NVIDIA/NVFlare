@@ -2535,7 +2535,7 @@ def test_candidate_permission_only_drift_restores_live_permissions(tmp_path, mon
         return runner.RunRecord("candidate", run_def.name, 1.0, 0.1, "none", "", "python job.py", "artifacts")
 
     monkeypatch.setattr(runner, "run_job", change_mode)
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     manifest = runner.read_json(candidate_dir / "candidate_manifest.json")
     assert manifest["status"] == "crash"
     assert "client.py" in manifest["result"]["failure_reason"]
@@ -2562,7 +2562,7 @@ def test_candidate_rollback_restores_siblings_and_preserves_unexpected_directory
         return runner.RunRecord("candidate", run_def.name, 1.0, 0.1, "none", "", "python job.py", "artifacts")
 
     monkeypatch.setattr(runner, "run_job", replace_file_with_directory)
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     error = capsys.readouterr().err
     assert "unexpected directory" in error
     assert str(client) in error
@@ -3789,7 +3789,7 @@ def test_initialize_preserves_existing_import_outputs_before_writing_campaign(tm
     monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
     monkeypatch.setattr(runner, "run_job", lambda *args, **kwargs: pytest.fail("baseline started"))
 
-    assert runner.main(["initialize", str(job), *options]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation", *options]) == 2
     expected_error = "symlink" if collision in {"root-link", "ancestor-link"} else "existing import.log"
     assert expected_error in capsys.readouterr().err
     assert sentinel.read_text() == "keep"
@@ -3817,7 +3817,7 @@ def test_initialize_retries_after_snapshot_failure_only_with_its_own_receipt(
 
     with monkeypatch.context() as patch:
         patch.setattr(runner, "create_best_snapshot", fail_snapshot)
-        assert runner.main(["initialize", str(job)]) == 2
+        assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
     assert "snapshot write interrupted" in capsys.readouterr().err
     metadata = tmp_path / runner.CAMPAIGN_METADATA_PATH
     assert not metadata.exists()
@@ -3830,10 +3830,10 @@ def test_initialize_retries_after_snapshot_failure_only_with_its_own_receipt(
     info = receipt.stat()
 
     if same_receipt:
-        assert runner.main(["initialize", str(job)]) == 0
+        assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
         assert runner.read_json(metadata)["best_score"] == 0.5
     else:
-        assert runner.main(["initialize", str(job)]) == 2
+        assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
         assert "existing import.log" in capsys.readouterr().err
         assert not metadata.exists()
     assert receipt.read_bytes() == before
@@ -3851,9 +3851,9 @@ def test_initialize_revalidates_saved_external_output_root_before_writing(tmp_pa
     root = external / "runs"
     monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
     _mock_successful_baseline(runner, monkeypatch)
-    assert runner.main(["initialize", str(job), "--output-root", str(root)]) == 0
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--output-root", str(root)]) == 0
     assert (root / "import.log").is_file()
-    assert runner.main(["initialize", str(job)]) == 0
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
 
     external.rename(tmp_path / "original")
     outside = tmp_path / "other-project"
@@ -3865,7 +3865,7 @@ def test_initialize_revalidates_saved_external_output_root_before_writing(tmp_pa
     lock.write_text("prior lock contents")
     metadata = workspace / runner.CAMPAIGN_METADATA_PATH
     original = metadata.read_bytes()
-    assert runner.main(["initialize", str(job), "--max-candidates", "3"]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--max-candidates", "3"]) == 2
     assert "symlink" in capsys.readouterr().err
     assert metadata.read_bytes() == original
     assert lock.read_text() == "prior lock contents"
