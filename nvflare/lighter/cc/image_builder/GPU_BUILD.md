@@ -22,9 +22,10 @@ requires a GB202 Driver RIM for its driver. [NVIDIA RIM index](https://rim.attes
 
 ## Authenticated package sources
 
-The Ubuntu `resolute-updates` or `resolute-security` pockets supply the
-matching guest kernel and NVIDIA driver packages. Enable `main` and
-`restricted` for those sources in the guest build environment.
+The Ubuntu `resolute-updates` and `resolute-security` pockets both supply the
+matching guest kernel and NVIDIA driver packages. For the complete example
+profile, enable `main`, `restricted`, and `universe` for `resolute`,
+`resolute-updates`, and `resolute-security` in the guest build environment.
 NVIDIA Container Toolkit requires its own repository, described in
 [NVIDIA's installation guide](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 Fetch the public signing key and verify the reviewed keyring bytes before use:
