@@ -1082,12 +1082,16 @@ def capture_file_versions(paths: Iterable[Path]) -> Dict[Path, Optional[FileVers
     return versions
 
 
+def restore_file_version(path: Path, version: Optional[FileVersion]) -> None:
+    if version is None:
+        path.unlink(missing_ok=True)
+    else:
+        atomic_write_bytes(path, version.data, version.access)
+
+
 def restore_file_versions(versions: Dict[Path, Optional[FileVersion]]) -> None:
     for path, version in versions.items():
-        if version is None:
-            path.unlink(missing_ok=True)
-        else:
-            atomic_write_bytes(path, version.data, version.access)
+        restore_file_version(path, version)
 
 
 def read_json(path: Path) -> Dict[str, Any]:
@@ -1284,16 +1288,24 @@ def restore_managed_source_versions(
         # Paths are sorted parent-first. Leave the entire conflicting subtree untouched.
         if any(parent in conflicts for parent in path.parents):
             continue
-        blocker = ensure_managed_parent_directories(workspace, relative)
-        if blocker is not None:
-            # A parent named src.py can also match the pattern for newly created sources.
-            restorable.pop(blocker, None)
-            conflicts[blocker] = f"cannot restore directory over unexpected workspace entry: {blocker}"
-        elif not path.is_symlink() and path.is_dir():
-            conflicts[path] = f"cannot restore managed file over unexpected directory: {path}"
-        else:
-            restorable[path] = expected.get(relative)
-    restore_file_versions(restorable)
+        try:
+            blocker = ensure_managed_parent_directories(workspace, relative)
+            if blocker is not None:
+                # A parent named src.py can also match the pattern for newly created sources.
+                restorable.pop(blocker, None)
+                conflicts[blocker] = f"cannot restore directory over unexpected workspace entry: {blocker}"
+            elif not path.is_symlink() and path.is_dir():
+                conflicts[path] = f"cannot restore managed file over unexpected directory: {path}"
+            else:
+                restorable[path] = expected.get(relative)
+        except (OSError, ValueError) as exc:
+            conflicts[path] = f"cannot prepare to restore {path}: {exc}"
+
+    for path, version in restorable.items():
+        try:
+            restore_file_version(path, version)
+        except (OSError, ValueError) as exc:
+            conflicts[path] = f"cannot restore {path}: {exc}"
     if conflicts:
         raise ValueError("\n".join(conflicts.values()))
 

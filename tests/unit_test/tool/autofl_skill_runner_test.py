@@ -2567,7 +2567,37 @@ def test_rollback_preserves_file_blocking_managed_parent_and_restores_siblings(t
     assert client.read_text() == "baseline"
 
 
-def test_candidate_rollback_restores_siblings_and_preserves_unexpected_directory(tmp_path, monkeypatch, capsys):
+def test_rollback_reports_write_error_and_directory_conflict_after_restoring_siblings(tmp_path, monkeypatch):
+    runner = _load_runner()
+    config = _campaign_config()
+    client = tmp_path / "client.py"
+    job = tmp_path / "job.py"
+    client.write_text("baseline")
+    job.write_text("baseline")
+    versions = runner.capture_managed_source_versions(tmp_path, config, ["other.py"])
+    client.write_text("candidate")
+    job.write_text("candidate")
+    collision = tmp_path / "other.py"
+    collision.mkdir()
+    write = runner.atomic_write_bytes
+
+    def fail_client_write(path, *args):
+        if path == client:
+            raise OSError("simulated write failure")
+        write(path, *args)
+
+    monkeypatch.setattr(runner, "atomic_write_bytes", fail_client_write)
+    with pytest.raises(ValueError, match="simulated write failure") as error:
+        runner.restore_managed_source_versions(tmp_path, config, versions)
+    assert str(client) in str(error.value)
+    assert "unexpected directory" in str(error.value)
+    assert str(collision) in str(error.value)
+    assert collision.is_dir()
+    assert job.read_text() == "baseline"
+
+
+@pytest.mark.parametrize("collision", ["directory", "hardlink"])
+def test_candidate_rollback_restores_siblings_and_preserves_conflict(tmp_path, monkeypatch, capsys, collision):
     runner = _load_runner()
     job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
     baseline_job = job.read_bytes()
@@ -2577,22 +2607,33 @@ def test_candidate_rollback_restores_siblings_and_preserves_unexpected_directory
     candidate_job = baseline_job + b"# candidate change\n"
     (candidate_dir / "source/job.py").write_bytes(candidate_job)
 
-    def replace_file_with_directory(run_def, **kwargs):
+    backup = tmp_path / "client.bak"
+
+    def introduce_conflict(run_def, **kwargs):
         assert job.read_bytes() == candidate_job
-        client.unlink()
-        client.mkdir()
-        (client / "notes.txt").write_text("unrelated notes")
-        (client / "new.py").write_text("unrelated code")
+        if collision == "directory":
+            client.unlink()
+            client.mkdir()
+            (client / "notes.txt").write_text("unrelated notes")
+            (client / "new.py").write_text("unrelated code")
+        else:
+            client.write_text("changed during execution")
+            backup.hardlink_to(client)
         return runner.RunRecord("candidate", run_def.name, 1.0, 0.1, "none", "", "python job.py", "artifacts")
 
-    monkeypatch.setattr(runner, "run_job", replace_file_with_directory)
+    monkeypatch.setattr(runner, "run_job", introduce_conflict)
     assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     error = capsys.readouterr().err
-    assert "unexpected directory" in error
     assert str(client) in error
     assert job.read_bytes() == baseline_job
-    assert (client / "notes.txt").read_text() == "unrelated notes"
-    assert (client / "new.py").read_text() == "unrelated code"
+    if collision == "directory":
+        assert "unexpected directory" in error
+        assert (client / "notes.txt").read_text() == "unrelated notes"
+        assert (client / "new.py").read_text() == "unrelated code"
+    else:
+        assert "hard links" in error
+        assert client.samefile(backup)
+        assert backup.read_text() == "changed during execution"
     manifest = runner.read_json(candidate_dir / "candidate_manifest.json")
     assert manifest["status"] == "prepared"
     assert [record.status for record in runner.load_results(tmp_path / "results.tsv")] == ["baseline"]
