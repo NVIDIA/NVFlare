@@ -82,6 +82,7 @@ from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
 from nvflare.private.fed.server.server_runner import ServerRunner
 from nvflare.private.fed.utils.identity_utils import TokenVerifier
 from nvflare.private.fed.utils.job_cert_utils import workspace_transfer_cell_name
+from nvflare.private.stream_runner import TOPIC_STREAM_ABORT, TOPIC_STREAM_REQUEST
 from nvflare.security.logging import secure_format_exception
 from nvflare.widgets.fed_event import ServerFedEventRunner
 
@@ -597,9 +598,7 @@ class FederatedServer(BaseServer):
             result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
             if not result:
                 result = self._resolve_job_client_fqcn_for_auth(name, token, origin)
-                if result and channel == CellChannel.SERVER_MAIN and topic == CellChannelTopic.HEART_BEAT:
-                    # A job-only token must never reach heartbeat re-registration,
-                    # which would promote it to site authority beyond the job's lifetime.
+                if result and not self._job_token_allows_message(message, result):
                     return MISSING_CLIENT_FQCN
             if result and admin_origin and not admin_token:
                 registry = getattr(self, "_non_regular_auth_clients", None)
@@ -727,6 +726,47 @@ class FederatedServer(BaseServer):
             if origin != job_fqcn or self.client_manager.is_client_disabled(client_name):
                 return MISSING_CLIENT_FQCN
             return job_fqcn
+
+    def _job_token_allows_message(self, message: Message, job_origin: str) -> bool:
+        """Keep superseded credentials within one job and its parent recovery/log paths."""
+        channel = message.get_header(MessageHeaderKey.CHANNEL)
+        topic = message.get_header(MessageHeaderKey.TOPIC)
+        if channel == STREAM_CHANNEL and topic == STREAM_DATA_TOPIC:
+            channel = message.get_header(StreamHeaderKey.CHANNEL)
+            topic = message.get_header(StreamHeaderKey.TOPIC)
+        # Bulk dispatch restores inner channels without rerunning this filter.
+        # Site lifecycle operations must never promote a job-only credential.
+        if channel in (CellChannel.CELLNET, CellChannel.SERVER_MAIN):
+            return False
+        job_id = job_origin.rsplit(FQCN.SEPARATOR, 1)[-1]
+        destination = message.get_header(MessageHeaderKey.DESTINATION)
+        server_job = f"{FQCN.ROOT_SERVER}.{job_id}"
+        if isinstance(destination, str) and (destination == server_job or FQCN.is_ancestor(server_job, destination)):
+            return True
+        if destination != FQCN.ROOT_SERVER:
+            # Peer-to-peer algorithms route through the server too. Trust only
+            # destinations derived from this job's server-owned participants.
+            if not isinstance(destination, str):
+                return False
+            with self.engine.lock:
+                info = self.engine.run_processes.get(job_id)
+                participants = info.get(RunProcessKey.PARTICIPANTS, {}) if info else {}
+                for client in participants.values():
+                    fqcn = client.get_fqcn()
+                    if fqcn:
+                        peer_job = f"{fqcn}.{job_id}"
+                        if destination == peer_job or FQCN.is_ancestor(peer_job, destination):
+                            return True
+            return False
+        if channel == STREAM_CHANNEL and topic in (STREAM_ACK_TOPIC, STREAM_ERROR_TOPIC):
+            return True
+        if channel == CellChannel.AUX_COMMUNICATION:
+            return topic in (TOPIC_STREAM_REQUEST, TOPIC_STREAM_ABORT)
+        return (
+            channel == CellChannel.SERVER_PARENT_LISTENER
+            and topic == ServerCommandNames.GET_CLIENTS
+            and message.get_header(CellMessageHeaderKeys.JOB_ID) == job_id
+        )
 
     def sign_auth_token(self, client_name: str, token: str):
         id_asserter = self._get_id_asserter()
