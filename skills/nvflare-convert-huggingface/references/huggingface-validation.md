@@ -120,7 +120,7 @@ reaches the applicable phase, and stop at the first failure.
   created by the recipe or simulator launcher. Construct the Trainer without
   patching, inspect the generated patch call and supported public signature
   statically, and let the first bounded simulation validate runtime patch
-  acceptance. Reject or report DeepSpeed, FSDP, best-model-at-end,
+  acceptance. Stop and report unsupported DeepSpeed, FSDP, best-model-at-end,
   save-only-model, prebuilt optimizer/scheduler, and checkpoint/restore
   combinations identified in `huggingface-state-and-distributed.md`.
 
@@ -128,9 +128,14 @@ reaches the applicable phase, and stop at the first failure.
 
 - Instantiate the adapted `server_model.ServerModel` and the source Trainer
   model through the same importable factory path and with the same local
-  constructor arguments. Always compare state-dict key sets, shapes, and dtypes
-  without training. Do not inspect NVFLARE persistors or class loaders; the
-  exported job and final simulation validate product-side construction.
+  constructor arguments. Do not inspect NVFLARE persistors or class loaders.
+- Compare state-dict key sets, shapes, and dtypes without training.
+  Limit these checks and the value checks below to the exchanged state.
+  Require exact full-model key agreement only for full-model exchange.
+  For adapter exchange, compare the server's exported state with
+  `get_peft_model_state_dict(model)` on the Trainer's unwrapped PEFT model.
+  Follow `huggingface-state-and-distributed.md` for prefix and ownership checks.
+  Stop and report any key, shape or dtype mismatch.
 - Before comparing values, classify checkpoint-loaded versus missing or newly
   initialized parameters from source evidence and the available model load
   report/loading information. Loading the same fixed checkpoint proves value
@@ -149,9 +154,6 @@ reaches the applicable phase, and stop at the first failure.
 - Determine this comparison policy before asserting values. Do not first run an
   unconditional full-state equality assertion and then recover by excluding
   newly initialized keys after it fails.
-- Require exact full-model key agreement after any documented prefix
-  transformation. For PEFT or auxiliary trainable models, load
-  `huggingface-state-and-distributed.md` and run its adapter/ownership checks.
 - Confirm tensor-native exchange only when selected by the capability profile.
 
 ## Standard Execution Checks
