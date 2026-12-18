@@ -32,7 +32,7 @@ from nvflare.fuel.f3.cellnet.defs import IdentityChallengeKey, MessageHeaderKey,
 from nvflare.fuel.f3.cellnet.identity import get_cert_common_name, get_param, is_mtls_connection
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.sec.admin_audit import record, snapshot
-from nvflare.fuel.sec.admin_cert import validate_admin_leaf_cert
+from nvflare.fuel.sec.admin_cert import is_enrolled_credential, validate_admin_leaf_cert
 from nvflare.fuel.utils.admin_name_utils import is_valid_admin_client_name
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.private.defs import (
@@ -348,6 +348,8 @@ class ClientManager:
                 if client_type == ClientType.ADMIN:
                     validate_admin_leaf_cert(asserter_cert)
                     fl_ctx.set_prop(InternalFLContextKey.VERIFIED_ADMIN_CERT, asserter_cert, private=True, sticky=False)
+                elif is_enrolled_credential(asserter_cert):
+                    raise ValueError("an enrolled user certificate cannot register a site")
             except Exception as ex:
                 self.logger.error(f"failed to verify client identity: {secure_format_exception(ex)}")
                 return None

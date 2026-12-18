@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 from datetime import timezone
 
 from cryptography import x509
@@ -28,6 +29,11 @@ from nvflare.fuel.sec.cert_uri import (
 
 ADMIN_CERT_PLACEHOLDER_CN = "nvflare-admin"
 MAX_ADMIN_STUDIES = 64
+
+ENROLLMENT_CA_NAME = "nvflare-enrollment-ca"
+ENROLLED_ORG = "participants"
+ENROLLED_ROLE = "lead"
+ENROLLED_NAME_PATTERN = r"[a-z0-9_-]+@users\.noreply\.github\.com"
 
 
 class AdminCertValidationError(ValueError):
@@ -73,6 +79,44 @@ def reject_job_credential(cert: x509.Certificate, intermediate_certs=None):
             raise AdminCertValidationError("certificate issued by the job CA cannot assert site identity or sign jobs")
 
 
+def is_enrolled_credential(cert: x509.Certificate) -> bool:
+    """True if the certificate was issued by the enrollment CA.
+
+    Chain validation forces a leaf's issuer name to equal its signing CA's subject, and pathlen:0
+    leaves the enrollment CA only self-issued intermediates, which keep that name. TLS stacks compare
+    names ignoring case and whitespace runs, so the name is matched the same way.
+    """
+    return any(
+        " ".join(str(attr.value).split()).lower() == ENROLLMENT_CA_NAME
+        for attr in cert.issuer.get_attributes_for_oid(NameOID.COMMON_NAME)
+    )
+
+
+def check_enrolled_credential(cert: x509.Certificate):
+    """Restrict the enrollment CA, whose key an external signer holds, to enrolled lead users."""
+    if not is_enrolled_credential(cert):
+        return
+    names = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    name = names[0].value if len(names) == 1 else ""
+    enrolled_subject = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, name or ADMIN_CERT_PLACEHOLDER_CN),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, ENROLLED_ORG),
+            x509.NameAttribute(NameOID.UNSTRUCTURED_NAME, ENROLLED_ROLE),
+        ]
+    )
+    try:
+        cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        has_alt_names = True
+    except x509.ExtensionNotFound:
+        has_alt_names = False
+    if not re.fullmatch(ENROLLED_NAME_PATTERN, name) or cert.subject != enrolled_subject or has_alt_names:
+        raise AdminCertValidationError(
+            f"the enrollment CA may only issue {ENROLLED_ROLE} users in the {ENROLLED_ORG} organization"
+        )
+    _reject_ca_leaf(cert)
+
+
 def admin_cert_expiry(cert: x509.Certificate) -> float:
     expiry = getattr(cert, "not_valid_after_utc", None)
     if expiry is None:
@@ -97,6 +141,7 @@ def validate_admin_leaf_cert(cert: x509.Certificate, reject_placeholder_cn: bool
     _reject_ca_leaf(cert)
     _validate_key_usage(cert)
     _validate_extended_key_usage(cert)
+    check_enrolled_credential(cert)
 
 
 def _require_subject_attr(cert: x509.Certificate, oid, field_name: str) -> str:
