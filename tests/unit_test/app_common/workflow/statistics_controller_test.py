@@ -19,8 +19,9 @@ import pytest
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
-from nvflare.app_common.abstract.statistics_spec import StatisticConfig
+from nvflare.app_common.abstract.statistics_spec import Bin, Histogram, HistogramType, StatisticConfig
 from nvflare.app_common.app_constant import StatisticsConstants as SC
+from nvflare.app_common.statistics.numeric_stats import get_global_stats
 from nvflare.app_common.workflows.statistics_controller import StatisticsController
 from nvflare.fuel.utils import fobs
 from tests.timing_utils import isolate_time
@@ -149,6 +150,61 @@ class TestStatisticsController:
         # empty too, and must not vacuously pass as "ok to proceed" either.
         client_statistics = {"count": {"site-1": {}}}
         assert not self.stats_controller._validate_min_clients(1, client_statistics)
+
+    def test_combine_all_statistics_keeps_histogram_edges_that_round_together(self):
+        edges = [0.0, 0.00001, 0.00002, 0.00003, 0.00004]
+        client_hists = {}
+        for client, counts in (("site-1", [0, 206, 0, 0]), ("site-2", [0, 0, 206, 0])):
+            bins = [Bin(low, high, count) for low, high, count in zip(edges, edges[1:], counts)]
+            client_hists[client] = {"train": {"x": Histogram(HistogramType.STANDARD, bins)}}
+        controller = StatisticsController(statistic_configs={SC.STATS_HISTOGRAM: {"*": {"bins": 4}}}, writer_id="")
+        controller.client_statistics = {SC.STATS_HISTOGRAM: client_hists}
+        controller.global_statistics = get_global_stats(
+            {}, controller.client_statistics, SC.STATS_2nd_STATISTICS, controller.statistic_configs
+        )
+
+        result = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM]
+        global_bins = result[SC.GLOBAL]["train"]
+        client_bins = result["site-1"]["train"]
+
+        assert [b.sample_count for b in global_bins] == [0, 206, 206, 0]
+        assert [(b.low_value, b.high_value) for b in global_bins] == list(zip(edges, edges[1:]))
+        assert [(b.low_value, b.high_value) for b in client_bins] == list(zip(edges, edges[1:]))
+
+    @pytest.mark.parametrize(
+        "precision, edges, expected_edges",
+        [
+            (2, [0.0, 1 / 3, 2 / 3, 1.0], [0.0, 0.33, 0.67, 1.0]),
+            (6, [0.0, 1 / 3, 2 / 3, 1.0], [0.0, 0.333333, 0.666667, 1.0]),
+            # 0.006 and 0.011 both round to 0.01, so the original edges are kept
+            (2, [0.001, 0.006, 0.011], [0.001, 0.006, 0.011]),
+        ],
+    )
+    def test_combine_all_statistics_rounds_global_histogram_with_configured_precision(
+        self, precision, edges, expected_edges
+    ):
+        client_hists = {}
+        for client in ("site-1", "site-2"):
+            bins = [Bin(low, high, 1) for low, high in zip(edges, edges[1:])]
+            client_hists[client] = {"train": {"x": Histogram(HistogramType.STANDARD, bins)}}
+        controller = StatisticsController(
+            statistic_configs={SC.STATS_HISTOGRAM: {"*": {"bins": len(edges) - 1}}}, writer_id="", precision=precision
+        )
+        controller.client_statistics = {SC.STATS_HISTOGRAM: client_hists}
+        controller.global_statistics = get_global_stats(
+            {}, controller.client_statistics, SC.STATS_2nd_STATISTICS, controller.statistic_configs
+        )
+
+        global_bins = controller._combine_all_statistics()["x"][SC.STATS_HISTOGRAM][SC.GLOBAL]["train"]
+
+        assert [(b.low_value, b.high_value, b.sample_count) for b in global_bins] == [
+            (low, high, 2) for low, high in zip(expected_edges, expected_edges[1:])
+        ]
+
+    def test_apply_histogram_precision_keeps_overlapping_ranges_apart(self):
+        # global ranges from two grids that do not line up; 0.0099 and 0.0101 both round to 0.01
+        bins = [Bin(0.0, 0.0101, 1), Bin(0.0099, 0.02, 1)]
+        assert StatisticsController._apply_histogram_precision(bins, 2) == bins
 
     def test_control_flow_reports_statistics_phases(self):
         controller = StatisticsController(statistic_configs={SC.STATS_COUNT: {}}, writer_id="writer", min_clients=2)
