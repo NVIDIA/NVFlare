@@ -1,7 +1,6 @@
 name: Deploy to gh-pages
 
 on:
-  # Trigger the workflow if any web/** files are modified
   push:
     branches:
       - "main"
@@ -9,6 +8,7 @@ on:
       - "[0-9]+.[0-9]+"
     paths:
       - 'web/**'
+      - 'research/README.md'
   # Read the Docs publishes docs per release (2.9.0), not per branch (2.9).
   # Refresh deployed release branches daily so their documentation links
   # follow each new release without rebuilding or editing the site.

@@ -2,9 +2,9 @@
 
 <img src="../docs/resources/researcher.svg" alt="Researcher Icon" width="100">
 
-NVIDIA FLARE has been used in several research studies. This directory contains
-reference implementations, reusable research support material, and a template for
-new community contributions.
+Browse the [NVIDIA FLARE Research Catalog](https://nvidia.github.io/NVFlare/research/)
+to explore research highlights and find papers and implementations by topic. This
+directory lists the projects and includes shared resources and a contribution template.
 
 Research projects in this directory do not all use the same layout. Some provide
 NVFlare jobs under `jobs/`, some use a `job.py` recipe, and others include
@@ -41,9 +41,9 @@ local or upstream README for setup, data, and run instructions.
 
 ## Agent-Assisted Research Workflow
 
-- [Auto-FL Research with NVFlare](./auto-fl-research/README.md) provides
-  an autoresearch-style control plane, CIFAR-10 simulation harness, bounded
-  mutation workflow, and reporting tools for agent-assisted FL experiments.
+| Project | Description |
+| --- | --- |
+| [Auto-FL Research with NVFlare](./auto-fl-research/README.md) | Provides an autoresearch-style control plane, CIFAR-10 simulation harness, bounded mutation workflow, and reporting tools for agent-assisted FL experiments ([arXiv 2026](https://arxiv.org/abs/2607.01366)). |
 
 ## Shared Data and Task Support
 
