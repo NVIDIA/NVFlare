@@ -183,6 +183,30 @@ def test_manager_creates_scoped_pools_and_serializes(tmp_path):
     assert writer.closed
 
 
+@pytest.mark.parametrize(
+    "add_pool, kwargs",
+    [
+        (StatsPoolManager.add_counter_pool, {"counter_names": ["sent"]}),
+        (StatsPoolManager.add_time_hist_pool, {}),
+        (StatsPoolManager.add_msg_size_pool, {}),
+    ],
+)
+def test_manager_rejects_scope_separator_in_base_name(add_pool, kwargs):
+    with pytest.raises(ValueError, match="'@' is reserved for scopes"):
+        add_pool("Telemetry@GPU", "custom pool", **kwargs)
+    assert StatsPoolManager.get_table()[1] == []
+
+
+def test_manager_loads_legacy_pool_by_listed_name():
+    legacy = CounterPool("telemetry@gpu", "custom counters", ["sent"])
+    StatsPoolManager.from_dict({legacy.name: {"type": "counter", "pool": legacy.to_dict()}})
+
+    _, rows = StatsPoolManager.get_table()
+    listed_name = rows[0][0]
+    assert listed_name == "telemetry@gpu"
+    assert StatsPoolManager.get_pool(listed_name).description == legacy.description
+
+
 def test_manager_preserves_scope_case_on_lookup_and_deletion():
     base = StatsPoolManager.add_counter_pool("Results", "base", ["sent"])
     first = StatsPoolManager.add_counter_pool("Results", "first", ["sent"], scope="HospitalA")

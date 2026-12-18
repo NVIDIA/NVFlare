@@ -391,6 +391,8 @@ class StatsPoolManager:
 
     @classmethod
     def _check_name(cls, name, scope):
+        if "@" in name:
+            raise ValueError(f"invalid pool name '{name}': '@' is reserved for scopes")
         name = name.lower()
         if name not in cls.pools:
             return name
