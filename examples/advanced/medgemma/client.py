@@ -29,7 +29,7 @@ import time
 
 from data_utils import DEFAULT_MODEL_NAME_OR_PATH, format_training_example, resolve_image_path
 from datasets import Image, load_dataset
-from lora_utils import build_uniform_lora_rank_map, truncate_global_bank_for_site
+from lora_utils import build_uniform_lora_rank_map, normalize_modules_to_save, truncate_global_bank_for_site
 from model import MEDGEMMA_IMAGE_TOKEN_ID, apply_adapter_state, create_peft_medgemma_model, get_adapter_state_dict
 from transformers import AutoProcessor
 from trl import SFTConfig, SFTTrainer
@@ -115,7 +115,7 @@ def _build_training_args(args, output_dir: str, do_eval: bool) -> SFTConfig:
     return SFTConfig(**training_args)
 
 
-def main():
+def define_parser(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Federated MedGemma client with QLoRA-based local training.")
     parser.add_argument(
         "--data_path", type=str, default="./data/site-1", help="Site data directory containing train.json."
@@ -186,7 +186,21 @@ def main():
         default=16,
         help="Local site LoRA rank. Incoming global banks are truncated to this rank before loading.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--modules_to_save",
+        nargs="*",
+        default=None,
+        help=(
+            "Optional base modules to train and exchange in full alongside LoRA adapters "
+            "(e.g. --modules_to_save lm_head embed_tokens). Defaults to LoRA-only (empty)."
+        ),
+    )
+    return parser.parse_args(argv)
+
+
+def main():
+    args = define_parser()
+    modules_to_save = normalize_modules_to_save(args.modules_to_save)
 
     signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(0))
 
@@ -218,13 +232,14 @@ def main():
 
     print(
         f"site={client_name}, train_samples={len(train_dataset)}, validation_samples={len(eval_dataset or [])}, "
-        f"local_lora_rank={args.lora_rank}"
+        f"local_lora_rank={args.lora_rank}, modules_to_save={modules_to_save or []}"
     )
     model = create_peft_medgemma_model(
         model_name_or_path=args.model_name_or_path,
         quantized=True,
         device_map={"": 0},
         lora_rank=args.lora_rank,
+        modules_to_save=modules_to_save,
     )
     print(f"site={client_name}")
     model.print_trainable_parameters()
