@@ -171,7 +171,27 @@ def test_fedstats_image_client_uses_inspected_regular_files(tmp_path, monkeypatc
     assert client.failure_count("data", "intensity") == 1
 
 
-@pytest.mark.parametrize("corruption", ["invalid-signature", "short-ihdr", "rational-strip-offset"])
+def _write_single_tile_tiff(path, tile):
+    # Pillow's regular TIFF writer emits strips. Build a single uncompressed 16-bit tile.
+    from PIL import TiffImagePlugin as tiff
+
+    pixels = tile.tobytes()
+    tags = tiff.ImageFileDirectory_v2()
+    tags[tiff.IMAGEWIDTH] = tags[tiff.TILEWIDTH] = tile.width
+    tags[tiff.IMAGELENGTH] = tags[tiff.TILELENGTH] = tile.height
+    tags[tiff.BITSPERSAMPLE] = 16
+    tags[tiff.PHOTOMETRIC_INTERPRETATION] = 1
+    tags[tiff.TILEBYTECOUNTS] = len(pixels)
+    tags[tiff.TILEOFFSETS] = 0
+    tags[tiff.TILEOFFSETS] = 8 + len(tags.tobytes())  # TIFF header followed by the image directory
+    with path.open("wb") as stream:
+        tags.save(stream)
+        stream.write(pixels)
+
+
+@pytest.mark.parametrize(
+    "corruption", ["invalid-signature", "short-ihdr", "rational-strip-offset", "rational-tile-offset"]
+)
 def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(tmp_path, monkeypatch, corruption):
     image = pytest.importorskip("PIL.Image")
     from nvflare.apis.fl_constant import ReservedKey
@@ -180,19 +200,29 @@ def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(
     module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
     site = tmp_path / "site-1"
     site.mkdir()
-    mode, suffix = ("I;16", ".tiff") if corruption == "rational-strip-offset" else ("L", ".png")
+    tiled = corruption == "rational-tile-offset"
+    mode, suffix = ("I;16", ".tiff") if corruption.endswith("-offset") else ("L", ".png")
+    side = 16 if tiled else 2
     late = site / f"patient-late{suffix}"
-    for path in (late, site / f"patient-readable{suffix}"):
-        image.new(mode, (2, 2), color=90).save(path)
+    sample = image.new(mode, (side, side), color=90)
+    if tiled:
+        _write_single_tile_tiff(late, sample)
+    else:
+        sample.save(late)
+    data = late.read_bytes()
+    (site / f"patient-readable{suffix}").write_bytes(data)
     corrupt = b"invalid"
     if corruption == "short-ihdr":
         # Pillow raises ValueError if the PNG header declares fewer than 13 bytes.
-        corrupt = bytearray(late.read_bytes())
+        corrupt = bytearray(data)
         corrupt[11] = 12
-    elif corruption == "rational-strip-offset":
-        # Change the little-endian StripOffsets tag (273) from LONG to RATIONAL.
-        data = late.read_bytes()
-        corrupt = data.replace(b"\x11\x01\x04\x00", b"\x11\x01\x05\x00", 1)
+    elif suffix == ".tiff":
+        from PIL import TiffImagePlugin
+
+        # Change the little-endian offset tag from LONG to RATIONAL.
+        tag = TiffImagePlugin.TILEOFFSETS if tiled else TiffImagePlugin.STRIPOFFSETS
+        key = tag.to_bytes(2, "little")
+        corrupt = data.replace(key + b"\x04\x00", key + b"\x05\x00", 1)
         assert corrupt != data
     (site / f"patient-initial{suffix}").write_bytes(corrupt)
     context = FLContext()
@@ -205,7 +235,7 @@ def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(
     late.write_bytes(corrupt)
     for _ in range(2):
         histogram = client.histogram("data", "intensity", 2, 0, 256)
-        assert [bucket.sample_count for bucket in histogram.bins] == [4, 0]
+        assert [bucket.sample_count for bucket in histogram.bins] == [side * side, 0]
         assert client.failure_count("data", "intensity") == 2
     assert len(messages) == 1
     assert "patient" not in messages[0] and str(site.resolve()) not in messages[0]
