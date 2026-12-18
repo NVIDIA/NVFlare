@@ -16,6 +16,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from typing import Dict, List, Optional, Union
 
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
 from nvflare.apis.filter import Filter
 from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME
 from nvflare.app_common.widgets.decomposer_reg import DecomposerRegister
@@ -166,7 +167,7 @@ class Recipe(ABC):
     )
 
     _SUPPORTED_PER_SITE_SECRET_REF_KEYS = None
-    _track_server_metrics = False
+    _metric_event = ANALYTIC_EVENT_TYPE
 
     def __init__(self, job: FedJob):
         """This is base class of a recipe. Recipes are implemented by jobs.

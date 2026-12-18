@@ -20,7 +20,7 @@ import warnings
 from importlib.util import find_spec
 from typing import Any, Dict, List, Optional
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, COLLAB_SCALAR_EVENT
 from nvflare.apis.dxo import DataKind
 from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME, USER_SETTABLE_JOB_META_KEYS, JobMetaKey
 from nvflare.app_common.widgets.convert_to_fed_event import FED_EVENT_PREFIX, ConvertToFedEvent
@@ -349,11 +349,11 @@ def _has_cross_site_eval_workflow(job: FedJob) -> bool:
     return False
 
 
-def _forwards_analytics(component) -> bool:
+def _forwards_analytics(component, event: str) -> bool:
     return (
         isinstance(component, ConvertToFedEvent)
         and component.fed_event_prefix == FED_EVENT_PREFIX
-        and ANALYTIC_EVENT_TYPE in component.events_to_convert
+        and event in component.events_to_convert
     )
 
 
@@ -373,15 +373,15 @@ def _add_tracking_receiver(job: FedJob, target: str, receiver: AnalyticsReceiver
         job.to(receiver, target, id="client_receiver")
 
 
-def _forward_client_metrics(job: FedJob, targets: List[str]) -> None:
+def _forward_client_metrics(job: FedJob, targets: List[str], event: str) -> None:
     # Some native jobs auto-install their converter when creating a client app.
     # Reusing that object lets FedJob deduplicate it even on the first placement.
     converter = getattr(job, "convert_to_fed_event", None)
-    if not _forwards_analytics(converter):
-        converter = ConvertToFedEvent([ANALYTIC_EVENT_TYPE])
+    if not _forwards_analytics(converter, event):
+        converter = ConvertToFedEvent([event], metrics_only=True)
     for site in targets:
         app = job._deploy_map.get(site)
-        if app and any(_forwards_analytics(c) for c in app.app_config.components.values()):
+        if app and any(_forwards_analytics(c, event) for c in app.app_config.components.values()):
             continue
         job.to(converter, site, id="event_to_fed")
 
@@ -409,7 +409,7 @@ def add_experiment_tracking(
             generated job definition and must never contain actual credentials; configure
             authentication through the executing site's environment or a mounted secret
             instead.
-        client_side: If True, add tracking to clients (each client tracks locally).
+        client_side: If True, install client receivers. Their backends can be local or remote.
         server_side: If True, install a server receiver. This alone does not enable forwarding.
         clients: Sites on which to add local receivers and/or forwarding. Defaults to all.
             Requires client_side=True or forward_client_metrics=True.
@@ -419,12 +419,11 @@ def add_experiment_tracking(
             (call set_per_site_config immediately after constructing a supported recipe), and
             each name must match an existing per-site client app; with the default
             all-clients topology or unknown site names, targeted placement raises ValueError.
-        forward_client_metrics: With server-side tracking, forward local analytics events
-            from the selected clients to all subscribed server receivers. This applies
-            to the standard analytics event type, regardless of tag. Existing routes
-            are preserved even when this flag is False or a site is omitted.
-            With client_side=True, the local receiver subscribes to local analytics
-            and any explicit events list configures the server receiver.
+        forward_client_metrics: Add forwarding for collab.log_scalar on Collab recipes,
+            or numeric metrics and metric groups on other recipes. Existing routes
+            may forward more events and remain active even for omitted clients.
+            When forwarding and client tracking are both enabled, an explicit events
+            list configures the server and client receivers listen for local events.
 
     Examples:
         # Server-side MLflow tracking with local storage and recipe-derived names
@@ -488,23 +487,41 @@ def add_experiment_tracking(
     module = importlib.import_module(tracker["receiver_module"])
     receiver_class = getattr(module, tracker["receiver_class"])
 
+    # Collab scalars have their own event so enabling them cannot pick up
+    # unrelated coordinator analytics or forward other client writers' records.
+    metric_event = recipe._metric_event
+    collab = metric_event == COLLAB_SCALAR_EVENT
+    fed_event = FED_EVENT_PREFIX + metric_event
     if client_side:
         client_config = copy.deepcopy(tracking_config) if server_side else tracking_config
+        use_local_events = forward_client_metrics or "events" not in client_config
         if tracking_type == "mlflow":
             client_config["kw_args"].setdefault("run_name", f"{recipe_name}-Client")
         # Outgoing federated events have no peer origin on the sending client.
-        if forward_client_metrics or "events" not in client_config:
+        if use_local_events:
             client_config["events"] = [ANALYTIC_EVENT_TYPE]
         client_receiver = receiver_class(**client_config)
+        if collab and (use_local_events or client_config["events"] is None):
+            client_receiver.events = [*client_receiver.events, COLLAB_SCALAR_EVENT]
 
     if server_side:
         server_config = tracking_config
         if tracking_type == "mlflow":
             server_config["kw_args"].setdefault("run_name", f"{recipe_name}-Server")
-        if recipe._track_server_metrics and tracking_type in ("mlflow", "wandb"):
-            server_config.setdefault("track_server", True)
+        if collab:
+            events = server_config.get("events")
+            if tracking_type in ("mlflow", "wandb"):
+                server_config.setdefault("track_server", events is None or COLLAB_SCALAR_EVENT in events)
+            if events is None:
+                # Keep legacy client subscriptions. Only TensorBoard previously
+                # recorded local analytics on the server.
+                events = [FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE, fed_event]
+                if tracking_type == "tensorboard":
+                    events.append(ANALYTIC_EVENT_TYPE)
+                if server_config.get("track_server", True):
+                    events.append(COLLAB_SCALAR_EVENT)
+                server_config["events"] = events
         events = server_config.get("events")
-        fed_event = FED_EVENT_PREFIX + ANALYTIC_EVENT_TYPE
         if forward_client_metrics and events is not None and fed_event not in events:
             raise ValueError(f"forward_client_metrics requires the server receiver to subscribe to {fed_event}")
         receiver = receiver_class(**server_config)
@@ -517,7 +534,7 @@ def add_experiment_tracking(
         for site in targets:
             _add_tracking_receiver(recipe._job, site, client_receiver)
     if forward_client_metrics:
-        _forward_client_metrics(recipe._job, targets)
+        _forward_client_metrics(recipe._job, targets, metric_event)
 
 
 def _reject_disk_aggregation_evaluation(recipe: Recipe, helper_name: str) -> None:

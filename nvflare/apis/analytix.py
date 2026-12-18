@@ -17,6 +17,7 @@ from enum import Enum
 from nvflare.apis.dxo import DXO, DataKind
 
 ANALYTIC_EVENT_TYPE = "analytix_log_stats"
+COLLAB_SCALAR_EVENT = "collab_log_scalar"
 
 
 class LogWriterName(Enum):

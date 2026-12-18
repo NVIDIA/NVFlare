@@ -1019,6 +1019,8 @@ class TestAddExperimentTrackingClients:
             routes = [item for item in components if item["path"].endswith(".ConvertToFedEvent")]
             assert len(routes) == 1
             assert routes[0]["args"]["events_to_convert"] == [ANALYTIC_EVENT_TYPE]
+            # The preinstalled site-1 route keeps its broad semantics.
+            assert routes[0]["args"].get("metrics_only", False) is (site == "site-2")
         assert routes[0]["id"] == "event_to_fed"
 
     def test_default_does_not_add_client_forwarder(self, dummy_tracking):

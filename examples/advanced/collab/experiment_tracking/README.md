@@ -82,9 +82,10 @@ from nvflare.recipe import add_experiment_tracking
 add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
 ```
 
-Forwarding sends all standard analytics events from the selected clients to
-subscribed server receivers. Use it only for metrics approved for sharing.
-Returning values to the coordinator is a separate choice in the training code.
+On a Collab recipe, this forwards the selected clients' `collab.log_scalar`
+events to subscribed server receivers. Existing analytics routes remain
+active. Share only metrics approved for the destination. This example also
+returns the losses in training replies so the coordinator can compute their mean.
 
 ## Run Job
 

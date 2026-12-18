@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import os
 from typing import List, Optional
 
@@ -112,16 +113,23 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
         if not analytic_data:
             return
 
+        case_collision = False
         if fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) == EventScope.FEDERATION:
-            # A forwarded site name is a single directory, never the local writer.
             if os.path.basename(record_origin) != record_origin or record_origin in ("", ".", ".."):
                 raise ValueError("TensorBoard record origin must be a site name")
-            if record_origin.casefold() == fl_ctx.get_identity_name().casefold():
+            local_name = fl_ctx.get_identity_name()
+            if record_origin == local_name:
                 return
+            case_collision = record_origin.casefold() == local_name.casefold()
 
         writer = self.writers_table.get(record_origin)
         if writer is None:
-            peer_log_dir = resolve_path_under_root(self.root_log_dir, record_origin, "record_origin")
+            folder = record_origin
+            if case_collision:
+                # Keep the site label while isolating case variants on case-insensitive filesystems.
+                site_id = hashlib.sha256(record_origin.encode()).hexdigest()
+                folder = os.path.join(f"peer-{site_id}", record_origin)
+            peer_log_dir = resolve_path_under_root(self.root_log_dir, folder, "record_origin")
             writer = TensorBoardEventWriter(log_dir=peer_log_dir)
             self.writers_table[record_origin] = writer
 

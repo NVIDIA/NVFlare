@@ -1,6 +1,8 @@
 # Hello PyTorch with MLflow: Client-Side Metric Streaming
 
-This example demonstrates **site-specific (decentralized) MLflow tracking** using the Recipe API. Each client tracks its own metrics locally, enabling privacy-preserving metric collection without centralized server aggregation.
+This example uses the Recipe API to install an MLflow receiver on each client.
+The FedAvg recipe also forwards analytics to the FL server, even when there is
+no MLflow receiver there.
 
 ## Key Differences from Server-Side Tracking
 
@@ -10,7 +12,7 @@ This example demonstrates **site-specific (decentralized) MLflow tracking** usin
 - Server handles MLflow authentication
 
 **Client-Side** (this example):
-- Each client has its own local MLflow store
+- Each client has its own MLflow receiver
 - Site-specific metric tracking
 - Each site can optionally point at its own MLflow server
 
@@ -36,8 +38,7 @@ recipe = FedAvgRecipe(
     train_script="client.py",
 )
 
-# Add an MLflow receiver to every client, but not to the server. With no
-# tracking_config, each receiver creates a local store and uses recipe-derived names.
+# Install MLflow receivers only on the clients.
 add_experiment_tracking(
     recipe,
     "mlflow",
@@ -57,13 +58,12 @@ add_experiment_tracking(recipe, "mlflow")
 ```
 
 **Key points**:
-- `client_side=True, server_side=False` keeps metric handling on the clients.
-- The helper configures receivers to listen to local events rather than federated `fed.` events.
-- Omitting `tracking_config` uses `tracking_uri=None`, which resolves to a separate MLflow store in each client's job workspace.
+- `client_side=True, server_side=False` installs a receiver on each client.
+- Each receiver listens for local events and uses the site's configured study
+  endpoint or a job-local SQLite database.
 - The default `experiment_name` and configured run-name suffix are
   `fedavg_mlflow_client-experiment` and `fedavg_mlflow_client-Client`; the
   receiver adds site and job identifiers to the final run name.
-- Site administrators can configure a remote MLflow backend for a study.
 
 ## Setup
 
@@ -92,11 +92,9 @@ python job.py
 
 ## Accessing Results
 
-Since each site has its own MLflow receiver, metrics are stored separately:
-
-With the example's `tracking_uri=None`, a SQLite store is created under each
-site's job-result directory as `<site-workspace>/<job-id>/mlflow.db`. Under the
-default simulation workspace, use `find` to locate the generated database:
+Without a configured study endpoint, each receiver creates
+`<site-workspace>/<job-id>/mlflow.db`. Use `find` to locate each database
+in the example's default simulation workspace.
 
 ### View Site-1 Metrics:
 ```bash
@@ -118,8 +116,6 @@ Open browser to `http://localhost:5001`
 
 ## How It Works
 
-This example demonstrates **client-side tracking** where each client keeps its own metrics locally.
-
 ### Step 1: Logging Metrics (in `client.py`)
 
 Your training script logs metrics using NVFlare's tracking API:
@@ -135,20 +131,13 @@ This creates a **local event** (`analytix_log_stats`) on the **NVFlare Client** 
 
 ### Step 2: Local Event Handling
 
-Unlike server-side tracking, there is **no event conversion** to federated events:
+1. Each client's `MLflowReceiver` listens for `analytix_log_stats` and writes
+   the site's metrics to its configured MLflow backend.
+2. The FedAvg recipe's `ConvertToFedEvent` also sends the record to the server
+   as `fed.analytix_log_stats`. Other server components subscribed to that event
+   can receive it.
 
-1. **`MLflowReceiver`** (deployed to each NVFlare Client)
-   - Listens for **local event**: `analytix_log_stats` (NOT `fed.analytix_log_stats`)
-   - Writes metrics to **local MLflow directory** on that client
-   - Metrics **never leave the client**
-
-2. **No `ConvertToFedEvent` widget**
-   - Local events stay local
-   - Server never receives metrics
-
-### Result
-
-Each client has its own **separate MLflow instance** with only its own metrics. Complete data privacy!
+Check the event routes and MLflow destinations before logging sensitive data.
 
 ### Key Terminology
 
@@ -156,8 +145,8 @@ To avoid confusion:
 - **`client.py`**: Your training script (user code that logs metrics)
 - **NVFlare Client**: The FL client runtime that executes your training script
 - **Client-Side Tracking**: Receiver deployed on NVFlare Client (this example)
-- **Local Event**: `analytix_log_stats` - stays on the client
-- **Federated Event**: `fed.analytix_log_stats` - sent to server (NOT used in this example)
+- **Local event** — `analytix_log_stats` originates on the client.
+- **Federated event** — `fed.analytix_log_stats` travels to the server.
 
 ---
 
@@ -165,11 +154,11 @@ To avoid confusion:
 
 | Aspect | Server-Side | Client-Side (This Example) |
 |--------|-------------|----------------------------|
-| **Metrics Location** | Centralized on server | Distributed per site |
+| **Default SQLite location** | Server workspace | Each client's workspace |
 | **Event Type** | `fed.analytix_log_stats` | `analytix_log_stats` |
 | **Receiver Location** | Server | Each client |
-| **MLflow UI** | Single instance | One per site |
-| **Privacy** | Server sees all metrics | Sites keep metrics local |
+| **MLflow UI with SQLite** | Single instance | One per site |
+| **FedAvg forwarding** | Enabled | Enabled |
 | **Use Case** | Centralized monitoring | Site-specific analysis |
 
 ---
@@ -219,7 +208,7 @@ add_experiment_tracking(
         "kw_args": {
             "experiment_name": "local-client-experiment",
             "run_name": "client-run-001",
-            "experiment_tags": {"privacy": "local"},
+            "experiment_tags": {"receiver": "client"},
         },
     },
     client_side=True,

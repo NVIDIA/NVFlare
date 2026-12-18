@@ -20,7 +20,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, TrackConst
+from nvflare.apis.analytix import COLLAB_SCALAR_EVENT, TrackConst
 from nvflare.apis.dxo import from_shareable
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey
@@ -101,7 +101,7 @@ def test_log_scalar_only_emits_the_requested_record(metric_site):
         collab.set_app_prop("other", "private site data")
         collab.log_scalar("loss", np.float32(0.5), step=np.int64(0))
     event, ctx = engine.fire_event.call_args.args
-    assert event == ANALYTIC_EVENT_TYPE
+    assert event == COLLAB_SCALAR_EVENT
     assert ctx.get_identity_name() == "site"
     assert site_ctx.get_prop(FLContextKey.EVENT_DATA) is previous
     assert from_shareable(ctx.get_prop(FLContextKey.EVENT_DATA)).data == {
@@ -116,7 +116,7 @@ def test_log_scalar_only_emits_the_requested_record(metric_site):
 def test_concurrent_metrics_keep_their_own_tag_value_and_step(metric_site, tmp_path):
     app, engine, site_ctx = metric_site
     engine.get_workspace.return_value.get_run_dir.return_value = str(tmp_path)
-    receiver = TBAnalyticsReceiver()
+    receiver = TBAnalyticsReceiver(events=[COLLAB_SCALAR_EVENT])
     receiver.handle_event(EventType.START_RUN, site_ctx)
     ready = Barrier(2)
 
@@ -153,7 +153,7 @@ class _BrokenReceiver(AnalyticsReceiver):
 
 def test_receiver_save_error_is_logged_and_training_can_continue(metric_site, caplog):
     app, engine, site_ctx = metric_site
-    receiver = _BrokenReceiver()
+    receiver = _BrokenReceiver(events=[COLLAB_SCALAR_EVENT])
     receiver.handle_event(EventType.START_RUN, site_ctx)
     engine.fire_event.side_effect = receiver.handle_event
     with app.new_context("site", "site"):

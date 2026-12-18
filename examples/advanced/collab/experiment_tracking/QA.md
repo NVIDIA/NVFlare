@@ -157,8 +157,10 @@ destination separately. A second copy at the same destination is a failure.
 
 1. Export with `python job.py --export --export-dir ./fl_job`. Under
    `collab_tensorboard_central` inspect the JSON in each app's `config` directory.
-   Expect one server receiver and one `ConvertToFedEvent` per client for
-   `analytix_log_stats`. The client executor targets should be 1 and 5.
+   Expect one server receiver subscribed to `fed.collab_log_scalar` and one
+   `ConvertToFedEvent` per client with `events_to_convert` set to
+   `["collab_log_scalar"]` and `metrics_only` set to `true`. The client
+   executor targets should be 1 and 5.
 2. In a scratch copy of [job.py](job.py), add `clients=["site-1"]` to the
    tracking call. Run the default job. Only site 1's loss and the unchanged
    server mean should appear. Repeat the same tracking call twice and confirm

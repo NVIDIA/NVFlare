@@ -1431,16 +1431,16 @@ Utility Functions
 Add Experiment Tracking
 -----------------------
 
-Choose a receiver for :ref:`experiment_tracking`. Each example below sends
-client analytics to the server. Use only one call to try a single backend.
+Choose one of these calls to add a server receiver for :ref:`experiment_tracking`.
+Each call uses the recipe's existing event routes.
 
 .. code-block:: python
 
     from nvflare.recipe import add_experiment_tracking
 
-    add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
+    add_experiment_tracking(recipe, "tensorboard")
     # or
-    add_experiment_tracking(recipe, "mlflow", forward_client_metrics=True)
+    add_experiment_tracking(recipe, "mlflow")
     # or
     add_experiment_tracking(
         recipe,
@@ -1449,8 +1449,11 @@ client analytics to the server. Use only one call to try a single backend.
             "mode": "offline",
             "wandb_args": {"project": "training", "name": recipe.name, "job_type": "train"},
         },
-        forward_client_metrics=True,
     )
+
+See :ref:`recipe_api` for client receivers and per-site configuration.
+For an example that forwards client losses to a server receiver, see
+:ref:`experiment_tracking_collab`.
 
 Add Cross-Site Evaluation
 -------------------------

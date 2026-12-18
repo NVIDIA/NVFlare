@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from nvflare.apis.analytix import COLLAB_SCALAR_EVENT
 from nvflare.apis.job_def import ALL_SITES
 from nvflare.collab.api.app import App, ClientApp, ServerApp
 from nvflare.collab.api.module_wrapper import ModuleWrapper, resolve_server_client, wrap_if_module
@@ -28,8 +29,7 @@ from nvflare.recipe.spec import Recipe
 
 
 class CollabRecipe(Recipe):
-    # Coordinators can emit their own scalars alongside forwarded client events.
-    _track_server_metrics = True
+    _metric_event = COLLAB_SCALAR_EVENT
 
     def __init__(
         self,

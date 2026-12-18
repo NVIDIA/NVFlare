@@ -22,7 +22,7 @@ from types import ModuleType
 
 import pytest
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, COLLAB_SCALAR_EVENT
 from nvflare.collab import CollabRecipe, collab
 from nvflare.collab.api import ClientApp, ModuleWrapper, ServerApp
 from nvflare.collab.api.decorators import supports_context
@@ -270,12 +270,36 @@ def test_tracking_export_preserves_properties_and_places_each_component_once(
         assert receivers[0]["args"]["track_server"] is True
     if tracker == "mlflow":
         assert receivers[0]["args"]["buffer_flush_time"] == 3
-    assert set(receivers[0]["args"]["events"]) == {ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"}
+    events = {COLLAB_SCALAR_EVENT, f"fed.{COLLAB_SCALAR_EVENT}", f"fed.{ANALYTIC_EVENT_TYPE}"}
+    if tracker == "tensorboard":
+        events.add(ANALYTIC_EVENT_TYPE)
+    assert set(receivers[0]["args"]["events"]) == events
     for site, rate in (("site-1", 0.1), ("site-2", 0.2)):
         client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
         assert client["executors"][0]["executor"]["args"]["props"] == {"rate": rate}
         components = [c["path"].split(".")[-1] for c in client["components"]]
         assert components.count(receiver) == components.count("ConvertToFedEvent") == 1
+        route = client["components"][components.index("ConvertToFedEvent")]["args"]
+        assert route["events_to_convert"] == [COLLAB_SCALAR_EVENT]
+        assert route["metrics_only"] is True
+        assert set(client["components"][components.index(receiver)]["args"]["events"]) == {
+            ANALYTIC_EVENT_TYPE,
+            COLLAB_SCALAR_EVENT,
+        }
+
+
+@pytest.mark.parametrize("tracker", ["mlflow", "wandb"])
+def test_explicit_legacy_events_do_not_opt_in_to_server_capture(tracker):
+    if find_spec(tracker) is None:
+        pytest.skip(f"{tracker} not installed")
+    recipe = CollabRecipe("legacy", server=_TrackingApp(), client=_TrackingApp())
+    config = {"events": [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]}
+    if tracker == "wandb":
+        config["wandb_args"] = {"project": "test", "name": "test", "job_type": "train"}
+    add_experiment_tracking(recipe, tracker, config)
+    receiver = recipe._job._deploy_map["server"].app_config.components["receiver"]
+    assert receiver.events == config["events"]
+    assert receiver.track_server is False
 
 
 def test_exported_module_package_imports_in_clean_process(tmp_path, monkeypatch):

@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType
+from nvflare.apis.analytix import COLLAB_SCALAR_EVENT, AnalyticsData, AnalyticsDataType
 from nvflare.apis.utils.analytix_utils import send_analytic_dxo
 from nvflare.fuel.utils.validation_utils import check_non_empty_str
 
@@ -80,7 +80,7 @@ class Facade:
 
         # The site's FLContext is shared. Give concurrent calls separate event data.
         with engine.new_context() as event_ctx:
-            send_analytic_dxo(emitter, data.to_dxo(), event_ctx)
+            send_analytic_dxo(emitter, data.to_dxo(), event_ctx, event_type=COLLAB_SCALAR_EVENT)
 
     @classproperty
     def caller(cls):

@@ -83,7 +83,7 @@ class MLflowReceiver(AnalyticsReceiver):
             artifact_location (Optional[str], optional): Relative artifact location for job-local tracking.
                 A configured study backend uses its own artifact location. Currently only text is supported.
             events (optional, List[str]): A list of events that this receiver will handle.
-            track_server: Include local server metrics alongside client metrics. Defaults to False.
+            track_server: Start a coordinator run on its first local metric. Defaults to False.
             buffer_flush_time (int, optional): The time in seconds between deliveries of event data to the MLflow tracking server. The
                 data is buffered and then delivered to the MLflow tracking server in batches, and
                 the buffer_flush_time controls the frequency of the sending. By default, the buffer
@@ -105,6 +105,7 @@ class MLflowReceiver(AnalyticsReceiver):
         self.tracking_uri = tracking_uri
         self._site_approved_tracking_uri = False
         self._server_name = None
+        self._job_id_tag = None
         self.mlflow_clients: Dict[str, MlflowClient] = {}
         self.experiment_id = None
         self.run_ids = {}
@@ -210,10 +211,7 @@ class MLflowReceiver(AnalyticsReceiver):
             if not clients:
                 raise RuntimeError("No clients found in server context")
             site_names = [c.name for c in clients]
-            # Only receivers subscribed to local events need a coordinator run.
-            if self.track_server and ANALYTIC_EVENT_TYPE in self.events:
-                self._server_name = fl_ctx.get_identity_name()
-                site_names.append(self._server_name)
+            self._server_name = fl_ctx.get_identity_name()
         else:
             # Client context - track only this client
             site_name = fl_ctx.get_identity_name()
@@ -226,7 +224,9 @@ class MLflowReceiver(AnalyticsReceiver):
         # Set up MLflow for each site
         try:
             self._mlflow_setup(art_full_path, experiment_name, experiment_tags, site_names, fl_ctx, tracking_uri)
-            self._init_buffer(site_names)
+            if self.track_server and self._server_name:
+                # Keep failures isolated per site. Create the coordinator run only on its first metric.
+                self.mlflow_clients[self._server_name] = MlflowClient(tracking_uri=tracking_uri)
         except Exception:
             # START_RUN failures do not receive a matching finalize call.
             self._failed_sites.update(self.run_ids)
@@ -255,7 +255,7 @@ class MLflowReceiver(AnalyticsReceiver):
             fl_ctx (FLContext): An FLContext.
             tracking_uri (str): Validated tracking backend for this receiver.
         """
-        job_id_tag = self._get_job_id_tag(fl_ctx)
+        self._job_id_tag = self._get_job_id_tag(fl_ctx)
         for site_name in site_names:
             mlflow_client = self.mlflow_clients.get(site_name, None)
             if not mlflow_client:
@@ -265,22 +265,20 @@ class MLflowReceiver(AnalyticsReceiver):
                     mlflow_client, experiment_name, art_full_path, experiment_tags, fl_ctx
                 )
 
-                job_name = _get_job_name_from_fl_ctx(fl_ctx)
+                self._start_run(site_name, fl_ctx)
 
-                run_name = self._get_run_name(self.kw_args, site_name, job_id_tag, job_name)
-                tags = self._get_run_tags(self.kw_args, job_id_tag, run_name)
-                run = mlflow_client.create_run(experiment_id=self.experiment_id, run_name=run_name, tags=tags)
-                self.run_ids[site_name] = run.info.run_id
-                self._validate_artifact_uri(run.info.artifact_uri, fl_ctx)
-
-    def _init_buffer(self, site_names: List[str]):
-        """For each site, create a buffer (dict) consisting of a list each for metrics, parameters, and tags."""
-        for site_name in site_names:
-            self.buffer[site_name] = {
-                AnalyticsDataType.METRICS: [],
-                AnalyticsDataType.PARAMETERS: [],
-                AnalyticsDataType.TAGS: [],
-            }
+    def _start_run(self, site_name: str, fl_ctx: FLContext):
+        job_name = _get_job_name_from_fl_ctx(fl_ctx)
+        run_name = self._get_run_name(self.kw_args, site_name, self._job_id_tag, job_name)
+        tags = self._get_run_tags(self.kw_args, self._job_id_tag, run_name)
+        run = self.mlflow_clients[site_name].create_run(experiment_id=self.experiment_id, run_name=run_name, tags=tags)
+        self.run_ids[site_name] = run.info.run_id
+        self._validate_artifact_uri(run.info.artifact_uri, fl_ctx)
+        self.buffer[site_name] = {
+            AnalyticsDataType.METRICS: [],
+            AnalyticsDataType.PARAMETERS: [],
+            AnalyticsDataType.TAGS: [],
+        }
 
     def _get_run_name(self, kwargs: dict, site_name: str, job_id_tag: str, job_name: str):
         run_name = kwargs.get(TrackConst.RUN_NAME, DEFAULT_RUN_NAME)
@@ -362,15 +360,27 @@ class MLflowReceiver(AnalyticsReceiver):
         return experiment_id
 
     def save(self, fl_ctx: FLContext, shareable: Shareable, record_origin: str):
-        if record_origin == self._server_name and fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) == EventScope.FEDERATION:
-            return
-        if self.time_start == 0:
-            self.time_start = timeit.default_timer()
-
         dxo = from_shareable(shareable)
         data = AnalyticsData.from_dxo(dxo, receiver=LogWriterName.MLFLOW)
         if not data:
             return
+        if self._server_name and record_origin == self._server_name:
+            if not self.track_server or fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) != EventScope.LOCAL:
+                return
+            if data.data_type not in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
+                return
+            # The receiver serializes saves. A failed start must not be retried
+            # with a partially initialized run or interfere with client runs.
+            if record_origin not in self.buffer:
+                if record_origin in self._failed_sites:
+                    return
+                try:
+                    self._start_run(record_origin, fl_ctx)
+                except Exception:
+                    self._failed_sites.add(record_origin)
+                    raise
+        if self.time_start == 0:
+            self.time_start = timeit.default_timer()
 
         if data.data_type == AnalyticsDataType.TEXT:
             mlflow_client = self.get_mlflow_client(record_origin)

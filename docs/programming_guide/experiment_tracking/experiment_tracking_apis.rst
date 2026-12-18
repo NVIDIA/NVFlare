@@ -192,13 +192,9 @@ Start the MLflow server with one of the following commands:
 Streaming metrics to FL clients
 ===============================
 
-If streaming metrics to the FL server isn't preferred due to privacy or other concerns, users can alternatively stream metrics to the FL client.
-In such cases, there's no need to add the ``ConvertToFedEvent`` component on the client side.
-Additionally, since we're not streaming to the server side, there's no requirement to configure receivers in the server configuration.
-
-Instead to receive records on the client side, configure the metrics receiver in the client configuration instead of the server configuration.
-
-For example, in the TensorBoard configuration, add this component to ``config_fed_client.json``:
+With ``ClientAPIExecutor(execution_mode="in_process")``, a client receiver
+can record local events directly. For example, add this TensorBoard component
+to ``config_fed_client.json``.
 
 .. code-block:: json
 
@@ -208,9 +204,11 @@ For example, in the TensorBoard configuration, add this component to ``config_fe
     "args": {"events": ["analytix_log_stats"]}
   }
 
-Note that the ``events`` argument is ``analytix_log_stats``, not ``fed.analytix_log_stats``, indicating that this is a local event.
+The receiver listens for local ``analytix_log_stats`` events. To keep these
+metrics on the client, check that the generated job has no forwarding route
+for this event and that the receiver uses local storage. For example, FedAvg
+recipes can already include ``ConvertToFedEvent`` on every client. Omitting a
+server receiver leaves that forwarding in place.
 
-``ClientAPIExecutor(execution_mode="in_process")`` emits local
-``analytix_log_stats`` events, so the client-side receiver can consume them
-directly. Out-of-process backends emit federated analytics events for server-side
-receivers instead.
+The ``external_process`` and ``attach`` backends send federated analytics events
+directly to the server. Installing a client receiver does not redirect them.

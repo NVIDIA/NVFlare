@@ -201,7 +201,7 @@ Track experiment metrics
 ------------------------
 
 Inside a published method or the coordinator's ``@collab.main`` function, call
-``collab.log_scalar("train/loss", loss, step=round_number)``. Each site records
+``collab.log_scalar("train/loss", loss, step=round_number)``. Each site emits
 its own value. Returning a loss to the coordinator is separate from logging it.
 
 To compare sites in TensorBoard, configure the recipe before execution or export.
@@ -212,8 +212,8 @@ To compare sites in TensorBoard, configure the recipe before execution or export
 
    add_experiment_tracking(recipe, "tensorboard", forward_client_metrics=True)
 
-This forwards all standard analytics events from the clients. See
-:ref:`experiment_tracking` for client-only tracking, site selection and a
+This forwards client ``collab.log_scalar`` events to the server. See
+:ref:`experiment_tracking_collab` for client receivers, site selection and a
 two-client example with TensorBoard, MLflow and W&B.
 
 Advanced Usage

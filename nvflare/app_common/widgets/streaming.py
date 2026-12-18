@@ -16,7 +16,8 @@ from abc import ABC, abstractmethod
 from threading import Lock
 from typing import List, Optional
 
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType, LogWriterName, TrackConst
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, COLLAB_SCALAR_EVENT, AnalyticsDataType, LogWriterName, TrackConst
+from nvflare.apis.dxo import DataKind, from_shareable
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
@@ -164,6 +165,13 @@ class AnalyticsReceiver(Widget, ABC):
                 return
 
             try:
+                if event_type in (COLLAB_SCALAR_EVENT, f"fed.{COLLAB_SCALAR_EVENT}"):
+                    dxo = from_shareable(data)
+                    if (
+                        dxo.data_kind != DataKind.ANALYTIC
+                        or dxo.get_meta_prop(TrackConst.DATA_TYPE_KEY) != AnalyticsDataType.SCALAR
+                    ):
+                        return
                 with self._save_lock:
                     # END_RUN may have finalized the receiver while this event waited.
                     if not self._end:

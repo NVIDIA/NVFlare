@@ -25,7 +25,13 @@ from urllib.request import url2pathname
 import pytest
 
 import nvflare.app_opt.tracking.mlflow.mlflow_receiver as receiver_module
-from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName
+from nvflare.apis.analytix import (
+    ANALYTIC_EVENT_TYPE,
+    COLLAB_SCALAR_EVENT,
+    AnalyticsData,
+    AnalyticsDataType,
+    LogWriterName,
+)
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.workspace import Workspace
@@ -353,13 +359,68 @@ def test_partial_setup_closes_existing_client_run(tracking_context):
     ctx = tracking_context
     ctx.get_process_type.return_value = ProcessType.SERVER_JOB
     ctx.get_identity_name.return_value = "coordinator"
-    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    ctx.get_engine.return_value.get_clients.return_value = [
+        SimpleNamespace(name="site-1"),
+        SimpleNamespace(name="site-2"),
+    ]
     receiver = MLflowReceiver(track_server=True)
     with patch.object(receiver, "_get_run_name", side_effect=["client", ValueError("bad run name")]):
         with pytest.raises(ValueError, match="bad run name"):
             receiver.initialize(ctx)
     runs = receiver.get_mlflow_client("site-1").search_runs([receiver.experiment_id])
     assert [r.info.status for r in runs] == ["FAILED"]
+
+
+def test_coordinator_does_not_record_unrelated_analytics_before_or_after_first_scalar(tracking_context):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "server"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    receiver = MLflowReceiver(track_server=True, events=[COLLAB_SCALAR_EVENT, ANALYTIC_EVENT_TYPE])
+    receiver.handle_event(EventType.START_RUN, ctx)
+    props = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL}
+    ctx.get_prop.side_effect = props.get
+    try:
+        for started in (False, True):
+            if started:
+                metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=0)
+                props[FLContextKey.EVENT_DATA] = metric.to_dxo().to_shareable()
+                receiver.handle_event(COLLAB_SCALAR_EVENT, ctx)
+            for record in (
+                AnalyticsData("param", "private", AnalyticsDataType.PARAMETER),
+                AnalyticsData("note", "private", AnalyticsDataType.TEXT, path="note.txt"),
+                AnalyticsData("tag", "private", AnalyticsDataType.TAG),
+            ):
+                props[FLContextKey.EVENT_DATA] = record.to_dxo().to_shareable()
+                receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
+            assert bool(receiver.get_run_id("server")) == started
+    finally:
+        receiver.handle_event(EventType.END_RUN, ctx)
+    client = receiver.get_mlflow_client("server")
+    run = client.get_run(receiver.get_run_id("server"))
+    assert run.data.metrics == {"loss": 0.5}
+    assert not run.data.params and "tag" not in run.data.tags
+    assert not client.list_artifacts(run.info.run_id)
+
+
+def test_failed_lazy_start_does_not_retry_or_close_client_runs(tracking_context):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "server"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    receiver = MLflowReceiver(track_server=True)
+    receiver.handle_event(EventType.START_RUN, ctx)
+    metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=1).to_dxo().to_shareable()
+    props = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL, FLContextKey.EVENT_DATA: metric}
+    ctx.get_prop.side_effect = props.get
+    with patch.object(receiver, "_validate_artifact_uri", side_effect=ValueError("bad path")) as validate:
+        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
+        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
+    validate.assert_called_once()
+    receiver.handle_event(EventType.END_RUN, ctx)
+    client = receiver.get_mlflow_client("server")
+    assert client.get_run(receiver.get_run_id("server")).info.status == "FAILED"
+    assert client.get_run(receiver.get_run_id("site-1")).info.status == "FINISHED"
 
 
 def test_default_sqlite_backend_records_metrics_without_http(tracking_context, monkeypatch):

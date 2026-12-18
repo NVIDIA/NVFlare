@@ -17,10 +17,12 @@ import logging
 import os
 import time
 from configparser import ConfigParser
+from contextlib import nullcontext
 from copy import deepcopy
 from logging.handlers import QueueHandler
 from multiprocessing import Pipe, Process, Queue
 from pathlib import Path
+from queue import Full
 from threading import Thread
 from typing import List, NamedTuple, Optional
 from urllib.parse import urlsplit
@@ -34,9 +36,11 @@ from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
+from nvflare.fuel.utils.validation_utils import check_positive_finite_number
 from nvflare.private.fed.resource_stats.cpu_consumed import mark_child_cpu_coverage_uncertain
 
 logger = logging.getLogger(__name__)
+_MAX_PENDING_TASKS = 1024
 
 
 class WandBTask(NamedTuple):
@@ -200,8 +204,13 @@ class WandBReceiver(AnalyticsReceiver):
         process_timeout: float = 10.0,
         track_server: bool = False,
     ):
-        """Set track_server to start a separate run on the first local server metric."""
+        """Set track_server to start a separate run on the first local server metric.
+
+        Each worker buffers up to 1,024 pending tasks. If that queue fills, new
+        records are dropped with a warning per site so training can continue.
+        """
         super().__init__(events=events)
+        check_positive_finite_number("process_timeout", process_timeout)
         if not isinstance(track_server, bool):
             raise TypeError("track_server must be a bool")
         self.track_server = track_server
@@ -213,6 +222,8 @@ class WandBReceiver(AnalyticsReceiver):
         self.queues = {}
         self.processes = {}
         self._log_threads = []
+        self._overflow_sites = set()
+        self._finalized = False
         self.process_timeout = process_timeout
 
     def _get_wandb_args(self, fl_ctx):
@@ -322,11 +333,16 @@ class WandBReceiver(AnalyticsReceiver):
         self._start_worker(task, f"[run={self._job_id_tag}, site={site_name}]")
 
     def _start_worker(self, task: WandBTask, log_prefix: str):
-        queue = Queue()
+        queue = Queue(maxsize=_MAX_PENDING_TASKS)
         log_reader, log_writer = Pipe(duplex=False)
         try:
-            # Release the parent's write end after launch so worker exit signals EOF.
-            with log_writer:
+            # Only the child reads tasks and writes logs. Close the parent's
+            # duplicate ends after launch (or on failure) so neither thread can
+            # block on its own pipe after a worker dies. multiprocessing.Queue
+            # exposes its read end only via _reader on CPython.
+            if hasattr(queue, "_ignore_epipe"):
+                queue._ignore_epipe = True
+            with log_writer, getattr(queue, "_reader", nullcontext()):
                 queue.put(task)
                 process = Process(target=_run_worker, args=(queue, log_prefix, log_writer))
                 process.start()
@@ -355,21 +371,33 @@ class WandBReceiver(AnalyticsReceiver):
         self._log_threads.append(forwarder)
 
     def save(self, fl_ctx: FLContext, shareable: Shareable, record_origin: str):
+        if self._finalized:
+            return
         dxo = from_shareable(shareable)
         data = AnalyticsData.from_dxo(dxo, receiver=LogWriterName.WANDB)
         if not data:
             return
 
-        q = self.get_task_queue(record_origin)
         if self._server_name and record_origin == self._server_name:
-            # Only a local metric can open a coordinator run. The receiver serializes saves.
             if fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) != EventScope.LOCAL:
                 return
-            if q is None and data.data_type in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
+            if data.data_type not in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
+                return
+            # A failed run retains its process entry so later metrics cannot restart it.
+            if record_origin not in self.processes:
                 self._start_run(fl_ctx, record_origin)
-                q = self.get_task_queue(record_origin)
 
+        q = self.get_task_queue(record_origin)
         if q is None:
+            return
+        process = self.processes[record_origin]
+        if process.exitcode is not None:
+            del self.queues[record_origin]
+            q.close()
+            process.join(0)
+            self.log_error(
+                fl_ctx, f"W&B worker for {record_origin} exited with code {process.exitcode}.", fire_event=False
+            )
             return
         if data.data_type in (AnalyticsDataType.PARAMETER, AnalyticsDataType.METRIC):
             log_data = {data.tag: data.value}
@@ -377,15 +405,25 @@ class WandBReceiver(AnalyticsReceiver):
             log_data = data.value
         else:
             return
-        q.put(WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step))
+        task = WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step)
+        try:
+            q.put(task, block=False)
+        except Full:
+            if record_origin not in self._overflow_sites:
+                self._overflow_sites.add(record_origin)
+                self.log_warning(fl_ctx, f"W&B queue full for {record_origin}. Dropping records.", fire_event=False)
 
     def finalize(self, fl_ctx: FLContext):
         """Flush and reap each worker, even if another site's queue is unavailable."""
-        if not self.queues:
+        if self._finalized:
             return
+        self._finalized = True
         for site, queue in self.queues.items():
             try:
-                queue.put(WandBTask(task_owner=site, task_type="stop", task_data={}, step=0))
+                if self.processes[site].exitcode is None:
+                    # Give a saturated worker time to drain and flush its final step.
+                    stop = WandBTask(task_owner=site, task_type="stop", task_data={}, step=0)
+                    queue.put(stop, timeout=self.process_timeout)
             except Exception as ex:
                 self.log_error(fl_ctx, f"Cannot stop W&B worker for {site} ({type(ex).__name__}).", fire_event=False)
 

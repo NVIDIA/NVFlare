@@ -23,8 +23,8 @@ recipe = FedAvgRecipe(
     train_script="train.py",
 )
 
-# Add experiment tracking with ONE line!
-add_experiment_tracking(recipe, "mlflow")  # or "tensorboard" or "wandb"
+# Use "tensorboard" for TensorBoard. For W&B, see the configuration below.
+add_experiment_tracking(recipe, "mlflow")
 
 env = SimEnv(num_clients=2)
 run = recipe.execute(env)
@@ -42,10 +42,12 @@ Your training script logs metrics using NVFlare's tracking API:
 from nvflare.client.tracking import SummaryWriter
 
 summary_writer = SummaryWriter()
-summary_writer.add_scalar("train_loss", loss_value, step=epoch)
+summary_writer.add_scalar("train_loss", loss_value, global_step=epoch)
 ```
 
-This creates a **local event** called `analytix_log_stats` on the **NVFlare Client** side.
+With the default in-process trainer, this creates a local `analytix_log_stats`
+event on the NVFlare client. External and attached Client API trainers send
+analytics directly to the server.
 
 ### 2. Event Flow
 
@@ -68,10 +70,13 @@ There are two patterns for metric delivery:
 **Flow**:
 1. User's training script (`client.py`) logs metrics via `SummaryWriter`
 2. NVFlare Client creates local event: `analytix_log_stats`
-3. Receiver on NVFlare Client listens for `analytix_log_stats` (no conversion to federated event)
-4. Receiver writes to local tracking backend (MLflow/TensorBoard/WandB)
+3. A receiver on each client listens for `analytix_log_stats`.
+4. The receiver writes to that site's configured tracking backend.
 
-**Result**: Each client has its own separate tracking instance. Metrics never leave the client.
+Each client has its own receiver. The FedAvg recipe also forwards these
+events to the FL server through `ConvertToFedEvent`, even when the job has
+no server receiver. Check the forwarding routes and tracking destinations
+before logging sensitive metrics.
 
 ### 3. Key Terminology
 
@@ -91,14 +96,9 @@ To avoid confusion:
 
 ## Configuration Flexibility
 
-FLARE allows seamless switching between centralized and decentralized experiment tracking:
-
-- The training code remains unchanged.
-- You can control:
-  - Where the metrics are sent (server or site-local).
-  - Which experiment tracking framework is used.
-
-This flexible design enables easy integration with different observability platforms, tailored to your deployment needs.
+Choose where to install receivers and which tracking backend they use
+without changing the training code. A client receiver can write to local
+storage or to a remote service such as online W&B.
 
 ---
 
@@ -147,8 +147,8 @@ The `mlflow` folder contains [three examples](./mlflow/README.md) demonstrating 
 
 ### Weights and Biases
 
-The `wandb` folder contains the [Hello PyTorch with Weights and Biases](./wandb/README.md) example
-showing how to use W&B for experiment tracking with both server-side and client-side options.
+The [Hello PyTorch with Weights and Biases](./wandb/README.md) example
+shows how to set the required `wandb_args` and choose server or client receivers.
 
 **Key Features**:
 - Online/offline mode support
