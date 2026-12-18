@@ -818,6 +818,27 @@ def test_huggingface_model_resolver_requires_immutable_revision_for_download(mon
         module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
 
 
+@pytest.mark.parametrize("repo_type,revision", [("model", "main"), ("dataset", None)])
+def test_huggingface_model_resolver_rejects_unpinned_hub_metadata(monkeypatch, repo_type, revision):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "0")
+
+    def metadata(*, repo_id, token):
+        assert repo_id == "org/artifact" and token is False
+        return types.SimpleNamespace(sha=revision)
+
+    def unexpected_download(**kwargs):
+        pytest.fail("An invalid Hub revision must stop resolution before snapshot_download")
+
+    hub = types.ModuleType("huggingface_hub")
+    hub.HfApi = lambda: types.SimpleNamespace(**{f"{repo_type}_info": metadata})
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (unexpected_download, FileNotFoundError))
+    with pytest.raises(ValueError, match="40-character commit SHA"):
+        module.main(["--source", "hub", "--repo-type", repo_type, "--allow-download", "org/artifact"])
+
+
 def test_huggingface_model_resolver_does_not_hide_authorized_download_failure(monkeypatch):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")

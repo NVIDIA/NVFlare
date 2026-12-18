@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Convert Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE when the user or nvflare-orient identifies that Trainer as the owner. A Hub checkpoint alone is insufficient. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
+description: "Guidance for converting Hugging Face Transformers Trainer or TRL SFTTrainer workflows to NVFLARE. Use when the user or nvflare-orient identifies the Trainer as the training loop owner. A Hub checkpoint alone is insufficient. Covers adapting templates for job export or local simulation, which runs training code in a workspace, and obtaining user approval before enabling Hub downloads in the separate snapshot resolver."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -46,11 +46,11 @@ user's purpose is to understand data distribution; handle conversion later as a 
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/resolve_model_snapshot.py` | Resolve the model or dataset artifacts needed to validate the converted job and emit JSON evidence. Hub lookups are cache-only unless the user authorizes a download. | Required identifier and `--source local` or `--source hub`. See the validation reference for source-root, download, revision, cache, and repository-type options. |
+| `scripts/resolve_model_snapshot.py` | Resolve local model or dataset paths or check the Hub cache. Return JSON evidence. | Required identifier and `--source local` or `--source hub`. Hub downloads require `--allow-download`. |
 
-During validation, run `scripts/resolve_model_snapshot.py` with the host-selected
-Python interpreter. Follow the local and Hub commands and download approval rules
-in the [Hugging Face validation guide](references/huggingface-validation.md#hugging-face-artifacts-and-compatibility).
+Use the host-selected Python. The agent must obtain user approval for the specific
+artifact before passing `--allow-download`. The resolver checks the flag, offline mode
+and commit SHA. See the [Hugging Face validation guide](references/huggingface-validation.md#hugging-face-artifacts-and-compatibility).
 
 ## Workflow
 
@@ -61,7 +61,7 @@ limit. Batch only short excerpts. If truncated, fetch the gap with one line
 of overlap at each end.
 
 1. Use only bundled local references. Do not depend on repository examples.
-   If a required reference is missing, report the incomplete installation and stop.
+   If a required reference, template or script is missing, report the incomplete installation and stop.
    Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the

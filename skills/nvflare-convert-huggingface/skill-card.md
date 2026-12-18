@@ -1,5 +1,5 @@
 ## Description: <br>
-Convert Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE when the user or nvflare-orient identifies that Trainer as the owner. A Hub checkpoint alone is insufficient. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads. <br>
+Guidance for converting Hugging Face Transformers Trainer or TRL SFTTrainer workflows to NVFLARE. Use when the user or nvflare-orient identifies the Trainer as the training loop owner. A Hub checkpoint alone is insufficient. Covers adapting templates for job export or local simulation, which runs training code in a workspace, and obtaining user approval before enabling Hub downloads in the separate snapshot resolver. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -21,8 +21,8 @@ Global <br>
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 
 ## Known Risks and Mitigations: <br>
-Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
-Mitigation: Review and scan skill before deployment. <br>
+Simulation runs project code with the current user's permissions. Review the adapted templates before execution. <br>
+The snapshot resolver checks the Hub cache by default. The agent must obtain user approval for the specific artifact before passing `--allow-download`. The resolver blocks downloads in offline mode and pins anonymous downloads to a full commit SHA. <br>
 
 ## Reference(s): <br>
 - [Hugging Face Conversion Reference](references/huggingface-conversion.md) <br>
