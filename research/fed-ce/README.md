@@ -19,8 +19,11 @@ Please refer to [Prostate Example](https://github.com/NVIDIA/NVFlare/tree/main/r
 
 ## Setup
 
-> **Development branch note:** `FedCERecipe` requires NVFlare 2.9. Until that package is published, install
-> NVFlare from this repository and install the remaining example dependencies separately:
+> **Building from the development branch**
+>
+> This example requires NVFlare 2.10.0 or newer, even when `--estimate-only` is omitted.
+> Until 2.10.0 is published, install NVFlare from this checkout and the remaining dependencies separately.
+> Run these commands from `research/fed-ce`.
 >
 > ```bash
 > python -m pip install --upgrade pip
@@ -28,8 +31,7 @@ Please refer to [Prostate Example](https://github.com/NVIDIA/NVFlare/tree/main/r
 > python -m pip install monai tensorboard tqdm nibabel
 > ```
 
-The `nvflare[PT]~=2.9.0rc` entry in `requirements.txt` records the first compatible release. After NVFlare 2.9
-is published, install the complete environment directly:
+Once NVFlare 2.10.0 is available, install the complete environment from `requirements.txt`.
 
 ```bash
 python -m pip install --upgrade pip
