@@ -28,6 +28,7 @@ from nvflare.recipe.spec import Recipe
 
 
 class CollabRecipe(Recipe):
+    _track_server_analytics = True
 
     def __init__(
         self,
@@ -109,6 +110,7 @@ class CollabRecipe(Recipe):
         job = FedJob(name=self.job_name, min_clients=self.min_clients)
         self._finalized = False
         self._per_site_config: Dict[str, dict] = {}
+        self._client_executors: Dict[str, CollabExecutor] = {}
         Recipe.__init__(self, job)
 
     def _apply_per_site_config(self, config: Dict[str, Dict]) -> None:
@@ -124,6 +126,10 @@ class CollabRecipe(Recipe):
 
     def set_client_prop(self, name: str, value):
         self.client_app.set_prop(name, value)
+        # Client-side helpers can prepare executors before all defaults are set.
+        for target, executor in self._client_executors.items():
+            if name not in self._per_site_config.get(target, {}):
+                executor.props[name] = value
 
     def finalize(self) -> FedJob:
         # finalize() is invoked by both Recipe.run() and Recipe.export(); a recipe
@@ -192,6 +198,7 @@ class CollabRecipe(Recipe):
             props=props,
         )
         job.to(executor, target, id="executor", tasks=["*"])
+        self._client_executors[target] = executor
 
     @staticmethod
     def _user_source_entries(objs) -> List[tuple[str, Optional[str]]]:

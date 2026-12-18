@@ -24,7 +24,7 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
 from nvflare.app_opt.tracking.tb import tb_event_writer
@@ -52,6 +52,92 @@ def _read_accumulator(log_dir: Path) -> EventAccumulator:
 
 
 class TestTBAnalyticsReceiver:
+    def test_event_overtaken_by_end_run_cannot_open_a_writer(self, tmp_path):
+        receiver = TBAnalyticsReceiver()
+        fl_ctx = _make_fl_ctx(tmp_path / "run")
+        receiver.handle_event(EventType.START_RUN, fl_ctx)
+        metric = create_analytic_dxo(tag="loss", value=0.75, data_type=AnalyticsDataType.SCALAR, global_step=1)
+        shareable = metric.to_shareable()
+        fl_ctx.set_prop(FLContextKey.EVENT_DATA, shareable, private=True, sticky=False)
+
+        # Finish shutdown between admission and the save lock, without relying on a timer.
+        def resolve_origin(context, data):
+            receiver.handle_event(EventType.END_RUN, fl_ctx)
+            return "site-1"
+
+        receiver._get_record_origin = Mock(side_effect=resolve_origin)
+        try:
+            receiver.handle_event(ANALYTIC_EVENT_TYPE, fl_ctx)
+            receiver._get_record_origin.assert_called_once_with(fl_ctx, shareable)
+            assert receiver._end
+            assert not receiver.writers_table
+        finally:
+            receiver.finalize(fl_ctx)
+
+    def test_forwarded_text_and_scalar_share_the_standard_event(self, tmp_path, caplog):
+        receiver = TBAnalyticsReceiver()
+        caplog.set_level("DEBUG", logger=receiver.logger.name)
+        ctx = _make_fl_ctx(tmp_path / "run")
+        ctx.get_identity_name = Mock(return_value="server")
+        ctx.set_prop(FLContextKey.EVENT_SCOPE, EventScope.FEDERATION, private=True, sticky=False)
+        receiver.handle_event(EventType.START_RUN, ctx)
+        try:
+            for tag, value, kind in (
+                ("notes/run.txt", "private training note", AnalyticsDataType.TEXT),
+                ("loss", 1.0, AnalyticsDataType.SCALAR),
+            ):
+                data = create_analytic_dxo(tag, value, kind, global_step=2).to_shareable()
+                data.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+                ctx.set_prop(FLContextKey.EVENT_DATA, data, private=True, sticky=False)
+                receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
+        finally:
+            receiver.handle_event(EventType.END_RUN, ctx)
+        records = _read_accumulator(tmp_path / "run" / "tb_events" / "site-1")
+        assert [(e.step, e.value) for e in records.Scalars("loss")] == [(2, 1.0)]
+        assert [(e.step, e.tensor_proto.string_val[0]) for e in records.Tensors("notes/run.txt")] == [
+            (2, b"private training note")
+        ]
+        assert "site-1" in caplog.text
+        assert "private training note" not in caplog.text
+
+    @pytest.mark.parametrize("project_name", ["server", "site-1"])
+    def test_forwarded_metrics_cannot_write_the_coordinator_series(self, tmp_path, project_name):
+        receiver = TBAnalyticsReceiver()
+        fl_ctx = _make_fl_ctx(tmp_path / "run")
+        fl_ctx.get_identity_name = Mock(return_value=project_name)
+        fl_ctx.get_process_type = Mock(return_value=ProcessType.SERVER_JOB)
+        fl_ctx.get_engine().get_clients.return_value = [SimpleNamespace(name="site-1")]
+        receiver.handle_event(EventType.START_RUN, fl_ctx)
+        try:
+            for step, origin in enumerate((None, "server", "site-1/../server", "site-1", "SERVER", "Server")):
+                metric = create_analytic_dxo(
+                    tag="loss", value=step, data_type=AnalyticsDataType.SCALAR, global_step=step
+                )
+                data = metric.to_shareable()
+                event = ANALYTIC_EVENT_TYPE
+                if origin:
+                    event = f"fed.{event}"
+                    fl_ctx.set_prop(FLContextKey.EVENT_SCOPE, EventScope.FEDERATION, private=True, sticky=False)
+                    data.set_peer_props({ReservedKey.IDENTITY_NAME: origin})
+                fl_ctx.set_prop(FLContextKey.EVENT_DATA, data, private=True, sticky=False)
+                receiver.handle_event(event, fl_ctx)
+        finally:
+            receiver.handle_event(EventType.END_RUN, fl_ctx)
+
+        root = tmp_path / "run" / "tb_events"
+        for site, expected_step in (("server", 0), ("site-1", 3)):
+            events = _read_accumulator(root / site).Scalars("loss")
+            assert [event.step for event in events] == [expected_step]
+
+        # Distinct sites can differ from the coordinator only by case.
+        # Verify separate event streams even on case-insensitive filesystems.
+        aliases = {folder.name: folder for folder in root.glob("*/*") if folder.is_dir()}
+        assert set(aliases) == {"SERVER", "Server"}
+        assert aliases["SERVER"].parent != aliases["Server"].parent
+        for site, expected_step in (("SERVER", 4), ("Server", 5)):
+            events = _read_accumulator(aliases[site]).Scalars("loss")
+            assert [event.step for event in events] == [expected_step]
+
     def test_save_scalar_preserves_step_zero(self, tmp_path):
         receiver = TBAnalyticsReceiver()
         fl_ctx = _make_fl_ctx(tmp_path / "run")

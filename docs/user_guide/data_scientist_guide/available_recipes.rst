@@ -1431,17 +1431,15 @@ Utility Functions
 Add Experiment Tracking
 -----------------------
 
-Add experiment tracking (MLflow, TensorBoard, W&B) to any recipe.
+Use :ref:`add_experiment_tracking <recipe_tracking_options>` with TensorBoard,
+MLflow or W&B. For example, forward client analytics to a server receiver
+and compare the sites in TensorBoard.
 
 .. code-block:: python
 
-    from nvflare.recipe.utils import add_experiment_tracking
+    from nvflare.recipe import add_experiment_tracking
 
-    add_experiment_tracking(recipe, tracking_type="tensorboard")
-    # or
-    add_experiment_tracking(recipe, tracking_type="mlflow")
-    # or
-    add_experiment_tracking(recipe, tracking_type="wandb")
+    add_experiment_tracking(recipe, "tensorboard", client_metrics="server")
 
 Add Cross-Site Evaluation
 -------------------------

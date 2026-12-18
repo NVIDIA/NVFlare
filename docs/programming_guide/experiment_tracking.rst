@@ -4,17 +4,25 @@
 Experiment Tracking
 ###################
 
-FLARE seamlessly integrates with leading experiment tracking systems—MLflow, Weights & Biases, and TensorBoard—to facilitate comprehensive monitoring of metrics.
+FLARE supports TensorBoard, MLflow and Weights & Biases (W&B).
+Use :ref:`add_experiment_tracking <recipe_tracking_options>` to choose
+where to run receivers.
 
-You can choose between decentralized and centralized tracking configurations:
+* **Decentralized tracking** lets each client choose its own destination.
+  Comparing records across sites requires access to those destinations.
+* **Centralized tracking** forwards client analytics to a receiver on
+  the FLARE server so you can compare sites in one dashboard.
 
-- **Decentralized tracking**: Each client manages its own metrics and experiment tracking server locally, maintaining training metric privacy. However, this setup limits the ability to compare data across different sites.
-- **Centralized tracking**: All metrics are streamed to a central FL server, which then pushes the data to a selected tracking system. This setup supports effective cross-site metric comparisons
+A client receiver can write to a remote service and leaves existing
+forwarding routes active. Check both before logging sensitive data.
 
-We provide solutions for different client execution types. For the Client API, use the corresponding experiment tracking APIs. For Executors or Learners, use the experiment tracking LogWriters.
+Use :ref:`experiment_tracking_apis` in a Client API training script,
+:ref:`experiment_tracking_log_writer` in an executor or learner, or
+:ref:`experiment_tracking_collab` in a Collab trainer or coordinator.
 
 .. toctree::
    :maxdepth: 1
 
    experiment_tracking/experiment_tracking_apis
    experiment_tracking/experiment_tracking_log_writer
+   experiment_tracking/experiment_tracking_collab

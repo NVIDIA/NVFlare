@@ -11,6 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+from typing import Optional
+
+from nvflare.apis.analytix import AnalyticsDataType, LogWriterName
+
 from .constants import FL_CONTEXT_PROP, ContextKey
 from .context import get_call_context as _get_call_context
 from .decorators import classproperty
@@ -50,6 +55,70 @@ class Facade:
         """Get the site's live FLContext."""
         ctx = get_call_context()
         return ctx.app.get_prop(FL_CONTEXT_PROP)
+
+    @staticmethod
+    def log(key: str, value, data_type: AnalyticsDataType, *, writer=LogWriterName.TORCH_TB, **kwargs) -> None:
+        """Emit a standard FLARE analytics record from a live client or coordinator.
+
+        Use the same data types and writer options as the Client API, including
+        ``global_step`` for time series. The site supplies the record origin.
+        Delivery is best effort. Only log data approved for the configured destinations.
+        """
+        log_analytics = get_call_context().app._log_analytics
+        if log_analytics is None:
+            raise RuntimeError("Experiment tracking requires a live FLARE site")
+        log_analytics(key, value, data_type, writer=writer, **kwargs)
+
+    @staticmethod
+    def log_scalar(tag: str, value, *, step: int) -> None:
+        """Log a numeric value at an explicit nonnegative step."""
+        if step is None:
+            raise TypeError("step must be a nonnegative integer")
+        Facade.log(tag, value, AnalyticsDataType.SCALAR, global_step=step)
+
+    @staticmethod
+    def log_scalars(main_tag: str, tag_scalar_dict: dict, *, step: int) -> None:
+        """Log a TensorBoard group of named scalars at one step."""
+        if step is None:
+            raise TypeError("step must be a nonnegative integer")
+        Facade.log(main_tag, tag_scalar_dict, AnalyticsDataType.SCALARS, global_step=step)
+
+    @staticmethod
+    def log_metric(key: str, value: float, step: Optional[int] = None) -> None:
+        """Log one metric, optionally specifying the training step."""
+        Facade.log(key, value, AnalyticsDataType.METRIC, writer=LogWriterName.MLFLOW, global_step=step)
+
+    @staticmethod
+    def log_metrics(metrics: dict, step: Optional[int] = None) -> None:
+        """Log a dictionary of metrics together at the same step."""
+        Facade.log("metrics", metrics, AnalyticsDataType.METRICS, writer=LogWriterName.MLFLOW, global_step=step)
+
+    @staticmethod
+    def log_param(key: str, value) -> None:
+        """Log an experiment parameter."""
+        Facade.log(key, value, AnalyticsDataType.PARAMETER, writer=LogWriterName.MLFLOW)
+
+    @staticmethod
+    def log_params(values: dict) -> None:
+        """Log a dictionary of experiment parameters."""
+        Facade.log("params", values, AnalyticsDataType.PARAMETERS, writer=LogWriterName.MLFLOW)
+
+    @staticmethod
+    def log_text(text: str, artifact_file_path: str) -> None:
+        """Log text as an MLflow run-relative artifact or a TensorBoard text summary."""
+        Facade.log(
+            artifact_file_path, text, AnalyticsDataType.TEXT, writer=LogWriterName.MLFLOW, path=artifact_file_path
+        )
+
+    @staticmethod
+    def set_tag(key: str, tag) -> None:
+        """Set one MLflow run tag."""
+        Facade.log(key, tag, AnalyticsDataType.TAG, writer=LogWriterName.MLFLOW)
+
+    @staticmethod
+    def set_tags(tags: dict) -> None:
+        """Set a dictionary of MLflow run tags."""
+        Facade.log("tags", tags, AnalyticsDataType.TAGS, writer=LogWriterName.MLFLOW)
 
     @classproperty
     def caller(cls):

@@ -35,6 +35,7 @@ wandb_config = {
     "wandb_args": {
         "project": "wandb-experiment",
         "name": "federated-learning",
+        "job_type": "train-validate",
         "tags": ["baseline", "cifar10"],
         "config": {"architecture": "CNN", "optimizer": "SGD"},
     }
@@ -161,7 +162,7 @@ add_experiment_tracking(recipe, "wandb", tracking_config=wandb_config)
 5. `WandBReceiver` on server listens for `fed.analytix_log_stats`
 6. Receiver writes to WandB
 
-**Result**: Single centralized WandB run with all clients' metrics combined.
+The server receiver creates one W&B run per client in the same group.
 
 ### Mode 2: Client-Side Tracking (Decentralized)
 
@@ -170,7 +171,7 @@ add_experiment_tracking(recipe, "wandb", tracking_config=wandb_config)
 add_experiment_tracking(
     recipe,
     "wandb",
-    tracking_config=client_config,
+    tracking_config=wandb_config,
     client_side=True,
     server_side=False,
 )
@@ -179,10 +180,16 @@ add_experiment_tracking(
 **Event Flow**:
 1. User's training script (`client.py`) logs metrics via `WandBWriter`
 2. NVFlare Client creates local event: `analytix_log_stats`
-3. `WandBReceiver` on NVFlare Client listens for `analytix_log_stats` (no conversion to federated event)
-4. Receiver writes to WandB
+3. Each client's `WandBReceiver` listens for `analytix_log_stats` and writes its own W&B run.
+4. In online mode, W&B sends the records to the configured tracking service.
 
-**Result**: Each client has its own separate WandB run. Metrics never leave the client.
+The example uses the existing placement flags. In a new recipe, use
+`client_metrics="client"` for client receivers or `client_metrics="server"`
+for a server receiver with forwarding. The FedAvg recipe already forwards
+analytics to the FL server, even with `--disable_server_tracking`. That flag
+omits the server's W&B receiver.
+An external trainer sends events directly to the server, so use the default
+in-process trainer for client-side recording.
 
 ### Key Terminology
 
@@ -205,6 +212,7 @@ wandb_config = {
     "wandb_args": {
         "project": "my-fl-project",
         "name": "experiment-001",
+        "job_type": "train-validate",
         "tags": ["production", "v2"],
         "notes": "Testing new architecture",
         "config": {
@@ -263,9 +271,9 @@ python job.py --export --export-dir /tmp/nvflare/jobs/job_config
 
 | Mode | Command | Use Case | WandB Runs |
 |------|---------|----------|------------|
-| **Server-only** | `python job.py` | Centralized monitoring | 1 run (all clients combined) |
+| **Server-only** | `python job.py` | Centralized monitoring | N runs (1 per client) |
 | **Client-only** | `python job.py --streamed_to_clients --disable_server_tracking` | Site-specific analysis | N runs (1 per client) |
-| **Both** | `python job.py --streamed_to_clients` | Complete visibility | N+1 runs (1 per client + 1 aggregated) |
+| **Both** | `python job.py --streamed_to_clients` | Complete visibility | 2N runs (1 per client at the server and 1 at each client) |
 
 ---
 
@@ -289,13 +297,11 @@ for epoch in range(num_epochs):
         "train/loss": loss,
         "train/accuracy": accuracy,
         "epoch": epoch,
-    }, step=global_step)
-
-# Log artifacts
-wandb.log_artifact("/path/to/model.pth", "model", "checkpoint")
+    }, step=epoch)
 ```
 
-**Note**: Uses `WandBWriter` instead of native `wandb.log()` for NVFlare integration.
+NVFlare's `WandBWriter.log` sends numeric metrics to the configured receivers.
+The writer does not implement the native W&B artifact API.
 
 ---
 
@@ -344,17 +350,15 @@ python3 -c "import wandb; wandb.login()"
 
 ### Metrics Not Appearing
 
-Check that WandB mode is "online":
-```python
-wandb_config = {"mode": "online", ...}
-```
+Check that `mode` is `"online"` and inspect the receiver logs for offline
+fallback or worker failures.
 
 ### Multiple Clients Same Run
 
-Ensure client-side tracking uses unique run names:
-```python
-"name": f"nvflare-{site_name}",  # Different per client
-```
+Leave `id` out of `wandb_args` so W&B generates a separate run ID for
+each worker. The receiver prefixes the display name with the site and job
+identifiers. Reusing a fixed run ID can mix histories even when the names
+differ.
 
 ---
 

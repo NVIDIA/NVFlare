@@ -205,16 +205,51 @@ Shared helpers:
 
 Utility helpers:
 
-``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None)``
-   Add supported experiment tracking receivers such as TensorBoard, MLflow, or
-   Weights & Biases. With ``client_side=True``, ``clients`` limits which sites
-   receive the client-side receiver; call once per site with different
-   ``tracking_config`` values for per-site tracking destinations. For MLflow,
-   omitting ``tracking_config`` uses local storage and defaults the experiment
+.. _recipe_tracking_options:
+
+``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None, *, client_metrics=None)``
+   Choose where FLARE handles client records for TensorBoard, MLflow or
+   W&B. Either receiver can write to a remote tracking service.
+
+   * ``client_metrics="client"`` installs receivers at the selected clients.
+   * ``client_metrics="server"`` installs a server receiver and adds or reuses
+     forwarding from those clients. The server keeps each site's records
+     separate. Forwarding carries **all standard analytics events**, including
+     parameters, text and tags from other writers.
+
+   Leave ``client_side`` and ``server_side`` at their defaults with either
+   choice. To record client events at both destinations, call the helper
+   once with each choice. If you customize ``tracking_config["events"]``,
+   include ``analytix_log_stats`` for client receivers or
+   ``fed.analytix_log_stats`` for forwarded records at the server.
+
+   Omit ``client_metrics`` to install receivers without adding forwarding.
+   The default server receiver records only coordinator events on a fresh
+   Collab recipe. Set ``client_side=True`` to add client receivers too, or
+   ``client_side=True, server_side=False`` for client receivers alone.
+
+   With per-site apps, ``clients=["site-1"]`` limits where the helper adds
+   client receivers or forwarding. The default selects all clients. To
+   choose different destinations, call the helper per site with that site's
+   ``tracking_config`` and ``client_metrics="client"``.
+
+   Existing routes stay active. FedAvg may already forward events from
+   all clients, even those omitted from ``clients``. External and attached
+   :ref:`Client API trainers <experiment_tracking_apis>` send events directly
+   to the server.
+
+   With default subscriptions, :ref:`Collab <experiment_tracking_collab>`
+   enables coordinator logging in MLflow and W&B. To opt out, set
+   ``"track_server": False`` in ``tracking_config``. With custom subscriptions,
+   include ``analytix_log_stats`` and set ``"track_server": True`` to
+   record coordinator events in these backends.
+
+   For MLflow, omitting ``tracking_config`` uses the site's configured study
+   backend or job-local SQLite and defaults the experiment
    name to ``<recipe-name>-experiment``. The run-name suffix defaults to
    ``<recipe-name>-Server`` for server-side tracking and
    ``<recipe-name>-Client`` for client-side tracking. Keep tracking credentials
-   in the executing site's environment or mounted secret files; never put them
+   in the executing site's environment or mounted secret files. Never put them
    in ``tracking_config``.
 
 ``add_cross_site_evaluation(recipe, submit_model_timeout=600, validation_timeout=6000, participating_clients=None)``
