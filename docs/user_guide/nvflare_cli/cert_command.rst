@@ -208,6 +208,10 @@ Do not edit them manually. ``request.json`` records request metadata that
 Send only ``hospital-a.request.zip`` to the Project Admin. The private key
 remains local and is not included in the zip.
 
+A server request also writes ``job_ca.key`` and ``job_ca.csr`` and adds
+``job_ca.csr`` to the request zip. The server uses this job CA to issue
+:ref:`per-job certificates <per_job_certificates>`; its key remains local too.
+
 Common ``request`` options:
 
 - ``-p, --participant``: participant definition file. Required.
@@ -241,6 +245,13 @@ server endpoint from ``project_profile.yaml``, signs CA metadata into
      rootCA.pem
 
 Return the signed zip to the requester.
+
+For a server request that carries ``job_ca.csr``, approval also signs the job
+CA with the root CA and adds ``job_ca.crt`` to the signed zip. It is valid for
+the same ``--valid-days`` as the server certificate. The CSR must match the
+hash recorded in ``request.json`` and carry the signature of the server key
+over both CSR hashes; a server request whose job CA CSR was removed or
+replaced is refused.
 
 ``signed.json.sig`` is a Project Admin CA signature over ``signed.json``.
 ``nvflare package`` verifies this signature before trusting the approved
