@@ -165,7 +165,9 @@ class AnalyticsReceiver(Widget, ABC):
 
             try:
                 with self._save_lock:
-                    self.save(shareable=data, fl_ctx=fl_ctx, record_origin=record_origin)
+                    # END_RUN may have finalized the receiver while this event waited.
+                    if not self._end:
+                        self.save(shareable=data, fl_ctx=fl_ctx, record_origin=record_origin)
             except Exception as e:
                 self.log_error(fl_ctx, f"Receiver save method failed with {e}.", fire_event=False)
 

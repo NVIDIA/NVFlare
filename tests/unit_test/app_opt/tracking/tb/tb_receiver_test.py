@@ -24,7 +24,7 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsDataType
 from nvflare.apis.event_type import EventType
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.utils.analytix_utils import create_analytic_dxo
 from nvflare.app_opt.tracking.tb import tb_event_writer
@@ -52,6 +52,53 @@ def _read_accumulator(log_dir: Path) -> EventAccumulator:
 
 
 class TestTBAnalyticsReceiver:
+    def test_event_overtaken_by_end_run_cannot_open_a_writer(self, tmp_path):
+        receiver = TBAnalyticsReceiver()
+        fl_ctx = _make_fl_ctx(tmp_path / "run")
+        receiver.handle_event(EventType.START_RUN, fl_ctx)
+        metric = create_analytic_dxo(tag="loss", value=0.75, data_type=AnalyticsDataType.SCALAR, global_step=1)
+        shareable = metric.to_shareable()
+        fl_ctx.set_prop(FLContextKey.EVENT_DATA, shareable, private=True, sticky=False)
+
+        # Finish shutdown between admission and the save lock, without relying on a timer.
+        def resolve_origin(context, data):
+            receiver.handle_event(EventType.END_RUN, fl_ctx)
+            return "site-1"
+
+        receiver._get_record_origin = Mock(side_effect=resolve_origin)
+        try:
+            receiver.handle_event(ANALYTIC_EVENT_TYPE, fl_ctx)
+            receiver._get_record_origin.assert_called_once_with(fl_ctx, shareable)
+            assert receiver._end
+            assert not receiver.writers_table
+        finally:
+            receiver.finalize(fl_ctx)
+
+    def test_forwarded_metrics_cannot_write_the_coordinator_series(self, tmp_path):
+        receiver = TBAnalyticsReceiver()
+        fl_ctx = _make_fl_ctx(tmp_path / "run")
+        fl_ctx.get_identity_name = Mock(return_value="server")
+        receiver.handle_event(EventType.START_RUN, fl_ctx)
+        try:
+            for step, origin in enumerate((None, "server", "site-1/../server", "site-1")):
+                metric = create_analytic_dxo(
+                    tag="loss", value=step, data_type=AnalyticsDataType.SCALAR, global_step=step
+                )
+                data = metric.to_shareable()
+                event = ANALYTIC_EVENT_TYPE
+                if origin:
+                    event = f"fed.{event}"
+                    fl_ctx.set_prop(FLContextKey.EVENT_SCOPE, EventScope.FEDERATION, private=True, sticky=False)
+                    data.set_peer_props({ReservedKey.IDENTITY_NAME: origin})
+                fl_ctx.set_prop(FLContextKey.EVENT_DATA, data, private=True, sticky=False)
+                receiver.handle_event(event, fl_ctx)
+        finally:
+            receiver.handle_event(EventType.END_RUN, fl_ctx)
+
+        for site, expected_step in (("server", 0), ("site-1", 3)):
+            events = _read_accumulator(tmp_path / "run" / "tb_events" / site).Scalars("loss")
+            assert [event.step for event in events] == [expected_step]
+
     def test_save_scalar_preserves_step_zero(self, tmp_path):
         receiver = TBAnalyticsReceiver()
         fl_ctx = _make_fl_ctx(tmp_path / "run")

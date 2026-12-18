@@ -26,7 +26,7 @@ from mlflow.utils.file_utils import local_file_uri_to_path
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName, TrackConst
 from nvflare.apis.dxo import from_shareable
-from nvflare.apis.fl_constant import ProcessType, ReservedKey
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey, get_job_meta_study
 from nvflare.apis.shareable import Shareable
@@ -62,8 +62,9 @@ class MLflowReceiver(AnalyticsReceiver):
         artifact_location: Optional[str] = None,
         events: Optional[List[str]] = None,
         buffer_flush_time=1,
+        track_server: bool = False,
     ):
-        """MLflowReceiver receives log events from clients and deliver them to the MLflow tracking server.
+        """Record analytics from clients and optionally the coordinator in separate MLflow runs.
 
         Args:
             tracking_uri (Optional[str], optional): MLflow tracking server URI. When this is not specified, metrics
@@ -81,7 +82,8 @@ class MLflowReceiver(AnalyticsReceiver):
                 You can use Markdown syntax for the description.
             artifact_location (Optional[str], optional): Relative artifact location for job-local tracking.
                 A configured study backend uses its own artifact location. Currently only text is supported.
-            events (optional, List[str]): A list of event that this receiver will handle.
+            events (optional, List[str]): A list of events that this receiver will handle.
+            track_server: Include local server metrics alongside client metrics. Defaults to False.
             buffer_flush_time (int, optional): The time in seconds between deliveries of event data to the MLflow tracking server. The
                 data is buffered and then delivered to the MLflow tracking server in batches, and
                 the buffer_flush_time controls the frequency of the sending. By default, the buffer
@@ -91,7 +93,10 @@ class MLflowReceiver(AnalyticsReceiver):
         """
         if not isinstance(tracking_uri, (str, type(None))):
             raise ValueError("tracking_uri needs to be either None or str")
-        if events is None:
+        if not isinstance(track_server, bool):
+            raise TypeError("track_server must be a bool")
+        self.track_server = track_server
+        if events is None and not track_server:
             events = ["fed." + ANALYTIC_EVENT_TYPE]
         super().__init__(events=events)
         self.artifact_location = artifact_location if artifact_location is not None else "artifacts"
@@ -99,13 +104,15 @@ class MLflowReceiver(AnalyticsReceiver):
         self.kw_args = kw_args if kw_args else {}
         self.tracking_uri = tracking_uri
         self._site_approved_tracking_uri = False
+        self._server_name = None
         self.mlflow_clients: Dict[str, MlflowClient] = {}
         self.experiment_id = None
         self.run_ids = {}
         self.buffer = {}
         self.time_start = 0
         self.time_since_flush = 0
-        self.buff_flush_time = buffer_flush_time
+        self.buffer_flush_time = buffer_flush_time
+        self._failed_sites = set()
 
     def _get_tracking_uri(self, fl_ctx: FLContext):
         self._site_approved_tracking_uri = False
@@ -203,6 +210,10 @@ class MLflowReceiver(AnalyticsReceiver):
             if not clients:
                 raise RuntimeError("No clients found in server context")
             site_names = [c.name for c in clients]
+            # Only receivers subscribed to local events need a coordinator run.
+            if self.track_server and ANALYTIC_EVENT_TYPE in self.events:
+                self._server_name = fl_ctx.get_identity_name()
+                site_names.append(self._server_name)
         else:
             # Client context - track only this client
             site_name = fl_ctx.get_identity_name()
@@ -213,10 +224,15 @@ class MLflowReceiver(AnalyticsReceiver):
         self.log_info(fl_ctx, f"Initializing MLflow tracking for sites: {site_names}")
 
         # Set up MLflow for each site
-        self._mlflow_setup(art_full_path, experiment_name, experiment_tags, site_names, fl_ctx, tracking_uri)
-
-        # Initialize data buffers
-        self._init_buffer(site_names)
+        try:
+            self._mlflow_setup(art_full_path, experiment_name, experiment_tags, site_names, fl_ctx, tracking_uri)
+            self._init_buffer(site_names)
+        except Exception:
+            # START_RUN failures do not receive a matching finalize call.
+            self._failed_sites.update(self.run_ids)
+            self._terminate_runs(fl_ctx)
+            self.run_ids.clear()
+            raise
 
         self.log_info(fl_ctx, "MLflow tracking initialization completed successfully")
 
@@ -239,6 +255,7 @@ class MLflowReceiver(AnalyticsReceiver):
             fl_ctx (FLContext): An FLContext.
             tracking_uri (str): Validated tracking backend for this receiver.
         """
+        job_id_tag = self._get_job_id_tag(fl_ctx)
         for site_name in site_names:
             mlflow_client = self.mlflow_clients.get(site_name, None)
             if not mlflow_client:
@@ -248,14 +265,13 @@ class MLflowReceiver(AnalyticsReceiver):
                     mlflow_client, experiment_name, art_full_path, experiment_tags, fl_ctx
                 )
 
-                job_id_tag = self._get_job_id_tag(fl_ctx)
                 job_name = _get_job_name_from_fl_ctx(fl_ctx)
 
                 run_name = self._get_run_name(self.kw_args, site_name, job_id_tag, job_name)
                 tags = self._get_run_tags(self.kw_args, job_id_tag, run_name)
                 run = mlflow_client.create_run(experiment_id=self.experiment_id, run_name=run_name, tags=tags)
-                self._validate_artifact_uri(run.info.artifact_uri, fl_ctx)
                 self.run_ids[site_name] = run.info.run_id
+                self._validate_artifact_uri(run.info.artifact_uri, fl_ctx)
 
     def _init_buffer(self, site_names: List[str]):
         """For each site, create a buffer (dict) consisting of a list each for metrics, parameters, and tags."""
@@ -287,14 +303,11 @@ class MLflowReceiver(AnalyticsReceiver):
         return job_id
 
     def _get_tags(self, tag_key: str, kwargs: dict):
-        tags = {}
-        if tag_key in kwargs:
-            tags = kwargs[tag_key]
-            if not isinstance(tags, dict):
-                raise ValueError(f"argument error: value for key:'{tag_key}' is expecting type of dict")
-        else:
-            print("tag key: ", tag_key, " not found in kwargs: ", kwargs)
-        return tags if tags else {}
+        tags = kwargs.get(tag_key, {})
+        if not isinstance(tags, dict):
+            raise ValueError(f"{tag_key} must be a dict")
+        # Each run adds its own identifiers to a copy of the configured tags.
+        return tags.copy()
 
     def _get_artifact_location(self, relative_path: str, fl_ctx: FLContext):
         workspace = fl_ctx.get_engine().get_workspace()
@@ -349,6 +362,8 @@ class MLflowReceiver(AnalyticsReceiver):
         return experiment_id
 
     def save(self, fl_ctx: FLContext, shareable: Shareable, record_origin: str):
+        if record_origin == self._server_name and fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) == EventScope.FEDERATION:
+            return
         if self.time_start == 0:
             self.time_start = timeit.default_timer()
 
@@ -380,7 +395,7 @@ class MLflowReceiver(AnalyticsReceiver):
         else:
             self.buffer_data(data, record_origin)
             self.time_since_flush += timeit.default_timer() - self.time_start
-            if self.time_since_flush >= self.buff_flush_time:
+            if self.time_since_flush >= self.buffer_flush_time:
                 self.flush_buffers(record_origin)
 
     def buffer_data(self, data: AnalyticsData, record_origin: str) -> None:
@@ -442,10 +457,14 @@ class MLflowReceiver(AnalyticsReceiver):
         params_arr = self.flush_buffer(site_buff[AnalyticsDataType.PARAMETERS])
         tags_arr = self.flush_buffer(site_buff[AnalyticsDataType.TAGS])
 
-        mlflow_client.log_batch(run_id=run_id, metrics=metrics_arr, params=params_arr, tags=tags_arr)
-
-        self.time_start = 0
-        self.time_since_flush = 0
+        try:
+            mlflow_client.log_batch(run_id=run_id, metrics=metrics_arr, params=params_arr, tags=tags_arr)
+        except Exception:
+            self._failed_sites.add(record_origin)
+            raise
+        finally:
+            self.time_start = 0
+            self.time_since_flush = 0
 
     def flush_buffer(self, log_buffer: List):
         item_arr = list(log_buffer)
@@ -453,14 +472,21 @@ class MLflowReceiver(AnalyticsReceiver):
         return item_arr
 
     def finalize(self, fl_ctx: FLContext):
-        for site_name in self.buffer:
-            self.flush_buffers(site_name)
+        for site in self.buffer:
+            try:
+                self.flush_buffers(site)
+            except Exception as e:
+                self._failed_sites.add(site)
+                self.log_error(fl_ctx, f"MLflow flush failed for {site} ({type(e).__name__}).", fire_event=False)
+        self._terminate_runs(fl_ctx)
 
-        for site_name in self.run_ids:
-            run_id = self.run_ids[site_name]
-            mlflow_client = self.mlflow_clients[site_name]
-            if run_id:
-                mlflow_client.set_terminated(run_id)
+    def _terminate_runs(self, fl_ctx: FLContext):
+        for site, run_id in self.run_ids.items():
+            status = "FAILED" if site in self._failed_sites else "FINISHED"
+            try:
+                self.mlflow_clients[site].set_terminated(run_id, status=status)
+            except Exception as e:
+                self.log_error(fl_ctx, f"MLflow run close failed for {site} ({type(e).__name__}).", fire_event=False)
 
     def get_run_id(self, site_id: str) -> Optional[str]:
         return self.run_ids.get(site_id, None)

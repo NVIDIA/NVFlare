@@ -30,7 +30,7 @@ import wandb
 
 from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.dxo import from_shareable
-from nvflare.apis.fl_constant import ProcessType
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
@@ -44,17 +44,6 @@ class WandBTask(NamedTuple):
     task_type: str
     task_data: dict
     step: int
-
-
-def _check_wandb_args(wandb_args):
-    if "project" not in wandb_args:
-        raise ValueError("must provide 'project' value")
-
-    if "group" not in wandb_args:
-        raise ValueError("must provide 'group' value")
-
-    if "job_type" not in wandb_args:
-        raise ValueError("must provide 'job_type' value")
 
 
 def _normalize_base_url(url):
@@ -151,7 +140,7 @@ def _process_queue_tasks(queue, log_prefix: str, worker_logger=logger):
                 run = wandb.init(**wandb_task.task_data)
             elif wandb_task.task_type == "log":
                 if cnt % 500 == 0:
-                    worker_logger.info("%s process task: %s, cnt = %s", log_prefix, wandb_task, cnt)
+                    worker_logger.info("%s processed %d tasks", log_prefix, cnt)
 
                 if wandb_task.step is not None:
                     if wandb_task.step < current_step:
@@ -204,9 +193,21 @@ def _forward_worker_logs(log_reader):
 
 class WandBReceiver(AnalyticsReceiver):
     def __init__(
-        self, wandb_args: dict, mode: str = "offline", events: Optional[List[str]] = None, process_timeout: float = 10.0
+        self,
+        wandb_args: dict,
+        mode: str = "offline",
+        events: Optional[List[str]] = None,
+        process_timeout: float = 10.0,
+        track_server: bool = False,
     ):
+        """Set track_server to start a separate run on the first local server metric."""
         super().__init__(events=events)
+        if not isinstance(track_server, bool):
+            raise TypeError("track_server must be a bool")
+        self.track_server = track_server
+        self._server_name = None
+        self._worker_args = None
+        self._job_id_tag = None
         self.mode = mode
         self.wandb_args = wandb_args
         self.queues = {}
@@ -217,6 +218,9 @@ class WandBReceiver(AnalyticsReceiver):
     def _get_wandb_args(self, fl_ctx):
         """Pin credential-bearing traffic to a site-approved backend before SDK login."""
         args = deepcopy(self.wandb_args)
+        for key in ("name", "project", "job_type"):
+            if key not in args:
+                raise ValueError(f"wandb_args must include '{key}'")
         settings = args.get("settings")
         if settings is None:
             settings = {}
@@ -270,6 +274,8 @@ class WandBReceiver(AnalyticsReceiver):
             if not clients:
                 raise RuntimeError("No clients found in server context")
             site_names = [c.name for c in clients]
+            if self.track_server:
+                self._server_name = fl_ctx.get_identity_name()
         else:
             # Client context - track only this client
             site_name = fl_ctx.get_identity_name()
@@ -279,8 +285,9 @@ class WandBReceiver(AnalyticsReceiver):
 
         self.log_info(fl_ctx, f"Initializing WandB tracking for sites: {site_names}")
 
-        run_name = wandb_args["name"]
-        job_id_tag = _get_job_id_tag(fl_ctx)
+        # Reuse the validated destination and simulator job ID if the server logs later.
+        self._worker_args = wandb_args
+        self._job_id_tag = _get_job_id_tag(fl_ctx)
 
         if self.mode == "online":
             try:
@@ -289,29 +296,30 @@ class WandBReceiver(AnalyticsReceiver):
                 self.log_warning(fl_ctx, "Could not verify the selected W&B backend. Using offline mode.")
                 self.mode = "offline"
 
-        for site_name in site_names:
-            self.log_info(fl_ctx, f"initialize WandB run for site {site_name}")
-            # Queue serialization runs asynchronously: each worker gets its own
-            # validated snapshot rather than mutable job constructor arguments.
-            task_args = deepcopy(wandb_args)
-            wand_config = task_args.get("config", {})
-            task_args["name"] = f"{site_name}-{job_id_tag}-{run_name}"
-            task_args["group"] = f"{run_name}-{job_id_tag}"
-            task_args["mode"] = self.mode
-            wand_config["job_id"] = job_id_tag
-            wand_config["client"] = site_name
-            wand_config["run_name"] = run_name
+        try:
+            for site_name in site_names:
+                self._start_run(fl_ctx, site_name)
+                time.sleep(0.2)
+        except Exception:
+            # AnalyticsReceiver only finalizes successfully initialized receivers.
+            self.finalize(fl_ctx)
+            raise
 
-            _check_wandb_args(task_args)
+    def _start_run(self, fl_ctx: FLContext, site_name: str):
+        self.log_info(fl_ctx, f"initialize WandB run for site {site_name}")
+        # Queue serialization runs asynchronously. Each worker needs its own snapshot.
+        task_args = deepcopy(self._worker_args)
+        run_name = task_args["name"]
+        task_args["name"] = f"{site_name}-{self._job_id_tag}-{run_name}"
+        task_args["group"] = f"{run_name}-{self._job_id_tag}"
+        task_args["mode"] = self.mode
+        config = task_args.setdefault("config", {})
+        config["job_id"] = self._job_id_tag
+        config["client"] = site_name
+        config["run_name"] = run_name
 
-            wandb_task = WandBTask(task_owner=site_name, task_type="init", task_data=task_args, step=0)
-            log_prefix = f"[run={job_id_tag}, site={site_name}]"
-            try:
-                self._start_worker(wandb_task, log_prefix)
-            except Exception:
-                self.finalize(fl_ctx)
-                raise
-            time.sleep(0.2)
+        task = WandBTask(task_owner=site_name, task_type="init", task_data=task_args, step=0)
+        self._start_worker(task, f"[run={self._job_id_tag}, site={site_name}]")
 
     def _start_worker(self, task: WandBTask, log_prefix: str):
         queue = Queue()
@@ -328,15 +336,22 @@ class WandBReceiver(AnalyticsReceiver):
             queue.close()
             raise
 
-        self.queues[task.task_owner] = queue
-        self.processes[task.task_owner] = process
         mark_child_cpu_coverage_uncertain()
-        forwarder = Thread(target=_forward_worker_logs, args=(log_reader,), daemon=True)
         try:
+            forwarder = Thread(target=_forward_worker_logs, args=(log_reader,), daemon=True)
             forwarder.start()
         except BaseException:
+            # A lazy coordinator launch can fail after initialization has finished.
             log_reader.close()
+            try:
+                self._terminate_worker(process)
+            finally:
+                queue.cancel_join_thread()
+                queue.close()
             raise
+
+        self.queues[task.task_owner] = queue
+        self.processes[task.task_owner] = process
         self._log_threads.append(forwarder)
 
     def save(self, fl_ctx: FLContext, shareable: Shareable, record_origin: str):
@@ -345,34 +360,69 @@ class WandBReceiver(AnalyticsReceiver):
         if not data:
             return
 
-        q: Optional[Queue] = self.get_task_queue(record_origin)
-        if q:
-            if data.data_type == AnalyticsDataType.PARAMETER or data.data_type == AnalyticsDataType.METRIC:
-                log_data = {data.tag: data.value}
-                q.put(WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step))
-            elif data.data_type == AnalyticsDataType.PARAMETERS or data.data_type == AnalyticsDataType.METRICS:
-                q.put(WandBTask(task_owner=record_origin, task_type="log", task_data=data.value, step=data.step))
+        q = self.get_task_queue(record_origin)
+        if self._server_name and record_origin == self._server_name:
+            # Only a local metric can open a coordinator run. The receiver serializes saves.
+            if fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) != EventScope.LOCAL:
+                return
+            if q is None and data.data_type in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
+                self._start_run(fl_ctx, record_origin)
+                q = self.get_task_queue(record_origin)
+
+        if q is None:
+            return
+        if data.data_type in (AnalyticsDataType.PARAMETER, AnalyticsDataType.METRIC):
+            log_data = {data.tag: data.value}
+        elif data.data_type in (AnalyticsDataType.PARAMETERS, AnalyticsDataType.METRICS):
+            log_data = data.value
+        else:
+            return
+        q.put(WandBTask(task_owner=record_origin, task_type="log", task_data=log_data, step=data.step))
 
     def finalize(self, fl_ctx: FLContext):
-        """Called at EventType.END_RUN.
+        """Flush and reap each worker, even if another site's queue is unavailable."""
+        if not self.queues:
+            return
+        for site, queue in self.queues.items():
+            try:
+                queue.put(WandBTask(task_owner=site, task_type="stop", task_data={}, step=0))
+            except Exception as ex:
+                self.log_error(fl_ctx, f"Cannot stop W&B worker for {site} ({type(ex).__name__}).", fire_event=False)
 
-        Args:
-            fl_ctx (FLContext): the FLContext
-        """
-        for site in self.processes:
-            self.log_info(fl_ctx, f"inform {site} to stop")
-            q: Optional[Queue] = self.get_task_queue(site)
-            q.put(WandBTask(task_owner=site, task_type="stop", task_data={}, step=0))
-
-        for site in self.processes:
-            p = self.processes[site]
-            p.join(self.process_timeout)
-            if p.is_alive():
-                p.terminate()
+        for site, queue in self.queues.items():
+            process = self.processes[site]
+            try:
+                process.join(self.process_timeout)
+                if process.is_alive():
+                    self.log_error(
+                        fl_ctx, f"W&B worker for {site} timed out before flushing metrics.", fire_event=False
+                    )
+                    self._terminate_worker(process)
+                elif process.exitcode:
+                    self.log_error(
+                        fl_ctx, f"W&B worker for {site} exited with code {process.exitcode}.", fire_event=False
+                    )
+            except Exception as ex:
+                self.log_error(fl_ctx, f"Cannot join W&B worker for {site} ({type(ex).__name__}).", fire_event=False)
+            try:
+                # A failed worker can leave the feeder blocked on an unread pipe.
+                if process.exitcode != 0:
+                    queue.cancel_join_thread()
+                queue.close()
+            except Exception as ex:
+                self.log_error(fl_ctx, f"Cannot close W&B queue for {site} ({type(ex).__name__}).", fire_event=False)
+        self.queues.clear()
 
         # Drain the last records before the job closes its log handlers.
         for forwarder in self._log_threads:
             forwarder.join(self.process_timeout)
+
+    def _terminate_worker(self, process):
+        process.terminate()
+        process.join(self.process_timeout)
+        if process.is_alive():
+            process.kill()
+            process.join(self.process_timeout)
 
     def get_task_queue(self, record_origin):
         return self.queues.get(record_origin, None)

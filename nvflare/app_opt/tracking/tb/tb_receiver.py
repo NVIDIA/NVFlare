@@ -17,6 +17,7 @@ from typing import List, Optional
 
 from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType
 from nvflare.apis.dxo import from_shareable
+from nvflare.apis.fl_constant import EventScope, FLContextKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.tracking._tb_args import normalize_scalar_options
@@ -110,6 +111,13 @@ class TBAnalyticsReceiver(AnalyticsReceiver):
         analytic_data = AnalyticsData.from_dxo(dxo)
         if not analytic_data:
             return
+
+        if fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) == EventScope.FEDERATION:
+            # A forwarded site name is a single directory, never the local writer.
+            if os.path.basename(record_origin) != record_origin or record_origin in ("", ".", ".."):
+                raise ValueError("TensorBoard record origin must be a site name")
+            if record_origin.casefold() == fl_ctx.get_identity_name().casefold():
+                return
 
         writer = self.writers_table.get(record_origin)
         if writer is None:

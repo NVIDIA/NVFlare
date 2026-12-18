@@ -25,8 +25,9 @@ from urllib.request import url2pathname
 import pytest
 
 import nvflare.app_opt.tracking.mlflow.mlflow_receiver as receiver_module
-from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
-from nvflare.apis.fl_constant import ProcessType, ReservedKey
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.workspace import Workspace
 from nvflare.app_opt.tracking.mlflow.mlflow_receiver import MLflowReceiver
 from nvflare.fuel.utils.config_service import ConfigService
@@ -287,6 +288,78 @@ def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, proces
 
     _set_job_study(tracking_context, "unconfigured")
     assert MLflowReceiver(tracking_uri=job_uri)._get_tracking_uri(tracking_context).endswith("/job/mlflow.db")
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_server_run_requires_local_subscription_and_local_event(tracking_context, local, capsys):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "coordinator"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    fed_event = f"fed.{ANALYTIC_EVENT_TYPE}"
+    kwargs = {"run_tags": {"model": "example"}}
+    receiver = MLflowReceiver(track_server=local, kw_args=kwargs)
+    receiver.handle_event(EventType.START_RUN, ctx)
+    assert kwargs == {"run_tags": {"model": "example"}}
+    assert "run_tags" not in capsys.readouterr().out
+    props = {}
+    ctx.get_prop.side_effect = props.get
+    for origin, value in (("site-1", 1), ("coordinator", 99), (None, 3)):
+        data = AnalyticsData("loss", value, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
+        props[FLContextKey.EVENT_DATA] = data
+        props[FLContextKey.EVENT_SCOPE] = EventScope.FEDERATION if origin else EventScope.LOCAL
+        if origin:
+            data.set_peer_props({ReservedKey.IDENTITY_NAME: origin})
+        receiver.handle_event(fed_event if origin else ANALYTIC_EVENT_TYPE, ctx)
+    receiver.handle_event(EventType.END_RUN, ctx)
+    expected = {"site-1": 1}
+    if local:
+        expected["coordinator"] = 3
+    assert set(receiver.run_ids) == set(expected)
+    for site, value in expected.items():
+        client = receiver.get_mlflow_client(site)
+        run_id = receiver.get_run_id(site)
+        assert client.get_run(run_id).info.status == "FINISHED"
+        assert [(m.step, m.value) for m in client.get_metric_history(run_id, "loss")] == [(0, value)]
+
+
+@pytest.mark.parametrize("flush_interval", [0, 3600])
+def test_one_failed_batch_does_not_lose_the_coordinator_run(tracking_context, flush_interval):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "coordinator"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    receiver = MLflowReceiver(track_server=True, buffer_flush_time=flush_interval)
+    receiver.handle_event(EventType.START_RUN, ctx)
+    site = receiver.get_mlflow_client("site-1")
+    server = receiver.get_mlflow_client("coordinator")
+    props = {}
+    ctx.get_prop.side_effect = props.get
+    with patch.object(site, "log_batch", side_effect=OSError("write failed")):
+        for local in (False, True):
+            record = AnalyticsData("loss", 3, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
+            record.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
+            props[FLContextKey.EVENT_DATA] = record
+            props[FLContextKey.EVENT_SCOPE] = EventScope.LOCAL if local else EventScope.FEDERATION
+            receiver.handle_event(ANALYTIC_EVENT_TYPE if local else f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
+        receiver.handle_event(EventType.END_RUN, ctx)
+    assert site.get_run(receiver.get_run_id("site-1")).info.status == "FAILED"
+    run = server.get_run(receiver.get_run_id("coordinator"))
+    assert run.info.status == "FINISHED"
+    assert run.data.metrics == {"loss": 3}
+
+
+def test_partial_setup_closes_existing_client_run(tracking_context):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "coordinator"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    receiver = MLflowReceiver(track_server=True)
+    with patch.object(receiver, "_get_run_name", side_effect=["client", ValueError("bad run name")]):
+        with pytest.raises(ValueError, match="bad run name"):
+            receiver.initialize(ctx)
+    runs = receiver.get_mlflow_client("site-1").search_runs([receiver.experiment_id])
+    assert [r.info.status for r in runs] == ["FAILED"]
 
 
 def test_default_sqlite_backend_records_metrics_without_http(tracking_context, monkeypatch):
