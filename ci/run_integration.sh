@@ -26,6 +26,7 @@ TEST_FOLDER="tests/integration_test"
 PYTHON_BIN=(python)
 PYTEST_ARGS=(-v -rs --log-cli-level=INFO --capture=no)
 PLAYWRIGHT_VERSION=1.64.1
+MONAI_VERSION=1.6.2
 FLOWER_REQUIREMENT="flwr>=1.43"
 XGBOOST_REQUIREMENTS_FILE="${REPO_ROOT}/examples/advanced/xgboost/requirements.txt"
 XGBOOST_FEDERATED_WHEEL_URL="${XGBOOST_FEDERATED_WHEEL_URL:-}"
@@ -194,6 +195,8 @@ run_pytest_mode() {
     local status
     case $test_mode in
         fast)
+            # The FedCE compatibility suite runs the shipped MONAI training script on synthetic data.
+            "${PYTHON_BIN[@]}" -m pip install "monai==${MONAI_VERSION}" || return $?
             install_dashboard_test_dependencies
             status=$?
             run_pytest fast || status=$?
