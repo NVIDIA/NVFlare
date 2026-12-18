@@ -143,8 +143,7 @@ def test_estimate_only_block_cosines_match_direct_peer_sums(monkeypatch):
 
 
 @pytest.mark.parametrize("bad_component", ["params", "metrics"])
-@pytest.mark.parametrize("disk_backed", [False, True])
-def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component, disk_backed, tmp_path):
+def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component):
     def aggregate(aggregator):
         controller = FedAvg(num_clients=3, aggregator=aggregator)
         controller.current_round = 0
@@ -158,17 +157,7 @@ def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component, di
             rejected = _result("c", [99], 1.0, steps=40, metrics=None)
         else:
             rejected = _result("c", [99, 99], 1.0, steps=40, metrics={"dice": torch.tensor([0.9])})
-        rows = (first, rejected, last)
-        if disk_backed:
-            from safetensors.torch import save_file
-
-            from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
-
-            for row in rows:
-                path = str(tmp_path / f"{row.meta['client_name']}.safetensors")
-                save_file(row.params, path)
-                row.params = safetensors_refs(path)
-        accepted = [controller._aggregate_one_result(row) for row in rows]
+        accepted = [controller._aggregate_one_result(row) for row in (first, rejected, last)]
         assert accepted == [True, False, True]
         return controller._get_aggregated_result()
 

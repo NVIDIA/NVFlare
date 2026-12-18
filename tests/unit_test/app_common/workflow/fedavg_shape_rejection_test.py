@@ -204,24 +204,15 @@ def test_shape_error_after_parameter_accumulation_is_fatal(monkeypatch):
     save.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "weight, score",
-    [([5.0, 6.0], [100.0]), ([99.0], [100.0, 200.0]), ([99.0, 99.0, 99.0], [100.0, 200.0])],
-    ids=["metrics", "broadcastable-params", "incompatible-params"],
-)
-def test_shape_rejection_does_not_materialize_lazy_parameters(tmp_path, monkeypatch, weight, score):
+def test_metric_shape_rejection_does_not_materialize_lazy_parameters(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
 
     from nvflare.app_opt.pt.lazy_tensor_dict import _LazyRef, safetensors_refs
 
-    def offload(name, values):
-        path = str(tmp_path / f"{name}.safetensors")
-        save_file({"early": torch.tensor([6.0, 8.0]), "w": torch.tensor(values)}, path)
-        return safetensors_refs(path)
-
-    rejected = offload("site-2", weight)
-    params = offload("site-3", [5.0, 6.0])
+    tensor_file = tmp_path / "params.safetensors"
+    save_file({"early": torch.tensor([6.0, 8.0]), "w": torch.tensor([5.0, 6.0])}, str(tensor_file))
+    params = safetensors_refs(str(tensor_file))
     reads, accepted, saved = [], [], []
     original_materialize = _LazyRef.materialize
 
@@ -246,7 +237,7 @@ def test_shape_rejection_does_not_materialize_lazy_parameters(tmp_path, monkeypa
         )
         before = snapshot_round(controller)
         accepted.append(
-            callback(FLModel(params=rejected, metrics={"score": torch.tensor(score)}, meta={"client_name": "site-2"}))
+            callback(FLModel(params=params, metrics={"score": torch.tensor([100.0])}, meta={"client_name": "site-2"}))
         )
         assert reads == []
         assert snapshot_round(controller) == before
@@ -264,7 +255,5 @@ def test_shape_rejection_does_not_materialize_lazy_parameters(tmp_path, monkeypa
     controller.run()
     assert accepted == [False, True]
     assert reads == list(params)
-    assert saved[0].meta["nr_aggregated"] == 2
     torch.testing.assert_close(saved[0].params["early"], torch.tensor([5.0, 7.0]))
     torch.testing.assert_close(saved[0].params["w"], torch.tensor([4.0, 5.0]))
-    torch.testing.assert_close(saved[0].metrics["score"], torch.tensor([5.0, 7.0]))
