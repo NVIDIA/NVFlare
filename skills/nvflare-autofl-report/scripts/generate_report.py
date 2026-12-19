@@ -1667,24 +1667,23 @@ def publish_report_plot(
     destinations: ReportDestinations,
 ) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
     current = destinations.current_plot
+    if current is None and output in destinations.existing:
+        # Keep the original receipt even if the first refresh fails before producing a PNG.
+        current = plot_receipt(output, expected=destinations.existing[output])
+        original = {**summary["artifacts"], "progress_plot_receipt": current}
+        write_summary(summary_path, {**summary, "artifacts": original}, destinations.existing)
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         staging = tempfile.TemporaryDirectory(dir=output.parent)
     except OSError as exc:
         return f"Could not stage the progress plot at {output}: {exc}", current
     with staging as directory:
-        if current is None and output in destinations.existing:
-            # A first refresh can be interrupted during rendering, before a staged PNG exists.
-            current = plot_receipt(output, expected=destinations.existing[output])
-            original = {**summary["artifacts"], "progress_plot_receipt": current}
-            write_summary(summary_path, {**summary, "artifacts": original}, destinations.existing)
         staged = Path(directory) / output.name
         warning = refresh_plot(results, staged, metric, mode)
         if warning or not is_png(staged):
             if current:
                 require_current_plot(output, current)
-            # An untouched runner plot remains refreshable after a campaign copy.
-            return warning, destinations.current_plot
+            return warning, current
         if current is None and os.path.lexists(output):
             raise ValueError(f"progress plot destination appeared during export: {output}")
         # The summary can identify either inode if publication is interrupted before or after the rename.

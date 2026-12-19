@@ -779,11 +779,9 @@ def test_first_report_accepts_runner_custom_progress(tmp_path, monkeypatch, plac
     assert (tmp_path / "autofl_report_summary.json").is_file()
 
 
-@pytest.mark.parametrize("previous_report", [False, True])
+@pytest.mark.parametrize("legacy_summary", [False, True])
 @pytest.mark.parametrize("absolute_progress", [False, True])
-def test_report_refreshes_campaign_local_artifacts_after_copy(
-    tmp_path, monkeypatch, absolute_progress, previous_report
-):
+def test_report_refreshes_campaign_local_artifacts_after_copy(tmp_path, monkeypatch, absolute_progress, legacy_summary):
     reporter = _load_reporter()
     source = tmp_path / "source"
     source.mkdir()
@@ -799,8 +797,10 @@ def test_report_refreshes_campaign_local_artifacts_after_copy(
     }
     (source / ".nvflare/autofl/campaign.json").write_text(json.dumps(metadata))
     flags = ["--progress", name] if absolute_progress else []
-    if previous_report:
-        _generate(reporter, source, monkeypatch, *flags)
+    if legacy_summary:
+        previous = _generate(reporter, source, monkeypatch, *flags)
+        del previous["artifacts"]["progress_plot_receipt"]
+        (source / "autofl_report_summary.json").write_text(json.dumps(previous))
     copied = tmp_path / "copy"
     shutil.copytree(source, copied)
     before = original.read_bytes()
@@ -836,6 +836,46 @@ def test_first_local_plot_refresh_checks_the_file_opened_for_the_receipt(tmp_pat
         reporter.generate(reporter.parse_args([str(tmp_path)]))
     assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"replacement"
     assert not (tmp_path / "autofl_report_summary.json").exists()
+
+
+@pytest.mark.parametrize("staging_error", [False, True])
+def test_first_plot_warning_preserves_ownership_on_later_retry(tmp_path, monkeypatch, staging_error):
+    reporter = _load_reporter()
+    first, second = tmp_path / "first", tmp_path / "second"
+    for campaign in (first, second):
+        campaign.mkdir()
+        _write_campaign(campaign)
+    plot = first / "progress.png"
+    original = reporter.plot_receipt(plot)
+    local = reporter.parse_args([str(first)])
+    shared = reporter.parse_args([str(second), "--progress", str(plot)])
+
+    def fail_staging(**kwargs):
+        raise PermissionError("cannot stage plot")
+
+    with monkeypatch.context() as patch:
+        if staging_error:
+            patch.setattr(reporter.tempfile, "TemporaryDirectory", fail_staging)
+        else:
+            patch.setattr(reporter, "default_plotter_path", lambda: tmp_path / "missing.py")
+        summary = reporter.generate(local)
+    warning = "cannot stage plot" if staging_error else "plotter not found"
+    assert any(warning in message for message in summary["warnings"])
+    assert reporter.plot_receipt(plot) == original
+    saved = json.loads((first / "autofl_report_summary.json").read_text())
+    assert saved["artifacts"]["progress_plot_receipt"] == original
+
+    def render(results, output, metric, mode):
+        output.write_bytes(reporter.PNG_SIGNATURE + results.parent.name.encode())
+
+    monkeypatch.setattr(reporter, "refresh_plot", render)
+    plot.rename(first / "archived.png")
+    exported = reporter.generate(shared)
+    with pytest.raises(ValueError, match="--progress would replace an unrecognized file"):
+        reporter.generate(local)
+    assert exported["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(plot)
+    refreshed = reporter.generate(shared)
+    assert refreshed["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(plot)
 
 
 @pytest.mark.parametrize("with_metadata", [False, True])
@@ -1001,15 +1041,13 @@ def test_relocated_campaign_cannot_refresh_an_external_runner_plot(tmp_path, mon
     assert shared.read_bytes() == content
 
 
-@pytest.mark.parametrize("existing_plot", [False, True])
-def test_copied_campaign_preserves_report_created_runner_plot_across_repeated_copies(
-    tmp_path, monkeypatch, existing_plot
-):
+@pytest.mark.parametrize("source_plot", ["new", "refreshed", "preserved"])
+def test_copied_campaign_preserves_plot_with_receipt_across_repeated_copies(tmp_path, monkeypatch, source_plot):
     reporter = _load_reporter()
     source = tmp_path / "source"
     source.mkdir()
     _write_campaign(source)
-    if not existing_plot:
+    if source_plot == "new":
         (source / "progress.png").unlink()
     metadata = {
         "schema_version": "nvflare.autofl.campaign.v1",
@@ -1022,9 +1060,13 @@ def test_copied_campaign_preserves_report_created_runner_plot_across_repeated_co
     def render(results, path, metric, mode):
         path.write_bytes(png)
 
-    monkeypatch.setattr(reporter, "refresh_plot", render)
+    if source_plot == "preserved":
+        png = (source / "progress.png").read_bytes()
+        monkeypatch.setattr(reporter, "default_plotter_path", lambda: tmp_path / "missing.py")
+    else:
+        monkeypatch.setattr(reporter, "refresh_plot", render)
     first = reporter.generate(reporter.parse_args([str(source)]))
-    assert first["artifacts"]["progress_plot_receipt"]
+    assert first["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(source / "progress.png")
     monkeypatch.setattr(reporter, "refresh_plot", lambda *args: pytest.fail("copied plot must stay untouched"))
 
     previous = source

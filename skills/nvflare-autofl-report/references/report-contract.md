@@ -172,10 +172,11 @@ plus `selection`, `outcome_summary`, `abandoned_candidates`, and
 Each `literature_reviews` entry carries `completion`, either an object with
 `completed`, `required`, `complete`, and `reason`, or `null` when campaign state
 does not record a matching exploration batch.
-Missing plotting dependencies or an invalid existing PNG produce warnings and
-`progress_plot_available=false`, but do not suppress the Markdown or JSON
-report. The invalid or failed plot artifact is preserved and is not embedded
-in Markdown.
+If plotting fails, the reporter records a warning and still writes the Markdown
+and JSON reports. It keeps the receipt for a preserved plot in the final
+summary, even on the first report. A valid existing PNG remains available.
+If the image is missing or invalid, the reporter sets
+`progress_plot_available=false` and omits the image from Markdown.
 
 Relative helper paths resolve from the campaign directory. The optional
 `--plotter` argument must identify the installed `nvflare-autofl` plotter.
@@ -209,7 +210,7 @@ After copying or moving a campaign,
 the helper recognizes the runner plot and previous Markdown and JSON reports
 at their original positions within the copied directory. Use fresh destinations
 for exports that were stored outside that directory. If copying changed the
-file identity of a report-generated runner plot, the report can still display
+file identity of a plot with a saved receipt, the report can still display
 the copy when its checksum matches. Use a fresh plot filename to render it again.
 Before plotting or writing, the helper canonicalizes the three writable output
 paths and rejects aliases with the ledger, state, config, agent context,
