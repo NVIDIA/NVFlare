@@ -235,3 +235,18 @@ def test_base_interfaces_are_no_ops():
     assert pool.from_dict({}) is None
     assert writer.write("pool", "category", 1.0, 1.0) is None
     assert writer.close() is None
+
+
+def test_manager_lookup_and_delete_keep_the_scope_case():
+    StatsPoolManager.add_counter_pool("ScopedResults", "base", ["sent"])
+    first = StatsPoolManager.add_counter_pool("ScopedResults", "first", ["sent"], scope="HospitalA")
+    first.increment("site", "sent", 3)
+    second = StatsPoolManager.add_counter_pool("ScopedResults", "second", ["sent"], scope="hospitala")
+    second.increment("site", "sent", 7)
+
+    assert StatsPoolManager.get_pool("ScopedResults@HospitalA") is first
+    assert StatsPoolManager.get_pool(first.name).get_table() == (["category", "sent"], [["site", "3"]])
+
+    assert StatsPoolManager.delete_pool(first.name).name == "scopedresults@HospitalA"
+    assert StatsPoolManager.get_pool(first.name) is None
+    assert StatsPoolManager.get_pool("scopedresults@hospitala") is second
