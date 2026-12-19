@@ -614,6 +614,45 @@ def test_huggingface_model_resolver_blocks_download_when_offline(
         module.resolve_model_snapshot("org/model", source="hub", allow_download=True, revision=revision)
 
 
+@pytest.mark.parametrize("approved,other", [("model", "dataset"), ("dataset", "model")])
+def test_huggingface_resolver_scopes_network_opt_in_to_one_artifact(monkeypatch, tmp_path, capsys, approved, other):
+    module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    revision = "a" * 40
+    lookups = []
+    snapshots = []
+
+    def resolve_revision(identifier, repo_type):
+        lookups.append((identifier, repo_type))
+        return revision
+
+    def snapshot_download(*, repo_id, repo_type="model", revision, local_files_only, token, cache_dir):
+        snapshots.append((repo_id, repo_type, revision, local_files_only, token))
+        if local_files_only:
+            raise FileNotFoundError("not cached")
+        return str(tmp_path)
+
+    monkeypatch.setattr(module, "_resolve_hub_revision", resolve_revision)
+    monkeypatch.setattr(module, "_load_huggingface_hub", lambda: (snapshot_download, FileNotFoundError))
+    # A model and dataset can share a Hub ID. Only the first invocation opts in.
+    args = ["--source", "hub", "org/shared", "--repo-type"]
+    assert module.main([*args, approved, "--allow-download"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["download_authorized"] is True
+    assert result["identifier"] == "org/shared"
+    assert result["repo_type"] == approved
+    assert result["revision"] == revision
+
+    assert module.main([*args, other]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["download_authorized"] is False
+    assert result["repo_type"] == other
+    assert result["status"] == "missing"
+    assert lookups == [("org/shared", approved)]
+    assert snapshots == [("org/shared", approved, revision, False, False), ("org/shared", other, None, True, False)]
+
+
 def test_huggingface_model_resolver_downloads_once_only_when_authorized(monkeypatch, tmp_path):
     module = _load_module(HF_SCRIPTS / "resolve_model_snapshot.py")
     monkeypatch.setenv("HF_HUB_OFFLINE", "0")
