@@ -100,22 +100,42 @@ class Visualization:
         for feature in target_features:
             converted = convert_data(data[feature])
             xs = converted["histogram"]
-            hists = {}
-            feature_edges[feature] = []
-            for i, ds in enumerate(xs):
+            counts_by_dataset = {}
+            edges = set()
+            for ds in xs:
                 ds_hist = xs[ds]
-                ds_bucket_counts = []
-
+                sum_value = self.sum_counts_in_histogram(ds_hist)
+                counts = {}
                 for bucket in ds_hist:
-                    if i == 0:
-                        feature_edges[feature].append(bucket[0])
-                    if display_format == "percent":
-                        sum_value = self.sum_counts_in_histogram(ds_hist)
-                        ds_bucket_counts.append(bucket[2] / sum_value)
-                    else:
-                        ds_bucket_counts.append(bucket[2])
-                    hists[ds] = ds_bucket_counts
-            feature_hists[feature] = hists
+                    # key on the full range, not its lower edge: a histogram can hold
+                    # (0, 1) and (0, 2) side by side, and a lower-edge key would
+                    # overwrite one of them and drop its samples from the chart
+                    bucket_range = (bucket[0], bucket[1])
+                    edges.add(bucket_range)
+                    count = bucket[2] / sum_value if display_format == "percent" else bucket[2]
+                    # rounding the edges down to the display precision can put two
+                    # narrow bins on the same range, so add to what the range already
+                    # holds; assigning would keep only the last bin and lose samples
+                    counts[bucket_range] = counts.get(bucket_range, 0) + count
+                counts_by_dataset[ds] = counts
+
+            # datasets can report different ranges, so index on every range seen
+            # and let a dataset contribute 0 where it has no bucket
+            ranges = sorted(edges)
+            lower_edges = [r[0] for r in ranges]
+            if len(set(lower_edges)) == len(lower_edges):
+                # no two ranges share a lower edge, so the lower edge identifies a
+                # bucket on its own; keeping it as the index leaves the x axis
+                # numeric, as it was before the ranges were tracked in full
+                feature_edges[feature] = lower_edges
+            else:
+                # sites that bin their own data can report (0, 1) and (0, 2) at once,
+                # and the lower edge would then label both; the full range is the
+                # only key that keeps them apart
+                feature_edges[feature] = ranges
+            feature_hists[feature] = {
+                ds: [counts.get(r, 0) for r in ranges] for ds, counts in counts_by_dataset.items()
+            }
 
         return feature_hists, feature_edges
 
