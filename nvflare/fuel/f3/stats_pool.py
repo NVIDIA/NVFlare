@@ -401,6 +401,14 @@ class StatsPoolManager:
         raise ValueError(f"pool '{name}' is already defined")
 
     @classmethod
+    def _pool_key(cls, name: str) -> str:
+        # _check_name() lower-cases the pool name and keeps the scope as written,
+        # so lookups have to build the key the same way.
+        pool_name, sep, scope = name.partition("@")
+        pool_name = pool_name.lower()
+        return f"{pool_name}@{scope}" if sep else pool_name
+
+    @classmethod
     def set_pool_config(cls, config: dict):
         if not isinstance(config, dict):
             raise ValueError(f"config data must be dict but got {type(config)}")
@@ -450,14 +458,12 @@ class StatsPoolManager:
 
     @classmethod
     def get_pool(cls, name: str):
-        name = name.lower()
-        return cls.pools.get(name)
+        return cls.pools.get(cls._pool_key(name))
 
     @classmethod
     def delete_pool(cls, name: str):
         with cls.lock:
-            name = name.lower()
-            return cls.pools.pop(name, None)
+            return cls.pools.pop(cls._pool_key(name), None)
 
     @classmethod
     def get_table(cls):
