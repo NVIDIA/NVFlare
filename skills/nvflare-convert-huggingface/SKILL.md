@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "Guidance for converting Hugging Face Transformers Trainer or TRL SFTTrainer workflows to NVFLARE. Use when the user or nvflare-orient identifies the Trainer as the training loop owner. A Hub checkpoint alone is insufficient. Covers adapting templates for job export or local simulation, which runs training code in a workspace, and obtaining user approval before enabling Hub downloads in the separate snapshot resolver."
+description: "NVFLARE conversion templates and a snapshot resolver for models and datasets. The resolver defaults to local paths or cache. Anonymous Hub metadata requests and commit-pinned downloads require explicit user approval per artifact. Use when the user or nvflare-orient identifies Hugging Face Transformers Trainer or TRL SFTTrainer as the training loop owner. A Hub checkpoint alone is insufficient. Adapt templates for job export or local simulation, which runs training code in a workspace."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -14,7 +14,7 @@ metadata:
   domain: ml
 ---
 
-# NVFLARE Convert Hugging Face
+# NVFLARE Hugging Face Trainer conversion and snapshot resolution
 
 ## Use When
 
@@ -46,11 +46,11 @@ user's purpose is to understand data distribution; handle conversion later as a 
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/resolve_model_snapshot.py` | Resolve local model or dataset paths or check the Hub cache. Return JSON evidence. | Required identifier and `--source local` or `--source hub`. Hub downloads require `--allow-download`. |
+| `scripts/resolve_model_snapshot.py` | Resolve one model or dataset path for Trainer job validation. Return JSON evidence. | Identifier and `--source local` or `--source hub` (cache only by default). Use `--repo-type dataset` for Hub datasets. |
 
-Use the host-selected Python. The agent must obtain user approval for the specific
-artifact before passing `--allow-download`. The resolver checks the flag, offline mode
-and commit SHA. See the [Hugging Face validation guide](references/huggingface-validation.md#hugging-face-artifacts-and-compatibility).
+Use the host-selected Python during validation. Before passing `--allow-download`, obtain and record
+explicit user approval for that artifact's anonymous Hub metadata lookup and snapshot download.
+The resolver enforces offline mode and commit pinning. See the [Hugging Face validation guide](references/huggingface-validation.md#hugging-face-artifacts-and-compatibility).
 
 ## Workflow
 

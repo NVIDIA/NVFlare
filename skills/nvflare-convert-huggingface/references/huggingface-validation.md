@@ -54,67 +54,68 @@ reaches the applicable phase, and stop at the first failure.
 
 ## Hugging Face Artifacts And Compatibility
 
-- Before constructing a model or tokenizer/processor, run the maintained
-  `../scripts/resolve_model_snapshot.py` with `--source local` for a configured
-  path or `--source hub` for a Hub repository ID. Never infer the source type
-  from slash syntax: `models/checkpoint` and `org/model` are intentionally
-  distinguished by that required option. The cache-only Hub path catches
-  `LocalEntryNotFoundError`, emits a structured `missing` result, and exits zero;
-  report that result as a blocker.
-- Use the identifier as the positional argument; do not invent a `--model`
-  option. These are the canonical invocations:
+### Local paths and cached snapshots
 
-  ```bash
-  python <skill-dir>/scripts/resolve_model_snapshot.py --source local --source-root <absolute-source-root> <configured-path>
-  python <skill-dir>/scripts/resolve_model_snapshot.py --source hub <org/model>
-  python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset <org/dataset>
-  ```
+Before loading a model, tokenizer, processor or dataset, run `../scripts/resolve_model_snapshot.py`
+for each required snapshot. Choose `--source local` or `--source hub` from the source
+configuration. A slash in `models/checkpoint` or `org/model` cannot distinguish them.
+Use a positional identifier and do not invent a `--model` option.
 
-  A relative local identifier requires the absolute original source-project
-  root so resolution never depends on the validation command's working
-  directory. An absolute local identifier must omit `--source-root`; the option
-  resolves relative identifiers and is not a sandbox boundary.
-- Before requesting approval, tell the user which model or dataset ID, type,
-  and revision will be sent to the configured Hub endpoint. Hub requests can
-  include client metadata such as library and Python versions. When
-  `HF_HUB_OFFLINE` or `TRANSFORMERS_OFFLINE` is enabled, use cache-only
-  resolution. In an online environment, once the user authorizes downloading
-  the specific public Hub artifact, rerun its resolver once with the matching
-  canonical invocation:
+| Input to the converted NVFLARE Trainer job | Local or cache-only lookup |
+| --- | --- |
+| Relative path in the original project | `python <skill-dir>/scripts/resolve_model_snapshot.py --source local --source-root <absolute-source-root> <configured-path>` |
+| Model for the server and Trainer client | `python <skill-dir>/scripts/resolve_model_snapshot.py --source hub <org/model>` |
+| Dataset for the Trainer client | `python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset <org/dataset>` |
 
-  ```bash
-  python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>
-  python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --allow-download <org/dataset>
-  ```
+Use the original absolute project root for relative paths. It resolves paths without
+restricting access to that directory. Omit `--source-root` for absolute paths.
+Keep source-prescribed local datasets local. For a configured Hub revision, pass
+the same `--revision` on the cache lookup.
 
-  In that authorized invocation, the resolver uses the matching public
-  `HfApi().model_info(...).sha` or
-  `HfApi().dataset_info(...).sha` result, validates the full immutable
-  40-character commit SHA, and passes it to `snapshot_download`. An already
-  audited full SHA may instead be supplied with `--revision`. Hub requests
-  send the repository ID, type, and applicable revision without a Hub token.
-  The local source root and cache directory stay on the host. For a model
-  repository, use the returned immutable `revision` and `resolved_path` for the
-  server and every client. For a dataset repository, pass `resolved_path` only
-  to a source-compatible local dataset loader; if the source cannot load that
-  snapshot layout, ask or fail closed rather than inventing a loader. Do not run
-  a preceding `snapshot_download(..., local_files_only=True)` probe, copy
-  resolver logic into generated `job.py`, or download without authorization.
-  For a configured Hub dataset ID, use the same resolver with
-  `--repo-type dataset`; for a source-prescribed local dataset path, use the
-  existing local path without a Hub lookup.
-- Never recover from an offline/cache-only miss by removing
-  `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE`, dropping `local_files_only=True`, or
-  rerunning online unless the user explicitly requested the download. Do not
-  substitute another local checkpoint. Keep the job as a draft and report
-  full-model validation blocked when the required artifact is unavailable.
-  A cache-only Hugging Face error can mention `huggingface.co` while reporting
-  a local cache miss; that URL alone is not evidence that a network request was
-  attempted. Judge the configured offline flags, `local_files_only` setting,
-  and exception/result type instead.
-- Pass the same resolved local model path and cache configuration from the
-  resolver to the server model and every client. Do not validate with a cached
-  Hub identifier and export a job that depends on an unverified online lookup.
+On a cache miss the resolver catches `LocalEntryNotFoundError`, emits a structured
+`missing` result and exits zero. Keep the job as a draft and report full-model validation blocked. Never
+substitute another checkpoint, clear offline flags or retry online automatically.
+A cache-only error can mention `huggingface.co` but that URL alone is not evidence
+that a network request was attempted. Check offline flags, `local_files_only`
+and the exception or result type.
+
+### Optional Hub network access
+
+- Stay cache-only when `HF_HUB_OFFLINE` or `TRANSFORMERS_OFFLINE` is enabled.
+  Before any Hub request, disclose the endpoint, model or dataset ID, repository type
+  and revision. Requests are anonymous and can include library and Python versions.
+  Local paths and Hub tokens stay on the host.
+- For a specified revision, require its full SHA and add `--revision <full-commit-sha>`
+  to the matching command. If no revision was specified, explain that a metadata
+  request to `HfApi().model_info(...).sha` or
+  `HfApi().dataset_info(...).sha` will select the current commit. The resolver validates
+  the full immutable 40-character commit SHA before passing it to `snapshot_download`.
+- Record explicit user approval in the session for the specific public Hub artifact,
+  revision or metadata lookup, and download. Only then rerun its resolver once with the matching
+  canonical invocation. Approval for a model does not cover a dataset.
+
+| Approved artifact | Network-enabled lookup for this artifact only |
+| --- | --- |
+| Model | `python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>` |
+| Dataset | `python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --allow-download <org/dataset>` |
+
+Report `repo_type`, `identifier`, `revision` and `download_authorized` from the resolver
+JSON. The flag records whether network access was enabled, even on a cache hit.
+Do not run a separate `snapshot_download(..., local_files_only=True)` probe, copy
+resolver logic into generated `job.py`, or download without authorization.
+
+### Use resolved paths in the templates
+
+- In the job adapted from `assets/job.py`, pass the same resolved local model path
+  and cache configuration to `server_model.ServerModel` and every client. Use the
+  pinned snapshot's `resolved_path` as `model_name_or_path`. Never export a job
+  that depends on an unverified online lookup.
+- In the client adapted from `assets/client_with_eval.py`, have `trainer_factory` pass `resolved_path` only
+  to a source-compatible local dataset loader. If the source cannot read the
+  snapshot layout, ask or fail closed rather than inventing a loader.
+
+### Trainer preflight
+
 - Do not call `flare.init()`, `flare.patch()`, `flare.is_running()`, or patched
   Trainer methods in a standalone preflight; they require the Client API context
   created by the recipe or simulator launcher. Construct the Trainer without
