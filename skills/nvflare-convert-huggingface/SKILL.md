@@ -1,6 +1,6 @@
 ---
 name: nvflare-convert-huggingface
-description: "NVFLARE conversion templates and a snapshot resolver for models and datasets. The resolver defaults to local paths or cache. Anonymous Hub metadata requests and commit-pinned downloads require explicit user approval per artifact. Use when the user or nvflare-orient identifies Hugging Face Transformers Trainer or TRL SFTTrainer as the training loop owner. A Hub checkpoint alone is insufficient. Adapt templates for job export or local simulation, which runs training code in a workspace."
+description: "Convert Hugging Face Transformers Trainer or TRL SFTTrainer training to NVFLARE when the user or nvflare-orient identifies that Trainer as the owner. A Hub checkpoint alone is insufficient. The job template packages jobs for export or local simulation. Simulations run local training scripts and can create a temporary workspace. The snapshot resolver supports user-approved, anonymous, commit-pinned Hub downloads."
 license: Apache-2.0
 metadata:
   version: "0.1.0"
@@ -14,7 +14,7 @@ metadata:
   domain: ml
 ---
 
-# NVFLARE Hugging Face Trainer conversion and snapshot resolution
+# NVFLARE Convert Hugging Face
 
 ## Use When
 

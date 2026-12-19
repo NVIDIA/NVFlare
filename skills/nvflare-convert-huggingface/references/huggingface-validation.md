@@ -7,10 +7,10 @@ reaches the applicable phase, and stop at the first failure.
 
 ## Generated Trainer Contract
 
-- Adapt `../assets/client_with_eval.py`, `../assets/server_model.py`, and
-  `../assets/job.py` rather than drafting replacements. Review the generated
-  differences and exercise the asset functions directly; do not write one-off
-  AST, class-loader, persistor, Recipe-source, or simulator-source probes.
+- Adapt the [Trainer client](../assets/client_with_eval.py),
+  [server model](../assets/server_model.py) and [job](../assets/job.py) templates.
+  Review the generated differences. Exercise the asset functions directly and
+  do not write one-off AST, class-loader, persistor, Recipe-source, or simulator-source probes.
 - Confirm the generated client keeps one persistent Trainer, one
   `flare.patch(trainer)` call, no manual model receive/send path, and the
   source-prescribed evaluate/train sequence.
@@ -56,7 +56,8 @@ reaches the applicable phase, and stop at the first failure.
 
 ### Local paths and cached snapshots
 
-Before loading a model, tokenizer, processor or dataset, run `../scripts/resolve_model_snapshot.py`
+Before loading a model, tokenizer, processor or dataset, run
+[`../scripts/resolve_model_snapshot.py`](../scripts/resolve_model_snapshot.py)
 for each required snapshot. Choose `--source local` or `--source hub` from the source
 configuration. A slash in `models/checkpoint` or `org/model` cannot distinguish them.
 Use a positional identifier and do not invent a `--model` option.
@@ -99,13 +100,17 @@ and the exception or result type.
 | Model | `python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --allow-download <org/model>` |
 | Dataset | `python <skill-dir>/scripts/resolve_model_snapshot.py --source hub --repo-type dataset --allow-download <org/dataset>` |
 
-Report `repo_type`, `identifier`, `revision` and `download_authorized` from the resolver
-JSON. The flag records whether network access was enabled, even on a cache hit.
 Do not run a separate `snapshot_download(..., local_files_only=True)` probe, copy
 resolver logic into generated `job.py`, or download without authorization.
 
 ### Use resolved paths in the templates
 
+- Before loading inputs or simulating, require `status="available"` and an existing
+  local `resolved_path` for each required snapshot. If `download_authorized` is true,
+  match the repository type, ID and pinned commit to the user's recorded approval
+  or approved lookup. Stop on missing evidence or mismatch. Report `repo_type`,
+  `identifier`, `revision` and `download_authorized` for Hub inputs. The flag only
+  records whether the caller enabled network access.
 - In the job adapted from `assets/job.py`, pass the same resolved local model path
   and cache configuration to `server_model.ServerModel` and every client. Use the
   pinned snapshot's `resolved_path` as `model_name_or_path`. Never export a job
