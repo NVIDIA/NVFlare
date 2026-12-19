@@ -1727,7 +1727,9 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "explicit non-client entry parameter" in normalized_validation
     assert "same resolved local model path and cache configuration" in normalized_validation
     assert "Instantiate the adapted `server_model.ServerModel`" in validation_text
-    assert "exact full-model key agreement" in normalized_validation
+    assert "exact full-model key agreement only for full-model exchange" in normalized_validation
+    assert "get_peft_model_state_dict(model)" in normalized_validation
+    assert '{(server_key_prefix or "") + key for key in get_peft_model_state_dict(model).keys()}' in normalized_skill
     assert "class_path`, train script, custom aggregator" in normalized_shared
     assert "Its name must exactly match one key delivered by the client" in normalized_recipe
     assert "Do not reduce simulator `num_threads` below the requested client count" in recipe_text

@@ -85,13 +85,14 @@ requests it for the current phase.
 - `references/site-data-and-paths.md` — generated site partitions,
   relative-path resolution, and per-site data locations, loaded only when those
   concerns apply.
-- `references/validation-evidence.md` — the local validation ladder.
+- `references/validation-evidence.md` — local validation, Simulation Time
+  Budget and Timeout Handoff Exception.
 - `references/dependency-install.md` — dependency ordering and host-permission
   guidance.
 - `references/pytorch-model-exchange.md` — PyTorch-family model/state-dict
   exchange details.
-- `references/pytorch-family-recipe-selection.md` — PyTorch-family recipe
-  discovery, algorithm guide, and catalog-based selection rules.
+- `references/pytorch-family-recipe-selection.md` — see Discover Recipes for
+  when to use `recipe show` directly or start with `recipe list`, then the algorithm guide and selection rules.
 - `references/pytorch-family-recipe-construction.md` — canonical
   PyTorch-family recipe capability, metric, launch, transport, offload, and
   simulator-concurrency rules.

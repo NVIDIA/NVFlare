@@ -13,20 +13,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Resolve artifacts before validating the converted Trainer client and FedAvg job.
+"""Resolve one model or dataset snapshot for NVFLARE Trainer or SFTTrainer validation.
+
+The conversion templates in assets/ patch the Trainer in client_with_eval.py
+and package it with server_model.py in job.py. Run this helper separately to
+get a local model path for both sides or a dataset path for the client loader.
 
 Usage
-    python resolve_model_snapshot.py --source {local,hub} IDENTIFIER
+    python resolve_model_snapshot.py --source {local,hub} [--repo-type {model,dataset}] IDENTIFIER
 
 Arguments
     Select a local path or a Hub repository ID explicitly. Relative local paths
-    require --source-root. Hub resolution is cache-only by default. After user
-    approval, --allow-download permits anonymous metadata requests and downloads
-    pinned to a full commit SHA. HF_HUB_OFFLINE and TRANSFORMERS_OFFLINE each
-    block those requests when enabled. Hub requests exclude tokens and local paths.
+    require --source-root. Hub resolution is cache-only by default.
+
+Network access
+    The caller must obtain and record explicit user approval for this artifact
+    before passing --allow-download. This flag permits anonymous Hub metadata
+    requests and a snapshot download pinned to a full commit SHA. HF_HUB_OFFLINE
+    and TRANSFORMERS_OFFLINE each block those requests when enabled.
 
 Output
-    JSON on stdout reports availability and the resolved local path when present.
+    JSON reports availability, local path and, for Hub IDs, repository type
+    and revision. download_authorized reflects the caller's --allow-download flag.
 
 Exit codes
     A completed lookup exits 0, including a missing local path or cache entry.
@@ -183,7 +191,7 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-download",
         action="store_true",
-        help="Allow anonymous Hub metadata and download requests for this repository",
+        help="Enable anonymous Hub metadata requests and a commit-pinned download for this approved model or dataset",
     )
     parser.add_argument("--revision", help="Optional full Hub commit SHA; authorized downloads resolve it when omitted")
     parser.add_argument("--cache-dir", help="Optional Hugging Face cache directory")

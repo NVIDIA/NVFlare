@@ -46,11 +46,11 @@ user's purpose is to understand data distribution; handle conversion later as a 
 
 | Script | Purpose | Arguments |
 | --- | --- | --- |
-| `scripts/resolve_model_snapshot.py` | Resolve the model or dataset artifacts needed to validate the converted job and emit JSON evidence. Hub lookups are cache-only unless the user authorizes a download. | Required identifier and `--source local` or `--source hub`. See the validation reference for source-root, download, revision, cache, and repository-type options. |
+| `scripts/resolve_model_snapshot.py` | Resolve one model or dataset path for Trainer job validation. Return JSON evidence. | Identifier and `--source local` or `--source hub` (cache only by default). Use `--repo-type dataset` for Hub datasets. |
 
-During validation, run `scripts/resolve_model_snapshot.py` with the host-selected
-Python interpreter. Follow the local and Hub commands and download approval rules
-in the [Hugging Face validation guide](references/huggingface-validation.md#hugging-face-artifacts-and-compatibility).
+Use the host-selected Python during validation. Before passing `--allow-download`, obtain and record
+explicit user approval for that artifact's anonymous Hub metadata lookup and snapshot download.
+The resolver enforces offline mode and commit pinning. See the [Hugging Face validation guide](references/huggingface-validation.md#hugging-face-artifacts-and-compatibility).
 
 ## Workflow
 
@@ -61,7 +61,7 @@ limit. Batch only short excerpts. If truncated, fetch the gap with one line
 of overlap at each end.
 
 1. Use only bundled local references. Do not depend on repository examples.
-   If a required reference is missing, report the incomplete installation and stop.
+   If a required reference, template or script is missing, report the incomplete installation and stop.
    Load `../nvflare-shared/references/conversion-common.md` and apply it throughout.
    Load `../nvflare-shared/references/conversion-workflow.md` only for a non-standard
    rerun, authorization, or missing-semantics case, since it no longer holds the
@@ -162,10 +162,10 @@ of overlap at each end.
   `eval_accuracy`, and report the source-to-server mapping. For lower-is-better
   selection, use `key_metric_mode="min"` when the recipe exposes that option.
   Use a negated companion only when the option is unavailable.
-- Must preserve PEFT configuration exactly and verify adapter key compatibility
-  between the server model and patched Trainer. Do not infer LoRA target
-  modules, silently switch adapter/full-model scope, or solve key mismatches
-  with non-strict loading.
+- Preserve PEFT configuration and scope exactly. Never infer LoRA targets. For adapter exchange, use
+  the Trainer's unwrapped PEFT model. Before simulation, require `server_model.state_dict().keys()` to equal
+  `{(server_key_prefix or "") + key for key in get_peft_model_state_dict(model).keys()}`.
+  Report missing and unexpected keys and stop on mismatch. Never hide differences with non-strict loading.
 - Must verify that `trainer.model` owns all federated trainable state for
   Trainer subclasses with reference, reward, value-head, or other auxiliary
   models. Ask or fail closed when `params_scope="auto"` would omit trainable
@@ -178,7 +178,7 @@ of overlap at each end.
   lifecycle across rounds when `restore_state=True`.
 - Must use a positive `TrainingArguments.max_steps` budget for a length-less
   iterable training dataset and let `flare.patch(trainer)` infer it.
-- Must reject or report DeepSpeed, FSDP, `save_only_model=True` with
+- Stop and report DeepSpeed, FSDP, `save_only_model=True` with
   `restore_state=True`, `load_best_model_at_end=True`, prebuilt
   optimizer/scheduler instances with `restore_state=False`, and checkpoint paths
   not visible to every distributed rank. Do not rewrite these settings silently.

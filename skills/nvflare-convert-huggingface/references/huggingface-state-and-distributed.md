@@ -9,13 +9,20 @@ Keep `params_scope="auto"` unless source evidence requires an override:
 - `"adapter"` requires an actual PEFT model;
 - `"model"` forces full-model state and increases communication and memory.
 
-The server model must expose exactly the exchanged keyspace. For PEFT, construct
+The server model must expose exactly the exchanged keyspace. For adapter exchange, construct
 the same base model and PEFT configuration and have its `state_dict()` /
 `load_state_dict()` use `get_peft_model_state_dict()` and
 `set_peft_model_state_dict()`. Preserve adapter name and every LoRA/configuration
-value. Compare actual key sets before validation. Use `server_key_prefix` only
-for a known wrapper namespace difference; do not use non-strict loading to hide
-an unexplained mismatch.
+value. Obtain adapter keys from `get_peft_model_state_dict(model).keys()` on
+the Trainer's unwrapped PEFT model.
+The full Trainer state includes frozen base weights outside adapter exchange.
+
+Use `server_key_prefix` only for a known wrapper namespace. Before simulation,
+prepend the configured prefix (default empty) to every outgoing Trainer key
+and compare the resulting set directly with `server_model.state_dict().keys()`.
+Stripping the prefix from server keys can hide a mix of prefixed and
+unprefixed keys. On mismatch, stop, report missing and unexpected keys,
+and correct the model construction before retrying.
 
 Some Trainer subclasses own auxiliary reference, reward, critic, or value-head
 models in addition to `trainer.model`. Before conversion, inspect which of those
@@ -37,7 +44,7 @@ Trainer progress through standard Hugging Face checkpoints within one Trainer
 process lifecycle. Preserve it unless the process is intentionally relaunched
 for each task.
 
-Reject or report:
+Stop and report any of these incompatible settings.
 
 - `save_only_model=True` with `restore_state=True`;
 - `load_best_model_at_end=True`;
