@@ -44,15 +44,37 @@ web search or SDK-source discovery.
 
 For ordinary PyTorch-family `SimEnv` execution, do not import or introspect a
 `Run` class, probe its module location, signature, or docstring, or add lifecycle
-calls by guess. `recipe.execute(env)` is sufficient unless a selected maintained
-asset or the public recipe documentation already defines use of its returned
-handle. In that case, preserve the known pattern instead of rediscovering it.
+calls by guess. Use the result pattern below. Preserve any additional handling
+defined by the selected maintained asset or the public recipe documentation.
 
 Validate a recipe model's `class_path` through public recipe construction and
 the artifact produced by the selected bounded validation path: the exported
 configuration for an export target, or the materialized simulation
 configuration for a local target. Do not import internal class loader helpers,
 guess helper names, or inspect implementation source to build a parallel path.
+
+## Local Simulation Results
+
+In a local PyTorch or Lightning `job.py`, capture the single simulation call
+as `run = recipe.execute(env)`. Read the status and job directory from that run.
+
+```python
+status = run.get_status()
+result_dir = run.get_result()
+if result_dir is None:
+    raise RuntimeError(f"No simulation results available (status={status})")
+print(f"Simulation status={status}, results={result_dir}")
+```
+
+`result_dir` already includes the job ID. For `fedavg-pt`, check this run's
+outputs under `<result_dir>/server/simulate_job/`.
+
+- The default PyTorch persistor saves the final global model at
+  `app_server/FL_global_model.pt`. Follow the configured path for a custom persistor.
+- For jobs that emit metrics, check `metrics/metrics_summary.json` and
+  `metrics/round_metrics.jsonl` when written. The last round's incoming model
+  precedes the final aggregation. Report final model accuracy only from an
+  evaluation of that aggregate.
 
 ## Client Argument Transport
 

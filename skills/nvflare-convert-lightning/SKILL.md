@@ -39,9 +39,8 @@ For explicit FedAvg, load only these references in workflow order.
    `../nvflare-shared/references/pytorch-family-recipe-construction.md`.
 4. During conversion, `references/lightning-conversion.md`, then
    `../nvflare-shared/references/pytorch-model-exchange.md`.
-5. Only after generated files exist,
-   `../nvflare-shared/references/validation-evidence.md`, then
-   `references/lightning-validation.md`.
+5. Only after generated files exist, read the [Shared validation steps](../nvflare-shared/references/validation-evidence.md),
+   then the [Lightning checks](references/lightning-validation.md).
 
 Complete each workflow phase before loading the next phase's reference. Do not
 enumerate reference directories or preload validation, DDP/tracking, broad
@@ -115,15 +114,15 @@ distribution; handle conversion later as a separate request.
    Resolve the exact metric key/direction from user intent and source `self.log` evidence per the conversion reference;
    for best-model selection verify that same `key_metric`. Report missing required metrics as incomplete validation.
 7. Add or update `job.py` under the shared constructor-serialization rule. Use
-   the recipe's `class_path` or `path` key plus complete `args` when values are
-   needed; a permitted zero-argument instance is the complete module. Add
-   requested `aggregator=` wiring and the metric, tensor-transport, server
-   offload, and execution settings derived from the shared PyTorch-family
-   construction profile. If sites need distinct `train_args`, make every site
-   override the complete argument string; never split shared arguments and a
-   site-specific data path across recipe-level and per-site values expecting a
-   merge. Use the per-site composition example in the conversion reference. For direct local simulation, include `recipe.execute(SimEnv(...))`
-   in `job.py`. Start simulation through the target selected in step 8.
+   the recipe's `class_path` or `path` with complete `args`, or the full
+   zero-argument module when permitted. Apply requested
+   `aggregator=` wiring and the shared construction guide's metric, tensor transport,
+   server offload, and execution settings. Follow the conversion guide's per-site
+   example for distinct `train_args`. Each override replaces the full string, so
+   never split shared arguments and a site-specific data path across recipe and site settings.
+   For local simulation, save the return value of `recipe.execute(SimEnv(...))`.
+   Reuse "Local Simulation Results" in the shared construction guide for status
+   and artifact paths without searching other converters. Run only the target selected in step 8.
 8. Immediately after generated files exist and before any preflight, smoke test,
    cleanup, validation, or execution command, load the two validation references in Standard Path order.
    Before preflight, select and record exactly one final validation target:

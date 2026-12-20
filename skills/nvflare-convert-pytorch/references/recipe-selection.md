@@ -58,22 +58,9 @@ recipe.add_server_file("model.py")  # Project-local server model, for local runs
 
 env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)
-status = run.get_status()
-result_dir = run.get_result()
-if result_dir is None:
-    raise RuntimeError(f"No simulation results available (status={status})")
-print(f"Simulation status={status}, results={result_dir}")
 ```
 
-The returned directory already includes the job ID. Check the configured
-outputs under `<result_dir>/server/simulate_job/` for this run.
-
-- The default PyTorch persistor saves the final global model at
-  `app_server/FL_global_model.pt`. Use the configured path for a custom persistor.
-- For jobs that emit metrics, check `metrics/metrics_summary.json` and
-  `metrics/round_metrics.jsonl` when written. The last round's incoming model
-  precedes the final aggregation. Report final model accuracy only from an
-  evaluation of that aggregate.
+Continue with this `run` as shown in [Local Simulation Results](../../nvflare-shared/references/pytorch-family-recipe-construction.md#local-simulation-results).
 
 Prefer `class_path` at recipe construction time; `path` is the normalized key
 used in exported job config, and recipes accept it as an alias.

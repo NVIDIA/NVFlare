@@ -95,7 +95,7 @@ requests it for the current phase.
   when to use `recipe show` directly or start with `recipe list`, then the algorithm guide and selection rules.
 - `references/pytorch-family-recipe-construction.md` — canonical
   PyTorch-family recipe capability, metric, launch, transport, offload, and
-  simulator-concurrency rules.
+  simulator-concurrency rules, plus local simulation results.
 - `references/runtime-output-guidance.md` — runtime/export output locations.
 - `references/metrics-and-artifact-reporting.md` — metric and artifact reporting.
 - `assets/aggregator.py` — the custom weighted-aggregator template.

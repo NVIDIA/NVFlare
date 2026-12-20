@@ -95,8 +95,9 @@ If truncated, fetch the gap with one line of overlap at each end.
    job and report which inputs are missing. Apply the step-1 data-location
    rules to the generated client's data argument.
 6. Add or update `job.py`. For FedAvg, consult the [PyTorch job example](references/recipe-selection.md#standard-fedavg-fast-path)
-   as needed for packaging, simulation status, or result paths. Limit these
-   lookups to this skill and `nvflare-shared`. For other recipes, load
+   as needed for packaging. Reuse "Local Simulation Results" in the shared
+   construction guide for status and artifact paths. Limit these lookups to
+   this skill and `nvflare-shared`. For other recipes, load
    `references/recipe-selection.md`. For model construction,
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
