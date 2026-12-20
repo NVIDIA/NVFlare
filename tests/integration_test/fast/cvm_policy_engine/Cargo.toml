@@ -1,0 +1,13 @@
+[package]
+name = "cvm-policy-eval"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Match Trustee v0.23.0's built-ins. arc lets the fixture extension retain a parsed Value.
+regorus = { version = "=0.13.0", default-features = false, features = ["arc", "regex", "base64", "hex", "time", "std"] }
+
+[[bin]]
+name = "cvm-policy-eval"
+path = "../../../unit_test/lighter/cc/image_builder/policy_engine/main.rs"

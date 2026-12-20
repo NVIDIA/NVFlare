@@ -21,6 +21,7 @@
 set -ex
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+source "${SCRIPT_DIR}/cvm_policy_test_setup.sh"
 BUILD_TYPE=numpy
 TEST_FOLDER="tests/integration_test"
 PYTHON_BIN=(python)
@@ -167,9 +168,18 @@ run_tensorflow_test() {
 
 run_pytest_mode() {
     local test_mode=$1
+    local status policy_setup_status
     case $test_mode in
         fast)
-            run_pytest fast
+            policy_setup_status=0
+            install_cvm_policy_test_dependencies "${REPO_ROOT}" || policy_setup_status=$?
+            status=0
+            run_pytest fast || status=$?
+            if [[ $policy_setup_status -ne 0 ]]; then
+                echo "ERROR: CVM policy evaluator setup failed (exit $policy_setup_status)" >&2
+                return "$policy_setup_status"
+            fi
+            return "$status"
             ;;
         slow)
             install_xgboost_federated_wheel || return $?
