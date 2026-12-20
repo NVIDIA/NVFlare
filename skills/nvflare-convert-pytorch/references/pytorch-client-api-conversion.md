@@ -66,10 +66,11 @@ its counters cannot establish the count, follow the skill's ask-or-stop rule.
 ## SCAFFOLD Round Loop
 
 When the user selects `scaffold-pt` for standalone PyTorch code, keep the
-normal Client API loop and add its control-variate exchange:
+normal Client API loop and add the following control-variate exchange.
 
-1. Initialize `PTScaffoldHelper` from `nvflare.app_opt.pt.scaffold` once with
-   the client model after placing it on the training device.
+1. Import `PTScaffoldHelper` from `nvflare.app_opt.pt.scaffold`. Create
+   `helper = PTScaffoldHelper()` and call `helper.init(model)` once after
+   placing the model on the training device, before the round loop.
 2. Load the received parameters and retain a copy of the received model for
    `terms_update`. Load the controls from
    `input_model.meta[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL]` with
