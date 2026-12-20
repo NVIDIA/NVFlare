@@ -94,9 +94,10 @@ If truncated, fetch the gap with one line of overlap at each end.
    unattended run missing those inputs, stop before generating or running the
    job and report which inputs are missing. Apply the step-1 data-location
    rules to the generated client's data argument.
-6. Add or update `job.py`. Load `references/recipe-selection.md` for non-FedAvg
-   recipes. For FedAvg, consult only the [job example](references/recipe-selection.md#standard-fedavg-fast-path)
-   if packaging or simulation details are missing. For model construction,
+6. Add or update `job.py`. For FedAvg, consult the [PyTorch job example](references/recipe-selection.md#standard-fedavg-fast-path)
+   as needed for packaging, simulation status, or result paths. Limit these
+   lookups to this skill and `nvflare-shared`. For other recipes, load
+   `references/recipe-selection.md`. For model construction,
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
    metric, tensor-transport, server offload, and execution settings derived
@@ -104,9 +105,10 @@ If truncated, fetch the gap with one line of overlap at each end.
    Before simulation or export, package project-local server model modules and
    their local import dependencies with `recipe.add_server_file(...)` or the
    recipe's equivalent server-targeted API; client packaging alone is insufficient.
-7. Once the client and job exist, read `../nvflare-shared/references/validation-evidence.md`,
-   then `references/job-validation.md`. Compile, check recipe construction and
-   run one final validation path, with export and package inspection only for
+7. Once the client and job exist, read the [Shared validation steps](../nvflare-shared/references/validation-evidence.md)
+   followed by the [PyTorch checks](references/job-validation.md).
+   Compile, check recipe construction and run one final validation path,
+   with export and package inspection only for
    the selected exported-artifact path. For a local target, inspect the materialized
    configs and packaging evidence after that run. Stop at the first failed
    check and record the product error. Follow the PyTorch guide's scoped

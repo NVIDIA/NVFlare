@@ -24,14 +24,11 @@ adapt [the client template](../assets/client_with_eval.py) into `client.py`.
 Reuse the source model and data loaders. Call the source training and any
 evaluation functions inside the template's model-exchange loop.
 
-This executable `job.py` excerpt packages the adapted `client.py` and its
-project modules. Its `recipe.execute(SimEnv(...))` runs local client training
-and writes logs, models, and results under the simulation workspace. Run it
-only when local simulation is the selected validation target. It implements
-that construction/execution step; framework detection happens earlier in the
-converter workflow. Add optional
-recipe keywords and decomposers only as directed by the selected recipe's
-capabilities.
+This executable `job.py` excerpt packages the adapted `client.py` and project
+modules. For a local simulation, `recipe.execute(SimEnv(...))` trains clients
+and writes logs, models, and results to the simulation workspace. Run it only
+for that validation target. Match `model_args` to the client's model constructor
+and add optional keywords and decomposers only as supported by the recipe.
 
 ```python
 # Executable local-simulation example: packages the adapted client and runs training.
@@ -61,11 +58,22 @@ recipe.add_server_file("model.py")  # Project-local server model, for local runs
 
 env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)
+status = run.get_status()
+result_dir = run.get_result()
+if result_dir is None:
+    raise RuntimeError(f"No simulation results available (status={status})")
+print(f"Simulation status={status}, results={result_dir}")
 ```
 
-The example runs federated training and produces logs and results under the
-simulator workspace. Use the same constructor arguments in `recipe_model` and
-the client-side model whenever reconstruction depends on them.
+The returned directory already includes the job ID. Check the configured
+outputs under `<result_dir>/server/simulate_job/` for this run.
+
+- The default PyTorch persistor saves the final global model at
+  `app_server/FL_global_model.pt`. Use the configured path for a custom persistor.
+- For jobs that emit metrics, check `metrics/metrics_summary.json` and
+  `metrics/round_metrics.jsonl` when written. The last round's incoming model
+  precedes the final aggregation. Report final model accuracy only from an
+  evaluation of that aggregate.
 
 Prefer `class_path` at recipe construction time; `path` is the normalized key
 used in exported job config, and recipes accept it as an alias.
