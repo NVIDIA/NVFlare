@@ -553,6 +553,11 @@ For the user example, the same structure is written under `alice@hospital-alpha.
 `alice@hospital-alpha.org.key`, `alice@hospital-alpha.org.csr`, and
 `alice@hospital-alpha.org.request.zip`.
 
+A server request folder also holds `job_ca.key` and `job_ca.csr`, and its request zip also
+carries `job_ca.csr`. This is the job-signing CA the server uses to issue per-job
+certificates (see `per_job_certs_design.md`); its key stays on the server like the
+server key.
+
 **Input mapping from participant definition file to request fields:**
 
 | Request metadata | Source in participant definition file |
@@ -639,7 +644,8 @@ project_profile.yaml
 The command validates:
 
 - The zip does not contain absolute paths or `..` path traversal entries.
-- `request.json`, `site.yaml`, and exactly one CSR are present.
+- `request.json`, `site.yaml`, and exactly one CSR are present; a server request may
+  also carry `job_ca.csr`.
 - No private key is present in the request zip; `approve` rejects the request if any
   `*.key` file is present.
 - Hashes in `request.json` match the CSR and metadata files.
@@ -714,6 +720,26 @@ site.yaml          # sanitized approval metadata copied from the request
 hospital-a.crt     # signed participant certificate
 rootCA.pem         # project root CA certificate
 ```
+
+For a server request with `job_ca.csr`, the signed zip also contains `job_ca.crt`: the
+job CA signed by the root with the `CertBuilder` job CA profile (`CA:TRUE`, `pathlen:0`,
+job-CA marker URI) and the same validity as the server certificate. The approver sets its
+subject and profile and takes only the public key from the CSR.
+
+The job CA CSR is bound to the server key. `request.json` records `job_ca_csr_sha256` and
+`job_ca_csr_signature`: the server private key's signature over the SHA-256 digests of the
+server CSR and the job CA CSR. `request.json` itself is unsigned, so `approve` verifies
+that signature with the public key of the server CSR before issuing anything. A job CA is
+therefore only issued for a key the approved server key vouched for; a `job_ca.csr` that
+was removed, or replaced together with its hash, is refused. `approve` copies the CSR
+hash into `signed.json`, where `nvflare package` compares it with the local
+`request.json`. A request made before job CA support has none of these and is approved
+without a job CA. The certificate hash is recorded in
+`signed.json` (`hashes.job_ca_certificate_sha256`). `nvflare package` requires the CSR
+hash, the certificate hash and `job_ca.crt` together or not at all, so it rejects a signed
+zip whose `job_ca.crt` was removed or replaced. `nvflare package` also checks that it
+chains to `rootCA.pem` and matches the local `job_ca.key`, then installs both in the
+server startup kit.
 
 No private key is included. `project_profile.yaml` is never distributed — its
 `scheme`, `default_connection_security`, and `server` endpoint values are copied into

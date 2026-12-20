@@ -47,6 +47,36 @@ MAX_CN_LENGTH = 64
 DEFAULT_CERT_VALID_DAYS = 360
 
 
+def job_ca_subject(project_name: str) -> str:
+    return f"job_ca.{project_name}"[:MAX_CN_LENGTH]
+
+
+def build_job_ca_cert(
+    project_name: str,
+    issuer: x509.Name,
+    signing_pri_key,
+    subject_pub_key,
+    not_valid_before: datetime.datetime,
+    not_valid_after: datetime.datetime,
+) -> x509.Certificate:
+    """The job-signing intermediate CA: issues only leaf certs (pathlen:0) and carries the job-CA marker.
+
+    The marker lets site-scope verification reject anything this CA issues by issuer, even a cert
+    minted without the job URI by a stolen CA key.
+    """
+    return generate_cert(
+        subject=Identity(job_ca_subject(project_name)),
+        issuer=issuer,
+        signing_pri_key=signing_pri_key,
+        subject_pub_key=subject_pub_key,
+        ca=True,
+        ca_path_length=0,
+        not_valid_before=not_valid_before,
+        not_valid_after=not_valid_after,
+        uri_names=[job_ca_marker_uri()],
+    )
+
+
 class _CertState:
 
     CERT_STATE_FILE = "cert.json"
@@ -451,7 +481,7 @@ class CertBuilder(Builder):
         short-lived per-job certificates that chain to the project root.
         """
         assert isinstance(self.persistent_state, _CertState)
-        subject = f"job_ca.{project.name}"[:MAX_CN_LENGTH]
+        subject = job_ca_subject(project.name)
         cert_pem = None
         key_pem = None
         if self.persistent_state.has_subject(subject):
@@ -466,20 +496,7 @@ class CertBuilder(Builder):
         if cert_pem is None:
             pri_key, pub_key = generate_keys()
             now, not_valid_after = self._bounded_not_valid_after("job CA")
-            # the marker lets site-scope verification reject anything this CA issues by
-            # issuer, even a cert minted without the job URI by a stolen CA key
-            cert = self._generate_cert(
-                subject,
-                None,
-                self.issuer,
-                self.pri_key,
-                pub_key,
-                ca=True,
-                ca_path_length=0,
-                not_valid_before=now,
-                not_valid_after=not_valid_after,
-                uri_names=[job_ca_marker_uri()],
-            )
+            cert = build_job_ca_cert(project.name, self.issuer, self.pri_key, pub_key, now, not_valid_after)
             cert_pem = serialize_cert(cert)
             key_pem = serialize_pri_key(pri_key)
             self.persistent_state.add_subject_cert(subject, cert_pem.decode("ascii"))
