@@ -1728,6 +1728,10 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "same resolved local model path and cache configuration" in normalized_validation
     assert "Instantiate the adapted `server_model.ServerModel`" in validation_text
     assert "exact full-model key agreement only for full-model exchange" in normalized_validation
+    for guide in (normalized_skill, normalized_validation):
+        assert "`default` is the only active and trainable adapter" in guide
+    assert 'status.active_adapters == ["default"]' in normalized_state
+    assert 'status.requires_grad.get("default") is True' in normalized_state
     assert "get_peft_model_state_dict(model)" in normalized_validation
     assert '{(server_key_prefix or "") + key for key in get_peft_model_state_dict(model).keys()}' in normalized_skill
     assert "class_path`, train script, custom aggregator" in normalized_shared

@@ -9,13 +9,22 @@ Keep `params_scope="auto"` unless source evidence requires an override:
 - `"adapter"` requires an actual PEFT model;
 - `"model"` forces full-model state and increases communication and memory.
 
-The server model must expose exactly the exchanged keyspace. For adapter exchange, construct
-the same base model and PEFT configuration and have its `state_dict()` /
-`load_state_dict()` use `get_peft_model_state_dict()` and
-`set_peft_model_state_dict()`. Preserve adapter name and every LoRA/configuration
-value. Obtain adapter keys from `get_peft_model_state_dict(model).keys()` on
-the Trainer's unwrapped PEFT model.
-The full Trainer state includes frozen base weights outside adapter exchange.
+For adapter exchange, NVFLARE calls `get_peft_model_state_dict()` and
+`set_peft_model_state_dict()` without an adapter name. Both use `default` even
+when another adapter is active. Matching keys can therefore hide an exchange
+of unchanged weights.
+
+Before comparing keys, check the Trainer's unwrapped PEFT model. For LoRA,
+use `status = model.get_model_status()`. Require `status.enabled is True`,
+`status.active_adapters == ["default"]`, no merged adapters, and
+`status.requires_grad.get("default") is True`. Every other adapter must be frozen.
+Stop and report any non-default or multiple active adapters, inconsistent or
+unknown state, or training code that switches adapters. Never rename an
+adapter or change scope to pass the check.
+
+Construct the server with the same base model and PEFT configuration. Its
+`state_dict()` and `load_state_dict()` must export and load the same `default`
+adapter using the PEFT helpers above. Compare only the exchanged state.
 
 Use `server_key_prefix` only for a known wrapper namespace. Before simulation,
 prepend the configured prefix (default empty) to every outgoing Trainer key

@@ -135,14 +135,17 @@ resolver logic into generated `job.py`, or download without authorization.
 - Instantiate the adapted `server_model.ServerModel` and the source Trainer
   model through the same importable factory path and with the same local
   constructor arguments. Do not inspect NVFLARE persistors or class loaders.
+- For adapter exchange (including `params_scope="auto"` on a PEFT model), first
+  verify that `default` is the only active and trainable adapter using the checks
+  in `huggingface-state-and-distributed.md`. Stop on a mismatch or unknown state
+  even if the initial weights match.
 - Compare state-dict key sets, shapes, and dtypes without training.
   Limit these checks and the value checks below to the exchanged state.
   Require exact full-model key agreement only for full-model exchange.
   For adapter exchange, use the state from
   `get_peft_model_state_dict(model)` on the Trainer's unwrapped PEFT model.
   Prepend any configured `server_key_prefix` to every Trainer key before
-  comparing with the server's unchanged exported keys. Follow
-  `huggingface-state-and-distributed.md` for ownership checks.
+  comparing with the server's unchanged exported keys.
   Stop and report any key, shape or dtype mismatch.
 - Before comparing values, classify checkpoint-loaded versus missing or newly
   initialized parameters from source evidence and the available model load
