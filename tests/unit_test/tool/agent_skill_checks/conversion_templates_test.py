@@ -190,7 +190,7 @@ def _write_single_tile_tiff(path, tile):
 
 
 @pytest.mark.parametrize(
-    "corruption", ["invalid-signature", "short-ihdr", "rational-strip-offset", "rational-tile-offset"]
+    "corruption", ["invalid-signature", "short-ihdr", "oversized", "rational-strip-offset", "rational-tile-offset"]
 )
 def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(tmp_path, monkeypatch, corruption):
     image = pytest.importorskip("PIL.Image")
@@ -216,6 +216,14 @@ def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(
         # Pillow raises ValueError if the PNG header declares fewer than 13 bytes.
         corrupt = bytearray(data)
         corrupt[11] = 12
+    elif corruption == "oversized":
+        # Trigger Pillow's hard limit (> twice MAX_IMAGE_PIXELS) with a tiny, valid PNG.
+        monkeypatch.setattr(image, "MAX_IMAGE_PIXELS", side * side)
+        oversized = tmp_path / "oversized.png"
+        image.new("L", (3, 3)).save(oversized)
+        with pytest.raises(image.DecompressionBombError):
+            image.open(oversized)
+        corrupt = oversized.read_bytes()
     elif suffix == ".tiff":
         from PIL import TiffImagePlugin
 

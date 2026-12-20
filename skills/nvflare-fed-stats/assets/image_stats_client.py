@@ -127,8 +127,8 @@ class ImageIntensityStatistics(Statistics):
                 ):
                     raise OSError("Invalid TIFF strip or tile offset")
                 image.load()
-        except (ValueError, SyntaxError) as exc:
-            # Pillow can signal malformed chunks with either exception.
+        except (Image.DecompressionBombError, ValueError, SyntaxError) as exc:
+            # Count images rejected by Pillow's size limit or malformed chunk checks as unreadable.
             raise OSError("Invalid image data") from exc
         if image.mode == "1":
             # Keep binary samples as 0/1, not the 0/255 produced by L.
