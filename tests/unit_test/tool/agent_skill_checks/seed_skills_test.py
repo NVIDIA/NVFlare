@@ -366,6 +366,8 @@ def test_pytorch_family_construction_policy_is_canonical_and_capability_based():
 
     assert construction_path in pytorch_skill
     assert construction_path in lightning_skill
+    assert "result_dir = run.get_result() status = run.get_status()" in normalized_construction
+    assert "run.get_result(clean_up=False)" in construction_text
     assert "whose `name` field is the public constructor keyword" in normalized_construction
     assert "Only pass a recipe keyword when its name is in the exposed-name set" in normalized_construction
     assert (

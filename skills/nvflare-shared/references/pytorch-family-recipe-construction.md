@@ -56,15 +56,19 @@ guess helper names, or inspect implementation source to build a parallel path.
 ## Local Simulation Results
 
 In a local PyTorch or Lightning `job.py`, capture the single simulation call
-as `run = recipe.execute(env)`. Read the status and job directory from that run.
+as `run = recipe.execute(env)`. Call `get_result()` first so the job finishes
+and `get_status()` returns the cached final status.
 
 ```python
-status = run.get_status()
 result_dir = run.get_result()
+status = run.get_status()
 if result_dir is None:
     raise RuntimeError(f"No simulation results available (status={status})")
 print(f"Simulation status={status}, results={result_dir}")
 ```
+
+`SimEnv` keeps the workspace. With `PocEnv`, use `run.get_result(clean_up=False)`
+on the first call to keep the workspace for inspection.
 
 `result_dir` already includes the job ID. For `fedavg-pt`, check this run's
 outputs under `<result_dir>/server/simulate_job/`.
