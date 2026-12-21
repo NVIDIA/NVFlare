@@ -175,9 +175,10 @@ the completed optimizer-step count for FedAvg weighting.
 The round `FLModel.metrics` reports this pre-training evaluation of the received
 global model. Keep post-training metrics separate.
 
-When the task is evaluation-only or cross-site evaluation, use
-`flare.is_evaluate()` to send `flare.FLModel(metrics=...)` without local
-training and without params.
+For final global evaluation, keep the `while flare.is_running()` loop active
+after the last training round. On `flare.is_evaluate()`, evaluate the received
+model on the site's own loader, send only `flare.FLModel(metrics=...)` and
+`continue` before training. This handles evaluation tasks scheduled by `job.py`.
 
 ## Checkpoint Loading Safety
 

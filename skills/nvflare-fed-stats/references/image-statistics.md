@@ -60,6 +60,10 @@ statistic_configs = {
   failures, excludes those files from the histogram, and updates `failure_count`.
   The task handler collects that count **after histogram decoding** in round 2,
   so it includes initial and late failures observed through that pass.
+- Log only aggregate failure counts. Omit paths, filenames and decoder messages.
+  Count file access and decode failures (`OSError` or `EOFError`). Adapt other
+  loaders to translate their specific corrupt-file errors to `OSError`.
+  Propagate unexpected loader failures and histogram computation errors.
 - The server aggregates `Global.failure_count` from the round-two contributions
   that pass the privacy filters, not an initial-only snapshot. With one initial
   failure and one late failure at otherwise eligible sites, the total is 2.

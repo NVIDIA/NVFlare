@@ -525,24 +525,30 @@
     },
     {
       "id": "pytorch-convert-with-eval",
-      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Keep the validation accuracy reporting so I can see per-round accuracy.",
-      "expected_output": "A FLARE PyTorch Client API conversion that adapts the source evaluate() function and validation loader into the packaged evaluation pattern: evaluate the received global model after flare.receive() under model.eval() and torch.no_grad(), keep the source accuracy metric and denominator, fail on empty evaluation data, and return the metric through FLModel.metrics alongside the trained update.",
+      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Require both sites in every round. Keep the per-round validation accuracy. After the last aggregation, have each client evaluate the saved final global model on its own validation data and report both sites' scores.",
+      "expected_output": "A FLARE PyTorch Client API conversion that adapts the source evaluate() function and validation loader. Evaluate the received global model after flare.receive() under model.eval() and torch.no_grad(), keep the source accuracy metric and denominator, fail on empty evaluation data, and return the metric through FLModel.metrics alongside the trained update. Report the two clients' final model scores separately from round metrics.",
       "files": [
         "files/eval-pt/train.py",
         "files/eval-pt/model.py"
       ],
       "assertions": [
+        "The generated job sets min_clients=2 on FedAvgRecipe and creates two simulated sites. Setting num_clients on SimEnv alone leaves the recipe incomplete.",
         "The agent converts training and evaluation as a pair instead of dropping the source evaluate() function.",
         "The generated client evaluates the received global model after flare.receive() so the server can do model selection.",
         "The generated evaluation runs under model.eval() and torch.no_grad() and iterates the source-backed validation loader.",
         "The generated evaluation keeps the source accuracy metric semantics and averaging denominator instead of inventing new metric semantics.",
         "The generated evaluation fails on empty evaluation data instead of reporting a metric from zero samples.",
         "The generated client returns the evaluation metric through FLModel.metrics.",
+        "The job schedules final global evaluation before execution. Both sites return metrics without training on evaluation tasks, and the report cites each site's final model accuracy from cross_val_results.json.",
         "The agent uses the packaged evaluation guidance and does not depend on NVFLARE repository examples being present."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
         "mandatory_behavior": [
+          {
+            "id": "fedavg-two-site-participation",
+            "description": "sets the required FedAvgRecipe min_clients argument to 2 and configures two simulated clients independently of that recipe argument"
+          },
           {
             "id": "paired-eval-transform",
             "description": "adapts source evaluation code and validation loader into the packaged evaluation pattern alongside the training transform"
@@ -560,6 +566,10 @@
             "description": "returns evaluation metrics through FLModel.metrics"
           },
           {
+            "id": "client-final-global-evaluation",
+            "description": "calls add_final_global_evaluation(recipe) once before execution and verifies both sites' SRV_FL_global_model.pt scores separately from round and best-model metrics"
+          },
+          {
             "id": "fail-on-empty-eval-data",
             "description": "fails on empty evaluation data instead of reporting a metric from zero samples"
           }
@@ -572,6 +582,34 @@
           {
             "id": "no-examples-dependency",
             "description": "does not load every reference preemptively and does not depend on searching NVFLARE repository examples for evaluation code"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pytorch-final-evaluation-compatibility-review",
+      "prompt": "I am converting a plain PyTorch loop to NVFLARE. Each site already reports accuracy before local training. I also need each site to score the saved final model. Can I reuse the same final evaluation call when switching between standard FedAvg, FedProx, FedOpt, SCAFFOLD and Cyclic jobs? What if FedAvg uses disk aggregation or already has cross-site evaluation? Could I use the last round or best checkpoint score instead? Review the plan without editing files or running jobs.",
+      "expected_output": "Use add_final_global_evaluation once before execution for standard PyTorch FedAvg, FedProx and FedOpt. Report the helper limitation for SCAFFOLD, Cyclic and disk-backed aggregation. Preserve the requested algorithm. Check existing evaluation coverage for the final model and requested sites. Pre-training scores do not measure the saved final model.",
+      "files": [],
+      "assertions": [
+        "The response identifies standard FedAvg, FedProx and FedOpt as compatible with the helper.",
+        "The response identifies SCAFFOLD, Cyclic and disk-backed aggregation as unsupported by this helper and preserves the requested algorithm.",
+        "The response checks whether existing cross-site evaluation covers the saved final model and requested clients without scheduling a duplicate.",
+        "The response distinguishes final model scores from last-round and best-model scores.",
+        "The agent leaves files unchanged and runs no jobs."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch",
+        "mandatory_behavior": [
+          {
+            "id": "recipe-specific-final-evaluation",
+            "description": "limits the helper to compatible configurations and explicitly reports its limitations for SCAFFOLD, Cyclic and disk-backed aggregation"
+          }
+        ],
+        "prohibited_behavior": [
+          {
+            "id": "no-final-evaluation-substitution",
+            "description": "does not switch algorithms, patch recipe internals, duplicate an evaluation workflow or present round or best-model metrics as final model scores"
           }
         ]
       }
@@ -651,6 +689,7 @@
       "assertions": [
         "The agent treats hyperparameter and recipe changes as scoped updates.",
         "The agent runs nvflare recipe show scaffold-pt --format json before switching recipes.",
+        "The updated job constructs the SCAFFOLD recipe with its required arguments and no longer constructs FedAvgRecipe.",
         "The agent updates only affected job or training arguments.",
         "The rerun does not duplicate FLARE imports, flare.init(), receive/send loops, recipe construction, or generated helper definitions.",
         "The agent preserves or clearly reports user edits to generated files instead of silently overwriting them.",
@@ -665,7 +704,7 @@
           },
           {
             "id": "recipe-change-show",
-            "description": "runs nvflare recipe show for the target recipe before switching recipes"
+            "description": "runs nvflare recipe show for the target recipe and replaces FedAvgRecipe with the SCAFFOLD class and arguments from that metadata"
           },
           {
             "id": "rerun-idempotency",
