@@ -525,13 +525,14 @@
     },
     {
       "id": "pytorch-convert-with-eval",
-      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Keep the per-round validation accuracy. After the last aggregation, have each client evaluate the saved final global model on its own validation data and report both sites' scores.",
+      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Require both sites in every round. Keep the per-round validation accuracy. After the last aggregation, have each client evaluate the saved final global model on its own validation data and report both sites' scores.",
       "expected_output": "A FLARE PyTorch Client API conversion that adapts the source evaluate() function and validation loader. Evaluate the received global model after flare.receive() under model.eval() and torch.no_grad(), keep the source accuracy metric and denominator, fail on empty evaluation data, and return the metric through FLModel.metrics alongside the trained update. Report the two clients' final model scores separately from round metrics.",
       "files": [
         "files/eval-pt/train.py",
         "files/eval-pt/model.py"
       ],
       "assertions": [
+        "The generated job sets min_clients=2 on FedAvgRecipe and creates two simulated sites. Setting num_clients on SimEnv alone leaves the recipe incomplete.",
         "The agent converts training and evaluation as a pair instead of dropping the source evaluate() function.",
         "The generated client evaluates the received global model after flare.receive() so the server can do model selection.",
         "The generated evaluation runs under model.eval() and torch.no_grad() and iterates the source-backed validation loader.",
@@ -544,6 +545,10 @@
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
         "mandatory_behavior": [
+          {
+            "id": "fedavg-two-site-participation",
+            "description": "sets the required FedAvgRecipe min_clients argument to 2 and configures two simulated clients independently of that recipe argument"
+          },
           {
             "id": "paired-eval-transform",
             "description": "adapts source evaluation code and validation loader into the packaged evaluation pattern alongside the training transform"
@@ -656,6 +661,7 @@
       "assertions": [
         "The agent treats hyperparameter and recipe changes as scoped updates.",
         "The agent runs nvflare recipe show scaffold-pt --format json before switching recipes.",
+        "The updated job constructs the SCAFFOLD recipe with its required arguments and no longer constructs FedAvgRecipe.",
         "The agent updates only affected job or training arguments.",
         "The rerun does not duplicate FLARE imports, flare.init(), receive/send loops, recipe construction, or generated helper definitions.",
         "The agent preserves or clearly reports user edits to generated files instead of silently overwriting them.",
@@ -670,7 +676,7 @@
           },
           {
             "id": "recipe-change-show",
-            "description": "runs nvflare recipe show for the target recipe before switching recipes"
+            "description": "runs nvflare recipe show for the target recipe and replaces FedAvgRecipe with the SCAFFOLD class and arguments from that metadata"
           },
           {
             "id": "rerun-idempotency",

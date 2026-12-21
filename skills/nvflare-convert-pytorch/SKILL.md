@@ -94,10 +94,19 @@ If truncated, fetch the gap with one line of overlap at each end.
    unattended run missing those inputs, stop before generating or running the
    job and report which inputs are missing. Apply the step-1 data-location
    rules to the generated client's data argument.
-6. Add or update `job.py`. For FedAvg, consult the [PyTorch job example](references/recipe-selection.md#standard-fedavg-fast-path)
-   for packaging or final evaluation. When the request or source calls for
-   metrics on the final global model, schedule client evaluation once after
-   recipe setup and before `recipe.execute(env)`.
+6. Add or update `job.py` using the recipe selected in step 4.
+
+   - **For `fedavg-pt` only**, follow the [FedAvg example](references/recipe-selection.md#standard-fedavg-fast-path).
+     `FedAvgRecipe` requires `min_clients` even when drafting without shell access.
+     Set it to the minimum participants per round. For both sites in every
+     round of a two-site simulation, pass `min_clients=2` to `FedAvgRecipe`
+     and set `SimEnv(num_clients=2)` separately.
+   - **For other algorithms**, follow `references/recipe-selection.md` and
+     use the selected recipe's class and parameters from `recipe show`.
+     Do not copy the FedAvg constructor or its example values.
+
+   When the request or source calls for metrics on the final global model,
+   schedule client evaluation once after recipe setup and before `recipe.execute(env)`.
 
    ```python
    from nvflare.recipe import add_final_global_evaluation
@@ -108,8 +117,7 @@ If truncated, fetch the gap with one line of overlap at each end.
    Keep evaluation data on the clients. Skip the helper for train-only jobs
    or when only round metrics are needed. Reuse "Local Simulation Results" in the shared
    construction guide for status and artifact paths. Limit these lookups to
-   this skill and `nvflare-shared`. For other recipes, load
-   `references/recipe-selection.md`. For model construction,
+   this skill and `nvflare-shared`. For model construction,
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
    metric, tensor-transport, server offload, and execution settings derived
