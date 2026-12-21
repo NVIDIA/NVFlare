@@ -403,3 +403,160 @@ def test_registered_parent_can_upload_completed_job_log(surviving_job, monkeypat
     server.client_manager.remove_client(replacement.token)
     uploader._stream_completed_log(sender_context, "error_log.txt", replacement.name, "completed-job")
     assert received == [(replacement.name, "completed-job")]
+
+
+@pytest.fixture
+def parent_logs(surviving_job, tmp_path):
+    from nvflare.apis.event_type import EventType
+    from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
+    from nvflare.apis.streaming import StreamContextKey
+    from nvflare.app_common.logging.constants import LIVE_LOG_TOPIC, Channels
+    from nvflare.app_common.logging.job_log_receiver import JobLogReceiver
+    from nvflare.app_common.streamers.log_streamer import KEY_DATA, KEY_DATA_SIZE, KEY_EOF, KEY_FILE_NAME
+    from nvflare.fuel.f3.cellnet.cell import Adapter
+    from nvflare.fuel.f3.cellnet.utils import encode_payload
+    from nvflare.fuel.f3.streaming.byte_receiver import RxTask
+    from nvflare.private.aux_runner import AuxRunner
+    from nvflare.private.fed.server.server_engine import ServerEngine
+    from nvflare.private.stream_runner import HeaderKey, ObjectStreamer
+
+    server, original, replacement, message = surviving_job
+    engine = object.__new__(ServerEngine)
+    engine.server = server
+    engine.client_manager = server.client_manager
+    engine.lock = server.engine.lock
+    engine.run_processes = server.engine.run_processes
+    server.engine = engine
+
+    def new_context():
+        ctx = FLContext()
+        ctx.set_prop(ReservedKey.ENGINE, engine, private=True, sticky=False)
+        return ctx
+
+    aux_runner = AuxRunner(engine)
+    streamer = ObjectStreamer(aux_runner)
+    engine.run_manager = SimpleNamespace(
+        aux_runner=aux_runner,
+        object_streamer=streamer,
+        new_context=new_context,
+        get_component=lambda _: None,
+        get_workspace=lambda: None,
+        fire_event=MagicMock(),
+    )
+
+    cell = MagicMock()
+    cell.decode_pass_through_channels = set()
+    cell.decode_pass_through_topics = set()
+    cell.get_fobs_context.return_value = {}
+    received = []
+
+    def dispatch(request):
+        received.append(engine._handle_aux_message(request))
+
+    adapter = Adapter(dispatch, SimpleNamespace(fqcn="server"), cell)
+
+    def send(job_id, tx_id, seq, *, data=b"", eof=False, topic=TOPIC_STREAM_REQUEST, omit_channel=False, parent=False):
+        sender = replacement if parent else original
+        origin = sender.get_fqcn() if parent else f"{sender.get_fqcn()}.{job_id}"
+        request = message(origin=origin, token=sender.token, peer=origin.split(".")[0])
+        request.set_header(StreamHeaderKey.TOPIC, topic)
+        payload = Shareable()
+        payload.set_peer_props({ReservedKey.IDENTITY_NAME: sender.name, ReservedKey.RUN_NUM: job_id})
+        payload.set_header(HeaderKey.TX_ID, tx_id)
+        payload.set_header(HeaderKey.SEQ, seq)
+        if not omit_channel:
+            payload.set_header(HeaderKey.CHANNEL, Channels.LOG_STREAMING_CHANNEL)
+        payload.set_header(HeaderKey.TOPIC, LIVE_LOG_TOPIC)
+        if seq == 0:
+            payload.set_header(HeaderKey.CTX, {KEY_FILE_NAME: WorkspaceConstants.LOG_FILE_NAME})
+        payload[KEY_DATA] = data
+        payload[KEY_DATA_SIZE] = len(data)
+        payload[KEY_EOF] = eof
+        request.payload = payload
+        assert server._validate_auth_headers(request) is None
+
+        # Use the same receive-side metadata and payload adaptation as CellNet,
+        # with the socket and asynchronous byte transfer controlled by the fixture.
+        encode_payload(request, StreamHeaderKey.PAYLOAD_ENCODING)
+        task = RxTask(17, "server", cell)
+        task._handle_new_stream(request)
+        task.stream_future.set_result(request.payload)
+        adapter.call(task.stream_future)
+        reply = received.pop()
+        assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+        return reply.payload.get_return_code()
+
+    receiver = JobLogReceiver(dest_dir=str(tmp_path), idle_timeout=0)
+    try:
+        receiver._register(EventType.START_RUN, engine.new_context())
+        yield server, original, replacement, streamer, send
+    finally:
+        for info in list(streamer.tx_table.values()):
+            info.stream_ctx[StreamContextKey.END_STREAM](ReturnCode.TASK_ABORTED, info.consumer._fl_ctx)
+        streamer.shutdown()
+
+
+@pytest.mark.parametrize("frame", ["abort", "eof", "restart", "malformed"])
+def test_surviving_job_cannot_close_another_job_log(parent_logs, tmp_path, frame):
+    from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
+    from nvflare.private.stream_runner import TOPIC_STREAM_ABORT
+
+    server, original, _, streamer, send = parent_logs
+    server.engine.run_processes["job-b"] = {RunProcessKey.PARTICIPANTS: {original.token: original}}
+    tx_id = "job-b-stream"
+    path = tmp_path / "job-b" / original.name / WorkspaceConstants.LOG_FILE_NAME
+
+    assert send("job-b", tx_id, 0, data=b"first\n") == ReturnCode.OK
+    info = streamer.tx_table[tx_id]
+    assert path.read_bytes() == b"first\n"
+    if frame == "abort":
+        code = send("job-a", tx_id, 1, topic=TOPIC_STREAM_ABORT)
+    elif frame == "eof":
+        code = send("job-a", tx_id, 1, eof=True)
+    elif frame == "restart":
+        code = send("job-a", tx_id, 0)
+    else:
+        code = send("job-a", tx_id, 1, omit_channel=True)
+    assert code == (ReturnCode.BAD_REQUEST_DATA if frame == "malformed" else F3ReturnCode.UNAUTHENTICATED)
+    assert streamer.tx_table[tx_id] is info
+    assert send("job-b", tx_id, 1, data=b"second\n", eof=True) == ReturnCode.OK
+    assert tx_id not in streamer.tx_table
+    assert path.read_bytes() == b"first\nsecond\n"
+
+
+@pytest.mark.parametrize(
+    ("saved_policy", "active_policy", "expected"),
+    [(False, None, False), (True, None, True), (None, None, True), (True, False, False)],
+)
+def test_surviving_job_log_stream_respects_site_policy(parent_logs, tmp_path, saved_policy, active_policy, expected):
+    from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
+    from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
+
+    server, original, replacement, streamer, send = parent_logs
+    if saved_policy is not None:
+        original.set_site_config({ALLOW_LOG_STREAMING_VAR: saved_policy})
+    if active_policy is None:
+        server.client_manager.remove_client(replacement.token)
+    else:
+        replacement.set_site_config({ALLOW_LOG_STREAMING_VAR: active_policy})
+
+    assert send("job-a", "policy-stream", 0, data=b"job log\n", eof=True) == ReturnCode.OK
+    assert not streamer.tx_table
+    path = tmp_path / "job-a" / original.name / WorkspaceConstants.LOG_FILE_NAME
+    if expected:
+        assert path.read_bytes() == b"job log\n"
+    else:
+        assert not path.exists()
+
+
+def test_parent_job_log_can_replace_live_job_stream(parent_logs, tmp_path):
+    from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
+
+    _, original, _, streamer, send = parent_logs
+    assert send("job-a", "running-stream", 0, data=b"partial\n") == ReturnCode.OK
+    assert "running-stream" in streamer.tx_table
+
+    assert send("job-a", "parent-stream", 0, data=b"full log\n", eof=True, parent=True) == ReturnCode.OK
+    assert not streamer.tx_table
+    path = tmp_path / "job-a" / original.name / WorkspaceConstants.LOG_FILE_NAME
+    assert path.read_bytes() == b"full log\n"

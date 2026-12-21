@@ -136,6 +136,7 @@ class StreamFuture:
         self.receiving_endpoint = None
         self.receiving_connection = None
         self.receiving_admin_grant = None
+        self.receiving_job_log_streaming_allowed = None
         self.reply_target_peer = None
         self.waiter = threading.Event()
         self.lock = threading.Lock()

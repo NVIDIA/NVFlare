@@ -229,22 +229,11 @@ class JobLogReceiver(Widget):
         return client, job_id
 
     def _is_site_allowed_to_stream(self, client_name: str, fl_ctx: FLContext) -> bool:
-        """Look up the registered Client and check its site_config (forwarded
-        from the client's resources.json during registration).
-
-        Default-allow: only an explicit ``allow_log_streaming=False`` in the
-        site_config disables streaming. Missing fields, unknown clients, and
-        unavailable engine all resolve to allowed.
-        """
-        engine = fl_ctx.get_engine()
-        if engine is None:
-            return True
-        getter = getattr(engine, "get_client_from_name", None)
-        if getter is None:
-            return True
-        client = getter(client_name)
+        """Prefer the active site's policy, then the authenticated job snapshot."""
+        getter = getattr(fl_ctx.get_engine(), "get_client_from_name", None)
+        client = getter(client_name) if callable(getter) else None
         if client is None:
-            return True
+            return fl_ctx.get_prop(InternalFLContextKey.JOB_LOG_STREAMING_ALLOWED, True)
         site_config = client.get_site_config() or {}
         return bool(site_config.get(ALLOW_LOG_STREAMING_VAR, True))
 

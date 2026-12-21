@@ -45,6 +45,7 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_exception import NotAuthenticated
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.workspace import Workspace
+from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
 from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.core_cell import Message
@@ -598,14 +599,17 @@ class FederatedServer(BaseServer):
         recovery_heartbeat = False
         registered_relay = False
         pending_shutdown_reply = False
+        job_client = None
 
         def resolve_origin(name, token):
-            nonlocal recovery_heartbeat, registered_relay, pending_shutdown_reply
+            nonlocal recovery_heartbeat, registered_relay, pending_shutdown_reply, job_client
             result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
             if not result:
-                result = self._resolve_job_client_fqcn_for_auth(name, token, origin)
-                if result and not self._job_token_allows_message(message, result):
-                    return MISSING_CLIENT_FQCN
+                job_client = self._get_job_client_for_auth(name, token, origin)
+                if job_client is not None:
+                    if not self._job_token_allows_message(message, origin):
+                        return MISSING_CLIENT_FQCN
+                    result = origin
             if result and admin_origin and not admin_token:
                 registry = getattr(self, "_non_regular_auth_clients", None)
                 registered_relay = registry is not None and registry.resolve(name, token, peer=peer) == result
@@ -644,6 +648,12 @@ class FederatedServer(BaseServer):
         )
         if reply:
             return reply
+
+        if job_client is not None and is_local and application_channel == CellChannel.AUX_COMMUNICATION:
+            site_config = job_client.get_site_config() or {}
+            message.set_prop(
+                MessagePropKey.JOB_LOG_STREAMING_ALLOWED, bool(site_config.get(ALLOW_LOG_STREAMING_VAR, True))
+            )
 
         registered_client = self.client_manager.clients.get(token) if admin_origin and isinstance(token, str) else None
         non_admin_origin = (
@@ -714,24 +724,24 @@ class FederatedServer(BaseServer):
             return f"{FQCN.ROOT_SERVER}.{token}"
         return MISSING_CLIENT_FQCN
 
-    def _resolve_job_client_fqcn_for_auth(self, client_name: str, token: str, origin: str):
-        """Bind a surviving CJ's token to its original, still-tracked job only."""
+    def _get_job_client_for_auth(self, client_name: str, token: str, origin: str):
+        """Find the server-owned participant for the exact surviving job origin."""
         if not isinstance(origin, str) or FQCN.SEPARATOR not in origin:
-            return MISSING_CLIENT_FQCN
+            return None
         engine = getattr(self, "engine", None)
         if engine is None:
-            return MISSING_CLIENT_FQCN
+            return None
         job_id = origin.rsplit(FQCN.SEPARATOR, 1)[-1]
         with engine.lock:
             info = engine.run_processes.get(job_id)
             participants = info.get(RunProcessKey.PARTICIPANTS, {}) if info else {}
             client = participants.get(token)
             if not client or client.name != client_name or not client.get_fqcn():
-                return MISSING_CLIENT_FQCN
+                return None
             job_fqcn = f"{client.get_fqcn()}.{job_id}"
             if origin != job_fqcn or self.client_manager.is_client_disabled(client_name):
-                return MISSING_CLIENT_FQCN
-            return job_fqcn
+                return None
+            return client
 
     def _job_token_allows_message(self, message: Message, job_origin: str) -> bool:
         """Keep superseded credentials within one job and its parent recovery/log paths."""
@@ -823,8 +833,7 @@ class FederatedServer(BaseServer):
                 if (not client_fqcn or origin != f"{client_fqcn}.{job_id}") and (
                     not isinstance(origin, str)
                     or not origin.endswith(f".{job_id}")
-                    or origin
-                    != self._resolve_job_client_fqcn_for_auth(
+                    or not self._get_job_client_for_auth(
                         request.get_header(CellMessageHeaderKeys.CLIENT_NAME),
                         request.get_header(CellMessageHeaderKeys.TOKEN),
                         origin,
