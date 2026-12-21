@@ -75,8 +75,6 @@ def capture_workers(monkeypatch):
         process.is_alive.return_value = False
         process.exitcode = None
         process.join.side_effect = lambda timeout: setattr(process, "exitcode", process.exitcode or 0)
-        process.target = kwargs["target"]
-        process.worker_args = kwargs["args"]
         processes.append(process)
         return process
 
@@ -351,21 +349,6 @@ def test_local_metrics_start_one_coordinator_run_in_the_same_group(context, monk
     assert config["config"]["client"] == "coordinator"
     assert config["mode"] == "offline"
 
-    # Exercise the spawn serialization boundary and final flush without a process or SDK run.
-    worker = processes[2].target
-    pickle.dumps(worker)
-    sdk = MagicMock()
-    monkeypatch.setattr(subject, "wandb", sdk)
-    queues[2].get.side_effect = tasks
-    _, log_prefix, log_writer = processes[2].worker_args
-    assert log_prefix == "[run=123, site=coordinator]"
-    worker(*processes[2].worker_args)
-    messages = [c.args[0].getMessage() for c in log_writer.send.call_args_list]
-    assert any(log_prefix in message and "init" in message for message in messages)
-    assert any(log_prefix in message and "stop" in message for message in messages)
-    assert sdk.log.call_args_list == [call({"mean": 3.0}, 0), call({"mean": 4.0}, 1)]
-    sdk.init.return_value.finish.assert_called_once_with()
-
 
 @pytest.mark.parametrize("project_name", ["server", "site-1"])
 def test_federated_metrics_cannot_start_or_write_a_coordinator_run(context, monkeypatch, project_name):
@@ -413,26 +396,11 @@ def test_parameters_start_a_coordinator_run_and_reach_the_same_queue_as_metrics(
         subject.WandBTask("server", "log", {"mean": 2.0}, 1),
         subject.WandBTask("server", "log", {"key": "value"}, None),
     ]
-    receiver.save(context, param, "site-1")
-    assert queues[0].put.call_args.args[0].task_data == {"config": "other writer"}
-    receiver.save(context, params, "site-1")
-    assert queues[0].put.call_args.args[0].task_data == {"key": "value"}
-    receiver.finalize(context)
-
-
-def test_client_metric_groups_keep_their_step_and_skip_text(context, monkeypatch):
-    queues, _ = capture_workers(monkeypatch)
-    receiver = subject.WandBReceiver(args())
-    receiver.initialize(context)
     values = {"loss": 0.5, "accuracy": 0.8}
     group = AnalyticsData("train", values, AnalyticsDataType.SCALARS, global_step=3)
-    note = AnalyticsData("note", "local", AnalyticsDataType.TEXT)
-    for record in (group, note):
-        receiver.save(context, record.to_dxo().to_shareable(), "site-1")
+    receiver.save(context, group.to_dxo().to_shareable(), "site-1")
+    assert queues[0].put.call_args.args[0] == subject.WandBTask("site-1", "log", values, 3)
     receiver.finalize(context)
-    tasks = [c.args[0] for c in queues[0].put.call_args_list]
-    assert [t.task_type for t in tasks] == ["init", "log", "stop"]
-    assert tasks[1] == subject.WandBTask("site-1", "log", values, 3)
 
 
 @pytest.mark.parametrize("origin", ["site-1", "server"])

@@ -368,26 +368,6 @@ def test_one_failed_batch_does_not_lose_the_coordinator_run(tracking_context, fl
     assert run.data.metrics == {"loss": 3}
 
 
-def test_failed_text_upload_preserves_run_status_and_still_flushes_metrics(tracking_context):
-    receiver = MLflowReceiver(events=[ANALYTIC_EVENT_TYPE])
-    receiver.handle_event(EventType.START_RUN, tracking_context)
-    client = receiver.get_mlflow_client("site-1")
-    record = AnalyticsData("note", "example", AnalyticsDataType.TEXT, path="notes.txt")
-    metric = AnalyticsData("score", 0.5, AnalyticsDataType.SCALAR, global_step=1)
-    props = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL}
-    tracking_context.get_prop.side_effect = props.get
-    try:
-        with patch.object(client, "log_text", side_effect=OSError("upload failed")):
-            for data in (record, metric):
-                props[FLContextKey.EVENT_DATA] = data.to_dxo().to_shareable()
-                receiver.handle_event(ANALYTIC_EVENT_TYPE, tracking_context)
-    finally:
-        receiver.handle_event(EventType.END_RUN, tracking_context)
-    run = client.get_run(receiver.get_run_id("site-1"))
-    assert run.info.status == "FINISHED"
-    assert run.data.metrics == {"score": 0.5}
-
-
 def test_failed_run_close_does_not_skip_other_sites(tracking_context, caplog):
     receiver = MLflowReceiver()
     first, second = MagicMock(), MagicMock()

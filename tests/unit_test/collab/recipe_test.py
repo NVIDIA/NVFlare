@@ -73,25 +73,6 @@ def test_recipe_rejects_empty_job_name(job_name):
         CollabRecipe(job_name=job_name)
 
 
-@pytest.mark.parametrize("per_site", [False, True])
-def test_client_defaults_update_prepared_executors_without_overwriting_site_values(per_site):
-    module = _make_module("late_defaults_module")
-    recipe = CollabRecipe(job_name="late_defaults", server=module, client=module)
-    if per_site:
-        recipe.set_per_site_config({"site-1": {"interval": 3}, "site-2": {"other": 1}})
-    recipe.set_client_prop("interval", 7)
-    recipe.add_client_config({"format_version": 2})
-    recipe.set_client_prop("interval", 0)
-    recipe.set_client_prop("enabled", True)
-    job = recipe.finalize()
-
-    expected = {"site-1": 3, "site-2": 0} if per_site else {"@ALL": 0}
-    for site, interval in expected.items():
-        props = job._deploy_map[site].app_config.executors[0].executor.props
-        assert props["enabled"] is True
-        assert props["interval"] == interval
-
-
 def test_recipe_uses_caller_module_for_missing_server_and_client():
     explicit_module = _make_module("explicit_recipe_module")
 
@@ -239,14 +220,11 @@ class _TrackingApp:
         pass
 
 
-@pytest.mark.parametrize("tracking_first", [False, True])
 @pytest.mark.parametrize(
     "tracker,receiver",
     [("tensorboard", "TBAnalyticsReceiver"), ("mlflow", "MLflowReceiver"), ("wandb", "WandBReceiver")],
 )
-def test_tracking_export_preserves_properties_and_places_each_component_once(
-    tracker, receiver, tracking_first, tmp_path
-):
+def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tracker, receiver, tmp_path):
     spec = find_spec(tracker)
     if spec is None or spec.origin is None:
         pytest.skip(f"{tracker} not installed")
@@ -255,14 +233,13 @@ def test_tracking_export_preserves_properties_and_places_each_component_once(
         "wandb": {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}},
     }.get(tracker)
     recipe = CollabRecipe("tracking", server=_TrackingApp(), client=_TrackingApp())
+    add_experiment_tracking(recipe, tracker, config)
+    # Server tracking must not freeze client settings or duplicate an existing route.
     recipe.set_per_site_config({"site-1": {"rate": 0.1}, "site-2": {}})
-    if not tracking_first:
-        recipe.set_client_prop("rate", 0.2)
-    for clients in (["site-1"], None):
-        add_experiment_tracking(recipe, tracker, config, clients=clients, client_metrics="client")
-        add_experiment_tracking(recipe, tracker, config, clients=clients, client_metrics="server")
-    if tracking_first:
-        recipe.set_client_prop("rate", 0.2)
+    recipe.set_client_prop("rate", 0.2)
+    recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
+    repeated = {"tb_folder": "tb_events"} if tracker == "tensorboard" else config
+    add_experiment_tracking(recipe, tracker, {**repeated, "events": None})
     recipe.export(str(tmp_path))
 
     root = tmp_path / "tracking"
@@ -278,37 +255,44 @@ def test_tracking_export_preserves_properties_and_places_each_component_once(
         client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
         assert client["executors"][0]["executor"]["args"]["props"] == {"rate": rate}
         components = [c["path"].split(".")[-1] for c in client["components"]]
-        assert components.count(receiver) == components.count("ConvertToFedEvent") == 1
-        route = client["components"][components.index("ConvertToFedEvent")]["args"]
-        assert route["events_to_convert"] == [ANALYTIC_EVENT_TYPE]
-        assert client["components"][components.index(receiver)]["args"]["events"] == [ANALYTIC_EVENT_TYPE]
+        assert receiver not in components
+        assert components.count("ConvertToFedEvent") == 1
+        route = client["components"][components.index("ConvertToFedEvent")]
+        assert route["args"]["events_to_convert"] == [ANALYTIC_EVENT_TYPE]
+        if site == "site-1":
+            assert route["id"] == "existing"
+
+
+def test_unconfigured_collab_does_not_forward_analytics():
+    recipe = CollabRecipe("plain", server=_TrackingApp(), client=_TrackingApp())
+    client = recipe.finalize()._deploy_map["@ALL"]
+    assert not any(isinstance(c, ConvertToFedEvent) for c in client.app_config.components.values())
 
 
 @pytest.mark.skipif(find_spec("tensorboard") is None, reason="TensorBoard not installed")
-@pytest.mark.parametrize("client_metrics", ["client", "server"])
-@pytest.mark.parametrize("existing_route", [False, True])
-def test_tracking_export_forwards_only_when_requested_and_preserves_routes(client_metrics, existing_route, tmp_path):
+def test_rejected_client_selection_does_not_activate_server_tracking():
+    recipe = CollabRecipe("rejected", server=_TrackingApp(), client=_TrackingApp())
+    recipe.set_per_site_config({"site-1": {}})
+    with pytest.raises(ValueError, match="unknown client site"):
+        add_experiment_tracking(recipe, "tensorboard", client_side=True, clients=["unknown"])
+    apps = recipe.finalize()._deploy_map
+    assert "receiver" not in apps["server"].app_config.components
+    assert not any(isinstance(c, ConvertToFedEvent) for c in apps["site-1"].app_config.components.values())
+
+
+@pytest.mark.skipif(find_spec("tensorboard") is None, reason="TensorBoard not installed")
+@pytest.mark.parametrize("server_side", [False, True])
+def test_client_selection_only_controls_client_receivers(server_side):
     recipe = CollabRecipe("placement", server=_TrackingApp(), client=_TrackingApp())
     recipe.set_per_site_config({"site-1": {}, "site-2": {}})
-    if existing_route:
-        recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
-    add_experiment_tracking(recipe, "tensorboard", client_metrics=client_metrics, clients=["site-1"])
-    recipe.export(str(tmp_path))
-
-    root = tmp_path / "placement"
-    server = json.loads((root / "app_server/config/config_fed_server.json").read_text())
-    receivers = [c for c in server["components"] if c["path"].endswith(".TBAnalyticsReceiver")]
-    assert len(receivers) == int(client_metrics == "server")
-
+    add_experiment_tracking(recipe, "tensorboard", None, True, server_side, ["site-1"])
+    apps = recipe.finalize()._deploy_map
+    assert ("receiver" in apps["server"].app_config.components) == server_side
     for site in ("site-1", "site-2"):
-        client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
-        receivers = [c for c in client["components"] if c["path"].endswith(".TBAnalyticsReceiver")]
-        routes = [c for c in client["components"] if c["path"].endswith(".ConvertToFedEvent")]
-        assert len(receivers) == int(site == "site-1" and client_metrics == "client")
-        assert len(routes) == int(site == "site-1" and (existing_route or client_metrics == "server"))
-        if routes:
-            assert routes[0]["id"] == ("existing" if existing_route else "event_to_fed")
-            assert routes[0]["args"]["events_to_convert"] == [ANALYTIC_EVENT_TYPE]
+        components = apps[site].app_config.components
+        assert ("client_receiver" in components) == (site == "site-1")
+        assert any(isinstance(c, ConvertToFedEvent) for c in components.values()) == server_side
+    assert apps["site-1"].app_config.components["client_receiver"].events == [ANALYTIC_EVENT_TYPE]
 
 
 @pytest.mark.parametrize("tracker", ["mlflow", "wandb"])
@@ -324,6 +308,8 @@ def test_explicit_legacy_events_do_not_opt_in_to_server_capture(tracker):
     receiver = recipe._job._deploy_map["server"].app_config.components["receiver"]
     assert receiver.events == config["events"]
     assert receiver.track_server is False
+    client = recipe.finalize()._deploy_map["@ALL"]
+    assert not any(isinstance(c, ConvertToFedEvent) for c in client.app_config.components.values())
 
 
 def test_exported_module_package_imports_in_clean_process(tmp_path, monkeypatch):

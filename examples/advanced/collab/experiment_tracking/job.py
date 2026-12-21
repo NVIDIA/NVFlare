@@ -30,17 +30,10 @@ def main():
         default="tensorboard",
         help="Use TensorBoard (default), local MLflow or offline W&B.",
     )
-    parser.add_argument(
-        "--client-metrics",
-        choices=["client", "server"],
-        default="server",
-        help="Run a receiver at each client, or forward client analytics to the server receiver "
-        "alongside coordinator records (default). Either receiver can use a remote tracking service.",
-    )
     args = parser.parse_args()
 
     recipe = CollabRecipe(
-        job_name=f"collab_{args.tracker}_{args.client_metrics}",
+        job_name=f"collab_{args.tracker}",
         client=Trainer(),
         server=Coordinator(),
         min_clients=2,
@@ -56,28 +49,20 @@ def main():
             "wandb_args": {"project": "collab-tracking", "name": recipe.name, "job_type": "train"},
         }
 
-    add_experiment_tracking(recipe, args.tracker, tracking_config=config, client_metrics=args.client_metrics)
+    add_experiment_tracking(recipe, args.tracker, tracking_config=config)
     run = recipe.execute(SimEnv(clients=recipe.configured_sites()))
     result = run.get_result()
     if not result:
         raise RuntimeError(f"Simulation ended with status {run.get_status()}")
 
-    sites = ["server", *recipe.configured_sites()]
-    if args.tracker == "wandb":
-        # Each simulator site runs in its own working directory by default.
-        output = Path(os.environ.get("WANDB_DIR") or ".")
-        folders = {Path(result) / site / output / "wandb" for site in sites}
-        for folder in sorted(folders):
-            if folder.is_dir():
-                print(f"W&B files in {folder}")
-        return
-
-    for site in sites:
-        folder = Path(result) / site / "simulate_job"
-        if args.tracker == "tensorboard" and (folder / "tb_events").is_dir():
-            print(f"tensorboard --logdir='{folder / 'tb_events'}'")
-        if args.tracker == "mlflow" and (folder / "mlflow.db").is_file():
-            print(f"mlflow ui --backend-store-uri 'sqlite:///{folder / 'mlflow.db'}'")
+    server = Path(result) / "server"
+    if args.tracker == "tensorboard":
+        print(f"tensorboard --logdir='{server / 'simulate_job/tb_events'}'")
+    elif args.tracker == "mlflow":
+        print(f"mlflow ui --backend-store-uri 'sqlite:///{server / 'simulate_job/mlflow.db'}'")
+    else:
+        folder = server / os.environ.get("WANDB_DIR", ".") / "wandb"
+        print(f"W&B offline runs in {folder}")
 
 
 if __name__ == "__main__":

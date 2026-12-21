@@ -27,7 +27,7 @@ from nvflare.fuel.utils.secret_utils import (
     warn_on_unsupported_secret_refs,
     warn_on_unsupported_secret_refs_outside_keys,
 )
-from nvflare.job_config.api import FedJob, validate_target_name
+from nvflare.job_config.api import FedJob
 from nvflare.job_config.defs import FilterType, JobTargetType
 from nvflare.recipe import _args, _run_summary
 
@@ -166,7 +166,6 @@ class Recipe(ABC):
     )
 
     _SUPPORTED_PER_SITE_SECRET_REF_KEYS = None
-    _track_server_analytics = False
 
     def __init__(self, job: FedJob):
         """This is base class of a recipe. Recipes are implemented by jobs.
@@ -336,6 +335,10 @@ class Recipe(ABC):
         with self._job.temporary_exec_params(server_exec_params, client_exec_params):
             yield
 
+    def _add_server_tracking(self, tracking_type: str, receiver_class: type, config: dict) -> None:
+        """Install the server receiver. Recipes can also configure how analytics reach it."""
+        self._job.to_server(receiver_class(**config), "receiver")
+
     def _add_to_client_apps(self, obj, clients: Optional[List[str]] = None, **kwargs):
         """Add an object to client apps, preserving existing per-site structure.
 
@@ -353,14 +356,6 @@ class Recipe(ABC):
                 per-site client apps exist (that would deploy a bare, executor-less app
                 to that site).
         """
-        for target in self._client_app_targets(clients):
-            if target == ALL_SITES:
-                self._job.to_clients(obj, **kwargs)
-            else:
-                self._job.to(obj, target, **kwargs)
-
-    def _client_app_targets(self, clients: Optional[List[str]]) -> List[str]:
-        """Resolve client placement once for components that share the same selector."""
         # Validate the selector before materializing topology so an invalid call
         # does not close the set_per_site_config() configuration window.
         if clients is not None:
@@ -371,7 +366,6 @@ class Recipe(ABC):
             for client in clients:
                 if not isinstance(client, str) or client in (ALL_SITES, SERVER_SITE_NAME):
                     raise ValueError(f"invalid client name {client!r}: client names must name specific client sites")
-                validate_target_name(client)
 
         self._ensure_client_apps_prepared()
 
@@ -385,7 +379,11 @@ class Recipe(ABC):
             and JobTargetType.get_target_type(target) == JobTargetType.CLIENT
         ]
         if clients is None:
-            return existing_client_sites or [ALL_SITES]
+            if existing_client_sites:
+                for site in existing_client_sites:
+                    self._job.to(obj, site, **kwargs)
+            else:
+                self._job.to_clients(obj, **kwargs)
         else:
             if ALL_SITES in deploy_map:
                 # The generated job has one client app deployed to all clients. Exporting
@@ -407,7 +405,8 @@ class Recipe(ABC):
                         f"unknown client site(s) {unknown}: this recipe has per-site client apps "
                         f"only for {sorted(existing_client_sites)}"
                     )
-            return clients
+            for client in clients:
+                self._job.to(obj, client, **kwargs)
 
     def finalize(self):
         """Called to finalize the setup of the recipe.
