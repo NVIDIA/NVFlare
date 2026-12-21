@@ -14,6 +14,7 @@
 
 from collections import OrderedDict
 
+import numpy as np
 import torch
 
 from nvflare.apis.dxo import MetaKey
@@ -25,6 +26,19 @@ from nvflare.app_common.abstract.model import (
 )
 from nvflare.app_common.app_constant import ModelFormat
 from nvflare.app_opt.pt.utils import inspect_model_params
+
+
+def _checkpoint_metadata(meta: dict) -> dict:
+    # Cyclic retains the last client's metrics. PyTorch's weights-only loader rejects
+    # NumPy scalars, so convert them in the checkpoint without mutating the live reply.
+    def native_scalar(value):
+        return value.item() if isinstance(value, np.generic) else value
+
+    result = {key: native_scalar(value) for key, value in meta.items()}
+    metrics = meta.get(MetaKey.INITIAL_METRICS)
+    if isinstance(metrics, dict):
+        result[MetaKey.INITIAL_METRICS] = {key: native_scalar(value) for key, value in metrics.items()}
+    return result
 
 
 class PTModelPersistenceFormatManager(object):
@@ -119,7 +133,7 @@ class PTModelPersistenceFormatManager(object):
         persistence_dict = OrderedDict()
         persistence_dict[self.PERSISTENCE_KEY_MODEL] = weights_dict
         if self.meta:
-            persistence_dict[self.PERSISTENCE_KEY_META_PROPS] = self.meta
+            persistence_dict[self.PERSISTENCE_KEY_META_PROPS] = _checkpoint_metadata(self.meta)
         if self.train_conf:
             persistence_dict[self.PERSISTENCE_KEY_TRAIN_CONF] = self.train_conf
         if self.other_props:

@@ -614,14 +614,18 @@ class TestCrossSiteEvalIdempotency:
 class TestFinalGlobalEvaluation:
     @pytest.mark.parametrize("kind", ["scaffold", "cyclic", "cyclic_wrapped"])
     def test_uses_training_locator_for_persisted_pytorch_model(self, tmp_path, kind, isolated_fobs):
+        import numpy as np
         import torch
 
         from nvflare.apis.event_type import EventType
         from nvflare.apis.fl_constant import FLContextKey, ReservedKey
         from nvflare.apis.fl_context import FLContext
+        from nvflare.app_common.abstract.fl_model import FLModel, MetaKey
+        from nvflare.app_common.utils.fl_model_utils import FLModelUtils
         from nvflare.app_opt.pt.job_config.model import PTModel
         from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
         from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
+        from nvflare.fuel.utils import fobs
         from nvflare.recipe import add_final_global_evaluation
 
         script = tmp_path / "client.py"
@@ -647,11 +651,22 @@ class TestFinalGlobalEvaluation:
         locator.handle_event(EventType.START_RUN, ctx)
         final = persistor.load(ctx)
         final["weights"]["weight"].fill(7.0)
+        if kind.startswith("cyclic"):
+            metrics = {"accuracy": np.float32(0.5), "loss": np.float64(0.25)}
+            reply = FLModelUtils.to_shareable(
+                FLModel(params=final["weights"], metrics=metrics, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: np.int64(3)})
+            )
+            final = app.components["shareable_generator"].shareable_to_learnable(fobs.loads(fobs.dumps(reply)), ctx)
         persistor.save(final, ctx)
         torch.save({"weight": torch.ones(1, 1)}, tmp_path / persistor.best_global_model_file_name)
         names = locator.get_model_names(ctx)
         assert persistor.global_model_file_name in names
-        assert locator.locate_model(persistor.global_model_file_name, ctx).data["weight"].item() == 7.0
+        checkpoint = locator.locate_model(persistor.global_model_file_name, ctx)
+        assert checkpoint.data["weight"].item() == 7.0
+        if kind.startswith("cyclic"):
+            assert checkpoint.meta[MetaKey.INITIAL_METRICS] == {"accuracy": 0.5, "loss": 0.25}
+            assert checkpoint.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] == 3
+            assert isinstance(final["meta"][MetaKey.INITIAL_METRICS]["accuracy"], np.float32)
         assert locator.locate_model(persistor.best_global_model_file_name, ctx).data["weight"].item() == 1.0
 
     def test_rejects_incompatible_disk_persistor(self):
