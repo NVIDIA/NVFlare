@@ -48,6 +48,17 @@ from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
 
 
+def _is_png_profile_error(exc: IndexError) -> bool:
+    # Pillow reads past a truncated iCCP chunk if its compression byte is missing.
+    # Identify the failing parser without matching exception text or rereading the image.
+    from PIL import PngImagePlugin
+
+    origin = exc.__traceback__
+    while origin.tb_next is not None:
+        origin = origin.tb_next
+    return origin.tb_frame.f_code is PngImagePlugin.PngStream.chunk_iCCP.__code__
+
+
 class ImageIntensityStatistics(Statistics):
     def __init__(self, data_root_dir: str, dataset_name: str = "data"):
         """Local pixel-intensity statistics generator for image folders.
@@ -127,6 +138,10 @@ class ImageIntensityStatistics(Statistics):
                 ):
                     raise OSError("Invalid TIFF strip or tile offset")
                 image.load()
+        except IndexError as exc:
+            if not _is_png_profile_error(exc):
+                raise
+            raise OSError("Invalid PNG color profile") from exc
         except (Image.DecompressionBombError, ValueError, SyntaxError) as exc:
             # Count images rejected by Pillow's size limit or malformed chunk checks as unreadable.
             raise OSError("Invalid image data") from exc

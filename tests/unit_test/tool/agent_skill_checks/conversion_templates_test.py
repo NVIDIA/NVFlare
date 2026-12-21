@@ -190,7 +190,8 @@ def _write_single_tile_tiff(path, tile):
 
 
 @pytest.mark.parametrize(
-    "corruption", ["invalid-signature", "short-ihdr", "oversized", "rational-strip-offset", "rational-tile-offset"]
+    "corruption",
+    ["invalid-signature", "short-ihdr", "truncated-iccp", "oversized", "rational-strip-offset", "rational-tile-offset"],
 )
 def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(tmp_path, monkeypatch, corruption):
     image = pytest.importorskip("PIL.Image")
@@ -216,6 +217,16 @@ def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(
         # Pillow raises ValueError if the PNG header declares fewer than 13 bytes.
         corrupt = bytearray(data)
         corrupt[11] = 12
+    elif corruption == "truncated-iccp":
+        from io import BytesIO
+
+        from PIL import PngImagePlugin
+
+        # Omit the compression byte after the profile name. Place the chunk after IDAT so load() parses it.
+        chunk = BytesIO()
+        PngImagePlugin.putchunk(chunk, b"iCCP", b"profile\x00")
+        assert data[-8:-4] == b"IEND"
+        corrupt = data[:-12] + chunk.getvalue() + data[-12:]
     elif corruption == "oversized":
         # Trigger Pillow's hard limit (> twice MAX_IMAGE_PIXELS) with a tiny, valid PNG.
         monkeypatch.setattr(image, "MAX_IMAGE_PIXELS", side * side)
@@ -249,19 +260,20 @@ def test_fedstats_corrupt_images_are_counted_once_without_logging_patient_paths(
     assert "patient" not in messages[0] and str(site.resolve()) not in messages[0]
 
 
-def test_fedstats_image_valid_tiff_propagates_unexpected_decoder_type_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("suffix", "error"), [(".tiff", TypeError), (".png", IndexError)])
+def test_fedstats_image_valid_file_propagates_unexpected_decoder_error(tmp_path, monkeypatch, suffix, error):
     image = pytest.importorskip("PIL.Image")
-    from PIL import TiffImagePlugin
 
     module = _load_module(SKILLS_ROOT / "nvflare-fed-stats" / "assets" / "image_stats_client.py")
-    path = tmp_path / "valid.tiff"
+    path = tmp_path / f"valid{suffix}"
     image.new("I;16", (2, 2), color=90).save(path)
 
     def broken_decode(self):
-        raise TypeError("decoder bug")
+        raise error("decoder bug")
 
-    monkeypatch.setattr(TiffImagePlugin.TiffImageFile, "load", broken_decode)
-    with pytest.raises(TypeError, match="decoder bug"):
+    with image.open(path) as valid:
+        monkeypatch.setattr(type(valid), "load", broken_decode)
+    with pytest.raises(error, match="decoder bug"):
         module.ImageIntensityStatistics._load_image(path)
 
 
