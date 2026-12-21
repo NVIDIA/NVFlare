@@ -484,6 +484,8 @@ def validate_report_destinations(
             runner_export = runner.external_progress(root, plot)
             if runner_export:
                 receipts.extend(runner_export.receipts)
+    # Unrecognized summaries are rejected separately. A legacy summary must list this exact plot as available.
+    allow_plot_fallback = not is_summary or (same_plot and artifacts.get("progress_plot_available") is True)
     copied_digest = artifacts.get("preserved_plot_sha256") if same_plot else None
     preserved_digest = None
     current_plot = None
@@ -513,7 +515,7 @@ def validate_report_destinations(
                             # A copy can prove content but not ownership of the new inode.
                             preserved_digest = observed["sha256"]
                             continue
-                elif is_runner_plot(path, root, recorded_root, metadata):
+                elif allow_plot_fallback and is_runner_plot(path, root, recorded_root, metadata):
                     continue
         raise ValueError(f"report output --{option} would replace an unrecognized file; choose a new filename: {path}")
     return ReportDestinations(existing, current_plot, preserved_digest, relocated, runner_export)

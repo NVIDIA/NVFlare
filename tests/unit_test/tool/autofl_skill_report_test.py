@@ -878,21 +878,15 @@ def test_first_plot_warning_preserves_ownership_on_later_retry(tmp_path, monkeyp
     assert refreshed["artifacts"]["progress_plot_receipt"] == reporter.plot_receipt(plot)
 
 
-@pytest.mark.parametrize("with_metadata", [False, True])
-@pytest.mark.parametrize(
-    "prior_reports,outcome", [(0, "rendered"), (2, "rendered"), (0, "warning"), (0, "interrupted")]
-)
-def test_local_plot_refresh_preserves_another_campaigns_export_on_retry(
-    tmp_path, monkeypatch, with_metadata, prior_reports, outcome
-):
+@pytest.fixture(params=[False, True], ids=["without_metadata", "with_metadata"])
+def local_plot_exports(tmp_path, monkeypatch, request):
     reporter = _load_reporter()
-    first = tmp_path / "first"
-    second = tmp_path / "second"
+    first, second = tmp_path / "first", tmp_path / "second"
     for campaign in (first, second):
         campaign.mkdir()
         _write_campaign(campaign)
     plot = first / "progress.png"
-    if with_metadata:
+    if request.param:
         metadata = {
             "schema_version": "nvflare.autofl.campaign.v1",
             "workspace_root": str(first),
@@ -900,13 +894,59 @@ def test_local_plot_refresh_preserves_another_campaigns_export_on_retry(
         }
         (first / ".nvflare/autofl/campaign.json").write_text(json.dumps(metadata))
 
-    local = reporter.parse_args([str(first)])
-    shared = reporter.parse_args([str(second), "--progress", str(plot)])
-
     def render(results, output, metric, mode):
         output.write_bytes(reporter.PNG_SIGNATURE + results.parent.name.encode())
 
     monkeypatch.setattr(reporter, "refresh_plot", render)
+    local = reporter.parse_args([str(first)])
+    shared = reporter.parse_args([str(second), "--progress", str(plot)])
+    return reporter, plot, local, shared
+
+
+def test_retry_after_missing_plot_preserves_another_campaigns_export(local_plot_exports, monkeypatch):
+    reporter, plot, local, shared = local_plot_exports
+    plot.unlink()
+    with monkeypatch.context() as patch:
+        patch.setattr(reporter, "refresh_plot", lambda *args: "Plotting dependency unavailable")
+        summary = reporter.generate(local)
+    assert summary["artifacts"]["progress_plot_available"] is False
+    assert "progress_plot_receipt" not in summary["artifacts"]
+
+    exported = reporter.generate(shared)
+    with pytest.raises(ValueError, match="--progress would replace an unrecognized file"):
+        reporter.generate(local)
+    assert reporter.plot_receipt(plot) == exported["artifacts"]["progress_plot_receipt"]
+    refreshed = reporter.generate(shared)
+    assert reporter.plot_receipt(plot) == refreshed["artifacts"]["progress_plot_receipt"]
+
+
+def test_retry_after_alternative_plot_preserves_another_campaigns_export(local_plot_exports):
+    reporter, plot, local, shared = local_plot_exports
+    reporter.generate(local)
+    plot.rename(plot.with_name("archived.png"))
+    exported = reporter.generate(shared)
+    with pytest.raises(ValueError, match="--progress would replace an unrecognized file"):
+        reporter.generate(local)
+
+    summary = reporter.generate(reporter.parse_args([str(plot.parent), "--progress", "alternative.png"]))
+    assert summary["artifacts"]["progress_plot"] == str(plot.with_name("alternative.png"))
+    assert summary["artifacts"]["progress_plot_available"] is True
+    with pytest.raises(ValueError, match="--progress would replace an unrecognized file"):
+        reporter.generate(local)
+    assert reporter.plot_receipt(plot) == exported["artifacts"]["progress_plot_receipt"]
+    refreshed = reporter.generate(shared)
+    assert reporter.plot_receipt(plot) == refreshed["artifacts"]["progress_plot_receipt"]
+
+
+@pytest.mark.parametrize(
+    "prior_reports,outcome", [(0, "rendered"), (2, "rendered"), (0, "warning"), (0, "interrupted")]
+)
+def test_local_plot_refresh_preserves_another_campaigns_export_on_retry(
+    local_plot_exports, monkeypatch, prior_reports, outcome
+):
+    reporter, plot, local, shared = local_plot_exports
+    first = plot.parent
+    render = reporter.refresh_plot
     for _ in range(prior_reports):
         summary = reporter.generate(local)
         assert plot.read_bytes() == reporter.PNG_SIGNATURE + b"first"
