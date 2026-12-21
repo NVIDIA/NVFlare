@@ -28,7 +28,7 @@ from typing import Any, Sequence
 import torch
 import torch.nn as nn
 from data_utils import DEFAULT_MODEL_NAME_OR_PATH
-from lora_utils import is_lora_factor_key, normalize_modules_to_save
+from lora_utils import SUPPORTED_MODULES_TO_SAVE, is_lora_factor_key, normalize_modules_to_save
 from torch.nn.modules.module import _IncompatibleKeys
 from transformers import AutoModelForImageTextToText, BitsAndBytesConfig
 
@@ -167,21 +167,33 @@ def get_adapter_state_dict(model) -> dict[str, torch.Tensor]:
 
 
 def infer_modules_to_save_from_state_dict(adapter_state: dict[str, Any]) -> list[str] | None:
-    """Infer non-LoRA ``modules_to_save`` module names from an adapter state dict."""
-    modules: list[str] = []
-    for raw_key in strip_model_prefix(adapter_state):
-        if is_lora_factor_key(raw_key):
-            continue
+    """Infer whether an adapter state dict includes the supported tied ``lm_head``/``embed_tokens`` pair."""
+    non_lora_keys = [raw_key for raw_key in strip_model_prefix(adapter_state) if not is_lora_factor_key(raw_key)]
+    if not non_lora_keys:
+        return None
+
+    inferred: set[str] = set()
+    unexpected: list[str] = []
+    for raw_key in non_lora_keys:
         if ".modules_to_save." in raw_key:
             module_path = raw_key.split(".modules_to_save.", 1)[0]
         elif "." in raw_key:
             module_path = raw_key.rsplit(".", 1)[0]
         else:
+            unexpected.append(raw_key)
             continue
         module_name = module_path.rsplit(".", 1)[-1]
-        if module_name and module_name not in modules:
-            modules.append(module_name)
-    return modules or None
+        if module_name in SUPPORTED_MODULES_TO_SAVE:
+            inferred.add(module_name)
+        else:
+            unexpected.append(raw_key)
+
+    if unexpected or not inferred:
+        raise ValueError(
+            f"Unsupported non-LoRA tensor keys in checkpoint: {unexpected[:3]}. "
+            "Only LoRA-only checkpoints or checkpoints saving the tied 'lm_head'/'embed_tokens' pair are supported."
+        )
+    return list(SUPPORTED_MODULES_TO_SAVE)
 
 
 def infer_uniform_lora_rank_from_state_dict(adapter_state: dict[str, Any]) -> int:

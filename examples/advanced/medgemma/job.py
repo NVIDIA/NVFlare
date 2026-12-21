@@ -119,10 +119,9 @@ def define_parser(argv: list[str] | None = None):
         nargs="*",
         default=None,
         help=(
-            "Optional base modules to train and exchange in full alongside LoRA adapters "
-            "(e.g. --modules_to_save lm_head embed_tokens). Defaults to LoRA-only (empty) to avoid "
-            "exchanging dense embedding/head weights every round. Note: lm_head requires embed_tokens "
-            "because MedGemma ties their weights (passing lm_head alone fails in PEFT get_peft_model)."
+            "Optional base modules to train and exchange in full alongside LoRA adapters. "
+            "Defaults to LoRA-only (empty) to avoid exchanging dense embedding/head weights every round. "
+            "Only empty or the tied pair 'lm_head embed_tokens' is supported."
         ),
     )
     parser.add_argument(

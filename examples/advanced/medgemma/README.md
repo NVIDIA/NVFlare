@@ -106,7 +106,7 @@ python job.py
 
 Important notes:
 
-- The example defaults to pure LoRA-only FL exchange (`modules_to_save` empty). Freezing dense `lm_head` and `embed_tokens` (~1.34B parameters across the two matrices, ~2,560.6 MiB per client per round in `bfloat16`) avoids transferring dense vocabulary weights every round: in 3-round runs (`site-1=4`, `site-2=8`, `site-3=16`, `seed=42`, full `CRC-VAL-HE-7K` `n=7,180`), LoRA-only cuts total 3-round uplink by **60.8x** (`-98.35%`, `385.5 MiB` vs. `23,431.1 MiB`) and bidirectional full-bank traffic by **97.70%** (`1,266.65 MiB` vs. `55,039.77 MiB`) with no accuracy loss for HLoRA (`95.38%` vs. `95.32%` accuracy, `93.46%` vs. `93.33%` Macro-F1, and `97.54%` vs. `96.41%` `site-1` `r=4` `{A, B, C}` mean recall). To opt back into training and exchanging dense embedding/head weights, pass `--modules_to_save lm_head embed_tokens` (both must be passed together because MedGemma ties their weights).
+- The example defaults to pure LoRA-only FL exchange (`modules_to_save` empty). Freezing dense `lm_head` and `embed_tokens` (~1.34B parameters across the two matrices, ~2,560.6 MiB per client per round in `bfloat16`) avoids transferring dense vocabulary weights every round: in 3-round runs (`site-1=4`, `site-2=8`, `site-3=16`, `seed=42`, full `CRC-VAL-HE-7K` `n=7,180`), LoRA-only cuts total 3-round uplink by **60.8x** (`-98.35%`, `385.5 MiB` vs. `23,431.1 MiB`) and bidirectional full-bank traffic by **97.70%** (`1,266.65 MiB` vs. `55,039.77 MiB`) with no accuracy loss for HLoRA (`95.38%` vs. `95.32%` accuracy, `93.46%` vs. `93.33%` Macro-F1, and `97.54%` vs. `96.41%` `site-1` `r=4` `{A, B, C}` mean recall). To opt back into training and exchanging dense embedding/head weights, pass `--modules_to_save lm_head embed_tokens` (only empty or this tied pair is supported because MedGemma ties their weights).
 - The server keeps a fixed global LoRA rank bank (`--global_lora_rank`, default `16`). By default, the 3-client example uses distinct local ranks `4,8,16`, and the client truncates the incoming global bank to its local rank before training.
 - `job.py` defaults to `--lora_aggregation naive`, which matches the HLoRA paper's baseline by averaging LoRA `A` and `B` factors separately inside that fixed global rank bank.
 - `python job.py --lora_aggregation hlora` enables HLoRA-style server aggregation: the server reconstructs each client's LoRA update as `B @ A`, averages those reconstructed updates, and projects the result back to the configured global rank bank. When `--modules_to_save` is specified, those non-LoRA tensors still use ordinary weighted averaging.
@@ -127,7 +127,7 @@ Useful flags:
 | `--global_lora_rank` | Server-side LoRA bank rank used for aggregation and checkpoint persistence. | `python job.py --global_lora_rank 16` |
 | `--site_lora_ranks` | Comma-separated local LoRA ranks per site, e.g. `4,8,16` for three clients. If omitted, the job auto-assigns distinct ranks up to `--global_lora_rank`. | `python job.py --site_lora_ranks 4,8,16` |
 | `--lora_aggregation` | LoRA aggregation strategy: `naive` for separate factor averaging in the global bank, `hlora` for reconstructed-update aggregation. | `python job.py --lora_aggregation hlora` |
-| `--modules_to_save` | Optional base modules to train and exchange in full alongside LoRA adapters (default: empty / LoRA-only). | `python job.py --modules_to_save lm_head embed_tokens` |
+| `--modules_to_save` | Optional base modules to train and exchange in full alongside LoRA adapters (default: empty / LoRA-only; only empty or the tied pair `lm_head embed_tokens` is supported). | `python job.py --modules_to_save lm_head embed_tokens` |
 | `--wandb` | Enable Weights & Biases tracking if `WANDB_API_KEY` is set. | `python job.py --wandb` |
 
 To compare the paper baseline against HLoRA with heterogeneous client ranks, the default 3-client run already uses `site-1=4`, `site-2=8`, and `site-3=16`. You can also set the layout explicitly:
@@ -155,7 +155,7 @@ This example is inspired by the HLoRA paper, but it is not an exact reproduction
 - The paper evaluates text tasks in the Plato FL framework, while this example adapts the idea to MedGemma histopathology fine-tuning in NVFlare.
 - The paper discusses estimating suitable client ranks during training. This example uses a fixed server-side LoRA bank plus configured client ranks (`4,8,16` by default for 3 clients) rather than adaptive rank selection.
 - The HLoRA logic here is implemented through a custom aggregator plus a rank-aware client while keeping the stock FedAvg controller path.
-- HLoRA is applied only to the LoRA `A/B` factors. By default, `modules_to_save` is empty (LoRA-only exchange); if dense modules such as `lm_head` and `embed_tokens` are explicitly enabled via `--modules_to_save`, they are aggregated with ordinary weighted averaging.
+- HLoRA is applied only to the LoRA `A/B` factors. By default, `modules_to_save` is empty (LoRA-only exchange); if the tied `lm_head` and `embed_tokens` pair is explicitly enabled via `--modules_to_save`, those dense weights are aggregated with ordinary weighted averaging.
 
 ## 4. Run inference
 
