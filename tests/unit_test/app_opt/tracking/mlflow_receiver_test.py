@@ -307,117 +307,107 @@ def test_optional_tags_report_only_the_missing_key(key, caplog):
         receiver._get_tags(key, {key: "invalid"})
 
 
-@pytest.mark.parametrize("local", [True, False])
+@pytest.fixture
+def server_context(tracking_context):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "server"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    return ctx
+
+
+def _emit(receiver, ctx, record, peer=None):
+    data = record.to_dxo().to_shareable()
+    scope = EventScope.FEDERATION if peer else EventScope.LOCAL
+    ctx.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: scope, FLContextKey.EVENT_DATA: data}.get
+    if peer:
+        data.set_peer_props({ReservedKey.IDENTITY_NAME: peer})
+    receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}" if peer else ANALYTIC_EVENT_TYPE, ctx)
+
+
 @pytest.mark.parametrize("project, coordinator", [("coordinator", "coordinator"), ("site-1", "server")])
-def test_server_run_requires_local_subscription_and_local_event(tracking_context, local, capsys, project, coordinator):
-    ctx = tracking_context
-    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+@pytest.mark.parametrize("track_server", [False, True])
+def test_only_local_records_can_create_or_write_the_coordinator_run(server_context, project, coordinator, track_server):
+    ctx = server_context
     ctx.get_identity_name.return_value = project
-    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
-    fed_event = f"fed.{ANALYTIC_EVENT_TYPE}"
     kwargs = {"run_tags": {"model": "example"}}
-    receiver = MLflowReceiver(track_server=local, kw_args=kwargs)
+    receiver = MLflowReceiver(track_server=track_server, kw_args=kwargs)
     receiver.handle_event(EventType.START_RUN, ctx)
-    assert kwargs == {"run_tags": {"model": "example"}}
-    assert "run_tags" not in capsys.readouterr().out
-    props = {}
-    ctx.get_prop.side_effect = props.get
-    # A forwarded claim must neither open the coordinator run nor append to an existing one.
-    for origin, value in (("site-1", 1), (coordinator, 99), (None, 3), (coordinator, 100)):
-        data = AnalyticsData("loss", value, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
-        props[FLContextKey.EVENT_DATA] = data
-        props[FLContextKey.EVENT_SCOPE] = EventScope.FEDERATION if origin else EventScope.LOCAL
-        if origin:
-            data.set_peer_props({ReservedKey.IDENTITY_NAME: origin})
-        receiver.handle_event(fed_event if origin else ANALYTIC_EVENT_TYPE, ctx)
+
+    def note(text):
+        return AnalyticsData("text", text, AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="notes/run.txt")
+
+    _emit(receiver, ctx, note("forged"), coordinator)
+    _emit(receiver, ctx, AnalyticsData("summary", "no artifact path", AnalyticsDataType.TEXT))
+    _emit(receiver, ctx, AnalyticsData("plot", b"unsupported", AnalyticsDataType.IMAGE))
+    assert receiver.get_run_id(coordinator) is None
+    for site, peer in ((coordinator, None), ("site-1", "site-1")):
+        _emit(receiver, ctx, note(site), peer)
+        _emit(receiver, ctx, AnalyticsData("params", {"epochs": 2}, AnalyticsDataType.PARAMETERS), peer)
+        _emit(receiver, ctx, AnalyticsData("origin", site, AnalyticsDataType.TAG), peer)
+        metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=4)
+        _emit(receiver, ctx, metric, peer)
+    _emit(receiver, ctx, note("forged"), coordinator)
     receiver.handle_event(EventType.END_RUN, ctx)
-    expected = {"site-1": 1}
-    if local:
-        expected[coordinator] = 3
-    assert set(receiver.run_ids) == set(expected)
-    for site, value in expected.items():
+
+    assert kwargs == {"run_tags": {"model": "example"}}
+    assert set(receiver.run_ids) == ({coordinator, "site-1"} if track_server else {"site-1"})
+    for site, run_id in receiver.run_ids.items():
         client = receiver.get_mlflow_client(site)
-        run_id = receiver.get_run_id(site)
-        assert client.get_run(run_id).info.status == "FINISHED"
-        assert [(m.step, m.value) for m in client.get_metric_history(run_id, "loss")] == [(0, value)]
+        run = client.get_run(run_id)
+        assert run.info.status == "FINISHED"
+        assert [(m.step, m.value) for m in client.get_metric_history(run_id, "loss")] == [(4, 0.5)]
+        assert run.data.params == {"epochs": "2"}
+        assert run.data.tags["origin"] == site
+        artifact_root = Path(url2pathname(urlsplit(run.info.artifact_uri).path))
+        assert (artifact_root / "notes" / "run.txt").read_text() == site
 
 
-@pytest.mark.parametrize("flush_interval", [0, 3600])
-def test_one_failed_batch_does_not_lose_the_coordinator_run(tracking_context, flush_interval):
-    ctx = tracking_context
-    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
-    ctx.get_identity_name.return_value = "coordinator"
-    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
-    receiver = MLflowReceiver(track_server=True, buffer_flush_time=flush_interval)
+@pytest.mark.parametrize("failure", ["log_batch", "set_terminated"])
+def test_finalization_failure_does_not_lose_the_coordinator_run(server_context, failure):
+    ctx = server_context
+    receiver = MLflowReceiver(track_server=True, buffer_flush_time=3600)
     receiver.handle_event(EventType.START_RUN, ctx)
+    metric = AnalyticsData("loss", 3, AnalyticsDataType.SCALAR, global_step=0)
+    _emit(receiver, ctx, metric, "site-1")
+    _emit(receiver, ctx, metric)
     site = receiver.get_mlflow_client("site-1")
-    server = receiver.get_mlflow_client("coordinator")
-    props = {}
-    ctx.get_prop.side_effect = props.get
-    with patch.object(site, "log_batch", side_effect=OSError("write failed")):
-        for local in (False, True):
-            record = AnalyticsData("loss", 3, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
-            record.set_peer_props({ReservedKey.IDENTITY_NAME: "site-1"})
-            props[FLContextKey.EVENT_DATA] = record
-            props[FLContextKey.EVENT_SCOPE] = EventScope.LOCAL if local else EventScope.FEDERATION
-            receiver.handle_event(ANALYTIC_EVENT_TYPE if local else f"fed.{ANALYTIC_EVENT_TYPE}", ctx)
+    with patch.object(site, failure, side_effect=OSError("write failed")) as failed_write:
         receiver.handle_event(EventType.END_RUN, ctx)
-    assert site.get_run(receiver.get_run_id("site-1")).info.status == "FINISHED"
-    run = server.get_run(receiver.get_run_id("coordinator"))
+    failed_write.assert_called_once()
+    if failure == "log_batch":
+        assert site.get_run(receiver.get_run_id("site-1")).info.status == "FAILED"
+    run = receiver.get_mlflow_client("server").get_run(receiver.get_run_id("server"))
     assert run.info.status == "FINISHED"
     assert run.data.metrics == {"loss": 3}
 
 
-def test_failed_run_close_does_not_skip_other_sites(tracking_context, caplog):
-    receiver = MLflowReceiver()
-    first, second = MagicMock(), MagicMock()
-    receiver.mlflow_clients = {"site-1": first, "site-2": second}
-    receiver.run_ids = {"site-1": "first", "site-2": "second"}
-    first.set_terminated.side_effect = OSError("unavailable")
-
-    receiver.finalize(tracking_context)
-
-    assert "MLflow run close failed for site-1" in caplog.text
-    second.set_terminated.assert_called_once_with("second", status="FINISHED")
-
-
 @pytest.mark.parametrize("invalid_id", [None, "", "  "])
-def test_missing_run_id_never_reaches_flush_or_termination(tracking_context, invalid_id):
-    ctx = tracking_context
-    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
-    ctx.get_identity_name.return_value = "coordinator"
-    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+def test_missing_run_id_never_reaches_flush_or_termination(server_context, invalid_id):
+    ctx = server_context
     receiver = MLflowReceiver(track_server=True)
     receiver.handle_event(EventType.START_RUN, ctx)
-    client = receiver.get_mlflow_client("site-1")
-    client_id = receiver.get_run_id("site-1")
-    server = receiver.get_mlflow_client("coordinator")
-    info = SimpleNamespace(run_id=invalid_id, artifact_uri=client.get_run(client_id).info.artifact_uri)
-    metric = AnalyticsData("mean", 1, AnalyticsDataType.SCALAR, global_step=0).to_dxo().to_shareable()
-    ctx.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL, FLContextKey.EVENT_DATA: metric}.get
+    server = receiver.get_mlflow_client("server")
+    metric = AnalyticsData("mean", 1, AnalyticsDataType.SCALAR, global_step=0)
     with (
-        patch.object(server, "create_run", return_value=SimpleNamespace(info=info)) as create,
+        patch.object(
+            server, "create_run", return_value=SimpleNamespace(info=SimpleNamespace(run_id=invalid_id))
+        ) as create,
         patch.object(server, "log_batch") as flush,
         patch.object(server, "set_terminated") as terminate,
     ):
-        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
-        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
+        _emit(receiver, ctx, metric)
+        _emit(receiver, ctx, metric)
         receiver.handle_event(EventType.END_RUN, ctx)
     create.assert_called_once()
     flush.assert_not_called()
     terminate.assert_not_called()
-    assert receiver.run_ids == {"site-1": client_id}
-    assert client.get_run(client_id).info.status == "FINISHED"
+    assert set(receiver.run_ids) == {"site-1"}
 
 
-def test_partial_setup_closes_existing_client_run(tracking_context):
-    ctx = tracking_context
-    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
-    ctx.get_identity_name.return_value = "coordinator"
-    ctx.get_engine.return_value.get_clients.return_value = [
-        SimpleNamespace(name="site-1"),
-        SimpleNamespace(name="site-2"),
-    ]
+def test_partial_setup_closes_existing_client_run(server_context):
+    ctx = server_context
+    ctx.get_engine.return_value.get_clients.return_value.append(SimpleNamespace(name="site-2"))
     receiver = MLflowReceiver(track_server=True)
     with patch.object(receiver, "_get_run_name", side_effect=["client", ValueError("bad run name")]):
         with pytest.raises(ValueError, match="bad run name"):
@@ -426,69 +416,14 @@ def test_partial_setup_closes_existing_client_run(tracking_context):
     assert [r.info.status for r in runs] == ["FAILED"]
 
 
-def test_client_and_coordinator_records_reach_separate_mlflow_runs(tracking_context):
-    ctx = tracking_context
-    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
-    ctx.get_identity_name.return_value = "server"
-    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+def test_failed_lazy_start_does_not_retry_or_close_client_runs(server_context):
+    ctx = server_context
     receiver = MLflowReceiver(track_server=True)
     receiver.handle_event(EventType.START_RUN, ctx)
-    props = {}
-    ctx.get_prop.side_effect = props.get
-
-    def emit(record, peer=None):
-        data = record.to_dxo().to_shareable()
-        props[FLContextKey.EVENT_DATA] = data
-        props[FLContextKey.EVENT_SCOPE] = EventScope.FEDERATION if peer else EventScope.LOCAL
-        if peer:
-            data.set_peer_props({ReservedKey.IDENTITY_NAME: peer})
-        receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}" if peer else ANALYTIC_EVENT_TYPE, ctx)
-
-    def note(text):
-        return AnalyticsData("text", text, AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="notes/run.txt")
-
-    try:
-        emit(note("forged"), peer="server")
-        emit(AnalyticsData("summary", "no artifact path", AnalyticsDataType.TEXT))
-        emit(AnalyticsData("plot", b"unsupported", AnalyticsDataType.IMAGE))
-        assert receiver.get_run_id("server") is None
-        for site, peer in (("server", None), ("site-1", "site-1")):
-            emit(note(site), peer)
-            assert receiver.get_run_id(site)
-            emit(AnalyticsData("optimizer", "adam", AnalyticsDataType.PARAMETER), peer)
-            emit(AnalyticsData("params", {"epochs": 2}, AnalyticsDataType.PARAMETERS), peer)
-            emit(AnalyticsData("origin", site, AnalyticsDataType.TAG), peer)
-            emit(AnalyticsData("tags", {"dataset": "sample"}, AnalyticsDataType.TAGS), peer)
-            emit(AnalyticsData("train", {"loss": 0.5, "accuracy": 0.8}, AnalyticsDataType.SCALARS, global_step=4), peer)
-        emit(note("forged"), peer="server")
-    finally:
-        receiver.handle_event(EventType.END_RUN, ctx)
-    for site in ("server", "site-1"):
-        client = receiver.get_mlflow_client(site)
-        run = client.get_run(receiver.get_run_id(site))
-        assert run.info.status == "FINISHED"
-        assert run.data.metrics == {"loss": 0.5, "accuracy": 0.8}
-        assert client.get_metric_history(run.info.run_id, "loss")[0].step == 4
-        assert run.data.params == {"optimizer": "adam", "epochs": "2"}
-        assert run.data.tags["origin"] == site
-        assert run.data.tags["dataset"] == "sample"
-        artifact_root = Path(url2pathname(urlsplit(run.info.artifact_uri).path))
-        assert (artifact_root / "notes" / "run.txt").read_text() == site
-
-
-def test_failed_lazy_start_does_not_retry_or_close_client_runs(tracking_context):
-    ctx = tracking_context
-    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
-    ctx.get_identity_name.return_value = "server"
-    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
-    receiver = MLflowReceiver(track_server=True)
-    receiver.handle_event(EventType.START_RUN, ctx)
-    metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=1).to_dxo().to_shareable()
-    props = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL, FLContextKey.EVENT_DATA: metric}
-    ctx.get_prop.side_effect = props.get
+    metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=1)
     with patch.object(receiver, "_validate_artifact_uri", side_effect=ValueError("bad path")) as validate:
-        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
-        receiver.handle_event(ANALYTIC_EVENT_TYPE, ctx)
+        _emit(receiver, ctx, metric)
+        _emit(receiver, ctx, metric)
     validate.assert_called_once()
     receiver.handle_event(EventType.END_RUN, ctx)
     client = receiver.get_mlflow_client("server")

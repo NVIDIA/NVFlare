@@ -431,13 +431,14 @@ def add_experiment_tracking(
         if not clients:
             raise ValueError("clients must not be empty; omit it to add tracking to all clients")
 
-    tracker = TRACKING_REGISTRY[tracking_type]
-    package = tracker["package"]
-    _, installed = optional_import(package)
-    if not installed:
-        raise ValueError(f"{package} is not installed. Install it using `pip install {package}`.")
-    module = importlib.import_module(tracker["receiver_module"])
-    receiver_class = getattr(module, tracker["receiver_class"])
+    _, flag = optional_import(TRACKING_REGISTRY[tracking_type]["package"])
+    if not flag:
+        raise ValueError(
+            f"{TRACKING_REGISTRY[tracking_type]['package']} is not installed. Please install it using `pip install {TRACKING_REGISTRY[tracking_type]['package']}`"
+        )
+
+    module = importlib.import_module(TRACKING_REGISTRY[tracking_type]["receiver_module"])
+    receiver_class = getattr(module, TRACKING_REGISTRY[tracking_type]["receiver_class"])
 
     # Validate client placement before enabling any server-side forwarding.
     if client_side:

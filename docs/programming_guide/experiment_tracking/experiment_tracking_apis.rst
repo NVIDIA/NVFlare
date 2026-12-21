@@ -7,8 +7,8 @@ Experiment Tracking APIs
 .. figure:: ../../resources/experiment_tracking_diagram.png
     :height: 500px
 
-Use these writers in a Client API training script. For equivalent calls
-inside Collab trainers and coordinators, see :ref:`experiment_tracking_collab`.
+To track training metrics such as accuracy or loss or AUC, we need to log these metrics with one of the experiment tracking systems.
+Here we will discuss the following topics:
 
 - Logging metrics with MLflow, TensorBoard, or Weights & Biases
 - Streaming metrics to the FL server
@@ -149,10 +149,9 @@ and lets the tracking backend select the artifact location.
 For other jobs, ``tracking_uri=None`` creates ``mlflow.db`` in the receiving site's
 job result directory. An explicit job-local SQLite database must resolve
 inside that directory. Job-local artifact paths must stay inside the job run
-directory. For local and remote stores, ``log_text`` takes a run-relative
-POSIX file path such as ``notes/training.txt``. Avoid absolute paths,
-parent references and URL components. A FileStore backend requires a
-site-configured study endpoint.
+directory. For local and remote stores, use run-relative text artifact paths
+such as ``notes/training.txt`` without parent references or URL components.
+A FileStore backend requires a site-configured study endpoint.
 If the installed MLflow version requires FileStore opt-in, set
 ``MLFLOW_ALLOW_FILE_STORE=true`` in the receiving process's environment.
 

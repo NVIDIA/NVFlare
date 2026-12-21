@@ -317,10 +317,8 @@ class WandBReceiver(AnalyticsReceiver):
         task_args["name"] = f"{site_name}-{self._job_id_tag}-{run_name}"
         task_args["group"] = f"{run_name}-{self._job_id_tag}"
         task_args["mode"] = self.mode
-        config = task_args.setdefault("config", {})
-        config["job_id"] = self._job_id_tag
-        config["client"] = site_name
-        config["run_name"] = run_name
+        if "config" in task_args:
+            task_args["config"].update(job_id=self._job_id_tag, client=site_name, run_name=run_name)
 
         task = WandBTask(task_owner=site_name, task_type="init", task_data=task_args, step=0)
         self._start_worker(task, f"[run={self._job_id_tag}, site={site_name}]")
@@ -328,27 +326,23 @@ class WandBReceiver(AnalyticsReceiver):
     def _start_worker(self, task: WandBTask, log_prefix: str):
         queue = Queue(maxsize=_MAX_PENDING_TASKS)
         log_reader, log_writer = Pipe(duplex=False)
+        started = False
         try:
             # Release the parent's write end after launch so worker exit signals EOF.
             with log_writer:
                 queue.put(task)
                 process = Process(target=_run_worker, args=(queue, log_prefix, log_writer))
                 process.start()
-        except BaseException:
-            log_reader.close()
-            queue.cancel_join_thread()
-            queue.close()
-            raise
-
-        mark_child_cpu_coverage_uncertain()
-        try:
+                started = True
+            mark_child_cpu_coverage_uncertain()
             forwarder = Thread(target=_forward_worker_logs, args=(log_reader,), daemon=True)
             forwarder.start()
         except BaseException:
-            # A lazy coordinator launch can fail after initialization has finished.
+            # A failed coordinator launch must not disturb running clients.
             log_reader.close()
             try:
-                self._terminate_worker(process)
+                if started:
+                    self._terminate_worker(process)
             finally:
                 queue.cancel_join_thread()
                 queue.close()

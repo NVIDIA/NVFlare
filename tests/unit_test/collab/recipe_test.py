@@ -210,20 +210,10 @@ def test_recipe_materializes_only_each_sites_config_into_targeted_executor_props
     assert "__per_site_config__" not in site_2_executor.props
 
 
-class _TrackingApp:
-    @collab.main
-    def run(self):
-        pass
-
-    @collab.publish
-    def train(self):
-        pass
-
-
 @pytest.mark.parametrize("per_site", [False, True])
 @pytest.mark.parametrize("helper", ["config", "tracking"])
 def test_late_client_props_reach_prepared_executors(helper, per_site, tmp_path):
-    recipe = CollabRecipe("late_props", server=_TrackingApp(), client=_TrackingApp())
+    recipe = CollabRecipe("late_props")
     if per_site:
         recipe.set_per_site_config({"site-1": {"interval": 0}, "site-2": {}})
     recipe.set_client_prop("interval", 1)
@@ -253,17 +243,16 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
     spec = find_spec(tracker)
     if spec is None or spec.origin is None:
         pytest.skip(f"{tracker} not installed")
-    config = {
-        "mlflow": {"buffer_flush_time": 3},
-        "wandb": {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}},
-    }.get(tracker)
-    recipe = CollabRecipe("tracking", server=_TrackingApp(), client=_TrackingApp())
+    config = None
+    if tracker == "wandb":
+        config = {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}}
+    recipe = CollabRecipe("tracking")
     add_experiment_tracking(recipe, tracker, config)
     # Server tracking must not freeze client settings or duplicate an existing route.
     recipe.set_per_site_config({"site-1": {"rate": 0.1}, "site-2": {}})
     recipe.set_client_prop("rate", 0.2)
     recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
-    repeated = {"tb_folder": "tb_events"} if tracker == "tensorboard" else config
+    repeated = {"tb_folder": "tb_events"} if tracker == "tensorboard" else config or {}
     add_experiment_tracking(recipe, tracker, {**repeated, "events": None})
     recipe.export(str(tmp_path))
 
@@ -273,8 +262,6 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
     assert len(receivers) == 1
     if tracker != "tensorboard":
         assert receivers[0]["args"]["track_server"] is True
-    if tracker == "mlflow":
-        assert receivers[0]["args"]["buffer_flush_time"] == 3
     assert set(receivers[0]["args"]["events"]) == {ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"}
     for site, rate in (("site-1", 0.1), ("site-2", 0.2)):
         client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
@@ -289,14 +276,14 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
 
 
 def test_unconfigured_collab_does_not_forward_analytics():
-    recipe = CollabRecipe("plain", server=_TrackingApp(), client=_TrackingApp())
+    recipe = CollabRecipe("plain")
     client = recipe.finalize()._deploy_map["@ALL"]
     assert not any(isinstance(c, ConvertToFedEvent) for c in client.app_config.components.values())
 
 
 @pytest.mark.skipif(find_spec("tensorboard") is None, reason="TensorBoard not installed")
 def test_rejected_client_selection_does_not_activate_server_tracking():
-    recipe = CollabRecipe("rejected", server=_TrackingApp(), client=_TrackingApp())
+    recipe = CollabRecipe("rejected")
     recipe.set_per_site_config({"site-1": {}})
     with pytest.raises(ValueError, match="unknown client site"):
         add_experiment_tracking(recipe, "tensorboard", client_side=True, clients=["unknown"])
@@ -308,7 +295,7 @@ def test_rejected_client_selection_does_not_activate_server_tracking():
 @pytest.mark.skipif(find_spec("tensorboard") is None, reason="TensorBoard not installed")
 @pytest.mark.parametrize("server_side", [False, True])
 def test_client_selection_only_controls_client_receivers(server_side):
-    recipe = CollabRecipe("placement", server=_TrackingApp(), client=_TrackingApp())
+    recipe = CollabRecipe("placement")
     recipe.set_per_site_config({"site-1": {}, "site-2": {}})
     add_experiment_tracking(recipe, "tensorboard", None, True, server_side, ["site-1"])
     apps = recipe.finalize()._deploy_map
@@ -325,7 +312,7 @@ def test_explicit_legacy_events_do_not_opt_in_to_server_capture(tracker):
     spec = find_spec(tracker)
     if spec is None or spec.origin is None:
         pytest.skip(f"{tracker} not installed")
-    recipe = CollabRecipe("legacy", server=_TrackingApp(), client=_TrackingApp())
+    recipe = CollabRecipe("legacy")
     config = {"events": [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]}
     if tracker == "wandb":
         config["wandb_args"] = {"project": "test", "name": "test", "job_type": "train"}

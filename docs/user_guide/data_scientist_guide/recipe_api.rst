@@ -213,16 +213,11 @@ Utility helpers:
    coordinator events and forwards **all standard client analytics** to
    the server. See :ref:`collab_tracking_migration` before upgrading.
 
-   Set ``client_side=True`` to add client receivers. Use ``server_side=False``
-   with this option to install only client receivers. With per-site apps,
-   ``clients`` limits where client receivers run. It does not limit forwarding.
-   For different client destinations, call once per site with
-   ``server_side=False`` and a site-specific ``tracking_config``.
-
-   An explicit ``tracking_config["events"]`` list leaves forwarding unchanged.
-   To record coordinator events in MLflow and W&B with custom subscriptions,
-   include ``analytix_log_stats`` and set ``"track_server": True`` in
-   ``tracking_config``.
+   Set ``client_side=True`` to add client receivers. Set ``server_side=False``
+   to omit the server receiver. With both settings, call once per site
+   with its ``tracking_config`` and ``clients=[site]`` for per-site destinations.
+   ``clients`` only selects client receivers. Existing routes remain active.
+   An explicit ``events`` list leaves forwarding unchanged.
 
    For MLflow, omitting ``tracking_config`` uses the site's configured study
    backend or job-local SQLite and defaults the experiment

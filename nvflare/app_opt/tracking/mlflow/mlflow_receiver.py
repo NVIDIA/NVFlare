@@ -112,7 +112,7 @@ class MLflowReceiver(AnalyticsReceiver):
         self.buffer = {}
         self.time_start = 0
         self.time_since_flush = 0
-        self.buffer_flush_time = buffer_flush_time
+        self.buff_flush_time = buffer_flush_time
         self._failed_starts = set()
 
     def _get_tracking_uri(self, fl_ctx: FLContext):
@@ -221,16 +221,16 @@ class MLflowReceiver(AnalyticsReceiver):
 
         self.log_info(fl_ctx, f"Initializing MLflow tracking for sites: {site_names}")
 
-        # Set up MLflow for each site
+        # Reuse one job ID even if the coordinator logs later in a simulation.
+        self._job_id_tag = self._get_job_id_tag(fl_ctx)
         try:
             self._mlflow_setup(art_full_path, experiment_name, experiment_tags, site_names, fl_ctx, tracking_uri)
             if self.track_server and self._server_record_origin:
-                # Keep failures isolated per site. Create the coordinator run only on its first record.
                 self.mlflow_clients[self._server_record_origin] = MlflowClient(tracking_uri=tracking_uri)
         except Exception:
             # START_RUN failures do not receive a matching finalize call.
             self._failed_starts.update(self.run_ids)
-            self._terminate_runs(fl_ctx)
+            self.finalize(fl_ctx)
             self.run_ids.clear()
             raise
 
@@ -255,7 +255,6 @@ class MLflowReceiver(AnalyticsReceiver):
             fl_ctx (FLContext): An FLContext.
             tracking_uri (str): Validated tracking backend for this receiver.
         """
-        self._job_id_tag = self._get_job_id_tag(fl_ctx)
         for site_name in site_names:
             mlflow_client = self.mlflow_clients.get(site_name, None)
             if not mlflow_client:
@@ -379,16 +378,16 @@ class MLflowReceiver(AnalyticsReceiver):
             # A forwarded event can claim the coordinator's name. Only a local event may write its run.
             if not self.track_server or fl_ctx.get_prop(FLContextKey.EVENT_SCOPE) != EventScope.LOCAL:
                 return
-            # The receiver serializes saves. A failed start must not be retried
-            # with a partially initialized run or interfere with client runs.
-            if record_origin not in self.buffer:
-                if record_origin in self._failed_starts:
-                    return
+            if record_origin in self._failed_starts:
+                return
+            if record_origin not in self.run_ids:
+                # Do not retry a partially created run on subsequent events.
                 try:
                     self._start_run(record_origin, fl_ctx)
                 except Exception:
                     self._failed_starts.add(record_origin)
                     raise
+
         if self.time_start == 0:
             self.time_start = timeit.default_timer()
 
@@ -410,7 +409,7 @@ class MLflowReceiver(AnalyticsReceiver):
         else:
             self.buffer_data(data, record_origin)
             self.time_since_flush += timeit.default_timer() - self.time_start
-            if self.time_since_flush >= self.buffer_flush_time:
+            if self.time_since_flush >= self.buff_flush_time:
                 self.flush_buffers(record_origin)
 
     def buffer_data(self, data: AnalyticsData, record_origin: str) -> None:
@@ -472,11 +471,10 @@ class MLflowReceiver(AnalyticsReceiver):
         params_arr = self.flush_buffer(site_buff[AnalyticsDataType.PARAMETERS])
         tags_arr = self.flush_buffer(site_buff[AnalyticsDataType.TAGS])
 
-        try:
-            mlflow_client.log_batch(run_id=run_id, metrics=metrics_arr, params=params_arr, tags=tags_arr)
-        finally:
-            self.time_start = 0
-            self.time_since_flush = 0
+        mlflow_client.log_batch(run_id=run_id, metrics=metrics_arr, params=params_arr, tags=tags_arr)
+
+        self.time_start = 0
+        self.time_since_flush = 0
 
     def flush_buffer(self, log_buffer: List):
         item_arr = list(log_buffer)
@@ -484,16 +482,15 @@ class MLflowReceiver(AnalyticsReceiver):
         return item_arr
 
     def finalize(self, fl_ctx: FLContext):
-        for site in self.buffer:
-            try:
-                self.flush_buffers(site)
-            except Exception as e:
-                self.log_error(fl_ctx, f"MLflow flush failed for {site} ({type(e).__name__}).", fire_event=False)
-        self._terminate_runs(fl_ctx)
-
-    def _terminate_runs(self, fl_ctx: FLContext):
+        # A failed site must not prevent other sites from flushing and closing.
         for site, run_id in self.run_ids.items():
             status = "FAILED" if site in self._failed_starts else "FINISHED"
+            if site in self.buffer and status == "FINISHED":
+                try:
+                    self.flush_buffers(site)
+                except Exception as e:
+                    status = "FAILED"
+                    self.log_error(fl_ctx, f"MLflow flush failed for {site} ({type(e).__name__}).", fire_event=False)
             try:
                 self.mlflow_clients[site].set_terminated(run_id, status=status)
             except Exception as e:

@@ -59,33 +59,14 @@ coordinator uses ``server``.
 Choose records for your backend
 ===============================
 
-.. list-table::
-   :header-rows: 1
+.. csv-table::
+   :header: "Collab calls", "TensorBoard", "MLflow", "W&B"
 
-   * - Collab calls
-     - TensorBoard
-     - MLflow
-     - W&B
-   * - ``log_metric``, ``log_scalar``
-     - Scalar
-     - Metric
-     - History
-   * - ``log_metrics``, ``log_scalars``
-     - Grouped scalars
-     - Individual metrics
-     - History
-   * - ``log_param``, ``log_params``
-     - Numbers as scalars, strings as text
-     - Run parameters
-     - History
-   * - ``log_text``
-     - Text summary
-     - Text artifact
-     - Unsupported
-   * - ``set_tag``, ``set_tags``
-     - Unsupported
-     - Run tags
-     - Unsupported
+   "``log_metric``, ``log_scalar``", Scalar, Metric, History
+   "``log_metrics``, ``log_scalars``", Grouped scalars, Individual metrics, History
+   "``log_param``, ``log_params``", "Numbers as scalars, strings as text", Run parameters, History
+   ``log_text``, Text summary, Text artifact, Unsupported
+   "``set_tag``, ``set_tags``", Unsupported, Run tags, Unsupported
 
 Use ``collab.log_scalar("loss", loss, step=step)`` for a single series or
 ``collab.log_scalars("validation", metrics, step=step)`` to name a TensorBoard
