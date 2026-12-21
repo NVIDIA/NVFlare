@@ -109,11 +109,11 @@ class MLflowReceiver(AnalyticsReceiver):
         self.mlflow_clients: Dict[str, MlflowClient] = {}
         self.experiment_id = None
         self.run_ids = {}
+        self._failed_starts = set()
         self.buffer = {}
         self.time_start = 0
         self.time_since_flush = 0
         self.buff_flush_time = buffer_flush_time
-        self._failed_starts = set()
 
     def _get_tracking_uri(self, fl_ctx: FLContext):
         self._site_approved_tracking_uri = False
@@ -484,15 +484,15 @@ class MLflowReceiver(AnalyticsReceiver):
     def finalize(self, fl_ctx: FLContext):
         # A failed site must not prevent other sites from flushing and closing.
         for site, run_id in self.run_ids.items():
-            status = "FAILED" if site in self._failed_starts else "FINISHED"
-            if site in self.buffer and status == "FINISHED":
+            failed = site in self._failed_starts
+            if not failed:
                 try:
                     self.flush_buffers(site)
                 except Exception as e:
-                    status = "FAILED"
+                    failed = True
                     self.log_error(fl_ctx, f"MLflow flush failed for {site} ({type(e).__name__}).", fire_event=False)
             try:
-                self.mlflow_clients[site].set_terminated(run_id, status=status)
+                self.mlflow_clients[site].set_terminated(run_id, status="FAILED" if failed else "FINISHED")
             except Exception as e:
                 self.log_error(fl_ctx, f"MLflow run close failed for {site} ({type(e).__name__}).", fire_event=False)
 

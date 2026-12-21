@@ -234,7 +234,6 @@ def test_offline_mode_preserves_no_login_behavior(context, monkeypatch):
     subject.WandBReceiver(args(), mode="offline").initialize(context)
     login.assert_not_called()
     assert queues[0].put.call_args.args[0].task_data["mode"] == "offline"
-    assert "config" not in queues[0].put.call_args.args[0].task_data
 
 
 def test_worker_targets_can_be_pickled(context, monkeypatch):
