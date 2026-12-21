@@ -220,6 +220,31 @@ class _TrackingApp:
         pass
 
 
+@pytest.mark.parametrize("per_site", [False, True])
+@pytest.mark.parametrize("helper", ["config", "tracking"])
+def test_late_client_props_reach_prepared_executors(helper, per_site, tmp_path):
+    recipe = CollabRecipe("late_props", server=_TrackingApp(), client=_TrackingApp())
+    if per_site:
+        recipe.set_per_site_config({"site-1": {"interval": 0}, "site-2": {}})
+    recipe.set_client_prop("interval", 1)
+    if helper == "tracking":
+        if find_spec("tensorboard") is None:
+            pytest.skip("TensorBoard not installed")
+        add_experiment_tracking(recipe, "tensorboard", client_side=True)
+    else:
+        recipe.add_client_config({"format_version": 2})
+
+    recipe.set_client_prop("interval", 5)
+    recipe.set_client_prop("enabled", False)
+    recipe.export(str(tmp_path))
+
+    expected = {"app_site-1": 0, "app_site-2": 5} if per_site else {"app": 5}
+    for app, interval in expected.items():
+        path = tmp_path / recipe.name / app / "config" / "config_fed_client.json"
+        executor = json.loads(path.read_text())["executors"][0]["executor"]
+        assert executor["args"]["props"] == {"interval": interval, "enabled": False}
+
+
 @pytest.mark.parametrize(
     "tracker,receiver",
     [("tensorboard", "TBAnalyticsReceiver"), ("mlflow", "MLflowReceiver"), ("wandb", "WandBReceiver")],

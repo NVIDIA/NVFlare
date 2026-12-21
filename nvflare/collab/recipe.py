@@ -112,6 +112,7 @@ class CollabRecipe(Recipe):
         self._finalized = False
         self._central_tracking: List[tuple[str, dict]] = []
         self._per_site_config: Dict[str, dict] = {}
+        self._client_executors: Dict[str, CollabExecutor] = {}
         Recipe.__init__(self, job)
 
     def _apply_per_site_config(self, config: Dict[str, Dict]) -> None:
@@ -127,6 +128,10 @@ class CollabRecipe(Recipe):
 
     def set_client_prop(self, name: str, value):
         self.client_app.set_prop(name, value)
+        # Client helpers can prepare executors before all shared defaults are set.
+        for target, executor in self._client_executors.items():
+            if name not in self._per_site_config.get(target, {}):
+                executor.props[name] = value
 
     def _add_server_tracking(self, tracking_type: str, receiver_class: type, config: dict) -> None:
         # Custom subscriptions own their routing, as they did before Collab tracking.
@@ -227,6 +232,7 @@ class CollabRecipe(Recipe):
             props=props,
         )
         job.to(executor, target, id="executor", tasks=["*"])
+        self._client_executors[target] = executor
 
     @staticmethod
     def _user_source_entries(objs) -> List[tuple[str, Optional[str]]]:
