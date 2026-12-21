@@ -28,17 +28,28 @@ from nvflare.app_common.app_constant import AppConstants, ModelFormat
 from nvflare.app_opt.pt.utils import inspect_model_params
 
 
-def _checkpoint_metadata(meta: dict) -> dict:
-    # Cyclic retains the last client's metrics. PyTorch's weights-only loader rejects
-    # NumPy scalars, so convert them in the checkpoint without mutating the live reply.
-    def native_scalar(value):
-        return value.item() if isinstance(value, np.generic) else value
+def _checkpoint_metric(value):
+    # NumPy's tolist() also turns zero-dimensional arrays into native scalars.
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.tolist()
+    if isinstance(value, dict):
+        return {_checkpoint_metric(k): _checkpoint_metric(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_checkpoint_metric(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_checkpoint_metric(v) for v in value)
+    return value
 
-    result = {key: native_scalar(value) for key, value in meta.items()}
-    for field in (MetaKey.INITIAL_METRICS, AppConstants.PROGRESS_METRICS):
-        metrics = meta.get(field)
-        if isinstance(metrics, dict):
-            result[field] = {key: native_scalar(value) for key, value in metrics.items()}
+
+def _checkpoint_metadata(meta: dict) -> dict:
+    # Cyclic retains the last client's metrics. Make the checkpoint compatible with
+    # weights_only=True without rewriting live metrics or unrelated model metadata.
+    result = meta.copy()
+    for key, value in meta.items():
+        if key in (MetaKey.INITIAL_METRICS, AppConstants.PROGRESS_METRICS):
+            result[key] = _checkpoint_metric(value)
+        elif isinstance(value, np.generic):
+            result[key] = value.item()
     return result
 
 

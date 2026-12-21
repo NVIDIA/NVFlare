@@ -653,10 +653,17 @@ class TestFinalGlobalEvaluation:
         final = persistor.load(ctx)
         final["weights"]["weight"].fill(7.0)
         if kind.startswith("cyclic"):
-            metrics = {"accuracy": np.float32(0.5), "loss": np.float64(0.25)}
+            metrics = {
+                "accuracy": np.float32(0.5),
+                "loss": torch.tensor(0.25).numpy(),
+                "per_class": np.array([0.25, 0.75], dtype=np.float32),
+            }
             meta = {
                 MetaKey.NUM_STEPS_CURRENT_ROUND: np.int64(3),
-                AppConstants.PROGRESS_METRICS: {"post_loss": np.float32(0.5)},
+                AppConstants.PROGRESS_METRICS: {
+                    "post_loss": np.float32(0.5),
+                    "history": [{"scores": (np.float32(0.75), np.array([1, 2]))}],
+                },
             }
             reply = FLModelUtils.to_shareable(FLModel(params=final["weights"], metrics=metrics, meta=meta))
             final = app.components["shareable_generator"].shareable_to_learnable(fobs.loads(fobs.dumps(reply)), ctx)
@@ -667,11 +674,24 @@ class TestFinalGlobalEvaluation:
         checkpoint = locator.locate_model(persistor.global_model_file_name, ctx)
         assert checkpoint.data["weight"].item() == 7.0
         if kind.startswith("cyclic"):
-            assert checkpoint.meta[MetaKey.INITIAL_METRICS] == {"accuracy": 0.5, "loss": 0.25}
-            assert checkpoint.meta[AppConstants.PROGRESS_METRICS] == {"post_loss": 0.5}
+            assert checkpoint.meta[MetaKey.INITIAL_METRICS] == {
+                "accuracy": 0.5,
+                "loss": 0.25,
+                "per_class": [0.25, 0.75],
+            }
+            assert checkpoint.meta[AppConstants.PROGRESS_METRICS] == {
+                "post_loss": 0.5,
+                "history": [{"scores": (0.75, [1, 2])}],
+            }
             assert checkpoint.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] == 3
-            assert isinstance(final["meta"][MetaKey.INITIAL_METRICS]["accuracy"], np.float32)
-            assert isinstance(final["meta"][AppConstants.PROGRESS_METRICS]["post_loss"], np.float32)
+            live = final["meta"][MetaKey.INITIAL_METRICS]
+            assert isinstance(live["accuracy"], np.float32)
+            assert isinstance(live["loss"], np.ndarray) and live["loss"].ndim == 0
+            assert isinstance(live["per_class"], np.ndarray)
+            progress = final["meta"][AppConstants.PROGRESS_METRICS]
+            assert isinstance(progress["post_loss"], np.float32)
+            score, counts = progress["history"][0]["scores"]
+            assert isinstance(score, np.float32) and isinstance(counts, np.ndarray)
         assert locator.locate_model(persistor.best_global_model_file_name, ctx).data["weight"].item() == 1.0
 
     def test_rejects_incompatible_disk_persistor(self):

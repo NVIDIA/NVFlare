@@ -285,8 +285,8 @@ class CrossSiteModelEval(Controller):
             )
             return
 
-        if not self._submit_model_task_name:
-            # A final checkpoint can contain the last Cyclic site's metrics or per-site
+        if model_name in self._server_models:
+            # A server checkpoint can contain the last Cyclic site's metrics or per-site
             # aggregation weights. Strip them from this send, preserving model processing metadata.
             model_dxo.remove_meta_props(
                 [

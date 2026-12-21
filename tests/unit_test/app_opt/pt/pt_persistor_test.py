@@ -428,6 +428,39 @@ def _stage_outcomes(records, stage):
     return [record["action"] for record in records if f"stage={stage}" in record.get("message", "").split()]
 
 
+def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_directory(
+    tmp_path, monkeypatch, isolated_fobs, model_audit_records
+):
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.apis.fl_constant import ReservedKey
+    from nvflare.app_opt.pt.file_model_locator import PTFileModelLocator
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    monkeypatch.chdir(tmp_path)
+    app = tmp_path / "app"
+    bundled = app / "custom" / "pretrained.pt"
+    bundled.parent.mkdir(parents=True)
+    torch.save({"weight": torch.tensor([1.0])}, bundled)
+    torch.save({"weight": torch.tensor([99.0])}, tmp_path / bundled.name)
+
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=bundled.name, load_device="cpu")
+    locator = PTFileModelLocator("persistor")
+    engine = Mock()
+    engine.get_component.return_value = persistor
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(app))
+    ctx.set_prop(ReservedKey.ENGINE, engine)
+    persistor.handle_event(EventType.START_RUN, ctx)
+    locator.handle_event(EventType.START_RUN, ctx)
+
+    assert persistor.load(ctx)["weights"]["weight"].item() == 1.0
+    assert locator.get_model_names(ctx) == [bundled.name]
+    assert locator.locate_model(bundled.name, ctx).data["weight"].item() == 1.0
+    bundled.unlink()
+    assert locator.get_model_names(ctx) == []
+
+
 @pytest.mark.parametrize("scenario", ["missing", "corrupt", "invalid_device", "read"])
 def test_pt_load_distinguishes_read_from_preparation(tmp_path, monkeypatch, model_audit_records, scenario):
     torch = pytest.importorskip("torch")

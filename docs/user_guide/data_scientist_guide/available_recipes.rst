@@ -1449,9 +1449,11 @@ Evaluate the Final Global Model
 Use this helper before exporting or running a PyTorch FedAvg, FedProx,
 SCAFFOLD, or Cyclic recipe. Each selected site evaluates the server model
 after training and returns its own metrics. For Cyclic, the final model
-includes the update from the last site in the sequence. The server keeps
-that site's initial metrics, progress metrics, and step count in its checkpoint
-and metrics artifacts. It omits those fields from the final evaluation task.
+includes the update from the last site in the sequence. The server checkpoint
+retains that site's initial metrics, progress metrics, and step count. The
+round metrics file records supported scalar metrics and explains omissions
+in ``skipped_metrics``. Both final and full cross-site evaluation omit training
+statistics when sending server models to clients.
 
 .. code-block:: python
 

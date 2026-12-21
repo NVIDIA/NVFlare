@@ -24,6 +24,7 @@ from nvflare.apis.dxo import DXO, DataKind, from_file
 from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable, make_reply
+from nvflare.apis.signal import Signal
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
@@ -43,11 +44,13 @@ def _make_engine_and_ctx(run_dir):
     return engine, fl_ctx
 
 
-def test_final_evaluation_keeps_training_statistics_on_server(tmp_path, isolated_fobs):
-    controller = CrossSiteModelEval(submit_model_task_name="", participating_clients=["site-3"])
+@pytest.mark.parametrize("submit_task", ["", AppConstants.TASK_SUBMIT_MODEL], ids=["final", "cross_site"])
+def test_server_model_evaluation_keeps_training_statistics_on_server(tmp_path, isolated_fobs, submit_task):
+    controller = CrossSiteModelEval(submit_model_task_name=submit_task, participating_clients=["site-3"])
     controller.fire_event = Mock()
+    controller.broadcast = Mock()
+    controller.get_num_standing_tasks = Mock(return_value=0)
     controller._cross_val_models_dir = str(tmp_path)
-    name = "SRV_FL_global_model.pt"
     meta = {
         FLMetaKey.INITIAL_METRICS: {"accuracy": 0.2},
         AppConstants.PROGRESS_METRICS: {"post_loss": 0.5},
@@ -55,18 +58,56 @@ def test_final_evaluation_keeps_training_statistics_on_server(tmp_path, isolated
         AppConstants.METRICS_AGGREGATION_INFO: {"site_weights": [{"name": "site-2", "weight": 102}]},
         FLMetaKey.PROCESSED_KEYS: {"w": True},
     }
-    DXO(DataKind.WEIGHTS, {"w": 7.0}, meta).to_file(str(tmp_path / name))
-    task = Task("validate", data=Shareable(), props={AppConstants.MODEL_OWNER: name})
-    client_task = ClientTask(Client("site-3", "site-3"), task)
+    controller._model_locator = Mock()
+    controller._model_locator.get_model_names.return_value = ["FL_global_model.pt"]
+    controller._model_locator.locate_model.return_value = DXO(DataKind.WEIGHTS, {"w": 7.0}, meta)
     ctx = FLContext()
-    controller._before_send_validate_task_cb(client_task, ctx)
+    controller.control_flow(Signal(), ctx)
+    task = controller.broadcast.call_args.kwargs["task"]
+    assert task.name == AppConstants.TASK_VALIDATION
+    task.before_task_sent_cb(ClientTask(Client("site-3", "site-3"), task), ctx)
 
     received = FLModelUtils.from_shareable(task.data)
     assert received.params == {"w": 7.0}
     assert received.metrics is None
     assert received.meta == {FLMetaKey.PROCESSED_KEYS: {"w": True}}
-    assert task.data.get_cookie(AppConstants.MODEL_OWNER) == name
-    assert from_file(str(tmp_path / name)).meta == meta
+    assert task.data.get_cookie(AppConstants.MODEL_OWNER) == "SRV_FL_global_model.pt"
+    assert from_file(str(tmp_path / "SRV_FL_global_model.pt")).meta == meta
+
+
+def test_final_evaluation_does_not_dispatch_partial_inventory(tmp_path, isolated_fobs):
+    controller = CrossSiteModelEval(submit_model_task_name="", participating_clients=["site-1"])
+    controller.broadcast = Mock()
+    controller.system_panic = Mock()
+    controller.get_num_standing_tasks = Mock(return_value=0)
+    controller._cross_val_models_dir = str(tmp_path)
+    controller._model_locator = Mock()
+    controller._model_locator.get_model_names.return_value = ["initial.pt", "final.pt"]
+    controller._model_locator.locate_model.side_effect = [DXO(DataKind.WEIGHTS, {"w": 1.0}), None]
+
+    controller.control_flow(Signal(), FLContext())
+
+    assert "SRV_initial.pt" in controller._server_models
+    controller.system_panic.assert_called_once()
+    controller.broadcast.assert_not_called()
+
+
+def test_cross_site_evaluation_preserves_client_model_metadata_without_server_locator(tmp_path, isolated_fobs):
+    controller = CrossSiteModelEval(participating_clients=["site-1"])
+    controller.fire_event = Mock()
+    controller.broadcast = Mock()
+    controller.get_num_standing_tasks = Mock(return_value=0)
+    controller._cross_val_models_dir = str(tmp_path)
+    ctx = FLContext()
+    controller.control_flow(Signal(), ctx)
+    controller.broadcast.assert_called_once()
+    assert controller.broadcast.call_args.kwargs["task"].name == AppConstants.TASK_SUBMIT_MODEL
+
+    meta = {FLMetaKey.INITIAL_METRICS: {"accuracy": 0.9}, FLMetaKey.NUM_STEPS_CURRENT_ROUND: 10}
+    controller._accept_local_model("site-1", DXO(DataKind.WEIGHTS, {"w": 3.0}, meta).to_shareable(), ctx)
+    task = controller.broadcast.call_args.kwargs["task"]
+    task.before_task_sent_cb(ClientTask(Client("site-1", "site-1"), task), ctx)
+    assert FLModelUtils.from_shareable(task.data).meta == meta
 
 
 class TestCrossSiteModelEvalPaths:

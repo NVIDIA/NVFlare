@@ -727,6 +727,9 @@ def test_disk_recipe_streams_final_weights_to_selected_clients(tmp_path, recipe_
 def test_disk_final_evaluation_rejects_initial_or_missing_checkpoint(tmp_path):
     ctx = context(tmp_path)
     evaluation = disk.DiskFedAvgFinalEval()
+    with pytest.raises(ValueError, match="disk-backed global model"):
+        evaluation._locate_server_models(ctx)
+
     initial = refs(tmp_path, "initial", {"w": torch.zeros(1)})
     ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(initial, {}))
     with pytest.raises(ValueError, match="aggregation output"):
