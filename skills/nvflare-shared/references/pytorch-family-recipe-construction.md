@@ -1,9 +1,27 @@
 # PyTorch-Family Recipe Construction
 
-Use this reference after selecting a PyTorch-family recipe and running
-`nvflare recipe show <recipe-name> --format json`. It is the canonical owner of
-recipe-capability handling for plain PyTorch, PyTorch Lightning, and Hugging
-Face Trainer conversions.
+Use this reference for plain PyTorch, Lightning and Hugging Face Trainer.
+After selecting a recipe, run `nvflare recipe show <recipe-name> --format json`
+when permitted.
+
+## File-only drafts
+
+If shell access is unavailable or denied, inspect project files directly.
+Draft only the parts supported by the selected recipe's documented example
+and the source. Leave unconfirmed settings pending. Never invent keywords,
+substitute another algorithm or override a missing, malformed or conflicting
+parameter list returned by the CLI.
+
+For standard `fedavg-pt` with a model instance or configuration, use `model=` with the
+model form from "Model Constructor Serialization" in `conversion-common.md`.
+Include `train_script` and the required `min_clients` per round.
+`SimEnv(num_clients=...)` sets the total site count separately.
+When selecting a best model, use the source metric and its direction,
+for example `key_metric="val_loss", key_metric_mode="min"` for validation loss.
+
+Report the files as an unvalidated draft and identify skipped checks.
+Before execution, verify every keyword and required parameter against
+`recipe show` and resume the converter's validation steps.
 
 ## Derive A Capability Profile
 
@@ -44,15 +62,41 @@ web search or SDK-source discovery.
 
 For ordinary PyTorch-family `SimEnv` execution, do not import or introspect a
 `Run` class, probe its module location, signature, or docstring, or add lifecycle
-calls by guess. `recipe.execute(env)` is sufficient unless a selected maintained
-asset or the public recipe documentation already defines use of its returned
-handle. In that case, preserve the known pattern instead of rediscovering it.
+calls by guess. Use the result pattern below. Preserve any additional handling
+defined by the selected maintained asset or the public recipe documentation.
 
 Validate a recipe model's `class_path` through public recipe construction and
 the artifact produced by the selected bounded validation path: the exported
 configuration for an export target, or the materialized simulation
 configuration for a local target. Do not import internal class loader helpers,
 guess helper names, or inspect implementation source to build a parallel path.
+
+## Local Simulation Results
+
+In a local PyTorch or Lightning `job.py`, capture the single simulation call
+as `run = recipe.execute(env)`. Call `get_result()` first so the job finishes
+and `get_status()` returns the cached final status.
+
+```python
+result_dir = run.get_result()
+status = run.get_status()
+if result_dir is None:
+    raise RuntimeError(f"No simulation results available (status={status})")
+print(f"Simulation status={status}, results={result_dir}")
+```
+
+`SimEnv` keeps the workspace. With `PocEnv`, use `run.get_result(clean_up=False)`
+on the first call to keep the workspace for inspection.
+
+`result_dir` already includes the job ID. For `fedavg-pt`, check this run's
+outputs under `<result_dir>/server/simulate_job/`.
+
+- The default PyTorch persistor saves the final global model at
+  `app_server/FL_global_model.pt`. Follow the configured path for a custom persistor.
+- For jobs that emit metrics, check `metrics/metrics_summary.json` and
+  `metrics/round_metrics.jsonl` when written. The last round's incoming model
+  precedes the final aggregation. Report final model accuracy only from an
+  evaluation of that aggregate.
 
 ## Client Argument Transport
 
