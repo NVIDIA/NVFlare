@@ -183,11 +183,8 @@ add_experiment_tracking(
 3. Each client's `WandBReceiver` listens for `analytix_log_stats` and writes its own W&B run.
 4. In online mode, W&B sends the records to the configured tracking service.
 
-The example uses the existing placement flags. In a new recipe, use
-`client_metrics="client"` for client receivers or `client_metrics="server"`
-for a server receiver with forwarding. The FedAvg recipe already forwards
-analytics to the FL server, even with `--disable_server_tracking`. That flag
-omits the server's W&B receiver.
+The FedAvg recipe already forwards analytics to the FL server, even with
+`--disable_server_tracking`. That flag omits the server's W&B receiver.
 An external trainer sends events directly to the server, so use the default
 in-process trainer for client-side recording.
 

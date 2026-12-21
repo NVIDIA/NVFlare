@@ -1432,14 +1432,13 @@ Add Experiment Tracking
 -----------------------
 
 Use :ref:`add_experiment_tracking <recipe_tracking_options>` with TensorBoard,
-MLflow or W&B. For example, forward client analytics to a server receiver
-and compare the sites in TensorBoard.
+MLflow or W&B. For example, add a TensorBoard receiver to the server.
 
 .. code-block:: python
 
     from nvflare.recipe import add_experiment_tracking
 
-    add_experiment_tracking(recipe, "tensorboard", client_metrics="server")
+    add_experiment_tracking(recipe, "tensorboard")
 
 Add Cross-Site Evaluation
 -------------------------

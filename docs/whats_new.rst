@@ -30,6 +30,13 @@
    Previously it logged a warning and continued, which could let pending worker updates
    contaminate a later round. The failed aggregator instance must be discarded.
 
+.. note::
+
+   In FLARE 2.10, ``add_experiment_tracking()`` on a ``CollabRecipe`` records
+   coordinator and client analytics on the server by default. Existing Collab
+   jobs may now forward standard client analytics, including text and parameters
+   from other writers. Review :ref:`collab_tracking_migration` before upgrading.
+
 .. include:: release_notes/flare_290.rst
 
 Please refer to :ref:`previous_release` for previous releases.

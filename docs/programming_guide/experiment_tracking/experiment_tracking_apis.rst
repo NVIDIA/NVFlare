@@ -9,8 +9,6 @@ Experiment Tracking APIs
 
 Use these writers in a Client API training script. For equivalent calls
 inside Collab trainers and coordinators, see :ref:`experiment_tracking_collab`.
-The :ref:`Recipe API <recipe_tracking_options>` can configure the receivers
-and forwarding described below.
 
 - Logging metrics with MLflow, TensorBoard, or Weights & Biases
 - Streaming metrics to the FL server
@@ -115,11 +113,8 @@ federated analytics events directly; they do not require a separate
 ``MetricRelay``, metrics ``CellPipe``, or ``ExternalConfigurator``.
 
 
-Each receiver can handle numeric metrics from any writer. Support for
-other records depends on the backend. For example, MLflow stores logged
-text as an artifact, while TensorBoard displays it as a text summary.
-
-On the server, configure one of these receivers in ``config_fed_server.json``.
+On the server, configure the experiment tracking system in ``config_fed_server.json`` using one of the following receivers.
+Note that any of the receivers can be used regardless of the which writer is used.
 
 - ``MLflowReceiver`` for MLflow
 - ``TBAnalyticsReceiver`` for TensorBoard
@@ -200,9 +195,13 @@ Start the MLflow server with one of the following commands:
 Streaming metrics to FL clients
 ===============================
 
-With ``ClientAPIExecutor(execution_mode="in_process")``, a client receiver
-can record local events directly. For example, add this TensorBoard component
-to ``config_fed_client.json``.
+If streaming metrics to the FL server isn't preferred due to privacy or other concerns, users can alternatively stream metrics to the FL client.
+In such cases, there's no need to add the ``ConvertToFedEvent`` component on the client side.
+Additionally, since we're not streaming to the server side, there's no requirement to configure receivers in the server configuration.
+
+Instead to receive records on the client side, configure the metrics receiver in the client configuration instead of the server configuration.
+
+For example, in the TensorBoard configuration, add this component to ``config_fed_client.json``:
 
 .. code-block:: json
 
@@ -212,11 +211,9 @@ to ``config_fed_client.json``.
     "args": {"events": ["analytix_log_stats"]}
   }
 
-The receiver listens for local ``analytix_log_stats`` events. To keep these
-metrics on the client, check that the generated job has no forwarding route
-for this event and that the receiver uses local storage. For example, FedAvg
-recipes can already include ``ConvertToFedEvent`` on every client. Omitting a
-server receiver leaves that forwarding in place.
+Note that the ``events`` argument is ``analytix_log_stats``, not ``fed.analytix_log_stats``, indicating that this is a local event.
 
-The ``external_process`` and ``attach`` backends send federated analytics events
-directly to the server. Installing a client receiver does not redirect them.
+``ClientAPIExecutor(execution_mode="in_process")`` emits local
+``analytix_log_stats`` events, so the client-side receiver can consume them
+directly. Out-of-process backends emit federated analytics events for server-side
+receivers instead.

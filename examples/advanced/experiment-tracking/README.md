@@ -8,14 +8,12 @@ The examples below use FedAvg and the Client API. The
 [Collab example](https://github.com/NVIDIA/NVFlare/tree/main/examples/advanced/collab/experiment_tracking) uses the same
 receivers to record client and coordinator experiments.
 
-Use the Recipe API to choose where to handle client records. In this
-example, FedAvg already forwards analytics. The default call installs a
+FedAvg already forwards client analytics. The default call installs a
 server receiver that uses those routes.
 
 ```python
 from nvflare.app_opt.pt.recipes.fedavg import FedAvgRecipe
-from nvflare.recipe import SimEnv
-from nvflare.recipe.utils import add_experiment_tracking
+from nvflare.recipe import SimEnv, add_experiment_tracking
 
 # Create your training recipe
 recipe = FedAvgRecipe(
@@ -256,13 +254,6 @@ Visit your W&B dashboard at https://wandb.ai
 
 ## Adding Tracking to Your Own Recipe
 
-Choose `client_metrics="client"` to install receivers at the clients or
-`client_metrics="server"` to install a server receiver and add or reuse
-forwarding. Forwarding carries all standard analytics records, including
-text, parameters and tags from other writers. Both choices preserve
-existing routes. Review the routes and storage destinations before logging
-sensitive information.
-
 The receiving site sets one external MLflow endpoint per study in
 `mlflow_study_tracking_uris` in `local/resources.json`. The receiver uses that
 endpoint automatically and otherwise writes to job-local SQLite. See the
@@ -274,14 +265,7 @@ for deployment and upgrade details.
 ```python
 from nvflare.recipe import add_experiment_tracking
 
-add_experiment_tracking(
-    recipe,
-    "mlflow",
-    client_metrics="server",
-    tracking_config={
-        "kw_args": {"experiment_name": "my-experiment", "run_name": "my-run"},
-    },
-)
+add_experiment_tracking(recipe, "mlflow")
 ```
 
 ### Client-Side Tracking (Decentralized)
@@ -294,7 +278,8 @@ add_experiment_tracking(
     tracking_config={
         "kw_args": {"experiment_name": "local-client-experiment"},
     },
-    client_metrics="client",
+    client_side=True,
+    server_side=False,
 )
 ```
 

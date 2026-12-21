@@ -4,26 +4,34 @@
 Experiment Tracking with the Collab API
 #######################################
 
-Use the same logging calls in trainers and coordinators. FLARE takes the
-site name from the active Collab call and emits the same analytics events
-as the :ref:`Client API writers <experiment_tracking_apis>`.
+Use the same logging calls in trainers and coordinators. Each site's
+records appear separately in TensorBoard, MLflow or Weights & Biases (W&B).
 
 Log a run
 =========
 
-To compare sites in MLflow, add a server receiver to your
+To compare sites in MLflow, enable tracking on your
 :ref:`CollabRecipe <collab_api>` before execution or export.
 
 .. code-block:: python
 
    from nvflare.recipe import add_experiment_tracking
 
-   add_experiment_tracking(recipe, "mlflow", client_metrics="server")
+   add_experiment_tracking(recipe, "mlflow")
 
-This forwards all standard analytics events, including text and parameters
-from other writers. For client receivers, use ``client_metrics="client"``.
-Check :ref:`receiver settings and existing routes <recipe_tracking_options>`
-before logging sensitive data.
+The FLARE server collects client records and logs the coordinator's own
+measurements. For TensorBoard, use ``"tensorboard"``. For W&B, use ``"wandb"``
+and supply ``wandb_args`` with ``project``, ``name`` and ``job_type`` in
+``tracking_config``. See the
+:github_nvflare_link:`two-client example <examples/advanced/collab/experiment_tracking>`
+for all three backends.
+
+.. important::
+
+   Starting in 2.10, the default setup forwards **all standard client analytics**
+   to the server, including text, tags and parameters from other FLARE writers.
+   Review :ref:`collab_tracking_migration` before running an existing job.
+   Jobs that omit tracking keep their existing routes.
 
 In a published trainer method, record settings once and measurements each step.
 
@@ -45,8 +53,8 @@ method and log it explicitly.
 
    collab.log_metric("federated/mean_loss", sum(losses) / len(losses), step=step)
 
-The server records each site separately. If a client shares the project's
-name, the client keeps its name and the coordinator uses ``server``.
+If a client shares the project's name, the client keeps its name and the
+coordinator uses ``server``.
 
 Choose records for your backend
 ===============================
@@ -93,9 +101,5 @@ accepts an ``AnalyticsDataType`` from ``nvflare.apis.analytix`` and record
 options such as ``global_step``. Collab rejects ``AnalyticsDataType.MODEL``.
 
 Delivery is best effort. Check the saved records through the last step.
-Overlapping subscriptions can duplicate records. W&B combines values
-at the same step and skips late records for earlier steps. Let W&B
-generate separate run IDs to avoid mixing sites' histories.
-
-The :github_nvflare_link:`two-client Collab example <examples/advanced/collab/experiment_tracking>`
-shows both receiver choices with TensorBoard, job-local MLflow and offline W&B.
+W&B combines values at the same step and skips late records for earlier
+steps. Let W&B generate separate run IDs for each site.
