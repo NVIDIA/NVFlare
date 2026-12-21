@@ -16,6 +16,7 @@ import json
 import pickle
 from copy import deepcopy
 from pathlib import Path
+from queue import Full
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -65,8 +66,8 @@ def approve(context, value, default=False):
 def capture_workers(monkeypatch):
     queues, processes = [], []
 
-    def make_queue():
-        queue = MagicMock()
+    def make_queue(maxsize=0):
+        queue = MagicMock(maxsize=maxsize)
         queues.append(queue)
         return queue
 
@@ -444,6 +445,31 @@ def test_finalized_receiver_cannot_start_a_late_coordinator_worker(context, monk
     assert not receiver.queues
 
 
+def test_full_queue_drops_new_records_without_blocking_and_recovers(context, monkeypatch):
+    queues, _ = capture_workers(monkeypatch)
+    receiver = subject.WandBReceiver(args())
+    receiver.log_warning = MagicMock()
+    receiver.initialize(context)
+    slow, healthy = queues
+    assert slow.maxsize == healthy.maxsize == 1024
+
+    # Two drops, then space for the next metric and the shutdown message.
+    slow.put.side_effect = [Full, Full, None, None]
+    for step in range(3):
+        metric = AnalyticsData("loss", step, AnalyticsDataType.SCALAR, global_step=step).to_dxo().to_shareable()
+        receiver.save(context, metric, "site-1")
+        receiver.save(context, metric, "site-2")
+
+    for site, queue in zip(("site-1", "site-2"), queues):
+        assert queue.put.call_args_list[1:] == [
+            call(subject.WandBTask(site, "log", {"loss": step}, step), block=False) for step in range(3)
+        ]
+    receiver.log_warning.assert_called_once()
+    assert "site-1" in receiver.log_warning.call_args.args[1]
+    receiver.finalize(context)
+    slow.put.assert_called_with(subject.WandBTask("site-1", "stop", {}, 0), timeout=receiver.process_timeout)
+
+
 def test_existing_server_receivers_do_not_publish_local_metrics(context, monkeypatch):
     queues, _ = capture_workers(monkeypatch)
     context.get_identity_name.return_value = "server"
@@ -518,14 +544,16 @@ def test_worker_failure_at_shutdown_does_not_skip_healthy_site(context, monkeypa
         queue.close.assert_called_once_with()
 
 
-@pytest.mark.parametrize("needs_kill", [False, True])
-def test_failure_sending_stop_still_reaps_all_workers_and_joins_log_forwarders(context, monkeypatch, needs_kill):
+@pytest.mark.parametrize("stop_error,needs_kill", [(OSError("broken pipe"), False), (Full(), True)])
+def test_failure_sending_stop_still_reaps_all_workers_and_joins_log_forwarders(
+    context, monkeypatch, stop_error, needs_kill
+):
     queues, processes = capture_workers(monkeypatch)
     forwarders = [MagicMock(), MagicMock()]
     monkeypatch.setattr(subject, "Thread", MagicMock(side_effect=forwarders))
     receiver = subject.WandBReceiver(args())
     receiver.initialize(context)
-    queues[0].put.side_effect = OSError("broken pipe")
+    queues[0].put.side_effect = stop_error
     queues[0].close.side_effect = OSError("cannot close")
     processes[0].is_alive.side_effect = [True, needs_kill]
     processes[0].join.side_effect = None

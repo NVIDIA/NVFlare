@@ -103,3 +103,7 @@ options such as ``global_step``. Collab rejects ``AnalyticsDataType.MODEL``.
 Delivery is best effort. Check the saved records through the last step.
 W&B combines values at the same step and skips late records for earlier
 steps. Let W&B generate separate run IDs for each site.
+
+Each W&B worker queues up to 1,024 pending tasks. If a worker falls behind
+and its queue fills, FLARE warns once for that site and drops new records
+until space is available. Other sites continue logging independently.
