@@ -621,6 +621,7 @@ class TestFinalGlobalEvaluation:
         from nvflare.apis.fl_constant import FLContextKey, ReservedKey
         from nvflare.apis.fl_context import FLContext
         from nvflare.app_common.abstract.fl_model import FLModel, MetaKey
+        from nvflare.app_common.app_constant import AppConstants
         from nvflare.app_common.utils.fl_model_utils import FLModelUtils
         from nvflare.app_opt.pt.job_config.model import PTModel
         from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
@@ -653,9 +654,11 @@ class TestFinalGlobalEvaluation:
         final["weights"]["weight"].fill(7.0)
         if kind.startswith("cyclic"):
             metrics = {"accuracy": np.float32(0.5), "loss": np.float64(0.25)}
-            reply = FLModelUtils.to_shareable(
-                FLModel(params=final["weights"], metrics=metrics, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: np.int64(3)})
-            )
+            meta = {
+                MetaKey.NUM_STEPS_CURRENT_ROUND: np.int64(3),
+                AppConstants.PROGRESS_METRICS: {"post_loss": np.float32(0.5)},
+            }
+            reply = FLModelUtils.to_shareable(FLModel(params=final["weights"], metrics=metrics, meta=meta))
             final = app.components["shareable_generator"].shareable_to_learnable(fobs.loads(fobs.dumps(reply)), ctx)
         persistor.save(final, ctx)
         torch.save({"weight": torch.ones(1, 1)}, tmp_path / persistor.best_global_model_file_name)
@@ -665,8 +668,10 @@ class TestFinalGlobalEvaluation:
         assert checkpoint.data["weight"].item() == 7.0
         if kind.startswith("cyclic"):
             assert checkpoint.meta[MetaKey.INITIAL_METRICS] == {"accuracy": 0.5, "loss": 0.25}
+            assert checkpoint.meta[AppConstants.PROGRESS_METRICS] == {"post_loss": 0.5}
             assert checkpoint.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] == 3
             assert isinstance(final["meta"][MetaKey.INITIAL_METRICS]["accuracy"], np.float32)
+            assert isinstance(final["meta"][AppConstants.PROGRESS_METRICS]["post_loss"], np.float32)
         assert locator.locate_model(persistor.best_global_model_file_name, ctx).data["weight"].item() == 1.0
 
     def test_rejects_incompatible_disk_persistor(self):

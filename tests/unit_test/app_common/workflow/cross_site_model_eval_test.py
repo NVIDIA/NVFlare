@@ -21,11 +21,12 @@ import pytest
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task
 from nvflare.apis.dxo import DXO, DataKind, from_file
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable, make_reply
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.fuel.sec import task_audit
 from nvflare.fuel.sec.audit import Auditor, AuditService
@@ -40,6 +41,32 @@ def _make_engine_and_ctx(run_dir):
     fl_ctx = FLContext()
     fl_ctx.get_job_id = Mock(return_value="job-1")
     return engine, fl_ctx
+
+
+def test_final_evaluation_keeps_training_statistics_on_server(tmp_path, isolated_fobs):
+    controller = CrossSiteModelEval(submit_model_task_name="", participating_clients=["site-3"])
+    controller.fire_event = Mock()
+    controller._cross_val_models_dir = str(tmp_path)
+    name = "SRV_FL_global_model.pt"
+    meta = {
+        FLMetaKey.INITIAL_METRICS: {"accuracy": 0.2},
+        AppConstants.PROGRESS_METRICS: {"post_loss": 0.5},
+        FLMetaKey.NUM_STEPS_CURRENT_ROUND: 102,
+        AppConstants.METRICS_AGGREGATION_INFO: {"site_weights": [{"name": "site-2", "weight": 102}]},
+        FLMetaKey.PROCESSED_KEYS: {"w": True},
+    }
+    DXO(DataKind.WEIGHTS, {"w": 7.0}, meta).to_file(str(tmp_path / name))
+    task = Task("validate", data=Shareable(), props={AppConstants.MODEL_OWNER: name})
+    client_task = ClientTask(Client("site-3", "site-3"), task)
+    ctx = FLContext()
+    controller._before_send_validate_task_cb(client_task, ctx)
+
+    received = FLModelUtils.from_shareable(task.data)
+    assert received.params == {"w": 7.0}
+    assert received.metrics is None
+    assert received.meta == {FLMetaKey.PROCESSED_KEYS: {"w": True}}
+    assert task.data.get_cookie(AppConstants.MODEL_OWNER) == name
+    assert from_file(str(tmp_path / name)).meta == meta
 
 
 class TestCrossSiteModelEvalPaths:

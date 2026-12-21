@@ -20,7 +20,7 @@ from typing import Union
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task
 from nvflare.apis.dxo import DXO, from_file, from_shareable, get_leaf_dxos
-from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.fl_constant import FLMetaKey, ReturnCode
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.controller import DEFAULT_TASK_CHECK_PERIOD, Controller
 from nvflare.apis.shareable import Shareable
@@ -284,6 +284,18 @@ class CrossSiteModelEval(Controller):
                 fl_ctx=fl_ctx,
             )
             return
+
+        if not self._submit_model_task_name:
+            # A final checkpoint can contain the last Cyclic site's metrics or per-site
+            # aggregation weights. Strip them from this send, preserving model processing metadata.
+            model_dxo.remove_meta_props(
+                [
+                    FLMetaKey.INITIAL_METRICS,
+                    AppConstants.PROGRESS_METRICS,
+                    FLMetaKey.NUM_STEPS_CURRENT_ROUND,
+                    AppConstants.METRICS_AGGREGATION_INFO,
+                ]
+            )
 
         model_shareable = model_dxo.to_shareable()
         model_shareable.set_header(AppConstants.MODEL_OWNER, model_name)

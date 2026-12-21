@@ -24,7 +24,7 @@ from nvflare.app_common.abstract.model import (
     make_model_learnable,
     validate_model_learnable,
 )
-from nvflare.app_common.app_constant import ModelFormat
+from nvflare.app_common.app_constant import AppConstants, ModelFormat
 from nvflare.app_opt.pt.utils import inspect_model_params
 
 
@@ -35,9 +35,10 @@ def _checkpoint_metadata(meta: dict) -> dict:
         return value.item() if isinstance(value, np.generic) else value
 
     result = {key: native_scalar(value) for key, value in meta.items()}
-    metrics = meta.get(MetaKey.INITIAL_METRICS)
-    if isinstance(metrics, dict):
-        result[MetaKey.INITIAL_METRICS] = {key: native_scalar(value) for key, value in metrics.items()}
+    for field in (MetaKey.INITIAL_METRICS, AppConstants.PROGRESS_METRICS):
+        metrics = meta.get(field)
+        if isinstance(metrics, dict):
+            result[field] = {key: native_scalar(value) for key, value in metrics.items()}
     return result
 
 

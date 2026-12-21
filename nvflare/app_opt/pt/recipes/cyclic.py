@@ -127,6 +127,8 @@ class CyclicRecipe(BaseCyclicRecipe):
 
             ckpt_path = resolve_initial_ckpt(self._pt_initial_ckpt, getattr(self, "_prepared_initial_ckpt", None), job)
             if self.model is None:
+                if not ckpt_path:
+                    return ""
                 raise ValueError("FrameworkType.PYTORCH requires 'model' when using initial_ckpt.")
             pt_model = PTModel(
                 model=self.model,
@@ -137,5 +139,7 @@ class CyclicRecipe(BaseCyclicRecipe):
         # Cyclic uses a plain FedJob. Keep the wrapper's locator for post-training evaluation.
         result = job.to_server(pt_model, id="persistor")
         persistor_id = extract_persistor_id(result)
-        job.comp_ids = result if isinstance(result, dict) else {"persistor_id": persistor_id}
+        if not hasattr(job, "comp_ids"):
+            job.comp_ids = {}
+        job.comp_ids.update(result if isinstance(result, dict) else {"persistor_id": persistor_id})
         return persistor_id
