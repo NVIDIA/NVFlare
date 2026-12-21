@@ -227,15 +227,10 @@ class CrossSiteModelEval(Controller):
                 return
 
             # Load server models and assign those tasks
-            if self._model_locator:
-                success = self._locate_server_models(fl_ctx)
-                if not success:
-                    return
-
-                for server_model in self._server_models:
-                    self._send_validation_task(server_model, fl_ctx)
-            else:
-                self.log_info(fl_ctx, "ModelLocator not present. No server models will be included.")
+            if not self._locate_server_models(fl_ctx):
+                return
+            for server_model in self._server_models:
+                self._send_validation_task(server_model, fl_ctx)
 
             while self.get_num_standing_tasks():
                 if abort_signal.triggered:
@@ -315,6 +310,10 @@ class CrossSiteModelEval(Controller):
         client_task.result = None
 
     def _locate_server_models(self, fl_ctx: FLContext) -> bool:
+        if not self._model_locator:
+            self.log_info(fl_ctx, "ModelLocator not present. No server models will be included.")
+            return True
+
         # Load models from model_locator
         self.log_info(fl_ctx, "Locating server models.")
         server_model_names = self._model_locator.get_model_names(fl_ctx)

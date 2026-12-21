@@ -612,6 +612,57 @@ class TestCrossSiteEvalIdempotency:
 
 
 class TestFinalGlobalEvaluation:
+    @pytest.mark.parametrize("kind", ["scaffold", "cyclic", "cyclic_wrapped"])
+    def test_uses_training_locator_for_persisted_pytorch_model(self, tmp_path, kind, isolated_fobs):
+        import torch
+
+        from nvflare.apis.event_type import EventType
+        from nvflare.apis.fl_constant import FLContextKey, ReservedKey
+        from nvflare.apis.fl_context import FLContext
+        from nvflare.app_opt.pt.job_config.model import PTModel
+        from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
+        from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
+        from nvflare.recipe import add_final_global_evaluation
+
+        script = tmp_path / "client.py"
+        script.write_text("pass\n")
+        model = torch.nn.Linear(1, 1, bias=False)
+        recipe_cls = ScaffoldRecipe if kind == "scaffold" else CyclicRecipe
+        recipe = recipe_cls(
+            model=PTModel(model) if kind == "cyclic_wrapped" else model, min_clients=2, train_script=str(script)
+        )
+        app = recipe._job._deploy_map["server"].app_config
+        locator = app.components[recipe._job.comp_ids["locator_id"]]
+        persistor = app.components[recipe._job.comp_ids["persistor_id"]]
+        add_final_global_evaluation(recipe, participating_clients=["site-2"])
+        _, evaluation = (workflow.controller for workflow in app.workflows)
+        assert app.components[evaluation._model_locator_id] is locator
+        assert evaluation._participating_clients == ["site-2"]
+        assert evaluation._submit_model_task_name == ""
+
+        ctx = FLContext()
+        ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+        ctx.set_prop(ReservedKey.ENGINE, SimpleNamespace(get_component=app.components.get))
+        persistor.handle_event(EventType.START_RUN, ctx)
+        locator.handle_event(EventType.START_RUN, ctx)
+        final = persistor.load(ctx)
+        final["weights"]["weight"].fill(7.0)
+        persistor.save(final, ctx)
+        torch.save({"weight": torch.ones(1, 1)}, tmp_path / persistor.best_global_model_file_name)
+        names = locator.get_model_names(ctx)
+        assert persistor.global_model_file_name in names
+        assert locator.locate_model(persistor.global_model_file_name, ctx).data["weight"].item() == 7.0
+        assert locator.locate_model(persistor.best_global_model_file_name, ctx).data["weight"].item() == 1.0
+
+    def test_rejects_incompatible_disk_persistor(self):
+        from nvflare.recipe import add_final_global_evaluation
+
+        recipe = self._make_recipe({"persistor_id": "persistor"})
+        recipe.enable_disk_aggregation = True
+        with pytest.raises(ValueError, match="DiskFedAvgPersistor"):
+            add_final_global_evaluation(recipe)
+        recipe._job.to_server.assert_not_called()
+
     def _make_recipe(self, comp_ids=None, framework=None):
         from nvflare.job_config.script_runner import FrameworkType
 

@@ -26,6 +26,7 @@ from safetensors.torch import load, load_file, save, save_file
 import nvflare.app_opt.pt.disk_fedavg_components as disk
 from nvflare.apis.client import Client
 from nvflare.apis.controller_spec import ClientTask, Task, TaskCompletionStatus
+from nvflare.apis.dxo import from_shareable
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, FLMetaKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
@@ -425,6 +426,13 @@ def test_existing_controller_runs_multiple_diff_rounds_and_stopping(tmp_path, st
     assert saved == (1.0 if stop_cond else 3.0)
     if stop_cond:
         assert load_file(tmp_path / disk.CURRENT_MODEL)["w"].item() == 2.0
+    # The last round can differ from the best checkpoint retained by early stopping.
+    evaluation = disk.DiskFedAvgFinalEval()
+    evaluation._locate_server_models(ctx)
+    name = "SRV_" + (disk.CURRENT_MODEL if stop_cond else disk.SAVED_MODEL)
+    assert list(evaluation._server_models) == [name]
+    final = evaluation._load_validation_content(name, None, ctx)
+    assert final.data["w"].materialize().item() == (2.0 if stop_cond else 3.0)
     assert AppEventType.AFTER_AGGREGATION in events
     assert AppEventType.AFTER_LEARNABLE_PERSIST in events
 
@@ -658,21 +666,78 @@ def test_disk_recipe_rejects_incompatible_components(tmp_path, kwargs):
         FedAvgRecipe(min_clients=1, train_script="train.py", enable_disk_aggregation=True, **options)
 
 
-@pytest.mark.parametrize("recipe_cls", [FedAvgRecipe, FedProxRecipe])
-def test_disk_recipe_rejects_evaluation_helpers(recipe_cls):
-    from nvflare.recipe.utils import add_cross_site_evaluation, add_final_global_evaluation
+@pytest.mark.parametrize("recipe_cls,selected", [(FedAvgRecipe, None), (FedProxRecipe, ["site-2"])])
+def test_disk_recipe_streams_final_weights_to_selected_clients(tmp_path, recipe_cls, selected, isolated_fobs):
+    from nvflare.recipe import add_cross_site_evaluation, add_final_global_evaluation
 
-    for helper in (add_cross_site_evaluation, add_final_global_evaluation):
-        recipe = recipe_cls(
-            min_clients=1,
-            train_script="train.py",
-            initial_ckpt="/server/model.safetensors",
-            enable_disk_aggregation=True,
-        )
-        with pytest.raises(ValueError, match="enable_disk_aggregation=True"):
-            helper(recipe)
-        assert not getattr(recipe, "_cse_added", False)
-        assert "locator_id" not in recipe._job.comp_ids
+    script = tmp_path / "client.py"
+    script.write_text("pass\n")
+    recipe = recipe_cls(
+        min_clients=2,
+        train_script=str(script),
+        initial_ckpt=str(tmp_path / "initial.safetensors"),
+        enable_disk_aggregation=True,
+    )
+    with pytest.raises(ValueError, match="enable_disk_aggregation=True"):
+        add_cross_site_evaluation(recipe)
+    add_final_global_evaluation(recipe, participating_clients=selected, validation_timeout=42)
+    assert "locator_id" not in recipe._job.comp_ids
+    del recipe._cse_added
+    with pytest.raises(RuntimeError, match="already configured"):
+        add_final_global_evaluation(recipe)
+
+    recipe.export(str(tmp_path / "job"))
+    config = json.loads(next((tmp_path / "job").rglob("config_fed_server.json")).read_text())
+    _, exported = config["workflows"]
+    evaluation = instantiate_class(exported["path"], exported["args"])
+    ctx = context(tmp_path)
+    engine = ctx.get_engine()
+    clients = [Client(name, name) for name in ("site-1", "site-2")]
+    engine.get_clients = lambda: clients
+    engine.get_workspace = lambda: SimpleNamespace(get_run_dir=lambda _: str(tmp_path))
+    evaluation._engine = engine
+    evaluation.broadcast = MagicMock()
+    evaluation.get_num_standing_tasks = lambda: 0
+    evaluation.start_controller(ctx)
+    aggr = disk.DiskFedAvgAggregator()
+    aggr.fl_ctx = ctx
+    aggr.accept_model(model(refs(tmp_path, "client", {"w": torch.tensor([7.0])})))
+    final = make_model_learnable(aggr.aggregate_model().params, {})
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, final)
+    recipe.model_persistor.save_model(final, ctx)
+    evaluation.control_flow(ctx.get_run_abort_signal(), ctx)
+
+    evaluation.broadcast.assert_called_once()
+    sent = evaluation.broadcast.call_args.kwargs
+    assert sent["targets"] == (selected or ["site-1", "site-2"])
+    task = sent["task"]
+    assert task.name == "validate" and task.timeout == 42
+    assert not list((tmp_path / AppConstants.CROSS_VAL_DIR / AppConstants.CROSS_VAL_MODEL_DIR_NAME).iterdir())
+    for name in sent["targets"]:
+        client_task = ClientTask(Client(name, name), task)
+        task.before_task_sent_cb(client_task, ctx)
+        weights = from_shareable(task.data).data
+        assert isinstance(weights["w"], disk._LazyRef)
+        reader = TensorDownloadable(weights, max_chunk_size=1)
+        assert load(reader.produce_item(0))["w"].item() == 7.0
+        reader.release()
+        task.after_task_sent_cb(client_task, ctx)
+
+
+def test_disk_final_evaluation_rejects_initial_or_missing_checkpoint(tmp_path):
+    ctx = context(tmp_path)
+    evaluation = disk.DiskFedAvgFinalEval()
+    initial = refs(tmp_path, "initial", {"w": torch.zeros(1)})
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(initial, {}))
+    with pytest.raises(ValueError, match="aggregation output"):
+        evaluation._locate_server_models(ctx)
+
+    saved = tmp_path / disk.SAVED_MODEL
+    save_file({"w": torch.ones(1)}, saved)
+    ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(safetensors_refs(str(saved)), {}))
+    saved.unlink()
+    with pytest.raises(FileNotFoundError):
+        evaluation._locate_server_models(ctx)
 
 
 def test_disk_recipe_exports_reconstructable_diff_and_exclusions(tmp_path):
