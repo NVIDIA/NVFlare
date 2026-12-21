@@ -35,13 +35,12 @@ For explicit FedAvg, load only these references in workflow order.
 1. During inspection, `references/lightning-detection.md`.
 2. For generated splits, relative paths, or per-site data locations,
    `../nvflare-shared/references/site-data-and-paths.md`.
-3. After `nvflare recipe show fedavg-pt --format json`,
+3. After `nvflare recipe show fedavg-pt --format json` or when drafting without shell access,
    `../nvflare-shared/references/pytorch-family-recipe-construction.md`.
 4. During conversion, `references/lightning-conversion.md`, then
    `../nvflare-shared/references/pytorch-model-exchange.md`.
-5. Only after generated files exist,
-   `../nvflare-shared/references/validation-evidence.md`, then
-   `references/lightning-validation.md`.
+5. Only after generated files exist, read the [Shared validation steps](../nvflare-shared/references/validation-evidence.md),
+   then the [Lightning checks](references/lightning-validation.md).
 
 Complete each workflow phase before loading the next phase's reference. Do not
 enumerate reference directories or preload validation, DDP/tracking, broad
@@ -73,7 +72,9 @@ distribution; handle conversion later as a separate request.
 
 ## Workflow
 
-1. Check Use When and Do Not Use When, including privacy intent and combined workflows, before proceeding.
+1. Check Use When and Do Not Use When, including privacy intent and combined workflows.
+   If shell access is unavailable or denied, skip commands throughout. Inspect files directly,
+   follow the shared construction guide's file-only rules and report an unvalidated draft.
 2. Inspect before editing. Select the host CLI in `references/lightning-detection.md`.
    Reuse Orient's inspection for the same unchanged target if complete.
    Otherwise run `nvflare agent inspect source <path> --format json`.
@@ -90,14 +91,12 @@ distribution; handle conversion later as a separate request.
    block (e.g., `download=False`). If either condition is false or uncertain, follow the shared
    dependency workflow for that package. Never execute project code to resolve uncertainty.
    Probe only modules used by the reviewed paths. Keep optional probes separate and exit-zero when unavailable. If blocked, use the detection reference's draft path.
-4. Identify the existing `LightningModule`, `LightningDataModule`, trainer
-   construction, callbacks, checkpointing, validation/test steps and dataloaders, metrics, loggers, partitions,
-   distributed process-spawning evidence, custom aggregation intent, and shared model constructor values.
-5. Reuse the PyTorch recipe family; Lightning is not a separate recipe family.
-   For the standard case — the user explicitly requests FedAvg and inspection
-   identifies Lightning — run `nvflare recipe show fedavg-pt --format json`
-   directly. For `fedavg-pt`, import `FedAvgRecipe` in `job.py` from
-   `nvflare.app_opt.pt.recipes.fedavg`. For evaluation-only, run `nvflare recipe show fedeval-pt --format json` directly.
+4. Inspect Trainer construction. Preserve `accelerator` and `devices`, including runtime GPU/CPU selection even on CPU-only hosts.
+   Identify the `LightningModule`, `LightningDataModule`, callbacks, checkpointing, validation/test steps and loaders,
+   metrics, loggers, partitions, distributed launch, custom aggregation intent, and shared model constructor values.
+5. Reuse the PyTorch recipe family. For explicit FedAvg, run `nvflare recipe show fedavg-pt --format json` directly.
+   Import `FedAvgRecipe` from `nvflare.app_opt.pt.recipes.fedavg` for this recipe only.
+   For evaluation-only, run `nvflare recipe show fedeval-pt --format json` directly.
    After every `recipe show`, derive capabilities from the construction reference.
    Follow its documented path without exploratory NVFLARE imports, `inspect`,
    `hasattr`, constant discovery, SDK source/docstring reads, or lifecycle probes.
@@ -114,16 +113,21 @@ distribution; handle conversion later as a separate request.
    best-model selection. In step 8, verify the expected Lightning metric in a server metric artifact or bounded logs.
    Resolve the exact metric key/direction from user intent and source `self.log` evidence per the conversion reference;
    for best-model selection verify that same `key_metric`. Report missing required metrics as incomplete validation.
-7. Add or update `job.py` under the shared constructor-serialization rule. Use
-   the recipe's `class_path` or `path` key plus complete `args` when values are
-   needed; a permitted zero-argument instance is the complete module. Add
-   requested `aggregator=` wiring and the metric, tensor-transport, server
-   offload, and execution settings derived from the shared PyTorch-family
-   construction profile. If sites need distinct `train_args`, make every site
-   override the complete argument string; never split shared arguments and a
-   site-specific data path across recipe-level and per-site values expecting a
-   merge. Use the per-site composition example in the conversion reference. For direct local simulation, include `recipe.execute(SimEnv(...))`
-   in `job.py`. Start simulation through the target selected in step 8.
+7. Add or update `job.py` under the shared constructor-serialization rule.
+   For standard `fedavg-pt` only, pass the model as `model=`. `initial_model=` is invalid.
+   This local `job.py` example uses a zero-argument model and both sites in each round.
+   ```python
+   recipe = FedAvgRecipe(model=LitNet(), min_clients=2, num_rounds=2, train_script="client.py", key_metric="val_acc")
+   run = recipe.execute(SimEnv(num_clients=2))
+   ```
+   Adapt the model, participation, rounds, script and metric to the source and request.
+   Apply requested `aggregator=` wiring and the shared guide's metric, transport,
+   offload and execution settings. Follow the conversion guide's per-site
+   example for distinct `train_args`. Each override replaces the full string, so
+   never split shared arguments and a site-specific data path across recipe and site settings.
+   Import `SimEnv` from `nvflare.recipe` and save the result of `recipe.execute(SimEnv(...))` for local simulation.
+   Reuse "Local Simulation Results" in the shared construction guide for status
+   and artifact paths without searching other converters. Run only the target selected in step 8.
 8. Immediately after generated files exist and before any preflight, smoke test,
    cleanup, validation, or execution command, load the two validation references in Standard Path order.
    Before preflight, select and record exactly one final validation target:
@@ -176,18 +180,14 @@ Load only the reference matching an encountered case:
   scalar metrics; never populate `model.__fl_meta__[MetaKey.INITIAL_METRICS]`.
   Validation inside `trainer.fit(...)` is not a received-global-model metric. Cyclic must
   skip the pre-fit call and report its persisted final model, not a best model.
-- Must audit model constructor arguments before writing `job.py` by reading the
-  `LightningModule.__init__` signature and the selected recipe's `model`
-  parameter from `nvflare recipe show <recipe-name> --format json`, not by
-  reading NVFLARE library source. Emit the recipe-documented `class_path` or
+- Before writing `job.py`, audit `LightningModule.__init__` and the selected recipe's
+  `model` parameter via `recipe show` or the file-only rules. Emit the recipe-documented `class_path` or
   `path` key plus complete `args` for every required or overridden value. Direct
   `LightningModule` use is allowed only when unchanged zero-argument defaults reconstruct it. Values
   must be clear from source, configuration, or supplied metadata. Otherwise ask
   one semantic question when an answer channel exists or fail closed.
-- Must use the PyTorch recipe family; must not invent a Lightning-only recipe.
-  Apply the construction reference after `recipe show`; it is canonical for
-  optional recipe parameters, model selection, tensor transport, server disk
-  offload, and execution mode.
+- Use the PyTorch recipe family. Follow the shared construction reference for optional
+  parameters, model selection, tensor transport, server disk offload and execution mode.
 - Preserve callbacks/loggers only when their inspected behavior writes solely to local runtime files or stdout. Existing
   network-connected tracking, upload callbacks, and custom/unknown loggers are
   evidence, not a user request: keep them disabled during validation unless

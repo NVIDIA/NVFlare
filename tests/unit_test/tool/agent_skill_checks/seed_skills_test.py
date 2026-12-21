@@ -366,6 +366,8 @@ def test_pytorch_family_construction_policy_is_canonical_and_capability_based():
 
     assert construction_path in pytorch_skill
     assert construction_path in lightning_skill
+    assert "result_dir = run.get_result() status = run.get_status()" in normalized_construction
+    assert "run.get_result(clean_up=False)" in construction_text
     assert "whose `name` field is the public constructor keyword" in normalized_construction
     assert "Only pass a recipe keyword when its name is in the exposed-name set" in normalized_construction
     assert (
@@ -1727,7 +1729,13 @@ def test_pytorch_family_conversion_documents_fl_entry_packaging_and_metric_keys(
     assert "explicit non-client entry parameter" in normalized_validation
     assert "same resolved local model path and cache configuration" in normalized_validation
     assert "Instantiate the adapted `server_model.ServerModel`" in validation_text
-    assert "exact full-model key agreement" in normalized_validation
+    assert "exact full-model key agreement only for full-model exchange" in normalized_validation
+    for guide in (normalized_skill, normalized_validation):
+        assert "`default` is the only active and trainable adapter" in guide
+    assert 'status.active_adapters == ["default"]' in normalized_state
+    assert 'status.requires_grad.get("default") is True' in normalized_state
+    assert "get_peft_model_state_dict(model)" in normalized_validation
+    assert '{(server_key_prefix or "") + key for key in get_peft_model_state_dict(model).keys()}' in normalized_skill
     assert "class_path`, train script, custom aggregator" in normalized_shared
     assert "Its name must exactly match one key delivered by the client" in normalized_recipe
     assert "Do not reduce simulator `num_threads` below the requested client count" in recipe_text

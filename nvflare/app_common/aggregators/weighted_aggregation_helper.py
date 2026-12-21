@@ -178,6 +178,11 @@ class WeightedAggregationHelper(object):
             if expected_shape is None:
                 continue
             received_shape = get_shape_fn(k) if callable(get_shape_fn) else getattr(v, "shape", None)
+            if received_shape is None and callable(getattr(v, "materialize", None)):
+                # Disk offload can deliver a plain dict of refs with per-tensor shape metadata.
+                get_metadata = getattr(v, "get_metadata", None)
+                if callable(get_metadata):
+                    received_shape = getattr(get_metadata(), "shape", None)
             if received_shape is None:
                 continue
 
@@ -194,9 +199,9 @@ class WeightedAggregationHelper(object):
 
         Raises:
             AggregationShapeError: A non-excluded key has a different exposed shape from its running total.
-                These shape checks complete before any round state changes. Values without exposed
-                shape metadata, including lazy refs, retain their existing aggregation behavior;
-                failures during arithmetic or materialization are not rolled back.
+                These checks use available shape metadata, including lazy tensor headers, before
+                any round state changes. Values without shape metadata retain their existing behavior.
+                Failures during arithmetic or materialization are not rolled back.
 
         Note:
             Contributions accumulate in call (result-arrival) order: each weighted contribution is

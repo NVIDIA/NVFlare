@@ -124,15 +124,15 @@ gap with one line of overlap at each end.
    Keep and report `min_count=10`, noise `0.1`–`0.3`, and `max_bins_percent=10`.
    Before writing `job.py`, use declared histogram ranges when available. Otherwise use protected min/max
    for tabular data and the decoded-range rules in `references/image-statistics.md` for images.
-   For each site, dataset and feature, compute `effective_count = count - failure_count` and
-   cap bins at `round(effective_count * max_bins_percent / 100) - 1`. Verified row totals give a provisional cap only.
+   Use `effective_count = count - failure_count` per site, dataset and feature. Images subtract unreadable files.
+   The tabular template uses non-null counts with zero failures. Verified row totals give a provisional cap only.
+   Cap bins at `round(effective_count * max_bins_percent / 100) - 1`.
    For default bins, start at 20 per feature and reduce to the smallest positive cap across sites and datasets
    meeting `min_count`. For example, 60 effective values allow 5 bins. Let the filters withhold histograms
    below `min_count` or without a positive cap. Complete other statistics and check for withholding during validation.
-   Report bin counts, withholding and partial Global coverage. See [examples](references/statistics-mapping.md#small-site-histogram-sizing).
+   Report bins, withholding and partial Global coverage. See [examples](references/statistics-mapping.md#small-site-histogram-sizing).
 7. Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md` guidance.
-   Run compile checks, construct the recipe, run one simulation, then verify output completeness
-   and any privacy withholding per
+   Compile, construct the recipe, run one simulation, then verify completeness and privacy withholding per
    `references/stats-job-validation.md`. Use ephemeral commands only.
    Generate NO validation scripts or helper files: beyond
    `client.py`, `job.py`, and user-requested data preparation (seeded
