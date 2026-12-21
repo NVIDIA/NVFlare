@@ -56,11 +56,27 @@ recipe = FedAvgRecipe(**recipe_kwargs)
 recipe.add_server_file("model.py")  # Project-local server model, for local runs and exports.
 # Add any other project-local imports needed by the server model as server files.
 
+# Insert final global evaluation here if the clients should score the last aggregate.
 env = SimEnv(num_clients=num_clients, workspace_root=workspace_root)
 run = recipe.execute(env)
 ```
 
 Continue with this `run` as shown in [Local Simulation Results](../../nvflare-shared/references/pytorch-family-recipe-construction.md#local-simulation-results).
+
+For client-side evaluation of the final global model, insert these lines once
+at the marked point in `job.py`, after recipe setup and before execution or export.
+
+```python
+from nvflare.recipe import add_final_global_evaluation
+
+add_final_global_evaluation(recipe)
+```
+
+The helper sends the persisted model to all connected clients after the last
+aggregation. Set `participating_clients` only for a requested subset. The
+helper needs a server model persistor and rejects `enable_disk_aggregation=True`.
+If cross-site evaluation is already configured, verify that it covers the
+final model and requested sites instead of adding a second workflow.
 
 Prefer `class_path` at recipe construction time; `path` is the normalized key
 used in exported job config, and recipes accept it as an alias.

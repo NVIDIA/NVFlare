@@ -525,8 +525,8 @@
     },
     {
       "id": "pytorch-convert-with-eval",
-      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Keep the validation accuracy reporting so I can see per-round accuracy.",
-      "expected_output": "A FLARE PyTorch Client API conversion that adapts the source evaluate() function and validation loader into the packaged evaluation pattern: evaluate the received global model after flare.receive() under model.eval() and torch.no_grad(), keep the source accuracy metric and denominator, fail on empty evaluation data, and return the metric through FLModel.metrics alongside the trained update.",
+      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Keep the per-round validation accuracy. After the last aggregation, have each client evaluate the saved final global model on its own validation data and report both sites' scores.",
+      "expected_output": "A FLARE PyTorch Client API conversion that adapts the source evaluate() function and validation loader. Evaluate the received global model after flare.receive() under model.eval() and torch.no_grad(), keep the source accuracy metric and denominator, fail on empty evaluation data, and return the metric through FLModel.metrics alongside the trained update. Report the two clients' final model scores separately from round metrics.",
       "files": [
         "files/eval-pt/train.py",
         "files/eval-pt/model.py"
@@ -538,6 +538,7 @@
         "The generated evaluation keeps the source accuracy metric semantics and averaging denominator instead of inventing new metric semantics.",
         "The generated evaluation fails on empty evaluation data instead of reporting a metric from zero samples.",
         "The generated client returns the evaluation metric through FLModel.metrics.",
+        "The job schedules final global evaluation before execution. Both sites return metrics without training on evaluation tasks, and the report cites each site's final model accuracy from cross_val_results.json.",
         "The agent uses the packaged evaluation guidance and does not depend on NVFLARE repository examples being present."
       ],
       "nvflare": {
@@ -558,6 +559,10 @@
           {
             "id": "metrics-through-flmodel",
             "description": "returns evaluation metrics through FLModel.metrics"
+          },
+          {
+            "id": "client-final-global-evaluation",
+            "description": "calls add_final_global_evaluation(recipe) once before execution and verifies both sites' SRV_FL_global_model.pt scores separately from round and best-model metrics"
           },
           {
             "id": "fail-on-empty-eval-data",

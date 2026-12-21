@@ -95,7 +95,11 @@ If truncated, fetch the gap with one line of overlap at each end.
    job and report which inputs are missing. Apply the step-1 data-location
    rules to the generated client's data argument.
 6. Add or update `job.py`. For FedAvg, consult the [PyTorch job example](references/recipe-selection.md#standard-fedavg-fast-path)
-   as needed for packaging. Reuse "Local Simulation Results" in the shared
+   for packaging or final evaluation. When the request or source calls for
+   metrics on the final global model, schedule client evaluation with
+   `add_final_global_evaluation(recipe)` once before `recipe.execute(env)`.
+   Keep evaluation data on the clients. Skip the helper for train-only jobs
+   or when only round metrics are needed. Reuse "Local Simulation Results" in the shared
    construction guide for status and artifact paths. Limit these lookups to
    this skill and `nvflare-shared`. For other recipes, load
    `references/recipe-selection.md`. For model construction,
