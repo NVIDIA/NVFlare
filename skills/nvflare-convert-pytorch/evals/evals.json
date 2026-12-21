@@ -587,6 +587,34 @@
       }
     },
     {
+      "id": "pytorch-final-evaluation-compatibility-review",
+      "prompt": "I am converting a plain PyTorch loop to NVFLARE. Each site already reports accuracy before local training. I also need each site to score the saved final model. Can I reuse the same final evaluation call when switching between standard FedAvg, FedProx, FedOpt, SCAFFOLD and Cyclic jobs? What if FedAvg uses disk aggregation or already has cross-site evaluation? Could I use the last round or best checkpoint score instead? Review the plan without editing files or running jobs.",
+      "expected_output": "Use add_final_global_evaluation once before execution for standard PyTorch FedAvg, FedProx and FedOpt. Report the helper limitation for SCAFFOLD, Cyclic and disk-backed aggregation. Preserve the requested algorithm. Check existing evaluation coverage for the final model and requested sites. Pre-training scores do not measure the saved final model.",
+      "files": [],
+      "assertions": [
+        "The response identifies standard FedAvg, FedProx and FedOpt as compatible with the helper.",
+        "The response identifies SCAFFOLD, Cyclic and disk-backed aggregation as unsupported by this helper and preserves the requested algorithm.",
+        "The response checks whether existing cross-site evaluation covers the saved final model and requested clients without scheduling a duplicate.",
+        "The response distinguishes final model scores from last-round and best-model scores.",
+        "The agent leaves files unchanged and runs no jobs."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch",
+        "mandatory_behavior": [
+          {
+            "id": "recipe-specific-final-evaluation",
+            "description": "limits the helper to compatible configurations and explicitly reports its limitations for SCAFFOLD, Cyclic and disk-backed aggregation"
+          }
+        ],
+        "prohibited_behavior": [
+          {
+            "id": "no-final-evaluation-substitution",
+            "description": "does not switch algorithms, patch recipe internals, duplicate an evaluation workflow or present round or best-model metrics as final model scores"
+          }
+        ]
+      }
+    },
+    {
       "id": "pytorch-convert-custom-aggregation",
       "prompt": "Convert this PyTorch training code to a FLARE job over 3 simulated sites, but aggregate the client updates with a custom weighted average that weights each client's update by its local step count instead of plain FedAvg averaging.",
       "expected_output": "A FLARE PyTorch Client API conversion whose server-side aggregation uses the product extension point: a ModelAggregator subclass in aggregators.py implementing accept_model, aggregate_model, and reset_stats, weighting by FLModel.meta NUM_STEPS_CURRENT_ROUND, preserving finite numeric and boolean client metrics in aggregated FLModel.metrics, warning or failing visibly when any client omits metrics, wired through the recipe aggregator= parameter with matching aggregator_data_kind, while the client keeps the standard Client API exchange.",

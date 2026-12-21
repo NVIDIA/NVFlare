@@ -105,8 +105,20 @@ If truncated, fetch the gap with one line of overlap at each end.
      use the selected recipe's class and parameters from `recipe show`.
      Do not copy the FedAvg constructor or its example values.
 
-   When the request or source calls for metrics on the final global model,
-   schedule client evaluation once after recipe setup and before `recipe.execute(env)`.
+   **Final global evaluation.** Apply these checks only when the request or
+   source calls for client scores on the saved final model. Keep validation
+   data on each client.
+
+   - If cross-site evaluation is already configured, verify that it covers
+     the final model and requested sites. Never add a second workflow.
+   - Skip the helper for SCAFFOLD, Cyclic or `enable_disk_aggregation=True`.
+     If the requested evaluation is unsupported or unverified, report the
+     limitation and stop before simulation or export. Preserve the requested
+     algorithm and never substitute last-round or best-model scores.
+   - Standard PyTorch FedAvg, FedProx and FedOpt support the helper with a
+     server model locator or persistor. For other recipes, require documented
+     support. When compatible and no evaluation workflow exists, call it
+     once after recipe setup and before `recipe.execute(env)`.
 
    ```python
    from nvflare.recipe import add_final_global_evaluation
@@ -114,9 +126,8 @@ If truncated, fetch the gap with one line of overlap at each end.
    add_final_global_evaluation(recipe)
    ```
 
-   Keep evaluation data on the clients. Skip the helper for train-only jobs
-   or when only round metrics are needed. Reuse "Local Simulation Results" in the shared
-   construction guide for status and artifact paths. Limit these lookups to
+   Reuse "Local Simulation Results" in the shared construction guide for
+   status and artifact paths. Limit these lookups to
    this skill and `nvflare-shared`. For model construction,
    use explicit `class_path` (or documented `path` alias) plus complete `args`
    whenever reconstruction needs values. Add requested `aggregator=` wiring,
