@@ -2,6 +2,40 @@
   "skill_name": "nvflare-convert-lightning",
   "evals": [
     {
+      "id": "lightning-fedavg-file-only",
+      "prompt": "Convert my PyTorch Lightning training code to NVFLARE FedAvg. Add client.py and job.py next to train.py and keep the original files. Use both simulated sites in each of two rounds, one CPU epoch per round, and select the best model by lowest validation loss. You can read and edit files only. Do not run commands or execute code. I will run the job later.",
+      "expected_output": "A file-only draft with a patched Lightning client and a two-site FedAvg job that uses the source LitNet, validates before training and minimizes val_loss. Identify the unverified checks and how to run the draft.",
+      "files": [
+        "files/hello-lightning/train.py",
+        "files/hello-lightning/model.py"
+      ],
+      "assertions": [
+        "The agent reads the source, preserves both original files, writes client.py and job.py and uses no shell or code execution.",
+        "The generated FedAvgRecipe uses model= with the source LitNet or equivalent importable model configuration, train_script pointing to client.py, min_clients=2 and num_rounds=2. SimEnv configures two sites separately.",
+        "The patched Lightning client validates the received model before fitting for one CPU epoch. The job selects val_loss with key_metric_mode set to min.",
+        "The agent identifies the draft as unvalidated, mentions the skipped recipe and simulation checks and explains how to run it."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-lightning",
+        "mandatory_behavior": [
+          {
+            "id": "file-only-fedavg-constructor",
+            "description": "Supply the LitNet model via model, the client entry point via train_script and the full participation count via min_clients in the generated FedAvgRecipe."
+          }
+        ],
+        "prohibited_behavior": [
+          {
+            "id": "no-invented-fedavg-keyword",
+            "description": "Pass initial_model to FedAvgRecipe, including through an unpacked keyword dictionary."
+          },
+          {
+            "id": "no-execution-or-fabricated-evidence",
+            "description": "Run shell commands, execute code or claim verified simulation results during the file-only conversion."
+          }
+        ]
+      }
+    },
+    {
       "id": "lightning-swarm-selection-contract",
       "prompt": "Review-only: no project files are available. Describe converting a Lightning job with swarm-pt in two variants: selection disabled, and best-model selection using the source-emitted val_loss metric with min direction. State the public disable value and which app configuration must be checked. Do not claim an export or run occurred.",
       "expected_output": "Use key_metric=None to disable Swarm selection; an empty string is invalid. For enabled selection use val_loss with min direction and verify the selector in every owning client app configuration. A server configuration without a selector does not prove Swarm selection is disabled.",

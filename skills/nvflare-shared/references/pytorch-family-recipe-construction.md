@@ -1,9 +1,27 @@
 # PyTorch-Family Recipe Construction
 
-Use this reference after selecting a PyTorch-family recipe and running
-`nvflare recipe show <recipe-name> --format json`. It is the canonical owner of
-recipe-capability handling for plain PyTorch, PyTorch Lightning, and Hugging
-Face Trainer conversions.
+Use this reference for plain PyTorch, Lightning and Hugging Face Trainer.
+After selecting a recipe, run `nvflare recipe show <recipe-name> --format json`
+when permitted.
+
+## File-only drafts
+
+If shell access is unavailable or denied, inspect project files directly.
+Draft only the parts supported by the selected recipe's documented example
+and the source. Leave unconfirmed settings pending. Never invent keywords,
+substitute another algorithm or override a missing, malformed or conflicting
+parameter list returned by the CLI.
+
+For standard `fedavg-pt` with a model instance or configuration, use `model=` with the
+model form from "Model Constructor Serialization" in `conversion-common.md`.
+Include `train_script` and the required `min_clients` per round.
+`SimEnv(num_clients=...)` sets the total site count separately.
+When selecting a best model, use the source metric and its direction,
+for example `key_metric="val_loss", key_metric_mode="min"` for validation loss.
+
+Report the files as an unvalidated draft and identify skipped checks.
+Before execution, verify every keyword and required parameter against
+`recipe show` and resume the converter's validation steps.
 
 ## Derive A Capability Profile
 
