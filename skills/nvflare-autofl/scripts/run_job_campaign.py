@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import codecs
 import csv
+import ctypes
 import difflib
 import hashlib
 import importlib.util
@@ -113,7 +114,9 @@ CANDIDATE_MANIFEST_SCHEMA_VERSION = "nvflare.autofl.candidate.v1"
 CANDIDATE_MANIFEST_STATUSES = {"prepared", "ready_for_external_execution", "keep", "discard", "crash", "abandoned"}
 CAMPAIGN_METADATA_SCHEMA_VERSION = "nvflare.autofl.campaign.v1"
 METRIC_DIRECTION_CONTRACT_VERSION = 1
+FRESH_CAMPAIGN_GUIDANCE = "Keep the existing .nvflare/autofl history and initialize the job in a fresh workspace."
 CAMPAIGN_METADATA_PATH = ".nvflare/autofl/campaign.json"
+PROGRESS_RECEIPT_PATH = ".nvflare/autofl/progress_receipt.json"
 CANDIDATE_ROOT = ".nvflare/autofl/candidates"
 BEST_SNAPSHOT_ROOT = ".nvflare/autofl/snapshots/best"
 ALLOWED_CREATE_PATTERNS = ["**/*.py"]
@@ -959,11 +962,99 @@ def write_json(path: Path, data: Dict[str, Any]) -> None:
     atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
+@dataclass(frozen=True)
+class FileAccess:
+    mode: int
+    uid: int
+    gid: int
+    security_labels: Tuple[Tuple[str, bytes], ...]
+
+
+def darwin_xattr_bytes(libc, path: Path, name: Optional[bytes] = None) -> bytes:
+    # Darwin's listxattr/getxattr are not exposed in os. Read names or the value
+    # without following a symlink, using the length reported by the filesystem.
+    function = libc.listxattr if name is None else libc.getxattr
+    function.restype = ctypes.c_ssize_t
+    args = (os.fsencode(path),) if name is None else (os.fsencode(path), name)
+    options = (1,) if name is None else (0, 1)  # position (getxattr only), XATTR_NOFOLLOW
+
+    def read(buffer, size):
+        result = function(*args, buffer, size, *options)
+        if result < 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(path))
+        return result
+
+    size = read(None, 0)
+    buffer = ctypes.create_string_buffer(size)
+    length = read(buffer, size)
+    if length > size:
+        raise ValueError(f"campaign file extended attributes changed while inspecting {path}")
+    return buffer.raw[:length]
+
+
+def file_access(path: Path, info: os.stat_result) -> FileAccess:
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"campaign file is not a regular file: {path}")
+    if info.st_nlink != 1 or info.st_mode & 0o7000 or getattr(info, "st_flags", 0):
+        raise ValueError(f"cannot safely replace a campaign file with hard links, special modes, or flags: {path}")
+
+    labels = ()
+    if sys.platform == "darwin":
+        # Darwin ACLs are independent of mode bits and are not exposed through Python xattrs.
+        # copyfile(3) with COPYFILE_CHECK | COPYFILE_ACL | COPYFILE_NOFOLLOW_SRC only inspects the source.
+        libc = ctypes.CDLL(None, use_errno=True)
+        result = libc.copyfile(os.fsencode(path), None, None, (1 << 16) | 1 | (1 << 18))
+        if result < 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(path))
+        if result:
+            raise ValueError(f"cannot safely replace a campaign file with an ACL: {path}")
+        names = darwin_xattr_bytes(libc, path)
+        if names:
+            # macOS can automatically attach provenance to every new file. Accept
+            # that label only when staging reproduces it exactly.
+            if names != b"com.apple.provenance\0":
+                raise ValueError(f"cannot safely replace a campaign file with extended attributes: {path}")
+            labels = (("com.apple.provenance", darwin_xattr_bytes(libc, path, b"com.apple.provenance")),)
+    elif sys.platform.startswith("linux"):
+        attrs = sorted(os.listxattr(path, follow_symlinks=False))
+        if any(name.startswith("system.") or name == "security.capability" for name in attrs):
+            raise ValueError(f"cannot safely replace a campaign file with an ACL or capabilities: {path}")
+        if any(not name.startswith(("security.", "trusted.")) for name in attrs):
+            raise ValueError(f"cannot safely replace a campaign file with extended attributes: {path}")
+        labels = tuple((name, os.getxattr(path, name, follow_symlinks=False)) for name in attrs)
+    return FileAccess(stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid, labels)
+
+
+def atomic_write_bytes(path: Path, data: bytes, access: Optional[FileAccess] = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
     try:
-        temporary.write_bytes(data)
+        info = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        # A captured regular file may replace a symlink introduced during the failed trial.
+        if access is None or not stat.S_ISLNK(info.st_mode):
+            existing_access = file_access(path, info)
+            if access is None:
+                access = existing_access
+
+    temporary = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600 if access else 0o666)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            if access:
+                staged_access = file_access(temporary, os.fstat(fd))
+                if staged_access.security_labels != access.security_labels:
+                    raise ValueError(f"cannot preserve filesystem security labels for campaign file: {path}")
+                if (staged_access.uid, staged_access.gid) != (access.uid, access.gid):
+                    os.fchown(fd, access.uid, access.gid)
+            stream.write(data)
+        if access:
+            temporary.chmod(access.mode)
+            if file_access(temporary, temporary.lstat()) != access:
+                raise ValueError(f"cannot preserve filesystem access metadata for campaign file: {path}")
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -973,16 +1064,35 @@ def atomic_write_text(path: Path, text: str) -> None:
     atomic_write_bytes(path, text.encode("utf-8"))
 
 
-def capture_file_versions(paths: Iterable[Path]) -> Dict[Path, Optional[bytes]]:
-    return {path: path.read_bytes() if path.is_file() else None for path in paths}
+@dataclass(frozen=True)
+class FileVersion:
+    data: bytes
+    access: FileAccess
 
 
-def restore_file_versions(versions: Dict[Path, Optional[bytes]]) -> None:
-    for path, data in versions.items():
-        if data is None:
-            path.unlink(missing_ok=True)
-        else:
-            atomic_write_bytes(path, data)
+def capture_file_versions(paths: Iterable[Path]) -> Dict[Path, Optional[FileVersion]]:
+    versions = {}
+    for path in paths:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            versions[path] = None
+            continue
+        access = file_access(path, info)
+        versions[path] = FileVersion(path.read_bytes(), access)
+    return versions
+
+
+def restore_file_version(path: Path, version: Optional[FileVersion]) -> None:
+    if version is None:
+        path.unlink(missing_ok=True)
+    else:
+        atomic_write_bytes(path, version.data, version.access)
+
+
+def restore_file_versions(versions: Dict[Path, Optional[FileVersion]]) -> None:
+    for path, version in versions.items():
+        restore_file_version(path, version)
 
 
 def read_json(path: Path) -> Dict[str, Any]:
@@ -1103,14 +1213,9 @@ def managed_source_paths_from_validated(
 
 def capture_managed_source_versions(
     workspace: Path, config: Dict[str, Any], extra_paths: Sequence[str] = ()
-) -> Dict[Path, Optional[bytes]]:
-    versions = {}
-    for relative in managed_source_paths(workspace, config, extra_paths):
-        path = workspace / relative
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise ValueError(f"campaign-managed source path is not a regular file: {path}")
-        versions[path] = path.read_bytes() if path.is_file() else None
-    return versions
+) -> Dict[Path, Optional[FileVersion]]:
+    relatives = managed_source_paths(workspace, config, extra_paths)
+    return capture_file_versions(workspace / relative for relative in relatives)
 
 
 def managed_path_state(workspace: Path, relative: str) -> str:
@@ -1119,7 +1224,8 @@ def managed_path_state(workspace: Path, relative: str) -> str:
     for index, part in enumerate(parts):
         current /= part
         try:
-            mode = current.lstat().st_mode
+            info = current.lstat()
+            mode = info.st_mode
         except FileNotFoundError:
             return "missing"
         component = Path(*parts[: index + 1]).as_posix()
@@ -1129,7 +1235,11 @@ def managed_path_state(workspace: Path, relative: str) -> str:
             if not stat.S_ISDIR(mode):
                 return f"non-directory:{component}"
         elif stat.S_ISREG(mode):
-            return sha256_bytes(current.read_bytes())
+            try:
+                access = file_access(current, info)
+            except ValueError as exc:
+                return str(exc)
+            return f"{access}:{sha256_bytes(current.read_bytes())}"
         else:
             return "non-file"
     return "missing"
@@ -1146,53 +1256,59 @@ def managed_source_drift(expected: Dict[str, str], actual: Dict[str, str]) -> Li
     return sorted(path for path in set(expected) | set(actual) if expected.get(path) != actual.get(path))
 
 
-def remove_path_without_following(path: Path) -> None:
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return
-    if stat.S_ISDIR(mode):
-        shutil.rmtree(path)
-    else:
-        path.unlink()
-
-
-def ensure_managed_parent_directories(workspace: Path, relative: str) -> None:
+def ensure_managed_parent_directories(workspace: Path, relative: str) -> Optional[Path]:
+    """Create missing parents and return the first entry that blocks safe restoration."""
     current = workspace
     for part in Path(validated_lexical_relative_path(relative)).parts[:-1]:
         current /= part
         try:
             mode = current.lstat().st_mode
         except FileNotFoundError:
-            current.mkdir()
+            current.mkdir(mode=0o700)
             continue
-        if not stat.S_ISDIR(mode):
-            remove_path_without_following(current)
-            current.mkdir()
+        if stat.S_ISLNK(mode):
+            current.unlink()
+            current.mkdir(mode=0o700)
+        elif not stat.S_ISDIR(mode):
+            return current
+    return None
 
 
 def restore_managed_source_versions(
-    workspace: Path, config: Dict[str, Any], versions: Dict[Path, Optional[bytes]]
+    workspace: Path, config: Dict[str, Any], versions: Dict[Path, Optional[FileVersion]]
 ) -> None:
     expected = {
-        validated_lexical_relative_path(path.relative_to(workspace).as_posix()): data for path, data in versions.items()
+        validated_lexical_relative_path(path.relative_to(workspace).as_posix()): version
+        for path, version in versions.items()
     }
     current_paths = managed_source_paths_from_validated(workspace, config, list(expected))
-    for relative in current_paths:
-        ensure_managed_parent_directories(workspace, relative)
+    conflicts = {}
+    restorable = {}
     for relative in current_paths:
         path = workspace / relative
-        data = expected.get(relative)
-        if data is None:
-            remove_path_without_following(path)
+        # Paths are sorted parent-first. Leave the entire conflicting subtree untouched.
+        if any(parent in conflicts for parent in path.parents):
             continue
         try:
-            mode = path.lstat().st_mode
-        except FileNotFoundError:
-            mode = None
-        if mode is not None and not stat.S_ISREG(mode):
-            remove_path_without_following(path)
-        atomic_write_bytes(path, data)
+            blocker = ensure_managed_parent_directories(workspace, relative)
+            if blocker is not None:
+                # A parent named src.py can also match the pattern for newly created sources.
+                restorable.pop(blocker, None)
+                conflicts[blocker] = f"cannot restore directory over unexpected workspace entry: {blocker}"
+            elif not path.is_symlink() and path.is_dir():
+                conflicts[path] = f"cannot restore managed file over unexpected directory: {path}"
+            else:
+                restorable[path] = expected.get(relative)
+        except (OSError, ValueError) as exc:
+            conflicts[path] = f"cannot prepare to restore {path}: {exc}"
+
+    for path, version in restorable.items():
+        try:
+            restore_file_version(path, version)
+        except (OSError, ValueError) as exc:
+            conflicts[path] = f"cannot restore {path}: {exc}"
+    if conflicts:
+        raise ValueError("\n".join(conflicts.values()))
 
 
 def file_map(root: Path) -> Dict[str, str]:
@@ -1222,8 +1338,9 @@ def copy_relative_file(source_root: Path, destination_root: Path, relative: str)
         raise ValueError(f"source path escapes its managed root: {relative}") from e
     if source.is_symlink() or not source.is_file():
         raise ValueError(f"managed source path is not a regular file: {source}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
+    # A draft or snapshot can have wider permissions than the current live source.
+    source_access = file_access(source, source.lstat())
+    atomic_write_bytes(destination, source.read_bytes(), None if destination.exists() else source_access)
 
 
 def stage_best_snapshot(workspace: Path, config: Dict[str, Any], snapshot_root: Path) -> Tuple[Path, Dict[str, str]]:
@@ -1341,7 +1458,7 @@ def campaign_metadata_path(workspace: Path) -> Path:
     return workspace / CAMPAIGN_METADATA_PATH
 
 
-def load_campaign_metadata(workspace: Path, job: Path) -> Dict[str, Any]:
+def load_campaign_metadata(workspace: Path, job: Path, *, status_state: Optional[str] = None) -> Dict[str, Any]:
     metadata = read_json(campaign_metadata_path(workspace))
     if metadata.get("schema_version") != CAMPAIGN_METADATA_SCHEMA_VERSION:
         raise ValueError("unsupported Auto-FL campaign metadata schema")
@@ -1349,6 +1466,7 @@ def load_campaign_metadata(workspace: Path, job: Path) -> Dict[str, Any]:
         raise ValueError("campaign metadata belongs to a different job.py")
     settings = metadata.get("settings")
     if isinstance(settings, dict):
+        validate_saved_campaign_output(workspace, settings, status_state=status_state)
         persisted_mode = settings.get("mode", "max")
         legacy_min = (
             persisted_mode == "min"
@@ -1895,18 +2013,59 @@ def is_nvflare_simulator_stall(output: str) -> bool:
     return "SIMULATOR_STALL:" in output
 
 
-def collect_artifacts(result_dir: Optional[Path], output_root: Path, name: str, log_path: Path) -> Path:
-    dest = output_root / name / "simulation"
-    run_log = output_root / name / "run.log"
-    if dest.exists():
-        shutil.rmtree(dest)
-    if result_dir and result_dir.exists():
-        shutil.copytree(result_dir, dest)
+def validate_physical_output_path(path: Path) -> None:
+    # Reject links in the original path, before normalizing away components such as "link/..".
+    for component in (path, *path.parents):
+        if not component.is_symlink():
+            continue
+        if (
+            sys.platform == "darwin"
+            and component.parent == Path("/")
+            and component.name in {"tmp", "var"}
+            and component.resolve() == Path("/private") / component.name
+        ):
+            continue
+        raise ValueError(f"campaign output path contains a symlink: {component}")
+
+
+def validate_run_output_root(output_root: Path) -> None:
+    validate_physical_output_path(output_root)
+    if output_root.exists() and not output_root.is_dir():
+        raise ValueError(f"run output root is not a directory: {output_root}")
+
+
+def validate_saved_campaign_output(
+    workspace: Path, settings: Dict[str, Any], *, status_state: Optional[str] = None
+) -> None:
+    value = settings.get("output_root", "autofl_runs")
+    if not isinstance(value, str) or not value:
+        raise ValueError("campaign metadata has an invalid output_root")
+    if status_state is None:
+        validate_run_output_root(resolve_output_path(workspace, value))
+        progress = settings.get("progress", "progress.png")
+        if not isinstance(progress, str) or not progress:
+            raise ValueError("campaign metadata has an invalid progress path")
+        external = external_progress(workspace, resolve_output_path(workspace, progress))
+        if external:
+            external.current()
     else:
-        dest.mkdir(parents=True, exist_ok=True)
-    if log_path.resolve() != run_log.resolve():
-        shutil.copy2(log_path, run_log)
-    return dest
+        # Status refreshes campaign state but does not write trial artifacts.
+        state = settings.get("state", status_state)
+        if not isinstance(state, str) or not state:
+            raise ValueError("campaign metadata has an invalid state path")
+        validate_physical_output_path(resolve_output_path(workspace, state))
+
+
+def create_run_directory(output_root: Path, name: str) -> Path:
+    run_dir = output_root / validate_candidate_id(name)
+    validate_run_output_root(output_root)
+    output_root.mkdir(parents=True, exist_ok=True)
+    try:
+        run_dir.mkdir(mode=0o700)
+    except FileExistsError:
+        # A retry or an unrelated entry may already occupy the usual path.
+        return Path(tempfile.mkdtemp(prefix=f"{name}-retry-", dir=output_root))
+    return run_dir
 
 
 def job_help(python: str, job: Path, cwd: Path, timeout: int = DEFAULT_JOB_HELP_TIMEOUT) -> str:
@@ -2535,6 +2694,7 @@ def locked_campaign_workspace(workspace: Path, action: str) -> Iterator[None]:
     """Serialize lifecycle actions that share source, ledgers, and campaign state."""
 
     lock_path = workspace / CAMPAIGN_LOCK_PATH
+    validate_physical_output_path(lock_path)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fallback = fcntl is None
     descriptor = None
@@ -2552,7 +2712,10 @@ def locked_campaign_workspace(workspace: Path, action: str) -> Iterator[None]:
                     "wait for the active lifecycle action to finish, then retry"
                 ) from e
         else:
-            descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"expected a single regular campaign lock file: {lock_path}")
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 acquired = True
@@ -2601,6 +2764,22 @@ def simulator_root_snapshot(simulator_base: Path) -> Dict[Path, int]:
 def changed_simulator_roots(simulator_base: Path, before: Dict[Path, int]) -> List[Path]:
     after = simulator_root_snapshot(simulator_base)
     return sorted(path for path, modified in after.items() if before.get(path) != modified)
+
+
+def copy_simulator_artifacts(result_dir: Path, destination: Path, simulator_base: Path) -> None:
+    if result_dir.resolve().parent != simulator_base:
+        raise ValueError(f"simulator result is outside its trial workspace: {result_dir}")
+
+    def check_links(directory: str, names: List[str]) -> List[str]:
+        for name in names:
+            path = Path(directory) / name
+            if path.is_symlink():
+                target = path.resolve()
+                if not target.is_relative_to(result_dir) or not target.is_file():
+                    raise ValueError(f"simulator artifact link must reference a file inside its results: {path}")
+        return []
+
+    shutil.copytree(result_dir, destination, ignore=check_links)
 
 
 def last_json_object_line(text: str) -> Optional[Dict[str, Any]]:
@@ -2758,7 +2937,9 @@ def run_job(
     config: Dict[str, Any],
 ) -> RunRecord:
     baseline_run = run_def.status == "baseline"
-    log_path = output_root / run_def.name / "run.log"
+    run_dir = create_run_directory(output_root, run_def.name)
+    run_dir_stat = run_dir.lstat()
+    log_path = run_dir / "run.log"
     run_name = simulator_run_name(run_def.name, cwd)
     name_args = ["--name", run_name] if supports_flag(help_text, "--name") else []
     arguments = [str(job), *fixed_args, *base_args, *name_args, *run_def.args]
@@ -2781,6 +2962,8 @@ def run_job(
         )
         run_def.command = command
         run_def.runtime_seconds = runtime
+        if not os.path.samestat(run_dir.lstat(), run_dir_stat):
+            raise ValueError(f"run output directory changed during simulation: {run_dir}")
         printed_result_dir, sandbox_socket_failure = scan_run_log(log_path, cwd)
         existing_roots = [root.resolve() for root in simulator_roots if root.exists()]
         result_dir = printed_result_dir if printed_result_dir in existing_roots else None
@@ -2797,7 +2980,11 @@ def run_job(
                     result_dir = changed_roots[0]
             if result_dir is not None:
                 config.setdefault("artifacts", {})["simulator_result_name"] = result_dir.name
-        artifact_dir = collect_artifacts(result_dir, output_root, run_def.name, log_path)
+        artifact_dir = run_dir / "simulation"
+        if result_dir is None:
+            artifact_dir.mkdir()
+        else:
+            copy_simulator_artifacts(result_dir, artifact_dir, simulator_base)
     run_def.artifacts = str(artifact_dir)
 
     evidence = None
@@ -3054,6 +3241,100 @@ def write_progress(path: Path, records: List[RunRecord], metric_label: str, mode
         write_progress_fallback(path, records, metric_label, mode)
 
 
+def progress_file_receipt(path: Path) -> Dict[str, Any]:
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        digest = hashlib.file_digest(stream, "sha256")
+    return {"device": info.st_dev, "inode": info.st_ino, "mtime_ns": info.st_mtime_ns, "sha256": digest.hexdigest()}
+
+
+class ExternalProgress:
+    """Remember which external plot this workspace published, independently of report filenames."""
+
+    def __init__(self, workspace: Path, output: Path):
+        self.output = output
+        self.path = workspace / PROGRESS_RECEIPT_PATH
+        validate_physical_output_path(self.path)
+        self.owner = {
+            "schema_version": "nvflare.autofl.progress.v1",
+            "workspace_root": str(workspace),
+            "progress": str(output.resolve()),
+        }
+        self.receipts = []
+        self.original = self.receipt_identity()
+        if self.original is not None:
+            saved = read_json(self.path)
+            if any(saved.get(key) != value for key, value in self.owner.items()):
+                raise ValueError(f"progress receipt belongs to another campaign or destination: {self.path}")
+            self.receipts = [saved.get("previous"), saved.get("staged")]
+
+    def receipt_identity(self) -> Optional[Tuple[int, int, int, int]]:
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"expected a single regular progress receipt: {self.path}")
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def current(self) -> Optional[Dict[str, Any]]:
+        validate_physical_output_path(self.output)
+        if not self.output.exists():
+            return None
+        if self.receipts and self.output.is_file():
+            observed = progress_file_receipt(self.output)
+            if observed in self.receipts:
+                return observed
+        raise ValueError(
+            f"cannot verify ownership of external progress plot: {self.output}. "
+            "For a new campaign choose a new filename. For an existing campaign recover the original plot "
+            "or use a fresh workspace."
+        )
+
+    def record(self, previous: Optional[Dict[str, Any]], staged: Dict[str, Any]) -> None:
+        # Keep both identities across the publication boundary so either side of an interruption is recoverable.
+        validate_physical_output_path(self.path)
+        if self.receipt_identity() != self.original:
+            raise ValueError(f"progress receipt changed during export: {self.path}")
+        write_json(self.path, {**self.owner, "previous": previous, "staged": staged})
+
+
+def external_progress(workspace: Path, path: Path) -> Optional[ExternalProgress]:
+    validate_physical_output_path(path)
+    if path.resolve().is_relative_to(workspace):
+        return None
+    if fcntl is None:
+        raise ValueError("external progress plots require POSIX directory locks")
+    return ExternalProgress(workspace, path)
+
+
+def publish_progress(workspace: Path, path: Path, records: List[RunRecord], metric: str, mode: str) -> None:
+    external = external_progress(workspace, path)
+    if external is None:
+        write_progress(path, records, metric, mode)
+        return
+
+    current = external.current()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        write_progress(staged, records, metric, mode)
+        receipt = progress_file_receipt(staged)
+        # Use the same short directory lock as the reporter, after rendering.
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            external.record(current, receipt)
+            if current is None:
+                os.link(staged, path)
+            else:
+                if external.current() != current:
+                    raise ValueError(f"progress plot destination changed during export: {path}")
+                os.replace(staged, path)
+        finally:
+            os.close(fd)
+
+
 def write_report(path: Path, config: Dict[str, Any], records: List[RunRecord], args: argparse.Namespace) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = objective_mode(config, args.metric)
@@ -3254,7 +3535,7 @@ def restore_campaign_settings(args: argparse.Namespace, metadata: Dict[str, Any]
     ):
         raise ValueError(
             "campaign was initialized with legacy mode='min' without native metric-direction provenance. "
-            "Delete the campaign's .nvflare/autofl directory or start in a fresh workspace, then initialize again."
+            f"{FRESH_CAMPAIGN_GUIDANCE}"
         )
     explicit = getattr(args, "_explicit_settings", set())
     changed = False
@@ -3370,25 +3651,50 @@ def import_job_config(
     return config
 
 
-def write_import_artifacts(config: Dict[str, Any], job: Path, output: Path, log_path: Path) -> None:
-    importer = load_job_importer()
-    atomic_write_bytes(output, importer.dump_autofl_yaml(config).encode("utf-8"))
-    atomic_write_bytes(
-        log_path,
-        (
-            json.dumps(
-                {
-                    "importer": str(Path(importer.__file__).resolve()),
-                    "job": str(job.resolve()),
-                    "output": str(output.resolve()),
-                    "source_sha256": config.get("import", {}).get("source_sha256"),
-                },
-                indent=2,
-                sort_keys=True,
-            )
-            + "\n"
-        ).encode("utf-8"),
-    )
+def import_receipt(config: Dict[str, Any], job: Path, output: Path) -> bytes:
+    log = {
+        "importer": str(Path(load_job_importer().__file__).resolve()),
+        "job": str(job.resolve()),
+        "output": str(output.resolve()),
+        "source_sha256": config.get("import", {}).get("source_sha256"),
+    }
+    return (json.dumps(log, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def matching_import_receipt_exists(path: Path, receipt: bytes) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISREG(info.st_mode) and info.st_size == len(receipt):
+        with path.open("rb") as stream:
+            if stream.read(len(receipt) + 1) == receipt:
+                return True
+    raise FileExistsError(f"new campaign would overwrite an existing import.log in {path.parent}")
+
+
+def write_import_artifacts(
+    config: Dict[str, Any], job: Path, output: Path, log_path: Path, *, fresh: bool = False
+) -> None:
+    yaml_data = load_job_importer().dump_autofl_yaml(config).encode("utf-8")
+    log_data = import_receipt(config, job, output)
+    if fresh:
+        try:
+            stream = log_path.open("xb")
+        except FileExistsError:
+            # An interrupted initialize can leave its own receipt before campaign.json is written.
+            if not matching_import_receipt_exists(log_path, log_data):
+                raise
+        else:
+            try:
+                with stream:
+                    stream.write(log_data)
+            except BaseException:
+                log_path.unlink(missing_ok=True)
+                raise
+    else:
+        atomic_write_bytes(log_path, log_data)
+    atomic_write_bytes(output, yaml_data)
 
 
 def mutation_schema_declares_metric_bridge(config: Dict[str, Any], schema: Dict[str, Any]) -> bool:
@@ -3517,8 +3823,9 @@ def refresh_campaign_artifacts(
         }
     )
     write_json(paths["state"], state)
-    write_progress(paths["progress"], records, optimization_metric(config, args.metric), mode)
     write_report(paths["report"], config, records, args)
+    # Publish external plots last. A generic rollback must never replace another writer's export.
+    publish_progress(paths["workspace"], paths["progress"], records, optimization_metric(config, args.metric), mode)
     return state
 
 
@@ -3574,6 +3881,10 @@ def prepare_initial_campaign(args: argparse.Namespace, job: Path) -> None:
     if args.confirm_user_approved_cap_change:
         raise ValueError("--confirm-user-approved-cap-change is not valid for an initial campaign cap")
     paths = campaign_paths(args, job)
+    validate_run_output_root(paths["output_root"])
+    external = external_progress(job.parent, paths["progress"])
+    if external:
+        external.current()
     schema = load_mutation_schema(job.parent)
     timeout, _ = campaign_timeout(args, schema)
     config = import_job_config(
@@ -3589,6 +3900,9 @@ def prepare_initial_campaign(args: argparse.Namespace, job: Path) -> None:
     args.mode = objective_mode(config, args.metric)
     config = apply_mutation_schema_contract(config, schema, job.parent)
     config.setdefault("trust_contract", {})["allowed_create_patterns"] = list(ALLOWED_CREATE_PATTERNS)
+    matching_import_receipt_exists(
+        paths["output_root"] / "import.log", import_receipt(config, job, paths["autofl_yaml"])
+    )
     admission_errors = campaign_admission_errors(config, schema)
     if admission_errors:
         raise ValueError(
@@ -3664,8 +3978,9 @@ def initialize_campaign(args: argparse.Namespace, job: Path) -> int:
 
     paths = campaign_paths(args, job)
     config, schema = admitted_initial_campaign(args, job)
+    validate_run_output_root(paths["output_root"])
     paths["output_root"].mkdir(parents=True, exist_ok=True)
-    write_import_artifacts(config, job, paths["autofl_yaml"], paths["output_root"] / "import.log")
+    write_import_artifacts(config, job, paths["autofl_yaml"], paths["output_root"] / "import.log", fresh=True)
     snapshot_files = create_best_snapshot(workspace, config, paths["snapshot_root"])
     metadata = {
         "schema_version": CAMPAIGN_METADATA_SCHEMA_VERSION,
@@ -3806,8 +4121,16 @@ def prepare_candidate(args: argparse.Namespace, job: Path) -> int:
     if not workspace_matches_snapshot(workspace, best_source, best_files):
         raise ValueError("job workspace differs from the recorded best candidate; reconcile edits before preparing")
 
+    candidate_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=candidate_dir.parent) as staging:
+        staged_candidate = Path(staging) / "candidate"
+        staged_source = staged_candidate / "source"
+        staged_source.mkdir(mode=0o700, parents=True)
+        for relative in best_files:
+            # Workspace bytes match the snapshot; retain the live file's current access restrictions.
+            copy_relative_file(workspace, staged_source, relative)
+        staged_candidate.rename(candidate_dir)
     draft_source = candidate_dir / "source"
-    shutil.copytree(best_source, draft_source)
     config = read_yaml(paths["autofl_yaml"])
     objective = objective_contract(config, args.metric)
     manifest = {
@@ -4006,10 +4329,7 @@ def candidate_campaign_config(
     if drift:
         message = f"candidate changes objective metric invariants: {', '.join(drift)}"
         if {"mode", "job_key_metric_mode"} & set(drift):
-            message += (
-                "; the direction contract changed, so delete the campaign's .nvflare/autofl directory "
-                "(or start in a fresh workspace) and initialize again"
-            )
+            message += f". The metric direction changed. {FRESH_CAMPAIGN_GUIDANCE}"
         raise ValueError(message)
     candidate_config["objective"] = dict(current_config.get("objective", {}))
     current_paths = current_config.get("trust_contract", {}).get("allowed_edit_paths", []) or []
@@ -4037,7 +4357,7 @@ def finalize_candidate_result(
     record: RunRecord,
     crash_replay: Optional[Dict[str, Any]],
 ) -> Tuple[List[RunRecord], Dict[str, Any]]:
-    rollback_files: Dict[Path, Optional[bytes]] = {}
+    rollback_files: Dict[Path, Optional[FileVersion]] = {}
     staged_snapshot = None
     previous_snapshot = None
     try:
@@ -4056,7 +4376,7 @@ def finalize_candidate_result(
                 campaign_metadata_path(job.parent),
                 paths["results"],
                 paths["state"],
-                paths["progress"],
+                *([paths["progress"]] if paths["progress"].resolve().is_relative_to(job.parent) else []),
                 paths["report"],
                 patch_path,
             ]
@@ -4558,7 +4878,7 @@ def record_external_result(args: argparse.Namespace, job: Path) -> int:
 
 
 def show_campaign_status(args: argparse.Namespace, job: Path) -> int:
-    metadata = load_campaign_metadata(job.parent, job)
+    metadata = load_campaign_metadata(job.parent, job, status_state=args.state)
     restore_campaign_settings(args, metadata)
     paths = campaign_paths(args, job)
     records, state = refresh_campaign_state(args, job, metadata, paths)
@@ -4597,7 +4917,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "record": record_external_result,
             "status": show_campaign_status,
         }
-        if args.action == "initialize" and not campaign_metadata_path(job.parent).exists():
+        metadata_path = campaign_metadata_path(job.parent)
+        validate_physical_output_path(metadata_path)
+        if metadata_path.exists():
+            settings = read_json(metadata_path).get("settings")
+            if isinstance(settings, dict):
+                validate_saved_campaign_output(
+                    job.parent, settings, status_state=args.state if args.action == "status" else None
+                )
+        elif args.action == "initialize":
             prepare_initial_campaign(args, job)
         with locked_campaign_workspace(job.parent, args.action):
             return actions[args.action](args, job)

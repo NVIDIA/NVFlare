@@ -18,6 +18,7 @@ import json
 import re
 import runpy
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -104,7 +105,8 @@ def test_report_uses_only_declared_campaign_evidence(case_project, stopped, monk
     directory = case_project("autofl-report-stopped-campaign" if stopped else "autofl-report-active-negative")
     reporter = runpy.run_path(str(SKILLS / "nvflare-autofl-report/scripts/generate_report.py"))
     # The package checker does not install the optional plotting stack.
-    args = reporter["parse_args"]([str(directory), "--plotter", "unavailable-plotter.py"])
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    args = reporter["parse_args"]([str(directory)])
     if not stopped:
         with pytest.raises(ValueError, match="final_response_allowed=false"):
             reporter["generate"](args)
