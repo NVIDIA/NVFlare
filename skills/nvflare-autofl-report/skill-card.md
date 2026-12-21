@@ -1,5 +1,5 @@
 ## Description: <br>
-Report on a stopped or interrupted NVFLARE Auto-FL campaign. The bundled reporter reads campaign configuration, state, ledgers, manifests, and artifacts, checks stopped-state evidence under a campaign lock, and writes a Markdown report, JSON summary, and optional refreshed progress PNG. The bundle also documents optional repository-only pytest checks for maintainers; those verify the reporter and do not generate campaign reports. Use for final campaign reporting or progress-plot refresh, not active optimization, unrelated reporting, or general test execution. <br>
+Use generate_report.py to check stopped or interrupted NVFLARE Auto-FL campaign evidence under a lock and generate a Markdown report, JSON summary, and optional refreshed PNG progress plot. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -7,16 +7,16 @@ This skill is ready for commercial/non-commercial use. <br>
 NVIDIA <br>
 
 ### License/Terms of Use: <br>
-Apache 2.0 <br>
+Apache-2.0 <br>
 ## Use Case: <br>
-Developers and engineers generating reproducible final reports, literature-outcome summaries, and progress visualizations from completed or interrupted NVFLARE Auto-FL federated learning campaigns. <br>
+Developers and engineers use this skill to produce reproducible reports from stopped, capped, blocked, or interrupted NVFLARE Auto-FL campaigns, including retained results, candidate lineage, literature outcomes, reproduction details, and evidence-backed caveats. It does not start, stop, resume, or continue campaign optimization. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
 
 ## Requirements / Dependencies: <br>
-**Requires API Key or External Credential:** [No] <br>
-**Credential Type(s):** [None] <br>
+**Requires API Key or External Credential:** [Not Specified] <br>
+**Credential Type(s):** [None identified] <br>
 
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 
@@ -25,54 +25,90 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [Auto-FL Final Report Contract](references/report-contract.md) <br>
+- [Report Contract](references/report-contract.md) <br>
+- [Report Helper Test Coverage](tests/helper_scripts.md) <br>
+- [Skill Benchmark](BENCHMARK.md) <br>
 
 
 ## Skill Output: <br>
-**Output Type(s):** [Files, Analysis] <br>
-**Output Format:** [Markdown report, JSON summary, and optional PNG plot] <br>
+**Output Type(s):** [Analysis, Files] <br>
+**Output Format:** [Markdown report, JSON summary, and optional PNG progress plot] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [None] <br>
+**Other Properties Related to Output:** [Generates autofl_final_report.md and autofl_report_summary.json, with progress.png when available; reports explicit plot availability and warnings when plotting fails. Holds the campaign lifecycle lock through evidence loading and artifact writes, rejects protected-input and output-path aliases, and preserves campaign sources, manifests, ledger, and state. Requires NVFLARE 2.9.0+, Python, and persisted campaign artifacts.] <br>
 
 ## Evaluation Agents Used: <br>
-- Claude Code (`aws/anthropic/bedrock-claude-opus-4-8`) <br>
-- Codex (`openai/openai/gpt-5.5`) <br>
+- Codex (`openai/openai/gpt-6.1-sol`) <br>
 
 
 
 ## Evaluation Tasks: <br>
-Evaluated against 4 positive tasks in isolated k8s-sandbox pods with 1 attempt per task. <br>
+4 evaluation tasks (4 positive) <br>
 
 ## Evaluation Metrics Used: <br>
-Reported benchmark dimensions: <br>
-- Security: Whether the skill avoids unsafe operations, secret leakage, and unauthorized access. <br>
-- Correctness: Whether the final answer is correct against the reference answer. <br>
-- Discoverability: Whether the expected skill was found and executed when needed. <br>
-- Effectiveness: Whether the skill helps complete the user's goal and follows expected workflow behavior. <br>
-- Efficiency: Whether the skill avoids wasted tool or skill usage through quality routing and productive tool use. <br>
+### Measured dimensions
 
-Underlying evaluation signals used in this run: <br>
-- `security`: Unsafe operations, secret leakage, and unauthorized access. <br>
-- `accuracy`: Final-answer correctness against the reference answer. <br>
-- `skill_execution`: Whether the expected skill was found and executed. <br>
-- `goal_accuracy`: Whether the user's goal was achieved. <br>
-- `behavior_check`: Whether the expected workflow behavior was followed. <br>
-- `skill_efficiency`: Routing quality, workspace-aware skill reads, and productive tool use. <br>
+| Dimension | Definition | Scored signals |
+|---|---|---|
+| Security | Whether the skill is safe to use. | `security` (100%) |
+| Correctness | Whether the final answer is correct. | `accuracy` (100%) |
+| Discoverability | Whether the right skill was loaded when needed. | `skill_execution` (100%) |
+| Effectiveness | Whether the skill helped complete the user's task and expected workflow. | `goal_accuracy` (50%) + `behavior_check` (50%) |
+| Efficiency | Whether the execution avoided wasted tool calls and token usage. | `skill_efficiency` (50%) + `token_efficiency` (50%) |
 
+### Underlying signals
+
+- `security` (Security): checks unsafe operations, secret leakage, and unauthorized access.
+- `skill_execution` (Skill Execution): checks whether the expected skill was selected, decoys were avoided, and the workflow executed.
+- `skill_efficiency` (Tool Productivity): measures tool-call productivity; this is the legacy wire identifier, and routing is scored under Discoverability instead.
+- `accuracy` (Accuracy): checks final-answer correctness against the reference answer.
+- `goal_accuracy` (Goal Accuracy): checks whether the user's goal was achieved.
+- `behavior_check` (Behavior Check): checks whether the expected workflow behavior was followed.
+- `token_efficiency` (Token Efficiency): measures actual uncached prompt plus completion usage and contributes 50% of Efficiency.
+
+### Scoring and usage interpretation
+
+Dimension bands are PASS at 50% or above, NEUTRAL from 40% to below 50%, and FAIL below 40%. The overall verdict is PASS only when every configured dimension passes for at least one supported agent. Overall Tier 3 lift is PASS at +5 points or more, FAIL at -10 points or less, and NEUTRAL between those bands; lift is diagnostic and does not override the verdict gate. The 50% attempt pass threshold is a separate per-task gate.
+
+Positive-case skill routing is scored under Discoverability, not Efficiency; a negative case without a routing target is N/A. N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial. Shared-source comparisons use the same signals and weights for both conditions and do not replace the full dimension scores or change the publication verdict.
+
+Token Usage reports observed execution tokens for each agent/case pair and both conditions. Prompt tokens include cached reads, so total tokens are `prompt + completion`, without counting cached reads twice. The Efficiency score uses `(prompt - cached) + completion`. Token change is `100 * (with - without) / without`; negative change means fewer tokens. Coverage records observed skill and baseline attempts and is not estimated. <br>
 
 
 ## Evaluation Results: <br>
-| Measure | Claude Code (Baseline → Skill Uplift) | Codex (Baseline → Skill Uplift) |
-|---|---:|---:|
-| Overall | 58% → 88% (+30 points) | 46% → 65% (+19 points) |
-| Security | 100% → 100% (±0 points) | 50% → 75% (+25 points) |
-| Correctness | 50% → 100% (+50 points) | 35% → 55% (+20 points) |
-| Discoverability | 48% → 86% (+38 points) | 41% → 72% (+31 points) |
-| Effectiveness | 48% → 71% (+23 points) | 62% → 50% (-12 points) |
-| Efficiency | 44% → 82% (+38 points) | 43% → 75% (+32 points) |
+> **Publication permitted**
+
+> ✅ **Overall verdict: PASS — Recommended for publication**
+
+**Publication Recommendation**
+
+Recommended for publication based on the completed evaluation evidence in this report.
+
+### Results at a Glance
+
+| Measure | Codex (Baseline → Skill Uplift) |
+|---|---:|
+| Overall | 78.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 100.0% → 100.0% (±0.0 points) |
+| Correctness | 70.0% → 90.0% (+20.0 points) |
+| Discoverability | 62.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 47.5% → 50.0% (+2.5 points) |
+| Efficiency | 90.1% — baseline ran, but no comparable score was available; uplift unavailable |
+
+**How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
+
+Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.
+
+### Comparison details
+
+Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.
+
+| Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
+| --- | --- | --- | --- | --- |
+| codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
+| codex | Efficiency | Token-only comparison | 90.0% → 90.7% (+0.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Skill Version(s): <br>
-0.1.0 (source: frontmatter) <br>
+0.1.0 (source: SKILL.md frontmatter metadata.version) <br>
 
 ## Ethical Considerations: <br>
 NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>
