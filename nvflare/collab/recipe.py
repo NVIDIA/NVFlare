@@ -136,12 +136,15 @@ class CollabRecipe(Recipe):
     def _add_server_tracking(self, tracking_type: str, receiver_class: type, config: dict) -> None:
         if tracking_type in ("mlflow", "wandb"):
             config.setdefault("track_server", True)
+        # A single event name must match exactly, never by substring.
+        if isinstance(config.get("events"), str):
+            config["events"] = [config["events"]]
         receiver = receiver_class(**config)
 
-        # Compare effective subscriptions even when one call uses the defaults.
+        # Compare effective subscriptions independently of order and explicit defaults.
         settings = inspect.signature(receiver_class).bind(**config)
         settings.apply_defaults()
-        settings.arguments["events"] = receiver.events
+        settings.arguments["events"] = frozenset(receiver.events)
         key = (tracking_type, settings.arguments)
         if key in self._tracking_configs:
             return

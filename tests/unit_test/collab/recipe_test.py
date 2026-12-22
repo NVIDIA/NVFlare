@@ -248,7 +248,7 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
     recipe.set_per_site_config({"site-1": {}, "site-2": {}})
     recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
     events = [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]
-    add_experiment_tracking(recipe, tracker, {**config, "events": events})
+    add_experiment_tracking(recipe, tracker, {**config, "events": events[::-1]})
     recipe.export(str(tmp_path))
 
     root = tmp_path / "tracking"
