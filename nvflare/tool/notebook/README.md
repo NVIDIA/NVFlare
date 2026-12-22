@@ -1,5 +1,7 @@
 # Use coding agents from a notebook
 
+See the [Python and Jupyter design](../../../docs/design/coding_agent_tools.md) for how applications share the runner, supply a harness and handle results.
+
 Install `ipywidgets` in the Jupyter kernel. Sign in to one enabled CLI and use a trusted project with approved inputs. Each click starts a new CLI session and may incur charges. Agents can send context to a provider, edit files and run commands.
 
 ## Enable agents
