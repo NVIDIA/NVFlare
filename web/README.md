@@ -75,7 +75,9 @@ For figure sources, versions, and attribution, see
 Keep figures local, preserve their aspect ratios, and supply descriptive alt text,
 a caption, a paper source link, and access to the original image.
 
-From `web/`, run `npm test` to check project and supporting links. `npm run build` also runs these checks before generating the site.
+From `web/`, run `npm test` to validate the entries and link syntax in
+`research/README.md`. These checks run offline and also run before `npm run build`
+generates the site.
 
 After edits, build the site and preview `/NVFlare/research/` on desktop and mobile.
 Check text search, area filters, the empty state, full-size figure links, and the

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   parseResearchCatalog,
@@ -24,6 +25,12 @@ const table = `| Project | Description |
 `;
 const repository = "https://github.com/NVIDIA/NVFlare/blob/main";
 const fedmosa = "https://github.com/obedjamir/FedMoSA/tree/main/nvflare";
+
+test("research/README.md contains a valid project catalog", async () => {
+  const readme = new URL("../../../research/README.md", import.meta.url);
+  const markdown = await readFile(readme, "utf8");
+  assert.ok(parseResearchCatalog(markdown).length > 0);
+});
 
 test("links follow GitHub README semantics in both catalog columns", () => {
   const [local, rooted, external] = parseResearchCatalog(
