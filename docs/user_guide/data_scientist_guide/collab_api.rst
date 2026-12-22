@@ -277,62 +277,6 @@ decision:
    if not valid:
        raise RuntimeError("all client calls failed")
 
-.. _collab_memory_cleanup:
-
-Explicit Memory Cleanup and RSS Logging
----------------------------------------
-
-Choose a point in your server or client code after the last use of a batch of
-results or a local temporary. For example, adapt the coordinator's round loop
-in `A Minimal Example`_ to drop the snapshot after aggregation:
-
-.. code-block:: python
-
-   client_results = collab.clients.train(global_weights)
-   global_weights = aggregate(client_results)
-   collab.log_rss("after aggregation")
-   del client_results
-   collab.cleanup_memory()
-   collab.log_rss("after cleanup")
-
-A blocking group call keeps its replies in the snapshot so you can iterate
-again. Drop the snapshot and any other references to finished replies, such as
-a copied list or a loop variable. With a nonblocking stream, consume each update
-and drop your reference after its last use. You can clean up between consumed
-updates while later replies are pending. Exhaust the stream before inspecting
-the complete failure set.
-
-A client can use the same calls after dropping training temporaries. For
-example, once a trainer has finished updating its model and has prepared its
-reply, it can drop a per-call optimizer before returning the reply:
-
-.. code-block:: python
-
-   update = model.state_dict()
-   del optimizer  # this trainer creates a fresh optimizer for each call
-   collab.cleanup_memory()
-   return update
-
-Keep any state needed by later calls or still shared with a reply. Cleanup
-runs Python garbage collection and can return free heap pages to the OS when
-using glibc. Live tensors and active transfers keep their data. Use the normal
-call result or stream to observe completion. Manage application scratch files
-according to their own lifetime.
-
-Set ``NVFLARE_CLIENT_MEMORY_PROFILE=1`` in each process where you want measurements
-before it starts. Despite the variable name, explicit ``collab.log_rss(tag)``
-calls work on both servers and clients. The setting is read at import time.
-Logging is disabled by default and requires ``psutil`` and INFO logging for
-``nvflare.fuel.utils.mem_utils``. The measurement is host process RSS. Live
-references, memory mappings and allocator caches can keep RSS high after
-cleanup. Measure scratch disk usage separately.
-
-Pass ``cuda_empty_cache=True`` if you also want to release unused PyTorch CUDA
-cache on a process with CUDA available. GPU cache usage is separate from host
-RSS. Garbage collection can pause Python work, and clearing the CUDA cache can
-make later allocations more expensive. Choose cleanup points where those costs
-are acceptable.
-
 Versioning and Authorization
 -----------------------------
 
@@ -412,6 +356,60 @@ For controlled simulator participation and virtual-time execution, see
    :maxdepth: 1
 
    fedbuff_recipe
+
+.. _collab_memory_cleanup:
+
+Explicit Memory Cleanup and RSS Logging
+---------------------------------------
+
+First find the process that holds the memory. Set
+``NVFLARE_CLIENT_MEMORY_PROFILE=1`` before starting the server or client
+process, then use ``collab.log_rss(tag)`` around the boundary you want to
+measure. The setting is read at import time and enables explicit calls on
+either site. Measurements use ``psutil`` and INFO logging for
+``nvflare.fuel.utils.mem_utils``. RSS measures resident host memory for
+the calling process. Measure GPU memory and scratch disk usage separately.
+
+Start by releasing finished references. For example, adapt the coordinator's
+round loop in `A Minimal Example`_ to drop the blocking snapshot once it has
+produced the next global weights:
+
+.. code-block:: python
+
+   client_results = collab.clients.train(global_weights)
+   global_weights = aggregate(client_results)
+   collab.log_rss("after aggregation")
+   del client_results
+   collab.log_rss("after releasing replies")
+
+Avoid holding a second reference in a copied list, loop variable, or
+callback. A nonblocking stream yields each reply once. Consume it and drop
+your local reference after use. Exhaust the stream before inspecting the
+complete failure set.
+
+A trainer can measure after the local training or evaluation function returns
+and after it releases finished objects. Keep model and optimizer state if the
+next call uses them. Leave outgoing replies and their data available for
+Collab to transfer. Use the call result or stream to observe completion and
+manage application scratch files according to their own lifetime.
+
+If the process still runs close to its host memory budget, compare the same
+work with ``collab.cleanup_memory()`` at the release point. The call runs
+Python garbage collection and attempts to return free heap pages on glibc.
+Live references, allocator caches, and memory mappings can keep RSS high.
+When an object remains alive through a hook or callback, close or unregister
+it when its work is finished. Skip manual cleanup if ordinary release keeps
+memory within budget or if the measurements show no repeatable benefit.
+Collection can pause Python work.
+
+For PyTorch on CUDA, pass ``cuda_empty_cache=True`` to also release unused
+cached CUDA allocations. GPU allocations held by live tensors remain in use.
+Compare GPU allocation and cache metrics separately from RSS because clearing
+the cache can make later GPU allocations more expensive.
+
+Run the :github_nvflare_link:`manual memory comparison
+<examples/advanced/collab/manual_memory>` to compare ordinary snapshot
+lifetime, early release, and optional cleanup on a CPU.
 
 Examples
 --------
