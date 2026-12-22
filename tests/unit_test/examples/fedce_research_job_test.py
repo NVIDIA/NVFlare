@@ -146,8 +146,12 @@ def test_fedce_research_unet_preserves_spatial_shape(job_module):
     assert output.shape == (2, 1, 32, 32)
 
 
-def test_fedce_research_job_exports_model_configuration(job_module, tmp_path):
-    recipe = job_module.build_recipe(job_module._parse_args(["--data-root", "/tmp/data", "--estimate-only"]))
+@pytest.mark.parametrize("estimate_only", [False, True])
+def test_fedce_research_job_exports_model_configuration(job_module, tmp_path, estimate_only):
+    args = ["--data-root", "/tmp/data"]
+    if estimate_only:
+        args.append("--estimate-only")
+    recipe = job_module.build_recipe(job_module._parse_args(args))
 
     recipe.export(str(tmp_path))
 
@@ -155,7 +159,7 @@ def test_fedce_research_job_exports_model_configuration(job_module, tmp_path):
     server_config = json.loads((job_root / "app" / "config" / "config_fed_server.json").read_text())
     controller = server_config["workflows"][0]
     assert controller["args"]["aggregator"]["path"].endswith("FedCEModelAggregator")
-    assert controller["args"]["aggregator"]["args"]["estimate_only"] is True
+    assert controller["args"]["aggregator"]["args"].get("estimate_only", False) is estimate_only
     persistor = next(component for component in server_config["components"] if component["id"] == "persistor")
     assert persistor["args"]["model"] == {
         "path": "model.UNet",

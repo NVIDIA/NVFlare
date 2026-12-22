@@ -143,7 +143,8 @@ def test_estimate_only_block_cosines_match_direct_peer_sums(monkeypatch):
 
 
 @pytest.mark.parametrize("bad_component", ["params", "metrics"])
-def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component):
+@pytest.mark.parametrize("disk_backed", [False, True], ids=["memory", "disk"])
+def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component, disk_backed, tmp_path, monkeypatch):
     def aggregate(aggregator):
         controller = FedAvg(num_clients=3, aggregator=aggregator)
         controller.current_round = 0
@@ -157,11 +158,29 @@ def test_estimate_only_rejects_incompatible_shapes_like_fedavg(bad_component):
             rejected = _result("c", [99], 1.0, steps=40, metrics=None)
         else:
             rejected = _result("c", [99, 99], 1.0, steps=40, metrics={"dice": torch.tensor([0.9])})
-        accepted = [controller._aggregate_one_result(row) for row in (first, rejected, last)]
+        rows = (first, rejected, last)
+        if disk_backed:
+            from safetensors.torch import save_file
+
+            from nvflare.app_opt.pt.lazy_tensor_dict import safetensors_refs
+
+            for row in rows:
+                path = str(tmp_path / f"{row.meta['client_name']}.safetensors")
+                save_file(row.params, path)
+                row.params = safetensors_refs(path)
+
+            def unexpected_load():
+                pytest.fail("Shape rejection must happen before loading the rejected client's tensor")
+
+            monkeypatch.setattr(rejected.params["weight"], "materialize", unexpected_load)
+
+        accepted = [controller._aggregate_one_result(row) for row in rows]
         assert accepted == [True, False, True]
         return controller._get_aggregated_result()
 
     baseline = aggregate(None)
+    torch.testing.assert_close(baseline.params["weight"], torch.tensor([0.25, 0.75]))
+    torch.testing.assert_close(baseline.metrics["dice"], torch.tensor([0.5, 0.7]))
     aggregator = FedCEModelAggregator(estimate_only=True)
     result = aggregate(aggregator)
     torch.testing.assert_close(result.params["weight"], baseline.params["weight"], rtol=0, atol=0)
