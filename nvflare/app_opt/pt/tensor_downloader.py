@@ -94,8 +94,9 @@ class TensorDownloadable(CacheableObject):
         if isinstance(tensor, _TensorFileRef):
             return tensor.serialize(key)
         if isinstance(tensor, _LazyRef):
-            if tensor.verified_fingerprint is not None:
-                # Use the opener bound to the verified task artifact.
+            if tensor._has_scoped_storage or tensor.verified_fingerprint is not None:
+                # A reply can have a file per tensor. Close each reader when
+                # the item is read, and use the pinned opener for task artifacts.
                 with tensor.open(backend="pread") as reader:
                     tensor = reader.get_tensor(tensor.key)
             else:

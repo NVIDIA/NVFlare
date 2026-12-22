@@ -213,12 +213,16 @@ class _LazyRef:
     def open(self, file_path=None, *, backend="mmap"):
         """Open the backing file or a pinned hard link, rejecting a replaced model."""
         path = self.file_path if file_path is None else file_path
-        with self._open_path(path) as opened_path, safe_open(opened_path, framework="pt", backend=backend) as f:
-            if (f.metadata() or {}).get(_MODEL_ID) != self._model_id:
-                raise RuntimeError("disk-backed model was replaced before tensor read")
-            if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:
-                raise ValueError("verified task tensor has unexpected keys")
-            yield f
+        with self._open_path(path) as opened_path:
+            identity = os.stat(opened_path) if self._has_scoped_storage else None
+            with safe_open(opened_path, framework="pt", backend=backend) as f:
+                if (f.metadata() or {}).get(_MODEL_ID) != self._model_id or (
+                    identity is not None and not os.path.samestat(os.stat(opened_path), identity)
+                ):
+                    raise RuntimeError("disk-backed model was replaced before tensor read")
+                if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:
+                    raise ValueError("verified task tensor has unexpected keys")
+                yield f
 
     def materialize(self):
         """Load one tensor, rejecting replacement of a fixed checkpoint slot."""
@@ -239,12 +243,16 @@ class _LazyRef:
     def nbytes(self) -> int:
         return self.get_metadata().nbytes
 
+    @property
+    def _has_scoped_storage(self) -> bool:
+        return self._temp_ref is not None and self._temp_ref.root_owner is not None
+
     def is_owned_by(self, root_owner) -> bool:
         return self._temp_ref is not None and self._temp_ref.root_owner is root_owner
 
     def release(self) -> None:
         """Delete unscoped temporary storage. Shared reply storage follows its readers."""
-        if self._temp_ref is not None and self._temp_ref.root_owner is None:
+        if self._temp_ref is not None and not self._has_scoped_storage:
             self._temp_ref.cleanup()
 
     def __repr__(self):
