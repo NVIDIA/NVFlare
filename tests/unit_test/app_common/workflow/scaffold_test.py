@@ -24,6 +24,42 @@ from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.workflows.scaffold import Scaffold
 
 
+def test_scaffold_controls_reach_next_training_task_but_stay_out_of_checkpoints():
+    controller = Scaffold(num_clients=2, num_rounds=2, persistor_id="")
+    controller.fl_ctx = FLContext()
+    controller.abort_signal = Signal()
+    controller.model = FLModel(params={"w": np.array([0.0])})
+    controller._global_ctrl_weights = {"w": np.array([0.0])}
+    sent_controls = []
+    saved = []
+
+    def train(targets, data):
+        sent_controls.append(data.meta[AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL]["w"].item())
+        # The model selector can save the incoming model just before aggregation.
+        assert AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL not in controller.model.meta
+        return [
+            FLModel(
+                params={"w": data.params["w"] + 1},
+                meta={"client_name": site, AlgorithmConstants.SCAFFOLD_CTRL_DIFF: {"w": np.array([0.5])}},
+            )
+            for site in targets
+        ]
+
+    controller.sample_clients = lambda _: ["site-1", "site-2"]
+    controller.send_model_and_wait = train
+    controller.save_model = lambda model: saved.append(dict(model.meta))
+    with patch.object(controller, "event"), patch.object(controller, "fire_event_with_data"):
+        controller._run_rounds()
+
+    assert sent_controls == [0.0, 0.5]
+    assert controller._global_ctrl_weights["w"].item() == 1.0
+    assert len(saved) == 2
+    for meta in saved:
+        assert meta["nr_aggregated"] == 2
+        assert AlgorithmConstants.SCAFFOLD_CTRL_DIFF not in meta
+        assert AlgorithmConstants.SCAFFOLD_CTRL_GLOBAL not in meta
+
+
 def test_scaffold_publishes_standard_round_start_before_client_work():
     controller = Scaffold(num_clients=2, num_rounds=1, persistor_id="")
     controller.fl_ctx = FLContext()
