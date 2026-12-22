@@ -243,16 +243,17 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
     spec = find_spec(tracker)
     if spec is None or spec.origin is None:
         pytest.skip(f"{tracker} not installed")
-    config = None
-    if tracker == "wandb":
-        config = {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}}
+    config = {
+        "mlflow": {"buffer_flush_time": 3},
+        "wandb": {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}},
+    }.get(tracker)
     recipe = CollabRecipe("tracking")
     add_experiment_tracking(recipe, tracker, config)
     # Server tracking must not freeze client settings or duplicate an existing route.
     recipe.set_per_site_config({"site-1": {"rate": 0.1}, "site-2": {}})
     recipe.set_client_prop("rate", 0.2)
     recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
-    repeated = {"tb_folder": "tb_events"} if tracker == "tensorboard" else config or {}
+    repeated = {"tb_folder": "tb_events"} if tracker == "tensorboard" else config
     add_experiment_tracking(recipe, tracker, {**repeated, "events": None})
     recipe.export(str(tmp_path))
 
@@ -262,6 +263,8 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
     assert len(receivers) == 1
     if tracker != "tensorboard":
         assert receivers[0]["args"]["track_server"] is True
+    if tracker == "mlflow":
+        assert receivers[0]["args"]["buffer_flush_time"] == 3
     assert set(receivers[0]["args"]["events"]) == {ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"}
     for site, rate in (("site-1", 0.1), ("site-2", 0.2)):
         client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())

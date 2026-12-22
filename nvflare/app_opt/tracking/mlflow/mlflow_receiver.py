@@ -113,7 +113,7 @@ class MLflowReceiver(AnalyticsReceiver):
         self.buffer = {}
         self.time_start = 0
         self.time_since_flush = 0
-        self.buff_flush_time = buffer_flush_time
+        self.buffer_flush_time = buffer_flush_time
 
     def _get_tracking_uri(self, fl_ctx: FLContext):
         self._site_approved_tracking_uri = False
@@ -409,7 +409,7 @@ class MLflowReceiver(AnalyticsReceiver):
         else:
             self.buffer_data(data, record_origin)
             self.time_since_flush += timeit.default_timer() - self.time_start
-            if self.time_since_flush >= self.buff_flush_time:
+            if self.time_since_flush >= self.buffer_flush_time:
                 self.flush_buffers(record_origin)
 
     def buffer_data(self, data: AnalyticsData, record_origin: str) -> None:
