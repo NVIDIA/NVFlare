@@ -25,6 +25,7 @@ from nvflare.fuel.f3.sfm.constants import DEFAULT_HEARTBEAT_INTERVAL, FLARE_PROT
 from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 
 log = logging.getLogger(__name__)
+_SCATTER_GATHER_THRESHOLD = 1024
 
 
 class SfmConnection:
@@ -180,18 +181,29 @@ class SfmConnection:
         prefix.header_len = header_len
         prefix.sequence = self.next_sequence()
 
-        buffer: bytearray = bytearray(length)
+        use_parts = (
+            bool(payload)
+            and len(payload) >= _SCATTER_GATHER_THRESHOLD
+            and isinstance(self.conn, Connection)
+            and type(self.conn).send_frame_parts is not Connection.send_frame_parts
+        )
 
-        offset = 0
-        prefix.to_buffer(buffer, offset)
-        offset += PREFIX_LEN
-
-        if headers_bytes:
-            buffer[offset:] = headers_bytes
-            offset += header_len
-
-        if payload:
-            buffer[offset:] = payload
+        if use_parts:
+            header_buf = bytearray(PREFIX_LEN + header_len)
+            prefix.to_buffer(header_buf, 0)
+            if headers_bytes:
+                header_buf[PREFIX_LEN:] = headers_bytes
+            parts = [header_buf, payload]
+        else:
+            buffer = bytearray(length)
+            offset = 0
+            prefix.to_buffer(buffer, offset)
+            offset += PREFIX_LEN
+            if headers_bytes:
+                buffer[offset:] = headers_bytes
+                offset += header_len
+            if payload:
+                buffer[offset:] = payload
 
         log.debug(f"Sending frame: {prefix} on {self.conn}")
         # Only one thread can send data on a connection. Otherwise, the frames may interleave.
@@ -199,7 +211,10 @@ class SfmConnection:
             with self.send_state_lock:
                 self.send_started_at = time.monotonic()
             try:
-                self.conn.send_frame(buffer)
+                if use_parts:
+                    self.conn.send_frame_parts(parts)
+                else:
+                    self.conn.send_frame(buffer)
             finally:
                 with self.send_state_lock:
                     self.send_started_at = 0.0

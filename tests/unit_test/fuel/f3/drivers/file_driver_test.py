@@ -68,7 +68,7 @@ class _Receiver(MessageReceiver):
         self.state = state
 
     def process_message(self, endpoint: Endpoint, connection: Connection, app_id: int, message: Message):
-        self.state.received_from[endpoint.name].append(message.payload)
+        self.state.received_from[endpoint.name].append(bytes(message.payload))
 
 
 def _make_comm(name: str, state: _State) -> Communicator:

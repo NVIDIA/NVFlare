@@ -427,10 +427,11 @@ class ConnManager(ConnMonitor):
             prefix = Prefix.from_bytes(frame)
             log.debug(f"Received frame: {prefix} on {sfm_conn.conn}")
 
+            mv = frame if isinstance(frame, memoryview) else memoryview(frame)
             if prefix.header_len == 0:
                 headers = None
             else:
-                headers = msgpack.unpackb(frame[PREFIX_LEN : PREFIX_LEN + prefix.header_len])
+                headers = msgpack.unpackb(mv[PREFIX_LEN : PREFIX_LEN + prefix.header_len])
 
             if prefix.type in (Types.HELLO, Types.READY):
                 data = self.get_dict_payload(prefix, frame)
@@ -468,7 +469,7 @@ class ConnManager(ConnMonitor):
                     log.debug("Ignoring DATA before endpoint attachment")
                     return
                 if prefix.length > PREFIX_LEN + prefix.header_len:
-                    payload = frame[PREFIX_LEN + prefix.header_len :]
+                    payload = mv[PREFIX_LEN + prefix.header_len :]
                 else:
                     payload = None
 
