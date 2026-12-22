@@ -23,7 +23,13 @@ from nvflare.recipe import SimEnv, add_experiment_tracking
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compare two client losses with their mean over six rounds.")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Clients forward train/loss to the FLARE server. The coordinator computes and logs "
+            "federated/mean_loss over six rounds. This example uses local storage. "
+            "The server receiver can also use a remote tracking service."
+        )
+    )
     parser.add_argument(
         "--tracker",
         choices=["tensorboard", "mlflow", "wandb"],

@@ -370,7 +370,7 @@ def add_experiment_tracking(
             generated job definition and must never contain actual credentials; configure
             authentication through the executing site's environment or a mounted secret
             instead.
-        client_side: If True, add tracking to clients (each client tracks locally).
+        client_side: Install receivers at clients. Defaults to False.
         server_side: Install a server receiver. Defaults to True.
         clients: Optional list of client names for client-side tracking. If None, the
             client-side receiver is added to all clients. Only valid with client_side=True.
@@ -383,24 +383,11 @@ def add_experiment_tracking(
             all-clients topology or unknown site names, targeted placement raises ValueError.
 
     Examples:
-        # Server-side MLflow tracking with local storage and recipe-derived names
+        # Server receiver
         add_experiment_tracking(recipe, "mlflow")
 
-        # Client-side tracking only (each client tracks independently)
+        # Client receivers only
         add_experiment_tracking(recipe, "mlflow", client_side=True, server_side=False)
-
-        # Both server and client tracking
-        add_experiment_tracking(recipe, "mlflow", {...}, client_side=True, server_side=True)
-
-        # Per-site client tracking configs (one call per site)
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-1-experiment"}},
-            client_side=True, server_side=False, clients=["site-1"],
-        )
-        add_experiment_tracking(
-            recipe, "mlflow", {"kw_args": {"experiment_name": "site-2-experiment"}},
-            client_side=True, server_side=False, clients=["site-2"],
-        )
     """
     tracking_config = tracking_config or {}
     warn_on_potential_secrets(tracking_config, context="tracking_config")

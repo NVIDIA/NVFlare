@@ -101,7 +101,7 @@ the mean is about **4.009**.
 
 ## Customize the Run
 
-Run `python job.py --help` for all options. Change `target_value` in
+Run `python job.py --help` for tracker choices. Change `target_value` in
 [job.py](job.py) to compare different loss curves.
 
 ## Export and Deploy

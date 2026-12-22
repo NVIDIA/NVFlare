@@ -14,15 +14,17 @@ your :ref:`CollabRecipe <collab_api>` before you run or export it.
    add_experiment_tracking(recipe, "mlflow")
 
 The FLARE server records each site's logs separately. The tracking backend
-can be local or remote. See the
-:github_nvflare_link:`two-client example <examples/advanced/collab/experiment_tracking>`
-for TensorBoard, MLflow and Weights & Biases (W&B) setup.
+can be local or remote. For TensorBoard, use ``"tensorboard"``. For Weights
+& Biases (W&B), use ``"wandb"`` and supply ``project``, ``name`` and ``job_type``
+in ``tracking_config["wandb_args"]``, as in the
+:github_nvflare_link:`two-client example <examples/advanced/collab/experiment_tracking>`.
+Let W&B generate a separate run ID for each site.
 
 .. important::
 
-   Starting in 2.10, this call forwards **all standard client analytics** to the
-   server by default, including text, parameters and tags from other FLARE
-   writers. Review :ref:`collab_tracking_migration` before running an existing job.
+   By default, this call now forwards **all standard client analytics** to
+   the server, including text, parameters and tags from other FLARE writers.
+   Review :ref:`collab_tracking_migration` before running an existing job.
 
 In a trainer's ``@collab.publish`` method, log each client's loss.
 
@@ -49,11 +51,13 @@ To track a mean, compute it from the client replies in the coordinator's
    "``set_tag``, ``set_tags``", Unsupported, Run tags, Unsupported
 
 Use a nonnegative integer ``step`` to align measurements across sites.
-A step is required for scalars and optional for metrics.
+Scalars require a step. For metrics without a step, TensorBoard and MLflow
+use step 0. W&B uses the current step, keeps the last value per key at that
+step and skips late records for earlier steps.
+
 For ``log_text(text, artifact_file_path)``, use a run-relative path such as
 ``notes/method.txt``. For lower-level control, ``collab.log(key, value, data_type)``
-accepts any FLARE ``AnalyticsDataType`` except ``MODEL``.
+accepts a backend-supported ``AnalyticsDataType`` other than ``MODEL``.
 
-Delivery is best effort. W&B combines values at the same step and skips
-late records for earlier steps. If a site's W&B queue fills (1,024 tasks),
-FLARE warns once and drops new records for that site until space is available.
+Delivery is best effort. If a site's W&B queue fills (1,024 tasks), FLARE
+warns once and drops new records for that site until space is available.

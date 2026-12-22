@@ -32,9 +32,9 @@
 
 .. note::
 
-   In 2.10, ``add_experiment_tracking()`` on a ``CollabRecipe`` now records
-   coordinator logs and forwards standard client analytics to the server
-   by default. Before running existing jobs, review :ref:`collab_tracking_migration`.
+   In an upcoming release, ``add_experiment_tracking()`` on a ``CollabRecipe``
+   will forward standard client analytics to the server and record coordinator
+   logs by default. Review :ref:`collab_tracking_migration` before upgrading.
 
 .. include:: release_notes/flare_290.rst
 
