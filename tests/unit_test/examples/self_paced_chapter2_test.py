@@ -74,6 +74,7 @@ def test_course_image_histogram_counts_each_rgb_and_grayscale_pixel_once():
         OSError(),
         EOFError(),
         RuntimeError("LoadImage cannot find a suitable reader"),
+        ValueError("Truncated IHDR chunk"),
         Image.DecompressionBombError(),
     ):
         stats.loader.side_effect = [images["gray"], error]
@@ -88,7 +89,12 @@ def test_course_image_histogram_counts_each_rgb_and_grayscale_pixel_once():
 
 @pytest.mark.parametrize(
     "unreadable,read_error",
-    [("corrupt.png", OSError), ("missing.png", OSError), ("unreadable.unknown", RuntimeError)],
+    [
+        ("corrupt.png", OSError),
+        ("missing.png", OSError),
+        ("unreadable.unknown", RuntimeError),
+        ("truncated_header.png", ValueError),
+    ],
 )
 def test_course_image_histogram_with_real_loader(tmp_path, unreadable, read_error):
     pytest.importorskip("monai", reason="Real image-loader validation requires the image lesson's MONAI dependency")
@@ -96,7 +102,11 @@ def test_course_image_histogram_with_real_loader(tmp_path, unreadable, read_erro
 
     Image.new("L", (2, 2), 200).save(tmp_path / "gray.png")
     Image.new("RGB", (2, 2), (255, 0, 0)).save(tmp_path / "rgb.png")
-    if unreadable != "missing.png":
+    if unreadable == "truncated_header.png":
+        # Keep the PNG signature but shorten the declared IHDR length from 13 bytes to 12.
+        png = (tmp_path / "gray.png").read_bytes()
+        (tmp_path / unreadable).write_bytes(png[:8] + (12).to_bytes(4, "big") + png[12:])
+    elif unreadable != "missing.png":
         (tmp_path / unreadable).write_bytes(b"not an image")
     manifest = [{"image": name} for name in ("gray.png", "rgb.png", unreadable)]
     (tmp_path / "site-1.json").write_text(json.dumps({"data": manifest}))

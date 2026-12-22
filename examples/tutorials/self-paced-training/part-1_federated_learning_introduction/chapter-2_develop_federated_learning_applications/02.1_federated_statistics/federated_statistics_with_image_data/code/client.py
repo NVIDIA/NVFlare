@@ -103,7 +103,7 @@ class ImageStatistics(Statistics):
         for entry in self.data_list[dataset_name]:
             try:
                 image = self.loader(entry["image"])
-            except (OSError, EOFError, RuntimeError, Image.DecompressionBombError) as exc:
+            except (OSError, EOFError, RuntimeError, ValueError, Image.DecompressionBombError) as exc:
                 failures += 1
                 self.logger.warning("Skipping unreadable image %s (%s)", entry["image"], type(exc).__name__)
                 continue
