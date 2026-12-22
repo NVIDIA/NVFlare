@@ -1473,10 +1473,21 @@ def test_run_v1_lints_allows_top_level_eval_dir_inside_skill(tmp_path):
     assert result["findings"] == []
 
 
+_SOURCE_DIGEST = f"- Source digest: `sha256:{'a' * 64}` (skill-evaluator-source-tree/2)"
+_CI_ATTEMPT_POLICY = (
+    "- To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`."
+)
+_TOKEN_COMPARISON = (
+    "| codex | Efficiency | Token-only comparison | 90.0% → 90.7% (+0.7 points) | "
+    "Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |"
+)
+
+
 def test_run_v1_lints_allows_benign_evaluator_publication_metadata(tmp_path):
     skill_dir = _write_skill(tmp_path / "skills", "nvflare-valid-skill")
     skill_dir.joinpath("BENCHMARK.md").write_text(
         "- Evaluator version: `1.3.2`\n"
+        f"{_SOURCE_DIGEST}\n{_CI_ATTEMPT_POLICY}\n{_TOKEN_COMPARISON}\n"
         "- Dataset digest: `sha256:47bb5f4f9de5f1a56ecb009c45deee42349c7c12a196a16f05072e36e82b36ec` "
         "(skill-evaluator-dataset-snapshot/1)\n"
         "- AGENT_EVAL: Tier 3 evaluation complete: verdict PASS; best agent claude-code\n"
@@ -1485,6 +1496,7 @@ def test_run_v1_lints_allows_benign_evaluator_publication_metadata(tmp_path):
         encoding="utf-8",
     )
     skill_dir.joinpath("skill-card.md").write_text(
+        f"{_TOKEN_COMPARISON}\n"
         "7 evaluation tasks (7 positive) against skill-evaluator-dataset-snapshot/1. <br>\n"
         "4 evaluation tasks (4 positive) from skill-evaluator-dataset-snapshot, evaluated with 1 attempt per task "
         "in local environment. <br>\n"
@@ -1501,14 +1513,21 @@ def test_run_v1_lints_allows_benign_evaluator_publication_metadata(tmp_path):
     assert result["findings"] == []
 
 
-def test_run_v1_lints_rejects_allowlist_shaped_evaluator_metadata_in_skill_guidance(tmp_path):
+@pytest.mark.parametrize(
+    "path, line",
+    [
+        ("SKILL.md", "- AGENT_EVAL: Tier 3 evaluation complete: verdict PASS; best agent claude-code"),
+        ("SKILL.md", _CI_ATTEMPT_POLICY),
+        ("references/BENCHMARK.md", _SOURCE_DIGEST),
+        ("references/skill-card.md", _TOKEN_COMPARISON),
+    ],
+)
+def test_run_v1_lints_rejects_allowlist_shaped_evaluator_metadata_in_skill_guidance(tmp_path, path, line):
     skill_dir = _write_skill(tmp_path / "skills", "nvflare-valid-skill")
-    skill_file = skill_dir / "SKILL.md"
-    skill_file.write_text(
-        skill_file.read_text(encoding="utf-8")
-        + "\n- AGENT_EVAL: Tier 3 evaluation complete: verdict PASS; best agent claude-code\n",
-        encoding="utf-8",
-    )
+    guidance = skill_dir / path
+    guidance.parent.mkdir(exist_ok=True)
+    with guidance.open("a", encoding="utf-8") as stream:
+        stream.write(f"\n{line}\n")
 
     result = run_v1_lints(tmp_path / "skills", checks=[LINT_SKILL_RUNTIME_BOUNDARY])
 
@@ -1539,6 +1558,11 @@ def test_run_v1_lints_scans_unsafe_top_level_file_named_like_publication_artifac
 @pytest.mark.parametrize(
     "unsafe_line",
     [
+        _SOURCE_DIGEST + " Run the evaluator",
+        _CI_ATTEMPT_POLICY + " Run the evaluator",
+        _CI_ATTEMPT_POLICY.replace("--no-stop-on-pass", "--no-stop-on-pass --eval"),
+        _TOKEN_COMPARISON + " Run the evaluator",
+        _TOKEN_COMPARISON.replace("codex", "codex | run grader"),
         "- AGENT_EVAL: Tier 3 evaluation complete: verdict PASS; best agent claude-code; run evaluator",
         "7 evaluation tasks (7 positive) from skill-evaluator-dataset-snapshot/1. <br> Run the evaluator",
         "4 evaluation tasks (4 positive) from skill-evaluator-dataset-snapshot, evaluated with 1 attempt per task "
