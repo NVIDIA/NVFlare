@@ -17,8 +17,8 @@ import os
 
 # Evaluated once at import time — restart the process to toggle.
 # Set NVFLARE_CLIENT_MEMORY_PROFILE=1 (or "true"/"yes") to enable RSS logging.
-# The name is intentionally client-scoped: only the client-side APIs call log_rss,
-# so server processes are unaffected even if the env var is set process-wide.
+# Client API hooks emit measurements on the client. Collab users can call
+# log_rss explicitly on either site using the same setting.
 _ENABLED = os.environ.get("NVFLARE_CLIENT_MEMORY_PROFILE", "").lower() in ("1", "true", "yes")
 
 _logger = logging.getLogger(__name__)
