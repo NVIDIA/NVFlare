@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import copy
+from contextlib import contextmanager
 from unittest.mock import Mock
 
 import numpy as np
@@ -76,8 +77,8 @@ def snapshot_round(controller):
 
 
 @pytest.mark.parametrize("backend", ["numpy", "torch"])
-@pytest.mark.parametrize("bad_component", ["params", "metrics"])
-def test_shape_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_component):
+@pytest.mark.parametrize("bad_component", ["params", "metrics", "nonfinite-metric"])
+def test_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_component):
     array = np.array if backend == "numpy" else pytest.importorskip("torch").tensor
     controller, comm = prepare_controller(monkeypatch)
     warnings, saved, accepted, tasks = Mock(), [], [], []
@@ -87,6 +88,7 @@ def test_shape_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend
     def broadcast(task, **kwargs):
         tasks.append(task)
         comm.broadcast(task, **kwargs)
+        bad_score = [100.0, float("nan")] if bad_component == "nonfinite-metric" else [100.0]
         contributions = [
             FLModel(
                 params={"early": array([2.0, 4.0]), "w": array([1.0, 2.0])},
@@ -99,7 +101,7 @@ def test_shape_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend
                     "rejected_only": array([99.0]),
                     "w": array([10.0]) if bad_component == "params" else array([10.0, 20.0]),
                 },
-                metrics=None if bad_component == "params" else {"score": array([100.0]), "report": {}},
+                metrics=None if bad_component == "params" else {"score": array(bad_score), "report": {}},
                 meta={FLMetaKey.NUM_STEPS_CURRENT_ROUND: 4},
             ),
             FLModel(
@@ -175,16 +177,18 @@ def test_no_accepted_contributions_prevents_update_and_save(monkeypatch, empty_r
     assert controller._site_metric_weights == {}
 
 
-def test_shape_error_after_parameter_accumulation_is_fatal(monkeypatch):
+def test_validation_error_during_commit_is_fatal(monkeypatch):
     controller, comm = prepare_controller(monkeypatch)
     update, save = Mock(), Mock()
     monkeypatch.setattr(controller, "update_model", update)
     monkeypatch.setattr(controller, "save_model", save)
 
+    @contextmanager
+    def fail_during_commit(*args, **kwargs):
+        yield Mock(side_effect=AggregationShapeError("unexpected commit error"))
+
     def broadcast(task, **kwargs):
-        monkeypatch.setattr(
-            controller._aggr_metrics_helper, "add", Mock(side_effect=AggregationShapeError("late error"))
-        )
+        monkeypatch.setattr(controller._aggr_helper, "prepare_add", fail_during_commit)
         comm.broadcast(task, **kwargs)
         for i in range(1, 4):
             client = Client(f"site-{i}", f"token-{i}")
@@ -199,7 +203,7 @@ def test_shape_error_after_parameter_accumulation_is_fatal(monkeypatch):
     monkeypatch.setattr(controller, "broadcast", broadcast)
     with pytest.raises(RuntimeError, match="refusing to update or save"):
         controller.run()
-    np.testing.assert_array_equal(controller._aggr_helper.total["w"], np.full(2, 2.0))
+    np.testing.assert_array_equal(controller._aggr_metrics_helper.total["score"], np.full(2, 2.0))
     update.assert_not_called()
     save.assert_not_called()
 

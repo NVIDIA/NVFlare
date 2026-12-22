@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import math
+from contextlib import ExitStack
 from threading import Lock
 from typing import Any, Callable, Dict, List, Optional, Set
 
@@ -20,8 +21,8 @@ from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
-    AggregationShapeError,
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
     compute_key_match_stats,
     filter_aggregatable_metrics,
@@ -175,27 +176,33 @@ def accumulate_fedavg_result(
 ) -> bool:
     """Validate and accumulate a single result in arrival order under the round callback lock.
 
-    Pass no metrics helper once an accepted client has omitted metrics. Only a shape mismatch
-    detected before accumulation can safely reject one result and continue the round.
+    Pass no metrics helper once an accepted client has omitted metrics. Both accumulators
+    are staged before committing so a rejected result does not change either one.
     """
     client_name = _get_client_name(result)
-    aggregatable = {}
     skipped_metrics = []
     try:
-        params_helper.validate_shapes(result.params, client_name, current_round)
-        if metrics_helper is not None and result.metrics:
-            aggregatable = filter_aggregatable_metrics(
-                result.metrics, warn_skipped=lambda k, tn: skipped_metrics.append((k, tn))
+        with ExitStack() as stack:
+            # Check parameter shapes before preparing metrics, then validate metrics
+            # before loading any lazy parameter values.
+            params_helper.validate_shapes(result.params, client_name, current_round)
+            commit_metrics = None
+            if metrics_helper is not None and result.metrics:
+                metrics = filter_aggregatable_metrics(
+                    result.metrics, warn_skipped=lambda k, tn: skipped_metrics.append((k, tn))
+                )
+                if metrics:
+                    commit_metrics = stack.enter_context(metrics_helper.prepare_add(metrics, weight, client_name, current_round))
+            commit_params = stack.enter_context(
+                params_helper.prepare_add(result.params, weight, client_name, current_round)
             )
-            metrics_helper.validate_shapes(aggregatable, client_name, current_round)
-    except AggregationShapeError as e:
+            commit_params()
+            if commit_metrics is not None:
+                commit_metrics()
+    except AggregationValidationError as e:
         warning(f"Discarding result from client {client_name}: {e}")
         return False
 
-    # Errors during accumulation or lazy materialization must still fail the round.
-    params_helper.add(result.params, weight, client_name, current_round)
-    if metrics_helper is not None and aggregatable:
-        metrics_helper.add(aggregatable, weight, client_name, current_round)
     for key, type_name in skipped_metrics:
         if key not in warned_metric_keys:
             warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")

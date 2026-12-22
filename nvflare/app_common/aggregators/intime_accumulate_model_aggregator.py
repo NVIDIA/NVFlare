@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import ExitStack
 from threading import Lock
 from typing import Any, Dict, Union
 
@@ -181,8 +182,8 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             fl_ctx: context provided by workflow
 
         Returns:
-            Whether this shareable is accepted. Collection eligibility and exposed shapes are
-            checked for all present expected DXOs before any member is accumulated.
+            Whether this shareable is accepted. All present expected DXOs are prepared
+            before any member is accumulated.
         """
         try:
             dxo = from_shareable(shareable)
@@ -222,15 +223,17 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             self.log_warning(fl_ctx, f"Did not accept any DXOs from {contributor_name} in round {contribution_round}!")
             return False
 
-        # Keep the collection preflight and accumulation atomic with respect to other accepts and aggregation.
-        with self._lock:
-            if len(dxos) > 1:
-                for key, sub_dxo in dxos.items():
-                    if not self.dxo_aggregators[key].can_accept(sub_dxo, contributor_name, contribution_round, fl_ctx):
-                        return False
+        with ExitStack() as notifications, self._lock, ExitStack() as stack:
+            commits = []
             for key, sub_dxo in dxos.items():
-                if not self.dxo_aggregators[key].accept(sub_dxo, contributor_name, contribution_round, fl_ctx):
+                commit = self.dxo_aggregators[key]._prepare_accept(
+                    stack, notifications, sub_dxo, contributor_name, contribution_round, fl_ctx
+                )
+                if commit is None:
                     return False
+                commits.append(commit)
+            for commit in commits:
+                commit()
             return True
 
     def aggregate(self, fl_ctx: FLContext) -> Shareable:

@@ -21,6 +21,7 @@ import torch
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationShapeError,
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
     _is_aggregatable_metric_value,
     filter_aggregatable_metrics,
@@ -560,6 +561,110 @@ class TestShapeValidation:
         helper.add({"weight": ListShapeValue()}, 1.0, "site-2", 0)
 
         np.testing.assert_array_equal(helper.get_result()["weight"], np.array([2.0, 3.0]))
+
+
+class TestNumericValidation:
+    @pytest.mark.parametrize("array", [np.array, torch.tensor], ids=["numpy", "torch"])
+    @pytest.mark.parametrize(
+        "bad_value", [float("nan"), float("inf"), -float("inf")], ids=["nan", "inf", "negative-inf"]
+    )
+    def test_late_nonfinite_value_rejects_entire_contribution(self, array, bad_value):
+        helper = WeightedAggregationHelper(exclude_vars="excluded")
+        helper.add({"early": array([1.0]), "late": array([2.0])}, 2.0, "first", 0)
+        before = helper.get_aggregation_stats()
+
+        class LazyValue:
+            def materialize(self):
+                return array([bad_value])
+
+        with pytest.raises(AggregationValidationError, match="late.*nonfinite"):
+            helper.add(
+                {"excluded": None, "new": array([8.0]), "early": array([90.0]), "late": LazyValue()}, 3.0, "bad", 0
+            )
+        assert helper.get_aggregation_stats() == before
+        assert helper.counts == {"early": 2.0, "late": 2.0}
+        np.testing.assert_array_equal(helper.total["early"], [2.0])
+        np.testing.assert_array_equal(helper.total["late"], [4.0])
+
+        helper.add({"early": array([3.0]), "late": array([4.0])}, 2.0, "good", 0)
+        result = helper.get_result()
+        np.testing.assert_array_equal(result["early"], [2.0])
+        np.testing.assert_array_equal(result["late"], [3.0])
+        assert helper.last_aggregation_stats[AggregationStatsKey.CONTRIBUTORS] == ["first", "good"]
+
+    @pytest.mark.parametrize(
+        ("value", "weight", "error"),
+        [
+            pytest.param(np.float64(0), 1e308, "sum of weights", id="denominator-overflow"),
+            pytest.param(np.array([1e308]), 2.0, "weighted sum", id="weighted-numerator-overflow"),
+            pytest.param(torch.tensor([3e38]), 2.0, "weighted sum", id="torch-weighted-numerator-overflow"),
+            pytest.param(1e308, 1.0, "weighted sum", id="running-sum-overflow"),
+        ],
+    )
+    def test_rejects_nonfinite_accumulation_of_finite_values(self, value, weight, error):
+        helper = WeightedAggregationHelper()
+        initial = value if weight != 2.0 else value * 0
+        helper.add({"w": initial}, weight, "first", 0)
+        with pytest.raises(AggregationValidationError, match=error):
+            helper.add({"w": value}, weight, "bad", 0)
+
+        assert helper.get_len() == 1
+        assert helper.counts == {"w": weight}
+        np.testing.assert_array_equal(helper.get_result()["w"], initial)
+
+    def test_all_masked_numpy_values_remain_masked(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": np.ma.array([1.0, 2.0], mask=True)}, 1.0, "site-1", 0)
+        assert np.ma.getmaskarray(helper.get_result()["w"]).all()
+
+    def test_numeric_numpy_object_arrays_are_aggregated_and_checked(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": np.array([1.0, 2.0], dtype=object)}, 1.0, "first", 0)
+        with pytest.raises(AggregationValidationError, match="nonfinite"):
+            helper.add({"w": np.array([1.0, float("inf")], dtype=object)}, 1.0, "bad", 0)
+        helper.add({"w": np.array([3.0, 4.0], dtype=object)}, 1.0, "second", 0)
+        np.testing.assert_array_equal(helper.get_result()["w"], [2.0, 3.0])
+
+    def test_rejects_finite_unweighted_total_that_would_normalize_to_infinity(self):
+        helper = WeightedAggregationHelper(weigh_by_local_iter=False)
+        with pytest.raises(AggregationValidationError, match="normalized value"):
+            helper.add({"w": torch.ones(1, dtype=torch.float32)}, 1e-39, "bad", 0)
+        assert helper.get_len() == 0
+        assert helper.get_result() == {}
+
+    @pytest.mark.parametrize(
+        ("value", "weight", "error"),
+        [
+            pytest.param(torch.ones(1), 1e40, "division dtype", id="torch-denominator-cast-overflow"),
+            pytest.param(torch.empty(0), 1e-50, "division dtype", id="torch-denominator-cast-underflow"),
+            pytest.param(np.ones(1, dtype=np.float32), 1e46, "reciprocal", id="numpy-reciprocal-cast-underflow"),
+            pytest.param(np.empty(0, dtype=np.float32), 1e-50, "reciprocal", id="numpy-reciprocal-cast-overflow"),
+        ],
+    )
+    def test_denominator_must_work_in_tensor_dtype(self, value, weight, error):
+        helper = WeightedAggregationHelper(weigh_by_local_iter=False)
+        with pytest.raises(AggregationValidationError, match=error):
+            helper.add({"w": value}, weight, "bad", 0)
+        assert helper.get_len() == 0
+        assert helper.get_result() == {}
+
+    def test_mixed_torch_dtypes_preserve_accumulator_dtype(self):
+        helper = WeightedAggregationHelper()
+        helper.add({"w": torch.ones(1, dtype=torch.float16)}, 100.0, "first", 0)
+        helper.add({"w": torch.tensor([1e-4], dtype=torch.float64)}, 1e6, "second", 0)
+
+        assert helper.total["w"].dtype == torch.float16
+        torch.testing.assert_close(helper.total["w"], torch.tensor([200.0], dtype=torch.float16))
+        torch.testing.assert_close(helper.get_result()["w"], torch.tensor([2e-4], dtype=torch.float16))
+
+    @pytest.mark.parametrize("weight", [0.0, -1.0, float("inf"), 5e-324])
+    def test_helper_rejects_weights_that_cannot_normalize_the_result(self, weight):
+        helper = WeightedAggregationHelper()
+        with pytest.raises(AggregationValidationError, match="weight"):
+            helper.add({"w": 1.0}, weight, "bad", 0)
+        assert helper.get_len() == 0
+        assert helper.counts == {}
+        assert helper.get_result() == {}
 
 
 class TestAggregationStats:

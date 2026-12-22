@@ -58,10 +58,9 @@ class FedAvg(BaseFedAvg):
     addition is non-associative, so identical inputs can produce ulp-level differences
     between runs and bitwise reproducibility is not guaranteed for >=2 clients.
 
-    Built-in aggregation rejects a whole contribution when exposed parameter or aggregated
-    metric shapes are incompatible, and continues with accepted clients. A round with no
-    accepted contributions fails without updating or saving. Errors during accumulation
-    still fail the round because they may have partially changed its state.
+    Built-in aggregation stages parameters and metrics before accepting a contribution.
+    Invalid contributions are discarded. Unexpected errors or a round with no accepted
+    contributions fail the round before it updates or saves the global model.
     ``NUM_STEPS_CURRENT_ROUND`` is the number of optimizer steps a client completed this round:
     a positive value is its weight, a missing or ``None`` value (count unknown) gets weight 1, and
     ``0`` skips the result, including its metrics. If every received reply reports ``0``, the global

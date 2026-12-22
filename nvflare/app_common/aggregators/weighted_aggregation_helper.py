@@ -12,9 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import cmath
+import math
 import re
+import sys
 import threading
+from contextlib import contextmanager
+from decimal import Decimal
+from numbers import Real
 from typing import Any, Callable, Dict, Optional, Set
+
+import numpy as np
 
 
 def _is_aggregatable_metric_value(v: Any) -> bool:
@@ -113,8 +121,76 @@ def compute_key_match_stats(contributions: Dict[str, Any]) -> dict:
     }
 
 
-class AggregationShapeError(ValueError):
+class AggregationValidationError(ValueError):
+    """Invalid contribution detected while preparing an update."""
+
+
+class AggregationShapeError(AggregationValidationError):
     """A contribution's exposed shape is incompatible, detected before accumulation changes state."""
+
+
+def validate_aggregation_weight(value, name, *, allow_zero=False) -> float:
+    """Normalize a scalar weight or step count, including legacy numeric strings."""
+    message = f"{name} must be a finite {'nonnegative' if allow_zero else 'positive'} number"
+    if isinstance(value, bool) or not isinstance(value, (Real, Decimal, str)):
+        raise AggregationValidationError(message)
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise AggregationValidationError(message) from None
+    if not math.isfinite(result) or result < 0 or (result == 0 and (not allow_zero or _underflowed(value))):
+        raise AggregationValidationError(message)
+    return result
+
+
+def _underflowed(value) -> bool:
+    # A nonzero scalar that rounds to zero is not an intentional skip.
+    return (Decimal(value) if isinstance(value, str) else value) != 0
+
+
+def _torch_module_for(value):
+    # A tensor already requires PyTorch to be loaded. Keep it optional here.
+    torch = sys.modules.get("torch")
+    tensor_type = getattr(torch, "Tensor", None)
+    if tensor_type is not None and isinstance(value, tensor_type):
+        return torch
+    return None
+
+
+def _is_finite(value) -> Optional[bool]:
+    """Check supported plaintext values. Opaque values have no accessible coordinates."""
+    if isinstance(value, (np.ndarray, np.generic)):
+        if value.dtype.kind in "fc":
+            finite = np.isfinite(value)
+            if np.ma.isMaskedArray(finite):
+                finite = finite.filled(True)
+            return bool(finite.all())
+        if value.dtype.kind in "biu":
+            return True
+        if value.dtype.kind == "O":
+            finite = True
+            for item in value.flat:
+                if isinstance(item, (float, complex, np.number)):
+                    if not np.isfinite(item):
+                        return False
+                elif not isinstance(item, (int, np.bool_)):
+                    finite = None
+            return finite
+        return None
+    if isinstance(value, (float, complex)):
+        return cmath.isfinite(value)
+    if isinstance(value, int):
+        return True
+    torch = _torch_module_for(value)
+    if torch is None:
+        return None
+    if not (value.is_floating_point() or value.is_complex()):
+        return True
+    if value.is_sparse:
+        value = value.coalesce().values()
+    elif value.layout != torch.strided:
+        value = value.values()
+    return bool(torch.isfinite(value).all())
 
 
 class WeightedAggregationHelper(object):
@@ -195,97 +271,125 @@ class WeightedAggregationHelper(object):
                 )
 
     def add(self, data, weight, contributor_name, contribution_round):
-        """Compute weighted sum and sum of weights.
+        """Add a weighted contribution after validating it in full."""
+        with self.prepare_add(data, weight, contributor_name, contribution_round) as commit:
+            commit()
 
-        Raises:
-            AggregationShapeError: A non-excluded key has a different exposed shape from its running total.
-                These checks use available shape metadata, including lazy tensor headers, before
-                any round state changes. Values without shape metadata retain their existing behavior.
-                Failures during arithmetic or materialization are not rolled back.
+    @contextmanager
+    def prepare_add(self, data, weight, contributor_name, contribution_round, *, allow_zero=False):
+        """Validate and stage a contribution, keeping the accumulator locked through commit.
 
-        Note:
-            Contributions accumulate in call (result-arrival) order: each weighted contribution is
-            added into a running per-key total (in place on backends that support it). Floating-point
-            rounding is therefore order dependent (non-associative), so identical inputs can yield
-            ulp-level differences between runs; bitwise reproducibility is not guaranteed for >=2 clients.
+        The yielded function is called once after all members of the contribution are ready.
+        An allowed zero weight checks shapes and already loaded values without
+        materializing tensors or accumulating the contribution.
         """
         with self.lock:
+            weight = validate_aggregation_weight(weight, "Effective aggregation weight", allow_zero=allow_zero)
             self._validate_shapes(data, contributor_name, contribution_round)
-            for k, v in data.items():
-                if self.exclude_vars is not None and self.exclude_vars.search(k):
-                    self.skipped_keys.add(k)
-                    continue
+            totals = {}
+            counts = {}
+            skipped = set()
+            # A shape-aware lazy mapping can materialize values as items() is iterated.
+            items = () if weight == 0 and callable(getattr(data, "get_shape", None)) else data.items()
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+                for key, value in items:
+                    if self.exclude_vars is not None and self.exclude_vars.search(key):
+                        skipped.add(key)
+                        continue
 
-                self.key_contribution_counts[k] = self.key_contribution_counts.get(k, 0) + 1
+                    materialize = getattr(value, "materialize", None)
+                    if callable(materialize):
+                        if weight == 0:
+                            continue
+                        value = materialize()
 
-                # Disk-streamed payloads may pass lazy refs
-                # instead of in-memory tensors. If present, materialize() loads
-                # the tensor from disk before weighted aggregation math.
-                materialize_fn = getattr(v, "materialize", None)
-                if callable(materialize_fn):
-                    v = materialize_fn()
+                    try:
+                        if _is_finite(value) is False:
+                            raise AggregationValidationError("input contains nonfinite values")
+                        if weight == 0:
+                            continue
+                        count = self.counts.get(key, 0.0) + weight
+                        if not math.isfinite(count) or not math.isfinite(1.0 / count):
+                            raise AggregationValidationError("sum of weights cannot normalize the aggregate")
+                        total = self._accumulate(key, value, weight)
+                        finite = _is_finite(total)
+                        if finite is False or (finite and _is_finite(self._normalize(total, count)) is False):
+                            raise AggregationValidationError("weighted sum or normalized value is nonfinite")
+                    except AggregationValidationError as e:
+                        raise AggregationValidationError(
+                            f"Invalid parameter {key!r} from contributor {contributor_name!r} "
+                            f"at round {contribution_round}: {e}"
+                        ) from e
+                    totals[key] = total
+                    counts[key] = count
 
-                current_total = self.total.get(k, None)
+            def commit():
+                if weight == 0:
+                    return
+                self.total.update(totals)
+                self.counts.update(counts)
+                self.skipped_keys.update(skipped)
+                for key in totals:
+                    self.key_contribution_counts[key] = self.key_contribution_counts.get(key, 0) + 1
+                self.history.append(
+                    {"contributor_name": contributor_name, "round": contribution_round, "weight": weight}
+                )
 
-                if current_total is None:
-                    # First contribution: initialize accumulator
-                    # We must create a copy to avoid mutating caller's input tensors
-                    if self._is_pytorch_tensor(v):
-                        if self.weigh_by_local_iter:
-                            # Weigh by local iter: create weighted copy (multiply by weight)
-                            self.total[k] = v.mul(weight)
-                        else:
-                            self.total[k] = v.clone()
-                    else:
-                        # Fallback for non-PyTorch tensors
-                        if self.weigh_by_local_iter:
-                            # Multiply creates a new array/tensor, no aliasing issue
-                            self.total[k] = v * weight
-                        else:
-                            # For HE mode: try to copy to avoid aliasing
-                            # But encrypted tensors can't be copied (requires secret key)
-                            try:
-                                self.total[k] = v.copy() if hasattr(v, "copy") else v
-                            except (ValueError, RuntimeError):
-                                # Encrypted tensor copy failed, use reference (safe, immutable)
-                                self.total[k] = v
-                    self.counts[k] = weight
-                else:
-                    # Subsequent contributions: use in-place operations
-                    if self._is_pytorch_tensor(v) and self._is_pytorch_tensor(current_total):
-                        if self.weigh_by_local_iter:
-                            # Weigh by local iter: weighted accumulation
-                            self.total[k].add_(v, alpha=weight)
-                        else:
-                            self.total[k].add_(v)
-                    else:
-                        # Fallback for non-PyTorch tensors
-                        if self.weigh_by_local_iter:
-                            self.total[k] = current_total + v * weight
-                        else:
-                            self.total[k] = current_total + v
-                    self.counts[k] = self.counts[k] + weight
+            yield commit
 
-            self.history.append(
-                {
-                    "contributor_name": contributor_name,
-                    "round": contribution_round,
-                    "weight": weight,
-                }
-            )
+    def _accumulate(self, key, value, weight):
+        current = self.total.get(key)
+        if self._is_pytorch_tensor(value):
+            if current is None:
+                return value.mul(weight) if self.weigh_by_local_iter else value.clone()
+            if self._is_pytorch_tensor(current):
+                if self.weigh_by_local_iter:
+                    torch = _torch_module_for(current)
+                    if torch is not None and (current.is_floating_point() or current.is_complex()):
+                        if weight > torch.finfo(torch.result_type(current, value)).max:
+                            raise AggregationValidationError("weight exceeds the accumulator dtype range")
+                    # Preserve PyTorch's existing accumulation dtype without changing the live total.
+                    return current.clone().add_(value, alpha=weight)
+                return current.clone().add_(value)
+
+        if self.weigh_by_local_iter:
+            weighted = value * weight
+            return weighted if current is None else current + weighted
+        if current is not None:
+            return current + value
+
+        # Opaque arithmetic values such as ciphertext may be immutable and lack a usable copy().
+        try:
+            return value.copy() if hasattr(value, "copy") else value
+        except (ValueError, RuntimeError):
+            return value
+
+    def _normalize(self, value, count, *, in_place=False):
+        if self._is_pytorch_tensor(value):
+            torch = _torch_module_for(value)
+            # PyTorch divides narrow dtypes in single precision. An overflowing
+            # divisor can silently turn a finite tensor into an all-zero update.
+            if torch is not None and value.dtype not in (torch.float64, torch.complex128):
+                limits = np.finfo(np.float32)
+                if count > float(limits.max) or count <= float(limits.smallest_subnormal) / 2:
+                    raise AggregationValidationError("sum of weights is outside the division dtype range")
+            if in_place and torch is not None and (value.is_floating_point() or value.is_complex()):
+                return value.div_(count)
+            return value.div(count)
+
+        scale = 1.0 / count
+        if isinstance(value, (np.ndarray, np.generic)) and value.dtype.kind in "fc":
+            limits = np.finfo(value.dtype)
+            if scale > float(limits.max) or scale <= float(limits.smallest_subnormal) / 2:
+                raise AggregationValidationError("reciprocal of the sum of weights is outside the NumPy dtype range")
+        return value * scale
 
     def get_result(self):
-        """Divide weighted sum by sum of weights."""
+        """Divide weighted sums by their validated sums of weights and reset the round."""
         with self.lock:
-            aggregated_dict = {}
-            for k, v in self.total.items():
-                if self._is_pytorch_tensor(v):
-                    # For PyTorch tensors, use in-place division to avoid creating a copy
-                    aggregated_dict[k] = v.div_(self.counts[k])
-                else:
-                    # Fallback for non-PyTorch tensors (including encrypted tensors)
-                    aggregated_dict[k] = v * (1.0 / self.counts[k])
-
+            aggregated_dict = {
+                key: self._normalize(value, self.counts[key], in_place=True) for key, value in self.total.items()
+            }
             self.last_aggregation_stats = self._compute_aggregation_stats()
             self.reset_stats()
             return aggregated_dict

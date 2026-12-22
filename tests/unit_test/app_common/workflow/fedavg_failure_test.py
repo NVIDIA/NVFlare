@@ -99,7 +99,9 @@ def test_failed_round_preserves_checkpoint(tmp_path, monkeypatch, fault, outstan
         if good_first:
             accepted.append(deliver(controller, task, {"a": torch.tensor([2.0]), "b": torch.tensor([4.0])}, "good"))
         if fault == "metrics":
-            monkeypatch.setattr(controller._aggr_metrics_helper, "add", Mock(side_effect=ValueError("metric failure")))
+            monkeypatch.setattr(
+                controller._aggr_metrics_helper, "prepare_add", Mock(side_effect=ValueError("metric failure"))
+            )
         accepted.append(deliver(controller, task, {k: lazy.make_lazy_ref(k) for k in lazy.keys()}, "bad"))
 
     monkeypatch.setattr(controller, "broadcast", broadcast)
