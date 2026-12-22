@@ -45,9 +45,15 @@ before they leave the client. These filters are configured in the job definition
 ``PercentilePrivacy``
     Implements the "largest percentile to share" policy from
     `Shokri & Shmatikov (CCS '15) <https://dl.acm.org/doi/10.1145/2810103.2813687>`_.
-    Only weight differences above a configurable percentile are shared; smaller values are zeroed out.
+    The filter divides weights or weight differences by the round's step count (default 1)
+    and computes a single percentile of absolute values across all layers, including scalars.
+    It zeros values below the cutoff, clips the rest to ``[-gamma, gamma]``, then restores
+    the step scale. Ties at the cutoff are retained, so the percentile does not guarantee
+    an exact number of nonzero values.
 
-    Parameters: ``percentile`` (default 10), ``gamma`` (clipping threshold, default 0.01)
+    ``percentile`` must be in [0, 100] (default 10). ``gamma`` must be finite and positive
+    (default 0.01). Invalid settings raise a configuration error. A nonpositive or nonfinite
+    step count or a nonfinite value in any layer blocks the entire update.
 
 ``SVTPrivacy``
     Implements the Sparse Vector Technique (SVT) for differential privacy.

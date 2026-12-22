@@ -12,14 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List, Union
+import math
+import sys
+from numbers import Real
+from typing import List
 
 import numpy as np
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
 from nvflare.apis.dxo_filter import ModelParameterFilter
+from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+
+
+def _finite_real(value):
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
 
 
 class PercentilePrivacy(ModelParameterFilter):
@@ -29,68 +37,69 @@ class PercentilePrivacy(ModelParameterFilter):
         Shokri and Shmatikov, Privacy-preserving deep learning, CCS '15
 
         Args:
-            percentile (int, optional): Only abs diff greater than this percentile is updated.
-              Allowed range 0..100.  Defaults to 10.
-            gamma (float, optional): The upper limit to truncate abs values of weight diff. Defaults to 0.01.  Any weight diff with abs<gamma will become 0.
-            data_kinds: kinds of DXO to filter
+            percentile: Global percentile of absolute updates per step, in [0, 100].
+                Values below the cutoff are zeroed. Ties at the cutoff are retained.
+            gamma: Positive finite clipping bound per step, including for scalar weights.
+            data_kinds: Kinds of DXO to filter.
         """
         if not data_kinds:
             data_kinds = [DataKind.WEIGHT_DIFF, DataKind.WEIGHTS]
 
         super().__init__(supported_data_kinds=[DataKind.WEIGHTS, DataKind.WEIGHT_DIFF], data_kinds_to_filter=data_kinds)
 
-        # must be in 0..100, only update abs diff greater than percentile
         self.percentile = percentile
-        # must be positive
-        self.gamma = gamma  # truncate absolute value of delta W
+        self.gamma = gamma
+        self._validate_parameters()
 
-    def process_dxo(self, dxo: DXO, shareable: Shareable, fl_ctx: FLContext) -> Union[None, DXO]:
-        """Compute the percentile on the abs delta_W.
+    def _validate_parameters(self):
+        if not _finite_real(self.gamma) or self.gamma <= 0:
+            raise ValueError("gamma must be finite and positive")
+        if not _finite_real(self.percentile) or not 0 <= self.percentile <= 100:
+            raise ValueError("percentile must be finite and in [0, 100]")
 
-        Only share the params where absolute delta_W greater than
-        the percentile value
-
-        Args:
-            dxo: information from client
-            shareable: that the dxo belongs to
-            fl_ctx: context provided by workflow
-
-        Returns: filtered dxo
-        """
-        self.log_debug(fl_ctx, "inside filter")
-        self.logger.debug("check gamma")
-        if self.gamma <= 0:
-            self.log_debug(fl_ctx, "no partial model: gamma: {}".format(self.gamma))
-            return None
-        if self.percentile < 0 or self.percentile > 100:
-            self.log_debug(fl_ctx, "no partial model: percentile: {}".format(self.percentile))
-            return None  # do nothing
-
-        # invariant to local steps
-        model_diff = dxo.data
+    def process_dxo(self, dxo: DXO, shareable: Shareable, fl_ctx: FLContext) -> DXO:
+        """Mask and clip all layers together. Block the update if filtering cannot be completed."""
+        # The policy can be changed after construction. Returning None here would release the input.
+        self._validate_parameters()
         total_steps = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1)
+        if not _finite_real(total_steps) or total_steps <= 0:
+            raise ContentBlockedException("The number of steps must be finite and positive")
 
-        delta_w = {name: model_diff[name] / total_steps for name in model_diff}
-        # abs delta
-        all_abs_values = np.concatenate([np.abs(delta_w[name].ravel()) for name in delta_w])
-        cutoff = np.percentile(a=all_abs_values, q=self.percentile, overwrite_input=False)
-        self.log_info(
-            fl_ctx,
-            f"Max abs delta_w: {np.max(all_abs_values)}, Min abs delta_w: {np.min(all_abs_values)},"
-            f"cutoff: {cutoff}, scale: {total_steps}.",
-        )
+        # A native tensor already requires PyTorch to be loaded. Keep NumPy-only jobs independent of it.
+        torch = sys.modules.get("torch")
+        tensor_type = getattr(torch, "Tensor", ())
+        # Work on new arrays until every layer is safe to release. Keep scalars indexable as 0-D arrays.
+        delta_w = {}
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            for name, value in dxo.data.items():
+                if np.ma.isMaskedArray(value):
+                    raise ContentBlockedException("Cannot discard a weight mask")
+                if isinstance(value, tensor_type):
+                    # The NumPy view may share storage. Division below creates a new array.
+                    value = value.detach()
+                elif not isinstance(value, (np.ndarray, Real)):
+                    raise ContentBlockedException("Expected real numeric weights")
+                weights = np.asarray(value)
+                if weights.dtype.kind not in "biuf":
+                    raise ContentBlockedException("Expected real numeric weights")
+                delta_w[name] = np.asarray(weights / total_steps)
 
-        for name in delta_w:
-            diff_w = delta_w[name]
-            if np.ndim(diff_w) == 0:  # single scalar, no clipping
-                value = diff_w * total_steps
-                original = model_diff[name]
-                delta_w[name] = np.asarray(value, dtype=original.dtype) if isinstance(original, np.ndarray) else value
-                continue
-            selector = (diff_w > -cutoff) & (diff_w < cutoff)
-            diff_w[selector] = 0.0
-            diff_w = np.clip(diff_w, a_min=-self.gamma, a_max=self.gamma)
-            delta_w[name] = diff_w * total_steps
+            magnitudes = np.concatenate([np.abs(layer.ravel()) for layer in delta_w.values()])
+            if not magnitudes.size or not np.isfinite(magnitudes).all():
+                raise ContentBlockedException("Expected nonempty finite updates per step")
+            cutoff = np.percentile(magnitudes, self.percentile)
+            if not np.isfinite(cutoff):
+                raise ContentBlockedException("Nonfinite percentile cutoff")
+
+            gamma = float(self.gamma)
+            for name, layer in delta_w.items():
+                layer[np.abs(layer) < cutoff] = 0
+                np.clip(layer, -gamma, gamma, out=layer)
+                layer *= total_steps
+                if not np.isfinite(layer).all():
+                    raise ContentBlockedException("Nonfinite result after rescaling")
+                if isinstance(dxo.data[name], tensor_type):
+                    delta_w[name] = torch.from_numpy(layer)
 
         dxo.data = delta_w
         return dxo
