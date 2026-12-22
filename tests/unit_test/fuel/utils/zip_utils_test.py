@@ -180,6 +180,24 @@ class TestZipUtils:
         extracted = sorted(p.relative_to(output_dir).as_posix() for p in output_dir.rglob("*") if p.is_file())
         assert extracted == [file_path]
 
+    def test_canonical_paths_reject_late_alias_before_extracting_any_member(self, tmp_path):
+        data = io.BytesIO()
+        with ZipFile(data, "w") as archive:
+            archive.writestr("file.txt", b"original")
+            archive.writestr("./file.txt", b"replacement")
+
+        with pytest.raises(ValueError, match="non-canonical zip entry"):
+            unzip_all_from_bytes(data.getvalue(), str(tmp_path), require_canonical_paths=True)
+        assert not any(tmp_path.iterdir())
+
+    def test_default_extraction_accepts_leading_dot(self, tmp_path):
+        data = io.BytesIO()
+        with ZipFile(data, "w") as archive:
+            archive.writestr("./file.txt", b"payload")
+
+        unzip_all_from_bytes(data.getvalue(), str(tmp_path))
+        assert (tmp_path / "file.txt").read_bytes() == b"payload"
+
     @pytest.mark.skipif(os.name != "posix", reason="POSIX permits literal colons in filenames")
     @pytest.mark.parametrize("mode", ["bytes", "file", "single"])
     def test_extract_legacy_posix_archive_with_colon_in_name(self, tmp_path, mode):
