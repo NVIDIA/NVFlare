@@ -27,7 +27,7 @@ from nvflare.apis.job_meta_validator_spec import JobMetaValidatorSpec
 from nvflare.apis.utils.format_check import check_job_app_name, check_job_id
 from nvflare.app_opt.flower.defs import Constant as FlowerConstant
 from nvflare.fuel.utils.config_service import ConfigService
-from nvflare.fuel.utils.zip_utils import normpath_for_zip
+from nvflare.fuel.utils.zip_utils import normpath_for_zip, validate_canonical_zip_paths
 from nvflare.job_config.task_execution import get_client_execution_lifetime
 from nvflare.private.fed.utils.fed_utils import extract_participants
 from nvflare.security.logging import secure_format_exception
@@ -52,6 +52,7 @@ class JobMetaValidator(JobMetaValidatorSpec):
     """Job validator"""
 
     def _validate_zf(self, job_name, zf):
+        validate_canonical_zip_paths(zf)
         meta = self._validate_meta(job_name, zf)
         site_list = self._validate_deploy_map(job_name, meta)
         self._validate_app(job_name, meta, zf)

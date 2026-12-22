@@ -64,6 +64,16 @@ class TestJobManager(unittest.TestCase):
                 with self.assertRaises(PermissionError):
                     self.job_manager.job_exists(meta[JobMetaKey.JOB_ID.value], self.fl_ctx)
 
+    def test_get_app_rejects_stored_config_alias(self):
+        data = io.BytesIO(zip_directory_to_bytes(self.data_folder, "valid_job"))
+        with zipfile.ZipFile(data, "a") as archive:
+            archive.writestr("valid_job/sag/config/./config_fed_server.json", '{"flower_app_path":"local/app"}')
+
+        with mock.patch.object(self.job_manager, "_get_job_store", return_value=FilesystemStorage()):
+            meta = self.job_manager.create({JobMetaKey.JOB_FOLDER_NAME: "valid_job"}, data.getvalue(), self.fl_ctx)
+            with self.assertRaisesRegex(ValueError, "zip entry"):
+                self.job_manager.get_app(job_from_meta(meta), "sag", self.fl_ctx)
+
     def test_get_app_rejects_escaping_job_folder_name(self):
         with mock.patch("nvflare.apis.impl.job_def_manager.SimpleJobDefManager._get_job_store") as mock_store:
             mock_store.return_value = FilesystemStorage()

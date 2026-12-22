@@ -320,6 +320,35 @@ class TestJobMetaValidator:
         """
         self._assert_invalid("valid_job", meta)
 
+    @pytest.mark.filterwarnings("ignore:Duplicate name:UserWarning")
+    @pytest.mark.parametrize(
+        "alias, alias_first",
+        [
+            ("job/app/config/./", False),
+            ("job/app/config/./", True),
+            ("job/app/config//", False),
+            ("job/app/config\\", False),
+            ("job/app/config/", False),
+        ],
+    )
+    def test_rejects_server_config_overwrite(self, tmp_path, alias, alias_first):
+        archive = tmp_path / "job.zip"
+        configs = [("job/app/config/", {}), (alias, {"flower_app_path": "local/preapproved/app"})]
+        if alias_first:
+            configs.reverse()
+        with ZipFile(archive, "w") as z:
+            z.writestr("job/meta.json", json.dumps({"deploy_map": {"app": ["server", "site-1"]}}))
+            z.writestr("job/app/config/", "")
+            z.writestr("job/app/config/config_fed_client.json", "{}")
+            for directory, config in configs:
+                z.writestr(directory + JobConstants.SERVER_JOB_CONFIG, json.dumps(config))
+
+        valid, error, meta = self.validator.validate("job", str(archive))
+
+        assert not valid
+        assert "zip entry" in error
+        assert meta == {}
+
     def test_flower_predeployed_flag_is_derived_from_server_config(self):
         job_name = "flower_job"
         data = _zip_minimal_job(

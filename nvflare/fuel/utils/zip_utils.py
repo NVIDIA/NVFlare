@@ -150,6 +150,18 @@ def validate_zip_member_name(name: str, *, portable: bool = True) -> None:
         raise ValueError(f"unsafe '..' component in zip entry: {name!r}")
 
 
+def validate_canonical_zip_paths(z: ZipFile) -> None:
+    """Ensure exact-name lookups see the same files as extraction, regardless of entry order."""
+    seen = set()
+    for info in z.infolist():
+        path = info.filename.removesuffix("/")
+        if "\\" in path or any(part in ("", ".", "..") for part in path.split("/")):
+            raise ValueError(f"non-canonical zip entry: {info.filename!r}")
+        if path in seen:
+            raise ValueError(f"duplicate zip entry: {info.filename!r}")
+        seen.add(path)
+
+
 def _validate_zip_entry_name(name: str, real_out: str) -> None:
     validate_zip_member_name(name, portable=False)
     resolved = os.path.realpath(os.path.join(real_out, name))
@@ -214,12 +226,13 @@ def unzip_single_file_from_bytes(zip_data: bytes, output_dir_name: str, file_pat
         z.extract(file_path, path=output_dir_name)
 
 
-def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str):
+def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str, *, require_canonical_paths: bool = False):
     """Decompresses a zip and extracts all files to the specified output directory.
 
     Args:
         zip_data: the input zip data
         output_dir_name: the output directory for extracted content
+        require_canonical_paths: reject aliases and duplicate destinations before extracting
     """
     if not os.path.exists(output_dir_name):
         raise FileNotFoundError(f'output directory "{output_dir_name}" does not exist')
@@ -228,6 +241,8 @@ def unzip_all_from_bytes(zip_data: bytes, output_dir_name: str):
         raise NotADirectoryError(f'"{output_dir_name}" is not a valid directory')
 
     with ZipFile(io.BytesIO(zip_data), "r") as z:
+        if require_canonical_paths:
+            validate_canonical_zip_paths(z)
         _validate_zip_entries(z, output_dir_name)
         z.extractall(output_dir_name)
 
