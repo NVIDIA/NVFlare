@@ -51,7 +51,7 @@ child = subprocess.Popen([sys.executable, "-c", sys.argv[2], str(writer)],
                          pass_fds=(writer,), stdout=output, stderr=output)
 os.close(writer)
 if os.read(reader, 1):
-    print(os.getpid(), child.pid, flush=True)
+    print(os.getpid(), child.pid, file=sys.stderr, flush=True)
 if sys.argv[3] == "exit":
     signal.sigwait({signal.SIGUSR1})
     print("Complete", end="", flush=True)

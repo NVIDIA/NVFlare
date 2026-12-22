@@ -219,6 +219,9 @@ def test_stream_sends_prompt_verbatim_and_reports_actions_before_exit(tmp_path, 
     assert prompt not in str(popen.call_args.args)
     process.stdin.write.assert_called_once_with(prompt)
     assert popen.call_args.kwargs["stdin"] == subprocess.PIPE
+    if os.name == "posix":
+        assert popen.call_args.kwargs["stderr"] is None  # Guard diagnostics stay outside the event stream.
+        assert "merge" in popen.call_args.args[0]
     assert ("--json" if provider is CODEX else "stream-json") in popen.call_args.args[0]
 
 

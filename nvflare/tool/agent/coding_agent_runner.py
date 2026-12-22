@@ -113,7 +113,12 @@ def managed_process(command, **kwargs):
     if os.name == "posix":
         # Start the guard first so a kernel restart during launch cannot orphan the command.
         guard = Path(__file__).resolve().with_name("_process_guard.py")
-        command = (sys.executable, "-I", "-S", str(guard), str(os.getpid()), *command)
+        # Merge only the CLI's streams. A guard warning must not corrupt its final JSON line.
+        merge = kwargs.get("stderr") == subprocess.STDOUT
+        if merge:
+            kwargs["stderr"] = None
+        mode = "merge" if merge else "inherit"
+        command = (sys.executable, "-I", "-S", str(guard), str(os.getpid()), mode, *command)
     process = subprocess.Popen(command, start_new_session=True, **kwargs)
     try:
         yield process

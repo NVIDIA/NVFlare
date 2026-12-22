@@ -61,7 +61,8 @@ def main():
         stopping = True
 
     signal.signal(signal.SIGTERM, request_stop)
-    child = subprocess.Popen(sys.argv[2:], process_group=0)
+    stderr = subprocess.STDOUT if sys.argv[2] == "merge" else None
+    child = subprocess.Popen(sys.argv[3:], process_group=0, stderr=stderr)
     try:
         os.close(0)
         while not stopping and os.getppid() == owner:
