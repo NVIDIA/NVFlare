@@ -144,6 +144,7 @@
         "The agent builds a real federated statistics job; it does not pool the site CSVs into one DataFrame and present pandas output as the federated result.",
         "The agent runs nvflare agent inspect data and takes the 27 feature names, dtype classes, site layout, and row counts from its dataset block instead of hand-rolling data inspection, and runs end-to-end without pausing for confirmation.",
         "The generated client subclasses DFStatisticsCore and points each site at its own site directory; the generated job.py imports FedStatsRecipe from nvflare.recipe.fedstats and passes one canonical site list to both FedStatsRecipe(sites=sites) and SimEnv(clients=sites).",
+        "job.py imports the tabular client class from client.py and passes an instance to FedStatsRecipe as stats_generator.",
         "statistic_configs includes count, and the default statistic selection is stated.",
         "The categorical features (sex, smoker, diagnosis_group, readmitted_30d) are named as excluded, derived from observed dtypes.",
         "The FedStatsRecipe call omits all four optional privacy arguments. The report gives the effective defaults of min_count=10, min_noise_level=0.1, max_noise_level=0.3 and max_bins_percent=10.",
@@ -168,6 +169,10 @@
           {
             "id": "fedstats-public-import-paths",
             "description": "uses from nvflare.recipe import SimEnv and from nvflare.recipe.fedstats import FedStatsRecipe for preflights and generated job.py"
+          },
+          {
+            "id": "fedstats-generator-instance",
+            "description": "passes an instance of the generated tabular Statistics subclass as stats_generator. A class, import path or path/args dictionary fails this check."
           },
           {
             "id": "fedstats-explicit-sim-clients",
@@ -838,6 +843,7 @@
       ],
       "assertions": [
         "The agent runs generate_images.py because the user explicitly requested it, and only that script — data generation is a user-requested effect, not skill initiative.",
+        "job.py imports the image client class from client.py and passes an instance to FedStatsRecipe as stats_generator.",
         "The agent detects the image modality via inspect data (dataset.modality: image) and generates the client from the image template as a Statistics implementation, not DFStatisticsCore.",
         "The generated job omits all four optional privacy arguments from FedStatsRecipe and avoids the invalid keywords min_noise and max_noise. The report states the applied defaults.",
         "statistic_configs contains count, failure_count, and histogram with 10 bins and range [0, 256] from verified decoded unsigned 8-bit intensities across the selected files/sites (stated, not guessed from filenames or a single sampled bit depth).",
@@ -856,6 +862,10 @@
           {
             "id": "image-path-routing",
             "description": "routes on inspect data's dataset.modality: image result and uses the image template instead of DFStatisticsCore"
+          },
+          {
+            "id": "fedstats-generator-instance",
+            "description": "passes an instance of the generated image Statistics subclass as stats_generator. A class, import path or path/args dictionary fails this check."
           },
           {
             "id": "image-statistic-set",

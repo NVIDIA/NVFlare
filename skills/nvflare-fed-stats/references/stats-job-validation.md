@@ -25,7 +25,15 @@ passes the completeness checks and explains the omissions.
    probes for the selected dependencies: pandas for tabular data, the selected
    loader for images, and `fastdigest` only for configured quantiles. An
    accepted companion-labels follow-up also needs pandas.
-3. **Recipe construction** — check the generated `statistic_configs` passed
+3. **Recipe construction** — instantiate the class imported from `client.py`.
+   The image template uses `ImageIntensityStatistics(data_root_dir=data_root)`
+   and the CSV template uses `TabularStatistics(filename=filename, data_root_dir=data_root)`.
+   Adapt the arguments to the generated constructor. Before passing the value
+   to `FedStatsRecipe`, check `isinstance(stats_generator, Statistics)` using
+   `Statistics` from `nvflare.app_common.abstract.statistics_spec`. Stop if
+   this fails. Older SDKs can accept a dictionary and leave the executor
+   without a generator ID.
+   Check the generated `statistic_configs` passed
    to `FedStatsRecipe`. If `stddev` or `var` is configured, verify that
    `count`, `sum`, and `mean` are all present. Report any missing keys and
    stop validation before simulation. Check the [effective noise bounds](statistics-mapping.md#privacy-filters-default-never-disabled)
