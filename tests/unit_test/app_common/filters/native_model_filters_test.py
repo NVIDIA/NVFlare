@@ -19,7 +19,7 @@ from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
 from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_constant import FilterKey
 from nvflare.apis.fl_context import FLContext, FLContextManager
-from nvflare.apis.shareable import Shareable, make_copy
+from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_copy
 from nvflare.apis.utils.task_utils import apply_filters
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.filters.exclude_vars import ExcludeVars
@@ -172,6 +172,42 @@ def test_plaintext_filter_rejects_protected_native_params(metadata_location):
 def test_invalid_native_parameter_payload_is_blocked(data):
     with pytest.raises(ContentBlockedException, match="Native FLModel"):
         ExcludeVars(exclude_vars=["w"]).process(DXO(DataKind.FL_MODEL, data).to_shareable(), FLContext())
+
+
+def test_weight_filter_rejects_malformed_dxo_envelope():
+    payload = Shareable()
+    payload.set_header(ReservedHeaderKey.CONTENT_TYPE, "DXO")
+
+    with pytest.raises(ContentBlockedException, match="malformed DXO"):
+        ExcludeVars(exclude_vars=["w"]).process(payload, FLContext())
+
+
+def test_weight_filter_rejects_malformed_native_model_metadata():
+    dxo = DXO(DataKind.FL_MODEL, {"params": {"w": 1.0}, "meta": []})
+
+    with pytest.raises(ContentBlockedException, match="Native FLModel metadata must be a dictionary"):
+        ExcludeVars(exclude_vars=["w"]).process(dxo.to_shareable(), FLContext())
+
+
+@pytest.mark.parametrize("filter_stage", ["quantizer", "dequantizer"])
+def test_native_quantization_requires_metadata_for_every_parameter(filter_stage):
+    pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+
+    native = FLModelUtils.to_dxo(FLModel(params={"w": np.ones(2, dtype=np.float32)})).to_shareable()
+    fl_ctx = FLContext()
+    ModelQuantizer().process(native, fl_ctx)
+    from_shareable(native).data["meta"]["source_datatype"].pop("w")
+    filter_instance = ModelQuantizer() if filter_stage == "quantizer" else ModelDequantizer()
+
+    with pytest.raises(ContentBlockedException, match="Native FLModel is missing"):
+        filter_instance.process(native, fl_ctx)
+
+    output = from_shareable(native)
+    assert output.data["meta"][MetaKey.PROCESSED_ALGORITHM] == "float16"
+    assert output.data["params"]["w"].dtype == np.float16
+    assert output.get_filter_history() == ["ModelQuantizer"]
 
 
 @pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])
