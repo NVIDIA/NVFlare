@@ -37,6 +37,10 @@ the generated job with a reference implementation.
 
 ### What a move to marimo would change
 
+The [agent integration comparison](coding_agent_integration_comparison.md)
+examines how marimo supports multiple agents, what we could reuse through
+the Agent Client Protocol (ACP) and why we keep the current CLI adapters.
+
 [marimo's in-editor assistant](https://docs.marimo.io/guides/editor_features/ai_completion/)
 can suggest edits or run cells with the user's permission.
 [marimo pair](https://docs.marimo.io/guides/generate_with_ai/marimo_pair/)
@@ -182,7 +186,7 @@ adapters independent of the built-in discovery list.
 An interactive protocol needs a way to reply while the CLI is still running.
 The built-in Devin notebook integration uses a background worker so Jupyter
 can receive approval clicks. The [Devin adapter](../../nvflare/tool/agent/devin_acp.py)
-checks existing workspace trust and exchanges Agent Client Protocol messages
+checks existing workspace trust and exchanges Agent Client Protocol (ACP) messages
 over stdin and stdout. Plain Python uses the noninteractive CLI path.
 
 For each `session/request_permission`, the adapter matches the tool call ID
