@@ -10,47 +10,49 @@ training tutorial compare generated programs using the same agent controls.
 The CLI owns the model session, tool execution and [skill discovery](skills_architecture.md).
 The runner works with or without installed skills.
 
-## Alternatives and decision
+## Design decision
 
-**Keep the runner independent of the notebook and offer Jupyter controls first.**
-The existing course uses Jupyter notebooks. Its exercises need one deliberate
-agent invocation, a project the learner can inspect and a separate decision
-to run the local comparison. A Python script needs the same CLI and cleanup
-without loading a notebook UI.
+**Keep Jupyter as the standard for existing and new NVFLARE notebooks.**
+Use a shared Python runner for agent execution and Jupyter widgets for user
+interaction. This preserves the existing `.ipynb` workflow and lets Python
+scripts use the runner without loading a notebook UI.
 
-| Approach | Where it works well | Trade-off for NVFLARE |
-| --- | --- | --- |
-| Python runner with Jupyter controls | A notebook author defines an action, such as drafting a query from a schema, and handles the result in Python. | Existing `.ipynb` files can use the controls. NVFLARE maintains CLI adapters, widgets and approval handling. |
-| A notebook with built-in agent support, such as marimo | A user and an agent explore live results, revise cells and iterate together. | Moving an existing lesson involves converting it and checking cell dependencies, side effects and permissions. A script still needs a way to invoke the agent. |
-| Run the agent in a separate terminal | A developer wants the CLI's native interaction, permissions and tools. | The learner switches contexts and must bring the answer or generated files back into the notebook for comparison. |
+Running a cell displays the controls. The user decides when to start a
+potentially paid agent session. Each application decides what to do with
+the result. For example, a data discovery notebook can collect a draft query
+for review, while the training tutorial offers a separate button to compare
+the generated job with a reference implementation.
 
-### When to consider marimo
+## Alternative design choices
 
-For a new data discovery notebook, the user might ask why two sites have
-different row counts, inspect a dataframe together with the agent and revise
-a plot. [marimo's in-editor assistant](https://docs.marimo.io/guides/editor_features/ai_completion/)
-offers read-only access, suggested edits or full access to edit and run cells.
+| Alternative | Why not chosen |
+| --- | --- |
+| Move the course to marimo | The exercises need an explicit run button and reviewable results. Jupyter already supports both. Migrating would require converting the notebooks and rechecking when each cell can trigger a paid call. |
+| Use marimo for new notebooks while keeping Jupyter for the course | Supporting two environments would duplicate setup instructions and testing for sign-in, approvals, cancellation and result handling. Data discovery can use the existing Jupyter controls to collect a draft for review. |
+| Require a separate terminal for every run | Learners would have to switch contexts and bring generated files or responses back into the notebook for comparison. |
+| Keep the runner inside the tutorial | Other notebooks and Python scripts would depend on course code for process management and credentials. |
+| Hard-code each CLI and sign-in flow in the widget | Adding a CLI or changing a credential source would require editing the shared UI. A harness and a credential callback let applications supply those choices independently. |
+| Let the kernel manage only the direct CLI process | A child can keep the output stream open after the CLI exits. A kernel restart can also leave workers running. The POSIX guard can clean up the process group in both cases. |
+| Run Pi directly on the host | A host process would inherit the user's filesystem access. The Docker Sandbox limits shared host files to a dedicated workspace. |
+
+### What a move to marimo would change
+
+[marimo's in-editor assistant](https://docs.marimo.io/guides/editor_features/ai_completion/)
+can suggest edits or run cells with the user's permission.
 [marimo pair](https://docs.marimo.io/guides/generate_with_ai/marimo_pair/)
-connects a coding agent to a running notebook so it can inspect variables,
-try code in a scratchpad and modify cells. That live context is valuable for
-exploration. It also changes which data and runtime state the agent can see.
-
-For a query draft, the application can instead provide an approved schema
-and collect the answer for review. The current runner passes the prompt and
-working directory without exposing a notebook inspection interface.
-Host filesystem and process permissions still apply.
+lets a coding agent inspect live variables, try code in a scratchpad and
+modify cells. These capabilities help with interactive exploration. For
+the current workflows, the application can provide an approved schema or
+training files in the project directory. The agent can draft the query or
+convert the files without inspecting live notebook variables.
 
 The [marimo execution model](https://docs.marimo.io/guides/coming_from/jupyter/)
-tracks dependencies and reruns dependent cells by default. For example, the
-five training and statistics exercises each define `prompt` in a separate
-Jupyter cell. A port would need distinct or cell-local names for these inputs.
-
-If a marimo application needs an explicit action with a Python return value,
-it could call `run_coding_agent` behind `mo.ui.run_button()` and `mo.stop()`.
-Before adopting that approach, verify that editing inputs never repeats a
-paid call, cancellation cleans up the CLI and local comparisons require a
-separate click. This design review used marimo's documentation. We have
-not tested a marimo integration.
+also changes how cells share state. The five course exercises each define
+`prompt` in a separate Jupyter cell. A port would need distinct or cell-local
+names. marimo supports explicit run buttons, but dependent cells rerun by
+default. We would need to verify that editing a prompt never repeats a paid
+call or starts a local comparison. This assessment uses marimo's published
+documentation. We have not tested a marimo integration.
 
 ## Choosing an entry point
 
