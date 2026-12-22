@@ -180,7 +180,7 @@ def test_study_registry_flat_sites_excludes_sites_from_removed_org():
                 "cancer-research": {
                     "site_orgs": {
                         "org_a": ["site-a"],
-                        "org_b": [],  # org_b enrolled but no sites left
+                        "org_b": [],  # legacy registry after last-site removal
                     },
                     "admins": [],
                 }
@@ -190,3 +190,5 @@ def test_study_registry_flat_sites_excludes_sites_from_removed_org():
 
     sites = registry.get_sites("cancer-research")
     assert sites == {"site-a"}
+    assert registry.has_org("cancer-research", "org_a") is True
+    assert registry.has_org("cancer-research", "org_b") is False
