@@ -6,6 +6,14 @@ run — output completeness, executed as ephemeral commands with no
 generated files. Parity verification (below) is documented for offline
 harnesses, not performed by the skill.
 
+A rung fails on a nonzero command exit, an exception, or an unmet required
+check, including unexplained missing output. Stop later rungs and report
+the failed check, completed rungs, available aggregate results, and checks
+not run; partial results do not establish full validation. Warnings alone
+are not failures when the required checks pass. Confirmed privacy withholding
+and unreadable-image counts are reportable limitations, provided the output
+passes the completeness checks and explains the omissions.
+
 ## Ladder
 
 1. **Compile checks** — `python -m py_compile` on generated `client.py` and
@@ -13,19 +21,27 @@ harnesses, not performed by the skill.
 2. **Import preflight** — use the public paths
    `from nvflare.recipe import SimEnv` and
    `from nvflare.recipe.fedstats import FedStatsRecipe`; never import
-   `FedStatsRecipe` from `nvflare.recipe`. Import pandas, and re-verify
-   `fastdigest` only when quantiles are configured.
-3. **Recipe construction** — construct `FedStatsRecipe` with the generated
-   arguments without executing the job. The constructor returning without
-   error IS the pass signal; do not probe attributes of the recipe object
-   (it exposes no `name` and needs no inspection).
+   `FedStatsRecipe` from `nvflare.recipe`. Apply the workflow's non-raising
+   probes for the selected dependencies: pandas for tabular data, the selected
+   loader for images, and `fastdigest` only for configured quantiles. An
+   accepted companion-labels follow-up also needs pandas.
+3. **Recipe construction** — check the generated `statistic_configs` passed
+   to `FedStatsRecipe`. If `stddev` or `var` is configured, verify that
+   `count`, `sum`, and `mean` are all present. Report any missing keys and
+   stop validation before simulation. Check the [effective noise bounds](statistics-mapping.md#privacy-filters-default-never-disabled)
+   before construction. The SDK accepts equal bounds, which give a fixed adjustment.
+   Once these checks pass, construct `FedStatsRecipe` without executing the job.
+   Successful construction completes this rung. Do not probe recipe attributes.
 4. **Site-ownership preflight** — before execution, verify that one
    nonempty canonical `sites` list is passed unchanged to both
    `FedStatsRecipe(sites=sites)` and `SimEnv(clients=sites)`.
    `FedStatsRecipe` has already assigned those named clients to the job,
    so `SimEnv(num_clients=...)` is invalid for this recipe; neither use it
    alone nor combine it with `clients`. Let `SimEnv` derive
-   `num_threads` from `clients`, or set `num_threads=len(sites)`.
+   `num_threads` from `clients`, or set `num_threads=len(sites)`. For pre-split
+   data, check requested/designated count against the discovered site list; a
+   conflict is a failed preflight: resolve it before simulation, never silently
+   repartition or change the configured site list.
 5. **Simulator run** — execute `job.py` under `SimEnv`.
    `recipe.execute(env)` returns a run handle (`nvflare.recipe.run.Run` —
    note the module, not `spec`); you do not need it for validation:
@@ -42,10 +58,16 @@ harnesses, not performed by the skill.
    `{feature: {statistic: {site: {dataset: value}}}}`: every expected numeric
    feature appears at the top level; under each feature every configured
    statistic appears; under each statistic every site plus `Global` appears;
-   and each site entry covers every dataset name. A value missing at one site
-   with a small partition may be the `min_count` cleanser working as designed
-   — check the site's count before calling it a failure, and report the
-   withholding either way.
+   and each site entry covers every dataset name. Check counts and cleanser
+   evidence for missing results at small sites. Report confirmed `min_count`
+   or histogram bin-cap withholding and treat unexplained omissions as
+   validation failures. Before reporting, apply the Privacy-Safe Missingness
+   Reporting rule in `statistics-mapping.md`: no derived missing rates/counts
+   for withheld counts or inexact/mismatched row totals. For images, verify
+   decoded-range compatibility and verify Global failure_count against the
+   privacy-eligible round-two site counts, which include initial and late
+   histogram-decoding failures. Disclose withheld contributions and do not
+   describe Global as initial-only or as covering unobserved/withheld failures.
 
 ## Offline Parity Verification (harness-owned)
 
@@ -107,8 +129,11 @@ manual verification.
 - **Histogram range errors or empty global histograms** — usually a per-site
   range mismatch when no explicit `range` was configured; set an explicit
   per-feature range from evidence or a user answer and rerun.
-- **Feature withheld at a site** — likely `min_count`; report the applied
-  threshold rather than padding results.
+- **Feature statistic withheld at a site** — likely `min_count`; inspect the
+  actual output. The default cleanser retains the site `count` while suppressing
+  other statistics. Report released counts and allowed missing rates separately
+  from suppressed means/etc.; never pad or infer a suppressed statistic. A count
+  withheld by another policy is a distinct case and its missing rate is withheld.
 - **Requested min/max absent from output** — output is filtered to
   configured statistics; confirm `"min"`/`"max"` were actually placed in
   `statistic_configs`. When configured they must appear, with noised
@@ -117,10 +142,9 @@ manual verification.
   them around the global mean; confirm `count`, `sum`, and `mean` were all
   configured as prerequisites (see the dependency-expansion rule in
   statistics-mapping.md).
-- **Histogram withheld at a site** — the bin-cap cleanser requires bins to
-  be under round(`max_bins_percent`% of the site's effective row count);
-  with defaults, 20 bins first passes at 206 rows. Reduce the bin count and
-  rerun, or report the withholding.
+- **Histogram withheld at a site** — verify it against the
+  [small-site histogram rule](statistics-mapping.md#small-site-histogram-sizing).
+  Report the withholding and check the other statistics for that site.
 - **Schema mismatch across sites** — pre-split site files must share one
   schema; on differing headers or column counts, fail closed and report the
   differing sites instead of intersecting columns silently.
@@ -140,8 +164,10 @@ the explicit note that numeric parity was NOT verified (harness-owned;
 contract above) so the user knows the verification boundary,
 the applied privacy parameters
 (described as heuristic disclosure-risk reductions, never as privacy
-guarantees), per-feature missing rates per site with cross-site divergence
-flagged, the exact output JSON path, and a compact per-site plus Global
+guarantees), privacy-safe missing rates following `statistics-mapping.md`
+(withheld counts imply withheld rates; unavailable/inexact denominators imply
+unavailable rates), cross-site divergence only among comparable released
+entries, the exact output JSON path, and a compact per-site plus Global
 summary table of aggregates. Include the standing case-mix caveat: Global
 pools sites with different case mixes, so site rows can each contradict the
 Global trend (Simpson's effect) — compare site rows before acting on

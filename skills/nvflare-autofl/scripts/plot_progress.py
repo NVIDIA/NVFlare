@@ -13,7 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Generate a readable Auto-FL progress plot from the campaign ledger.
+"""Campaign progress visualization component for NVFLARE Auto-FL.
+
+Reads a local campaign TSV ledger and optional saved objective direction. Uses
+matplotlib to write a PNG and prints score summaries; it does not evaluate
+candidates or execute training. The runner and agent use this component to
+inspect optimization progress; plotting alone is not an optimization run.
 
 Usage:
     ``python plot_progress.py [RESULTS] [--output PATH] [options]``

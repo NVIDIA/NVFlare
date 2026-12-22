@@ -74,6 +74,9 @@ on the server (``download_job``) never contains them.
 Enabling and disabling
 ======================
 
+Distributed provisioning creates the job CA with every server request: the key is generated
+on the server by ``nvflare cert request`` and the certificate is signed by ``nvflare cert approve``.
+
 The job CA is created by default in legacy provisioning. To turn it off, set ``enable_job_ca`` on
 ``CertBuilder`` in ``project.yml``:
 
@@ -185,10 +188,14 @@ See :ref:`deploy_prepare_command`, :ref:`helm_chart`, and
 Distributed provisioning and external PKI
 =========================================
 
-Kits assembled with the distributed ``nvflare cert`` / ``nvflare package``
-workflow (:ref:`distributed_provisioning`) have no job CA, because the packaging
-step never has the root CA key. A server running from such a kit cannot run
-jobs in secure mode. Extending that workflow is addressed separately.
+The distributed ``nvflare cert`` / ``nvflare package`` workflow
+(:ref:`distributed_provisioning`) issues the job CA with the server request:
+``nvflare cert request`` generates ``job_ca.key`` and a CSR on the server,
+``nvflare cert approve`` signs the job CA with the root CA, and
+``nvflare package`` installs ``job_ca.crt`` and ``job_ca.key`` in the server
+kit. A server kit packaged by an earlier release has no job CA; request,
+approve and package the server again with ``--force`` at each step, as shown in
+:ref:`distributed_provisioning`.
 
 If you operate your own PKI you can issue the job CA yourself. The server only
 requires that ``startup/job_ca.crt`` and ``startup/job_ca.key`` exist and that
@@ -244,10 +251,12 @@ Failures are recorded in the job's ``job_deploy_detail`` (shown by
      - Cause and fix
    * - ``server startup kit has no job CA (job_ca.crt / job_ca.key)``
      - The server kit was provisioned before this feature, with
-       ``enable_job_ca: false``, or by ``nvflare package``. Re-provision the
-       project and redeploy the server kit.
+       ``enable_job_ca: false``, or by ``nvflare package`` from a server request
+       made before job CA support. Re-provision the project (or request, approve
+       and package the server again) and redeploy the server kit.
    * - ``job CA expires at ... (less than 1:00:00 left)``
-     - Re-provision the project to renew the job CA.
+     - Re-provision the project to renew the job CA. With distributed
+       provisioning, request, approve and package the server again.
    * - ``deploy request carries no valid job credential`` (client)
      - The server sent no credential: the server and client releases differ.
        Run the same release everywhere.

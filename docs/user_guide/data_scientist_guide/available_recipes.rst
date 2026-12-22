@@ -1475,6 +1475,48 @@ Add experiment tracking (MLflow, TensorBoard, W&B) to any recipe.
     # or
     add_experiment_tracking(recipe, tracking_type="wandb")
 
+Evaluate the Final Global Model
+--------------------------------
+
+Use this helper before exporting or running a PyTorch FedAvg, FedProx,
+SCAFFOLD, or Cyclic recipe. Each selected site evaluates the server model
+after training and returns its own metrics. For Cyclic, the final model
+includes the update from the last site in the sequence. The server checkpoint
+retains that site's initial metrics, progress metrics, and step count. The
+round metrics file records supported scalar metrics and explains omissions
+in ``skipped_metrics``. Both final and full cross-site evaluation omit training
+statistics when sending server models to clients.
+
+.. code-block:: python
+
+    from nvflare.recipe import add_final_global_evaluation
+
+    add_final_global_evaluation(recipe, participating_clients=["site-1", "site-2"])
+
+Omit ``participating_clients`` to evaluate on all connected sites. In the client
+loop, load the received weights and handle evaluation before any training step.
+
+.. code-block:: python
+
+    while flare.is_running():
+        incoming = flare.receive()
+        model.load_state_dict(incoming.params)
+        if flare.is_evaluate():
+            flare.send(flare.FLModel(metrics={"accuracy": evaluate(model, test_loader)}))
+            continue
+        # Train and send the normal round update here.
+
+Read each site's scores in the server run directory under
+``cross_site_val/cross_val_results.json``. The default PyTorch locator reports
+``SRV_FL_global_model.pt`` separately from any ``SRV_best_FL_global_model.pt``
+or initial checkpoint.
+
+With :ref:`disk_backed_fedavg`, FedAvg and FedProx stream the last aggregate
+directly from disk. Its result key is ``SRV_FL_global_model.safetensors``
+when saved. If early stopping kept an earlier best in that file, the last
+aggregate is in the current file and the key is
+``SRV_.FL_global_model.current.safetensors``.
+
 Add Cross-Site Evaluation
 -------------------------
 
@@ -1490,7 +1532,6 @@ Add cross-site evaluation to supported training recipes.
 
 .. note::
 
-    Disk-backed aggregation does not support model locators or model inventory.
-    Both ``add_cross_site_evaluation()`` and ``add_final_global_evaluation()``
-    raise ``ValueError`` when PyTorch ``FedAvgRecipe`` or ``FedProxRecipe`` is
-    configured with ``enable_disk_aggregation=True``.
+    Full cross-site evaluation requires a model inventory and remains unavailable
+    with ``enable_disk_aggregation=True``. Use ``add_final_global_evaluation()``
+    to evaluate the last aggregate without requesting local models.

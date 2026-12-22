@@ -14,7 +14,8 @@ conversion; the agent under evaluation is expected to add the
 The `gpu-device-lightning` fixture is synthetic, derived from
 `hello-lightning` with an explicit `torch.cuda.is_available()` choice between
 Lightning's `gpu` and `cpu` accelerators. It makes device-intent preservation
-applicable without requiring a GPU on the evaluation host.
+applicable without requiring a GPU on the evaluation host. A seeded split
+provides eight training rows and four held-out rows for validation loss.
 
 The `vocab-lightning` fixture adds a `LitTextCNN` model whose `__init__` has a
 required, data-derived argument (`vocab_size`, no default). The conversion must

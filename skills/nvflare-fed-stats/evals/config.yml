@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 1
+
+harbor:
+  runtime_env:
+    NVFLARE_EVAL_SDK_URL: '${NVCARPS_NVFLARE_SDK_URL:-https://github.com/NVIDIA/NVFlare/archive/c534663abe4ef17b51e153293eb33e8d187d8420.tar.gz}'
+    NVFLARE_EVAL_PIP_INDEX_URL: '${NVCARPS_NVFLARE_PIP_INDEX_URL:-https://pypi.org/simple}'
+  pre_agent_setup:
+    - |-
+      venv="$HOME/.nvflare-venv"
+      python3 -m venv --without-pip "$venv"
+      PIP_INDEX_URL="$NVFLARE_EVAL_PIP_INDEX_URL" NVFL_BASE_VERSION=2.10.0 python3 -m pip \
+        --python "$venv/bin/python" install --no-input "nvflare @ $NVFLARE_EVAL_SDK_URL" \
+        "numpy==2.4.6" "pandas==2.3.3" "Pillow==13.0.0"
+      mkdir -p "$HOME/.local/bin"
+      printf '%s\n' '#!/bin/sh' 'exec "$HOME/.nvflare-venv/bin/python" "$@"' > "$HOME/.local/bin/python"
+      chmod +x "$HOME/.local/bin/python"
+      ln -sfn "$venv/bin/nvflare" "$HOME/.local/bin/nvflare"
+      # Bash login shells can reset the container PATH before loading the user's profile.
+      profile="$HOME/.profile"
+      if [ -f "$HOME/.bash_profile" ]; then
+        profile="$HOME/.bash_profile"
+      elif [ -f "$HOME/.bash_login" ]; then
+        profile="$HOME/.bash_login"
+      fi
+      path_line='export PATH="$HOME/.nvflare-venv/bin:$PATH"'
+      grep -qxF "$path_line" "$profile" 2>/dev/null || printf '\n%s\n' "$path_line" >> "$profile"
+    - '"$HOME/.nvflare-venv/bin/nvflare" --version'
+
+skill_workspace:
+  mode: group
+  include:
+    - ../nvflare-shared

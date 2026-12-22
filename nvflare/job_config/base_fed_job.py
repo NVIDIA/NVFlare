@@ -91,8 +91,6 @@ class BaseFedJob(FedJob):
             mandatory_clients=mandatory_clients,
         )
 
-        self.comp_ids = {}
-
         # Validation JSON generator
         if validation_json_generator:
             validate_object_for_job("validation_json_generator", validation_json_generator, ValidationJsonGenerator)

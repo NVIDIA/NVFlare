@@ -9,13 +9,29 @@ Keep `params_scope="auto"` unless source evidence requires an override:
 - `"adapter"` requires an actual PEFT model;
 - `"model"` forces full-model state and increases communication and memory.
 
-The server model must expose exactly the exchanged keyspace. For PEFT, construct
-the same base model and PEFT configuration and have its `state_dict()` /
-`load_state_dict()` use `get_peft_model_state_dict()` and
-`set_peft_model_state_dict()`. Preserve adapter name and every LoRA/configuration
-value. Compare actual key sets before validation. Use `server_key_prefix` only
-for a known wrapper namespace difference; do not use non-strict loading to hide
-an unexplained mismatch.
+For adapter exchange, NVFLARE calls `get_peft_model_state_dict()` and
+`set_peft_model_state_dict()` without an adapter name. Both use `default` even
+when another adapter is active. Matching keys can therefore hide an exchange
+of unchanged weights.
+
+Before comparing keys, check the Trainer's unwrapped PEFT model. For LoRA,
+use `status = model.get_model_status()`. Require `status.enabled is True`,
+`status.active_adapters == ["default"]`, no merged adapters, and
+`status.requires_grad.get("default") is True`. Every other adapter must be frozen.
+Stop and report any non-default or multiple active adapters, inconsistent or
+unknown state, or training code that switches adapters. Never rename an
+adapter or change scope to pass the check.
+
+Construct the server with the same base model and PEFT configuration. Its
+`state_dict()` and `load_state_dict()` must export and load the same `default`
+adapter using the PEFT helpers above. Compare only the exchanged state.
+
+Use `server_key_prefix` only for a known wrapper namespace. Before simulation,
+prepend the configured prefix (default empty) to every outgoing Trainer key
+and compare the resulting set directly with `server_model.state_dict().keys()`.
+Stripping the prefix from server keys can hide a mix of prefixed and
+unprefixed keys. On mismatch, stop, report missing and unexpected keys,
+and correct the model construction before retrying.
 
 Some Trainer subclasses own auxiliary reference, reward, critic, or value-head
 models in addition to `trainer.model`. Before conversion, inspect which of those
@@ -37,7 +53,7 @@ Trainer progress through standard Hugging Face checkpoints within one Trainer
 process lifecycle. Preserve it unless the process is intentionally relaunched
 for each task.
 
-Reject or report:
+Stop and report any of these incompatible settings.
 
 - `save_only_model=True` with `restore_state=True`;
 - `load_best_model_at_end=True`;

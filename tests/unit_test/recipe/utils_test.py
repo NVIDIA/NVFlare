@@ -612,6 +612,97 @@ class TestCrossSiteEvalIdempotency:
 
 
 class TestFinalGlobalEvaluation:
+    @pytest.mark.parametrize("kind", ["scaffold", "cyclic", "cyclic_wrapped"])
+    def test_uses_training_locator_for_persisted_pytorch_model(self, tmp_path, kind, isolated_fobs):
+        import numpy as np
+        import torch
+
+        from nvflare.apis.event_type import EventType
+        from nvflare.apis.fl_constant import FLContextKey, ReservedKey
+        from nvflare.apis.fl_context import FLContext
+        from nvflare.app_common.abstract.fl_model import FLModel, MetaKey
+        from nvflare.app_common.app_constant import AppConstants
+        from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+        from nvflare.app_opt.pt.job_config.model import PTModel
+        from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
+        from nvflare.app_opt.pt.recipes.scaffold import ScaffoldRecipe
+        from nvflare.fuel.utils import fobs
+        from nvflare.recipe import add_final_global_evaluation
+
+        script = tmp_path / "client.py"
+        script.write_text("pass\n")
+        model = torch.nn.Linear(1, 1, bias=False)
+        recipe_cls = ScaffoldRecipe if kind == "scaffold" else CyclicRecipe
+        recipe = recipe_cls(
+            model=PTModel(model) if kind == "cyclic_wrapped" else model, min_clients=2, train_script=str(script)
+        )
+        app = recipe._job._deploy_map["server"].app_config
+        locator = app.components[recipe._job.comp_ids["locator_id"]]
+        persistor = app.components[recipe._job.comp_ids["persistor_id"]]
+        add_final_global_evaluation(recipe, participating_clients=["site-2"])
+        _, evaluation = (workflow.controller for workflow in app.workflows)
+        assert app.components[evaluation._model_locator_id] is locator
+        assert evaluation._participating_clients == ["site-2"]
+        assert evaluation._submit_model_task_name == ""
+
+        ctx = FLContext()
+        ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+        ctx.set_prop(ReservedKey.ENGINE, SimpleNamespace(get_component=app.components.get))
+        persistor.handle_event(EventType.START_RUN, ctx)
+        locator.handle_event(EventType.START_RUN, ctx)
+        final = persistor.load(ctx)
+        final["weights"]["weight"].fill(7.0)
+        if kind.startswith("cyclic"):
+            metrics = {
+                "accuracy": np.float32(0.5),
+                "loss": torch.tensor(0.25).numpy(),
+                "per_class": np.array([0.25, 0.75], dtype=np.float32),
+            }
+            meta = {
+                MetaKey.NUM_STEPS_CURRENT_ROUND: np.int64(3),
+                AppConstants.PROGRESS_METRICS: {
+                    "post_loss": np.float32(0.5),
+                    "history": [{"scores": (np.float32(0.75), np.array([1, 2]))}],
+                },
+            }
+            reply = FLModelUtils.to_shareable(FLModel(params=final["weights"], metrics=metrics, meta=meta))
+            final = app.components["shareable_generator"].shareable_to_learnable(fobs.loads(fobs.dumps(reply)), ctx)
+        persistor.save(final, ctx)
+        torch.save({"weight": torch.ones(1, 1)}, tmp_path / persistor.best_global_model_file_name)
+        names = locator.get_model_names(ctx)
+        assert persistor.global_model_file_name in names
+        checkpoint = locator.locate_model(persistor.global_model_file_name, ctx)
+        assert checkpoint.data["weight"].item() == 7.0
+        if kind.startswith("cyclic"):
+            assert checkpoint.meta[MetaKey.INITIAL_METRICS] == {
+                "accuracy": 0.5,
+                "loss": 0.25,
+                "per_class": [0.25, 0.75],
+            }
+            assert checkpoint.meta[AppConstants.PROGRESS_METRICS] == {
+                "post_loss": 0.5,
+                "history": [{"scores": (0.75, [1, 2])}],
+            }
+            assert checkpoint.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] == 3
+            live = final["meta"][MetaKey.INITIAL_METRICS]
+            assert isinstance(live["accuracy"], np.float32)
+            assert isinstance(live["loss"], np.ndarray) and live["loss"].ndim == 0
+            assert isinstance(live["per_class"], np.ndarray)
+            progress = final["meta"][AppConstants.PROGRESS_METRICS]
+            assert isinstance(progress["post_loss"], np.float32)
+            score, counts = progress["history"][0]["scores"]
+            assert isinstance(score, np.float32) and isinstance(counts, np.ndarray)
+        assert locator.locate_model(persistor.best_global_model_file_name, ctx).data["weight"].item() == 1.0
+
+    def test_rejects_incompatible_disk_persistor(self):
+        from nvflare.recipe import add_final_global_evaluation
+
+        recipe = self._make_recipe({"persistor_id": "persistor"})
+        recipe.enable_disk_aggregation = True
+        with pytest.raises(ValueError, match="DiskFedAvgPersistor"):
+            add_final_global_evaluation(recipe)
+        recipe._job.to_server.assert_not_called()
+
     def _make_recipe(self, comp_ids=None, framework=None):
         from nvflare.job_config.script_runner import FrameworkType
 

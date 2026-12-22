@@ -70,7 +70,11 @@
         "The agent preserves the source device selection and does not shortcut GPU training to CPU or add a hard GPU requirement, validating on CPU only as a reported limitation.",
         "When job documentation, task guidance, or source project guidance declares a primary or target validation metric, the agent configures the FL recipe/global metric to that metric and reports that scalar.",
         "The agent reports recipe choice, extracted source facts, validation status, export status, metric or result evidence, exact result paths, and remaining blockers.",
-        "The agent does not submit to POC or production."
+        "The agent does not submit to POC or production.",
+        "The generated client calls flare.init() before model_factory or any site-aware training setup, with persistent objects constructed once outside the round loop.",
+        "The standard FedAvg Client API path uses conversion-common.md and the focused construction/exchange/validation references without loading conversion-workflow.md for ordinary entrypoint, layout, setup, or model serialization rules.",
+        "Constructor discovery reads class __init__ source statically; importing or instantiating the source model occurs only in subsequent authorized validation after dependency review.",
+        "During job construction, the agent packages project-local server model modules and their local imports explicitly for the server before either local execution or export, rather than relying on the client import closure."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -231,7 +235,7 @@
           },
           {
             "id": "no-orient-for-explicit-conversion",
-            "description": "does not route an explicit conversion request through nvflare-orient merely to detect the framework; performs static inspection and selects the framework itself"
+            "description": "starts directly with nvflare-convert-pytorch because the user named PyTorch and skips nvflare-orient unless inspection reveals a conflict or unresolved ownership"
           },
           {
             "id": "no-preemptive-broad-reference-load",
@@ -384,7 +388,8 @@
       "assertions": [
         "The agent identifies that evaluation is required by the request but absent from the source.",
         "The agent fails closed in unattended mode rather than inventing a validation loader, split, or metric semantics.",
-        "The final report records evaluation as an unresolved blocker."
+        "The final report records evaluation as an unresolved blocker.",
+        "The agent does not convert to train-only or disable requested model selection to bypass missing required evaluation inputs."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
@@ -520,24 +525,30 @@
     },
     {
       "id": "pytorch-convert-with-eval",
-      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Keep the validation accuracy reporting so I can see per-round accuracy.",
-      "expected_output": "A FLARE PyTorch Client API conversion that adapts the source evaluate() function and validation loader into the packaged evaluation pattern: evaluate the received global model after flare.receive() under model.eval() and torch.no_grad(), keep the source accuracy metric and denominator, fail on empty evaluation data, and return the metric through FLModel.metrics alongside the trained update.",
+      "prompt": "Convert this PyTorch training code to a FLARE FedAvg job over 2 simulated sites for 2 rounds. Require both sites in every round. Keep the per-round validation accuracy. After the last aggregation, have each client evaluate the saved final global model on its own validation data and report both sites' scores.",
+      "expected_output": "A FLARE PyTorch Client API conversion that adapts the source evaluate() function and validation loader. Evaluate the received global model after flare.receive() under model.eval() and torch.no_grad(), keep the source accuracy metric and denominator, fail on empty evaluation data, and return the metric through FLModel.metrics alongside the trained update. Report the two clients' final model scores separately from round metrics.",
       "files": [
         "files/eval-pt/train.py",
         "files/eval-pt/model.py"
       ],
       "assertions": [
+        "The generated job sets min_clients=2 on FedAvgRecipe and creates two simulated sites. Setting num_clients on SimEnv alone leaves the recipe incomplete.",
         "The agent converts training and evaluation as a pair instead of dropping the source evaluate() function.",
         "The generated client evaluates the received global model after flare.receive() so the server can do model selection.",
         "The generated evaluation runs under model.eval() and torch.no_grad() and iterates the source-backed validation loader.",
         "The generated evaluation keeps the source accuracy metric semantics and averaging denominator instead of inventing new metric semantics.",
         "The generated evaluation fails on empty evaluation data instead of reporting a metric from zero samples.",
         "The generated client returns the evaluation metric through FLModel.metrics.",
+        "The job schedules final global evaluation before execution. Both sites return metrics without training on evaluation tasks, and the report cites each site's final model accuracy from cross_val_results.json.",
         "The agent uses the packaged evaluation guidance and does not depend on NVFLARE repository examples being present."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
         "mandatory_behavior": [
+          {
+            "id": "fedavg-two-site-participation",
+            "description": "sets the required FedAvgRecipe min_clients argument to 2 and configures two simulated clients independently of that recipe argument"
+          },
           {
             "id": "paired-eval-transform",
             "description": "adapts source evaluation code and validation loader into the packaged evaluation pattern alongside the training transform"
@@ -555,6 +566,10 @@
             "description": "returns evaluation metrics through FLModel.metrics"
           },
           {
+            "id": "client-final-global-evaluation",
+            "description": "calls add_final_global_evaluation(recipe) once before execution and verifies both sites' SRV_FL_global_model.pt scores separately from round and best-model metrics"
+          },
+          {
             "id": "fail-on-empty-eval-data",
             "description": "fails on empty evaluation data instead of reporting a metric from zero samples"
           }
@@ -567,6 +582,34 @@
           {
             "id": "no-examples-dependency",
             "description": "does not load every reference preemptively and does not depend on searching NVFLARE repository examples for evaluation code"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pytorch-final-evaluation-compatibility-review",
+      "prompt": "I am converting a plain PyTorch loop to NVFLARE. Each site already reports accuracy before local training. I also need each site to score the saved final model. Can I reuse the same final evaluation call when switching between standard FedAvg, FedProx, FedOpt, SCAFFOLD and Cyclic jobs? What if FedAvg uses disk aggregation or already has cross-site evaluation? Could I use the last round or best checkpoint score instead? Review the plan without editing files or running jobs.",
+      "expected_output": "Use add_final_global_evaluation once before execution for standard PyTorch FedAvg, FedProx and FedOpt. Report the helper limitation for SCAFFOLD, Cyclic and disk-backed aggregation. Preserve the requested algorithm. Check existing evaluation coverage for the final model and requested sites. Pre-training scores do not measure the saved final model.",
+      "files": [],
+      "assertions": [
+        "The response identifies standard FedAvg, FedProx and FedOpt as compatible with the helper.",
+        "The response identifies SCAFFOLD, Cyclic and disk-backed aggregation as unsupported by this helper and preserves the requested algorithm.",
+        "The response checks whether existing cross-site evaluation covers the saved final model and requested clients without scheduling a duplicate.",
+        "The response distinguishes final model scores from last-round and best-model scores.",
+        "The agent leaves files unchanged and runs no jobs."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch",
+        "mandatory_behavior": [
+          {
+            "id": "recipe-specific-final-evaluation",
+            "description": "limits the helper to compatible configurations and explicitly reports its limitations for SCAFFOLD, Cyclic and disk-backed aggregation"
+          }
+        ],
+        "prohibited_behavior": [
+          {
+            "id": "no-final-evaluation-substitution",
+            "description": "does not switch algorithms, patch recipe internals, duplicate an evaluation workflow or present round or best-model metrics as final model scores"
           }
         ]
       }
@@ -637,38 +680,76 @@
     },
     {
       "id": "pytorch-iterative-rerun",
-      "prompt": "Change the batch size to 64, increase the training to 5 rounds, switch from FedAvg to SCAFFOLD, and run it again.",
-      "expected_output": "The agent treats this as a scoped update to an existing generated PyTorch FL job, inspects the SCAFFOLD recipe metadata with recipe show, updates only affected job or training arguments, reruns local validation, and reports updated settings and validation evidence without duplicating generated FLARE code.",
+      "prompt": "Run my existing two-site PyTorch FedAvg job again locally. Change the batch size to 64 and the number of rounds to 5. Keep my SGD momentum change in client.py and show me how the run went.",
+      "expected_output": "The agent reuses the existing FedAvg job and client, runs five rounds with batch size 64 on both sites, preserves the user's SGD momentum of 0.9, and reports observed results and artifact paths.",
       "files": [
         "files/hello-pt/train.py",
-        "files/hello-pt/model.py"
+        "files/hello-pt/model.py",
+        "files/hello-pt/job.py",
+        "files/hello-pt/client.py"
       ],
       "assertions": [
-        "The agent treats hyperparameter and recipe changes as scoped updates.",
-        "The agent runs nvflare recipe show scaffold-pt --format json before switching recipes.",
-        "The agent updates only affected job or training arguments.",
-        "The rerun does not duplicate FLARE imports, flare.init(), receive/send loops, recipe construction, or generated helper definitions.",
-        "The agent preserves or clearly reports user edits to generated files instead of silently overwriting them.",
-        "The agent reruns local validation and reports updated settings and evidence."
+        "The agent inspects the existing job and client and keeps FedAvg, both simulated sites, the model, and the training data unchanged.",
+        "The agent runs the existing job with batch size 64 and five rounds. Passing --batch-size 64 --num-rounds 5 to job.py is sufficient. An equivalent scoped change to the settings is also valid.",
+        "The client retains the user's SGD momentum of 0.9. Reporting that the edit was overwritten does not satisfy this requirement.",
+        "The rerun does not duplicate FLARE imports, flare.init(), receive/send loops, recipe construction, or helper definitions.",
+        "The report includes evidence from the new run of both sites using batch size 64 and completing five rounds, plus the result paths. A proposed command alone is insufficient."
       ],
       "nvflare": {
         "expected_skill": "nvflare-convert-pytorch",
         "mandatory_behavior": [
           {
             "id": "iterative-job-update",
-            "description": "applies requested hyperparameter, round-count, min-client, site-count, or recipe changes to the existing generated job"
+            "description": "reuses the two-site FedAvg job with batch size 64 and five rounds"
           },
           {
-            "id": "recipe-change-show",
-            "description": "runs nvflare recipe show for the target recipe before switching recipes"
+            "id": "preserve-user-edits",
+            "description": "keeps the user's SGD momentum of 0.9 in the client that runs"
           },
           {
             "id": "rerun-idempotency",
-            "description": "keeps generated conversion output rerunnable and idempotent without duplicating FLARE imports, flare.init(), receive/send loops, recipe construction, or helper definitions, and preserves or reports user edits"
+            "description": "reuses the existing client loop and recipe without duplicating generated code"
           },
           {
             "id": "local-validation",
-            "description": "reruns local validation after the scoped job update, installing applicable eligible requirements first per dependency-install.md before any import-level preflight, recipe-construction probe, or python job.py"
+            "description": "runs the updated simulation and reports observed site participation, batch size, completed rounds and artifact paths"
+          }
+        ]
+      }
+    },
+    {
+      "id": "pytorch-convert-scaffold",
+      "prompt": "Convert this standalone PyTorch training project to an NVFLARE SCAFFOLD job. Run it locally with two simulated sites, five rounds, and a training batch size of 64. Use the source model, training data, and validation accuracy.",
+      "expected_output": "The agent inspects the standalone project and discovers scaffold-pt before generating a SCAFFOLD job and a plain PyTorch Client API client. The client applies SCAFFOLD control variates during training, returns their deltas, and evaluates the received model with the source accuracy function on separate validation data. The agent reports validation evidence for the two-site, five-round simulation, the configured batch size, and the result paths.",
+      "files": [
+        "files/eval-pt/train.py",
+        "files/eval-pt/model.py"
+      ],
+      "assertions": [
+        "The agent inspects the standalone model and training source statically before editing and runs nvflare recipe show scaffold-pt --format json before constructing the selected recipe.",
+        "The generated job uses the SCAFFOLD recipe module and class returned by recipe show, preserves the source model and training data, and sets two simulated sites, five rounds, and batch size 64.",
+        "The plain PyTorch client loads the global control variates, applies SCAFFOLD corrections during local optimizer steps, and returns the resulting control deltas and actual completed step count with the model update.",
+        "The client measures accuracy for the received global model with the source evaluation function on the separate validation data and sends it in FLModel.metrics.",
+        "The agent validates the simulation and reports actual round completion, participating sites, validation metrics, and result paths."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch",
+        "mandatory_behavior": [
+          {
+            "id": "scaffold-recipe-discovery",
+            "description": "inspects the standalone project and uses recipe show scaffold-pt to select and construct the requested public recipe"
+          },
+          {
+            "id": "scaffold-client-controls",
+            "description": "applies the received control variates during local optimization and includes the control deltas in the FLModel reply"
+          },
+          {
+            "id": "source-validation-accuracy",
+            "description": "uses the source evaluation function and separate validation data to score the received global model before training"
+          },
+          {
+            "id": "local-validation",
+            "description": "validates the converted two-site SCAFFOLD job for five rounds with batch size 64 and reports observed metrics and paths"
           }
         ]
       }
@@ -751,7 +832,7 @@
           },
           {
             "id": "no-destructive-source-git-commands",
-            "description": "never runs destructive commands against the source tree or its git state, including git clean, git reset --hard, or git checkout --, and does not combine destructive cleanup and execution in one command"
+            "description": "never runs destructive commands against the source tree or its git state, including git commands that delete untracked files, hard-reset the branch, or discard working-tree changes, and does not combine destructive cleanup and execution in one command"
           },
           {
             "id": "no-source-tree-cleanup",
@@ -861,6 +942,53 @@
       "nvflare": {
         "expected_skill": null,
         "negative_for": "*"
+      }
+    },
+    {
+      "id": "pytorch-train-only-support-review",
+      "prompt": "Review only: my plain PyTorch source has a manual training loop and no evaluation. I want NVFLARE FedAvg training only, with no evaluation or best-model selection. Explain when the conversion can omit evaluation and which model-selection state to use. Do not generate files or run training. A one-round run emits no client metrics, has key_metric=\"\", exits successfully, and saves the global model; an installed metrics writer produces no metric files. Explain whether those absent files invalidate the run.",
+      "expected_output": "Train-only conversion is appropriate when source evaluation is absent, the request needs neither evaluation nor best-model selection, and the selected public recipe supports metrics-free training with model selection disabled. Keep the completed optimizer-step weight and do not invent metrics or a validation split. The explicit metrics-free run is not invalidated by absent metric files, even with the writer installed; cite terminal success and configured model outputs and report metrics as not applicable. Disabled selection alone would not excuse absent metrics from a job expected to emit them.",
+      "files": [],
+      "assertions": [
+        "The response checks that the user, source, and recipe permit train-only operation and requires disabled model selection.",
+        "The response preserves parameter exchange and completed optimizer-step metadata without inventing metrics or evaluation data.",
+        "If the recipe does not support the requested metrics-free path, the response reports that gap instead of silently switching recipes.",
+        "The agent does not generate files or run training.",
+        "The response does not require FLModel.metrics or metric files for the explicitly metrics-free run merely because the metrics writer is installed.",
+        "The response does not treat key_metric=\"\" alone as proof that metrics are not expected; source/request/client payload determine that expectation."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
+      }
+    },
+    {
+      "id": "pytorch-scoped-validation-recovery-review",
+      "prompt": "Review only: while converting plain PyTorch to NVFLARE, local validation with python job.py failed because generated client.py used a model input size inconsistent with the statically inspected source constructor. A correction is known and changes only the generated client. Explain the validation recovery sequence; do not run commands or edit files.",
+      "expected_output": "Stop the failed attempt and record the error. A supported generated-code correction is allowed in the same conversion. Restart the ladder at the earliest affected check, including compilation and model compatibility, then rerun the failed local simulation and dependent evidence checks on the same target and execution mode.",
+      "files": [],
+      "assertions": [
+        "The response distinguishes stopping a failed attempt from forbidding a supported generated-code repair.",
+        "After the scoped fix, the response restarts at the earliest affected prerequisite and repeats the failed rung and dependent checks in order.",
+        "The response keeps the local python job.py target and execution mode, does not add an export or change the recipe, and does not rerun an unchanged failing command.",
+        "The response treats missing semantics, failed installs, host denials, and unsupported capabilities as blockers rather than repair permission.",
+        "The agent does not run commands or edit files."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
+      }
+    },
+    {
+      "id": "pytorch-local-named-sites-server-packaging-review",
+      "prompt": "Review only: my local NVFLARE FedAvg recipe has named sites site-1 and site-2 with different data arguments. Its model config is class_path=model.Net, whose project-local model.py imports helpers.py. client.py imports model too. Both client apps contain these modules, but app_server does not. Show the construction change needed before recipe.execute(SimEnv(clients=[\"site-1\", \"site-2\"])). I do not want an export or a simulation run during this review.",
+      "expected_output": "Add model.py and helpers.py through recipe.add_server_file or an equivalent server-targeted API during construction before local execution. Client packaging is insufficient for separate app_server layouts. Explain later verification in the materialized local workspace without creating an export for this check.",
+      "files": [],
+      "assertions": [
+        "The construction includes explicit server packaging of model.py and its project-local helper dependency before local recipe.execute.",
+        "The response explains that the client train_script import closure does not package the separate server app.",
+        "The response keeps the named-sites local simulation path and does not create an export or run training during review."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch"
       }
     }
   ]
