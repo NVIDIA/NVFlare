@@ -1,13 +1,13 @@
-# Coding agent integration in NVFLARE and marimo
+# Design analysis — why NVFLARE keeps Jupyter after evaluating marimo
 
-**Keep [Jupyter and the Python runner](coding_agent_tools.md).** Use the
-[Agent Client Protocol (ACP)][acp] for interactive Devin sessions. If
-another agent needs interactive approvals, evaluate a shared Python ACP
-client before writing a second protocol implementation.
+**Decision.** NVFLARE will keep [Jupyter and the Python runner](coding_agent_tools.md)
+for existing and new notebooks. We evaluated marimo as an alternative by
+reviewing its source and documentation. No marimo integration is planned.
 
 The main overlap with marimo is handling agent sessions, progress and
-permission requests. The choice of notebook and the choice of protocol
-are independent. We can reuse ACP in Jupyter without adopting marimo.
+permission requests. The choice of protocol is independent of the notebook.
+NVFLARE already uses the [Agent Client Protocol (ACP)][acp] for interactive
+Devin sessions in Jupyter.
 
 ## Who controls the work?
 

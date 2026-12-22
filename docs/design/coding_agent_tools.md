@@ -37,9 +37,9 @@ the generated job with a reference implementation.
 
 ### What a move to marimo would change
 
-The [agent integration comparison](coding_agent_integration_comparison.md)
-examines how marimo supports multiple agents, what we could reuse through
-the Agent Client Protocol (ACP) and why we keep the current CLI adapters.
+The [design analysis of Jupyter and marimo](jupyter_marimo_design_analysis.md)
+explains why NVFLARE keeps Jupyter and which parts of agent communication
+could use the Agent Client Protocol (ACP) independently of the notebook.
 
 [marimo's in-editor assistant](https://docs.marimo.io/guides/editor_features/ai_completion/)
 can suggest edits or run cells with the user's permission.
