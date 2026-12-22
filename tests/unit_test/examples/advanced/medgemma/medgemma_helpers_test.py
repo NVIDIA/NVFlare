@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 import json
@@ -39,45 +40,52 @@ _MEDGEMMA_LOCAL_MODULES = (
 )
 
 
-@pytest.fixture()
-def medgemma_modules(monkeypatch):
-    """Import MedGemma helpers with fixture-scoped sys.path and optional dependency stubs."""
-    monkeypatch.syspath_prepend(str(MEDGEMMA_DIR))
-    for name in _MEDGEMMA_LOCAL_MODULES:
-        monkeypatch.delitem(sys.modules, name, raising=False)
-
-    if importlib.util.find_spec("transformers") is None and "transformers" not in sys.modules:
-        tf_mod = types.ModuleType("transformers")
-        tf_mod.AutoModelForImageTextToText = object
-        tf_mod.AutoProcessor = object
-        tf_mod.BitsAndBytesConfig = object
-        monkeypatch.setitem(sys.modules, "transformers", tf_mod)
-
-        inf_mod = types.ModuleType("inference_utils")
-        inf_mod.load_model_and_processor = None
-        inf_mod.predict_labels = None
-        monkeypatch.setitem(sys.modules, "inference_utils", inf_mod)
-
-    if importlib.util.find_spec("PIL") is None and "PIL" not in sys.modules:
-        pil_mod = types.ModuleType("PIL")
-        pil_image_mod = types.ModuleType("PIL.Image")
-        pil_mod.Image = pil_image_mod
-        monkeypatch.setitem(sys.modules, "PIL", pil_mod)
-        monkeypatch.setitem(sys.modules, "PIL.Image", pil_image_mod)
-
-    lora_utils = importlib.import_module("lora_utils")
-    model = importlib.import_module("model")
-    run_evaluation = importlib.import_module("run_evaluation")
-
-    try:
-        yield types.SimpleNamespace(
-            lora_utils=lora_utils,
-            model=model,
-            run_evaluation=run_evaluation,
-        )
-    finally:
+@contextlib.contextmanager
+def _medgemma_modules_context():
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.syspath_prepend(str(MEDGEMMA_DIR))
         for name in _MEDGEMMA_LOCAL_MODULES:
-            sys.modules.pop(name, None)
+            monkeypatch.delitem(sys.modules, name, raising=False)
+
+        if importlib.util.find_spec("transformers") is None and "transformers" not in sys.modules:
+            tf_mod = types.ModuleType("transformers")
+            tf_mod.AutoModelForImageTextToText = object
+            tf_mod.AutoProcessor = object
+            tf_mod.BitsAndBytesConfig = object
+            monkeypatch.setitem(sys.modules, "transformers", tf_mod)
+
+            inf_mod = types.ModuleType("inference_utils")
+            inf_mod.load_model_and_processor = None
+            inf_mod.predict_labels = None
+            monkeypatch.setitem(sys.modules, "inference_utils", inf_mod)
+
+        if importlib.util.find_spec("PIL") is None and "PIL" not in sys.modules:
+            pil_mod = types.ModuleType("PIL")
+            pil_image_mod = types.ModuleType("PIL.Image")
+            pil_mod.Image = pil_image_mod
+            monkeypatch.setitem(sys.modules, "PIL", pil_mod)
+            monkeypatch.setitem(sys.modules, "PIL.Image", pil_image_mod)
+
+        lora_utils = importlib.import_module("lora_utils")
+        model = importlib.import_module("model")
+        run_evaluation = importlib.import_module("run_evaluation")
+
+        try:
+            yield types.SimpleNamespace(
+                lora_utils=lora_utils,
+                model=model,
+                run_evaluation=run_evaluation,
+            )
+        finally:
+            for name in _MEDGEMMA_LOCAL_MODULES:
+                sys.modules.pop(name, None)
+
+
+@pytest.fixture()
+def medgemma_modules():
+    """Import MedGemma helpers with fixture-scoped sys.path and optional dependency stubs."""
+    with _medgemma_modules_context() as modules:
+        yield modules
 
 
 def test_normalize_modules_to_save_accepts_empty_and_tied_pair(medgemma_modules):
@@ -303,11 +311,34 @@ def test_run_evaluation_output_json_records_run_metadata(medgemma_modules, monke
     assert payload["tuned_model"]["accuracy"] == pytest.approx(1.0)
 
 
-def test_fixture_does_not_leak_sys_path_or_sys_modules():
-    assert str(MEDGEMMA_DIR) not in sys.path
-    for name in _MEDGEMMA_LOCAL_MODULES:
-        assert name not in sys.modules
-    if importlib.util.find_spec("transformers") is None:
-        assert "transformers" not in sys.modules
-    if importlib.util.find_spec("PIL") is None:
-        assert "PIL" not in sys.modules
+def test_fixture_does_not_leak_sys_path_or_sys_modules(monkeypatch):
+    tracked_modules = (*_MEDGEMMA_LOCAL_MODULES, "transformers", "PIL", "PIL.Image")
+
+    def _snapshot():
+        return list(sys.path), {name: sys.modules[name] for name in tracked_modules if name in sys.modules}
+
+    # Exact restoration of whatever sys.path / sys.modules state existed before the fixture ran.
+    sys_path_before, sys_modules_before = _snapshot()
+    with _medgemma_modules_context() as modules:
+        assert sys.path[0] == str(MEDGEMMA_DIR)
+        assert Path(modules.model.__file__).resolve().parent == MEDGEMMA_DIR.resolve()
+    assert sys.path == sys_path_before
+    assert {name: sys.modules[name] for name in tracked_modules if name in sys.modules} == sys_modules_before
+
+    # Exact restoration when unrelated 'model' / 'job' modules already exist in sys.modules (e.g. pytest-xdist).
+    preexisting_model = types.ModuleType("model")
+    preexisting_job = types.ModuleType("job")
+    monkeypatch.setitem(sys.modules, "model", preexisting_model)
+    monkeypatch.setitem(sys.modules, "job", preexisting_job)
+
+    sys_path_before_xdist, sys_modules_before_xdist = _snapshot()
+    with _medgemma_modules_context() as modules:
+        assert sys.path[0] == str(MEDGEMMA_DIR)
+        assert modules.model is not preexisting_model
+        assert Path(modules.model.__file__).resolve().parent == MEDGEMMA_DIR.resolve()
+        assert "job" not in sys.modules
+        sys.modules["job"] = types.ModuleType("job")
+    assert sys.path == sys_path_before_xdist
+    assert {name: sys.modules[name] for name in tracked_modules if name in sys.modules} == sys_modules_before_xdist
+    assert sys.modules["model"] is preexisting_model
+    assert sys.modules["job"] is preexisting_job
