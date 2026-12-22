@@ -17,14 +17,12 @@
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
 import time
-import warnings
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
@@ -46,7 +44,7 @@ def _remaining(deadline):
     return seconds
 
 
-def _stream_lines(process, prompt, deadline, stop_group, *, inbox=None):
+def _stream_lines(process, prompt, deadline, *, inbox=None):
     # Read concurrently so callers can receive idle ticks during quiet periods.
     lines = inbox if inbox is not None else Queue()
 
@@ -80,11 +78,8 @@ def _stream_lines(process, prompt, deadline, stop_group, *, inbox=None):
     Thread(target=read_output, daemon=True).start()
     open_streams = 2
     while open_streams:
-        # A child can keep writing to the pipe after the CLI exits. Stop the
-        # group first so the reader can deliver even a final unterminated line.
+        # Let the reader drain the last line even if the process just exited.
         exited = process.poll() is not None
-        if exited:
-            stop_group()
         try:
             line = lines.get(timeout=min(1, _remaining(deadline)))
         except Empty:
@@ -100,40 +95,16 @@ def _stream_lines(process, prompt, deadline, stop_group, *, inbox=None):
             yield line
 
 
-def _wait_for_group_exit(process, timeout):
-    deadline = time.monotonic() + timeout
-    while True:
-        # Reap the leader before probing for children that outlived it.
-        if process.poll() is not None:
-            try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.05)
-
-
 def _stop(process):
-    if os.name != "posix":
-        if process.poll() is not None:
-            return
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+    if process.poll() is not None:
         return
-
-    # start_new_session makes the launched PID the group ID, even after the CLI exits.
-    for sig, timeout in ((signal.SIGTERM, 2), (signal.SIGKILL, 2)):
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, sig)
-        if _wait_for_group_exit(process, timeout):
-            return
-    # Some container init processes leave orphaned zombies in the group.
-    warnings.warn(f"Could not confirm exit of process group {process.pid} after SIGKILL.", RuntimeWarning)
+    process.terminate()
+    try:
+        # Allow the POSIX guard to finish both stages of group cleanup.
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 @contextmanager
@@ -247,9 +218,8 @@ def _run(command, project, prompt, env, credentials, harness, notify, export):
     )
     deadline = time.monotonic() + _AGENT_TIMEOUT
     try:
-        with ExitStack() as group:
-            process = group.enter_context(cli)
-            for line in _stream_lines(process, prompt, deadline, group.close):
+        with cli as process:
+            for line in _stream_lines(process, prompt, deadline):
                 if not line:
                     notify(None, "")
                     continue

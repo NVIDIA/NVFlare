@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
+from nvflare.tool.agent import _process_guard
 from nvflare.tool.agent import coding_agent_auth as auth
 from nvflare.tool.agent import coding_agent_runner as runner
 from nvflare.tool.agent.coding_agent_harness import CLAUDE, CODEX, DEVIN, AgentHarness, pi_sandbox, public_events
@@ -33,7 +34,6 @@ from tests.timing_utils import isolate_time
 def isolate_cli(monkeypatch):
     monkeypatch.setattr(runner.shutil, "which", Mock(return_value="/mock/cli"))
     monkeypatch.setattr(runner.subprocess, "Popen", Mock(side_effect=AssertionError("unexpected process")))
-    monkeypatch.setattr(runner.os, "killpg", Mock(side_effect=ProcessLookupError), raising=False)
     monkeypatch.setattr(auth, "_session_keys", {})
     for variable in auth._CREDENTIALS:
         monkeypatch.delenv(variable, raising=False)
@@ -155,19 +155,27 @@ def test_nonzero_exit_stops_before_success(tmp_path, monkeypatch):
     assert events.call_args.args[0] == "Stopped"
 
 
-@pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
-def test_interrupt_terminates_process_group_and_reaps_agent(tmp_path, monkeypatch):
-    process = Mock(pid=123)
+def test_interrupt_terminates_and_reaps_guard(tmp_path, monkeypatch):
+    process = Mock()
+    process.poll.return_value = None
     monkeypatch.setattr(runner, "_stream_lines", Mock(side_effect=KeyboardInterrupt))
-    process.poll.return_value = 0  # The leader exits, but another group member remains.
     monkeypatch.setattr(runner.subprocess, "Popen", Mock(return_value=process))
-    clock = isolate_time(monkeypatch, runner)
-    clock.monotonic = Mock(side_effect=[0, 0, 0, 3, 3])
-    clock.sleep = Mock()
-    kill = Mock(side_effect=[None, None, None, None, ProcessLookupError])
-    monkeypatch.setattr(runner.os, "killpg", kill)
     with pytest.raises(KeyboardInterrupt):
         runner.run_coding_agent("Check PyTorch", harness=CLAUDE, project_dir=tmp_path)
+    process.terminate.assert_called_once_with()
+    process.wait.assert_called_once_with(timeout=5)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
+def test_guard_escalates_when_a_child_outlives_the_cli(monkeypatch):
+    process = Mock(pid=123)
+    process.poll.return_value = 0
+    clock = isolate_time(monkeypatch, _process_guard)
+    clock.monotonic = Mock(side_effect=[0, 0, 3, 3])
+    clock.sleep = Mock()
+    kill = Mock(side_effect=[None, None, None, None, ProcessLookupError])
+    monkeypatch.setattr(_process_guard.os, "killpg", kill)
+    _process_guard._stop_group(process)
     assert kill.call_args_list == [
         call(123, signal.SIGTERM),
         call(123, 0),
@@ -182,8 +190,8 @@ def test_interrupt_terminates_process_group_and_reaps_agent(tmp_path, monkeypatc
 def test_graceful_group_exit_does_not_send_sigkill(monkeypatch):
     process = Mock(pid=123)
     kill = Mock(side_effect=[None, ProcessLookupError])
-    monkeypatch.setattr(runner.os, "killpg", kill)
-    runner._stop(process)
+    monkeypatch.setattr(_process_guard.os, "killpg", kill)
+    _process_guard._stop_group(process)
     assert kill.call_args_list == [call(123, signal.SIGTERM), call(123, 0)]
     process.poll.assert_called_once_with()
 

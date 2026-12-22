@@ -19,6 +19,34 @@ import signal
 import subprocess
 import sys
 import time
+import warnings
+from contextlib import suppress
+
+
+def _wait_for_group_exit(process, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        # Reap the leader before probing for children that outlived it.
+        if process.poll() is not None:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
+def _stop_group(process):
+    # The guard stays outside the CLI group so it can escalate and reap the CLI
+    # even when the kernel dies after the CLI exits but before its children do.
+    for sig, timeout in ((signal.SIGTERM, 2), (signal.SIGKILL, 2)):
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
+        if _wait_for_group_exit(process, timeout):
+            return
+    # Some container init processes leave orphaned zombies in the group.
+    warnings.warn(f"Could not confirm exit of process group {process.pid} after SIGKILL.", RuntimeWarning)
 
 
 def main():
@@ -26,23 +54,25 @@ def main():
     if os.getsid(0) != os.getpid() or os.getppid() != owner:
         return 1
 
-    # The command inherits the original pipes and the new session's process group.
-    child = subprocess.Popen(sys.argv[2:])
-    os.close(0)
-    while os.getppid() == owner:
-        try:
-            status = child.wait(timeout=0.25)
-        except subprocess.TimeoutExpired:
-            continue
-        if os.getppid() == owner:
-            return status if status >= 0 else 128 - status
+    stopping = False
 
-    # A dead kernel cannot run its finally block. Stay in the group through
-    # escalation so a surviving grandchild cannot outlive the group leader.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    os.killpg(os.getpid(), signal.SIGTERM)
-    time.sleep(2)
-    os.killpg(os.getpid(), signal.SIGKILL)
+    def request_stop(signum, frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, request_stop)
+    child = subprocess.Popen(sys.argv[2:], process_group=0)
+    try:
+        os.close(0)
+        while not stopping and os.getppid() == owner:
+            try:
+                status = child.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                continue
+            return status if status >= 0 else 128 - status
+        return 1
+    finally:
+        _stop_group(child)
 
 
 if __name__ == "__main__":

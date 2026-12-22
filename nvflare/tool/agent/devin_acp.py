@@ -18,7 +18,6 @@ import json
 import subprocess
 import time
 from collections import deque
-from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue
@@ -238,20 +237,16 @@ def run_devin(prompt, harness, project, simulator_workspace, notify, approve, st
         notify(label, redact(detail, credentials))
 
     try:
-        with ExitStack() as group:
-            process = group.enter_context(
-                runner.managed_process(
-                    command,
-                    cwd=project,
-                    env=env,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    encoding="utf-8",
-                )
-            )
-
+        with runner.managed_process(
+            command,
+            cwd=project,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+        ) as process:
             inbox = Queue()
             deferred = deque()
 
@@ -281,7 +276,7 @@ def run_devin(prompt, harness, project, simulator_workspace, notify, approve, st
                 return decision
 
             def lines():
-                stream = runner._stream_lines(process, outgoing, deadline, group.close, inbox=inbox)
+                stream = runner._stream_lines(process, outgoing, deadline, inbox=inbox)
                 while True:
                     check()
                     line = deferred.popleft() if deferred else next(stream, None)

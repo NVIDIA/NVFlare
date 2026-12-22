@@ -106,9 +106,10 @@ def test_cli_group_stops_before_final_status(tmp_path, monkeypatch, stdout, end)
         assert final == [("Finished" if end == "exit" else "Stopped", True)]
 
 
-def test_killed_kernel_leaves_no_agent_or_stubborn_child(tmp_path):
+@pytest.mark.parametrize("cli_state", ["wait", "exit"])
+def test_killed_kernel_leaves_no_agent_or_stubborn_child(tmp_path, cli_state):
     kernel = """
-import sys
+import signal, sys
 from pathlib import Path
 from nvflare.tool.agent.coding_agent_harness import AgentHarness
 from nvflare.tool.agent.coding_agent_runner import run_coding_agent
@@ -117,13 +118,16 @@ def activity(label, detail):
     if label == "Running":
         Path(sys.argv[1]).write_text(detail + "\\n")
 
-agent = AgentHarness("local", (sys.executable, "-c", sys.argv[2], "closed", sys.argv[3], "wait"),
+        # Hold the runner inside the callback, even if the CLI exits.
+        signal.pause()
+
+agent = AgentHarness("local", (sys.executable, "-c", sys.argv[2], "closed", sys.argv[3], sys.argv[4]),
                      lambda line: [("Running", line)], config_env=("NVFLARE_TEST_PROCESS_OWNER",))
 run_coding_agent("test", harness=agent, project_dir=Path(sys.argv[1]).parent, on_event=activity)
 """
     ready = tmp_path / "ready"
     with OwnedProcesses(grace=0.2) as owner:
-        process = owner.start([sys.executable, "-c", kernel, str(ready), _CLI, _CHILD])
+        process = owner.start([sys.executable, "-c", kernel, str(ready), _CLI, _CHILD, cli_state])
         wait_for(
             lambda: process.poll() is not None or (ready.exists() and ready.read_text().endswith("\n")),
             timeout=PROCESS_STARTUP_TIMEOUT,
@@ -132,6 +136,10 @@ run_coding_agent("test", harness=agent, project_dir=Path(sys.argv[1]).parent, on
         agent, child = (psutil.Process(int(pid)) for pid in ready.read_text().split())
         owner.capture()
         assert {agent, child} <= owner.identities and child.ppid() == agent.pid
+        if cli_state == "exit":
+            agent.send_signal(signal.SIGUSR1)
+            wait_for(lambda: not agent.is_running(), timeout=PROCESS_STARTUP_TIMEOUT)
+            assert process.poll() is None  # The kernel is still in the callback.
         process.kill()  # No finally blocks or atexit handlers can run.
         process.wait(timeout=5)
         wait_for(lambda: all(not process_running(p) for p in owner.identities), timeout=10)
