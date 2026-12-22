@@ -13,10 +13,6 @@ You can choose between decentralized and centralized tracking configurations:
 
 We provide solutions for different client execution types. For the Client API, use the corresponding experiment tracking APIs. For Executors or Learners, use the experiment tracking LogWriters.
 
-For Collab trainers and coordinators, see :ref:`experiment_tracking_collab`.
-Enabling tracking on a Collab recipe forwards standard client analytics
-to the server by default.
-
 .. toctree::
    :maxdepth: 1
 

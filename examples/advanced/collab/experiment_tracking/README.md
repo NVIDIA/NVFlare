@@ -59,17 +59,17 @@ collab.log_metrics({"min_loss": min(losses), "max_loss": max(losses)}, step=step
 
 ## Job Recipe Code
 
-[job.py](job.py) selects the backend and enables tracking before execution.
-Only W&B requires an extra configuration dictionary in this example.
+[job.py](job.py) enables tracking on the FLARE server. This example uses
+local storage. The tracking backend can also be remote.
 
 ```python
 add_experiment_tracking(recipe, args.tracker, tracking_config=config)
 run = recipe.execute(SimEnv(clients=recipe.configured_sites()))
 ```
 
-The server records both clients and the coordinator separately. The default
-setup forwards all standard client analytics, including text and parameters
-from other FLARE writers. Review what clients log before using real data.
+The server records each site separately. Clients forward all standard
+analytics, including text and parameters from other FLARE writers.
+Review what clients log before using real data.
 
 ## Run Job
 

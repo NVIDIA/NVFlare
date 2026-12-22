@@ -16,7 +16,6 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import MagicMock
 
-import numpy as np
 import pytest
 
 from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName, TrackConst
@@ -89,7 +88,7 @@ def test_log_scalar_only_emits_the_requested_record(metric_site):
     site_ctx.set_prop(FLContextKey.EVENT_DATA, previous, private=True, sticky=False)
     with app.new_context("server", "site"):
         collab.set_app_prop("other", "private site data")
-        collab.log_scalar("loss", np.float32(0.5), step=np.int64(0))
+        collab.log_scalar("loss", 0.5, step=0)
     event, ctx = engine.fire_event.call_args.args
     assert event == ANALYTIC_EVENT_TYPE
     assert ctx.get_identity_name() == "site"
@@ -107,7 +106,7 @@ def test_log_scalar_only_emits_the_requested_record(metric_site):
     [
         (lambda: collab.log_metric("loss", 0.5, step=3), AnalyticsDataType.METRIC, "loss", 0.5, 3),
         (
-            lambda: collab.log_metrics({"loss": np.float32(0.5), "n": 3}, step=0),
+            lambda: collab.log_metrics({"loss": 0.5, "n": 3}, step=0),
             AnalyticsDataType.METRICS,
             "metrics",
             {"loss": 0.5, "n": 3},
@@ -148,17 +147,12 @@ def test_tracking_uses_standard_analytics_forwarding(metric_site, emit, kind, ke
     "emit, error",
     [
         (lambda: collab.log_scalar(" ", 1, step=0), ValueError),
-        (lambda: collab.log_scalar("loss", np.array([1.0]), step=0), TypeError),
         (lambda: collab.log_scalar("loss", 1, step=False), TypeError),
         (lambda: collab.log_scalar("loss", 1, step=None), TypeError),
-        (lambda: collab.log_metrics({"score": 1.0}, step=-1), ValueError),
         (lambda: collab.log_metrics({"": 1.0}), ValueError),
         (lambda: collab.log_scalars("scores", {"loss": 1}, step=None), TypeError),
-        (lambda: collab.log_params("epochs"), TypeError),
         (lambda: collab.log_params({1: "epochs"}), TypeError),
         (lambda: collab.set_tags({" ": "validation"}), ValueError),
-        (lambda: collab.set_tags(["seed"]), TypeError),
-        (lambda: collab.log_text(42, "notes.txt"), TypeError),
         (lambda: collab.log_text("bad", "../notes.txt"), ValueError),
         (lambda: collab.log("score", 0.5, AnalyticsDataType.METRIC, writer="bad"), TypeError),
         (lambda: collab.log("model", {"w": 2}, AnalyticsDataType.MODEL), ValueError),

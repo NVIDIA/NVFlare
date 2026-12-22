@@ -356,11 +356,10 @@ def add_experiment_tracking(
 ):
     """Add experiment tracking to a recipe.
 
-    On CollabRecipe, the default setup forwards standard analytics from every
-    client to the server, including text and parameters from other writers.
-    The server also records the coordinator's own logs. An explicit list of
-    receiver events preserves existing routing. Other recipes keep their own
-    forwarding behavior.
+    On CollabRecipe, the server records coordinator logs and receives standard
+    analytics from every client by default, including text and parameters from
+    other writers. Client forwarding follows the server receiver's subscription
+    to ``fed.analytix_log_stats``.
 
     Args:
         recipe: Recipe instance to augment with experiment tracking.

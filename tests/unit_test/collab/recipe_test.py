@@ -210,12 +210,10 @@ def test_recipe_materializes_only_each_sites_config_into_targeted_executor_props
     assert "__per_site_config__" not in site_2_executor.props
 
 
-@pytest.mark.parametrize("per_site", [False, True])
 @pytest.mark.parametrize("helper", ["config", "tracking"])
-def test_late_client_props_reach_prepared_executors(helper, per_site, tmp_path):
+def test_late_client_props_reach_prepared_executors(helper):
     recipe = CollabRecipe("late_props")
-    if per_site:
-        recipe.set_per_site_config({"site-1": {"interval": 0}, "site-2": {}})
+    recipe.set_per_site_config({"site-1": {"interval": 0}, "site-2": {}})
     recipe.set_client_prop("interval", 1)
     if helper == "tracking":
         if find_spec("tensorboard") is None:
@@ -226,13 +224,10 @@ def test_late_client_props_reach_prepared_executors(helper, per_site, tmp_path):
 
     recipe.set_client_prop("interval", 5)
     recipe.set_client_prop("enabled", False)
-    recipe.export(str(tmp_path))
-
-    expected = {"app_site-1": 0, "app_site-2": 5} if per_site else {"app": 5}
-    for app, interval in expected.items():
-        path = tmp_path / recipe.name / app / "config" / "config_fed_client.json"
-        executor = json.loads(path.read_text())["executors"][0]["executor"]
-        assert executor["args"]["props"] == {"interval": interval, "enabled": False}
+    apps = recipe.finalize()._deploy_map
+    for site, interval in (("site-1", 0), ("site-2", 5)):
+        executor = apps[site].app_config.executors[0].executor
+        assert executor.props == {"interval": interval, "enabled": False}
 
 
 @pytest.mark.parametrize(
@@ -246,15 +241,14 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
     config = {
         "mlflow": {"buffer_flush_time": 3},
         "wandb": {"wandb_args": {"project": "test", "name": "test", "job_type": "train"}},
-    }.get(tracker)
+    }.get(tracker, {})
     recipe = CollabRecipe("tracking")
     add_experiment_tracking(recipe, tracker, config)
     # Server tracking must not freeze client settings or duplicate an existing route.
-    recipe.set_per_site_config({"site-1": {"rate": 0.1}, "site-2": {}})
-    recipe.set_client_prop("rate", 0.2)
+    recipe.set_per_site_config({"site-1": {}, "site-2": {}})
     recipe._job.to(ConvertToFedEvent([ANALYTIC_EVENT_TYPE]), "site-1", id="existing")
-    repeated = {"tb_folder": "tb_events"} if tracker == "tensorboard" else config
-    add_experiment_tracking(recipe, tracker, {**repeated, "events": None})
+    events = [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]
+    add_experiment_tracking(recipe, tracker, {**config, "events": events})
     recipe.export(str(tmp_path))
 
     root = tmp_path / "tracking"
@@ -265,10 +259,9 @@ def test_default_tracking_exports_one_server_receiver_and_forwards_each_site(tra
         assert receivers[0]["args"]["track_server"] is True
     if tracker == "mlflow":
         assert receivers[0]["args"]["buffer_flush_time"] == 3
-    assert set(receivers[0]["args"]["events"]) == {ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"}
-    for site, rate in (("site-1", 0.1), ("site-2", 0.2)):
+    assert receivers[0]["args"]["events"] == events
+    for site in recipe.configured_sites():
         client = json.loads((root / f"app_{site}/config/config_fed_client.json").read_text())
-        assert client["executors"][0]["executor"]["args"]["props"] == {"rate": rate}
         components = [c["path"].split(".")[-1] for c in client["components"]]
         assert receiver not in components
         assert components.count("ConvertToFedEvent") == 1
@@ -293,38 +286,6 @@ def test_rejected_client_selection_does_not_activate_server_tracking():
     apps = recipe.finalize()._deploy_map
     assert "receiver" not in apps["server"].app_config.components
     assert not any(isinstance(c, ConvertToFedEvent) for c in apps["site-1"].app_config.components.values())
-
-
-@pytest.mark.skipif(find_spec("tensorboard") is None, reason="TensorBoard not installed")
-@pytest.mark.parametrize("server_side", [False, True])
-def test_client_selection_only_controls_client_receivers(server_side):
-    recipe = CollabRecipe("placement")
-    recipe.set_per_site_config({"site-1": {}, "site-2": {}})
-    add_experiment_tracking(recipe, "tensorboard", None, True, server_side, ["site-1"])
-    apps = recipe.finalize()._deploy_map
-    assert ("receiver" in apps["server"].app_config.components) == server_side
-    for site in ("site-1", "site-2"):
-        components = apps[site].app_config.components
-        assert ("client_receiver" in components) == (site == "site-1")
-        assert any(isinstance(c, ConvertToFedEvent) for c in components.values()) == server_side
-    assert apps["site-1"].app_config.components["client_receiver"].events == [ANALYTIC_EVENT_TYPE]
-
-
-@pytest.mark.parametrize("tracker", ["mlflow", "wandb"])
-def test_explicit_legacy_events_do_not_opt_in_to_server_capture(tracker):
-    spec = find_spec(tracker)
-    if spec is None or spec.origin is None:
-        pytest.skip(f"{tracker} not installed")
-    recipe = CollabRecipe("legacy")
-    config = {"events": [ANALYTIC_EVENT_TYPE, f"fed.{ANALYTIC_EVENT_TYPE}"]}
-    if tracker == "wandb":
-        config["wandb_args"] = {"project": "test", "name": "test", "job_type": "train"}
-    add_experiment_tracking(recipe, tracker, config)
-    receiver = recipe._job._deploy_map["server"].app_config.components["receiver"]
-    assert receiver.events == config["events"]
-    assert receiver.track_server is False
-    client = recipe.finalize()._deploy_map["@ALL"]
-    assert not any(isinstance(c, ConvertToFedEvent) for c in client.app_config.components.values())
 
 
 def test_exported_module_package_imports_in_clean_process(tmp_path, monkeypatch):

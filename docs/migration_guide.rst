@@ -43,30 +43,17 @@ Tree-based bagging/cyclic with standard XGBoost remains supported.
 
 .. _collab_tracking_migration:
 
-Centralized Experiment Tracking for Collab Jobs
------------------------------------------------
+Collab Experiment Tracking
+--------------------------
 
-In 2.9, ``add_experiment_tracking(recipe, "mlflow")`` on a ``CollabRecipe``
-added a server receiver without setting up client forwarding. When you run
-or export the same recipe in 2.10, the default configuration also forwards
-standard analytics from **all clients** to the server and records coordinator
-events. This change applies to TensorBoard, MLflow and W&B. Collab jobs
-that omit the helper keep their existing routes.
+When you run or export an existing ``CollabRecipe``, ``add_experiment_tracking()``
+now forwards standard analytics from **all clients** to the server and records
+coordinator logs by default. An explicit server subscription to
+``fed.analytix_log_stats`` also enables client forwarding.
 
-Before upgrading, review what each client logs and where the server writes
-it. FLARE forwards every ``analytix_log_stats`` event, including parameters,
-tags and text from other writers, even if you never call a Collab logging
-function.
-
-* To keep only client receivers, use ``client_side=True, server_side=False``.
-  Check existing forwarding routes and each receiver's destination separately.
-* To manage forwarding yourself, pass an explicit ``events`` list in
-  ``tracking_config``. For example, ``{"events": ["fed.analytix_log_stats"]}``
-  subscribes the server to already forwarded records without adding a route.
-  Existing explicit subscriptions keep their behavior.
-
-See :ref:`experiment_tracking_collab` for logging examples and
-:ref:`add_experiment_tracking <recipe_tracking_options>` for receiver options.
+Review what clients log and where the server sends it. Standard analytics
+can include text, parameters and tags from other FLARE writers. Jobs that
+omit the helper keep their existing routes. See :ref:`experiment_tracking_collab`.
 
 MLflow Tracking Backend by Study
 --------------------------------

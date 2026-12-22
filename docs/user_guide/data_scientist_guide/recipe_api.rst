@@ -208,16 +208,14 @@ Utility helpers:
 .. _recipe_tracking_options:
 
 ``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None)``
-   Configure a TensorBoard, MLflow or W&B receiver on the server by default.
-   For :ref:`Collab jobs <experiment_tracking_collab>`, this now includes
-   coordinator events and forwards **all standard client analytics** to
-   the server. See :ref:`collab_tracking_migration` before upgrading.
+   Add a TensorBoard, MLflow or W&B receiver to the server. For
+   :ref:`Collab jobs <experiment_tracking_collab>`, the default also forwards
+   standard analytics from all clients and records coordinator logs.
 
-   Set ``client_side=True`` to add client receivers. Set ``server_side=False``
-   to omit the server receiver. With both settings, call once per site
-   with its ``tracking_config`` and ``clients=[site]`` for per-site destinations.
-   ``clients`` only selects client receivers. Existing routes remain active.
-   An explicit ``events`` list leaves forwarding unchanged.
+   For client receivers only, use ``client_side=True, server_side=False``.
+   For per-site destinations, call the helper once per site with these options,
+   its ``tracking_config`` and ``clients=[site]``. The ``clients`` argument selects
+   client receivers only. It does not limit forwarding.
 
    For MLflow, omitting ``tracking_config`` uses the site's configured study
    backend or job-local SQLite and defaults the experiment
