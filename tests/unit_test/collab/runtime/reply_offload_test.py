@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import errno
 import importlib
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -263,11 +264,16 @@ def test_disabled_and_nested_calls_remain_eager_during_offload(runtime, monkeypa
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("retain, close_delivery", [(False, False), (True, False), (False, True)])
-def test_callback_error_or_cancel_preserves_only_live_readers(runtime, tmp_path, retain, close_delivery):
+@pytest.mark.parametrize(
+    "retain, close_delivery, raised",
+    [(False, False, True), (True, False, True), (False, True, True), (False, False, False), (True, False, False)],
+)
+def test_callback_error_or_cancel_preserves_only_live_readers(runtime, tmp_path, retain, close_delivery, raised):
     app, cell, proxy = runtime
     retained = []
     paths = []
+    original = RuntimeError("callback failed")
+    original.note = "application-owned state"
 
     def callback(gcc, reply):
         ref = reply["control_delta"]["weight"][0]
@@ -275,7 +281,9 @@ def test_callback_error_or_cancel_preserves_only_live_readers(runtime, tmp_path,
         assert all(path.is_file() for path in paths)
         if retain:
             retained.append(ref)
-        raise RuntimeError("callback failed")
+        if raised:
+            raise original
+        return original
 
     with ThreadPoolExecutor(max_workers=1) as delivery:
         app._delivery_executor = delivery
@@ -289,10 +297,16 @@ def test_callback_error_or_cancel_preserves_only_live_readers(runtime, tmp_path,
     assert error.cause_type == ("CancelledError" if close_delivery else "RuntimeError")
     if not close_delivery:
         assert isinstance(error.cause, RuntimeError)
+        assert str(error.cause) == "callback failed"
+        assert error.cause is not original
         assert error.cause.__traceback__ is None
         assert error.cause.__context__ is None
+        assert (original.__traceback__ is not None) == raised
+        assert original.note == "application-owned state"
     if close_delivery:
         assert not paths
+    # The application may keep the original exception and its traceback.
+    del original
     if retain:
         assert all(path.is_file() for path in paths)
         assert retained[0].materialize().tolist() == [4.0, 5.0]
@@ -553,13 +567,43 @@ def test_live_stream_observes_abort_while_waiting_for_a_reply(runtime, monkeypat
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("offload_options", [{}, {"enable_tensor_disk_offload": False}], ids=["omitted", "false"])
+@pytest.mark.parametrize("raised", [False, True], ids=["returned", "raised"])
+@pytest.mark.parametrize("cause_kind", ["key", "os"])
+def test_eager_callback_preserves_original_exception(runtime, offload_options, raised, cause_kind):
+    app, cell, proxy = runtime
+    cause = KeyError("weight") if cause_kind == "key" else OSError(errno.ENOSPC, "disk full", "out.safetensors")
+
+    def callback(gcc, reply):
+        assert isinstance(reply["weights"]["weight"], torch.Tensor)
+        if raised:
+            raise cause
+        return cause
+
+    with ThreadPoolExecutor(max_workers=1) as delivery:
+        app._delivery_executor = delivery
+        with app.new_context("site-1", "site-2"):
+            replies = train(ProxyList([proxy("site-2")])(process_resp_cb=callback, **offload_options))
+    cell.outbound.shutdown(wait=True)
+
+    assert not list(replies)
+    assert list(replies.failures) == ["site-2"]
+    error = replies.failures["site-2"]
+    assert error.cause_type == type(cause).__name__
+    assert error.cause is cause
+    if cause_kind == "os":
+        assert (error.cause.errno, error.cause.filename) == (errno.ENOSPC, "out.safetensors")
+    assert (cause.__traceback__ is not None) == raised
+
+
 class _UnprintableCallbackError(ValueError):
     def __str__(self):
         raise RuntimeError("broken error formatting")
 
 
 @pytest.mark.parametrize("offload", [False, True])
-def test_unprintable_callback_error_has_one_failure_and_no_success(runtime, offload, tmp_path):
+@pytest.mark.parametrize("raised", [False, True], ids=["returned", "raised"])
+def test_unprintable_callback_error_has_one_failure_and_no_success(runtime, offload, raised, tmp_path):
     app, cell, proxy = runtime
     paths = []
 
@@ -568,7 +612,9 @@ def test_unprintable_callback_error_has_one_failure_and_no_success(runtime, offl
         if offload:
             paths.append(Path(tensor.file_path))
             assert paths[-1].is_file()
-        raise _UnprintableCallbackError()
+        if raised:
+            raise _UnprintableCallbackError()
+        return _UnprintableCallbackError()
 
     with ThreadPoolExecutor(max_workers=1) as delivery:
         app._delivery_executor = delivery
@@ -582,6 +628,8 @@ def test_unprintable_callback_error_has_one_failure_and_no_success(runtime, offl
     assert "message unavailable" in str(error)
     if offload:
         assert paths and not paths[0].exists()
+    else:
+        assert isinstance(error.cause, _UnprintableCallbackError)
     assert not list(tmp_path.iterdir())
 
 

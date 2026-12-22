@@ -474,7 +474,7 @@ class GroupCallContext:
                 finally:
                     set_call_context(previous_ctx)
         except BaseException as ex:
-            self.waiter.set_failure(self.target_name, self._make_call_error(ex, detach_cause=True))
+            self.set_exception(ex)
             try:
                 secure_log_traceback(self.logger)
             except Exception:
@@ -484,7 +484,7 @@ class GroupCallContext:
             return
 
         if isinstance(result, Exception):
-            self.waiter.set_failure(self.target_name, self._make_call_error(result, detach_cause=True))
+            self.set_exception(result)
         else:
             self.waiter.set_result(self.target_name, result)
 
@@ -500,9 +500,9 @@ class GroupCallContext:
         """
         self.waiter.set_failure(self.target_name, self._make_call_error(ex))
 
-    def _make_call_error(self, ex, *, detach_cause=False) -> CollabCallError:
-        # A callback or offloaded decode can leave the reply in its traceback.
-        detach_cause = detach_cause or self.call_opt.enable_tensor_disk_offload
+    def _make_call_error(self, ex) -> CollabCallError:
+        # A traceback from an offloaded call can keep temporary files alive.
+        detach_cause = self.call_opt.enable_tensor_disk_offload
         if isinstance(ex, CollabCallError):
             if not detach_cause:
                 return ex
