@@ -26,7 +26,8 @@ except ImportError:
     quantize_blockwise = None
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
-from nvflare.apis.dxo_filter import DXOFilter
+from nvflare.apis.dxo_filter import ModelParameterFilter
+from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_opt.pt.quantization.constant import DATA_TYPE, QUANTIZATION_TYPE
@@ -35,7 +36,7 @@ from .ada_quant import AdaQuantizer
 from .int4_block import Int4BlockQuantizer
 
 
-class ModelQuantizer(DXOFilter):
+class ModelQuantizer(ModelParameterFilter):
     def __init__(
         self,
         quantization_type="float16",
@@ -80,6 +81,25 @@ class ModelQuantizer(DXOFilter):
         self._quantization_errors = {}  # data_id -> Exception (if quantization failed)
         self._data_refcounts = {}  # data_id -> number of threads using this data
         self._locks_lock = threading.Lock()  # protect the dictionaries
+
+    def _supports_native_parameter_algorithm(self, algorithm: str) -> bool:
+        return algorithm.lower() == self.quantization_type
+
+    def _validate_native_protection(self, params, outer_meta, model_meta):
+        super()._validate_native_protection(params, outer_meta, model_meta)
+        if not any(meta.get(MetaKey.PROCESSED_ALGORITHM) is not None for meta in (outer_meta, model_meta)):
+            return
+        meta = {**outer_meta, **model_meta}
+        state, source_datatype = meta.get("quant_state"), meta.get("source_datatype")
+        if (
+            not isinstance(meta.get(MetaKey.PROCESSED_ALGORITHM), str)
+            or meta.get("quantized_flag") is not True
+            or not isinstance(state, dict)
+            or not isinstance(source_datatype, dict)
+            or not params.keys() <= state.keys()
+            or not params.keys() <= source_datatype.keys()
+        ):
+            raise ContentBlockedException("Native FLModel is missing the metadata required to reuse quantization")
 
     def quantization(self, params: dict, fl_ctx: FLContext):
         n_params = len(params.keys())

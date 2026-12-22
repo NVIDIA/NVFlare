@@ -18,7 +18,7 @@ from typing import List, Tuple, Union
 import numpy as np
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
-from nvflare.apis.dxo_filter import DXOFilter
+from nvflare.apis.dxo_filter import ModelParameterFilter
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
@@ -125,7 +125,7 @@ def _compute_release_epsilon(n_upload: int, noise_var: float, epsilon_release: f
     return float(n_upload) * noise_var
 
 
-class SVTPrivacy(DXOFilter):
+class SVTPrivacy(ModelParameterFilter):
     def __init__(
         self,
         fraction=0.1,

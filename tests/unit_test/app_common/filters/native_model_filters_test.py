@@ -1,0 +1,288 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import numpy as np
+import pytest
+
+from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
+from nvflare.apis.filter import ContentBlockedException
+from nvflare.apis.fl_constant import FilterKey
+from nvflare.apis.fl_context import FLContext, FLContextManager
+from nvflare.apis.shareable import Shareable, make_copy
+from nvflare.apis.utils.task_utils import apply_filters
+from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+from nvflare.app_common.filters.exclude_vars import ExcludeVars
+from nvflare.app_common.filters.model_filter import ModelFilter
+from nvflare.app_common.filters.percentile_privacy import PercentilePrivacy
+from nvflare.app_common.filters.svt_privacy import SVTPrivacy
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+
+
+@pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])
+@pytest.mark.parametrize("filter_type", [ExcludeVars, PercentilePrivacy, SVTPrivacy])
+def test_native_parameter_filter_matches_legacy_result(params_type, filter_type, monkeypatch):
+    def new_filter():
+        if filter_type is ExcludeVars:
+            return ExcludeVars(exclude_vars=["head"])
+        if filter_type is PercentilePrivacy:
+            return PercentilePrivacy(percentile=50, gamma=0.5)
+        return SVTPrivacy(fraction=1.0, gamma=0.5, tau=-1.0, replace=False)
+
+    if filter_type is SVTPrivacy:
+        # Compare the adapter independently of random draws in the existing filter.
+        monkeypatch.setattr(np.random, "laplace", lambda scale, size=None: 0.0 if size is None else np.zeros(size))
+
+    params = {"head": np.array([3.0, -4.0]), "body": np.array([1.0, 2.0])}
+    model = FLModel(
+        params_type=params_type,
+        params=params.copy(),
+        metrics={"loss": 0.25},
+        optimizer_params={"step": 2},
+        start_round=1,
+        current_round=3,
+        total_rounds=5,
+        meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 4, "model_note": "keep"},
+    )
+    native = FLModelUtils.to_dxo(model)
+    native.data["future_field"] = "keep"
+    native.meta["transport_note"] = "keep"
+    native.add_filter_history("EarlierFilter")
+    shareable = native.to_shareable()
+    shareable.set_header("extra_header", "keep")
+    shareable.add_cookie("extra_cookie", "keep")
+    peer = FLContextManager(identity_name="site", job_id="job").new_context()
+    shareable.set_peer_context(peer)
+
+    legacy = from_shareable(new_filter().process(FLModelUtils.to_shareable(model), FLContext()))
+    assert set(legacy.data) != set(params) or any(not np.array_equal(legacy.data[k], params[k]) for k in legacy.data)
+
+    output = apply_filters(
+        "task_result_filters", shareable, FLContext(), {"train/out": [new_filter()]}, "train", FilterKey.OUT
+    )
+    assert output is shareable
+    assert output.get_header("extra_header") == "keep"
+    assert output.get_cookie("extra_cookie") == "keep"
+    assert output.get_peer_context() is peer
+    dxo = from_shareable(output)
+    assert dxo.data_kind == DataKind.FL_MODEL
+    assert dxo.data["future_field"] == "keep"
+    assert dxo.meta["transport_note"] == "keep"
+    assert dxo.get_filter_history() == ["EarlierFilter", filter_type.__name__]
+
+    result = FLModelUtils.from_dxo(dxo)
+    assert result.params_type == params_type
+    assert result.params.keys() == legacy.data.keys()
+    for name in result.params:
+        np.testing.assert_array_equal(result.params[name], legacy.data[name])
+    assert result.metrics == model.metrics
+    assert result.optimizer_params == model.optimizer_params
+    assert (result.start_round, result.current_round, result.total_rounds) == (1, 3, 5)
+    assert result.meta["model_note"] == "keep"
+    assert result.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] == 4
+    if filter_type is SVTPrivacy:
+        assert result.meta["svt_privacy_budget"] == legacy.meta["svt_privacy_budget"]
+        assert result.meta["svt_privacy_budget"]["round"] == 3
+
+
+def test_parameter_filter_honors_kind_selection_in_nested_collection():
+    full = FLModelUtils.to_dxo(FLModel(params={"head": 1, "body": 2}))
+    diff = FLModelUtils.to_dxo(FLModel(params_type=ParamsType.DIFF, params={"head": 3, "body": 4}))
+    metrics = FLModelUtils.to_dxo(FLModel(metrics={"loss": 1}))
+    legacy_metrics = DXO(DataKind.METRICS, {"head": 2})
+    collection = DXO(
+        DataKind.COLLECTION,
+        {
+            "full": full,
+            "nested": DXO(DataKind.COLLECTION, {"diff": diff, "metrics": metrics, "legacy": legacy_metrics}),
+        },
+    )
+    original_metrics = metrics.to_dict()
+    original_legacy = legacy_metrics.to_dict()
+    shareable = collection.to_shareable()
+
+    result = from_shareable(
+        ExcludeVars(exclude_vars=["head"], data_kinds=[DataKind.WEIGHT_DIFF]).process(shareable, FLContext())
+    )
+
+    assert FLModelUtils.from_dxo(result.data["full"]).params == {"head": 1, "body": 2}
+    assert result.data["full"].get_filter_history() is None
+    nested = result.data["nested"].data
+    assert FLModelUtils.from_dxo(nested["diff"]).params == {"body": 4}
+    assert nested["diff"].get_filter_history() == ["ExcludeVars"]
+    assert nested["metrics"].to_dict() == original_metrics
+    assert nested["legacy"].to_dict() == original_legacy
+
+
+def test_nested_native_filter_does_not_change_another_recipients_model():
+    native = FLModelUtils.to_dxo(FLModel(params={"head": 1, "body": 2}))
+    native.add_filter_history("EarlierFilter")
+    original = DXO(DataKind.COLLECTION, {"nested": DXO(DataKind.COLLECTION, {"model": native})}).to_shareable()
+    first, second = make_copy(original), make_copy(original)
+
+    ExcludeVars(exclude_vars=["head"]).process(first, FLContext())
+
+    filtered = from_shareable(first).data["nested"].data["model"]
+    untouched = from_shareable(second).data["nested"].data["model"]
+    assert filtered.get_filter_history() == ["EarlierFilter", "ExcludeVars"]
+    assert FLModelUtils.from_dxo(filtered).params == {"body": 2}
+    assert untouched.get_filter_history() == ["EarlierFilter"]
+    assert FLModelUtils.from_dxo(untouched).params == {"head": 1, "body": 2}
+
+
+def test_native_aware_filter_can_select_only_legacy_kinds():
+    class LegacyWeightsOnly(ModelFilter):
+        def process_model(self, model, fl_ctx):
+            raise AssertionError("configured legacy-only filter received a native model")
+
+    native = FLModelUtils.to_dxo(FLModel(params={"w": 1})).to_shareable()
+    assert LegacyWeightsOnly([DataKind.WEIGHTS]).process(native, FLContext()) is native
+    assert from_shareable(native).get_filter_history() is None
+
+
+@pytest.mark.parametrize("metadata_location", ["dxo", "model"])
+def test_plaintext_filter_rejects_protected_native_params(metadata_location):
+    model = FLModel(params={"head": np.array([1.0])})
+    dxo = FLModelUtils.to_dxo(model)
+    meta = dxo.meta if metadata_location == "dxo" else dxo.data["meta"]
+    meta[MetaKey.PROCESSED_ALGORITHM] = "other-protected-format"
+    shareable = dxo.to_shareable()
+
+    with pytest.raises(ContentBlockedException, match="protected native FLModel"):
+        ExcludeVars(exclude_vars=["head"]).process(shareable, FLContext())
+
+    output = from_shareable(shareable)
+    np.testing.assert_array_equal(output.data["params"]["head"], [1.0])
+    assert output.get_filter_history() is None
+
+
+@pytest.mark.parametrize(
+    "data", [{"params": []}, {"params": {"w": 1}, "params_type": "unknown"}, {"params_type": "DIFF"}]
+)
+def test_invalid_native_parameter_payload_is_blocked(data):
+    with pytest.raises(ContentBlockedException, match="Native FLModel"):
+        ExcludeVars(exclude_vars=["w"]).process(DXO(DataKind.FL_MODEL, data).to_shareable(), FLContext())
+
+
+@pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])
+@pytest.mark.parametrize("algorithm", ["float16", "int4"])
+def test_native_quantizer_and_dequantizer_preserve_envelope(params_type, algorithm):
+    pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+    from nvflare.fuel.utils import fobs
+
+    model = FLModel(
+        params_type=params_type,
+        params={"w": np.array([1.5, -1.5] * 64, dtype=np.float32)},
+        metrics={"loss": 1},
+        meta={"tag": 2},
+    )
+    shareable = FLModelUtils.to_dxo(model).to_shareable()
+    shareable.add_cookie("attempt", "preserve")
+    fl_ctx = FLContext()
+
+    assert ModelQuantizer(algorithm).process(shareable, fl_ctx) is shareable
+    encoded = from_shareable(shareable)
+    assert encoded.data_kind == DataKind.FL_MODEL
+    expected_dtype = np.float16 if algorithm == "float16" else np.uint8
+    assert encoded.data["params"]["w"].dtype == expected_dtype
+    assert encoded.data["meta"][MetaKey.PROCESSED_ALGORITHM] == algorithm
+    assert encoded.get_filter_history() == ["ModelQuantizer"]
+    assert model.params["w"].dtype == np.float32
+
+    # Reapplying the same quantizer keeps the existing representation intact.
+    encoded.data["meta"][MetaKey.PROCESSED_ALGORITHM] = algorithm.upper()
+    assert ModelQuantizer(algorithm).process(shareable, fl_ctx) is shareable
+    repeated = from_shareable(shareable)
+    np.testing.assert_array_equal(repeated.data["params"]["w"], encoded.data["params"]["w"])
+
+    fobs.register(NumpyArrayDecomposer)
+    shareable = Shareable.from_bytes(shareable.to_bytes())
+    assert ModelDequantizer().process(shareable, fl_ctx) is shareable
+    decoded = from_shareable(shareable)
+    result = FLModelUtils.from_dxo(decoded)
+    assert result.params_type == params_type
+    assert result.params["w"].dtype == np.float32
+    np.testing.assert_array_equal(result.params["w"], model.params["w"])
+    assert result.metrics == model.metrics
+    assert result.meta == {"tag": 2}
+    assert decoded.get_filter_history() == ["ModelQuantizer", "ModelQuantizer", "ModelDequantizer"]
+    assert shareable.get_cookie("attempt") == "preserve"
+
+
+@pytest.mark.parametrize("algorithm", ["int4", "adaquant"])
+def test_dequantizer_rejects_encoded_native_params_without_state(algorithm):
+    pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+
+    native = FLModelUtils.to_dxo(FLModel(params={"w": np.ones(128, dtype=np.float32)})).to_shareable()
+    fl_ctx = FLContext()
+    ModelQuantizer(algorithm).process(native, fl_ctx)
+    encoded = from_shareable(native)
+    assert encoded.data["params"]["w"].dtype != np.float32
+    encoded.data["meta"]["quant_state"]["w"] = {}
+
+    with pytest.raises(ValueError, match=f"Missing {algorithm.upper()} quantization state"):
+        ModelDequantizer().process(native, fl_ctx)
+
+    output = from_shareable(native)
+    assert output.data["meta"][MetaKey.PROCESSED_ALGORITHM] == algorithm
+    assert output.get_filter_history() == ["ModelQuantizer"]
+
+
+@pytest.mark.parametrize(
+    "source_dtype, error",
+    [
+        ("bool", "Invalid boolean pass-through"),
+        ("float16", "Invalid quantization pass-through"),
+        ("float32", "Expected float16 encoded values"),
+    ],
+)
+def test_native_float16_dequantizer_rejects_inconsistent_dtype(source_dtype, error):
+    pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+
+    model = FLModel(
+        params={"w": np.array([1, 2], dtype=np.uint8)},
+        meta={
+            MetaKey.PROCESSED_ALGORITHM: "float16",
+            "quantized_flag": True,
+            "quant_state": {"w": {}},
+            "source_datatype": {"w": source_dtype},
+        },
+    )
+    shareable = FLModelUtils.to_dxo(model).to_shareable()
+    with pytest.raises(ValueError, match=error):
+        ModelDequantizer().process(shareable, FLContext())
+
+    output = from_shareable(shareable)
+    assert output.data["meta"][MetaKey.PROCESSED_ALGORITHM] == "float16"
+    assert output.get_filter_history() is None
+
+
+@pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])
+def test_legacy_he_filters_block_native_model_parameters(params_type, monkeypatch):
+    pytest.importorskip("tenseal", reason="TenSEAL is required by HE filters")
+    from nvflare.app_opt.he import decomposers
+    from nvflare.app_opt.he.model_decryptor import HEModelDecryptor
+    from nvflare.app_opt.he.model_encryptor import HEModelEncryptor
+
+    monkeypatch.setattr(decomposers, "register", lambda: None)
+    shareable = FLModelUtils.to_dxo(FLModel(params_type=params_type, params={"w": np.array([1.0])})).to_shareable()
+    for filter_type in (HEModelEncryptor, HEModelDecryptor):
+        with pytest.raises(ContentBlockedException, match=f"{filter_type.__name__} does not support native"):
+            filter_type().process(shareable, FLContext())
+    assert from_shareable(shareable).get_filter_history() is None
