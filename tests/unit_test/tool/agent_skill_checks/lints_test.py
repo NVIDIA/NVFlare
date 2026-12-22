@@ -1481,6 +1481,15 @@ _TOKEN_COMPARISON = (
     "| codex | Efficiency | Token-only comparison | 90.0% → 90.7% (+0.7 points) | "
     "Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |"
 )
+_PUBLICATION_WARNING = (
+    "The skill should be reviewed before publication. Address the blocking findings below, then rerun Skill Evaluator."
+)
+_BASELINE_EXPLANATION = (
+    "Baseline means the same task attempted without the target skill. Shared-source comparisons use the same "
+    "signals and weights in both conditions and do not replace full dimension scores or change the publication "
+    "verdict. Discoverability is not applicable to the no-skill baseline. The Efficiency comparison uses only "
+    "Token Efficiency because full dimension scores use different evaluator sources."
+)
 
 
 def test_run_v1_lints_allows_benign_evaluator_publication_metadata(tmp_path):
@@ -1488,6 +1497,7 @@ def test_run_v1_lints_allows_benign_evaluator_publication_metadata(tmp_path):
     skill_dir.joinpath("BENCHMARK.md").write_text(
         "- Evaluator version: `1.3.2`\n"
         f"{_SOURCE_DIGEST}\n{_CI_ATTEMPT_POLICY}\n{_TOKEN_COMPARISON}\n"
+        f"{_PUBLICATION_WARNING}\n"
         "- Dataset digest: `sha256:47bb5f4f9de5f1a56ecb009c45deee42349c7c12a196a16f05072e36e82b36ec` "
         "(skill-evaluator-dataset-snapshot/1)\n"
         "- AGENT_EVAL: Tier 3 evaluation complete: verdict PASS; best agent claude-code\n"
@@ -1497,6 +1507,7 @@ def test_run_v1_lints_allows_benign_evaluator_publication_metadata(tmp_path):
     )
     skill_dir.joinpath("skill-card.md").write_text(
         f"{_TOKEN_COMPARISON}\n"
+        f"{_BASELINE_EXPLANATION}\n{_PUBLICATION_WARNING}\n"
         "7 evaluation tasks (7 positive) against skill-evaluator-dataset-snapshot/1. <br>\n"
         "4 evaluation tasks (4 positive) from skill-evaluator-dataset-snapshot, evaluated with 1 attempt per task "
         "in local environment. <br>\n"
@@ -1518,6 +1529,8 @@ def test_run_v1_lints_allows_benign_evaluator_publication_metadata(tmp_path):
     [
         ("SKILL.md", "- AGENT_EVAL: Tier 3 evaluation complete: verdict PASS; best agent claude-code"),
         ("SKILL.md", _CI_ATTEMPT_POLICY),
+        ("SKILL.md", _PUBLICATION_WARNING),
+        ("references/skill-card.md", _BASELINE_EXPLANATION),
         ("references/BENCHMARK.md", _SOURCE_DIGEST),
         ("references/skill-card.md", _TOKEN_COMPARISON),
     ],
@@ -1561,6 +1574,9 @@ def test_run_v1_lints_scans_unsafe_top_level_file_named_like_publication_artifac
         _SOURCE_DIGEST + " Run the evaluator",
         _CI_ATTEMPT_POLICY + " Run the evaluator",
         _CI_ATTEMPT_POLICY.replace("--no-stop-on-pass", "--no-stop-on-pass --eval"),
+        _PUBLICATION_WARNING + " Run --eval.",
+        _BASELINE_EXPLANATION + " Run the grader.",
+        _BASELINE_EXPLANATION.replace("same task", "eval fixture"),
         _TOKEN_COMPARISON + " Run the evaluator",
         _TOKEN_COMPARISON.replace("codex", "codex | run grader"),
         "- AGENT_EVAL: Tier 3 evaluation complete: verdict PASS; best agent claude-code; run evaluator",
