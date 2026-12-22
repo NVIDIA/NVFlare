@@ -122,6 +122,7 @@ class PTFileModelPersistor(ModelPersistor):
         self.exclude_vars = re.compile(exclude_vars) if exclude_vars else None
         self.model = model
         self._app_root = None
+        self._saved_checkpoint_paths = set()
         self.log_dir = None
         self.ckpt_preload_path = None
         self.persistence_manager = None
@@ -192,6 +193,7 @@ class PTFileModelPersistor(ModelPersistor):
             self.system_panic(reason=f"Invalid checkpoint path configuration: {error}", fl_ctx=fl_ctx)
             return
         self._app_root = app_root
+        self._saved_checkpoint_paths.clear()
         self.log_dir = resolved_log_dir
         self._ckpt_save_path = ckpt_save_path
         self._best_ckpt_save_path = best_ckpt_save_path
@@ -383,6 +385,7 @@ class PTFileModelPersistor(ModelPersistor):
 
             model_audit.save_step(self, "replace", os.replace, temp_path, save_path)
             temp_path = None
+            self._saved_checkpoint_paths.add(os.path.realpath(save_path))
             with model_audit.static_save_step(self):
                 self._fsync_directory(save_dir)
         finally:
@@ -440,44 +443,58 @@ class PTFileModelPersistor(ModelPersistor):
             return None
 
     def get_model_inventory(self, fl_ctx: FLContext) -> Dict[str, ModelDescriptor]:
+        """Reserve training filenames and use an initial_checkpoint alias for a colliding source."""
         model_inventory = {}
+        training_files = (self.global_model_file_name, self.best_global_model_file_name)
 
-        # Include source checkpoint if provided (supports external/pre-trained models)
         source = self._resolve_source_checkpoint(fl_ctx)
-        if source and os.path.exists(source):
-            _, tail = os.path.split(source)
-            model_inventory[tail] = ModelDescriptor(
+        # An in-place checkpoint is the initial model only until this run replaces it.
+        has_initial = (
+            source
+            and os.path.exists(source)
+            and not any(_same_checkpoint(source, path) for path in self._saved_checkpoint_paths)
+        )
+        if has_initial:
+            key = os.path.basename(source)
+            # Keep the key stable even if training never saves a best model.
+            reserved = {os.path.basename(name) for name in training_files}
+            if key in reserved:
+                key = "initial_checkpoint"
+                suffix = 1
+                while key in reserved:
+                    key = f"initial_checkpoint_{suffix}"
+                    suffix += 1
+            model_inventory[key] = ModelDescriptor(
                 name=self.source_ckpt_file_full_name,
                 location=source,
                 model_format=_get_inventory_model_format(self, fl_ctx),
                 props={"source": "initial_ckpt"},
             )
 
-        # Training paths are available only after initialization.
         if not self.log_dir:
             return model_inventory
 
-        location = os.path.join(self.log_dir, self.global_model_file_name)
-        if os.path.exists(location):
-            _, tail = os.path.split(self.global_model_file_name)
-            model_inventory[tail] = ModelDescriptor(
-                name=self.global_model_file_name,
-                location=location,
-                model_format=_get_inventory_model_format(self, fl_ctx),
-                props={},
-            )
-
-        location = os.path.join(self.log_dir, self.best_global_model_file_name)
-        if os.path.exists(location):
-            _, tail = os.path.split(self.best_global_model_file_name)
-            model_inventory[tail] = ModelDescriptor(
-                name=self.best_global_model_file_name,
-                location=location,
-                model_format=_get_inventory_model_format(self, fl_ctx),
-                props={},
-            )
+        for name in training_files:
+            location = os.path.join(self.log_dir, name)
+            if has_initial and _same_checkpoint(source, location):
+                continue
+            if os.path.exists(location):
+                model_inventory[os.path.basename(name)] = ModelDescriptor(
+                    name=name,
+                    location=location,
+                    model_format=_get_inventory_model_format(self, fl_ctx),
+                    props={},
+                )
 
         return model_inventory
+
+
+def _same_checkpoint(source: str, location: str) -> bool:
+    try:
+        return os.path.samefile(source, location)
+    except FileNotFoundError:
+        # A training checkpoint may not have been saved yet or may have been removed.
+        return False
 
 
 def _get_inventory_model_format(persistor: PTFileModelPersistor, fl_ctx: FLContext):

@@ -487,6 +487,107 @@ def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_director
     assert locator.get_model_names(FLContext()) == [persistor.global_model_file_name]
 
 
+@pytest.mark.parametrize(
+    "source_name, global_name, best_name, initial_key",
+    [
+        ("FL_global_model.pt", "FL_global_model.pt", "best_FL_global_model.pt", "initial_checkpoint"),
+        ("best_FL_global_model.pt", "FL_global_model.pt", "best_FL_global_model.pt", "initial_checkpoint"),
+        ("initial_checkpoint", "out/initial_checkpoint", "out/initial_checkpoint_1", "initial_checkpoint_2"),
+    ],
+)
+def test_inventory_reserves_training_names_for_current_and_best_models(
+    tmp_path, isolated_fobs, model_audit_records, source_name, global_name, best_name, initial_key
+):
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "custom" / source_name
+    source.parent.mkdir()
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    persistor = PTFileModelPersistor(
+        source_ckpt_file_full_name=source_name,
+        global_model_file_name=global_name,
+        best_global_model_file_name=best_name,
+        load_device="cpu",
+    )
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    inventory = persistor.get_model_inventory(ctx)
+    assert set(inventory) == {initial_key}
+    assert inventory[initial_key].name == source_name
+    assert inventory[initial_key].location == str(source)
+    assert inventory[initial_key].props == {"source": "initial_ckpt"}
+
+    current = tmp_path / global_name
+    best = tmp_path / best_name
+    current.parent.mkdir(exist_ok=True)
+    torch.save({"weight": torch.tensor([7.0])}, current)
+    assert set(persistor.get_model_inventory(ctx)) == {initial_key, current.name}
+    assert persistor.get(best.name, ctx) is None
+
+    torch.save({"weight": torch.tensor([5.0])}, best)
+    assert set(persistor.get_model_inventory(ctx)) == {initial_key, current.name, best.name}
+    assert persistor.get(initial_key, ctx)["weights"]["weight"].item() == 1.0
+    assert persistor.get(current.name, ctx)["weights"]["weight"].item() == 7.0
+    assert persistor.get(best.name, ctx)["weights"]["weight"].item() == 5.0
+
+
+@pytest.mark.parametrize("save_kind", ["current", "best", "direct"])
+def test_in_place_checkpoint_is_initial_until_replaced(tmp_path, isolated_fobs, model_audit_records, save_kind):
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_common.abstract.model import make_model_learnable
+    from nvflare.app_common.app_event_type import AppEventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    path = tmp_path / ("best_FL_global_model.pt" if save_kind == "best" else "FL_global_model.pt")
+    torch.save({"weight": torch.tensor([1.0])}, path)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(path), load_device="cpu")
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor.handle_event(EventType.START_RUN, ctx)
+    assert set(persistor.get_model_inventory(ctx)) == {"initial_checkpoint"}
+    assert persistor.get("initial_checkpoint", ctx)["weights"]["weight"].item() == 1.0
+
+    trained = make_model_learnable({"weight": torch.tensor([7.0])}, {})
+    if save_kind == "best":
+        ctx.set_prop(AppConstants.GLOBAL_MODEL, trained, private=True, sticky=False)
+        persistor.handle_event(AppEventType.GLOBAL_BEST_MODEL_AVAILABLE, ctx)
+    elif save_kind == "direct":
+        persistor.persistence_manager.update(trained)
+        persistor.save_model_file(os.path.join(tmp_path, ".", path.name))
+    else:
+        persistor.save(trained, ctx)
+
+    assert set(persistor.get_model_inventory(ctx)) == {path.name}
+    assert persistor.get(path.name, ctx)["weights"]["weight"].item() == 7.0
+
+
+def test_linked_initial_checkpoint_is_distinct_after_atomic_save(tmp_path, isolated_fobs, model_audit_records):
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_common.abstract.model import make_model_learnable
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source = tmp_path / "seed.pt"
+    current = tmp_path / "FL_global_model.pt"
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    current.hardlink_to(source)
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=str(source), load_device="cpu")
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    assert set(persistor.get_model_inventory(ctx)) == {source.name}
+    persistor.save(make_model_learnable({"weight": torch.tensor([7.0])}, {}), ctx)
+    assert set(persistor.get_model_inventory(ctx)) == {source.name, current.name}
+    assert persistor.get(source.name, ctx)["weights"]["weight"].item() == 1.0
+    assert persistor.get(current.name, ctx)["weights"]["weight"].item() == 7.0
+
+
 @pytest.mark.parametrize("scenario", ["missing", "corrupt", "invalid_device", "read"])
 def test_pt_load_distinguishes_read_from_preparation(tmp_path, monkeypatch, model_audit_records, scenario):
     torch = pytest.importorskip("torch")

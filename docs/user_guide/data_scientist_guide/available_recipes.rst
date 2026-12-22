@@ -1476,8 +1476,14 @@ loop, load the received weights and handle evaluation before any training step.
 
 Read each site's scores in the server run directory under
 ``cross_site_val/cross_val_results.json``. The default PyTorch locator reports
-``SRV_FL_global_model.pt`` separately from any ``SRV_best_FL_global_model.pt``
-or initial checkpoint.
+``SRV_FL_global_model.pt`` for the final model and ``SRV_best_FL_global_model.pt``
+for the best model, if saved. If you start from a previous run's checkpoint
+with either filename, look for its initial score under ``SRV_initial_checkpoint``.
+The locator reserves both training filenames even when no best model is saved.
+If a custom output filename already uses ``initial_checkpoint``, the locator
+appends the first available numeric suffix, starting with ``_1``.
+Keep the initial checkpoint in a separate directory if you want to evaluate
+it after training. Saving a model to the same path replaces the initial weights.
 
 With :ref:`disk_backed_fedavg`, FedAvg and FedProx stream the last aggregate
 directly from disk. Its result key is ``SRV_FL_global_model.safetensors``

@@ -51,7 +51,7 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.model_persistor import ModelPersistor
 from nvflare.app_common.app_constant import ModelName
-from nvflare.app_common.ccwf.common import ModelType
+from nvflare.app_common.ccwf.common import Constant, ModelType
 from nvflare.app_common.ccwf.cse_client_ctl import CrossSiteEvalClientController
 from nvflare.fuel.sec.audit import AuditService
 
@@ -182,22 +182,35 @@ class TestPrepareLocalModelPersistorFirst:
         else:
             ctrl.submit_model_executor.execute.assert_not_called()
 
-    def test_persistor_returns_model_directly_no_executor_call(self):
-        """persistor.get(model_name) succeeds → OK returned, executor NOT called.
-
-        Before the fix, _prepare_local_model() always invoked execute() on a fresh
-        subprocess, which had no model state.  Now we try persistor first.
-        """
+    @pytest.mark.parametrize("inventory_error", [None, NotImplementedError])
+    def test_persistor_returns_model_directly_no_executor_call(self, inventory_error):
+        """A persistor can support direct lookup without listing its models."""
         ml = _make_model_learnable()
         persistor = _make_model_persistor(get_result=ml)
-        persistor.get_model_inventory.return_value = None  # Direct lookup without inventory support.
+        persistor.get_model_inventory.return_value = None
+        persistor.get_model_inventory.side_effect = inventory_error
         executor = MagicMock()
+        executor.execute.return_value = _ok_executor_result()
         ctrl = _make_controller(persistor=persistor, submit_model_executor=executor)
+        ctx = _make_fl_ctx()
+        ctrl.me = "site-1"
+        ctrl.config = {
+            Constant.EVAL_GLOBAL: True,
+            Constant.EVAL_LOCAL: True,
+            Constant.GLOBAL_CLIENT: ctrl.me,
+            Constant.EVALUATEES: [ctrl.me],
+            Constant.EVALUATORS: ["site-2"],
+        }
+
+        reply = ctrl.process_config(ctx)
+        assert reply.get_return_code() == ReturnCode.OK
+        assert Constant.GLOBAL_NAMES not in reply
 
         with _mock_dxo_patch():
-            result = ctrl._prepare_local_model("best_model", _make_fl_ctx(), _make_abort_signal())
+            result = ctrl._prepare_local_model(ModelName.BEST_MODEL, ctx, _make_abort_signal())
 
         assert result.get_return_code() == ReturnCode.OK
+        persistor.get.assert_called_once_with(ModelName.BEST_MODEL, ctx)
         executor.execute.assert_not_called()
 
     def test_best_key_preferred_when_model_name_contains_best(self):
@@ -289,14 +302,15 @@ class TestPrepareLocalModelPersistorFirst:
 
         assert result.get_return_code() == ReturnCode.OK
 
-    def test_persistor_exception_warns_and_falls_back_to_executor(self):
-        """Persistor.get() raises exception → warning logged, executor tried.
+    @pytest.mark.parametrize("operation", ["get", "get_model_inventory"])
+    def test_persistor_exception_warns_and_falls_back_to_executor(self, operation):
+        """A persistor read failure triggers a warning and executor fallback.
 
         The executor fallback ensures backward-compatibility for setups where
         the persistor is misconfigured but the executor works.
         """
         persistor = _make_model_persistor()
-        persistor.get.side_effect = RuntimeError("disk read error")
+        getattr(persistor, operation).side_effect = RuntimeError("disk read error")
 
         executor = MagicMock()
         executor.execute.return_value = _ok_executor_result()
