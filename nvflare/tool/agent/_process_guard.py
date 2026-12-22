@@ -26,13 +26,19 @@ from contextlib import suppress
 def _wait_for_group_exit(process, timeout):
     deadline = time.monotonic() + timeout
     while True:
+        probe_error = None
         # Reap the leader before probing for children that outlived it.
         if process.poll() is not None:
             try:
                 os.killpg(process.pid, 0)
             except ProcessLookupError:
                 return True
+            except PermissionError as exc:
+                # macOS can briefly report EPERM while the last group member exits.
+                probe_error = exc
         if time.monotonic() >= deadline:
+            if probe_error is not None:
+                raise probe_error
             return False
         time.sleep(0.05)
 

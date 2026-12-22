@@ -187,6 +187,39 @@ def test_guard_escalates_when_a_child_outlives_the_cli(monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
+@pytest.mark.parametrize("next_probe", ["gone", "live", "denied"])
+def test_guard_retries_denied_probe_until_the_original_deadline(monkeypatch, next_probe):
+    process = Mock(pid=123, poll=Mock(return_value=0))
+    clock = isolate_time(monkeypatch, _process_guard)
+    clock.monotonic = Mock(side_effect=[0, 1, 2, 2])
+    clock.sleep = Mock()
+    outcome = {"gone": ProcessLookupError(), "live": None, "denied": PermissionError("still denied")}
+    kill = Mock(side_effect=[None, PermissionError(), outcome[next_probe], None, ProcessLookupError()])
+    monkeypatch.setattr(_process_guard.os, "killpg", kill)
+
+    if next_probe == "denied":
+        with pytest.raises(PermissionError, match="still denied"):
+            _process_guard._stop_group(process)
+    else:
+        _process_guard._stop_group(process)
+
+    expected = [call(123, signal.SIGTERM), call(123, 0), call(123, 0)]
+    if next_probe == "live":
+        expected.extend([call(123, signal.SIGKILL), call(123, 0)])
+    assert kill.call_args_list == expected
+    clock.sleep.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
+def test_guard_propagates_denied_termination_signal(monkeypatch):
+    kill = Mock(side_effect=PermissionError("signal denied"))
+    monkeypatch.setattr(_process_guard.os, "killpg", kill)
+    with pytest.raises(PermissionError, match="signal denied"):
+        _process_guard._stop_group(Mock(pid=123))
+    kill.assert_called_once_with(123, signal.SIGTERM)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
 def test_graceful_group_exit_does_not_send_sigkill(monkeypatch):
     process = Mock(pid=123)
     kill = Mock(side_effect=[None, ProcessLookupError])
