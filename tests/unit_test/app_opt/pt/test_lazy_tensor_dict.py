@@ -316,6 +316,10 @@ class TestAggregationHelperWithLazyRefs:
 
         monkeypatch.setattr(_LazyRef, "materialize", materialize)
 
+        weights_dxo = DXO(DataKind.WEIGHTS, lazy_refs)
+        assert aggregator.dxo_aggregators["weights"].can_accept(weights_dxo, "site-2", 0, fl_ctx)
+        assert reads == []
+
         assert not aggregator.accept(contribution("site-2", lazy_refs, torch.ones(1)), fl_ctx)
         assert reads == []
         assert aggregator.accept(contribution("site-2", lazy_refs, torch.ones(2)), fl_ctx)

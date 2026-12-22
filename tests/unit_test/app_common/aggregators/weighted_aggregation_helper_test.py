@@ -648,6 +648,20 @@ class TestNumericValidation:
         assert helper.get_len() == 0
         assert helper.get_result() == {}
 
+    def test_oversized_torch_weight_does_not_change_the_running_total(self):
+        helper = WeightedAggregationHelper()
+        value = torch.tensor([1.0], dtype=torch.float16)
+        helper.add({"w": value}, 1.0, "first", 0)
+
+        # The weight is finite in Python but cannot be represented by the
+        # accumulator's dtype when torch.add_ uses it as alpha.
+        with pytest.raises(AggregationValidationError, match="accumulator dtype range"):
+            helper.add({"w": value}, 1e6, "bad", 0)
+
+        assert helper.counts == {"w": 1.0}
+        assert helper.get_len() == 1
+        torch.testing.assert_close(helper.get_result()["w"], value)
+
     def test_mixed_torch_dtypes_preserve_accumulator_dtype(self):
         helper = WeightedAggregationHelper()
         helper.add({"w": torch.ones(1, dtype=torch.float16)}, 100.0, "first", 0)
