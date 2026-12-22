@@ -55,26 +55,43 @@ def test_fedstats_rejects_invalid_generator_at_construction(generator):
         _recipe(generator)
 
 
-@pytest.mark.parametrize("registration", ["instance", "direct", "deferred"])
-def test_fedstats_registers_generator_for_each_client(registration):
+@pytest.mark.parametrize("registration", ["instance", "direct", "deferred", "after_setup"])
+def test_fedstats_registers_generator_for_each_client(registration, tmp_path):
     generator = SampleStatistics()
 
     class Registration:
         def add_to_fed_job(self, job, ctx):
             if registration == "deferred":
                 return job.as_id(generator)
+            if registration == "after_setup":
+                return "custom_generator"
             return job.add_component("custom_generator", generator, ctx)
 
-    recipe = _recipe(generator if registration == "instance" else Registration())
+    job = _recipe(generator if registration == "instance" else Registration())._job
+    if registration == "after_setup":
+        for site in ["site-1", "site-2"]:
+            job.to(generator, site, id="custom_generator")
 
+    job.export_job(str(tmp_path))
     for site in ["site-1", "site-2"]:
-        config = recipe._job._deploy_map[site].app_config
-        generator_id = config.executors[0].executor.generator_id
-        assert config.components[generator_id] is generator
+        config = job._deploy_map[site].app_config
+        context = Mock()
+        context.get_engine.return_value.get_component.side_effect = config.components.get
+        assert config.executors[0].executor.get_task_handler(context).stats_generator is generator
 
 
-@pytest.mark.parametrize("invalid_id", [None, "missing", "wrong_type"])
-def test_fedstats_rejects_invalid_registration_on_second_site(invalid_id):
+def test_fedstats_rejects_non_string_id_during_setup():
+    class Registration:
+        def add_to_fed_job(self, job, ctx):
+            return None
+
+    with pytest.raises(ValueError, match="stats_generator.*site-1"):
+        _recipe(Registration())
+
+
+@pytest.mark.parametrize("operation", ["export_job", "simulator_run"])
+@pytest.mark.parametrize("invalid_id", ["missing", "wrong_type"])
+def test_fedstats_rejects_invalid_registration_on_second_site(invalid_id, operation, tmp_path):
     class Registration:
         def add_to_fed_job(self, job, ctx):
             if ctx.target == "site-2":
@@ -83,8 +100,12 @@ def test_fedstats_rejects_invalid_registration_on_second_site(invalid_id):
                 return invalid_id
             return job.add_component("custom_generator", SampleStatistics(), ctx)
 
-    with pytest.raises(ValueError, match="stats_generator.*site-2"):
-        _recipe(Registration())
+    job = _recipe(Registration())._job
+    with patch.object(job.job, "simulator_run") as run, patch.object(job.job, "generate_job_config") as export:
+        with pytest.raises(ValueError, match="stats_generator.*site-2"):
+            getattr(job, operation)(str(tmp_path))
+        run.assert_not_called()
+        export.assert_not_called()
 
 
 def test_fedstats_warns_for_secret_like_statistic_config():

@@ -69,17 +69,26 @@ class StatsJob(FedJob):
         # Add client site
         for site_id in sites:
             stats_generator_id = self.to(self.stats_generator, site_id, id=self.stats_generator_id_prefix)
+            if not isinstance(stats_generator_id, str):
+                raise ValueError(f"stats_generator must return a string component ID for {site_id}.")
             executor = StatisticsExecutor(generator_id=stats_generator_id)
             self.to(executor, site_id, tasks=["fed_stats_pre_run", "fed_stats"])
-            # A hook can return job.as_id(generator), which resolves when the executor is added.
-            components = self._deploy_map[site_id].app_config.components
-            if not isinstance(stats_generator_id, str) or not isinstance(
-                components.get(stats_generator_id), Statistics
-            ):
-                raise ValueError(
-                    f"stats_generator must register a Statistics component and return its ID for {site_id}."
-                )
             self.add_privacy_result_filters(site_id)
+
+    def _set_all_apps(self):
+        # Hooks may return an ID before the caller registers the component with job.to().
+        # Both export and simulation finalize the apps here.
+        for site_id in self.clients:
+            config = self._deploy_map[site_id].app_config
+            for entry in config.executors:
+                executor = entry.executor
+                if isinstance(executor, StatisticsExecutor) and not isinstance(
+                    config.components.get(executor.generator_id), Statistics
+                ):
+                    raise ValueError(
+                        f"stats_generator ID {executor.generator_id!r} must resolve to Statistics for {site_id}."
+                    )
+        super()._set_all_apps()
 
     def get_stats_controller(self) -> StatisticsController:
         return StatisticsController(
