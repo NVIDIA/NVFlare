@@ -29,7 +29,7 @@ from nvflare.tool.agent.coding_agent_harness import CLAUDE, CODEX, DEVIN, DEVIN_
 from nvflare.tool.agent.coding_agent_runner import AgentApprovalRequired, require_cli, run_coding_agent
 from nvflare.tool.agent.devin_acp import interactive_devin, run_devin
 
-from .agent_activity import Activity, DevinApproval, _panel_output, panel_print
+from .agent_activity import Activity, DevinApproval, _panel_output, panel_display, panel_print
 
 
 def _interactive(harness):
@@ -100,8 +100,12 @@ def run_with_activity(prompt, *, harness, project_dir, simulator_workspace=None,
         if activity.last_label != "Stopped":
             activity.update("Stopped")
         raise
-    if result:
-        panel_print(result[-5000:])
+    if result and len(result) > 5000:
+        from IPython.display import HTML
+
+        panel_display(HTML(f"<pre style='max-height:24em;overflow:auto;white-space:pre-wrap'>{escape(result)}</pre>"))
+    elif result:
+        panel_print(result)
     return result
 
 

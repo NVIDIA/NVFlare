@@ -16,6 +16,7 @@ import io
 import json
 import sys
 from dataclasses import replace
+from html import escape
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -77,6 +78,20 @@ def test_panel_only_runs_the_selected_harness_on_click(widgets, monkeypatch, tmp
     assert not retry.disabled
     retry.on_click.call_args.args[0](retry)
     run.assert_called_with(prompt, harness=CODEX, project_dir=tmp_path.resolve())
+
+
+def test_long_answer_is_displayed_in_full_without_a_callback(widgets, monkeypatch, tmp_path):
+    response = "import torch\n" + "train()\n" * 700 + "print('<done>')"
+    monkeypatch.setattr(panel, "require_cli", Mock(return_value="/bin/demo"))
+    monkeypatch.setattr(panel, "run_coding_agent", Mock(return_value=response))
+    display = sys.modules["IPython.display"]
+    display.HTML = str
+    agent_panel("Write the training script", tmp_path, harnesses=[CODEX])
+    button = widgets.VBox.call_args.args[0][1].children[0]
+    button.on_click.call_args.args[0](button)
+    rendered = display.display.call_args.args[0]
+    assert escape(response) in rendered
+    assert "overflow:auto" in rendered
 
 
 def test_credential_failure_stops_activity_and_allows_retry(widgets, monkeypatch, tmp_path, capsys):
