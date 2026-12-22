@@ -15,6 +15,7 @@
 import asyncio
 import socket
 import threading
+import tracemalloc
 from unittest.mock import Mock
 
 import msgpack
@@ -214,13 +215,44 @@ def test_aio_conn_send_frame_parts_snapshots_mutable_buffers_only():
     conn.closing = False
 
     immutable = b"immutable-payload"
+    immutable_view = memoryview(immutable)
     mutable = bytearray(b"original-bytes")
-    conn.send_frame_parts([mutable, immutable])
+    mutable_ro_source = bytearray(b"readonly-view!")
+    mutable_ro_view = memoryview(mutable_ro_source).toreadonly()
+    conn.send_frame_parts([mutable, mutable_ro_view, immutable_view, immutable])
     mutable[:] = b"MUTATED!!bytes"
+    mutable_ro_source[:] = b"CORRUPTED!!!!!"
 
     asyncio.run(captured_coros[0])
     assert conn.writer.parts[0] == b"original-bytes"
-    assert conn.writer.parts[1] is immutable
+    assert conn.writer.parts[1] == b"readonly-view!"
+    assert conn.writer.parts[2] is immutable_view
+    assert conn.writer.parts[3] is immutable
+
+
+def test_aio_conn_crafted_large_prefix_eof_does_not_preallocate():
+    prefix_buf = bytearray(PREFIX_LEN)
+    Prefix(length=100 * 1024 * 1024, type=Types.DATA).to_buffer(prefix_buf, 0)
+
+    async def read_crafted():
+        reader = asyncio.StreamReader()
+        reader.feed_data(bytes(prefix_buf))
+        reader.feed_eof()
+        conn = AioConnection.__new__(AioConnection)
+        conn.reader = reader
+        conn.frame_receiver = None
+        await conn._async_read_frame()
+
+    tracemalloc.start()
+    try:
+        with pytest.raises(asyncio.IncompleteReadError) as exc_info:
+            asyncio.run(read_crafted())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert exc_info.value.expected == 100 * 1024 * 1024
+    assert peak < 1024 * 1024
 
 
 def test_aio_conn_read_frame_preallocates_bytearray():

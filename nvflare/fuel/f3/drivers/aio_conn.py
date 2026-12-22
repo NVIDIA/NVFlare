@@ -26,6 +26,7 @@ from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 from nvflare.security.logging import secure_format_exception
 
 log = logging.getLogger(__name__)
+_PREALLOC_LIMIT = 4 * 1024 * 1024
 
 
 class AioConnection(Connection):
@@ -99,7 +100,13 @@ class AioConnection(Connection):
 
     def send_frame_parts(self, parts: Sequence[BytesAlike]):
         safe_parts = [
-            bytes(p) if isinstance(p, bytearray) or (isinstance(p, memoryview) and not p.readonly) else p for p in parts
+            (
+                bytes(p)
+                if isinstance(p, bytearray)
+                or (isinstance(p, memoryview) and (not p.readonly or not isinstance(p.obj, bytes)))
+                else p
+            )
+            for p in parts
         ]
         try:
             self.aio_ctx.run_coro(self._async_send_frame_parts(safe_parts))
@@ -154,9 +161,14 @@ class AioConnection(Connection):
         if prefix.length > MAX_FRAME_SIZE:
             raise CommError(CommError.BAD_DATA, f"Frame exceeds limit ({prefix.length} > {MAX_FRAME_SIZE}")
 
-        frame = bytearray(prefix.length)
-        frame[0:PREFIX_LEN] = prefix_buf
-        await self._read_into_with_progress(frame, PREFIX_LEN, prefix.length - PREFIX_LEN)
+        if prefix.length <= _PREALLOC_LIMIT:
+            frame = bytearray(prefix.length)
+            frame[0:PREFIX_LEN] = prefix_buf
+            await self._read_into_with_progress(frame, PREFIX_LEN, prefix.length - PREFIX_LEN)
+            return frame
+
+        frame = bytearray(prefix_buf)
+        await self._read_growing_with_progress(frame, prefix.length)
         return frame
 
     async def _read_into_with_progress(self, buffer: bytearray, offset: int, length: int):
@@ -169,6 +181,14 @@ class AioConnection(Connection):
             n = len(chunk)
             view[pos : pos + n] = chunk
             pos += n
+            self.report_receive_progress()
+
+    async def _read_growing_with_progress(self, buffer: bytearray, total_length: int):
+        while len(buffer) < total_length:
+            chunk = await self.reader.read(total_length - len(buffer))
+            if not chunk:
+                raise IncompleteReadError(bytes(buffer), total_length)
+            buffer.extend(chunk)
             self.report_receive_progress()
 
     def _get_aio_properties(self) -> dict:

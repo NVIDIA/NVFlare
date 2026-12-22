@@ -127,33 +127,15 @@ class SocketConnection(Connection):
         return False
 
     def _send_with_timeout(self, frame: BytesAlike, timeout_sec: float):
-        view = frame if isinstance(frame, memoryview) else memoryview(frame)
-        deadline = time.monotonic() + timeout_sec
-        while view:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise CommError(CommError.TIMEOUT, f"send_frame timeout after {timeout_sec} seconds on {self.name}")
-
-            _, writable, _ = select.select([], [self.sock], [], remaining)
-            if not writable:
-                raise CommError(CommError.TIMEOUT, f"send_frame timeout after {timeout_sec} seconds on {self.name}")
-
-            sent = self.sock.send(view)
-            if sent <= 0:
-                raise CommError(CommError.CLOSED, f"Connection {self.name} is closed while sending")
-
-            view = view[sent:]
+        self._send_parts_with_timeout((frame,), timeout_sec)
 
     def _send_parts_with_timeout(self, parts: Sequence[BytesAlike], timeout_sec: float):
         views = [p if isinstance(p, memoryview) else memoryview(p) for p in parts if len(p)]
         if not views:
             return
-        if len(views) == 1:
-            self._send_with_timeout(views[0], timeout_sec)
-            return
 
         deadline = time.monotonic() + timeout_sec
-        use_sendmsg = not self.secure and hasattr(self.sock, "sendmsg")
+        use_sendmsg = len(views) > 1 and not self.secure and hasattr(self.sock, "sendmsg")
         idx = 0
         while idx < len(views):
             remaining = deadline - time.monotonic()
