@@ -24,33 +24,22 @@ from nvflare.app_common.abstract.model import (
     make_model_learnable,
     validate_model_learnable,
 )
-from nvflare.app_common.app_constant import AppConstants, ModelFormat
+from nvflare.app_common.app_constant import ModelFormat
 from nvflare.app_opt.pt.utils import inspect_model_params
 
 
-def _checkpoint_metric(value):
+def _checkpoint_metadata(value):
+    """Copy nested metadata for weights-only loading, leaving tensors and live values intact."""
     # NumPy's tolist() also turns zero-dimensional arrays into native scalars.
     if isinstance(value, (np.ndarray, np.generic)):
         return value.tolist()
     if isinstance(value, dict):
-        return {_checkpoint_metric(k): _checkpoint_metric(v) for k, v in value.items()}
+        return {_checkpoint_metadata(k): _checkpoint_metadata(v) for k, v in value.items()}
     if isinstance(value, list):
-        return [_checkpoint_metric(v) for v in value]
+        return [_checkpoint_metadata(v) for v in value]
     if isinstance(value, tuple):
-        return tuple(_checkpoint_metric(v) for v in value)
+        return tuple(_checkpoint_metadata(v) for v in value)
     return value
-
-
-def _checkpoint_metadata(meta: dict) -> dict:
-    # Cyclic retains the last client's metrics. Make the checkpoint compatible with
-    # weights_only=True without rewriting live metrics or unrelated model metadata.
-    result = meta.copy()
-    for key, value in meta.items():
-        if key in (MetaKey.INITIAL_METRICS, AppConstants.PROGRESS_METRICS):
-            result[key] = _checkpoint_metric(value)
-        elif isinstance(value, np.generic):
-            result[key] = value.item()
-    return result
 
 
 class PTModelPersistenceFormatManager(object):

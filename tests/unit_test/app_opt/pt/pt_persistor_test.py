@@ -428,6 +428,27 @@ def _stage_outcomes(records, stage):
     return [record["action"] for record in records if f"stage={stage}" in record.get("message", "").split()]
 
 
+def test_relative_checkpoint_without_app_root_never_uses_working_directory(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    monkeypatch.chdir(tmp_path)
+    torch.save({"weight": torch.tensor([99.0])}, "pretrained.pt")
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name="pretrained.pt")
+    persistor.system_panic = Mock()
+    ctx = FLContext()
+
+    assert persistor.get_model_inventory(ctx) == {}
+    persistor.system_panic.assert_not_called()
+    assert persistor.load_model(ctx) is None
+    persistor.system_panic.assert_called_once()
+    assert "APP_ROOT" in persistor.system_panic.call_args.kwargs["reason"]
+    persistor.system_panic.reset_mock()
+    persistor._initialize(ctx)
+    persistor.system_panic.assert_called_once()
+    assert "APP_ROOT" in persistor.system_panic.call_args.kwargs["reason"]
+
+
 def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_directory(
     tmp_path, monkeypatch, isolated_fobs, model_audit_records
 ):
@@ -457,8 +478,13 @@ def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_director
     assert persistor.load(ctx)["weights"]["weight"].item() == 1.0
     assert locator.get_model_names(ctx) == [bundled.name]
     assert locator.locate_model(bundled.name, ctx).data["weight"].item() == 1.0
+    # An inventory callback can have a fresh context after START_RUN.
+    assert locator.get_model_names(FLContext()) == [bundled.name]
+    assert locator.locate_model(bundled.name, FLContext()).data["weight"].item() == 1.0
     bundled.unlink()
     assert locator.get_model_names(ctx) == []
+    torch.save({"weight": torch.tensor([7.0])}, app / persistor.global_model_file_name)
+    assert locator.get_model_names(FLContext()) == [persistor.global_model_file_name]
 
 
 @pytest.mark.parametrize("scenario", ["missing", "corrupt", "invalid_device", "read"])

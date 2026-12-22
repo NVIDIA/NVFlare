@@ -121,6 +121,7 @@ class PTFileModelPersistor(ModelPersistor):
         )
         self.exclude_vars = re.compile(exclude_vars) if exclude_vars else None
         self.model = model
+        self._app_root = None
         self.log_dir = None
         self.ckpt_preload_path = None
         self.persistence_manager = None
@@ -141,6 +142,9 @@ class PTFileModelPersistor(ModelPersistor):
 
     def _initialize(self, fl_ctx: FLContext):
         app_root = fl_ctx.get_prop(FLContextKey.APP_ROOT)
+        if not app_root:
+            self.system_panic(reason="APP_ROOT is required to initialize checkpoint paths.", fl_ctx=fl_ctx)
+            return
         env = None
         run_args = fl_ctx.get_prop(FLContextKey.ARGS)
         if run_args:
@@ -187,6 +191,7 @@ class PTFileModelPersistor(ModelPersistor):
         except (TypeError, ValueError) as error:
             self.system_panic(reason=f"Invalid checkpoint path configuration: {error}", fl_ctx=fl_ctx)
             return
+        self._app_root = app_root
         self.log_dir = resolved_log_dir
         self._ckpt_save_path = ckpt_save_path
         self._best_ckpt_save_path = best_ckpt_save_path
@@ -252,7 +257,11 @@ class PTFileModelPersistor(ModelPersistor):
         source = self.source_ckpt_file_full_name
         if not source or os.path.isabs(source):
             return source
-        return os.path.join(fl_ctx.get_prop(FLContextKey.APP_ROOT), WorkspaceConstants.CUSTOM_FOLDER_NAME, source)
+        # Inventory callbacks can receive a fresh context. Use the same root as training.
+        app_root = self._app_root or fl_ctx.get_prop(FLContextKey.APP_ROOT)
+        if not app_root:
+            return None
+        return os.path.join(app_root, WorkspaceConstants.CUSTOM_FOLDER_NAME, source)
 
     def load_model(self, fl_ctx: FLContext) -> ModelLearnable:
         """Convert initialised model into Learnable/Model format.
@@ -265,7 +274,10 @@ class PTFileModelPersistor(ModelPersistor):
         """
         src_file_name = self._resolve_source_checkpoint(fl_ctx)
         read_stage = "source_read"
-        if src_file_name:
+        if self.source_ckpt_file_full_name:
+            if not src_file_name:
+                self.system_panic(reason="APP_ROOT is required for a relative source checkpoint.", fl_ctx=fl_ctx)
+                return None
             # Checkpoint MUST exist at runtime (fail fast to catch config errors)
             if not os.path.exists(src_file_name):
                 self.system_panic(
@@ -441,7 +453,10 @@ class PTFileModelPersistor(ModelPersistor):
                 props={"source": "initial_ckpt"},
             )
 
-        # Include training artifacts
+        # Training paths are available only after initialization.
+        if not self.log_dir:
+            return model_inventory
+
         location = os.path.join(self.log_dir, self.global_model_file_name)
         if os.path.exists(location):
             _, tail = os.path.split(self.global_model_file_name)

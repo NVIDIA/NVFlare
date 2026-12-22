@@ -248,7 +248,8 @@ class TestPTCyclicRecipe:
         from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe as PTCyclicRecipe
 
         job = FedJob(min_clients=2)
-        job.comp_ids = {"writer_id": job.to_server(MetricsArtifactWriter(), id="writer")}
+        job.comp_ids["writer_id"] = job.to_server(MetricsArtifactWriter(), id="writer")
+        assert FedJob().comp_ids == {}
         with patch("nvflare.recipe.cyclic.FedJob", return_value=job):
             PTCyclicRecipe(model=simple_model, **base_recipe_params)
 

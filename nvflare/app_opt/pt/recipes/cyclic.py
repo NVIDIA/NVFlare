@@ -139,7 +139,5 @@ class CyclicRecipe(BaseCyclicRecipe):
         # Cyclic uses a plain FedJob. Keep the wrapper's locator for post-training evaluation.
         result = job.to_server(pt_model, id="persistor")
         persistor_id = extract_persistor_id(result)
-        if not hasattr(job, "comp_ids"):
-            job.comp_ids = {}
         job.comp_ids.update(result if isinstance(result, dict) else {"persistor_id": persistor_id})
         return persistor_id
