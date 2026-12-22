@@ -7,8 +7,11 @@ The `hello-pt` fixtures are minimized from the NVFLARE repository example:
 - `model.py` source hash: `51f86e25439901191515c853545c5d4e167dce34a40219f9aa63051614c8c6d9`
 - `job.py` source hash: `6b4314c8c0992701e4f0fdfd04e0efe448cc7909f8bab6f43f44550d83ad6bf5`
 
-The fixture intentionally omits data download and full job execution details so
-trigger and behavior evals stay deterministic.
+Standalone cases use only `train.py` and `model.py`. The FedAvg rerun case
+also supplies `job.py` and `client.py`, previously staged only by the plugin.
+The job defaults to three rounds and batches of eight. The client uses 64
+synthetic rows per site and includes a user edit setting SGD momentum to 0.9.
+Use the existing job arguments to change batch size and round count.
 
 The `eval-pt` fixtures are synthetic, derived from the `hello-pt` fixture with
 an added validation loader and accuracy evaluation loop so paired
