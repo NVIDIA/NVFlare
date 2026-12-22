@@ -2,17 +2,15 @@
 
 > **Publication permitted**
 
-> ✅ **Overall verdict: PASS — Recommended for publication**
+> ❌ **Overall verdict: FAIL — Publication blocked**
 
-## Publication Recommendation
-
-Recommended for publication based on the completed evaluation evidence in this report.
+The skill should be reviewed before publication. Address the blocking findings below, then rerun Skill Evaluator.
 
 ## Evaluation Metadata
 
 - Skill: `nvflare-autofl-report`
-- Validation status: `passed`
-- Evaluation date: 2026-12-21
+- Validation status: `failed`
+- Evaluation date: 2026-12-22
 - Evaluator version: `1.6.18`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 4 evaluation tasks (4 positive)
@@ -21,8 +19,6 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261221_233257_347_d47dd9ecfcd3`
-- Source digest: `sha256:724d5cea21ab0e015f4eb4e9ed9164a8a5236c0de9773f803274d5eae232c0ff` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -55,12 +51,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 78.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 100.0% → 100.0% (±0.0 points) |
+| Overall | 77.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 87.5% → 100.0% (+12.5 points) |
 | Correctness | 70.0% → 90.0% (+20.0 points) |
-| Discoverability | 62.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 47.5% → 50.0% (+2.5 points) |
-| Efficiency | 90.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Discoverability | 61.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 45.0% → 47.5% (+2.5 points) |
+| Efficiency | 90.5% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -73,7 +69,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 90.0% → 90.7% (+0.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 90.1% → 90.7% (+0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -81,12 +77,12 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 502,728 | 552,436 | -49,708 | -9.00% | skill 4/4; base 4/4 |
-| codex | autofl-report-active-negative | 98,746 | 122,743 | -23,997 | -19.55% | skill 1/1; base 1/1 |
-| codex | autofl-report-global-negative | 40,853 | 40,633 | +220 | +0.54% | skill 1/1; base 1/1 |
-| codex | autofl-report-optimize-negative | 55,237 | 55,261 | -24 | -0.04% | skill 1/1; base 1/1 |
-| codex | autofl-report-stopped-campaign | 307,892 | 333,799 | -25,907 | -7.76% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 502,728 | 552,436 | -49,708 | -9.00% | skill 4/4; base 4/4 |
+| codex | All cases | 520,920 | 568,705 | -47,785 | -8.40% | skill 4/4; base 4/4 |
+| codex | autofl-report-active-negative | 97,974 | 123,496 | -25,522 | -20.67% | skill 1/1; base 1/1 |
+| codex | autofl-report-global-negative | 27,215 | 27,031 | +184 | +0.68% | skill 1/1; base 1/1 |
+| codex | autofl-report-optimize-negative | 55,740 | 54,972 | +768 | +1.40% | skill 1/1; base 1/1 |
+| codex | autofl-report-stopped-campaign | 339,991 | 363,206 | -23,215 | -6.39% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 520,920 | 568,705 | -47,785 | -8.40% | skill 4/4; base 4/4 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -94,9 +90,9 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 16 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 14 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
-| Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 4 task(s) |
+| Tier 3 | Live agent evaluation | **FAILED** | 1 validator(s); 0 finding(s) |
 
 ## Findings and Observations
 
@@ -107,8 +103,8 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Examples' (`skills/nvflare-autofl-report/SKILL.md`)
 - **MEDIUM** SCRIPT_LINT/deep_nesting: generate_report.py has deeply nested code (depth 8, max 6) (`skills/nvflare-autofl-report/scripts/generate_report.py`)
 - **MEDIUM** SECURITY/Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: file_read, network. (LP3): MCP Least Privilege: Skill declares no tool scope ('permissions' or 'allowed-tools') but code capabilities were detected: file_read, network. (`SKILL.md:1`)
-- **MEDIUM** SECURITY/Skill instructs running a script that writes report artifacts (Markdown, JSON, optional PNG) but does not include an explicit user warning/disclosure about filesystem writes and choosing output paths. (SQP-2): Output Handling: Skill instructs running a script that writes report artifacts (Markdown, JSON, optional PNG) but does not include an explicit user warning/disclosure about filesystem writes and choosing output paths. (`SKILL.md:3`)
-- 11 additional finding(s) are available in the full evaluation artifacts.
+- **MEDIUM** SECURITY/Dynamically loads and executes Python modules from local filesystem paths (product scripts) without a clear user-facing warning that arbitrary code may run from those files. (SQP-2): Output Handling: Dynamically loads and executes Python modules from local filesystem paths (product scripts) without a clear user-facing warning that arbitrary code may run from those files. (`scripts/generate_report.py:103`)
+- 9 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 

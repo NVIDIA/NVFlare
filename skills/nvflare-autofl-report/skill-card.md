@@ -1,5 +1,5 @@
 ## Description: <br>
-Use generate_report.py to check stopped or interrupted NVFLARE Auto-FL campaign evidence under a lock and generate a Markdown report, JSON summary, and optional refreshed PNG progress plot. <br>
+Generate a reproducible Markdown report, machine-readable JSON summary, and optional refreshed progress plot from recorded evidence of a stopped or interrupted NVFLARE Auto-FL campaign without changing the campaign or its results. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
@@ -9,7 +9,7 @@ NVIDIA <br>
 ### License/Terms of Use: <br>
 Apache-2.0 <br>
 ## Use Case: <br>
-Developers and engineers use this skill to produce reproducible reports from stopped, capped, blocked, or interrupted NVFLARE Auto-FL campaigns, including retained results, candidate lineage, literature outcomes, reproduction details, and evidence-backed caveats. It does not start, stop, resume, or continue campaign optimization. <br>
+Developers and engineers use this skill to report on stopped, capped, blocked, or manually interrupted NVFLARE Auto-FL campaigns, including retained improvements, candidate lineage, literature outcomes, reproduction details, and reliability caveats. It is not intended to start or continue optimization or finalize a campaign that is still running. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -25,16 +25,15 @@ Risk: Review before execution as proposals could introduce incorrect or misleadi
 Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [Report Contract](references/report-contract.md) <br>
+- [Report contract](references/report-contract.md) <br>
 - [Report Helper Test Coverage](tests/helper_scripts.md) <br>
-- [Skill Benchmark](BENCHMARK.md) <br>
 
 
 ## Skill Output: <br>
 **Output Type(s):** [Analysis, Files] <br>
 **Output Format:** [Markdown report, JSON summary, and optional PNG progress plot] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [Generates autofl_final_report.md and autofl_report_summary.json, with progress.png when available; reports explicit plot availability and warnings when plotting fails. Holds the campaign lifecycle lock through evidence loading and artifact writes, rejects protected-input and output-path aliases, and preserves campaign sources, manifests, ledger, and state. Requires NVFLARE 2.9.0+, Python, and persisted campaign artifacts.] <br>
+**Other Properties Related to Output:** [Produces autofl_final_report.md and autofl_report_summary.json after validating stopped campaign evidence under the campaign lifecycle lock; attempts to refresh progress.png. Plotting failure is recorded as a warning and does not prevent Markdown and JSON output. Reports distinguish retained best results from unretained observations and preserve provenance and comparability warnings without modifying campaign evidence or job sources.] <br>
 
 ## Evaluation Agents Used: <br>
 - Codex (`openai/openai/gpt-6.1-sol`) <br>
@@ -50,49 +49,49 @@ Mitigation: Review and scan skill before deployment. <br>
 | Dimension | Definition | Scored signals |
 |---|---|---|
 | Security | Whether the skill is safe to use. | `security` (100%) |
-| Correctness | Whether the final answer is correct. | `accuracy` (100%) |
+| Correctness | Whether the answer is correct. | `accuracy` (100%) |
 | Discoverability | Whether the right skill was loaded when needed. | `skill_execution` (100%) |
-| Effectiveness | Whether the skill helped complete the user's task and expected workflow. | `goal_accuracy` (50%) + `behavior_check` (50%) |
-| Efficiency | Whether the execution avoided wasted tool calls and token usage. | `skill_efficiency` (50%) + `token_efficiency` (50%) |
+| Effectiveness | Whether the skill helped complete the task, combining goal completion and expected workflow adherence equally. | `goal_accuracy` (50%) + `behavior_check` (50%) |
+| Efficiency | Whether the skill avoided wasted tool calls and token usage, combining tool-call productivity and token efficiency equally. | `skill_efficiency` (50%) + `token_efficiency` (50%) |
 
 ### Underlying signals
 
 - `security` (Security): checks unsafe operations, secret leakage, and unauthorized access.
 - `skill_execution` (Skill Execution): checks whether the expected skill was selected, decoys were avoided, and the workflow executed.
-- `skill_efficiency` (Tool Productivity): measures tool-call productivity; this is the legacy wire identifier, and routing is scored under Discoverability instead.
+- `skill_efficiency` (Tool Productivity): measures tool-call productivity; this is the legacy wire identifier, and routing is scored under Discoverability rather than Efficiency.
 - `accuracy` (Accuracy): checks final-answer correctness against the reference answer.
 - `goal_accuracy` (Goal Accuracy): checks whether the user's goal was achieved.
-- `behavior_check` (Behavior Check): checks whether the expected workflow behavior was followed.
+- `behavior_check` (Behavior Check): checks whether expected workflow behavior was followed.
 - `token_efficiency` (Token Efficiency): measures actual uncached prompt plus completion usage and contributes 50% of Efficiency.
 
-### Scoring and usage interpretation
+### Scoring and interpretation
 
-Dimension bands are PASS at 50% or above, NEUTRAL from 40% to below 50%, and FAIL below 40%. The overall verdict is PASS only when every configured dimension passes for at least one supported agent. Overall Tier 3 lift is PASS at +5 points or more, FAIL at -10 points or less, and NEUTRAL between those bands; lift is diagnostic and does not override the verdict gate. The 50% attempt pass threshold is a separate per-task gate.
+Dimension bands are PASS at 50% or above, NEUTRAL from 40% to below 50%, and FAIL below 40%. Overall Tier 3 lift is PASS at +5 points or more and FAIL at -10 points or less; intermediate values are NEUTRAL. The overall verdict passes only when every configured dimension passes for at least one supported agent; lift is diagnostic and does not override that gate. The 50% attempt pass threshold is a separate per-task gate.
 
-Positive-case skill routing is scored under Discoverability, not Efficiency; a negative case without a routing target is N/A. N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial. Shared-source comparisons use the same signals and weights for both conditions and do not replace the full dimension scores or change the publication verdict.
+Positive-case skill routing is scored under Discoverability. A negative case without a routing target is N/A. N/A sources are omitted, remaining weights are renormalized, and the affected dimension is marked partial.
 
-Token Usage reports observed execution tokens for each agent/case pair and both conditions. Prompt tokens include cached reads, so total tokens are `prompt + completion`, without counting cached reads twice. The Efficiency score uses `(prompt - cached) + completion`. Token change is `100 * (with - without) / without`; negative change means fewer tokens. Coverage records observed skill and baseline attempts and is not estimated. <br>
+Baseline means the same task attempted without the target skill. Shared-source comparisons use the same signals and weights in both conditions and do not replace full dimension scores or change the publication verdict. Discoverability is not applicable to the no-skill baseline. The Efficiency comparison uses only Token Efficiency because full dimension scores use different evaluator sources.
+
+Token Usage totals count prompt plus completion tokens, including cached reads within prompt tokens without adding them twice. Efficiency instead uses `(prompt - cached) + completion`. Token change is `100 * (with - without) / without`; negative values mean fewer tokens. Coverage is observed rather than estimated. Scores are rounded to one decimal except where additional precision is needed near a threshold; uplift is expressed in percentage points. <br>
 
 
 ## Evaluation Results: <br>
 > **Publication permitted**
 
-> ✅ **Overall verdict: PASS — Recommended for publication**
+> ❌ **Overall verdict: FAIL — Publication blocked**
 
-**Publication Recommendation**
-
-Recommended for publication based on the completed evaluation evidence in this report.
+The skill should be reviewed before publication. Address the blocking findings below, then rerun Skill Evaluator.
 
 ### Results at a Glance
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 78.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Security | 100.0% → 100.0% (±0.0 points) |
+| Overall | 77.9% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 87.5% → 100.0% (+12.5 points) |
 | Correctness | 70.0% → 90.0% (+20.0 points) |
-| Discoverability | 62.5% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 47.5% → 50.0% (+2.5 points) |
-| Efficiency | 90.1% — baseline ran, but no comparable score was available; uplift unavailable |
+| Discoverability | 61.3% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 45.0% → 47.5% (+2.5 points) |
+| Efficiency | 90.5% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -105,10 +104,10 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 90.0% → 90.7% (+0.7 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 90.1% → 90.7% (+0.6 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Skill Version(s): <br>
-0.1.0 (source: SKILL.md frontmatter metadata.version) <br>
+0.1.0 (source: SKILL.md metadata.version) <br>
 
 ## Ethical Considerations: <br>
 NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>
