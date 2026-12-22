@@ -13,12 +13,18 @@
 # limitations under the License.
 
 import json
+import runpy
 from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from nvflare.apis.fl_constant import FLContextKey
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_component import FLComponent
+from nvflare.apis.fl_constant import FLContextKey, ReservedKey
 from nvflare.apis.fl_context import FLContext
+from nvflare.apis.fl_exception import NotAuthorized
+from nvflare.apis.job_def import JobMetaKey
+from nvflare.apis.utils.event import fire_event_to_components
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, MessagePropKey
 from nvflare.fuel.f3.endpoint import Endpoint
 from nvflare.fuel.hci.server.constants import ConnProps
@@ -47,6 +53,7 @@ def audited_agent(tmp_path, monkeypatch):
         TrainingTopic.NOTIFY_JOB_STATUS,
         TrainingTopic.CHECK_STATUS,
         TrainingTopic.CHECK_RESOURCE,
+        TrainingTopic.DEPLOY,
     ]
     processor.process.return_value = ok_reply(body="processed")
     agent.register_processor(processor)
@@ -179,6 +186,82 @@ def test_permission_decisions_are_recorded_once_without_secrets(audited_agent, m
     assert all(event["user"] == "verified-admin@example.org" for event in events)
     assert "client.command.handler_returned" not in [event["action"] for event in events]
     _assert_safe(events)
+
+
+@pytest.mark.parametrize(
+    "error_type,result", [(NotAuthorized, None), (RuntimeError, None), (RuntimeError, True), (RuntimeError, False)]
+)
+def test_site_policy_exception_blocks_request_processing(audited_agent, error_type, result):
+    agent, processor, fl_ctx, records = audited_agent
+    error = error_type("SECRET_POLICY")
+
+    def check(event, ctx):
+        if result is not None:
+            ctx.set_prop(FLContextKey.AUTHORIZATION_RESULT, result, sticky=False)
+            ctx.set_prop(FLContextKey.AUTHORIZATION_REASON, "site denied", sticky=False)
+        raise error
+
+    policy = FLComponent()
+    policy.register_event_handler(EventType.AUTHORIZE_COMMAND_CHECK, check)
+    agent.app_ctx.fire_event.side_effect = lambda event, ctx: fire_event_to_components(event, [policy], ctx)
+    request = _request(TrainingTopic.CHECK_RESOURCE, command="check_resources")
+    reply = agent._dispatch_request(request)
+    assert reply.payload.get_header(MsgHeader.RETURN_CODE) == ReturnCode.ERROR
+    assert reply.payload.body == ("site denied" if result is False else "")
+    assert fl_ctx.get_prop(FLContextKey.EXCEPTIONS)[policy.name] is error
+    assert fl_ctx.get_prop(FLContextKey.AUTHORIZATION_RESULT) is None
+    assert fl_ctx.get_prop(FLContextKey.AUTHORIZATION_REASON) is None
+    processor.process.assert_not_called()
+    decisions = [e["action"] for e in records() if e["action"].startswith("client.permission.")]
+    assert decisions == ["client.permission.denied"]
+    _assert_safe(records())
+
+    agent.app_ctx.fire_event.side_effect = None
+    assert agent._dispatch_request(request).payload.body == "processed"
+
+
+@pytest.mark.parametrize(
+    "topic,command", [(TrainingTopic.CHECK_RESOURCE, "check_resources"), (TrainingTopic.DEPLOY, "submit_job")]
+)
+@pytest.mark.parametrize(
+    "tokens,expected_token",
+    [
+        (None, None),
+        ({"site-1": "user:valid"}, None),
+        ({"site-2": "malformed"}, None),
+        ({"site-2": "user:"}, None),
+        ({"site-2": 7}, None),
+        ({"site-2": "user:invalid"}, "invalid"),
+        ({"site-2": "user:valid"}, "valid"),
+    ],
+)
+def test_keycloak_site_credentials(audited_agent, pytestconfig, monkeypatch, topic, command, tokens, expected_token):
+    agent, processor, fl_ctx, _ = audited_agent
+    path = (
+        pytestconfig.rootpath
+        / "examples/advanced/keycloak-site-authentication/site/local/custom/keycloak_security_handler.py"
+    )
+    policy = runpy.run_path(str(path))["CustomSecurityHandler"]()
+    policy._validate_token = Mock(return_value=expected_token == "valid")
+    fl_ctx.set_prop(ReservedKey.IDENTITY_NAME, agent.name, sticky=False)
+    agent.app_ctx.fire_event.side_effect = lambda event, ctx: fire_event_to_components(event, [policy], ctx)
+    monkeypatch.setattr(admin.AuthorizationService, "authorize", Mock(return_value=(True, "")))
+    request = _request(topic, command=command)
+    request.payload.set_header(RequestHeader.REQUIRE_AUTHZ, "true" if topic == TrainingTopic.DEPLOY else "false")
+    request.payload.set_header(RequestHeader.JOB_META, {JobMetaKey.CUSTOM_PROPS: {"auth_tokens": tokens}})
+    reply = agent._dispatch_request(request)
+    if expected_token == "valid":
+        assert reply.payload.body == "processed"
+        processor.process.assert_called_once()
+    else:
+        assert reply.payload.get_header(MsgHeader.RETURN_CODE) == ReturnCode.ERROR
+        assert reply.payload.body == f"Not authorized to execute command: {command}"
+        processor.process.assert_not_called()
+    assert not fl_ctx.get_prop(FLContextKey.EXCEPTIONS)
+    if expected_token:
+        policy._validate_token.assert_called_once_with(expected_token, fl_ctx)
+    else:
+        policy._validate_token.assert_not_called()
 
 
 def test_site_policy_event_processing_error_is_observed_without_changing_decision(audited_agent, monkeypatch):
