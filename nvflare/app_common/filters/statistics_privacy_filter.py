@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import List, Optional, Union
+from typing import List, Union
 
 from nvflare.apis.dxo import DXO, DataKind
 from nvflare.apis.dxo_filter import DXOFilter
+from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 from nvflare.app_common.app_constant import StatisticsConstants as StC
@@ -29,17 +30,17 @@ class StatisticsPrivacyFilter(DXOFilter):
         self.result_cleanser_ids = result_cleanser_ids
 
     def get_cleansers(self, result_checker_ids: List[str], fl_ctx: FLContext) -> List[StatisticsPrivacyCleanser]:
+        """Resolve the entire policy before applying it. A missing component cannot be skipped safely."""
+        if not isinstance(result_checker_ids, list) or not result_checker_ids:
+            raise ValueError("result_cleanser_ids must be a nonempty list of cleanser IDs")
         filters = []
         for cleanser_id in result_checker_ids:
+            if not isinstance(cleanser_id, str) or not cleanser_id.strip():
+                raise ValueError("result_cleanser_ids must contain nonempty strings")
             c = fl_ctx.get_engine().get_component(cleanser_id)
-            # disabled component return None
-            if c:
-                if not isinstance(c, StatisticsPrivacyCleanser):
-                    msg = "component identified by {} type {} is not type of StatisticsPrivacyCleanser".format(
-                        cleanser_id, type(c)
-                    )
-                    raise ValueError(msg)
-                filters.append(c)
+            if not isinstance(c, StatisticsPrivacyCleanser):
+                raise ValueError(f"Expected a StatisticsPrivacyCleanser for '{cleanser_id}', got {type(c).__name__}")
+            filters.append(c)
         return filters
 
     def process_dxo(self, dxo: DXO, shareable: Shareable, fl_ctx: FLContext) -> Union[None, DXO]:
@@ -53,27 +54,32 @@ class StatisticsPrivacyFilter(DXOFilter):
             self.log_info(fl_ctx, "end StatisticsPrivacyFilter")
             return dxo1
 
-    def filter_stats_statistics(
-        self, dxo: DXO, client_name: str, filters: List[StatisticsPrivacyCleanser]
-    ) -> Optional[DXO]:
+    def filter_stats_statistics(self, dxo: DXO, client_name: str, filters: List[StatisticsPrivacyCleanser]) -> DXO:
         client_result = dxo.data
         statistics_task = client_result[StC.STATISTICS_TASK_KEY]
         statistics = fobs.loads(client_result[statistics_task])
         statistics_modified = False
-        withheld = {}
+        # Site and job filters can run in sequence. Preserve earlier exclusions from global aggregates.
+        previous = client_result.get(StC.STATS_WITHHELD_FEATURES)
+        withheld = fobs.loads(previous) if previous else {}
+        for dataset, features in withheld.items():
+            for key, data in statistics.items():
+                if key != StC.STATS_COUNT and not set(features).isdisjoint(data.get(dataset, {})):
+                    raise ContentBlockedException("A withheld feature still has statistics other than count")
+
         for f in filters:
-            for ds_name, features in f.withheld_features(statistics, client_name).items():
+            newly_withheld = f.withheld_features(statistics, client_name)
+            for ds_name, features in newly_withheld.items():
                 for feature in features:
                     if feature not in withheld.setdefault(ds_name, []):
                         withheld[ds_name].append(feature)
             (statistics, modified) = f.apply(statistics, client_name)
             statistics_modified = statistics_modified or modified
 
-        dxo1 = dxo
         if statistics_modified or withheld:
             client_result[statistics_task] = fobs.dumps(statistics)
             if withheld:
                 client_result[StC.STATS_WITHHELD_FEATURES] = fobs.dumps(withheld)
-            dxo1 = DXO(data_kind=DataKind.STATISTICS, data=client_result)
 
-        return dxo1
+        # The payload was updated in place. Keep its metadata and let DXOFilter append the history once.
+        return dxo
