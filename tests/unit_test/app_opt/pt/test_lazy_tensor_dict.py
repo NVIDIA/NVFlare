@@ -15,6 +15,7 @@
 import copy
 import os
 import tempfile
+import weakref
 
 import pytest
 import torch
@@ -399,14 +400,19 @@ class TestAggregationHelperWithLazyRefs:
         helper = WeightedAggregationHelper(exclude_vars="bias")
         helper.add({key: value + 1.0 for key, value in tensors.items()}, 2.0, "site-1", 0)
         loaded = []
+        last_tensor = None
         original_materialize = _LazyRef.materialize
 
         def materialize(ref):
-            if loaded:
+            nonlocal last_tensor
+            if last_tensor is not None:
+                assert last_tensor() is None
                 previous = loaded[-1]
-                torch.testing.assert_close(helper.total[previous], 5.0 * tensors[previous] + 2.0)
+                torch.testing.assert_close(helper.total[previous], 2.0 * (tensors[previous] + 1.0))
             loaded.append(ref.key)
-            return original_materialize(ref)
+            tensor = original_materialize(ref)
+            last_tensor = weakref.ref(tensor)
+            return tensor
 
         monkeypatch.setattr(_LazyRef, "materialize", materialize)
         helper.add({key: ltd.make_lazy_ref(key) for key in ltd.keys()}, 3.0, "site-2", 0)

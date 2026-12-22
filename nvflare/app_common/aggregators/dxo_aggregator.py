@@ -149,23 +149,26 @@ class DXOAggregator(FLComponent):
         return True
 
     def can_accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
-        """Check whether a DXO can be accumulated without changing aggregation state."""
+        """Check eligibility, weights, and exposed shapes without loading lazy tensors."""
         with ExitStack() as notifications, ExitStack() as stack:
             return (
-                self._prepare_accept(stack, notifications, dxo, contributor_name, contribution_round, fl_ctx)
+                self._preflight_accept(stack, notifications, dxo, contributor_name, contribution_round, fl_ctx)
                 is not None
             )
 
     def accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
         """Accumulate a valid DXO and return whether it was accepted."""
         with ExitStack() as notifications, ExitStack() as stack:
-            commit = self._prepare_accept(stack, notifications, dxo, contributor_name, contribution_round, fl_ctx)
+            weight = self._preflight_accept(stack, notifications, dxo, contributor_name, contribution_round, fl_ctx)
+            if weight is None:
+                return False
+            commit = self._stage_accept(stack, notifications, dxo, weight, contributor_name, contribution_round, fl_ctx)
             if commit is None:
                 return False
             commit()
             return True
 
-    def _prepare_accept(
+    def _preflight_accept(
         self,
         stack: ExitStack,
         notifications: ExitStack,
@@ -173,8 +176,8 @@ class DXOAggregator(FLComponent):
         contributor_name,
         contribution_round,
         fl_ctx: FLContext,
-    ):
-        """Hold the staging locks until commit and dispatch log events after they are released."""
+    ) -> Optional[float]:
+        """Hold the DXO lock and check metadata before any collection member is staged."""
         stack.enter_context(self._lock)
         if not self._is_eligible(notifications, dxo, contributor_name, contribution_round, fl_ctx):
             return None
@@ -191,6 +194,27 @@ class DXOAggregator(FLComponent):
             weight = steps * site_weight
             if weight == 0 and steps > 0 and site_weight > 0:
                 raise AggregationValidationError("Effective aggregation weight underflowed to zero")
+            weight = validate_aggregation_weight(weight, "Effective aggregation weight", allow_zero=True)
+            self.aggregation_helper.validate_shapes(dxo.data, contributor_name, contribution_round)
+        except AggregationValidationError as e:
+            notifications.callback(
+                self.log_warning, fl_ctx, f"Discarding DXO from {contributor_name} at round {contribution_round}: {e}"
+            )
+            return None
+        return weight
+
+    def _stage_accept(
+        self,
+        stack: ExitStack,
+        notifications: ExitStack,
+        dxo: DXO,
+        weight: float,
+        contributor_name,
+        contribution_round,
+        fl_ctx: FLContext,
+    ):
+        """Prepare candidate totals while holding the DXO and helper locks through commit."""
+        try:
             commit_update = stack.enter_context(
                 self.aggregation_helper.prepare_add(
                     dxo.data, weight, contributor_name, contribution_round, allow_zero=True
@@ -205,9 +229,9 @@ class DXOAggregator(FLComponent):
         processed_algorithm = dxo.get_meta_prop(MetaKey.PROCESSED_ALGORITHM)
 
         def commit():
-            if n_iter is None:
+            if dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND) is None:
                 self._warn_default(notifications, fl_ctx, contributor_name, "NUM_STEPS_CURRENT_ROUND")
-            if aggregation_weight is None:
+            if self.aggregation_weights.get(contributor_name) is None:
                 self._warn_default(notifications, fl_ctx, contributor_name, "Aggregation weight")
             commit_update()
             if weight == 0:

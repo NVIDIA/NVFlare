@@ -224,10 +224,19 @@ class InTimeAccumulateWeightedAggregator(Aggregator):
             return False
 
         with ExitStack() as notifications, self._lock, ExitStack() as stack:
+            weights = {}
+            for key, sub_dxo in dxos.items():
+                weight = self.dxo_aggregators[key]._preflight_accept(
+                    stack, notifications, sub_dxo, contributor_name, contribution_round, fl_ctx
+                )
+                if weight is None:
+                    return False
+                weights[key] = weight
+
             commits = []
             for key, sub_dxo in dxos.items():
-                commit = self.dxo_aggregators[key]._prepare_accept(
-                    stack, notifications, sub_dxo, contributor_name, contribution_round, fl_ctx
+                commit = self.dxo_aggregators[key]._stage_accept(
+                    stack, notifications, sub_dxo, weights[key], contributor_name, contribution_round, fl_ctx
                 )
                 if commit is None:
                     return False
