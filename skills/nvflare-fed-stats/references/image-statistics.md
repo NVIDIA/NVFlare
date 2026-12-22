@@ -41,8 +41,9 @@ The image feature is pixel `intensity`; the meaningful statistic set is:
 ```python
 """Example for verified homogeneous decoded uint8 images only.
 
-Adapt the shared range under Histogram Range And Bins below. The client is
-implemented by image_stats_client.py.
+Use 20 bins only when the effective cap permits it. Adapt the shared range
+and bin count under Histogram Range And Bins below. The client is implemented
+by image_stats_client.py.
 """
 statistic_configs = {
     "count": {},          # number of image files discovered at the site
@@ -111,12 +112,16 @@ statistic_configs = {
   requested that restricted domain; in that case label the histogram as
   range-restricted and do not claim full-pixel coverage. Do not silently clip,
   normalize, or count out-of-range pixels as unreadable files.
-- The bin-cap cleanser compares bins to the site's *image count* (not pixel
-  count): bins must be under round(10% of effective count), so 20 bins
-  first passes at 206 readable images per site. Size the default bin count
-  using the dataset block's `site["image_files"]` — NOT `data_files`,
-  which also counts companion label files — against the smallest site,
-  and state the choice, exactly as in the tabular path.
+- Size the histogram from readable images at each site. Verify `site["image_files"]`
+  and subtract unreadable files to get `effective_count = count - failure_count`.
+  Exclude companion files and never use pixel counts for this calculation.
+  With the effective `max_bins_percent`, the largest allowed bin count is
+  `round(effective_count * max_bins_percent / 100) - 1`. At the default 10%,
+  20 bins first fit at 206 readable images. At 5%, the same 206 images allow
+  only 9 bins because the cleanser withholds histograms with 10 or more.
+  Start at 20 for default bins and use the smallest positive cap across eligible
+  sites and datasets if lower. Follow the [small-site rule](statistics-mapping.md#small-site-histogram-sizing)
+  for `min_count`, withholding and reporting.
 
 ## Loaders And Dependencies
 

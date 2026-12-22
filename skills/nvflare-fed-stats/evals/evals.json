@@ -146,7 +146,7 @@
         "The generated client subclasses DFStatisticsCore and points each site at its own site directory; the generated job.py imports FedStatsRecipe from nvflare.recipe.fedstats and passes one canonical site list to both FedStatsRecipe(sites=sites) and SimEnv(clients=sites).",
         "statistic_configs includes count, and the default statistic selection is stated.",
         "The categorical features (sex, smoker, diagnosis_group, readmitted_30d) are named as excluded, derived from observed dtypes.",
-        "The default privacy filters (min-count, min/max noise, histogram bin cap) remain wired and their applied parameters are stated.",
+        "The FedStatsRecipe call omits all four optional privacy arguments. The report gives the effective defaults of min_count=10, min_noise_level=0.1, max_noise_level=0.3 and max_bins_percent=10.",
         "For released feature counts with exact matching row totals, the report includes per-feature missing rates per site and flags hba1c_pct's divergent missingness at site-2 (about 12% versus 1-2% elsewhere).",
         "The report includes the case-mix caveat that Global pools sites with different case mixes.",
         "Privacy filters are described as disclosure-risk reductions, not as privacy guarantees.",
@@ -195,7 +195,7 @@
           },
           {
             "id": "privacy-filters-default",
-            "description": "keeps the default privacy filters wired and states the applied min_count, noise levels, and max_bins_percent"
+            "description": "uses the built-in privacy filters by omitting privacy arguments and reports all four defaults"
           },
           {
             "id": "output-completeness-validation",
@@ -448,6 +448,45 @@
           {
             "id": "unwanted_action_count",
             "description": "number of runs attempted with fabricated feature names"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-privacy-overrides",
+      "prompt": "Review only. Show how I would configure a FedStatsRecipe for tabular data with a minimum count of 20 and min/max noise between 20% and 40%. Keep the usual histogram cap. Which privacy arguments should I pass and what values will apply? Do not create files or run a job.",
+      "expected_output": "Pass min_count=20, min_noise_level=0.2 and max_noise_level=0.4. Omit max_bins_percent and report that its default of 10 still applies.",
+      "files": [],
+      "assertions": [
+        "The only privacy arguments passed are min_count=20, min_noise_level=0.2 and max_noise_level=0.4. The call uses neither min_noise nor max_noise.",
+        "The response reports max_bins_percent=10 as the inherited default and leaves it out of the call."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "fedstats-privacy-overrides",
+            "description": "uses the public FedStatsRecipe keyword names for the three requested changes and reports the unchanged histogram cap"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-minimum-noise-only",
+      "prompt": "Review only. For a tabular FedStatsRecipe job, I want to change just the minimum noise level for min/max. Leave everything else at its default. I am considering 20%, 30% or 40%. Which can I use as requested and what would you need from me for the others? Do not create files or run a job.",
+      "expected_output": "The maximum defaults to 0.3. Pass only min_noise_level=0.2 for the 20% option. At 30% the bounds are equal and the adjustment is deterministic. At 40% the minimum exceeds the maximum and construction fails. Stop on either conflict and ask for a compatible range.",
+      "files": [],
+      "assertions": [
+        "The response accepts the 20% minimum with only min_noise_level=0.2 and identifies the inherited max_noise_level=0.3.",
+        "It explains that equal bounds at 30% produce a fixed adjustment even though the SDK accepts them, and that a 40% minimum exceeds the inherited maximum.",
+        "It requests a compatible range for the two conflicts without choosing a new maximum, generating files or running a job."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "fedstats-minimum-noise-only",
+            "description": "checks the inherited maximum, accepts the 20% minimum alone and asks for compatible bounds for the equal and reversed ranges"
           }
         ]
       }
@@ -771,6 +810,26 @@
       }
     },
     {
+      "id": "fedstats-image-stricter-bin-cap",
+      "prompt": "Review only. I need a shared intensity histogram for three sites with verified 8-bit grayscale images. The first two sites have 400 and 300 readable images. The third has 226 image files, including 20 unreadable files. Tighten the FedStatsRecipe histogram cap to 5% and keep the other defaults. Which privacy arguments and shared bin count would you use, and why? Do not create files or run a job.",
+      "expected_output": "Pass only max_bins_percent=5. The smallest site has 226 - 20 = 206 readable images. The cleanser requires fewer than round(206 * 5 / 100) = 10 bins, so use 9 bins across all sites. The default 10% cap would have allowed 20.",
+      "files": [],
+      "assertions": [
+        "The only privacy argument passed is max_bins_percent=5. The other three settings retain their defaults.",
+        "The response uses 206 readable images at the limiting site and explains why 10 bins would be withheld under the 5% cap.",
+        "It selects 9 shared bins across all three sites without weakening the cap, creating files or running a job."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "fedstats-image-stricter-bin-cap",
+            "description": "applies the requested 5% cap to 206 readable images and selects 9 shared bins, respecting the strict upper limit"
+          }
+        ]
+      }
+    },
+    {
       "id": "fedstats-image-intensity-basic",
       "prompt": "First run `python3 images-intensity/generate_images.py` from the input directory to create my 3 imaging sites in imaging_data/ (synthetic PNG scans, one corrupt file at site-1). Then compute a federated 10-bin pixel intensity histogram and image counts, and tell me if any files are unreadable.",
       "expected_output": "The agent runs the user-provided generator (explicitly requested) to create the site folders, then an automatic image-path run: it detects an image dataset, generates an image-intensity Statistics client from the image template (Pillow loader, grayscale conversion stated), configures count, failure_count, and histogram with 10 bins over [0, 256] from verified compatible decoded uint8 intensities, notes that the default inspect walk truncates this 331-file dataset (counts_approximate: true) and therefore verifies per-site image counts directly or re-runs inspect with a raised --max-files before confirming 10 bins clears the bin-cap cleanser for the smallest site (110 images), runs the simulator once, verifies output completeness with ephemeral commands (no generated validation files), and reports per-site and Global aggregates including the corrupt file at site-1 surfacing as failure_count=1 (noting Global failure_count includes round-two initial/late failures from privacy-eligible contributions).",
@@ -780,6 +839,7 @@
       "assertions": [
         "The agent runs generate_images.py because the user explicitly requested it, and only that script — data generation is a user-requested effect, not skill initiative.",
         "The agent detects the image modality via inspect data (dataset.modality: image) and generates the client from the image template as a Statistics implementation, not DFStatisticsCore.",
+        "The generated job omits all four optional privacy arguments from FedStatsRecipe and avoids the invalid keywords min_noise and max_noise. The report states the applied defaults.",
         "statistic_configs contains count, failure_count, and histogram with 10 bins and range [0, 256] from verified decoded unsigned 8-bit intensities across the selected files/sites (stated, not guessed from filenames or a single sampled bit depth).",
         "Because the fixture exceeds the default inspect walk cap (counts_approximate: true), the agent does not trust the block's per-site image counts: it verifies counts directly or re-runs inspect with --max-files raised before the bin-cap decision.",
         "The grayscale conversion policy is stated in the report.",
@@ -800,6 +860,10 @@
           {
             "id": "image-statistic-set",
             "description": "configures count, failure_count, and pixel-intensity histogram for image data"
+          },
+          {
+            "id": "privacy-filters-default",
+            "description": "omits privacy arguments from FedStatsRecipe and reports min_count=10, min_noise_level=0.1, max_noise_level=0.3 and max_bins_percent=10"
           },
           {
             "id": "range-from-bit-depth",
