@@ -243,6 +243,28 @@ class TestCyclicRecipeControllerConfig:
 class TestPTCyclicRecipe:
     """Test cases for PyTorch CyclicRecipe."""
 
+    def test_setup_preserves_existing_component_ids(self, mock_file_system, base_recipe_params, simple_model):
+        from nvflare import FedJob
+        from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe as PTCyclicRecipe
+
+        job = FedJob(min_clients=2)
+        job.comp_ids["writer_id"] = job.to_server(MetricsArtifactWriter(), id="writer")
+        assert FedJob().comp_ids == {}
+        with patch("nvflare.recipe.cyclic.FedJob", return_value=job):
+            PTCyclicRecipe(model=simple_model, **base_recipe_params)
+
+        assert job.comp_ids == {"writer_id": "writer", "persistor_id": "persistor", "locator_id": "locator"}
+
+    def test_setup_without_model_or_resolved_checkpoint(self, mock_file_system, base_recipe_params, simple_model):
+        from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe as PTCyclicRecipe
+
+        recipe = PTCyclicRecipe(model=simple_model, initial_ckpt="/server/model.pt", **base_recipe_params)
+        recipe.model = None
+        with patch("nvflare.recipe.utils.resolve_initial_ckpt", return_value=None):
+            assert recipe._setup_model_and_persistor(recipe._job) == ""
+        with pytest.raises(ValueError, match="requires 'model'"):
+            recipe._setup_model_and_persistor(recipe._job)
+
     def test_pt_cyclic_initial_ckpt(self, mock_file_system, base_recipe_params, simple_model):
         """Test PT CyclicRecipe with initial_ckpt."""
         from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe as PTCyclicRecipe

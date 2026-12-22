@@ -19,8 +19,8 @@ for per-task Client API execution that launches a fresh subprocess with no train
 state.  The best model is already on disk (saved by PTFileModelPersistor during
 _process_final_result()).
 
-Fix: Try persistor first.  Fall back to executor only if persistor is absent,
-not a ModelPersistor, or raises an exception.
+Try the persistor first and fall back to the executor if no trained checkpoint
+is available. Initial checkpoints remain eligible for global evaluation.
 
 Additional correctness fixes over PR #4263:
 - isinstance guard (not assert) — safe under python -O
@@ -42,9 +42,18 @@ Tests verify:
 
 from unittest.mock import MagicMock, patch
 
-from nvflare.apis.fl_constant import ReturnCode
+import pytest
+
+from nvflare.apis.dxo import DXO, DataKind, from_shareable
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import FLContextKey, ReturnCode
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.signal import Signal
 from nvflare.app_common.abstract.model_persistor import ModelPersistor
+from nvflare.app_common.app_constant import ModelName
+from nvflare.app_common.ccwf.common import ModelType
 from nvflare.app_common.ccwf.cse_client_ctl import CrossSiteEvalClientController
+from nvflare.fuel.sec.audit import AuditService
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -123,6 +132,56 @@ def _ok_executor_result():
 
 class TestPrepareLocalModelPersistorFirst:
 
+    @pytest.mark.parametrize(
+        "source_name, saved, expected",
+        [
+            ("pretrained.pt", "last", 7.0),
+            ("best_initial.pt", "last", 7.0),
+            ("best_model", "last", 7.0),
+            ("pretrained.pt", "best_and_last", 5.0),
+            ("pretrained.pt", "none", 9.0),
+        ],
+    )
+    def test_initial_checkpoint_is_only_a_global_candidate(
+        self, tmp_path, isolated_fobs, monkeypatch, source_name, saved, expected
+    ):
+        torch = pytest.importorskip("torch")
+        from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+        auditor = MagicMock()
+        auditor.add_event.return_value = "event"
+        monkeypatch.setattr(AuditService, "the_auditor", auditor)
+        source = tmp_path / "custom" / source_name
+        source.parent.mkdir()
+        torch.save({"weight": torch.tensor([1.0])}, source)
+        ctx = FLContext()
+        ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+        persistor = PTFileModelPersistor(source_ckpt_file_full_name=source_name, load_device="cpu")
+        persistor.handle_event(EventType.START_RUN, ctx)
+        if saved != "none":
+            torch.save({"weight": torch.tensor([7.0])}, tmp_path / persistor.global_model_file_name)
+        if saved == "best_and_last":
+            torch.save({"weight": torch.tensor([5.0])}, tmp_path / persistor.best_global_model_file_name)
+
+        ctrl = CrossSiteEvalClientController()
+        ctrl.persistor = persistor
+        ctrl.submit_model_executor = MagicMock()
+        submitted = DXO(DataKind.WEIGHTS, {"weight": torch.tensor([9.0])})
+        ctrl.submit_model_executor.execute.return_value = submitted.to_shareable()
+        ctrl.inventory = persistor.get_model_inventory(ctx)
+        assert ctrl._prepare_global_model(source_name, ctx).get_return_code() == ReturnCode.OK
+        initial = ctrl._get_prepared_model(ModelType.GLOBAL, source_name)
+        assert from_shareable(initial).data["weight"].item() == 1.0
+
+        result = ctrl._prepare_local_model(ModelName.BEST_MODEL, ctx, Signal())
+        assert result.get_return_code() == ReturnCode.OK
+        local = ctrl._get_prepared_model(ModelType.LOCAL, ModelName.BEST_MODEL)
+        assert from_shareable(local).data["weight"].item() == expected
+        if saved == "none":
+            ctrl.submit_model_executor.execute.assert_called_once()
+        else:
+            ctrl.submit_model_executor.execute.assert_not_called()
+
     def test_persistor_returns_model_directly_no_executor_call(self):
         """persistor.get(model_name) succeeds → OK returned, executor NOT called.
 
@@ -131,6 +190,7 @@ class TestPrepareLocalModelPersistorFirst:
         """
         ml = _make_model_learnable()
         persistor = _make_model_persistor(get_result=ml)
+        persistor.get_model_inventory.return_value = None  # Direct lookup without inventory support.
         executor = MagicMock()
         ctrl = _make_controller(persistor=persistor, submit_model_executor=executor)
 
