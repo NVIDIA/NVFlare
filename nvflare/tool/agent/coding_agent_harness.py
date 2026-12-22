@@ -198,7 +198,8 @@ def _devin_diagnostics(line):
             "Review the project and use Devin interactively to approve individual commands."
         )
     elif "untrusted workspace" in line.lower():
-        yield "Error", "Devin blocked this folder. Run devin in the project’s parent folder and review workspace trust."
+        # Normal output can quote this diagnostic. A successful export supersedes it.
+        yield "Incomplete", "Run devin in the project’s parent folder and review workspace trust."
 
 
 def _devin_export(trace):

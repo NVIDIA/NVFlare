@@ -37,6 +37,10 @@ def _interactive(harness):
     return harness.parse_line is DEVIN.parse_line and harness.command in (DEVIN.command, DEVIN_SMART.command)
 
 
+def _offers_smart(harness):
+    return _interactive(harness) and harness.command == DEVIN.command
+
+
 def available_harnesses(project_dir: str | Path | None = None) -> tuple[AgentHarness, ...]:
     """Discover enabled local commands without starting a CLI or checking a login."""
     enabled = {name.strip() for name in os.getenv("NVFLARE_NOTEBOOK_AGENTS", "codex,devin,pi").split(",")}
@@ -125,7 +129,7 @@ def show_agent_buttons(on_run, harnesses=None, *, project_dir=None):
     header = widgets.HTML()
     row = widgets.HBox(layout=widgets.Layout(flex_flow="row wrap"))
     smart = None
-    if any(h is DEVIN for h in harnesses):
+    if any(_offers_smart(h) for h in harnesses):
         smart = widgets.Checkbox(
             value=False,
             description="Use Devin Smart for one run",
@@ -147,8 +151,10 @@ def show_agent_buttons(on_run, harnesses=None, *, project_dir=None):
                 option.disabled = True
             selected = options[button]
             if smart is not None:
-                if selected is DEVIN and smart.value is True:
-                    selected = DEVIN_SMART
+                if _offers_smart(selected) and smart.value is True:
+                    selected = replace(
+                        selected, command=DEVIN_SMART.command, label=f"{selected.label or selected.name} · Smart"
+                    )
                 smart.value = False
                 smart.disabled = True
             if _interactive(selected):

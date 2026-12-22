@@ -142,6 +142,7 @@ def _host_key():
 
 def pi_login_options(name, workspace):
     """List possible sources without starting them. Bind the choices to the displayed sandbox IDs."""
+    workspace = Path(workspace).expanduser().resolve()
     boxes = _sandboxes()
     target_id = _sandbox_id(name, workspace, boxes)
     sources = {n: box["id"] for n, box in boxes.items() if n != name}
@@ -195,7 +196,11 @@ def sign_in_to_pi(*, from_sandbox=None):
         if not key:
             raise ValueError("The specified sandbox has no nvidia-inference API key.")
     else:
-        key = _host_key()
+        try:
+            key = _host_key()
+        except RuntimeError:
+            # An incompatible host CLI must not block manual sign-in to the verified sandbox.
+            key = None
         if not key:
             key = getpass.getpass(f"NVIDIA Inference API key for {name} (hidden, blank to cancel): ").strip()
     if not key:

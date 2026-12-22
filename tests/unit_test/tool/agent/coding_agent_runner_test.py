@@ -527,7 +527,7 @@ def test_devin_approval_stops_before_retry_or_success(tmp_path, monkeypatch):
     assert "private" not in str(exc.value)
 
 
-@pytest.mark.parametrize("case", ["success", "malformed", "incomplete", "untrusted", "interrupt"])
+@pytest.mark.parametrize("case", ["success", "quoted", "malformed", "incomplete", "untrusted", "interrupt"])
 def test_devin_private_export_and_workspace_trust(tmp_path, monkeypatch, case):
     exports = []
     events = Mock()
@@ -555,10 +555,13 @@ def test_devin_private_export_and_workspace_trust(tmp_path, monkeypatch, case):
             steps.append({"source": "agent", "message": "Converted token-value", "reasoning": "private"})
         path.write_text("private" if case == "malformed" else json.dumps({"steps": steps}))
         denied = case == "untrusted"
+        output = "untrusted workspace private" if denied else "private"
+        if case == "quoted":
+            output = 'The CLI documentation mentions "untrusted workspace".'
         return Mock(
             returncode=int(denied),
             stdin=MagicMock(),
-            stdout=io.StringIO("untrusted workspace private" if denied else "private"),
+            stdout=io.StringIO(output),
         )
 
     monkeypatch.setattr(runner.subprocess, "Popen", launch)
@@ -566,7 +569,7 @@ def test_devin_private_export_and_workspace_trust(tmp_path, monkeypatch, case):
         monkeypatch.setattr(runner, "_stream_lines", Mock(side_effect=KeyboardInterrupt))
         monkeypatch.setattr(runner, "_stop", Mock())
     cli = replace(DEVIN, credential_provider=lambda _: {"API_KEY": "token-value"})
-    if case == "success":
+    if case in ("success", "quoted"):
         result = runner.run_coding_agent("Convert", harness=cli, project_dir=tmp_path, on_event=events)
         assert result == "Converted [redacted]"
         events.assert_any_call("Skill", "nvflare-convert-pytorch")

@@ -205,8 +205,8 @@ for (const path of ["../outside", "/etc/passwd", ".agents/../../outside", "link/
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("change_pending", [None, "kind", "name"])
-def test_devin_permission_round_trip_and_cleanup(tmp_path, monkeypatch, change_pending):
+@pytest.mark.parametrize("change_pending, exit_code", [(None, 0), (None, 7), ("kind", 0), ("name", 0)])
+def test_devin_permission_round_trip_and_cleanup(tmp_path, monkeypatch, change_pending, exit_code):
     """Exercise single-use decisions and invalidate a tool changed while the user is reviewing it."""
     from dataclasses import replace
 
@@ -255,10 +255,12 @@ send(method='session/update', params=dict(sessionId='s', update=dict(sessionUpda
      content=dict(type='text', text='ok'))))
 send(id=turn, result={'stopReason':'end_turn'})
 sys.stdin.read()
+print("private CLI output", file=sys.stderr)
+sys.exit(int(sys.argv[2]))
 """
     harness = interactive_devin(DEVIN)
     action = change_pending or "keep"
-    harness = replace(harness, command=(sys.executable, "-c", peer, action, *harness.command[1:]))
+    harness = replace(harness, command=(sys.executable, "-c", peer, action, str(exit_code), *harness.command[1:]))
     seen = []
 
     def approve(command, check):
@@ -274,6 +276,10 @@ sys.stdin.read()
             run_devin("Test", harness, tmp_path, None, lambda *_: None, approve, lambda: False)
         assert not seen
         return
-    result = run_devin("Test", harness, tmp_path, None, lambda *_: None, approve, lambda: False)
+    if exit_code:
+        with pytest.raises(RuntimeError, match="status 7") as error:
+            run_devin("Test", harness, tmp_path, None, lambda *_: None, approve, lambda: False)
+        assert "private" not in str(error.value)
+    else:
+        assert run_devin("Test", harness, tmp_path, None, lambda *_: None, approve, lambda: False) == "ok"
     assert seen == ["echo 0", "echo 1"]
-    assert result == "ok"

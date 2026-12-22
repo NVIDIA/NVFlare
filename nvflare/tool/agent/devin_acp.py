@@ -16,6 +16,7 @@
 
 import json
 import subprocess
+import tempfile
 import time
 from collections import deque
 from dataclasses import replace
@@ -237,16 +238,20 @@ def run_devin(prompt, harness, project, simulator_workspace, notify, approve, st
         notify(label, redact(detail, credentials))
 
     try:
-        with runner.managed_process(
-            command,
-            cwd=project,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-        ) as process:
+        with (
+            tempfile.TemporaryFile() as diagnostics,
+            runner.managed_process(
+                command,
+                cwd=project,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                guard_stderr=diagnostics,
+                text=True,
+                encoding="utf-8",
+            ) as process,
+        ):
             inbox = Queue()
             deferred = deque()
 
@@ -284,10 +289,16 @@ def run_devin(prompt, harness, project, simulator_workspace, notify, approve, st
                         return
                     yield line
 
-            return _turn(lines(), send, project, prompt, mode, credentials, events, confirm)
+            try:
+                answer = _turn(lines(), send, project, prompt, mode, credentials, events, confirm)
+            finally:
+                outgoing.put(None)  # ACP peers exit on EOF.
+            # Allow time for the peer to exit and for both stages of POSIX group cleanup.
+            status = process.wait(timeout=min(10, check()))
+            if status or diagnostics.tell():
+                raise RuntimeError(f"Devin exited with status {status}. Could not confirm process cleanup.")
+            return answer
     except subprocess.TimeoutExpired:
         raise TimeoutError("Devin timed out. No further commands were approved.") from None
     except (ValueError, KeyError, TypeError, AttributeError):
         raise RuntimeError("Unexpected Devin response. Check your CLI version.") from None
-    finally:
-        outgoing.put(None)

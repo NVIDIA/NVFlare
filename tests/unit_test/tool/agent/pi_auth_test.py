@@ -61,14 +61,20 @@ def test_pi_prefers_sandbox_login_without_requesting_or_sending_a_key(sandbox, t
     assert KEY not in subprocess_env() and SECRET not in redact(SECRET)
 
 
-@pytest.mark.parametrize("source", ["host_env", "host_pi", "other_sandbox", "prompt"])
+@pytest.mark.parametrize("source", ["host_env", "host_pi", "other_sandbox", "prompt", "broken_host", "host_oauth"])
 def test_session_key_is_private_and_bound_to_selected_sandbox(source, sandbox, tmp_path, monkeypatch, capsys):
     run = pi_auth.subprocess.run
     steps = [status(), sandbox]
     if source == "host_env":
         monkeypatch.setenv(KEY, SECRET)
-    elif source == "prompt":
-        steps.append(status())
+    elif source in ("prompt", "broken_host", "host_oauth"):
+        steps.append(
+            {
+                "prompt": status(),
+                "broken_host": Mock(returncode=1, stdout=b"invalid response"),
+                "host_oauth": status(True, authType="oauth", credentials="unsupported"),
+            }[source]
+        )
         monkeypatch.setattr(pi_auth.getpass, "getpass", Mock(return_value=SECRET))
     else:
         steps.append(status(True, credentials=SECRET, authType="api_key"))
@@ -136,7 +142,8 @@ def test_login_panel_queries_only_the_requested_source(sandbox, tmp_path, monkey
     run = pi_auth.subprocess.run
     run.side_effect = [boxes, boxes, status(True, credentials=SECRET, authType="api_key")]
     monkeypatch.setattr(pi_auth, "_set_session", Mock())
-    names, sign_in = pi_auth.pi_login_options("course", tmp_path.resolve())
+    workspace = {"source": tmp_path.resolve(), "host": str(tmp_path), "typed": tmp_path / ".." / tmp_path.name}
+    names, sign_in = pi_auth.pi_login_options("course", workspace[choice])
     assert names == ["other"] and run.call_count == 1
     assert run.call_args.args[0] == ["sbx", "ls", "--json"]
     if choice == "typed":

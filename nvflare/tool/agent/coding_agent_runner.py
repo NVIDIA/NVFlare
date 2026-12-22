@@ -108,16 +108,15 @@ def _stop(process):
 
 
 @contextmanager
-def managed_process(command, **kwargs):
+def managed_process(command, *, guard_stderr=None, **kwargs):
     """Own a CLI or job for one run. Stop remaining POSIX group members even on successful exit."""
     if os.name == "posix":
         # Start the guard first so a kernel restart during launch cannot orphan the command.
         guard = Path(__file__).resolve().with_name("_process_guard.py")
-        # Merge only the CLI's streams. A guard warning must not corrupt its final JSON line.
-        merge = kwargs.get("stderr") == subprocess.STDOUT
-        if merge:
-            kwargs["stderr"] = None
-        mode = "merge" if merge else "inherit"
+        # Apply redirection to the CLI alone. Keep guard diagnostics out of its protocol.
+        mode = {subprocess.STDOUT: "merge", subprocess.DEVNULL: "discard"}.get(kwargs.get("stderr"), "inherit")
+        if mode != "inherit":
+            kwargs["stderr"] = guard_stderr
         command = (sys.executable, "-I", "-S", str(guard), str(os.getpid()), mode, *command)
     process = subprocess.Popen(command, start_new_session=True, **kwargs)
     try:
@@ -253,6 +252,7 @@ def _run(command, project, prompt, env, credentials, harness, notify, export):
             raise RuntimeError(f"Could not read the {harness.name} response. Check the CLI export format.") from None
         publish(events)
     if process.returncode or diagnostic is not None:
+        diagnostic = diagnostic or incomplete
         notify("Stopped", diagnostic or "")
         reason = f"exited with status {process.returncode}" if process.returncode else "reported an error"
         hint = diagnostic or "Check sign-in and permissions."

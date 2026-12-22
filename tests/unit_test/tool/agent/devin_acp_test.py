@@ -15,6 +15,8 @@
 """Exercise Devin approvals without starting a CLI or making model requests."""
 
 import json
+import os
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -220,6 +222,42 @@ def test_incomplete_turn_never_returns_partial_text():
             Mock(),
             stop="max_tokens",
         )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX guard")
+@pytest.mark.parametrize("exit_status, warning", [(0, False), (1, False), (0, True)])
+def test_devin_checks_guard_after_answer(tmp_path, monkeypatch, exit_status, warning):
+    runner = devin_acp.runner
+    command = ("devin", "--permission-mode", "accept-edits")
+    monkeypatch.setattr(runner, "_prepare_run", Mock(return_value=(command, tmp_path, {}, {})))
+    monkeypatch.setattr(devin_acp, "_require_trust", Mock())
+    process = Mock()
+    popen = Mock(return_value=process)
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    replies = [*_start(), _message(id=4, result={"stopReason": "end_turn"})]
+    stream = Mock(return_value=iter(replies))
+    monkeypatch.setattr(runner, "_stream_lines", stream)
+
+    def wait(timeout):
+        outgoing = stream.call_args.args[1]
+        assert [json.loads(outgoing.get_nowait())["id"] for _ in range(3)] == [1, 2, 4]
+        assert outgoing.get_nowait() is None  # Send EOF before waiting for the peer to exit.
+        assert 0 < timeout <= runner._AGENT_TIMEOUT
+        diagnostics = popen.call_args.kwargs["stderr"]
+        assert diagnostics != subprocess.DEVNULL
+        if warning:
+            diagnostics.write(b"private guard diagnostic")
+        return exit_status
+
+    process.wait.side_effect = wait
+    args = ("Test", None, tmp_path, None, Mock(), Mock(), lambda: False)
+    if exit_status or warning:
+        with pytest.raises(RuntimeError, match="cleanup") as exc:
+            devin_acp.run_devin(*args)
+        assert "private" not in str(exc.value)
+    else:
+        assert devin_acp.run_devin(*args) == ""
+    process.wait.assert_called_once()
 
 
 def test_trust_requires_canonical_parent_not_just_prefix(tmp_path):

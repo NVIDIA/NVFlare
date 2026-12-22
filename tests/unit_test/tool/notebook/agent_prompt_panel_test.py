@@ -118,11 +118,13 @@ def test_reject_empty_harness_list(widgets, tmp_path):
         agent_panel("Write a query", tmp_path, harnesses=[])
 
 
-def test_devin_smart_requires_a_new_opt_in_after_each_attempt(widgets, tmp_path, monkeypatch):
+@pytest.mark.parametrize("custom_login", [False, True])
+def test_devin_smart_requires_a_new_opt_in_after_each_attempt(widgets, tmp_path, monkeypatch, custom_login):
     invoke = Mock(side_effect=[runner.AgentApprovalRequired("Needs approval"), "done"])
     monkeypatch.setattr(panel, "run_with_activity", invoke)
     results = []
-    agent_panel("Check version", tmp_path, harnesses=[panel.DEVIN], on_result=results.append)
+    harness = replace(panel.DEVIN, credential_provider=Mock()) if custom_login else panel.DEVIN
+    agent_panel("Check version", tmp_path, harnesses=[harness], on_result=results.append)
     row = widgets.VBox.call_args.args[0][1]
     smart = widgets.Checkbox.return_value
     assert widgets.Checkbox.call_args.kwargs["value"] is False
@@ -131,6 +133,7 @@ def test_devin_smart_requires_a_new_opt_in_after_each_attempt(widgets, tmp_path,
         (button,) = row.children
         button.on_click.call_args.args[0](button)
         chosen = invoke.call_args.kwargs["harness"]
+        assert chosen.credential_provider is harness.credential_provider
         command = chosen.command
         assert command[command.index("--permission-mode") + 1] == mode
         assert command[command.index("--model") + 1] == "kimi-k3-low"

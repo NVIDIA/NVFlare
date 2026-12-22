@@ -67,7 +67,7 @@ def main():
         stopping = True
 
     signal.signal(signal.SIGTERM, request_stop)
-    stderr = subprocess.STDOUT if sys.argv[2] == "merge" else None
+    stderr = {"merge": subprocess.STDOUT, "discard": subprocess.DEVNULL}.get(sys.argv[2])
     child = subprocess.Popen(sys.argv[3:], process_group=0, stderr=stderr)
     try:
         os.close(0)
