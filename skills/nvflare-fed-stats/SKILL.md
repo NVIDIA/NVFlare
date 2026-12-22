@@ -101,6 +101,10 @@ gap with one line of overlap at each end.
    For `stddev` or `var`, include and verify `count`, `sum`, and `mean` in `statistic_configs`.
    Stop before job generation if prerequisites are missing. Preserve `ddof` per `references/statistics-mapping.md`; never substitute sample for population statistics.
    Report unsupported selections and continue with the supported subset. Load `references/statistics-mapping.md` for requests beyond the standard set.
+   Start with `min_count=10`, `min_noise_level=0.1`, `max_noise_level=0.3` and `max_bins_percent=10`.
+   Apply only explicit user overrides that preserve or strengthen privacy. Report the effective values.
+   Before generation, fill omitted bounds from defaults and require `min_noise_level < max_noise_level`. Equal bounds give fixed noise.
+   For equal or reversed bounds, report both and stop. Ask once for a compatible range if interactive. Never choose a new bound.
 5. Disclose which local data the job will read and where files will be written.
    Default to code beside the data and put the simulator workspace, logs, and
    result JSON in a host runtime or temporary directory. Generate `client.py` by modality.
@@ -119,15 +123,13 @@ gap with one line of overlap at each end.
    Before writing or validating the runner, load only `SimEnv Execution` from `../nvflare-shared/references/conversion-common.md`.
    In `job.py`, pass `name`, `stats_output_path`, `statistic_configs` and `stats_generator` to `FedStatsRecipe(..., sites=sites, ...)`.
    `StatsJob` wires the client executor, privacy filters, aggregation and JSON writer.
-   Omit all four privacy arguments unless the user explicitly requests a change. Report the effective values. The defaults are
-   `min_count=10`, `min_noise_level=0.1`, `max_noise_level=0.3` and `max_bins_percent=10`.
-   For overrides, pass only changed settings using these exact names. Never weaken the filters or pass `min_noise` or `max_noise`.
+   Omit all four privacy arguments by default. Pass only requested changes using the names in step 4. Never pass `min_noise` or `max_noise`.
    Use one site list for the recipe and `SimEnv(clients=sites, ...)`. The recipe assigns the clients, so never use `SimEnv(num_clients=...)`.
    Let `SimEnv` derive threads or set `num_threads=len(sites)`.
    Before writing `job.py`, use declared histogram ranges when available. Otherwise use protected min/max
    for tabular data and the decoded-range rules in `references/image-statistics.md` for images.
-   Use `effective_count = count - failure_count` per site, dataset and feature. Images subtract unreadable files.
-   The tabular template uses non-null counts with zero failures. Verified row totals give a provisional cap only.
+   For each site, dataset and feature, use `effective_count = count - failure_count` and the effective `max_bins_percent`.
+   Image failures count unreadable files. Tabular counts are non-null with zero failures. Row totals give only a provisional cap.
    Cap bins at `round(effective_count * max_bins_percent / 100) - 1`.
    For default bins, start at 20 per feature and reduce to the smallest positive cap across sites and datasets
    meeting `min_count`. With the default cap, 60 effective values allow 5 bins. Let the filters withhold histograms
@@ -136,9 +138,8 @@ gap with one line of overlap at each end.
 7. Validate in a ladder per the `../nvflare-shared/references/validation-evidence.md` guidance.
    Compile, construct the recipe, run one simulation, then verify completeness and privacy withholding per
    `references/stats-job-validation.md`. Use ephemeral commands only.
-   Generate no validation scripts or helper files. Leave only `client.py`, `job.py` and user-requested
-   data preparation (seeded partitions for flat data). Numeric parity is the harness's responsibility.
-   Stop at the first failed rung and report the product error.
+   Leave only `client.py`, `job.py` and user-requested data preparation. Generate no validation scripts or helper files.
+   The harness checks numeric parity. Stop at the first failed rung and report the product error.
 8. Report the selection and mapping outcomes, changed files, validation
    status — stating numeric parity was NOT verified (harness-owned) —
    applied privacy parameters, and privacy-safe missing rates per `references/statistics-mapping.md`:
@@ -188,8 +189,7 @@ gap with one line of overlap at each end.
 
 ## User Input And Authorization
 
-- Run automatically without confirming selections or defaults; only missing
-  required input stops the run. Dependency installation is the exception.
+- Run automatically when required inputs are complete and compatible. Do not reconfirm defaults or valid selections.
 - Before installing, load `../nvflare-shared/references/dependency-install.md`; audit and preview the
   redacted plan, then confirm it unless unattended installation was explicitly
   requested. Host permission remains an additional gate. After installation,

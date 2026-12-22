@@ -147,9 +147,13 @@ weaken a filter, even to make min/max exact. Always report the applied values.
   `failure_count`) are removed. For example, count 7 can remain while mean is
   suppressed. The server excludes this withheld feature contribution from
   Global aggregates even though the site count remains visible.
-- `min_noise_level=0.1`, `max_noise_level=0.3` — the calibrated noise range
-  applied to min/max values (`AddNoiseToMinMax`), which reduces disclosure
-  risk when honoring a min/max request.
+- `min_noise_level=0.1`, `max_noise_level=0.3` — apply defaults to omitted bounds
+  and require `min_noise_level < max_noise_level` before generating the job.
+  With only `min_noise_level=0.2`, the maximum stays at 0.3. A minimum of 0.3
+  makes the adjustment deterministic even though `AddNoiseToMinMax` accepts
+  equal bounds. A minimum above 0.3 fails construction with that default.
+  In either case, report the conflict and stop. Ask once for a compatible
+  range when interactive. Never silently change the other bound.
 - `max_bins_percent=10` — caps histogram resolution relative to site count so
   sparse bins cannot single out records.
 

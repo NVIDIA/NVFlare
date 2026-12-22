@@ -28,10 +28,10 @@ passes the completeness checks and explains the omissions.
 3. **Recipe construction** — check the generated `statistic_configs` passed
    to `FedStatsRecipe`. If `stddev` or `var` is configured, verify that
    `count`, `sum`, and `mean` are all present. Report any missing keys and
-   stop validation before simulation. Then construct `FedStatsRecipe` with
-   the generated arguments without executing the job. The constructor
-   returning without error IS the pass signal; do not probe attributes of
-   the recipe object (it exposes no `name` and needs no inspection).
+   stop validation before simulation. Check the [effective noise bounds](statistics-mapping.md#privacy-filters-default-never-disabled)
+   before construction. The SDK accepts equal bounds, which give a fixed adjustment.
+   Once these checks pass, construct `FedStatsRecipe` without executing the job.
+   Successful construction completes this rung. Do not probe recipe attributes.
 4. **Site-ownership preflight** — before execution, verify that one
    nonempty canonical `sites` list is passed unchanged to both
    `FedStatsRecipe(sites=sites)` and `SimEnv(clients=sites)`.

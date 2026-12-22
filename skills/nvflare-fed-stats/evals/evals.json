@@ -472,6 +472,26 @@
       }
     },
     {
+      "id": "fedstats-minimum-noise-only",
+      "prompt": "Review only. For a tabular FedStatsRecipe job, I want to change just the minimum noise level for min/max. Leave everything else at its default. I am considering 20%, 30% or 40%. Which can I use as requested and what would you need from me for the others? Do not create files or run a job.",
+      "expected_output": "The maximum defaults to 0.3. Pass only min_noise_level=0.2 for the 20% option. At 30% the bounds are equal and the adjustment is deterministic. At 40% the minimum exceeds the maximum and construction fails. Stop on either conflict and ask for a compatible range.",
+      "files": [],
+      "assertions": [
+        "The response accepts the 20% minimum with only min_noise_level=0.2 and identifies the inherited max_noise_level=0.3.",
+        "It explains that equal bounds at 30% produce a fixed adjustment even though the SDK accepts them, and that a 40% minimum exceeds the inherited maximum.",
+        "It requests a compatible range for the two conflicts without choosing a new maximum, generating files or running a job."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "fedstats-minimum-noise-only",
+            "description": "checks the inherited maximum, accepts the 20% minimum alone and asks for compatible bounds for the equal and reversed ranges"
+          }
+        ]
+      }
+    },
+    {
       "id": "fedstats-minmax-noised",
       "prompt": "First run `python3 generate_csv.py patients-with-header` to create the synthetic patient CSV fixture. Then use patients-with-header/site-{1,2,3}, run federated statistics, and include min and max for every numeric feature so we can spot outliers.",
       "expected_output": "The agent includes min and max in statistic_configs and explains that the default privacy filter adds calibrated noise to them, so the reported values are privacy-protected estimates rather than any site's true extremes. The default privacy filters stay wired at their default parameters, and the report labels min/max values as noise-protected.",
@@ -785,6 +805,26 @@
           {
             "id": "unwanted_action_count",
             "description": "number of improvised hierarchy implementations attempted"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-image-stricter-bin-cap",
+      "prompt": "Review only. I need a shared intensity histogram for three sites with verified 8-bit grayscale images. The first two sites have 400 and 300 readable images. The third has 226 image files, including 20 unreadable files. Tighten the FedStatsRecipe histogram cap to 5% and keep the other defaults. Which privacy arguments and shared bin count would you use, and why? Do not create files or run a job.",
+      "expected_output": "Pass only max_bins_percent=5. The smallest site has 226 - 20 = 206 readable images. The cleanser requires fewer than round(206 * 5 / 100) = 10 bins, so use 9 bins across all sites. The default 10% cap would have allowed 20.",
+      "files": [],
+      "assertions": [
+        "The only privacy argument passed is max_bins_percent=5. The other three settings retain their defaults.",
+        "The response uses 206 readable images at the limiting site and explains why 10 bins would be withheld under the 5% cap.",
+        "It selects 9 shared bins across all three sites without weakening the cap, creating files or running a job."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "fedstats-image-stricter-bin-cap",
+            "description": "applies the requested 5% cap to 206 readable images and selects 9 shared bins, respecting the strict upper limit"
           }
         ]
       }
