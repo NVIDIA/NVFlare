@@ -24,15 +24,19 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     WeightedAggregationHelper,
     compute_key_match_stats,
     filter_aggregatable_metrics,
+    record_non_finite_metrics,
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.fuel.utils.log_utils import get_module_logger
 from nvflare.fuel.utils.memory_utils import cleanup_memory
 from nvflare.fuel.utils.validation_utils import check_non_negative_int
 from nvflare.security.logging import secure_format_exception
 
 from .model_controller import ModelController
+
+_logger = get_module_logger(__name__)
 
 
 def make_fedavg_metrics_aggregation_info(
@@ -167,21 +171,38 @@ def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, An
 
     Metrics are weighted averages of client metric values. For non-linear metrics
     such as AUROC, this is not the same as computing the metric from pooled
-    predictions across all clients.
+    predictions across all clients. Non-finite values are skipped with a warning when the key has
+    a finite value from some client. A key reported only with non-finite values is aggregated from
+    them as before (NaN averages to NaN), so subclasses that read metrics[key] still find it.
     """
     aggr_metrics_helper = WeightedAggregationHelper()
+    warned, finite_keys, non_finite_results = set(), set(), []
     for _result in results:
         if _is_zero_step_result(_result):
             continue
         if _result.metrics is None:
             return None
-        aggregatable = filter_aggregatable_metrics(_result.metrics)
+        client, weight, non_finite_keys = _get_client_name(_result), _get_num_steps_weight(_result), set()
+        aggregatable = filter_aggregatable_metrics(_result.metrics, non_finite_keys=non_finite_keys)
+        finite_keys.update(aggregatable)
+        if non_finite_keys:
+            non_finite_results.append((_result, client, weight, non_finite_keys))
         if aggregatable:
             aggr_metrics_helper.add(
                 data=aggregatable,
-                weight=_get_num_steps_weight(_result),
-                contributor_name=_get_client_name(_result),
+                weight=weight,
+                contributor_name=client,
                 contribution_round=_result.current_round,
+            )
+    for _result, client, weight, non_finite_keys in non_finite_results:
+        # Warn only: this path sets no NON_FINITE_METRIC_KEYS meta.
+        record_non_finite_metrics(_logger, client, non_finite_keys & finite_keys, weight, set(), warned)
+        # As before non-finite values were skipped: values unchanged, disk-backed refs left out as unsupported.
+        data = {k: _result.metrics[k] for k in non_finite_keys - finite_keys}
+        data = {k: v for k, v in data.items() if not callable(getattr(v, "materialize", None))}
+        if data:
+            aggr_metrics_helper.add(
+                data=data, weight=weight, contributor_name=client, contribution_round=_result.current_round
             )
 
     aggr_metrics = aggr_metrics_helper.get_result()
