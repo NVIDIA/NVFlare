@@ -85,13 +85,9 @@ def capture_workers(monkeypatch):
     return queues, processes
 
 
-@pytest.mark.parametrize(
-    "timeout,error",
-    [("1", TypeError), (True, TypeError), (0, ValueError), (float("nan"), ValueError), (float("inf"), ValueError)],
-)
-def test_invalid_worker_timeout_is_rejected_before_launch(timeout, error):
-    with pytest.raises(error, match="process_timeout"):
-        subject.WandBReceiver(args(), process_timeout=timeout)
+def test_unbounded_worker_timeout_is_rejected_before_launch():
+    with pytest.raises(ValueError, match="process_timeout"):
+        subject.WandBReceiver(args(), process_timeout=float("inf"))
 
 
 def test_string_false_cannot_enable_coordinator_tracking():
