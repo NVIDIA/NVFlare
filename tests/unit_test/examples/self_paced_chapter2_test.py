@@ -13,10 +13,13 @@
 # limitations under the License.
 
 import importlib.util
+import json
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+
+from nvflare.apis.fl_context import FLContextManager
 
 APPLICATIONS = (
     Path(__file__).resolve().parents[3]
@@ -67,7 +70,12 @@ def test_course_image_histogram_counts_each_rgb_and_grayscale_pixel_once():
     # Red has grayscale intensity 76. Counting channels would produce 12 samples for the RGB image.
     assert [b.sample_count for b in histogram.bins] == [0, 4, 0, 4]
     assert stats.failure_count("train", "intensity") == 0
-    for error in (OSError(), EOFError(), Image.DecompressionBombError()):
+    for error in (
+        OSError(),
+        EOFError(),
+        RuntimeError("LoadImage cannot find a suitable reader"),
+        Image.DecompressionBombError(),
+    ):
         stats.loader.side_effect = [images["gray"], error]
         histogram = stats.histogram("train", "intensity", 4, 0, 256)
         assert stats.count("train", "intensity") == 2
@@ -76,3 +84,44 @@ def test_course_image_histogram_counts_each_rgb_and_grayscale_pixel_once():
     stats.loader.side_effect = TypeError("loader bug")
     with pytest.raises(TypeError, match="loader bug"):
         stats.histogram("train", "intensity", 4, 0, 256)
+
+
+@pytest.mark.parametrize(
+    "unreadable,read_error",
+    [("corrupt.png", OSError), ("missing.png", OSError), ("unreadable.unknown", RuntimeError)],
+)
+def test_course_image_histogram_with_real_loader(tmp_path, unreadable, read_error):
+    pytest.importorskip("monai", reason="Real image-loader validation requires the image lesson's MONAI dependency")
+    from PIL import Image
+
+    Image.new("L", (2, 2), 200).save(tmp_path / "gray.png")
+    Image.new("RGB", (2, 2), (255, 0, 0)).save(tmp_path / "rgb.png")
+    if unreadable != "missing.png":
+        (tmp_path / unreadable).write_bytes(b"not an image")
+    manifest = [{"image": name} for name in ("gray.png", "rgb.png", unreadable)]
+    (tmp_path / "site-1.json").write_text(json.dumps({"data": manifest}))
+    context = FLContextManager(engine=None, identity_name="site-1", job_id="test").new_context()
+    stats = load_module(
+        "02.1_federated_statistics/federated_statistics_with_image_data/code/client.py"
+    ).ImageStatistics(str(tmp_path))
+    stats.initialize(context)
+
+    # Verify the real loader's error, including MONAI's reader-selection wrapper.
+    with pytest.raises(read_error):
+        stats.loader(str(tmp_path / unreadable))
+    for _ in range(2):
+        histogram = stats.histogram("train", "intensity", 4, 0, 256)
+        assert [b.sample_count for b in histogram.bins] == [0, 4, 0, 4]
+        assert stats.count("train", "intensity") == 3
+        assert stats.failure_count("train", "intensity") == 1
+
+    records = stats.data_list["train"]
+    stats.data_list["train"] = records[-1:]
+    histogram = stats.histogram("train", "intensity", 4, 0, 256)
+    assert [b.sample_count for b in histogram.bins] == [0, 0, 0, 0]
+    assert stats.failure_count("train", "intensity") == 1
+
+    stats.data_list["train"] = records[:2]
+    histogram = stats.histogram("train", "intensity", 4, 0, 256)
+    assert [b.sample_count for b in histogram.bins] == [0, 4, 0, 4]
+    assert stats.failure_count("train", "intensity") == 0
