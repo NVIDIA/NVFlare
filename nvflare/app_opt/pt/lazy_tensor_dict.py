@@ -208,17 +208,22 @@ class _LazyRef:
         self._model_id = model_id
         self._open_path = open_path
         self.verified_fingerprint = verified_fingerprint
+        # Keep the received file identity across reads without pinning a reader.
+        self._file_identity = os.stat(file_path) if self._has_scoped_storage else None
+
+    def _check_file_identity(self, path):
+        if self._file_identity is not None and not os.path.samestat(os.stat(path), self._file_identity):
+            raise RuntimeError("disk-backed model was replaced before tensor read")
 
     @contextmanager
     def open(self, file_path=None, *, backend="mmap"):
         """Open the backing file or a pinned hard link, rejecting a replaced model."""
         path = self.file_path if file_path is None else file_path
         with self._open_path(path) as opened_path:
-            identity = os.stat(opened_path) if self._has_scoped_storage else None
+            self._check_file_identity(opened_path)
             with safe_open(opened_path, framework="pt", backend=backend) as f:
-                if (f.metadata() or {}).get(_MODEL_ID) != self._model_id or (
-                    identity is not None and not os.path.samestat(os.stat(opened_path), identity)
-                ):
+                self._check_file_identity(opened_path)
+                if (f.metadata() or {}).get(_MODEL_ID) != self._model_id:
                     raise RuntimeError("disk-backed model was replaced before tensor read")
                 if self.verified_fingerprint is not None and set(f.keys()) != {self.key}:
                     raise ValueError("verified task tensor has unexpected keys")

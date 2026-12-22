@@ -444,3 +444,19 @@ def test_scoped_reply_rejects_replacement_during_open(scoped_reply_source, monke
     finally:
         source.release()
     assert not path.exists()
+
+
+def test_scoped_reply_rejects_file_replaced_between_forwarded_reads(scoped_reply_source, tmp_path):
+    source, (path,) = scoped_reply_source(1)
+    replacement = tmp_path / "replacement.safetensors"
+    save_file({"weight_0": torch.tensor(77)}, replacement)
+    try:
+        rc, items, _ = source.produce({}, "receiver")
+        assert rc == ProduceRC.OK
+        assert load_tensors(items[0])["weight_0"].item() == 0
+        os.replace(replacement, path)
+        with pytest.raises(RuntimeError, match="model was replaced"):
+            source.produce({}, "receiver")
+    finally:
+        source.release()
+    assert not path.exists()
