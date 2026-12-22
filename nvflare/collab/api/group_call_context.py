@@ -17,7 +17,7 @@ import threading
 from weakref import WeakMethod
 
 from nvflare.collab.api.call_utils import check_context_support
-from nvflare.collab.api.exceptions import CollabCallError, RunAborted
+from nvflare.collab.api.exceptions import CollabCallError, RunAborted, _detached_call_cause
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.security.logging import secure_log_traceback
 
@@ -28,6 +28,7 @@ from .context import Context, get_call_context, set_call_context
 
 _SHORT_WAIT = 1.0
 _FAILURE_MARKER = object()
+_RESPONSE_ABORT_REASON = "run is aborted while waiting for remote responses"
 
 
 def _get_site_name(target_name: str):
@@ -51,7 +52,9 @@ class FrozenResultQueue:
 
 
 class ResultQueue:
-    def __init__(self, limit: int, retain_history=True, wait_for_nested_result: WeakMethod | None = None):
+    def __init__(
+        self, limit: int, retain_history=True, wait_for_nested_result: WeakMethod | None = None, *, abort_signal=None
+    ):
         if limit <= 0:
             raise ValueError(f"bad queue limit {limit}: must be > 0")
 
@@ -67,6 +70,8 @@ class ResultQueue:
         self._items = [] if retain_history else None
         self._frozen_results = None
         self._wait_for_nested_result = wait_for_nested_result
+        self._abort_signal = abort_signal
+        self._aborted = False
 
     def append(self, item, is_whole=True):
         """Append an item to the result queue.
@@ -78,6 +83,8 @@ class ResultQueue:
         Returns: whether the queue has received all whole items.
         """
         with self.update_lock:
+            if self._aborted:
+                return False
             if self.num_whole_items_received < self.limit:
                 self.q.put_nowait(item)
                 if self._items is not None:
@@ -97,6 +104,8 @@ class ResultQueue:
     def append_failure(self, site_name: str, error: CollabCallError):
         """Record a terminal failure without yielding it as a successful result."""
         with self.update_lock:
+            if self._aborted:
+                return False
             if self.num_whole_items_received >= self.limit:
                 raise RuntimeError(f"queue is full: {self.limit} whole items are already appended")
             self.failures[site_name] = error
@@ -109,35 +118,65 @@ class ResultQueue:
     def __iter__(self):
         return self
 
+    def _discard_on_abort(self):
+        # Drop queued references outside the lock. A result can own user objects
+        # whose finalizers run when it is discarded.
+        discarded = []
+        with self.update_lock:
+            if self._aborted:
+                return
+            self._aborted = True
+            if self._items is not None:
+                discarded.extend(self._items)
+                self._items.clear()
+            while True:
+                try:
+                    discarded.append(self.q.get_nowait())
+                except queue.Empty:
+                    break
+
+    def _observe_abort(self):
+        if self._aborted or (self._abort_signal and self._abort_signal.triggered):
+            self._discard_on_abort()
+            return True
+        return False
+
     def __next__(self):
         while True:
+            if self._observe_abort():
+                raise RunAborted(_RESPONSE_ABORT_REASON)
             # Check the queue and completion count atomically with append().
             with self.update_lock:
+                all_received = self.num_whole_items_received >= self.limit
                 try:
                     item = self.q.get_nowait()
                 except queue.Empty:
                     item = None
-                    all_received = self.num_whole_items_received >= self.limit
 
+            if item is None and not all_received:
+                # Poll the local signal while waiting for a transport outcome.
+                wait_for_nested_result = self._wait_for_nested_result() if self._wait_for_nested_result else None
+                if wait_for_nested_result and wait_for_nested_result():
+                    continue
+                try:
+                    item = self.q.get(timeout=_SHORT_WAIT if self._abort_signal else None)
+                except queue.Empty:
+                    continue
+
+            if self._observe_abort():
+                # The exception's traceback must not keep the dequeued reply alive.
+                del item
+                raise RunAborted(_RESPONSE_ABORT_REASON)
             if item is _FAILURE_MARKER:
                 continue
-            if item is not None:
-                return item
-            if all_received:
-                raise StopIteration()
-
-            # More outcomes are expected. Do not hold update_lock while
-            # waiting, because append() needs it to enqueue the next item.
-            wait_for_nested_result = self._wait_for_nested_result() if self._wait_for_nested_result else None
-            if wait_for_nested_result and wait_for_nested_result():
-                continue
-            item = self.q.get(block=True)
-            if item is _FAILURE_MARKER:
-                continue
+            if item is None:
+                raise StopIteration
             return item
 
     def freeze(self):
         """Freeze a completed queue into a re-iterable snapshot."""
+        if self._observe_abort():
+            raise RunAborted(_RESPONSE_ABORT_REASON)
         with self.update_lock:
             if self.num_whole_items_received < self.limit:
                 raise RuntimeError("cannot freeze result queue before all outcomes are received")
@@ -174,6 +213,7 @@ class ResultWaiter(threading.Event):
             len(self._expected_sites),
             retain_history=retain_history,
             wait_for_nested_result=WeakMethod(self._wait_for_next_result),
+            abort_signal=abort_signal,
         )
         self.standing_call_count = 0
         self.call_count_decreased = threading.Condition(threading.Lock())
@@ -215,14 +255,19 @@ class ResultWaiter(threading.Event):
             return self.callback_delivery.run_waited(self)
         return False
 
+    def _check_abort(self, abort_signal, reason):
+        if abort_signal and abort_signal.triggered:
+            self.results._discard_on_abort()
+            raise RunAborted(reason)
+
     def _wait_with_delivery(self, ready, abort_signal, abort_reason):
         # Clear the wakeup before checking readiness so a racing reply cannot
         # lose a wakeup. Executing a dependency can publish another outcome.
         while True:
             self._delivery_progress.clear()
-            if abort_signal and abort_signal.triggered:
-                raise RunAborted(abort_reason)
+            self._check_abort(abort_signal, abort_reason)
             if ready():
+                self._check_abort(abort_signal, abort_reason)
                 return
             if not self._run_waited_delivery():
                 self._delivery_progress.wait(_SHORT_WAIT)
@@ -233,7 +278,7 @@ class ResultWaiter(threading.Event):
         self._wait_with_delivery(
             lambda: self.is_set() or not self.results.q.empty(),
             self._abort_signal,
-            "run is aborted while waiting for remote responses",
+            _RESPONSE_ABORT_REASON,
         )
         return True
 
@@ -257,27 +302,23 @@ class ResultWaiter(threading.Event):
             self._wait_with_delivery(lambda: self._has_send_slot(limit), abort_signal, abort_reason)
             return
         while True:
+            self._check_abort(abort_signal, abort_reason)
             with self.call_count_decreased:
-                if abort_signal and abort_signal.triggered:
-                    raise RunAborted(abort_reason)
-
                 if self.standing_call_count < limit:
-                    return
-                else:
-                    self.call_count_decreased.wait(_SHORT_WAIT)
+                    break
+                self.call_count_decreased.wait(_SHORT_WAIT)
+        self._check_abort(abort_signal, abort_reason)
 
     def wait_for_responses(self, abort_signal):
-        abort_reason = "run is aborted while waiting for remote responses"
         if self._can_deliver_while_waiting():
-            self._wait_with_delivery(self.is_set, abort_signal, abort_reason)
+            self._wait_with_delivery(self.is_set, abort_signal, _RESPONSE_ABORT_REASON)
             return
         while True:
-            if abort_signal and abort_signal.triggered:
-                raise RunAborted(abort_reason)
-
-            done = self.wait(_SHORT_WAIT)
-            if done:
-                break
+            self._check_abort(abort_signal, _RESPONSE_ABORT_REASON)
+            if self.wait(_SHORT_WAIT):
+                # Cancellation can race the response that wakes the waiter.
+                self._check_abort(abort_signal, _RESPONSE_ABORT_REASON)
+                return
 
     def set_result(self, target_name: str, result):
         return self._set_outcome(target_name, result=result)
@@ -286,6 +327,12 @@ class ResultWaiter(threading.Event):
         return self._set_outcome(target_name, error=error)
 
     def _set_outcome(self, target_name: str, result=None, error: CollabCallError = None):
+        if self._abort_signal and self._abort_signal.triggered:
+            self.results._discard_on_abort()
+            self.set()
+            self.notify_delivery()
+            return False
+
         site_name = _get_site_name(target_name)
         with self._result_lock:
             if site_name not in self._expected_sites:
@@ -295,7 +342,7 @@ class ResultWaiter(threading.Event):
                 self.logger.warning(f"ignored duplicate result from site '{site_name}'")
                 return False
 
-            if error:
+            if error is not None:
                 all_received = self.results.append_failure(site_name, error)
             else:
                 all_received = self.results.append((site_name, result))
@@ -399,43 +446,47 @@ class GroupCallContext:
         Returns: None
 
         """
-        failure = None
+        if isinstance(result, Exception):
+            self.set_exception(result)
+            return
+
         try:
-            ctx = copy.copy(self.context)
+            if self.process_cb:
+                ctx = copy.copy(self.context)
 
-            # swap caller/callee
-            original_caller = ctx.caller
-            # The callback observes the remote logical site as its caller.
-            # Keep self.target_name fully qualified for routing and diagnostics,
-            # but do not expose the target object suffix as caller identity.
-            ctx.caller = _get_site_name(self.target_name)
-            ctx.callee = original_caller
+                # swap caller/callee
+                original_caller = ctx.caller
+                # The callback observes the remote logical site as its caller.
+                # Keep self.target_name fully qualified for routing and diagnostics,
+                # but do not expose the target object suffix as caller identity.
+                ctx.caller = _get_site_name(self.target_name)
+                ctx.callee = original_caller
 
-            if not isinstance(result, Exception):
                 previous_ctx = get_call_context()
                 set_call_context(ctx)
                 try:
-                    if self.process_cb:
-                        if ctx.is_aborted():
-                            raise RunAborted("run was aborted before callback delivery")
-                        callback_kwargs = copy.copy(self.cb_kwargs)
-                        callback_kwargs[CollabMethodArgName.CONTEXT] = ctx
-                        check_context_support(self.process_cb, callback_kwargs)
-                        result = self.process_cb(self, result, **callback_kwargs)
+                    if ctx.is_aborted():
+                        raise RunAborted("run was aborted before callback delivery")
+                    callback_kwargs = copy.copy(self.cb_kwargs)
+                    callback_kwargs[CollabMethodArgName.CONTEXT] = ctx
+                    check_context_support(self.process_cb, callback_kwargs)
+                    result = self.process_cb(self, result, **callback_kwargs)
                 finally:
                     set_call_context(previous_ctx)
-        except Exception as ex:
-            secure_log_traceback(self.logger)
-            # Avoid storing the caught exception in a local referenced by its
-            # traceback. That cycle would hold the callback's reply until GC.
-            failure = self._make_call_error(ex)
-        finally:
-            if failure is not None:
-                self.waiter.set_failure(self.target_name, failure)
-            elif isinstance(result, Exception):
-                self.set_exception(result)
-            else:
-                self.waiter.set_result(self.target_name, result)
+        except BaseException as ex:
+            self.waiter.set_failure(self.target_name, self._make_call_error(ex, detach_cause=True))
+            try:
+                secure_log_traceback(self.logger)
+            except Exception:
+                self.logger.error("Collab response callback failed with %s", type(ex).__name__)
+            if not isinstance(ex, Exception):
+                raise
+            return
+
+        if isinstance(result, Exception):
+            self.waiter.set_failure(self.target_name, self._make_call_error(result, detach_cause=True))
+        else:
+            self.waiter.set_result(self.target_name, result)
 
     def set_exception(self, ex):
         """This is called by the backend to set the exception received from the remote app.
@@ -449,15 +500,17 @@ class GroupCallContext:
         """
         self.waiter.set_failure(self.target_name, self._make_call_error(ex))
 
-    def _make_call_error(self, ex) -> CollabCallError:
-        error = ex if isinstance(ex, CollabCallError) else CollabCallError(self.target_name, self.func_name, ex)
-        if self.call_opt.enable_tensor_disk_offload:
-            # Keeping the exception object can pin a callback or decode frame
-            # and its reply. Preserve the failure details without owning those frames.
+    def _make_call_error(self, ex, *, detach_cause=False) -> CollabCallError:
+        # A callback or offloaded decode can leave the reply in its traceback.
+        detach_cause = detach_cause or self.call_opt.enable_tensor_disk_offload
+        if isinstance(ex, CollabCallError):
+            if not detach_cause:
+                return ex
             return CollabCallError(
-                error.target_name, error.func_name, str(error.cause), error.cause_type, error.remote_traceback
+                ex.target_name, ex.func_name, _detached_call_cause(ex.cause), ex.cause_type, ex.remote_traceback
             )
-        return error
+        cause = _detached_call_cause(ex) if detach_cause else ex
+        return CollabCallError(self.target_name, self.func_name, cause, type(ex).__name__)
 
     def add_partial_result(self, partial_result):
         self.waiter.add_partial_result(self.target_name, partial_result)

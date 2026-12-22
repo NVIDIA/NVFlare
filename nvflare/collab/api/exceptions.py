@@ -13,6 +13,38 @@
 # limitations under the License.
 
 
+from concurrent.futures import CancelledError
+
+# These constructors accept a standalone message and cannot retain user objects.
+_LOCAL_CAUSE_TYPES = (
+    AssertionError,
+    CancelledError,
+    ConnectionError,
+    FileNotFoundError,
+    OSError,
+    PermissionError,
+    RuntimeError,
+    TimeoutError,
+    TypeError,
+    ValueError,
+)
+
+
+def _cause_message(cause):
+    try:
+        return str(cause)
+    except Exception:
+        return "<message unavailable>"
+
+
+def _detached_call_cause(cause):
+    message = _cause_message(cause)
+    cause_class = type(cause)
+    if any(cause_class is candidate for candidate in _LOCAL_CAUSE_TYPES):
+        return cause_class(message)
+    return message
+
+
 class RunAborted(Exception):
     """Raised when a Collab run is aborted."""
 
@@ -42,4 +74,4 @@ class CollabCallError(Exception):
         self.cause = cause
         self.cause_type = cause_type or type(cause).__name__
         self.remote_traceback = remote_traceback
-        super().__init__(f"call to {self.target_name}.{func_name} failed: {cause}")
+        super().__init__(f"call to {self.target_name}.{func_name} failed: {_cause_message(cause)}")

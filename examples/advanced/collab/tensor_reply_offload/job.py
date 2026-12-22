@@ -17,7 +17,7 @@ import argparse
 import gc
 import json
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, sleep
 
 import psutil
 import torch
@@ -49,6 +49,28 @@ def check_pulled_tensor(ref, expected):
     return path
 
 
+def wait_for_scratch_removal(paths, timeout=5.0):
+    """Measure files still present after the delivery workers release their replies."""
+    gc.collect()
+    deadline = perf_counter() + timeout
+    while True:
+        remaining = {}
+        for path in paths:
+            try:
+                remaining[path] = path.stat().st_size
+            except FileNotFoundError:
+                continue
+        seconds_left = deadline - perf_counter()
+        if not remaining or seconds_left <= 0:
+            return remaining
+        sleep(min(0.02, seconds_left))
+
+
+def require_scratch_removed(remaining):
+    if remaining:
+        raise RuntimeError(f"{collab.site_name} retained {sum(remaining.values())} scratch bytes in {list(remaining)}")
+
+
 class Checkpoint:
     @collab.publish
     def pull(self):
@@ -64,8 +86,7 @@ class Checkpoint:
         peer = collab.other_clients[0](target="checkpoint", enable_tensor_disk_offload=True).pull()
         paths = [check_pulled_tensor(server, 42), check_pulled_tensor(peer, 3)]
         del server, peer
-        gc.collect()
-        assert all(not path.exists() for path in paths)
+        require_scratch_removed(wait_for_scratch_removal(paths))
         return "client-to-server and client-to-client pull files removed"
 
 
@@ -113,8 +134,7 @@ class Coordinator:
         aggregate_seconds = perf_counter() - started
         aggregated = process.memory_info().rss
         del replies
-        gc.collect()
-        assert all(not path.exists() for path in paths)
+        remaining = wait_for_scratch_removal(paths)
         print(
             json.dumps(
                 {
@@ -123,7 +143,7 @@ class Coordinator:
                     "tensor_payload_bytes": payload_bytes,
                     "scratch_files": len(paths),
                     "scratch_bytes": scratch_bytes,
-                    "scratch_bytes_after_drop": 0,
+                    "scratch_bytes_after_drop": sum(remaining.values()),
                     "receiver_rss_bytes": {
                         "before": before,
                         "received": received,
@@ -136,6 +156,7 @@ class Coordinator:
             ),
             flush=True,
         )
+        require_scratch_removed(remaining)
         torch.testing.assert_close(averaged["weight"], torch.full_like(weights["weight"], 15.0))
         torch.testing.assert_close(control["weight"], torch.full_like(weights["weight"], -2.0))
         return averaged["weight"], control["weight"]
@@ -161,8 +182,7 @@ class Coordinator:
             relay = selected[0](target="checkpoint", enable_tensor_disk_offload=True).relay_server_checkpoint()
             path = check_pulled_tensor(relay, 42)
             del relay
-            gc.collect()
-            assert not path.exists()
+            require_scratch_removed(wait_for_scratch_removal([path]))
             print("Forwarded file-backed reply arrived and its backing file was removed", flush=True)
 
 

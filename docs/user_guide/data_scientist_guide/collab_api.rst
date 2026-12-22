@@ -263,7 +263,14 @@ not raise for a per-site call failure: it returns the successful results and
 records each failure in the result collection's ``failures`` dict (site name
 to ``CollabCallError``). Callers must inspect ``failures`` and enforce their
 required successful-response quorum before aggregating; ``aggregate`` above
-shows the minimum quorum guard.
+shows the minimum quorum guard. A local job abort raises ``RunAborted`` while
+waiting for a reply, including optional direct calls and live group results.
+
+Offloaded reply failures and response callback failures preserve common
+local cause types such as ``TimeoutError`` in a fresh exception with the
+original message. Custom local errors preserve their message and
+``cause_type``. Remote errors retain the reported type and traceback text.
+
 For a nonblocking group call, outcomes continue to populate the live stream
 and its ``failures`` dict in the background. Iterate the stream to exhaustion
 before inspecting the complete failure set or making a final aggregation

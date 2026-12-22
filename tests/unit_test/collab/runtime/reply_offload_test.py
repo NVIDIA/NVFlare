@@ -11,10 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import importlib
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from time import sleep as real_sleep
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,8 +31,8 @@ from nvflare.app_opt.pt.tensor_downloader import TensorDownloadable
 from nvflare.collab.api.app import ClientApp
 from nvflare.collab.api.call_opt import CallOption
 from nvflare.collab.api.constants import FL_CONTEXT_PROP
-from nvflare.collab.api.exceptions import CollabCallError
-from nvflare.collab.api.group_call_context import ResultQueue
+from nvflare.collab.api.exceptions import CollabCallError, RunAborted
+from nvflare.collab.api.group_call_context import ResultQueue, ResultWaiter
 from nvflare.collab.api.proxy import Proxy
 from nvflare.collab.api.proxy_list import ProxyList
 from nvflare.collab.runtime.cell_dispatcher import CellDispatcher
@@ -44,7 +46,7 @@ from nvflare.fuel.f3.streaming.stream_const import StreamHeaderKey
 from nvflare.fuel.utils import fobs
 from nvflare.fuel.utils.memory_utils import cleanup_memory
 from nvflare.fuel.utils.waiter_utils import WaiterRC
-from tests.timing_utils import WAIT_TIMEOUT
+from tests.timing_utils import WAIT_TIMEOUT, ThreadGroup, wait_for
 
 
 def training_reply(weight):
@@ -283,7 +285,12 @@ def test_callback_error_or_cancel_preserves_only_live_readers(runtime, tmp_path,
             results = train(ProxyList([proxy("site-2")])(enable_tensor_disk_offload=True, process_resp_cb=callback))
     cell.outbound.shutdown(wait=True)
     assert list(results) == []
-    assert results.failures["site-2"].cause_type == ("CancelledError" if close_delivery else "RuntimeError")
+    error = results.failures["site-2"]
+    assert error.cause_type == ("CancelledError" if close_delivery else "RuntimeError")
+    if not close_delivery:
+        assert isinstance(error.cause, RuntimeError)
+        assert error.cause.__traceback__ is None
+        assert error.cause.__context__ is None
     if close_delivery:
         assert not paths
     if retain:
@@ -325,6 +332,8 @@ def test_timeout_and_late_reply_do_not_touch_next_receipt(runtime, monkeypatch, 
         with pytest.raises(CollabCallError) as error:
             train(site(enable_tensor_disk_offload=True))
         assert error.value.cause_type == "TimeoutError"
+        assert isinstance(error.value.cause, TimeoutError)
+        assert error.value.cause.__traceback__ is None
         assert not cell.requests_dict
         assert not list(tmp_path.iterdir())
         late = cell.last_reply
@@ -337,22 +346,29 @@ def test_timeout_and_late_reply_do_not_touch_next_receipt(runtime, monkeypatch, 
     assert not list(tmp_path.iterdir())
 
 
-def test_remote_failure_is_reported_without_reply_validation(runtime, tmp_path):
+@pytest.mark.parametrize("cause_type", ["ValueError", "RunAborted"])
+def test_remote_failure_is_reported_without_reply_validation(runtime, tmp_path, cause_type):
     app, cell, proxy = runtime
     cell.reply = lambda request: new_cell_message(
         {MessageHeaderKey.RETURN_CODE: ReturnCode.PROCESS_EXCEPTION},
         {
             CallReplyKey.ERROR: "training failed",
-            CallReplyKey.ERROR_TYPE: "ValueError",
+            CallReplyKey.ERROR_TYPE: cause_type,
             CallReplyKey.ERROR_TRACEBACK: "remote traceback",
         },
     )
     with app.new_context("site-1", "site-2"):
-        calls = train(ProxyList([proxy("site-2")])(enable_tensor_disk_offload=True))
+        remote = proxy("site-2")
+        calls = train(ProxyList([remote])(enable_tensor_disk_offload=True))
+        with pytest.raises(CollabCallError) as direct:
+            train(remote(enable_tensor_disk_offload=True))
+        assert direct.value.cause_type == cause_type
+        assert train(remote(optional=True, enable_tensor_disk_offload=True)) is None
+    assert not app._abort_signal.triggered
     error = calls.failures["site-2"]
     assert (error.cause, error.cause_type, error.remote_traceback) == (
         "training failed",
-        "ValueError",
+        cause_type,
         "remote traceback",
     )
     assert not list(tmp_path.iterdir())
@@ -432,3 +448,201 @@ def test_unsupported_reply_encoding_or_layout_is_a_site_failure(runtime, tmp_pat
     assert expected in str(replies.failures["site-2"])
     callback.assert_not_called()
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("kind", ["required", "optional", "blocking_group"])
+@pytest.mark.parametrize("offload", [True, False])
+def test_local_abort_wins_over_a_ready_reply(runtime, monkeypatch, tmp_path, kind, offload):
+    app, cell, proxy = runtime
+    waiting = Event()
+    original_wait = ResultWaiter.wait
+    original_send = cell.send_request
+
+    def wait(waiter, timeout):
+        waiting.set()
+        return original_wait(waiter, WAIT_TIMEOUT)
+
+    def send_request(**kwargs):
+        reply = original_send(**kwargs)
+        assert waiting.wait(WAIT_TIMEOUT), "caller never entered the response wait"
+        app._abort_signal.trigger("cancelled after reply decode")
+        return reply
+
+    monkeypatch.setattr(ResultWaiter, "wait", wait)
+    monkeypatch.setattr(cell, "send_request", send_request)
+    remote = proxy("site-2")
+    with app.new_context("site-1", "site-2"), pytest.raises(RunAborted):
+        if kind == "blocking_group":
+            train(ProxyList([remote])(enable_tensor_disk_offload=offload))
+        else:
+            train(remote(enable_tensor_disk_offload=offload, optional=kind == "optional"))
+    assert waiting.is_set()
+    cell.outbound.shutdown(wait=True)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("during_dequeue", [False, True])
+def test_live_stream_abort_discards_a_buffered_reply(runtime, monkeypatch, tmp_path, during_dequeue):
+    app, cell, proxy = runtime
+    with app.new_context("site-1", "site-2"):
+        replies = train(ProxyList([proxy("site-2")])(enable_tensor_disk_offload=True, blocking=False))
+        wait_for(lambda: not replies.q.empty(), message="reply was never buffered")
+        files = list(tmp_path.rglob("*.safetensors"))
+        assert files
+        if during_dequeue:
+            get = replies.q.get
+
+            def take_and_cancel(*args, **kwargs):
+                item = get(*args, **kwargs)
+                app._abort_signal.trigger("cancelled during dequeue")
+                return item
+
+            monkeypatch.setattr(replies.q, "get", take_and_cancel)
+        else:
+            app._abort_signal.trigger("cancelled before iterating")
+        with pytest.raises(RunAborted) as abort:
+            next(replies)
+    assert abort.value.__traceback__ is not None
+    cell.outbound.shutdown(wait=True)
+    assert replies.q.empty()
+    assert not replies.failures
+    assert all(not path.exists() for path in files)
+
+
+def test_live_stream_observes_abort_while_waiting_for_a_reply(runtime, monkeypatch, tmp_path):
+    app, cell, proxy = runtime
+    send = cell.send_request
+    received = Event()
+    release = Event()
+    waiting = Event()
+    finished = Event()
+
+    def hold_reply(**kwargs):
+        reply = send(**kwargs)
+        received.set()
+        release.wait()
+        return reply
+
+    monkeypatch.setattr(cell, "send_request", hold_reply)
+    with app.new_context("site-1", "site-2"), ThreadGroup(release) as threads:
+        replies = train(ProxyList([proxy("site-2")])(enable_tensor_disk_offload=True, blocking=False))
+        get = replies.q.get
+
+        def observe_wait(block=True, timeout=None):
+            if block:
+                waiting.set()
+            return get(block, timeout)
+
+        monkeypatch.setattr(replies.q, "get", observe_wait)
+
+        def read():
+            try:
+                with pytest.raises(RunAborted):
+                    next(replies)
+            finally:
+                finished.set()
+
+        threads.start(read)
+        assert received.wait(WAIT_TIMEOUT)
+        assert waiting.wait(WAIT_TIMEOUT)
+        app._abort_signal.trigger("cancelled during live consumption")
+        assert finished.wait(WAIT_TIMEOUT / 2), "iterator waited for the transport after local cancellation"
+    cell.outbound.shutdown(wait=True)
+    assert replies.q.empty()
+    assert not replies.failures
+    assert not list(tmp_path.iterdir())
+
+
+class _UnprintableCallbackError(ValueError):
+    def __str__(self):
+        raise RuntimeError("broken error formatting")
+
+
+@pytest.mark.parametrize("offload", [False, True])
+def test_unprintable_callback_error_has_one_failure_and_no_success(runtime, offload, tmp_path):
+    app, cell, proxy = runtime
+    paths = []
+
+    def callback(gcc, reply):
+        tensor = reply["weights"]["weight"]
+        if offload:
+            paths.append(Path(tensor.file_path))
+            assert paths[-1].is_file()
+        raise _UnprintableCallbackError()
+
+    with ThreadPoolExecutor(max_workers=1) as delivery:
+        app._delivery_executor = delivery
+        with app.new_context("site-1", "site-2"):
+            replies = train(ProxyList([proxy("site-2")])(enable_tensor_disk_offload=offload, process_resp_cb=callback))
+    cell.outbound.shutdown(wait=True)
+    assert list(replies) == []
+    assert list(replies.failures) == ["site-2"]
+    error = replies.failures["site-2"]
+    assert error.cause_type == "_UnprintableCallbackError"
+    assert "message unavailable" in str(error)
+    if offload:
+        assert paths and not paths[0].exists()
+    assert not list(tmp_path.iterdir())
+
+
+def test_example_waits_for_the_reply_delivery_worker(runtime, monkeypatch, tmp_path, capsys):
+    app, cell, proxy = runtime
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "examples" / "advanced"))
+    example = importlib.import_module("collab.tensor_reply_offload.job")
+    monkeypatch.setattr(cell, "get_fqcn", lambda: "server.job")
+    targets = ProxyList([proxy(site) for site in example.SITES])
+    monkeypatch.setattr(example, "collab", SimpleNamespace(clients=targets, site_name="server"))
+
+    def train_example(request):
+        site = request.payload[ObjectCallKey.TARGET_NAME]
+        weights = request.payload[ObjectCallKey.KWARGS]["weights"]["weight"]
+        steps = example.SITES[site]["steps"]
+        return new_cell_message(
+            {},
+            {
+                CallReplyKey.RESULT: {
+                    "weights": {"weight": weights + 2 * steps},
+                    "control_delta": {"weight": torch.full_like(weights, -steps)},
+                    "num_steps": steps,
+                }
+            },
+        )
+
+    cell.reply = train_example
+    notified = Event()
+    release = Event()
+    poll = Event()
+    progress = Event()
+    original_notify = ResultWaiter.notify_delivery
+
+    def hold_delivery(waiter):
+        if waiter.is_set() and not notified.is_set():
+            notified.set()
+            release.wait()
+        original_notify(waiter)
+
+    def observe_poll(seconds):
+        poll.set()
+        progress.set()
+        assert release.wait(WAIT_TIMEOUT)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(ResultWaiter, "notify_delivery", hold_delivery)
+    monkeypatch.setattr(example, "sleep", observe_poll, raising=False)
+
+    def collect():
+        try:
+            with app.new_context("site-1", "site-2"):
+                example.Coordinator("offload", 2).collect({"weight": torch.full((2,), 10.0)}, offload=True)
+        finally:
+            progress.set()
+
+    with ThreadGroup(release) as threads:
+        threads.start(collect)
+        assert notified.wait(WAIT_TIMEOUT)
+        assert progress.wait(WAIT_TIMEOUT)
+        assert poll.is_set(), "example exited before waiting for delivery ownership"
+        assert list(tmp_path.rglob("*.safetensors"))
+    cell.outbound.shutdown(wait=True)
+    assert not list(tmp_path.iterdir())
+    assert '"scratch_bytes_after_drop": 0' in capsys.readouterr().out
