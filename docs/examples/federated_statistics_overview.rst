@@ -165,6 +165,12 @@ zero at the default four decimal places. Coarser rounding can remove the offset.
 A nonfinite minimum or maximum blocks the result. This adjustment alone provides no
 formal differential privacy guarantee.
 
+The absolute offset can dominate a narrow feature range. For example, if values
+span ``[0, 2e-6]``, noise levels of 0.1 to 0.3 move the minimum to between
+``-0.0013`` and ``-0.0011``. With ten equal-width bins, all values then fall
+in the last bin. If your domain has known, approved bounds, set the feature's
+histogram ``range`` explicitly so all sites use those bounds.
+
 
 How it works
 ------------

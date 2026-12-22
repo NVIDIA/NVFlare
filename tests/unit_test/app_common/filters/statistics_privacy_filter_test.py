@@ -58,9 +58,17 @@ def _age_result():
     return dxo
 
 
-@pytest.mark.parametrize("ids", [["min_count_TYPO"], ["noise", "min_count_TYPO"], ["other"], []])
-def test_requires_every_configured_cleanser(ids):
-    with pytest.raises(ValueError, match=ids[-1] if ids else "result_cleanser_ids"):
+@pytest.mark.parametrize(
+    "ids, message",
+    [
+        (["min_count_TYPO"], "'min_count_TYPO' is missing or disabled"),
+        (["noise", "min_count_TYPO"], "'min_count_TYPO' is missing or disabled"),
+        (["other"], "Expected a StatisticsPrivacyCleanser for 'other', got object"),
+        ([], "Set result_cleanser_ids to a list containing at least one enabled cleanser ID"),
+    ],
+)
+def test_requires_every_configured_cleanser(ids, message):
+    with pytest.raises(ValueError, match=message):
         _process(_age_result(), ids)
 
 

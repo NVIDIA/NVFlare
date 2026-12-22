@@ -32,12 +32,14 @@ class StatisticsPrivacyFilter(DXOFilter):
     def get_cleansers(self, result_checker_ids: List[str], fl_ctx: FLContext) -> List[StatisticsPrivacyCleanser]:
         """Resolve the entire policy before applying it. A missing component cannot be skipped safely."""
         if not isinstance(result_checker_ids, list) or not result_checker_ids:
-            raise ValueError("result_cleanser_ids must be a nonempty list of cleanser IDs")
+            raise ValueError("Set result_cleanser_ids to a list containing at least one enabled cleanser ID")
         filters = []
         for cleanser_id in result_checker_ids:
             if not isinstance(cleanser_id, str) or not cleanser_id.strip():
                 raise ValueError("result_cleanser_ids must contain nonempty strings")
             c = fl_ctx.get_engine().get_component(cleanser_id)
+            if c is None:
+                raise ValueError(f"Statistics privacy cleanser '{cleanser_id}' is missing or disabled")
             if not isinstance(c, StatisticsPrivacyCleanser):
                 raise ValueError(f"Expected a StatisticsPrivacyCleanser for '{cleanser_id}', got {type(c).__name__}")
             filters.append(c)
