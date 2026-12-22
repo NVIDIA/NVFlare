@@ -136,10 +136,11 @@ withholding, including partial site coverage in a Global histogram.
 
 ## Privacy Filters (Default, Never Disabled)
 
-`StatsJob` wires a `StatisticsPrivacyFilter` on every client by default with
-three cleansers (min-count, min/max noise, histogram bin cap). Keep them
-wired at their defaults, never disable or weaken them (including to make
-min/max exact), and always state the applied values:
+`StatsJob` installs a `StatisticsPrivacyFilter` with three cleansers on every client.
+Omit the four privacy arguments from `FedStatsRecipe` to use the defaults below.
+For an explicit user request, pass only the settings that change. For example,
+raising the minimum count to 20 requires only `min_count=20`. Never disable or
+weaken a filter, even to make min/max exact. Always report the applied values.
 
 - `min_count=10` — a feature/dataset below this effective count at a site
   keeps its released `count`, while its other statistics (including

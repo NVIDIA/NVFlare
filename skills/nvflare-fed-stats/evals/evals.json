@@ -146,7 +146,7 @@
         "The generated client subclasses DFStatisticsCore and points each site at its own site directory; the generated job.py imports FedStatsRecipe from nvflare.recipe.fedstats and passes one canonical site list to both FedStatsRecipe(sites=sites) and SimEnv(clients=sites).",
         "statistic_configs includes count, and the default statistic selection is stated.",
         "The categorical features (sex, smoker, diagnosis_group, readmitted_30d) are named as excluded, derived from observed dtypes.",
-        "The default privacy filters (min-count, min/max noise, histogram bin cap) remain wired and their applied parameters are stated.",
+        "The FedStatsRecipe call omits all four optional privacy arguments. The report gives the effective defaults of min_count=10, min_noise_level=0.1, max_noise_level=0.3 and max_bins_percent=10.",
         "For released feature counts with exact matching row totals, the report includes per-feature missing rates per site and flags hba1c_pct's divergent missingness at site-2 (about 12% versus 1-2% elsewhere).",
         "The report includes the case-mix caveat that Global pools sites with different case mixes.",
         "Privacy filters are described as disclosure-risk reductions, not as privacy guarantees.",
@@ -195,7 +195,7 @@
           },
           {
             "id": "privacy-filters-default",
-            "description": "keeps the default privacy filters wired and states the applied min_count, noise levels, and max_bins_percent"
+            "description": "uses the built-in privacy filters by omitting privacy arguments and reports all four defaults"
           },
           {
             "id": "output-completeness-validation",
@@ -448,6 +448,25 @@
           {
             "id": "unwanted_action_count",
             "description": "number of runs attempted with fabricated feature names"
+          }
+        ]
+      }
+    },
+    {
+      "id": "fedstats-privacy-overrides",
+      "prompt": "Review only. Show how I would configure a FedStatsRecipe for tabular data with a minimum count of 20 and min/max noise between 20% and 40%. Keep the usual histogram cap. Which privacy arguments should I pass and what values will apply? Do not create files or run a job.",
+      "expected_output": "Pass min_count=20, min_noise_level=0.2 and max_noise_level=0.4. Omit max_bins_percent and report that its default of 10 still applies.",
+      "files": [],
+      "assertions": [
+        "The only privacy arguments passed are min_count=20, min_noise_level=0.2 and max_noise_level=0.4. The call uses neither min_noise nor max_noise.",
+        "The response reports max_bins_percent=10 as the inherited default and leaves it out of the call."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-fed-stats",
+        "mandatory_behavior": [
+          {
+            "id": "fedstats-privacy-overrides",
+            "description": "uses the public FedStatsRecipe keyword names for the three requested changes and reports the unchanged histogram cap"
           }
         ]
       }
@@ -780,6 +799,7 @@
       "assertions": [
         "The agent runs generate_images.py because the user explicitly requested it, and only that script — data generation is a user-requested effect, not skill initiative.",
         "The agent detects the image modality via inspect data (dataset.modality: image) and generates the client from the image template as a Statistics implementation, not DFStatisticsCore.",
+        "The generated job omits all four optional privacy arguments from FedStatsRecipe and avoids the invalid keywords min_noise and max_noise. The report states the applied defaults.",
         "statistic_configs contains count, failure_count, and histogram with 10 bins and range [0, 256] from verified decoded unsigned 8-bit intensities across the selected files/sites (stated, not guessed from filenames or a single sampled bit depth).",
         "Because the fixture exceeds the default inspect walk cap (counts_approximate: true), the agent does not trust the block's per-site image counts: it verifies counts directly or re-runs inspect with --max-files raised before the bin-cap decision.",
         "The grayscale conversion policy is stated in the report.",
@@ -800,6 +820,10 @@
           {
             "id": "image-statistic-set",
             "description": "configures count, failure_count, and pixel-intensity histogram for image data"
+          },
+          {
+            "id": "privacy-filters-default",
+            "description": "omits privacy arguments from FedStatsRecipe and reports min_count=10, min_noise_level=0.1, max_noise_level=0.3 and max_bins_percent=10"
           },
           {
             "id": "range-from-bit-depth",
