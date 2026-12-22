@@ -21,7 +21,6 @@ from nvflare.tool.notebook import pi_sign_in
 
 @pytest.fixture
 def login(monkeypatch, tmp_path):
-    pytest.importorskip("ipywidgets")
     sign_in = Mock()
     monkeypatch.setattr(pi_sign_in, "pi_login_options", Mock(return_value=(["trusted"], sign_in)))
     return pi_sign_in.pi_sign_in_panel("course", tmp_path), sign_in
