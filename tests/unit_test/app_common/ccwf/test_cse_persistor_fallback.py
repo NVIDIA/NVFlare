@@ -169,8 +169,10 @@ class TestPrepareLocalModelPersistorFirst:
         submitted = DXO(DataKind.WEIGHTS, {"weight": torch.tensor([9.0])})
         ctrl.submit_model_executor.execute.return_value = submitted.to_shareable()
         ctrl.inventory = persistor.get_model_inventory(ctx)
-        assert ctrl._prepare_global_model(source_name, ctx).get_return_code() == ReturnCode.OK
-        initial = ctrl._get_prepared_model(ModelType.GLOBAL, source_name)
+        # Initial checkpoints are exposed under a distinct "initial::<name>" key (issue #6096).
+        global_name = f"initial::{source_name}"
+        assert ctrl._prepare_global_model(global_name, ctx).get_return_code() == ReturnCode.OK
+        initial = ctrl._get_prepared_model(ModelType.GLOBAL, global_name)
         assert from_shareable(initial).data["weight"].item() == 1.0
 
         result = ctrl._prepare_local_model(ModelName.BEST_MODEL, ctx, Signal())
@@ -182,15 +184,23 @@ class TestPrepareLocalModelPersistorFirst:
         else:
             ctrl.submit_model_executor.execute.assert_not_called()
 
-    def test_persistor_returns_model_directly_no_executor_call(self):
+    @pytest.mark.parametrize("inventory_mode", ["none", "not_implemented"])
+    def test_persistor_returns_model_directly_no_executor_call(self, inventory_mode):
         """persistor.get(model_name) succeeds → OK returned, executor NOT called.
 
         Before the fix, _prepare_local_model() always invoked execute() on a fresh
         subprocess, which had no model state.  Now we try persistor first.
+
+        inventory_mode="not_implemented": get_model_inventory() is unsupported; direct
+        lookup must still work instead of falling back to a fresh executor subprocess.
+        Regression test for #6096.
         """
         ml = _make_model_learnable()
         persistor = _make_model_persistor(get_result=ml)
-        persistor.get_model_inventory.return_value = None  # Direct lookup without inventory support.
+        if inventory_mode == "not_implemented":
+            persistor.get_model_inventory.side_effect = NotImplementedError
+        else:
+            persistor.get_model_inventory.return_value = None  # Direct lookup without inventory support.
         executor = MagicMock()
         ctrl = _make_controller(persistor=persistor, submit_model_executor=executor)
 

@@ -446,7 +446,9 @@ class PTFileModelPersistor(ModelPersistor):
         source = self._resolve_source_checkpoint(fl_ctx)
         if source and os.path.exists(source):
             _, tail = os.path.split(source)
-            model_inventory[tail] = ModelDescriptor(
+            # The bare name is reserved for training outputs; keep the initial
+            # checkpoint under a distinct key so it cannot shadow a same-named best.
+            model_inventory[f"initial::{tail}"] = ModelDescriptor(
                 name=self.source_ckpt_file_full_name,
                 location=source,
                 model_format=_get_inventory_model_format(self, fl_ctx),

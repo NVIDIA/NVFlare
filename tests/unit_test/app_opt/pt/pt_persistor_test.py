@@ -476,15 +476,55 @@ def test_locator_uses_bundled_checkpoint_even_with_same_name_in_working_director
     locator.handle_event(EventType.START_RUN, ctx)
 
     assert persistor.load(ctx)["weights"]["weight"].item() == 1.0
-    assert locator.get_model_names(ctx) == [bundled.name]
-    assert locator.locate_model(bundled.name, ctx).data["weight"].item() == 1.0
+    # The initial checkpoint is exposed under a distinct "initial::<name>" key (issue #6096).
+    initial_key = f"initial::{bundled.name}"
+    assert locator.get_model_names(ctx) == [initial_key]
+    assert locator.locate_model(initial_key, ctx).data["weight"].item() == 1.0
     # An inventory callback can have a fresh context after START_RUN.
-    assert locator.get_model_names(FLContext()) == [bundled.name]
-    assert locator.locate_model(bundled.name, FLContext()).data["weight"].item() == 1.0
+    assert locator.get_model_names(FLContext()) == [initial_key]
+    assert locator.locate_model(initial_key, FLContext()).data["weight"].item() == 1.0
     bundled.unlink()
     assert locator.get_model_names(ctx) == []
     torch.save({"weight": torch.tensor([7.0])}, app / persistor.global_model_file_name)
     assert locator.get_model_names(FLContext()) == [persistor.global_model_file_name]
+
+
+def test_initial_checkpoint_shares_basename_with_best_model(tmp_path, model_audit_records):
+    """An initial checkpoint named like the configured best model must not occupy the bare best key.
+
+    Regression test for #6096: the inventory keyed the source checkpoint by basename, so an
+    initial "best_FL_global_model.pt" was reported as the trained best model before training
+    produced one.  Initial and trained checkpoints now get distinct keys.
+    """
+    torch = pytest.importorskip("torch")
+    from nvflare.apis.event_type import EventType
+    from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
+
+    source_name = "best_FL_global_model.pt"
+    source = tmp_path / "custom" / source_name
+    source.parent.mkdir(parents=True)
+    torch.save({"weight": torch.tensor([1.0])}, source)
+    ctx = FLContext()
+    ctx.set_prop(FLContextKey.APP_ROOT, str(tmp_path))
+    persistor = PTFileModelPersistor(source_ckpt_file_full_name=source_name, load_device="cpu")
+    persistor.handle_event(EventType.START_RUN, ctx)
+
+    inventory = persistor.get_model_inventory(ctx)
+
+    initial_key = f"initial::{source_name}"
+    assert initial_key in inventory
+    assert inventory[initial_key].location == str(source)
+    assert (inventory[initial_key].props or {}).get("source") == "initial_ckpt"
+    # The bare best name is reserved for the training output, not the initial checkpoint.
+    assert source_name not in inventory
+
+    # A trained best model coexists with the initial entry under its bare configured name.
+    torch.save({"weight": torch.tensor([7.0])}, tmp_path / persistor.best_global_model_file_name)
+    inventory = persistor.get_model_inventory(ctx)
+    assert source_name in inventory
+    assert inventory[source_name].location == str(tmp_path / persistor.best_global_model_file_name)
+    assert inventory[initial_key].location == str(source)
+    assert (inventory[initial_key].props or {}).get("source") == "initial_ckpt"
 
 
 @pytest.mark.parametrize("scenario", ["missing", "corrupt", "invalid_device", "read"])
@@ -608,7 +648,8 @@ def test_pt_named_retrieval_inside_custom_save_does_not_audit_inventory_load(tmp
             raise NotImplementedError
 
         def save_model(self, model, fl_ctx):
-            self.retrieved = retrieval.get_model(source.name, fl_ctx)
+            # The initial checkpoint is keyed as "initial::<name>" (issue #6096).
+            self.retrieved = retrieval.get_model(f"initial::{source.name}", fl_ctx)
 
     assert retrieval.persistence_manager is None
     custom = _SavingPersistor()
