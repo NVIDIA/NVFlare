@@ -90,7 +90,7 @@ class Facade:
 
     @staticmethod
     def log_metrics(metrics: dict, step: Optional[int] = None) -> None:
-        """Log a dictionary of metrics together at the same step."""
+        """Log each key on the same series as ``log_metric(key, value, step)``."""
         Facade.log("metrics", metrics, AnalyticsDataType.METRICS, writer=LogWriterName.MLFLOW, global_step=step)
 
     @staticmethod

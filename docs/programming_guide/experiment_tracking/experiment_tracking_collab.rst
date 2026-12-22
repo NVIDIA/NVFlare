@@ -45,7 +45,8 @@ To track a mean, compute it from the client replies in the coordinator's
    :header: "Collab calls", "TensorBoard", "MLflow", "W&B"
 
    "``log_metric``, ``log_scalar``", Scalar, Metric, History
-   "``log_metrics``, ``log_scalars``", Grouped scalars, Individual metrics, History
+   ``log_metrics``, One scalar per key, Individual metrics, History
+   ``log_scalars``, Grouped scalars, Individual metrics, History
    "``log_param``, ``log_params``", "Numbers as scalars, strings as text", Run parameters, History
    ``log_text``, Text summary, Text artifact, Unsupported
    "``set_tag``, ``set_tags``", Unsupported, Run tags, Unsupported

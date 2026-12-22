@@ -74,6 +74,16 @@ class CollabAdaptor:
             for name in data.value:
                 check_non_empty_str("record name", name)
 
+        # TensorBoard would group a METRICS record under one tag. Only log_scalars requests grouping.
+        if data_type == AnalyticsDataType.METRICS:
+            records = (
+                AnalyticsData(name, number, AnalyticsDataType.METRIC, sender=writer, **data.kwargs)
+                for name, number in data.value.items()
+            )
+        else:
+            records = (data,)
+
         # Client and coordinator calls can overlap. Never share their event data.
-        with engine.new_context() as event_ctx:
-            send_analytic_dxo(self, data.to_dxo(), event_ctx)
+        for record in records:
+            with engine.new_context() as event_ctx:
+                send_analytic_dxo(self, record.to_dxo(), event_ctx)

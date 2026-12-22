@@ -101,17 +101,26 @@ def test_log_scalar_only_emits_the_requested_record(metric_site):
     }
 
 
+def test_log_metrics_preserves_individual_tensorboard_series(metric_site):
+    app, engine, _ = metric_site
+    with app.new_context("server", "site"):
+        collab.log_metric("train/loss", 1.0, step=0)
+        collab.log_metrics({"train/loss": 0.5, "train/accuracy": 0.75}, step=1)
+
+    points = []
+    for event in engine.fire_event.call_args_list:
+        ctx = event.args[1]
+        dxo = from_shareable(ctx.get_prop(FLContextKey.EVENT_DATA))
+        record = AnalyticsData.from_dxo(dxo, receiver=LogWriterName.TORCH_TB)
+        assert record.data_type == AnalyticsDataType.SCALAR
+        points.append((record.tag, record.value, record.step))
+    assert points == [("train/loss", 1.0, 0), ("train/loss", 0.5, 1), ("train/accuracy", 0.75, 1)]
+
+
 @pytest.mark.parametrize(
     "emit, kind, key, value, step",
     [
         (lambda: collab.log_metric("loss", 0.5, step=3), AnalyticsDataType.METRIC, "loss", 0.5, 3),
-        (
-            lambda: collab.log_metrics({"loss": 0.5, "n": 3}, step=0),
-            AnalyticsDataType.METRICS,
-            "metrics",
-            {"loss": 0.5, "n": 3},
-            0,
-        ),
         (
             lambda: collab.log_scalars("scores", {"f1": 0.75}, step=4),
             AnalyticsDataType.SCALARS,
@@ -149,7 +158,7 @@ def test_tracking_uses_standard_analytics_forwarding(metric_site, emit, kind, ke
         (lambda: collab.log_scalar(" ", 1, step=0), ValueError),
         (lambda: collab.log_scalar("loss", 1, step=False), TypeError),
         (lambda: collab.log_scalar("loss", 1, step=None), TypeError),
-        (lambda: collab.log_metrics({"": 1.0}), ValueError),
+        (lambda: collab.log_metrics({"loss": 0.5, "": 1.0}), ValueError),
         (lambda: collab.log_scalars("scores", {"loss": 1}, step=None), TypeError),
         (lambda: collab.log_params({1: "epochs"}), TypeError),
         (lambda: collab.set_tags({" ": "validation"}), ValueError),

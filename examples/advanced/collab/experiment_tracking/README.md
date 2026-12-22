@@ -88,8 +88,8 @@ normally `/tmp/nvflare/simulation/collab_<tracker>`.
 
 - **TensorBoard** — Run the printed `tensorboard --logdir=...` command.
   In Scalars, compare the two `train/loss` series with the coordinator's
-  `federated/mean_loss` and the `metrics_min_loss` and `metrics_max_loss`
-  runs. In Text, open `notes/method.txt`.
+  `federated/mean_loss`, `min_loss` and `max_loss` series. In Text, open
+  `notes/method.txt`.
 - **MLflow** — Run the printed `mlflow ui --backend-store-uri ...` command.
   Open the experiment and check the three runs for parameters, metrics,
   the `role` tag and the `notes/method.txt` artifact.
