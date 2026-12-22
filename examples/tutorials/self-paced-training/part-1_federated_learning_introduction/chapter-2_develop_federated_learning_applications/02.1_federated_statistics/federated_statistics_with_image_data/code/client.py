@@ -19,10 +19,10 @@ from typing import Optional
 import numpy as np
 from monai.data import PILReader, load_decathlon_datalist
 from monai.transforms import LoadImage
+from PIL import Image
 
 from nvflare.apis.fl_context import FLContext
 from nvflare.app_common.abstract.statistics_spec import Bin, DataType, Feature, Histogram, HistogramType, Statistics
-from nvflare.security.logging import secure_log_traceback
 
 
 class ImageStatistics(Statistics):
@@ -47,9 +47,11 @@ class ImageStatistics(Statistics):
 
     def initialize(self, fl_ctx: FLContext):
         self.fl_ctx = fl_ctx
+        self.failure_images = 0
         self.client_name = fl_ctx.get_identity_name()
         self.loader = LoadImage(image_only=True)
-        self.loader.register(PILReader())
+        # Count one brightness value per pixel, including images stored as RGB.
+        self.loader.register(PILReader(converter=lambda image: image.convert("L") if image.mode == "RGB" else image))
         self._load_data_list(self.client_name, fl_ctx)
 
         if self.data_list is None:
@@ -70,7 +72,7 @@ class ImageStatistics(Statistics):
         )
         self.data_list = {"train": data_list}
 
-        self.log_info(fl_ctx, f"Client {client_name} has {len(self.data_list)} images")
+        self.log_info(fl_ctx, f"Client {client_name} has {len(data_list)} images")
         return True
 
     def pre_run(
@@ -95,39 +97,19 @@ class ImageStatistics(Statistics):
     def histogram(
         self, dataset_name: str, feature_name: str, num_of_bins: int, global_min_value: float, global_max_value: float
     ) -> Histogram:
-        histogram_bins: list[Bin] = []
-        histogram = np.zeros((num_of_bins,), dtype=np.int64)
-        bin_edges = []
-        for i, entry in enumerate(self.data_list[dataset_name]):
-            file = entry.get("image")
+        failures = 0
+        counts = np.zeros(num_of_bins, dtype=np.int64)
+        edges = np.linspace(global_min_value, global_max_value, num_of_bins + 1)
+        for entry in self.data_list[dataset_name]:
             try:
-                img = self.loader(file)
-                curr_histogram, bin_edges = np.histogram(
-                    img, bins=num_of_bins, range=(global_min_value, global_max_value)
-                )
-                histogram += curr_histogram
-                bin_edges = bin_edges.tolist()
+                image = self.loader(entry["image"])
+            except (OSError, EOFError, Image.DecompressionBombError) as exc:
+                failures += 1
+                self.logger.warning("Skipping unreadable image %s (%s)", entry["image"], type(exc).__name__)
+                continue
+            counts += np.histogram(image, bins=edges)[0]
 
-                if i % 100 == 0:
-                    self.logger.info(
-                        f"{self.client_name}, adding {i + 1} of {len(self.data_list[dataset_name])}: {file}"
-                    )
-            except Exception as e:
-                self.failure_images += 1
-                self.logger.critical(
-                    f"Failed to load file {file} with exception: {e.__str__()}. " f"Skipping this image..."
-                )
-
-        if num_of_bins + 1 != len(bin_edges):
-            secure_log_traceback()
-            raise ValueError(
-                f"bin_edges size: {len(bin_edges)} is not matching with number of bins + 1: {num_of_bins + 1}"
-            )
-
-        for j in range(num_of_bins):
-            low_value = bin_edges[j]
-            high_value = bin_edges[j + 1]
-            bin_sample_count = histogram[j]
-            histogram_bins.append(Bin(low_value=low_value, high_value=high_value, sample_count=bin_sample_count))
-
-        return Histogram(HistogramType.STANDARD, histogram_bins)
+        # A retried task replaces the previous pass's count, including when every file failed.
+        self.failure_images = failures
+        bins = [Bin(low_value=edges[i], high_value=edges[i + 1], sample_count=count) for i, count in enumerate(counts)]
+        return Histogram(HistogramType.STANDARD, bins)

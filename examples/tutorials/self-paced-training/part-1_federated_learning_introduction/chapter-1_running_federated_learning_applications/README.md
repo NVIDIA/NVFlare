@@ -35,7 +35,7 @@ python -m pip install 'nvflare[pt]>=2.10.0,<2.11'
 Then install the notebook tools and select the matching kernel:
 
 ```bash
-python -m pip install jupyterlab ipykernel
+python -m pip install jupyterlab ipykernel ipywidgets
 python -m ipykernel install --user --name nvflare-chapter1 --display-name 'NVFlare Self-Paced Training'
 python -m jupyterlab
 ```

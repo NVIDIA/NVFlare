@@ -35,4 +35,4 @@ For skill installation details and the supported workflows, see the
 ## Continue the course
 
 Return to the [application development introduction](../02.0_introduction/introduction.ipynb)
-or continue with the [recap](../02.5_recap/recap.ipynb).
+or continue with the [recap](../02.7_recap/recap.ipynb).

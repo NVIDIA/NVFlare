@@ -1,0 +1,78 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import importlib.util
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+
+APPLICATIONS = (
+    Path(__file__).resolve().parents[3]
+    / "examples/tutorials/self-paced-training/part-1_federated_learning_introduction"
+    / "chapter-2_develop_federated_learning_applications"
+)
+
+
+def load_module(relative_path):
+    spec = importlib.util.spec_from_file_location("course_example", APPLICATIONS / relative_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_lightning_model_initialization_is_reproducible_and_preserves_rng():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("pytorch_lightning")
+    model = load_module("02.2_convert_torch_lightning_to_federated_learning/code/model.py")
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(11)
+        first = model.LitNet().state_dict()
+        torch.random.default_generator.manual_seed(42)
+        before = torch.get_rng_state()
+        second = model.LitNet().state_dict()
+        assert torch.equal(before, torch.get_rng_state())
+    assert first.keys() == second.keys()
+    assert all(torch.equal(value, second[key]) for key, value in first.items())
+
+
+def test_course_image_histogram_counts_each_rgb_and_grayscale_pixel_once():
+    from PIL import Image
+
+    # Exercise the actual conversion and histogram without requiring MONAI in the unit suite.
+    data = Mock()
+    with patch.dict("sys.modules", {"monai.data": data, "monai.transforms": Mock()}):
+        stats = load_module(
+            "02.1_federated_statistics/federated_statistics_with_image_data/code/client.py"
+        ).ImageStatistics()
+    images = {"gray": Image.new("L", (2, 2), 200), "rgb": Image.new("RGB", (2, 2), (255, 0, 0))}
+    stats.data_list = {"train": [{"image": name} for name in images]}
+    with patch.object(stats, "_load_data_list"):
+        stats.initialize(Mock())
+    stats.loader.register.assert_called_once_with(data.PILReader.return_value)
+    convert = data.PILReader.call_args.kwargs["converter"]
+    stats.loader.side_effect = lambda name: convert(images[name])
+    histogram = stats.histogram("train", "intensity", 4, 0, 256)
+    # Red has grayscale intensity 76. Counting channels would produce 12 samples for the RGB image.
+    assert [b.sample_count for b in histogram.bins] == [0, 4, 0, 4]
+    assert stats.failure_count("train", "intensity") == 0
+    for error in (OSError(), EOFError(), Image.DecompressionBombError()):
+        stats.loader.side_effect = [images["gray"], error]
+        histogram = stats.histogram("train", "intensity", 4, 0, 256)
+        assert stats.count("train", "intensity") == 2
+        assert sum(b.sample_count for b in histogram.bins) == 4
+        assert stats.failure_count("train", "intensity") == 1
+    stats.loader.side_effect = TypeError("loader bug")
+    with pytest.raises(TypeError, match="loader bug"):
+        stats.histogram("train", "intensity", 4, 0, 256)
