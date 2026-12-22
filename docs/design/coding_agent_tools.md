@@ -5,8 +5,6 @@ starts the selected coding agent CLI, reports its activity and returns its
 public response. The application decides what files to provide, how to
 validate the result and whether to act on it.
 
-This separation lets a data discovery notebook collect a draft query and a
-training tutorial compare generated programs using the same agent controls.
 The CLI owns the model session, tool execution and [skill discovery](skills_architecture.md).
 The runner works with or without installed skills.
 
@@ -17,46 +15,37 @@ Use a shared Python runner for agent execution and Jupyter widgets for user
 interaction. This preserves the existing `.ipynb` workflow and lets Python
 scripts use the runner without loading a notebook UI.
 
-Running a cell displays the controls. The user decides when to start a
-potentially paid agent session. Each application decides what to do with
-the result. For example, a data discovery notebook can collect a draft query
-for review, while the training tutorial offers a separate button to compare
-the generated job with a reference implementation.
+In the [Agent Skills lesson](https://github.com/NVIDIA/NVFlare/pull/5969),
+learners edit a PyTorch conversion prompt, start a potentially paid agent
+session, review the resulting code and run a local comparison. Each step
+has its own trigger. A learner can fix a generated file and repeat the
+comparison without paying for another conversion.
+
+**marimo deprecated its experimental ACP panel in favor of Pair**
+in [PR #11634](https://github.com/marimo-team/marimo/pull/11634).
+That panel was the closest match to our interactive permission UI.
+Pair gives an agent access to a live notebook. The course uses project
+files and a separate comparison step, so it gains little from that access.
+The Agent Client Protocol (ACP) remains independent of the deprecated
+panel. NVFLARE uses ACP for interactive Devin approvals in Jupyter.
 
 ## Alternative design choices
 
 | Alternative | Why not chosen |
 | --- | --- |
 | Move the course to marimo | The exercises need an explicit run button and reviewable results. Jupyter already supports both. Migrating would require converting the notebooks and rechecking when each cell can trigger a paid call. |
-| Use marimo for new notebooks while keeping Jupyter for the course | Supporting two environments would duplicate setup instructions and testing for sign-in, approvals, cancellation and result handling. Data discovery can use the existing Jupyter controls to collect a draft for review. |
+| Use marimo for new notebooks while keeping Jupyter for the course | Supporting two environments would duplicate setup instructions and testing for sign-in, approvals, cancellation and result handling. |
+| Reuse marimo's external-agent panel | marimo deprecated the panel. Its React client depends on the editor and cannot serve standalone Python callers. |
+| Use marimo Pair to run the exercises | Pair lets an agent inspect and edit a running notebook. The lesson still needs to prepare a fresh project, manage the agent process, validate outputs and run the reference job independently. |
 | Require a separate terminal for every run | Learners would have to switch contexts and bring generated files or responses back into the notebook for comparison. |
 | Keep the runner inside the tutorial | Other notebooks and Python scripts would depend on course code for process management and credentials. |
 | Hard-code each CLI and sign-in flow in the widget | Adding a CLI or changing a credential source would require editing the shared UI. A harness and a credential callback let applications supply those choices independently. |
 | Let the kernel manage only the direct CLI process | A child can keep the output stream open after the CLI exits. A kernel restart can also leave workers running. The POSIX guard can clean up the process group in both cases. |
 | Run Pi directly on the host | A host process would inherit the user's filesystem access. The Docker Sandbox limits shared host files to a dedicated workspace. |
 
-### What a move to marimo would change
-
 The [design analysis of Jupyter and marimo](jupyter_marimo_design_analysis.md)
-explains why NVFLARE keeps Jupyter and which parts of agent communication
-could use the Agent Client Protocol (ACP) independently of the notebook.
-
-[marimo's in-editor assistant](https://docs.marimo.io/guides/editor_features/ai_completion/)
-can suggest edits or run cells with the user's permission.
-[marimo pair](https://docs.marimo.io/guides/generate_with_ai/marimo_pair/)
-lets a coding agent inspect live variables, try code in a scratchpad and
-modify cells. These capabilities help with interactive exploration. For
-the current workflows, the application can provide an approved schema or
-training files in the project directory. The agent can draft the query or
-convert the files without inspecting live notebook variables.
-
-The [marimo execution model](https://docs.marimo.io/guides/coming_from/jupyter/)
-also changes how cells share state. The five course exercises each define
-`prompt` in a separate Jupyter cell. A port would need distinct or cell-local
-names. marimo supports explicit run buttons, but dependent cells rerun by
-default. We would need to verify that editing a prompt never repeats a paid
-call or starts a local comparison. This assessment uses marimo's published
-documentation. We have not tested a marimo integration.
+compares the two execution models against the PyTorch exercise and identifies
+which parts of agent communication we could share through ACP.
 
 ## Choosing an entry point
 
@@ -66,25 +55,24 @@ documentation. We have not tested a marimo integration.
 | Notebook with a prepared project | [`agent_panel`](../../nvflare/tool/notebook/agent_prompt_panel.py) | On a button click | Displays the answer and calls the optional `on_result` with successful, nonempty text. |
 | Notebook that prepares a project per click | [`show_agent_buttons` and `run_with_activity`](../../nvflare/tool/notebook/agent_prompt_panel.py) | The button calls the application's handler with the selected harness | The handler chooses the directory, runs the agent and can inspect files as well as the returned text. |
 
-### Data discovery with a prepared project
+### Reviewing a prepared training project
 
-Suppose `./discovery` contains an approved `schema.sql` and any project
-skills the agent should use. The notebook can collect candidate queries
-without giving the agent a database connection.
+Before conversion, a notebook can ask a coding agent to identify the
+changes needed in a local training script. Here `./pytorch` contains the
+lesson's `train.py`, `model.py` and `prepare_data.py`.
 
 ```python
 from nvflare.tool.notebook import agent_panel
 
-drafts = []
-prompt = "Use schema.sql to draft a SELECT query counting samples by site. Return the SQL without running it."
-agent_panel(prompt, project_dir="./discovery", on_result=drafts.append)
+reviews = []
+prompt = "Read train.py. Where does it select site-1, and when does it evaluate the model? Explain without editing files."
+agent_panel(prompt, project_dir="./pytorch", on_result=reviews.append)
 ```
 
 Running the cell captures the prompt and project. Rerun it after editing
-the prompt. Each click can incur charges. Review a new draft before using
-it. Keep live credentials and records out of the agent's reach and enforce
-read-only access at the database if a separate application runs the query.
-A prompt alone cannot enforce that policy.
+the prompt. Each click can incur charges. Check the answer against the
+calls to `make_loaders` and `evaluate` in `train.py`. Asking for an
+explanation alone does not restrict the CLI's file permissions.
 
 ### Training conversion with a fresh project
 
