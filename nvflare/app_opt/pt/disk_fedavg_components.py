@@ -14,6 +14,7 @@
 
 """Recipe-composed disk aggregation and persistence for sequential PyTorch FedAvg."""
 
+import copy
 import json
 import math
 import os
@@ -24,6 +25,7 @@ from typing import Optional
 
 import torch
 
+from nvflare.apis.dxo import DXO, DataKind
 from nvflare.apis.event_type import EventType
 from nvflare.apis.fl_constant import FLContextKey, WorkspaceConstants
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
@@ -44,6 +46,7 @@ from nvflare.app_common.workflows.base_fedavg import (
     _release_params,
     make_fedavg_metrics_aggregation_info,
 )
+from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
 from nvflare.fuel.utils import fobs
 
 from .decomposers import TensorDecomposer
@@ -316,3 +319,41 @@ class DiskFedAvgPersistor(ModelPersistor):
         os.replace(current, saved)
         for ref in weights.values():
             ref.file_path = saved
+
+
+class DiskFedAvgFinalEval(CrossSiteModelEval):
+    """Stream the last aggregate directly from its safetensors file to each validation client."""
+
+    def __init__(self, participating_clients=None, validation_timeout: int = 6000):
+        super().__init__(
+            submit_model_task_name="",
+            participating_clients=participating_clients,
+            validation_timeout=validation_timeout,
+        )
+        self._final_weights = None
+
+    def _locate_server_models(self, fl_ctx):
+        # The controller publishes the aggregate before saving. save_model redirects those same
+        # refs to SAVED_MODEL, unless early stopping keeps an earlier best in that slot.
+        model = fl_ctx.get_prop(AppConstants.GLOBAL_MODEL)
+        weights = model.get(ModelLearnableKey.WEIGHTS) if model else None
+        if not weights or not all(isinstance(ref, _LazyRef) and ref.key == key for key, ref in weights.items()):
+            raise ValueError("final evaluation requires a disk-backed global model")
+        first = next(iter(weights.values()))
+        if first.file_path not in (_model_path(fl_ctx, CURRENT_MODEL), _model_path(fl_ctx, SAVED_MODEL)) or any(
+            ref.file_path != first.file_path for ref in weights.values()
+        ):
+            raise ValueError("final evaluation requires the disk aggregation output")
+
+        # Check the checkpoint identity before assigning any tasks. Never stage lazy refs
+        # via DXO.to_file or give validation cleanup ownership of the training checkpoint.
+        with first.open():
+            self._final_weights = weights
+        name = "SRV_" + os.path.basename(first.file_path)
+        self._server_models[name] = None
+        self._val_results[name] = {}
+        return True
+
+    def _load_validation_content(self, name, load_dir, fl_ctx):
+        # Give each send its own references. TensorDecomposer streams the tensors on demand.
+        return DXO(data_kind=DataKind.WEIGHTS, data=copy.deepcopy(self._final_weights))
