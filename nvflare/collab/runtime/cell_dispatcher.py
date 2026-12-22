@@ -12,14 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from concurrent.futures import CancelledError
+from contextlib import nullcontext
 from math import isfinite
 from threading import Lock
 from time import monotonic
 
 from nvflare.collab.api._invocation import _InvocationDispatcher
 from nvflare.collab.api.call_opt import CallOption
+from nvflare.collab.api.constants import FL_CONTEXT_PROP
 from nvflare.collab.api.context import get_call_context, set_call_context
-from nvflare.collab.api.exceptions import CollabCallError
+from nvflare.collab.api.exceptions import CollabCallError, RunAborted
 from nvflare.collab.api.group_call_context import GroupCallContext
 from nvflare.collab.runtime.defs import (
     CALL_PROTOCOL_VERSION,
@@ -30,7 +32,13 @@ from nvflare.collab.runtime.defs import (
     ObjectCallKey,
 )
 from nvflare.collab.runtime.dispatch import _schedule_call_deadline, _submit_app_method, _timeout_reply
+from nvflare.collab.runtime.reply_offload import (
+    check_tensor_streaming,
+    receive_offloaded_reply,
+    validate_offloaded_reply,
+)
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey, ReturnCode
+from nvflare.fuel.f3.cellnet.fqcn import FQCN
 from nvflare.fuel.f3.cellnet.utils import new_cell_message
 from nvflare.fuel.f3.message import Message
 from nvflare.fuel.f3.streaming.deadline_scheduler import DeadlineScheduler
@@ -55,6 +63,16 @@ class CellDispatcher(_InvocationDispatcher):
         if call_opt.secure and not self.cell.core_cell.supports_secure_messages():
             raise RuntimeError("secure Collab call requires a Cell configured with certificates")
 
+    def check_reply_offload_supported(self):
+        if self.target_fqcn == self.cell.get_fqcn():
+            raise ValueError("enable_tensor_disk_offload requires a streamed call to another site")
+        if (
+            MSG_CHANNEL in self.cell.decode_pass_through_channels
+            or (MSG_CHANNEL, MSG_TOPIC) in self.cell.decode_pass_through_topics
+        ):
+            raise ValueError("enable_tensor_disk_offload requires the final reply receiver")
+        check_tensor_streaming()
+
     def _make_request(self, target_name, func_name, args, kwargs):
         payload = {
             ObjectCallKey.CALLER: self.caller,
@@ -78,8 +96,8 @@ class CellDispatcher(_InvocationDispatcher):
         target_name: str,
         call_opt: CallOption,
         func_name: str,
-        *args,
-        **kwargs,
+        args,
+        kwargs,
     ):
         set_call_context(context)
 
@@ -92,17 +110,31 @@ class CellDispatcher(_InvocationDispatcher):
                 request.set_header(CallHeaderKey.QUEUE_TIMEOUT, float(timeout))
             self.logger.info(f"send_request from {self.cell.get_fqcn()} to {self.target_fqcn}: {func_name=} {call_opt}")
 
-            reply = self.cell.send_request(
-                channel=MSG_CHANNEL,
-                target=self.target_fqcn,
-                topic=MSG_TOPIC,
-                request=request,
-                timeout=timeout,
-                secure=call_opt.secure,
-                optional=call_opt.optional,
-                abort_signal=self.abort_signal,
-            )
-            return self._read_reply(reply, target_name, func_name, timeout)
+            receipt = nullcontext()
+            if call_opt.enable_tensor_disk_offload:
+                job_id = context.app.get_prop(FL_CONTEXT_PROP).get_job_id()
+                receipt = receive_offloaded_reply(self.engine, job_id, server=self.caller == FQCN.ROOT_SERVER)
+            with receipt as offload_context:
+                receive_options = {}
+                if offload_context is not None:
+                    receive_options["reply_fobs_ctx_props"] = offload_context.get_fobs_props()
+                reply = self.cell.send_request(
+                    channel=MSG_CHANNEL,
+                    target=self.target_fqcn,
+                    topic=MSG_TOPIC,
+                    request=request,
+                    timeout=timeout,
+                    secure=call_opt.secure,
+                    optional=call_opt.optional,
+                    abort_signal=self.abort_signal,
+                    **receive_options,
+                )
+                result = self._read_reply(reply, target_name, func_name, timeout)
+                if offload_context is not None:
+                    if self.abort_signal and self.abort_signal.triggered:
+                        raise RunAborted("run was aborted before reply delivery")
+                    validate_offloaded_reply(result, offload_context)
+                return result
         else:
             # fire and forget
             self.logger.info(f"fire_and_forget from {self.cell.get_fqcn()} to {self.target_fqcn}")
@@ -274,8 +306,8 @@ class CellDispatcher(_InvocationDispatcher):
                 target_name=gcc.target_name,
                 call_opt=gcc.call_opt,
                 func_name=func_name,
-                *args,
-                **kwargs,
+                args=args,
+                kwargs=kwargs,
             )
         except Exception as ex:
             try:

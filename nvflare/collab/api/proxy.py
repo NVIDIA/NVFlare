@@ -32,6 +32,8 @@ class _ProxyCall:
         optional: bool = False,
         secure: bool = False,
         target: str = None,
+        *,
+        enable_tensor_disk_offload: bool = False,
     ):
         self.proxy = proxy
         self.call_opt = CallOption(
@@ -41,6 +43,7 @@ class _ProxyCall:
             optional=optional,
             secure=secure,
             target=target,
+            enable_tensor_disk_offload=enable_tensor_disk_offload,
         )
 
     def __getattr__(self, func_name):
@@ -80,6 +83,8 @@ class Proxy:
         optional: bool = False,
         secure: bool = False,
         target: str = None,
+        *,
+        enable_tensor_disk_offload: bool = False,
     ):
         """This is called when the proxy is used with call options.
 
@@ -89,6 +94,7 @@ class Proxy:
             optional:
             secure:
             target:
+            enable_tensor_disk_offload: receive supported streamed reply tensors on local disk.
 
         Returns:
 
@@ -100,6 +106,7 @@ class Proxy:
             optional=optional,
             secure=secure,
             target=target,
+            enable_tensor_disk_offload=enable_tensor_disk_offload,
         )
 
     @property

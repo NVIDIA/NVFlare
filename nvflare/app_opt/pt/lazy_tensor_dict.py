@@ -161,8 +161,9 @@ class _TempDirRef:
     The directory is deleted only when ALL holders are garbage collected.
     """
 
-    def __init__(self, temp_dir: str):
+    def __init__(self, temp_dir: str, root_owner=None):
         self.path = temp_dir
+        self.root_owner = root_owner
         self._deleted = False
 
     def cleanup(self):
@@ -238,9 +239,12 @@ class _LazyRef:
     def nbytes(self) -> int:
         return self.get_metadata().nbytes
 
+    def is_owned_by(self, root_owner) -> bool:
+        return self._temp_ref is not None and self._temp_ref.root_owner is root_owner
+
     def release(self) -> None:
-        """Delete the owned temp directory behind this ref now; refs into user checkpoints are left alone."""
-        if self._temp_ref is not None:
+        """Delete unscoped temporary storage. Shared reply storage follows its readers."""
+        if self._temp_ref is not None and self._temp_ref.root_owner is None:
             self._temp_ref.cleanup()
 
     def __repr__(self):
@@ -269,9 +273,11 @@ class LazyTensorDict:
         key_to_file: dict[str, tuple[str, str]],
         temp_dir: str,
         metadata: Optional[dict[str, TensorMetadata]] = None,
+        *,
+        root_owner=None,
     ):
         self._key_to_file = key_to_file
-        self._temp_ref = _TempDirRef(temp_dir)
+        self._temp_ref = _TempDirRef(temp_dir, root_owner)
         self._metadata = metadata or {}
 
     def __getitem__(self, key):

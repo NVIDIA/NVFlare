@@ -65,6 +65,10 @@ class TensorDecomposer(ViaDownloaderDecomposer):
         # rebuilding an empty tensor from Parameter.__dict__.
         return [_LazyRef, _TensorFileRef, torch.nn.Parameter]
 
+    @staticmethod
+    def is_scoped_tensor_ref(value, context: TensorDiskOffloadContext) -> bool:
+        return isinstance(value, _LazyRef) and value.is_owned_by(context)
+
     def get_download_dot(self) -> int:
         return dots.TENSOR_DOWNLOAD
 
@@ -158,6 +162,9 @@ class TensorDecomposer(ViaDownloaderDecomposer):
         return save(dummy)
 
     def native_recompose(self, data: bytes, manager: DatumManager = None) -> torch.Tensor:
+        offload_context = manager.fobs_ctx.get(_TENSOR_DISK_OFFLOAD_CONTEXT) if manager else None
+        if offload_context is not None and offload_context.scoped_root_cleanup:
+            raise ValueError("enable_tensor_disk_offload requires streamed PyTorch tensors")
         source = manager.fobs_ctx.get(FOBSContextKey.TENSOR_FILE_SOURCE) if manager else None
         if source is not None:
             return source.get(json.loads(data))

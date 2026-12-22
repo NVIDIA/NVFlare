@@ -16,6 +16,7 @@ import hashlib
 import os
 import shutil
 import tempfile
+import weakref
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, Optional
@@ -36,6 +37,14 @@ class TensorDiskOffloadContext:
     previous_context: Optional["TensorDiskOffloadContext"] = None
     lock: Any = field(default_factory=Lock, repr=False)
     closed: bool = False
+    scoped_root_cleanup: Optional[weakref.finalize] = field(default=None, repr=False)
+
+    def get_fobs_props(self) -> dict:
+        return {
+            _ENABLE_TENSOR_DISK_OFFLOAD: True,
+            _TENSOR_DISK_OFFLOAD_ROOT_DIR: self.root_dir,
+            _TENSOR_DISK_OFFLOAD_CONTEXT: self,
+        }
 
 
 def _get_cell(engine):
@@ -59,6 +68,15 @@ def server_root_dir_prefix(workspace_root: str, job_id: str) -> str:
 def _workspace_root(engine) -> str:
     get_workspace = getattr(engine, "get_workspace", None)
     return get_workspace().get_root_dir() if get_workspace else ""
+
+
+def create_scoped_tensor_disk_offload(engine, job_id: str, *, server: bool) -> TensorDiskOffloadContext:
+    """Create a private receive root kept alive by its successful downloads."""
+    prefix = server_root_dir_prefix(_workspace_root(engine), job_id) if server else "nvflare_tensor_offload_collab_"
+    root_dir = tempfile.mkdtemp(prefix=prefix)
+    context = TensorDiskOffloadContext(root_dir=root_dir)
+    context.scoped_root_cleanup = weakref.finalize(context, shutil.rmtree, root_dir, ignore_errors=True)
+    return context
 
 
 def setup_tensor_disk_offload(
@@ -94,13 +112,7 @@ def setup_tensor_disk_offload(
         previous_context=fobs_ctx.get(_TENSOR_DISK_OFFLOAD_CONTEXT),
     )
     try:
-        cell.update_fobs_context(
-            {
-                _ENABLE_TENSOR_DISK_OFFLOAD: True,
-                _TENSOR_DISK_OFFLOAD_ROOT_DIR: offload_dir,
-                _TENSOR_DISK_OFFLOAD_CONTEXT: context,
-            }
-        )
+        cell.update_fobs_context(context.get_fobs_props())
     except Exception:
         shutil.rmtree(offload_dir, ignore_errors=True)
         raise
@@ -138,5 +150,7 @@ def cleanup_tensor_disk_offload(engine, context: TensorDiskOffloadContext) -> No
                     }
                 )
     finally:
-        if context.root_dir:
+        if context.scoped_root_cleanup:
+            context.scoped_root_cleanup()
+        elif context.root_dir:
             shutil.rmtree(context.root_dir, ignore_errors=True)

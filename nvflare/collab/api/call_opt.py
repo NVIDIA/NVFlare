@@ -25,6 +25,8 @@ class CallOption:
         optional: bool = False,
         target=None,
         parallel=0,
+        *,
+        enable_tensor_disk_offload: bool = False,
     ):
         """CallOption defines behavior of a collab call.
 
@@ -37,8 +39,15 @@ class CallOption:
             optional: whether the call is optional.
             target: name of the collab object to be called.
             parallel: maximum number of calls that may remain in flight at once.
+            enable_tensor_disk_offload: receive supported streamed reply tensors on local disk.
         """
+        if not isinstance(enable_tensor_disk_offload, bool):
+            raise TypeError("enable_tensor_disk_offload must be a bool")
+        if enable_tensor_disk_offload and not expect_result:
+            raise ValueError("enable_tensor_disk_offload requires expect_result=True")
+
         self.expect_result = expect_result
+        self.enable_tensor_disk_offload = enable_tensor_disk_offload
         self.blocking = blocking
         self.timeout = timeout
         self.secure = secure

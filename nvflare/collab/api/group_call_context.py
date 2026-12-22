@@ -399,6 +399,7 @@ class GroupCallContext:
         Returns: None
 
         """
+        failure = None
         try:
             ctx = copy.copy(self.context)
 
@@ -425,10 +426,14 @@ class GroupCallContext:
                     set_call_context(previous_ctx)
         except Exception as ex:
             secure_log_traceback(self.logger)
-            result = ex
+            # Avoid storing the caught exception in a local referenced by its
+            # traceback. That cycle would hold the callback's reply until GC.
+            failure = self._make_call_error(ex)
         finally:
-            if isinstance(result, Exception):
-                self.waiter.set_failure(self.target_name, self._make_call_error(result))
+            if failure is not None:
+                self.waiter.set_failure(self.target_name, failure)
+            elif isinstance(result, Exception):
+                self.set_exception(result)
             else:
                 self.waiter.set_result(self.target_name, result)
 
@@ -445,9 +450,14 @@ class GroupCallContext:
         self.waiter.set_failure(self.target_name, self._make_call_error(ex))
 
     def _make_call_error(self, ex) -> CollabCallError:
-        if isinstance(ex, CollabCallError):
-            return ex
-        return CollabCallError(self.target_name, self.func_name, ex)
+        error = ex if isinstance(ex, CollabCallError) else CollabCallError(self.target_name, self.func_name, ex)
+        if self.call_opt.enable_tensor_disk_offload:
+            # Keeping the exception object can pin a callback or decode frame
+            # and its reply. Preserve the failure details without owning those frames.
+            return CollabCallError(
+                error.target_name, error.func_name, str(error.cause), error.cause_type, error.remote_traceback
+            )
+        return error
 
     def add_partial_result(self, partial_result):
         self.waiter.add_partial_result(self.target_name, partial_result)

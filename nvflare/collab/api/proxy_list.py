@@ -69,6 +69,8 @@ class ProxyList:
         target=None,
         parallel=0,
         process_resp_cb=None,
+        *,
+        enable_tensor_disk_offload: bool = False,
         **cb_kwargs,
     ):
         """This is called to define the behavior (Call Option) of the group call.
@@ -83,6 +85,8 @@ class ProxyList:
             target: name of the Collab object to call at each site.
             parallel: maximum number of calls that may remain in flight at once.
             process_resp_cb: callback for processing each response.
+            enable_tensor_disk_offload: receive supported streamed reply tensors on local disk.
+                This keyword is reserved and is not passed to the response callback.
             **cb_kwargs: keyword arguments passed to process_resp_cb.
 
         Returns:
@@ -99,6 +103,7 @@ class ProxyList:
                 secure=secure,
                 target=target,
                 parallel=parallel,
+                enable_tensor_disk_offload=enable_tensor_disk_offload,
             ),
             process_resp_cb=process_resp_cb,
             **cb_kwargs,

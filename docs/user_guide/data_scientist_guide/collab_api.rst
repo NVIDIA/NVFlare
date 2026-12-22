@@ -245,6 +245,9 @@ example ``collab.clients(blocking=False, timeout=30).train(weights)``:
 * ``target`` -- name of a specific collab object at the remote site to
   call, for a site that registers more than one (via
   ``server_objects``/``client_objects`` on ``CollabRecipe``).
+* ``enable_tensor_disk_offload`` (keyword-only, default ``False``) --
+  receive supported streamed PyTorch reply tensors in local temporary
+  files. Set it on an individual proxy or a group before calling the method.
 * ``parallel`` (group calls only, default unlimited) -- caps how many
   calls may be in flight for that group call at once.
 * ``process_resp_cb`` (group calls only) -- a callback invoked as each
@@ -274,6 +277,53 @@ decision:
        print(f"Warning: {client_id} failed: {error}")
    if not valid:
        raise RuntimeError("all client calls failed")
+
+Receive Tensor Replies on Disk
+------------------------------
+
+Set the option when the calling process would otherwise hold several
+clients' tensor replies in memory. The published trainer can keep its
+existing signature and return ordinary Python values. Request arguments
+such as ``weights`` are still delivered eagerly.
+
+.. code-block:: python
+
+   replies = collab.clients(enable_tensor_disk_offload=True).train(weights)
+   if replies.failures:
+       raise next(iter(replies.failures.values()))
+   for site, reply in replies:
+       ref = reply["weights"]["layer.weight"]
+       shape = ref.get_metadata().shape
+       weight = ref.materialize()
+       print(site, shape, weight.dtype)
+
+The caller owns the downloaded files. A client can also pull from the server
+with ``collab.server(enable_tensor_disk_offload=True).get_weights()`` or
+call a reachable peer through ``collab.other_clients``. Select named objects
+with ``target=`` as usual. The option requires a remote streamed reply and
+``expect_result=True``. A group that contains the caller's own Cell is
+rejected before dispatch. On a client, use ``collab.other_clients`` to
+select remote peers.
+
+A successful reply must contain at least one streamed PyTorch tensor.
+Supported containers are dictionaries and ordered dictionaries with string
+keys, lists, and tuples. Booleans, integers, floats, strings, and ``None``
+can accompany the tensors. Replies containing eager tensors, NumPy arrays,
+or custom objects fail through the usual call-error handling. Use a caller
+version that provides the option. Older group proxies can accept that
+keyword as callback data. With this option available,
+``enable_tensor_disk_offload`` is reserved and other callback keyword
+arguments are forwarded as usual.
+
+Blocking group snapshots can be iterated more than once. A nonblocking group
+still delivers each successful result once. The files are ready before a
+response callback runs. All references backed by the same download share its
+storage, including references kept by a callback. Drop consumed results and
+references when you finish using them. NVFlare removes temporary files after
+the last reader or outgoing transfer releases them.
+
+See the :github_nvflare_link:`tensor reply offload example <examples/advanced/collab/tensor_reply_offload>`
+for a two-field CPU run and a comparison with eager replies.
 
 Versioning and Authorization
 -----------------------------

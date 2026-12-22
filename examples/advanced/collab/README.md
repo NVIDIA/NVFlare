@@ -51,6 +51,7 @@ before the method name. Group results contain successful responses; inspect
 |---|---|---|
 | [Hello FedAvg](../../hello-world/hello-collab/README.md) | Synchronous rounds, model averaging, and per-client configuration | Synthetic PyTorch data; no download |
 | [Simple asynchronous MNIST](simple_async/README.md) | Nonblocking calls and immediately giving a finished client more work | MNIST downloaded automatically; CPU |
+| [Tensor reply offload](tensor_reply_offload/README.md) | Receiving two streamed tensor fields on disk and comparing aggregation with eager replies | Synthetic PyTorch data; no download |
 | [Simple split learning](simple_split_learning/simple_split_learning.py) | Exchanging activations and gradients between client and server | MNIST downloaded automatically; CPU |
 
 ### Explore coordination patterns

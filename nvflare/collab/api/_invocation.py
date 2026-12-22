@@ -54,6 +54,8 @@ class _InvocationDispatcher(ABC):
 
         Returns: the result from the single target, or None when no result is expected.
         """
+        if call_opt.enable_tensor_disk_offload:
+            self.check_reply_offload_supported()
         waiter = ResultWaiter([target_name], abort_signal=self.abort_signal)
         gcc = _SingleTargetCallContext(
             app=context.app,
@@ -75,6 +77,9 @@ class _InvocationDispatcher(ABC):
             return next(iter(waiter.results.failures.values()))
         _, result = next(iter(waiter.results))
         return result
+
+    def check_reply_offload_supported(self):
+        raise ValueError("enable_tensor_disk_offload requires a remote streaming Cell")
 
     @abstractmethod
     def call_target_in_group(self, gcc: GroupCallContext, func_name: str, *args, **kwargs):
