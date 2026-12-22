@@ -158,22 +158,24 @@ variable for the job processes before they start. See the
 
 ## What the comparison showed
 
-On one arm64 macOS CPU host, two fresh eight-round runs of each server mode
-produced these sampled server peaks. A 10 ms sampler ran during rounds for the
-measurement. It is separate from this example's RSS markers.
+A separate experiment measured each server mode in two fresh eight-round
+runs on one arm64 macOS CPU host. The round timings include the training call,
+aggregation, a sampler that polls RSS every 10 ms, and per-round validation
+and tensor fingerprinting. The published job measures rounds with RSS log
+markers, so its absolute timings can differ.
 
 | Server mode | Sampled peak RSS | Median round time after round one |
 | --- | ---: | ---: |
 | Ordinary lifetime | 378–381 MiB | 91–94 ms |
 | Release replies | 348–351 MiB | 90–91 ms |
-| Release replies and clean up | 364–368 MiB | 124–125 ms |
+| Release replies and clean up | 364–367 MiB | 124–125 ms |
 
-Early release reduced overlap between rounds. The median immediate RSS change
-at cleanup was 0 MiB and the cleanup took 33–34 ms per round. Cleanup while a
-snapshot was still in use also had no measured benefit. The NVFlare cleanup
-utility detected no supported allocator on this macOS host and did no
-glibc heap trimming. These observations depend on the platform, workload, and
-measurement interval.
+Early release reduced overlap between rounds. The median immediate RSS
+change at cleanup was 0 MiB whether the snapshot had been released or was
+still live. Cleanup after release took 33–34 ms per round. The NVFlare
+cleanup utility detected no supported allocator on this macOS host and did
+no glibc heap trimming. These observations depend on the platform, workload,
+and measurement interval.
 
 If RSS stays high, look for another owner of the result, a model or optimizer
 used by the next call, or memory retained by the allocator or a mapping. A
