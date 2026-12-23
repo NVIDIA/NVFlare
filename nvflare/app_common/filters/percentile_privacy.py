@@ -36,6 +36,9 @@ class PercentilePrivacy(ModelParameterFilter):
 
         Shokri and Shmatikov, Privacy-preserving deep learning, CCS '15
 
+        Only floating-point weights and weight differences are accepted. Keep integer
+        and boolean buffers local or remove them with ExcludeVars before this filter.
+
         Args:
             percentile: Global percentile of absolute updates per step, in [0, 100].
                 Values below the cutoff are zeroed. Ties at the cutoff are retained.
@@ -77,11 +80,15 @@ class PercentilePrivacy(ModelParameterFilter):
                 if isinstance(value, tensor_type):
                     # The NumPy view may share storage. Division below creates a new array.
                     value = value.detach()
-                elif not isinstance(value, (np.ndarray, Real)):
-                    raise ContentBlockedException("Expected real numeric weights")
+                elif not isinstance(value, (np.ndarray, np.generic, Real)):
+                    raise ContentBlockedException("Expected floating-point weights")
                 weights = np.asarray(value)
-                if weights.dtype.kind not in "biuf":
-                    raise ContentBlockedException("Expected real numeric weights")
+                # Division would promote integer counters and boolean flags to floating point.
+                if weights.dtype.kind != "f":
+                    raise ContentBlockedException(
+                        "PercentilePrivacy requires floating-point weights. "
+                        f"Keep {name!r} local or remove it with ExcludeVars before PercentilePrivacy."
+                    )
                 delta_w[name] = np.asarray(weights / total_steps)
 
             magnitudes = np.concatenate([np.abs(layer.ravel()) for layer in delta_w.values()])

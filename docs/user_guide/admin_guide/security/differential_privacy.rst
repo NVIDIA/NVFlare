@@ -55,6 +55,14 @@ before they leave the client. These filters are configured in the job definition
     (default 0.01). Invalid settings raise a configuration error. A nonpositive or nonfinite
     step count or a nonfinite value in any layer blocks the entire update.
 
+    Only floating-point weights and weight differences are accepted. Integer counters
+    and boolean flags block the entire update because clipping can corrupt them and
+    sending them unchanged could expose private state. Keep these buffers local. For
+    example, to exclude a PyTorch BatchNorm counter named ``bn.num_batches_tracked``,
+    run ``ExcludeVars(exclude_vars=["bn.num_batches_tracked"])`` before ``PercentilePrivacy``.
+    If the receiver loads a full state dictionary with strict key checks, merge the
+    filtered weights into its local state dictionary before loading.
+
 ``SVTPrivacy``
     Implements the Sparse Vector Technique (SVT) for differential privacy.
     Uses Laplace noise and a threshold mechanism to selectively share weight updates, with

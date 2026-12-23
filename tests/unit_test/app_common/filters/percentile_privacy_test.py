@@ -18,6 +18,7 @@ import pytest
 from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
 from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_context import FLContext
+from nvflare.app_common.filters.exclude_vars import ExcludeVars
 from nvflare.app_common.filters.percentile_privacy import PercentilePrivacy
 
 
@@ -91,10 +92,37 @@ def test_finite_update_keeps_only_largest_magnitude_at_percentile_99():
     assert out.data["x"][-1] == pytest.approx(0.01)
 
 
-@pytest.mark.parametrize("values", [np.array([]), np.array([1 + 2j])])
+@pytest.mark.parametrize("values", [np.array([]), np.array([1 + 2j]), "invalid"])
 def test_blocks_unusable_weights(values):
     update = DXO(DataKind.WEIGHTS, {"x": values})
     with pytest.raises(ContentBlockedException):
+        PercentilePrivacy().process(update.to_shareable(), FLContext())
+
+
+@pytest.mark.parametrize("kind", [DataKind.WEIGHTS, DataKind.WEIGHT_DIFF])
+@pytest.mark.parametrize(
+    "buffer", [np.array(7, dtype=np.int64), np.array([1, 2], dtype=np.uint8), np.array(True), np.bool_(True)]
+)
+def test_non_float_buffer_blocks_entire_update(kind, buffer):
+    update = DXO(kind, {"weights": np.array([1.0, 2.0, 3.0]), "buffer": buffer})
+    privacy = PercentilePrivacy(percentile=50, gamma=10)
+    ctx = FLContext()
+    with pytest.raises(ContentBlockedException, match="ExcludeVars"):
+        privacy.process(update.to_shareable(), ctx)
+    np.testing.assert_array_equal(update.data["weights"], [1.0, 2.0, 3.0])
+    assert update.data["buffer"] is buffer
+    assert update.get_filter_history() is None
+
+    filtered = ExcludeVars(exclude_vars=["buffer"]).process(update.to_shareable(), ctx)
+    out = from_shareable(privacy.process(filtered, ctx))
+    assert "buffer" not in out.data
+    np.testing.assert_array_equal(out.data["weights"], [0.0, 2.0, 3.0])
+
+
+def test_nonfinite_cutoff_blocks_finite_update(monkeypatch):
+    update = DXO(DataKind.WEIGHT_DIFF, {"x": np.array([1.0, 2.0])})
+    monkeypatch.setattr(np, "percentile", lambda values, percentile: np.nan)
+    with pytest.raises(ContentBlockedException, match="cutoff"):
         PercentilePrivacy().process(update.to_shareable(), FLContext())
 
 
@@ -132,3 +160,23 @@ def test_native_tensor_state_dict_stays_loadable_and_clips_scalars():
     torch.testing.assert_close(model.weight, torch.tensor([[0.0, -1.5]]))
     torch.testing.assert_close(model.bias, torch.tensor([0.0]))
     torch.testing.assert_close(model.scale, torch.tensor(1.5))
+
+
+def test_batchnorm_buffers_stay_local_with_explicit_exclusion():
+    torch = pytest.importorskip("torch")
+    model = torch.nn.BatchNorm1d(2)
+    model.num_batches_tracked.fill_(7)
+    model.register_buffer("flag", torch.tensor(True))
+    update = DXO(DataKind.WEIGHTS, model.state_dict()).to_shareable()
+    privacy = PercentilePrivacy(percentile=50, gamma=0.5)
+    ctx = FLContext()
+    with pytest.raises(ContentBlockedException, match="ExcludeVars"):
+        privacy.process(update, ctx)
+
+    filtered = ExcludeVars(exclude_vars=["num_batches_tracked", "flag"]).process(update, ctx)
+    out = from_shareable(privacy.process(filtered, ctx))
+    assert set(out.data) == {"weight", "bias", "running_mean", "running_var"}
+    model.load_state_dict({**model.state_dict(), **out.data})
+    torch.testing.assert_close(model.weight, torch.tensor([0.5, 0.5]))
+    assert model.num_batches_tracked.item() == 7
+    assert model.flag.item() is True
