@@ -40,7 +40,7 @@ Open a lesson in its own directory and run cells in order. The notebooks launch 
 
 ## Privacy in federated learning
 
-Begin with [Privacy in federated learning](chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb) and finish with [Privacy recap](chapter-5_Privacy_In_Federated_Learning/05.4_recap/recap.ipynb).
+Begin with [Privacy in federated learning](chapter-5_Privacy_In_Federated_Learning/05.0_introduction/introduction.ipynb) or choose a lesson from the [chapter guide](chapter-5_Privacy_In_Federated_Learning/README.md). Finish with the [privacy recap](chapter-5_Privacy_In_Federated_Learning/05.4_recap/recap.ipynb).
 
 | Lab | What to observe | Local requirements |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ The encrypted FedAvg exercise starts a local `PocEnv` with its own project. The 
 
 ## Security in federated systems
 
-Begin with [Security in federated systems](chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb). The policy and job authorization labs use exported jobs and constructed event contexts. Their simulator runs demonstrate training. Follow the linked deployment examples to verify an installed site policy.
+Begin with [Security in federated systems](chapter-6_Security_in_federated_compute_system/06.0_introduction/introduction.ipynb) or choose a lesson from the [chapter guide](chapter-6_Security_in_federated_compute_system/README.md). The policy and job authorization labs use exported jobs and constructed event contexts. Their simulator runs demonstrate training. Follow the linked deployment examples to verify an installed site policy.
 
 | Lab | What to observe |
 | --- | --- |
