@@ -1,6 +1,6 @@
-# Exchange low-rank adapters
+# Fine-tune Llama with LoRA adapters
 
-Run a two-site NVFlare 2.10 Recipe API exercise on CPU. No dataset, model download or account is needed.
+Run two simulated sites on your CPU with the NVFlare 2.10 Recipe API. The example generates its own data and runs offline after installation.
 
 ## Install
 
@@ -18,15 +18,15 @@ requirements.txt    # Runtime dependencies
 
 ## Data
 
-Each site has two English–French word pairs. The evaluation prompt adds “please”. The response is the only supervised token.
+Each site has two English–French word pairs. The evaluation prompt adds “please”. Only the answer contributes to the training loss.
 
 ## Model
 
-[model.py](model.py) defines the network. A one-layer Hugging Face Llama decoder warms up on four public word pairs. The 12-token vocabulary is shared. A rank-four LoRA adapter targets query and value projections.
+[model.py](model.py) defines the network. Both sites start with the same one-layer Llama model trained on four public word pairs. They share a vocabulary of 12 tokens. A rank-four LoRA adapter targets query and value projections.
 
 ## Client Code
 
-The Client API loop in [client.py](client.py) scores incoming weights, performs four AdamW steps on a training task and returns only scores on an evaluation task. Only the adapter participates in training and transmission.
+In [client.py](client.py), each site tests the model it receives. For a training task, the site takes four steps with the AdamW optimizer. For an evaluation task, it reports the results without updating the model. Each site trains and sends only the adapter weights.
 
 ## Job Recipe Code
 

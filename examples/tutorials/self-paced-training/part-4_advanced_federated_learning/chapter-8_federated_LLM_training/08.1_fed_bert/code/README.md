@@ -1,6 +1,6 @@
-# Tag place names with BERT
+# Recognize place names with BERT
 
-Run a two-site NVFlare 2.10 Recipe API exercise on CPU. No dataset, model download or account is needed.
+Run two simulated sites on your CPU with the NVFlare 2.10 Recipe API. The example generates its own data and runs offline after installation.
 
 ## Install
 
@@ -22,11 +22,11 @@ Each site trains on four synthetic sentences and evaluates two held-out sentence
 
 ## Model
 
-[model.py](model.py) defines the network. A single BERT encoder layer predicts outside, beginning or continuation at each token. The model starts from random weights.
+[model.py](model.py) defines the network. BERT uses one encoder layer to label each word as the beginning of a place name, a continuation of the name or outside a name. The model starts from random weights.
 
 ## Client Code
 
-The Client API loop in [client.py](client.py) scores incoming weights, performs four AdamW steps on a training task and returns only scores on an evaluation task.
+In [client.py](client.py), each site tests the model it receives. For a training task, the site takes four steps with the AdamW optimizer. For an evaluation task, it reports the results without updating the model.
 
 ## Job Recipe Code
 

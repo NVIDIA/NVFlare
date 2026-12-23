@@ -1,6 +1,6 @@
-# Trace Swarm aggregation
+# Swarm learning with client-side aggregation
 
-Run a two-site NVFlare 2.10 Recipe API exercise on CPU. No dataset, model download or account is needed.
+Run two simulated sites on your CPU with the NVFlare 2.10 Recipe API. The example generates its own data and runs offline after installation.
 
 ## Install
 
@@ -22,7 +22,7 @@ Each site generates 200 training images and 100 balanced test images. The positi
 
 ## Model
 
-[model.py](model.py) defines the network. A seeded convolutional network predicts the patch position.
+[model.py](model.py) defines the network. A convolutional network predicts the patch position. A fixed random seed gives both sites the same starting weights.
 
 ## Client Code
 

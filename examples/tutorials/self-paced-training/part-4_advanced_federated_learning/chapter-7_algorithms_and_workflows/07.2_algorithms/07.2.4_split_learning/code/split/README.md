@@ -1,6 +1,6 @@
-# Train a split neural network
+# Split learning with features and labels at different sites
 
-Run a two-site NVFlare 2.10 Recipe API exercise on CPU. No dataset, model download or account is needed.
+Run two simulated sites on your CPU with the NVFlare 2.10 Recipe API. The example generates its own data and runs offline after installation.
 
 ## Install
 
@@ -23,11 +23,11 @@ Both clients receive [the same public examples](prepare_data.py). Site 1 reads t
 
 ## Model
 
-[model.py](model.py) defines the network. The feature site produces a four-value activation per example. The label site maps these to two logits.
+[model.py](model.py) defines the network. Site 1 computes four intermediate values (activations) per example. Site 2 uses them to predict a score for each of two classes.
 
 ## Client Code
 
-The [Collab client](client.py) exchanges detached activations and gradients. Each site applies SGD to its own parameters.
+The [Collab client](client.py) at site 1 sends activations to site 2, which returns the loss and the gradient. Each site updates its part of the network using stochastic gradient descent (SGD).
 
 ## Server-Side Workflow
 
