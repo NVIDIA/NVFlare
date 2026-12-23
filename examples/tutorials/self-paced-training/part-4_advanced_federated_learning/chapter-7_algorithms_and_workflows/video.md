@@ -1,6 +1,6 @@
-# Algorithms and workflows videos
+# Videos: Advanced Federated Learning Algorithms and Workflows
 
-These recordings accompany the [original course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows). They show older APIs and datasets. Follow the [current exercises](../README.md) for the NVFlare 2.10 recipes, setup and expected results.
+These recordings use the earlier Job API. Follow the [current notebooks](../README.md) for the NVFlare 2.10 setup and recipe commands.
 
 - [Advanced FL algorithms Part 1](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter7/part4-chapter7-07.1-advanced_fl_algos.mp4)
 - [Advanced FL algorithms Part 2](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter7/part4-chapter7-07.1-advanced_fl_algos_nb.mp4)

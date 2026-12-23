@@ -1,2 +1,0 @@
-nvflare>=2.10.0.dev0,<2.11
-openmined-psi==2.0.6

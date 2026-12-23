@@ -11,7 +11,7 @@ It has **100+** notebooks and **80** videos.
 
 .. note::
 
-   The original course used NVFlare 2.6. Updated lessons include setup instructions for NVFlare 2.10. Follow the notebook for current commands when a recording uses an earlier API.
+   These notebooks were developed with NVFlare 2.6. Not all content reflects the latest APIs; some examples may need adjustments for newer versions.
 
 What You'll Learn
 -----------------
@@ -144,9 +144,7 @@ Federated learning enables decentralized model training while preserving data pr
 Part 4: Advanced Topics in Federated Learning
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The algorithms and language model exercises use the NVFlare 2.10 Recipe API. Follow the
-`advanced lab guide <https://github.com/NVIDIA/NVFlare/blob/main/examples/tutorials/self-paced-training/part-4_advanced_federated_learning/README.md>`_
-for setup and standalone examples. The low-level API and XGBoost lessons use earlier APIs.
+This section explores advanced topics and techniques in federated learning using NVIDIA FLARE. You will learn about cutting-edge algorithms, workflows, large language model (LLM) training, secure XGBoost, and the distinction between high-level and low-level APIs.
 
 **What You'll Learn**
 
@@ -158,7 +156,7 @@ for setup and standalone examples. The low-level API and XGBoost lessons use ear
 
 **Chapter 7: Federated Learning Algorithms and Workflows**
 
-- Compare FedAvg, FedProx, FedOpt and SCAFFOLD on two CPU clients. Trace cyclic and Swarm updates, match records and train a split network.
+- Explore various federated learning algorithms and workflow strategies with NVIDIA FLARE
 
 .. tip::
 
@@ -167,7 +165,7 @@ for setup and standalone examples. The low-level API and XGBoost lessons use ear
 
 **Chapter 8: Federated LLM Training**
 
-- Tag words with BERT, fine-tune a tiny decoder and compare LoRA, message quantization and tensor streaming without downloading a checkpoint.
+- Learn how to train and fine-tune large language models in a federated setting with NVIDIA FLARE
 
 .. tip::
 
