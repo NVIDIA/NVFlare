@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import asyncio
-import socket
 import threading
 import tracemalloc
 from unittest.mock import Mock
@@ -183,23 +182,6 @@ def test_socket_conn_send_frame_parts_handles_partial_writes(monkeypatch, secure
     assert bytes(sock.sent) == b"header-payload-1234"
 
 
-def test_socket_conn_send_frame_parts_loopback():
-    s1, s2 = socket.socketpair()
-    connector = _connector()
-    tx = SocketConnection(s1, connector)
-    rx = SocketConnection(s2, connector)
-    try:
-        header = bytearray(PREFIX_LEN)
-        payload = b"Z" * 8192
-        Prefix(length=PREFIX_LEN + len(payload), type=Types.DATA).to_buffer(header, 0)
-        tx.send_frame_parts([header, payload])
-        received = rx.read_frame()
-        assert received == header + payload
-    finally:
-        tx.close()
-        rx.close()
-
-
 def test_aio_conn_send_frame_parts_snapshots_mutable_buffers_only():
     captured_coros = []
 
@@ -224,18 +206,26 @@ def test_aio_conn_send_frame_parts_snapshots_mutable_buffers_only():
 
     immutable = b"immutable-payload"
     immutable_view = memoryview(immutable)
+    immutable_slice = immutable_view[2:9]
     mutable = bytearray(b"original-bytes")
     mutable_ro_source = bytearray(b"readonly-view!")
     mutable_ro_view = memoryview(mutable_ro_source).toreadonly()
-    conn.send_frame_parts([mutable, mutable_ro_view, immutable_view, immutable])
+    conn.send_frame_parts([mutable, mutable_ro_view, immutable_view, immutable_slice, immutable])
     mutable[:] = b"MUTATED!!bytes"
     mutable_ro_source[:] = b"CORRUPTED!!!!!"
+    immutable_slice.release()
+    immutable_view.release()
 
     asyncio.run(captured_coros[0])
     assert conn.writer.parts[0] == b"original-bytes"
     assert conn.writer.parts[1] == b"readonly-view!"
-    assert conn.writer.parts[2] is immutable_view
-    assert conn.writer.parts[3] is immutable
+    assert isinstance(conn.writer.parts[2], memoryview)
+    assert conn.writer.parts[2].obj is immutable
+    assert bytes(conn.writer.parts[2]) == immutable
+    assert isinstance(conn.writer.parts[3], memoryview)
+    assert conn.writer.parts[3].obj is immutable
+    assert bytes(conn.writer.parts[3]) == immutable[2:9]
+    assert conn.writer.parts[4] is immutable
 
 
 def test_non_contiguous_memoryview_avoids_scatter_gather_buffer_error():
@@ -458,4 +448,29 @@ def test_tx_task_lazily_allocates_buffer_when_coalescing_small_chunks():
     task.send_loop()
 
     assert task._buffer is not None
+    assert sent == [b"abcdef"]
+
+
+@pytest.mark.parametrize("return_view", [False, True], ids=["bytearray", "memoryview"])
+def test_tx_task_snapshots_reusable_mutable_short_reads(return_view):
+    class _ReusableBufferStream(Stream):
+        def __init__(self, chunks):
+            super().__init__(sum(len(c) for c in chunks))
+            self._chunks = list(chunks)
+            self._buf = bytearray(max(len(c) for c in chunks))
+
+        def read(self, _chunk_size: int):
+            if not self._chunks:
+                return b""
+            data = self._chunks.pop(0)
+            self._buf[: len(data)] = data
+            return memoryview(self._buf) if return_view else self._buf
+
+    sent = []
+    cell = Mock()
+    cell.fire_and_forget.side_effect = lambda _ch, _tp, _tgt, msg, **_kw: sent.append(bytes(msg.payload)) or {}
+    task = TxTask(cell, 16, "ch", "tp", "peer", {}, _ReusableBufferStream([b"abc", b"def"]), False, False, False)
+
+    task.send_loop()
+
     assert sent == [b"abcdef"]

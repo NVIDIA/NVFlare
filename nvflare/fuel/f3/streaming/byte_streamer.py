@@ -393,8 +393,10 @@ class TxTask(StreamTaskSpec):
                 if not self.send_pending_buffer():
                     return
 
-            if size == self.chunk_size or self.buffer_size == 0:
+            if size == self.chunk_size:
                 self.direct_buf = buf
+            elif self.buffer_size == 0:
+                self.direct_buf = buf if isinstance(buf, bytes) else bytes(buf)
             else:
                 buf_view = self.buffer
                 if self.direct_buf is not None:

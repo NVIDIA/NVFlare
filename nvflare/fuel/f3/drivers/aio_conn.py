@@ -99,17 +99,17 @@ class AioConnection(Connection):
             log.error(f"Error calling send coroutine for connection {self}: {secure_format_exception(ex)}")
 
     def send_frame_parts(self, parts: Sequence[BytesAlike]):
-        safe_parts = [
-            (
-                bytes(p)
-                if isinstance(p, bytearray)
-                or (
-                    isinstance(p, memoryview) and (not p.readonly or not isinstance(p.obj, bytes) or not p.c_contiguous)
-                )
-                else p
-            )
-            for p in parts
-        ]
+        safe_parts = []
+        for p in parts:
+            if isinstance(p, bytearray):
+                safe_parts.append(bytes(p))
+            elif isinstance(p, memoryview):
+                if p.readonly and isinstance(p.obj, bytes) and p.c_contiguous:
+                    safe_parts.append(memoryview(p))
+                else:
+                    safe_parts.append(bytes(p))
+            else:
+                safe_parts.append(p)
         try:
             self.aio_ctx.run_coro(self._async_send_frame_parts(safe_parts))
         except Exception as ex:

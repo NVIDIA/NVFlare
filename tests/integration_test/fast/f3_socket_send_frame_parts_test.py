@@ -1,0 +1,40 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import socket
+import threading
+from unittest.mock import Mock
+
+from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
+from nvflare.fuel.f3.drivers.socket_conn import SocketConnection
+from nvflare.fuel.f3.sfm.constants import Types
+from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
+
+
+def test_socket_conn_send_frame_parts_loopback():
+    s1, s2 = socket.socketpair()
+    s2.settimeout(5.0)
+    connector = ConnectorInfo("zc", Mock(is_stopping=lambda: False), {}, Mode.ACTIVE, 0, 0, False, threading.Event())
+    tx = SocketConnection(s1, connector)
+    rx = SocketConnection(s2, connector)
+    try:
+        header = bytearray(PREFIX_LEN)
+        payload = b"Z" * 8192
+        Prefix(length=PREFIX_LEN + len(payload), type=Types.DATA).to_buffer(header, 0)
+        tx.send_frame_parts([header, payload])
+        received = rx.read_frame()
+        assert received == header + payload
+    finally:
+        tx.close()
+        rx.close()
