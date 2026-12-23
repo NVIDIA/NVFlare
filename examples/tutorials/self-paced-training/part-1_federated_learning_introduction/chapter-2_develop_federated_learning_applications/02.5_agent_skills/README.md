@@ -43,7 +43,7 @@ setup, prompt, and validation instructions.
 For skill installation details and the supported workflows, see the
 [Agent Skills guide](../../../../../../skills/README.md).
 
-## Continue the course
+The Collab API lesson covers custom coordination algorithms. If you only
+need the Client API, you can go straight to the [application development recap](../02.7_recap/recap.ipynb).
 
-Return to the [application development introduction](../02.0_introduction/introduction.ipynb)
-or continue with the [recap](../02.7_recap/recap.ipynb).
+← [Survival analysis](../02.4_convert_machine_learning_to_federated_learning/02.4.3_convert_survival_analysis_to_federated_learning/convert_survival_analysis_to_fl.ipynb) · [Chapter guide](../README.md) · [Collab API](../02.6_collab_api/collab_api.ipynb) →
