@@ -77,7 +77,7 @@ def snapshot_round(controller):
 
 
 @pytest.mark.parametrize("backend", ["numpy", "torch"])
-@pytest.mark.parametrize("bad_component", ["params", "metrics", "nonfinite-metric"])
+@pytest.mark.parametrize("bad_component", ["params", "metrics"])
 def test_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_component):
     array = np.array if backend == "numpy" else pytest.importorskip("torch").tensor
     controller, comm = prepare_controller(monkeypatch)
@@ -88,7 +88,6 @@ def test_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_
     def broadcast(task, **kwargs):
         tasks.append(task)
         comm.broadcast(task, **kwargs)
-        bad_score = [100.0, float("nan")] if bad_component == "nonfinite-metric" else [100.0]
         contributions = [
             FLModel(
                 params={"early": array([2.0, 4.0]), "w": array([1.0, 2.0])},
@@ -101,7 +100,7 @@ def test_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_
                     "rejected_only": array([99.0]),
                     "w": array([10.0]) if bad_component == "params" else array([10.0, 20.0]),
                 },
-                metrics=None if bad_component == "params" else {"score": array(bad_score), "report": {}},
+                metrics=None if bad_component == "params" else {"score": array([100.0]), "report": {}},
                 meta={FLMetaKey.NUM_STEPS_CURRENT_ROUND: 4},
             ),
             FLModel(
@@ -145,6 +144,42 @@ def test_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_
     assert [(site["name"], site["weight"]) for site in sites] == [("site-1", 2.0), ("site-3", 6.0)]
     report_warnings = [call for call in warnings.call_args_list if "Metric 'report'" in call.args[0]]
     assert len(report_warnings) == 1
+
+
+@pytest.mark.parametrize("bad_metric", [float("nan"), np.array([1.0, np.nan])], ids=["scalar", "array"])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_nonfinite_metric_keeps_both_updates_and_saves_the_same_model(monkeypatch, bad_metric, order):
+    controller, comm = prepare_controller(monkeypatch)
+    controller.model = FLModel(params={"w": np.zeros(1)})
+    controller.aggregation_weights = {}
+    monkeypatch.setattr(controller, "sample_clients", lambda _: ["site-1", "site-2"])
+    saved = []
+    monkeypatch.setattr(controller, "save_model", saved.append)
+    accepted = []
+    models = [
+        FLModel(params={"w": np.array([2.0])}),
+        FLModel(params={"w": np.array([100.0])}, metrics={"loss": bad_metric}),
+    ]
+
+    def broadcast(task, **kwargs):
+        comm.broadcast(task, **kwargs)
+        for index in order:
+            client = Client(f"site-{index + 1}", f"token-{index + 1}")
+            task_name, task_id, task_data = comm.process_task_request(client, controller.fl_ctx)
+            result = FLModelUtils.to_shareable(models[index])
+            result.set_cookie_jar(task_data.get_cookie_jar())
+            comm.process_submission(client, task_name, task_id, result, controller.fl_ctx)
+            accepted.append(controller.fl_ctx.get_prop(AppConstants.AGGREGATION_ACCEPTED))
+        comm.check_tasks()
+
+    monkeypatch.setattr(controller, "broadcast", broadcast)
+    controller.run()
+
+    assert accepted == [True, True]
+    assert len(saved) == 1
+    np.testing.assert_array_equal(saved[0].params["w"], [51.0])
+    assert saved[0].metrics is None
+    assert saved[0].meta["nr_aggregated"] == 2
 
 
 @pytest.mark.parametrize("empty_results", [False, True])

@@ -34,6 +34,7 @@ from nvflare.app_common.abstract.model_persistor import ModelPersistor
 from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
     AggregationStatsKey,
+    AggregationValidationError,
     WeightedAggregationHelper,
     filter_aggregatable_metrics,
     validate_aggregation_weight,
@@ -103,7 +104,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self._metadata = {}
         self._skipped = set()
         self._params_type = None
-        self._zero_step_skipped = False
+        self._zero_weight_skipped = False
         self._rejected_nonzero = False
         self._all_metrics = True
         self._metrics.reset_stats()
@@ -111,6 +112,10 @@ class DiskFedAvgAggregator(ModelAggregator):
     def accept(self, shareable, fl_ctx):
         try:
             return super().accept(shareable, fl_ctx)
+        except AggregationValidationError as e:
+            self._rejected_nonzero = True
+            self.warning(f"Rejecting disk-backed FedAvg contribution: {e}")
+            return False
         except Exception:
             self._rejected_nonzero = True
             raise
@@ -120,7 +125,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         if _is_zero_step_result(model):
             self.warning(f"Skipping result from client {contributor}: 0 steps.")
             _release_params(model)
-            self._zero_step_skipped = True
+            self._zero_weight_skipped = True
             return False
         try:
             site_weight = validate_aggregation_weight(
@@ -129,6 +134,7 @@ class DiskFedAvgAggregator(ModelAggregator):
             if site_weight == 0:
                 self.warning(f"Skipping result from client {contributor}: configured aggregation weight is 0.")
                 _release_params(model)
+                self._zero_weight_skipped = True
                 return False
             weight = validate_aggregation_weight(
                 site_weight * _get_num_steps_weight(model), "Effective aggregation weight"
@@ -225,11 +231,14 @@ class DiskFedAvgAggregator(ModelAggregator):
         current = _model_path(self.fl_ctx, CURRENT_MODEL)
         next_path = current + ".next"
         try:
+            if self._rejected_nonzero:
+                raise AggregationValidationError(
+                    "disk-backed FedAvg is refusing to publish a round with a rejected contribution"
+                )
             if not self._contributions:
-                rejected = self._rejected_nonzero or self.fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0)
-                if not self._zero_step_skipped or rejected:
+                if not self._zero_weight_skipped or self.fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0):
                     raise RuntimeError("no accepted contributions to aggregate")
-                self.warning("All results reported 0 steps, keeping the global model.")
+                self.warning("All replies had zero weight, keeping the global model.")
                 self._params_type = ParamsType.DIFF
             base = {}
             if self._params_type == ParamsType.DIFF:

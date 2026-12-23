@@ -281,12 +281,15 @@ class FedCEModelAggregator(ModelAggregator):
                 "FedCE detected partial participation or a changing client set. "
                 f"Current clients: {clients}; clients with prior contribution weights: {sorted(known_clients)}."
             )
+        cosine_updates = {}
         if self.estimate_only:
             steps = {name: _get_num_steps_weight(model) for name, model in self._results.items()}
             total = sum(steps.values())
             applied = {name: value / total for name, value in steps.items()}
             # A sole contributor has no peers against which to measure novelty.
-            estimates = self._estimate_contributions(clients, applied) if len(clients) > 1 else {}
+            estimates = {}
+            if len(clients) > 1:
+                estimates, cosine_updates = self._estimate_contributions(clients, applied)
             metrics = self._fedavg_metrics.get_result() if self._fedavg_metrics is not None else None
             result = FLModel(
                 params=self._fedavg_params.get_result(),
@@ -300,11 +303,14 @@ class FedCEModelAggregator(ModelAggregator):
             )
             self._contribution_weights = estimates
         else:
-            estimates = self._estimate_contributions(clients, self._get_prior_weights(clients))
+            estimates, cosine_updates = self._estimate_contributions(clients, self._get_prior_weights(clients))
+            result = self._aggregate_with_contributions(clients, estimates)
             self._contribution_weights.update(estimates)
             applied = estimates
-            result = self._aggregate_with_contributions(clients)
 
+        for client, (count, mean) in cosine_updates.items():
+            self._cosine_counts[client] = count
+            self._cosine_means[client] = mean
         result.meta[FedCEConstants.CONTRIBUTION_WEIGHTS] = dict(self._contribution_weights)
         result.meta[FedCEConstants.AGGREGATION_WEIGHTS] = dict(applied)
         current_round = self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND) if self.fl_ctx else None
@@ -317,7 +323,9 @@ class FedCEModelAggregator(ModelAggregator):
         self.info(f"FEDCE_AGGREGATION {json.dumps(record, sort_keys=True)}")
         return result
 
-    def _estimate_contributions(self, clients: List[str], weights: Dict[str, float]) -> Dict[str, float]:
+    def _estimate_contributions(
+        self, clients: List[str], weights: Dict[str, float]
+    ) -> tuple[Dict[str, float], Dict[str, tuple[int, float]]]:
         param_names = self._get_cosine_param_names(clients)
         if self.estimate_only:
             similarities = self._peer_cosines(clients, weights, param_names)
@@ -326,12 +334,12 @@ class FedCEModelAggregator(ModelAggregator):
 
         cosine_scores = []
         minus_scores = []
+        cosine_updates = {}
         for client, similarity in zip(clients, similarities):
             count = self._cosine_counts.get(client, 0) + 1
             previous_mean = self._cosine_means.get(client, 0.0)
             mean_similarity = previous_mean + (similarity - previous_mean) / count
-            self._cosine_counts[client] = count
-            self._cosine_means[client] = mean_similarity
+            cosine_updates[client] = (count, mean_similarity)
             cosine_scores.append(max(0.0, 1.0 - mean_similarity))
             minus_scores.append(self._results[client].meta[FedCEConstants.MINUS_MODEL_SCORE])
 
@@ -341,9 +349,9 @@ class FedCEModelAggregator(ModelAggregator):
             combined = [cosine + minus for cosine, minus in zip(cosine_weights, minus_weights)]
         else:
             combined = [cosine * minus for cosine, minus in zip(cosine_weights, minus_weights)]
-        return dict(zip(clients, _normalize(combined, self.epsilon)))
+        return dict(zip(clients, _normalize(combined, self.epsilon))), cosine_updates
 
-    def _aggregate_with_contributions(self, clients: List[str]) -> FLModel:
+    def _aggregate_with_contributions(self, clients: List[str], weights: Dict[str, float]) -> FLModel:
         params_helper = WeightedAggregationHelper()
         metrics_helper = WeightedAggregationHelper()
         all_metrics = True
@@ -351,7 +359,7 @@ class FedCEModelAggregator(ModelAggregator):
         for client in clients:
             result = self._results[client]
             current_round = result.current_round
-            weight = self._contribution_weights[client]
+            weight = weights[client]
             params_helper.add(
                 data=result.params,
                 weight=weight,

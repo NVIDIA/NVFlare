@@ -411,6 +411,10 @@ class BaseFedAvg(ModelController):
         self.info(f"aggregating {len(results)} update(s) at round {self.current_round}")
         try:
             aggr_result = aggregate_fn(results)
+        except AggregationValidationError:
+            # The outer workflow reports the original failure and exits before updating the model.
+            self._results = []
+            raise
         except Exception as e:
             error_msg = f"Exception in aggregate call: {secure_format_exception(e)}"
             self.exception(error_msg)

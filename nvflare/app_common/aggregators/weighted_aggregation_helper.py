@@ -51,7 +51,7 @@ def filter_aggregatable_metrics(
     warn_skipped: Optional[Callable[[str, str], None]] = None,
     warned_metric_keys: Optional[Set[str]] = None,
 ) -> Dict[str, Any]:
-    """Return metric entries that support weighted aggregation.
+    """Return finite metric entries that support weighted aggregation.
 
     Note:
         Boolean metric values are included and aggregate as binary rates.
@@ -67,7 +67,7 @@ def filter_aggregatable_metrics(
 
     filtered = {}
     for key, value in metrics.items():
-        if _is_aggregatable_metric_value(value):
+        if _is_aggregatable_metric_value(value) and _is_finite(value) is not False:
             filtered[key] = value
             continue
         if warn_skipped is None:
@@ -181,7 +181,10 @@ def _is_finite(value) -> Optional[bool]:
     if isinstance(value, (float, complex)):
         return cmath.isfinite(value)
     if isinstance(value, int):
-        return True
+        try:
+            return math.isfinite(value)
+        except OverflowError:
+            return False
     torch = _torch_module_for(value)
     if torch is None:
         return None
@@ -246,8 +249,13 @@ class WeightedAggregationHelper(object):
             items = data.items()
 
         for k, v in items:
-            if self.exclude_vars is not None and self.exclude_vars.search(k):
-                continue
+            if self.exclude_vars is not None:
+                if not isinstance(k, str):
+                    raise AggregationValidationError(
+                        f"Parameter name must be a string when using exclude_vars, got {type(k).__name__}"
+                    )
+                if self.exclude_vars.search(k):
+                    continue
             if k not in self.total:
                 continue
 
@@ -305,8 +313,12 @@ class WeightedAggregationHelper(object):
                         value = materialize()
 
                     try:
+                        if type(value) in (type(None), str, bytes, bytearray, list, tuple, dict, set, frozenset):
+                            raise AggregationValidationError(f"unsupported value type {type(value).__name__}")
                         if _is_finite(value) is False:
-                            raise AggregationValidationError("input contains nonfinite values")
+                            raise AggregationValidationError(
+                                "input contains nonfinite values or exceeds the float range"
+                            )
                         if weight == 0:
                             continue
                         count = self.counts.get(key, 0.0) + weight
@@ -346,14 +358,12 @@ class WeightedAggregationHelper(object):
             if self._is_pytorch_tensor(current):
                 if self.weigh_by_local_iter:
                     torch = _torch_module_for(current)
-                    if (
-                        torch is not None
-                        and (current.is_floating_point() or current.is_complex())
-                        and weight > torch.finfo(torch.result_type(current, value)).max
-                    ):
-                        # mul accepts a wider scalar than add_'s alpha for narrow dtypes.
-                        # Use the same product as for the first contribution and validate the sum.
-                        return current.clone().add_(value.mul(weight))
+                    if torch is not None and (current.is_floating_point() or current.is_complex()):
+                        limits = torch.finfo(torch.result_type(current, value))
+                        if weight < limits.tiny or weight > limits.max:
+                            # The in-place alpha cast can overflow or lose a small weight.
+                            # Use the same product as for the first contribution.
+                            return current.clone().add_(value.mul(weight))
                     # Preserve PyTorch's existing accumulation dtype without changing the live total.
                     return current.clone().add_(value, alpha=weight)
                 return current.clone().add_(value)

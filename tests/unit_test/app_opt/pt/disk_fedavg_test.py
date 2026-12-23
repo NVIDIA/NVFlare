@@ -151,6 +151,21 @@ def test_zero_configured_weight_discards_disk_contribution(tmp_path, ignored_met
     assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["contributors"] == ["site-1"]
 
 
+def test_disk_all_zero_configured_weights_keep_the_global_model(tmp_path):
+    aggr = aggregator(tmp_path, aggregation_weights={"site-1": 0, "site-2": 0})
+    base = refs(tmp_path, "initial", {"w": torch.tensor([9.0])}, owned=False)
+    aggr.fl_ctx.set_prop(AppConstants.GLOBAL_MODEL, make_model_learnable(base, {}), private=True, sticky=True)
+    for site in ("site-1", "site-2"):
+        params = refs(tmp_path, site, {"w": torch.tensor([100.0])})
+        assert aggr.accept_model(model(params, client=site, metrics={"loss": 99.0})) is False
+        assert not (tmp_path / site).exists()
+
+    result = aggr.aggregate_model()
+    torch.testing.assert_close(result.params["w"].materialize(), torch.tensor([9.0]))
+    assert result.metrics is None
+    assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["accepted_contributions"] == 0
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("kind", [ParamsType.FULL, ParamsType.DIFF])
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
@@ -236,22 +251,58 @@ def test_invalid_contribution_releases_refs_without_publication(tmp_path, bad):
 
 
 @pytest.mark.parametrize("owned", [True, False], ids=["owned-files", "retained-files"])
-def test_invalid_metric_rejects_the_entire_disk_contribution(tmp_path, owned):
+def test_metric_shape_error_rejects_the_entire_disk_round(tmp_path, owned):
     aggr = aggregator(tmp_path)
     accepted = refs(tmp_path, "accepted", {"w": torch.tensor([2.0])})
     rejected = refs(tmp_path, "rejected", {"w": torch.tensor([100.0]), "extra": torch.tensor([7.0])}, owned=owned)
-    aggr.accept_model(model(accepted, metrics={"loss": 2.0}))
-    with pytest.raises(AggregationValidationError, match="loss.*nonfinite"):
-        aggr.accept_model(model(rejected, client="site-2", metrics={"accuracy": 1.0, "loss": float("nan")}))
+    aggr.accept_model(model(accepted, metrics={"loss": torch.tensor([2.0, 3.0])}))
+    with pytest.raises(AggregationValidationError, match="Shape mismatch.*loss"):
+        aggr.accept_model(model(rejected, client="site-2", metrics={"accuracy": 1.0, "loss": torch.tensor([4.0])}))
     assert (tmp_path / "rejected").exists() is (not owned)
+    assert len(aggr._contributions) == 1
+
+    with pytest.raises(AggregationValidationError, match="refusing to publish"):
+        aggr.aggregate_model()
+    assert not (tmp_path / disk.CURRENT_MODEL).exists()
+    assert not (tmp_path / "accepted").exists()
+
+
+@pytest.mark.parametrize("bad_metric", [float("nan"), torch.tensor([1.0, float("nan")])], ids=["scalar", "array"])
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("missing_metrics", [False, True])
+def test_disk_nonfinite_metric_does_not_disqualify_model(tmp_path, bad_metric, order, missing_metrics):
+    aggr = aggregator(tmp_path)
+    rows = [(2.0, None if missing_metrics else {"loss": 2.0}), (100.0, {"loss": bad_metric})]
+    for index in order:
+        value, metrics = rows[index]
+        site = f"site-{index + 1}"
+        params = refs(tmp_path, site, {"w": torch.tensor([value])})
+        assert aggr.accept_model(model(params, client=site, metrics=metrics)) is not False
 
     result = aggr.aggregate_model()
-    assert set(result.params) == {"w"}
-    torch.testing.assert_close(result.params["w"].materialize(), torch.tensor([2.0]))
-    assert result.metrics == {"loss": 2.0}
-    stats = aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)
-    assert stats["accepted_contributions"] == 1
-    assert stats["contributors"] == ["site-1"]
+    torch.testing.assert_close(load_file(tmp_path / disk.CURRENT_MODEL)["w"], torch.tensor([51.0]))
+    assert result.metrics == (None if missing_metrics else {"loss": 2.0})
+    assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["contributors"] == ["site-1", "site-2"]
+
+
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_disk_shareable_rejection_cannot_publish_partial_model(tmp_path, bad_first):
+    aggr = aggregator(tmp_path, aggregation_weights={"bad": -1.0})
+    current = tmp_path / disk.CURRENT_MODEL
+    save_file({"w": torch.tensor([9.0])}, current)
+    before = current.read_bytes()
+    clients = ["valid", "bad"]
+    if bad_first:
+        clients.reverse()
+    for client in clients:
+        params = refs(tmp_path, client, {"w": torch.tensor([2.0])})
+        shareable = FLModelUtils.to_shareable(model(params, client=client))
+        assert aggr.accept(shareable, aggr.fl_ctx) is (client == "valid")
+    assert not (tmp_path / "bad").exists()
+    with pytest.raises(AggregationValidationError, match="refusing to publish"):
+        aggr.aggregate(aggr.fl_ctx)
+    assert current.read_bytes() == before
+    assert not (tmp_path / (disk.CURRENT_MODEL + ".next")).exists()
 
 
 @pytest.mark.parametrize("dtype", [torch.int64, torch.bool])
@@ -831,7 +882,7 @@ def test_scatter_and_gather_fails_zero_step_round_with_rejected_nonzero_reply(tm
     sag.control_flow(Signal(), ctx)
 
     sag.system_panic.assert_called_once()
-    assert "no accepted contributions" in sag.system_panic.call_args.args[0]
+    assert "refusing to publish" in sag.system_panic.call_args.args[0]
 
 
 def test_scatter_and_gather_fails_zero_step_round_with_unconvertible_nonzero_reply(tmp_path):
@@ -867,7 +918,7 @@ def test_scatter_and_gather_fails_zero_step_round_with_unconvertible_nonzero_rep
     sag.control_flow(Signal(), ctx)
 
     sag.system_panic.assert_called_once()
-    assert "no accepted contributions" in sag.system_panic.call_args.args[0]
+    assert "refusing to publish" in sag.system_panic.call_args.args[0]
 
 
 @pytest.mark.parametrize("with_zero_step", [True, False])

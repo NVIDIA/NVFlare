@@ -564,6 +564,45 @@ class TestShapeValidation:
 
 
 class TestNumericValidation:
+    @pytest.mark.parametrize(
+        ("key", "value", "message"),
+        [
+            ("w", None, "unsupported value type"),
+            ("w", "x", "unsupported value type"),
+            ("w", b"x", "unsupported value type"),
+            ("w", [1.0], "unsupported value type"),
+            ("w", {"nested": 1.0}, "unsupported value type"),
+            ("w", 10**400, "exceeds the float range"),
+            (3, 1.0, "must be a string"),
+        ],
+    )
+    def test_invalid_plaintext_input_preserves_the_running_total(self, key, value, message):
+        helper = WeightedAggregationHelper(exclude_vars="excluded")
+        helper.add({"w": np.ones(1)}, 1.0, "first", 0)
+        with pytest.raises(AggregationValidationError, match=message):
+            helper.add({"early": np.ones(1), key: value}, 1.0, "bad", 0)
+        assert helper.get_len() == 1
+        assert helper.counts == {"w": 1.0}
+        np.testing.assert_array_equal(helper.get_result()["w"], [1.0])
+
+    @pytest.mark.parametrize(
+        ("dtype", "value", "weight"),
+        [(torch.float16, 65504.0, 1e-8), (torch.bfloat16, 3e38, 1e-41)],
+    )
+    @pytest.mark.parametrize("small_first", [False, True])
+    def test_narrow_tensor_keeps_tiny_weight_in_either_order(self, dtype, value, weight, small_first):
+        sample = torch.tensor([value], dtype=dtype)
+        inputs = [(torch.zeros_like(sample), 1.0), (sample, weight)]
+        if small_first:
+            inputs.reverse()
+        helper = WeightedAggregationHelper()
+        for index, (tensor, scale) in enumerate(inputs):
+            helper.add({"w": tensor}, scale, f"site-{index}", 0)
+        expected = sample.mul(weight).div(1.0 + weight)
+        assert expected.item() > 0
+        assert helper.get_len() == 2
+        torch.testing.assert_close(helper.get_result()["w"], expected, rtol=0, atol=0)
+
     @pytest.mark.parametrize("array", [np.array, torch.tensor], ids=["numpy", "torch"])
     @pytest.mark.parametrize(
         "bad_value", [float("nan"), float("inf"), -float("inf")], ids=["nan", "inf", "negative-inf"]
@@ -631,6 +670,19 @@ class TestNumericValidation:
             helper.add({"w": torch.ones(1, dtype=torch.float32)}, 1e-39, "bad", 0)
         assert helper.get_len() == 0
         assert helper.get_result() == {}
+
+    def test_filter_keeps_finite_keys_and_omits_nonfinite_scalars_and_arrays(self):
+        metrics = {
+            "valid": np.array([0.1, 0.2]),
+            "scalar": float("nan"),
+            "array": np.array([1.0, np.nan]),
+            "tensor": torch.tensor([1.0, float("inf")]),
+        }
+        skipped = []
+        filtered = filter_aggregatable_metrics(metrics, warn_skipped=lambda key, _: skipped.append(key))
+        assert set(filtered) == {"valid"}
+        np.testing.assert_array_equal(filtered["valid"], metrics["valid"])
+        assert skipped == ["scalar", "array", "tensor"]
 
     @pytest.mark.parametrize(
         ("value", "weight", "error"),
