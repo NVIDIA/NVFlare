@@ -121,15 +121,21 @@ def test_process_frame_task_slices_payload_as_memoryview():
 def test_sfm_send_frame_uses_send_frame_parts_for_large_payload():
     conn = _CaptureConn(override_parts=True)
     sfm_conn = SfmConnection(conn, Endpoint("local"))
-    payload = b"P" * 2048
+    payload = b"P" * (10 * 1024 * 1024)
 
-    sfm_conn.send_frame(Prefix(type=Types.DATA, app_id=1), {"h": 1}, payload)
+    tracemalloc.start()
+    try:
+        sfm_conn.send_frame(Prefix(type=Types.DATA, app_id=1), {"h": 1}, payload)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
 
     assert len(conn.frames) == 0
     assert len(conn.parts) == 1
     assert conn.parts[0][1] is payload
     prefix = Prefix.from_bytes(conn.parts[0][0])
     assert prefix.length == len(conn.parts[0][0]) + len(payload)
+    assert peak < 1024 * 1024
 
 
 def test_sfm_send_frame_falls_back_for_small_or_default_conn():
@@ -280,6 +286,40 @@ def test_aio_conn_read_frame_preallocates_bytearray():
     frame = asyncio.run(conn._async_read_frame())
     assert isinstance(frame, bytearray)
     assert frame == expected
+
+
+def test_aio_conn_read_frame_4mib_peak_under_6mib():
+    frame_size = 4 * 1024 * 1024
+    raw = bytearray(frame_size)
+    Prefix(length=frame_size, type=Types.DATA).to_buffer(raw, 0)
+    data = memoryview(raw)
+
+    class _BoundedReader:
+        def __init__(self, view: memoryview, chunk_size: int):
+            self._view = view
+            self._pos = 0
+            self._chunk_size = chunk_size
+
+        async def read(self, n: int) -> bytes:
+            take = min(n, self._chunk_size, len(self._view) - self._pos)
+            out = self._view[self._pos : self._pos + take]
+            self._pos += take
+            return out
+
+    conn = AioConnection.__new__(AioConnection)
+    conn.reader = _BoundedReader(data, chunk_size=64 * 1024)
+    conn.frame_receiver = None
+
+    tracemalloc.start()
+    try:
+        frame = asyncio.run(conn._async_read_frame())
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert isinstance(frame, bytearray)
+    assert len(frame) == frame_size
+    assert peak < 6 * 1024 * 1024
 
 
 def test_download_service_reply_externalizes_large_chunks_and_round_trips():
