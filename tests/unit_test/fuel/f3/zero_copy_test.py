@@ -24,7 +24,7 @@ import pytest
 from nvflare.fuel.f3.cellnet.defs import MessageHeaderKey
 from nvflare.fuel.f3.cellnet.utils import decode_payload, encode_payload, make_reply, new_cell_message
 from nvflare.fuel.f3.connection import Connection
-from nvflare.fuel.f3.drivers.aio_conn import AioConnection
+from nvflare.fuel.f3.drivers.aio_conn import _PREALLOC_LIMIT, AioConnection
 from nvflare.fuel.f3.drivers.connector_info import ConnectorInfo, Mode
 from nvflare.fuel.f3.drivers.socket_conn import SocketConnection
 from nvflare.fuel.f3.endpoint import Endpoint
@@ -236,6 +236,73 @@ def test_aio_conn_send_frame_parts_snapshots_mutable_buffers_only():
     assert conn.writer.parts[1] == b"readonly-view!"
     assert conn.writer.parts[2] is immutable_view
     assert conn.writer.parts[3] is immutable
+
+
+def test_non_contiguous_memoryview_avoids_scatter_gather_buffer_error():
+    non_contig = memoryview(b"0" * 4096)[::2]
+    assert not non_contig.c_contiguous
+    assert len(non_contig) >= 1024
+
+    parts_conn = _CaptureConn(override_parts=True)
+    SfmConnection(parts_conn, Endpoint("local")).send_frame(Prefix(type=Types.DATA, app_id=1), {"h": 1}, non_contig)
+    assert len(parts_conn.parts) == 0
+    assert len(parts_conn.frames) == 1
+    prefix = Prefix.from_bytes(parts_conn.frames[0])
+    assert parts_conn.frames[0][PREFIX_LEN + prefix.header_len :] == non_contig.tobytes()
+
+    captured_coros = []
+
+    class _Ctx:
+        def run_coro(self, coro):
+            captured_coros.append(coro)
+
+    class _Writer:
+        def __init__(self):
+            self.parts = None
+
+        def writelines(self, parts):
+            self.parts = list(parts)
+
+        async def drain(self):
+            pass
+
+    aio_conn = AioConnection.__new__(AioConnection)
+    aio_conn.aio_ctx = _Ctx()
+    aio_conn.writer = _Writer()
+    aio_conn.closing = False
+
+    aio_conn.send_frame_parts([b"hdr", non_contig])
+    asyncio.run(captured_coros[0])
+    assert isinstance(aio_conn.writer.parts[1], bytes)
+    assert aio_conn.writer.parts[1] == non_contig.tobytes()
+
+
+def test_aio_conn_read_frame_above_prealloc_limit_completes():
+    frame_size = _PREALLOC_LIMIT + 1
+    expected = bytearray(frame_size)
+    Prefix(length=frame_size, type=Types.DATA).to_buffer(expected, 0)
+    expected[PREFIX_LEN:] = b"G" * (frame_size - PREFIX_LEN)
+    view = memoryview(expected)
+
+    class _ChunkReader:
+        def __init__(self, data: memoryview, chunk_size: int):
+            self._data = data
+            self._pos = 0
+            self._chunk_size = chunk_size
+
+        async def read(self, n: int) -> bytes:
+            take = min(n, self._chunk_size, len(self._data) - self._pos)
+            out = bytes(self._data[self._pos : self._pos + take])
+            self._pos += take
+            return out
+
+    conn = AioConnection.__new__(AioConnection)
+    conn.reader = _ChunkReader(view, chunk_size=256 * 1024)
+    conn.frame_receiver = None
+
+    frame = asyncio.run(conn._async_read_frame())
+    assert isinstance(frame, bytearray)
+    assert frame == expected
 
 
 def test_aio_conn_crafted_large_prefix_eof_does_not_preallocate():

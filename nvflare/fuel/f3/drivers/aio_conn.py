@@ -103,7 +103,9 @@ class AioConnection(Connection):
             (
                 bytes(p)
                 if isinstance(p, bytearray)
-                or (isinstance(p, memoryview) and (not p.readonly or not isinstance(p.obj, bytes)))
+                or (
+                    isinstance(p, memoryview) and (not p.readonly or not isinstance(p.obj, bytes) or not p.c_contiguous)
+                )
                 else p
             )
             for p in parts

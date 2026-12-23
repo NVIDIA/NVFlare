@@ -68,4 +68,5 @@ class Message:
 class MessageReceiver(ABC):
     @abstractmethod
     def process_message(self, endpoint: Endpoint, connection: Connection, app_id: int, message: Message):
+        """Handle a message; payload may be a memoryview, so copy with bytes() to retain, sort, hash, or pickle."""
         pass

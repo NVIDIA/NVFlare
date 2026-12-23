@@ -184,6 +184,7 @@ class SfmConnection:
         use_parts = (
             bool(payload)
             and len(payload) >= _SCATTER_GATHER_THRESHOLD
+            and (not isinstance(payload, memoryview) or payload.c_contiguous)
             and isinstance(self.conn, Connection)
             and type(self.conn).send_frame_parts is not Connection.send_frame_parts
         )
