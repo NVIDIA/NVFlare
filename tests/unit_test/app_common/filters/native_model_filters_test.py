@@ -95,6 +95,43 @@ def test_native_parameter_filter_matches_legacy_result(params_type, filter_type,
         assert result.meta["svt_privacy_budget"]["round"] == 3
 
 
+@pytest.mark.parametrize("fraction", [0.0, 1.0])
+@pytest.mark.parametrize("dtype", ["float64", "bfloat16"])
+def test_native_svt_preserves_loadable_torch_parameters(monkeypatch, fraction, dtype):
+    torch = pytest.importorskip("torch")
+    module = torch.nn.Linear(4, 3, dtype=getattr(torch, dtype))
+    module.register_buffer("counter", torch.tensor(3))
+    with torch.no_grad():
+        module.weight.fill_(2.0)
+        module.bias.fill_(2.0)
+    params = module.state_dict()
+    monkeypatch.setattr(np.random, "laplace", lambda scale, size=None: 0.0 if size is None else np.zeros(size))
+
+    shareable = FLModelUtils.to_dxo(FLModel(params=params)).to_shareable()
+    filtered = SVTPrivacy(fraction=fraction, gamma=0.5, tau=-1.0, replace=False).process(shareable, FLContext())
+    result = FLModelUtils.from_dxo(from_shareable(filtered)).params
+
+    expected_value = 0.5 if fraction else 0.0
+    for name in ("weight", "bias"):
+        assert isinstance(result[name], torch.Tensor)
+        assert result[name].device == params[name].device
+        torch.testing.assert_close(result[name], torch.full_like(params[name], expected_value))
+    torch.testing.assert_close(result["counter"], params["counter"])
+    module.load_state_dict(result)
+    assert module.weight[0, 0].item() == expected_value
+    assert module.bias[0].item() == expected_value
+
+
+@pytest.mark.parametrize("representation", ["sparse", "complex"])
+def test_native_svt_blocks_unsupported_torch_parameters(representation):
+    torch = pytest.importorskip("torch")
+    param = torch.ones(2).to_sparse() if representation == "sparse" else torch.ones(2, dtype=torch.complex64)
+    shareable = FLModelUtils.to_dxo(FLModel(params={"weight": param})).to_shareable()
+
+    with pytest.raises(ContentBlockedException, match="SVTPrivacy cannot filter parameter 'weight'"):
+        SVTPrivacy().process(shareable, FLContext())
+
+
 def test_parameter_filter_honors_kind_selection_in_nested_collection():
     full = FLModelUtils.to_dxo(FLModel(params={"head": 1, "body": 2}))
     diff = FLModelUtils.to_dxo(FLModel(params_type=ParamsType.DIFF, params={"head": 3, "body": 4}))

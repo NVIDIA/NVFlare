@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import sys
 from threading import Lock
 from typing import List, Tuple, Union
 
@@ -20,6 +21,7 @@ import numpy as np
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
 from nvflare.apis.dxo_filter import ModelParameterFilter
 from nvflare.apis.event_type import EventType
+from nvflare.apis.filter import ContentBlockedException
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
 
@@ -27,6 +29,50 @@ from nvflare.apis.shareable import Shareable
 _SVT_CHUNK_SIZE = 1_000_000
 _SVT_PRIVACY_BUDGET = "svt_privacy_budget"
 _SVT_PRIVACY_ACCOUNTANT = "svt_privacy_accountant"
+
+
+def _parameter_array(name, parameter):
+    torch = sys.modules.get("torch")
+    try:
+        if torch is not None and isinstance(parameter, torch.Tensor):
+            if (
+                type(parameter) not in (torch.Tensor, torch.nn.Parameter)
+                or parameter.layout != torch.strided
+                or parameter.is_nested
+                or parameter.is_quantized
+                or parameter.is_meta
+                or parameter.is_complex()
+            ):
+                raise TypeError("expected a dense, real tensor with storage")
+            tensor = parameter.detach().cpu()
+            # NumPy has no bfloat16 dtype. Every bfloat16 value is exact in float32.
+            value = (tensor.float() if tensor.dtype == torch.bfloat16 else tensor).numpy()
+        else:
+            if np.ma.isMaskedArray(parameter):
+                raise TypeError("masked arrays are unsupported")
+            value = np.asarray(parameter)
+        if value.dtype.kind not in "biuf":
+            raise TypeError("expected real numeric data")
+    except (TypeError, ValueError, RuntimeError) as e:
+        raise ContentBlockedException(f"SVTPrivacy cannot filter parameter {name!r}: {e}") from e
+    return value
+
+
+def _restore_tensor_parameters(original, filtered):
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return filtered
+    for name, value in filtered.items():
+        parameter = original[name]
+        if isinstance(parameter, torch.Tensor):
+            if value.ndim == 0:
+                filtered[name] = parameter  # SVT already passes scalar buffers through unchanged.
+            else:
+                tensor = torch.as_tensor(value, dtype=parameter.dtype, device=parameter.device)
+                if isinstance(parameter, torch.nn.Parameter):
+                    tensor = torch.nn.Parameter(tensor, requires_grad=parameter.requires_grad)
+                filtered[name] = tensor
+    return filtered
 
 
 def _sample_partition_counts(group_counts: List[int], total_to_sample: int, replace: bool) -> List[int]:
@@ -276,7 +322,7 @@ class SVTPrivacy(ModelParameterFilter):
         has_scalar_passthrough = False
 
         for name in sorted(model_diff):
-            value = np.asarray(model_diff[name])
+            value = _parameter_array(name, model_diff[name])
             is_scalar = np.ndim(value) == 0
             has_scalar_passthrough = has_scalar_passthrough or is_scalar
             flat_value = value.reshape(-1)
@@ -302,7 +348,7 @@ class SVTPrivacy(ModelParameterFilter):
             dp_w = {}
             for name, value, is_scalar in param_items:
                 dp_w[name] = value if is_scalar else np.zeros(value.shape, dtype=value.dtype)
-            dxo.data = dp_w
+            dxo.data = _restore_tensor_parameters(model_diff, dp_w)
             return dxo
 
         epsilon_threshold, epsilon_query = _compute_epsilon_split(
@@ -457,7 +503,7 @@ class SVTPrivacy(ModelParameterFilter):
         median_noise = float(np.median(noise_medians)) if noise_medians else 0.0
         self.log_info(fl_ctx, "noise max: {}, median approx {}".format(noise_max, median_noise))
 
-        dxo.data = dp_w
+        dxo.data = _restore_tensor_parameters(model_diff, dp_w)
         self._record_privacy_accounting(
             dxo,
             shareable,
