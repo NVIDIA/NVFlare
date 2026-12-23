@@ -23,8 +23,7 @@ This course covers everything from the fundamentals to advanced applications, sy
   Discover real-world use in healthcare, life sciences, and finance.
 - **Practical Skills:**  
   Transition from standard ML code to federated workflows; customize client/server logic, job structure, and configuration.
-- **Comprehensive Resources:**  
-  Access over 100 notebooks and 88 videos for a thorough learning experience.
+- **Course materials** include more than 100 notebooks. The videos accompany the original 2.6 edition.
 
 > **Tip:**  
 > Follow each chapter's setup and prerequisites. Each revised hands-on application lesson has its own runnable code and variation beside the notebook. Follow the learning sequence, or open a section independently after completing its prerequisites.
