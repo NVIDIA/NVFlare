@@ -525,21 +525,38 @@ def test_surviving_job_cannot_close_another_job_log(parent_logs, tmp_path, frame
     assert path.read_bytes() == b"first\nsecond\n"
 
 
+def _register_site_with_log_policy(server, site, allowed):
+    from nvflare.apis.fl_constant import FLContextKey
+    from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
+
+    login = new_cell_message(
+        {
+            CellMessageHeaderKeys.CLIENT_TYPE: ClientType.REGULAR,
+            CellMessageHeaderKeys.CLIENT_NAME: site.name,
+            CellMessageHeaderKeys.CLIENT_IP: "127.0.0.1",
+            MessageHeaderKey.ORIGIN: site.get_fqcn(),
+        },
+        Shareable(),
+    )
+    login_context = FLContext()
+    login_context.set_prop(FLContextKey.CLIENT_SITE_CONFIG, {ALLOW_LOG_STREAMING_VAR: allowed})
+    return server.client_manager.authenticate(login, login_context)
+
+
 @pytest.mark.parametrize(
     ("saved_policy", "active_policy", "expected"),
     [(False, None, False), (True, None, True), (None, None, True), (True, False, False)],
 )
 def test_surviving_job_log_stream_respects_site_policy(parent_logs, tmp_path, saved_policy, active_policy, expected):
     from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
-    from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
 
     server, original, replacement, streamer, send = parent_logs
     if saved_policy is not None:
-        original.set_site_config({ALLOW_LOG_STREAMING_VAR: saved_policy})
+        replacement = _register_site_with_log_policy(server, original, saved_policy)
     if active_policy is None:
         server.client_manager.remove_client(replacement.token)
     else:
-        replacement.set_site_config({ALLOW_LOG_STREAMING_VAR: active_policy})
+        _register_site_with_log_policy(server, original, active_policy)
 
     assert send("job-a", "policy-stream", 0, data=b"job log\n", eof=True) == ReturnCode.OK
     assert not streamer.tx_table
@@ -564,8 +581,7 @@ def test_parent_job_log_can_replace_live_job_stream(parent_logs, tmp_path):
 
 
 def test_surviving_log_stream_closes_when_site_reregisters_with_streaming_disabled(parent_logs, tmp_path):
-    from nvflare.apis.fl_constant import FLContextKey, ReturnCode, WorkspaceConstants
-    from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
+    from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
 
     server, original, replacement, streamer, send = parent_logs
     tx_id = "opt-out"
@@ -574,18 +590,7 @@ def test_surviving_log_stream_closes_when_site_reregisters_with_streaming_disabl
     assert tx_id in streamer.tx_table
     assert path.read_bytes() == b"before opt-out\n"
 
-    login = new_cell_message(
-        {
-            CellMessageHeaderKeys.CLIENT_TYPE: ClientType.REGULAR,
-            CellMessageHeaderKeys.CLIENT_NAME: original.name,
-            CellMessageHeaderKeys.CLIENT_IP: "127.0.0.1",
-            MessageHeaderKey.ORIGIN: original.get_fqcn(),
-        },
-        Shareable(),
-    )
-    login_context = FLContext()
-    login_context.set_prop(FLContextKey.CLIENT_SITE_CONFIG, {ALLOW_LOG_STREAMING_VAR: False})
-    active = server.client_manager.authenticate(login, login_context)
+    active = _register_site_with_log_policy(server, original, False)
     assert active.token != replacement.token
     assert server.client_manager.get_client_from_name(original.name) is active
 
@@ -594,3 +599,25 @@ def test_surviving_log_stream_closes_when_site_reregisters_with_streaming_disabl
     assert path.read_bytes() == b"before opt-out\n"
     assert send("job-a", tx_id, 2, data=b"late chunk\n") == ReturnCode.BAD_REQUEST_DATA
     assert path.read_bytes() == b"before opt-out\n"
+
+
+def test_surviving_log_stream_preserves_parent_opt_out_after_disconnect(parent_logs, tmp_path):
+    from nvflare.apis.fl_constant import ReturnCode, WorkspaceConstants
+
+    server, original, _, streamer, send = parent_logs
+    path = tmp_path / "job-a" / original.name / WorkspaceConstants.LOG_FILE_NAME
+    stopped = _register_site_with_log_policy(server, original, False)
+    assert send("job-a", "existing-stream", 0, data=b"before disconnect\n") == ReturnCode.OK
+    assert "existing-stream" in streamer.tx_table
+    assert not path.exists()
+
+    assert server.client_manager.remove_client(stopped.token) is stopped
+    assert send("job-a", "existing-stream", 1, data=b"after disconnect\n", eof=True) == ReturnCode.OK
+    assert send("job-a", "fresh-stream", 0, data=b"after disconnect\n", eof=True) == ReturnCode.OK
+    assert not path.exists()
+    assert not streamer.tx_table
+
+    allowed = _register_site_with_log_policy(server, original, True)
+    assert server.client_manager.remove_client(allowed.token) is allowed
+    assert send("job-a", "allowed-stream", 0, data=b"after opt-in\n", eof=True) == ReturnCode.OK
+    assert path.read_bytes() == b"after opt-in\n"

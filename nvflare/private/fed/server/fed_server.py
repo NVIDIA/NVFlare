@@ -45,7 +45,6 @@ from nvflare.apis.fl_context import FLContext
 from nvflare.apis.fl_exception import NotAuthenticated
 from nvflare.apis.shareable import Shareable
 from nvflare.apis.workspace import Workspace
-from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
 from nvflare.fuel.common.excepts import ConfigError
 from nvflare.fuel.f3.cellnet.cell import Cell
 from nvflare.fuel.f3.cellnet.core_cell import Message
@@ -650,9 +649,8 @@ class FederatedServer(BaseServer):
             return reply
 
         if job_client is not None and is_local and application_channel == CellChannel.AUX_COMMUNICATION:
-            site_config = job_client.get_site_config() or {}
             message.set_prop(
-                MessagePropKey.JOB_LOG_STREAMING_ALLOWED, bool(site_config.get(ALLOW_LOG_STREAMING_VAR, True))
+                MessagePropKey.JOB_LOG_STREAMING_ALLOWED, self.client_manager.is_job_log_streaming_allowed(job_client)
             )
 
         registered_client = self.client_manager.clients.get(token) if admin_origin and isinstance(token, str) else None
