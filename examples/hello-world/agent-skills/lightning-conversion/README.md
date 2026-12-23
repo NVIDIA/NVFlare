@@ -87,11 +87,11 @@ reloading a site-specific best checkpoint before model exchange.
 Review [prompt.md](prompt.md). It lets the agent download required public model
 files that are missing from the cache and proceed without further confirmation.
 
-Open this example directory in Codex or Claude Code and send this message.
+Open this example directory in Codex or Claude Code and choose one option.
 
-```text
-Follow the instructions in ./prompt.md
-```
+- **Paste the prompt.** Copy the full text of `prompt.md`, paste it into the
+  chat, and send it.
+- **Let the agent read the file.** Send `Follow the instructions in ./prompt.md`.
 
 ## Run the Starting Project
 

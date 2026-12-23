@@ -92,6 +92,7 @@ Choose plain PyTorch, PyTorch Lightning, Hugging Face Trainer, tabular
 statistics, or image statistics. Follow the example's README to install
 dependencies and prepare the data. Review ``prompt.md`` and edit it if you want
 the agent to pause before local validation. Open the example directory in your
-coding agent and send ``Follow the instructions in ./prompt.md``.
+coding agent. Either paste the full text of ``prompt.md`` into the chat or send
+``Follow the instructions in ./prompt.md`` to have the agent read the file.
 
 Review the generated code and validation results before using real data.

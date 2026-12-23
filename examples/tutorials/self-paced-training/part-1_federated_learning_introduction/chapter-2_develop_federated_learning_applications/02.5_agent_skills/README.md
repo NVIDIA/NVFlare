@@ -34,8 +34,9 @@ setup, prompt, and validation instructions.
 2. In the selected example directory, run `python -m pip install -r requirements.txt`.
    For either FedStats example, run `python generate_data.py` to prepare the data.
 3. Review the example's `prompt.md`. You can edit it to describe your goal
-   in your own words. Open the example directory in your coding agent and
-   send `Follow the instructions in ./prompt.md`.
+   in your own words. Open the example directory in your coding agent.
+   Either paste the full text of `prompt.md` into the chat or send
+   `Follow the instructions in ./prompt.md` to have the agent read the file.
 4. Review the generated client and job code and the local validation results.
    Inspect the reported metrics or statistics and ask the agent to explain
    how the generated code uses the Client and Recipe APIs.

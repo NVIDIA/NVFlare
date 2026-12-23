@@ -181,9 +181,12 @@ example:
    nvflare examples get skill-pytorch-conversion
 
 Follow the downloaded README to install the dependencies and matching skills.
-Review ``prompt.md``, open the example directory in your coding agent, and send
-``Follow the instructions in ./prompt.md``. Other entries in the ``AGENT SKILLS``
-group from ``nvflare examples list`` cover the remaining supported workflows.
+Review ``prompt.md`` and open the example directory in your coding agent.
+Either paste the full text of ``prompt.md`` into the chat or send
+``Follow the instructions in ./prompt.md`` to have the agent read the file.
+
+Other entries in the ``AGENT SKILLS`` group from ``nvflare examples list``
+cover the remaining supported workflows.
 
 Manual Adaptation
 -----------------

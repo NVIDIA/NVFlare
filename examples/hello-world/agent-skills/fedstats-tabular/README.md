@@ -64,11 +64,11 @@ python generate_data.py
 Review [prompt.md](prompt.md). It lets the agent analyze the generated data and
 validate the results without further confirmation.
 
-Open this example directory in Codex or Claude Code and send this message.
+Open this example directory in Codex or Claude Code and choose one option.
 
-```text
-Follow the instructions in ./prompt.md
-```
+- **Paste the prompt.** Copy the full text of `prompt.md`, paste it into the
+  chat, and send it.
+- **Let the agent read the file.** Send `Follow the instructions in ./prompt.md`.
 
 ## Output Summary
 

@@ -34,11 +34,10 @@ downloaded example's README to install the skills from its recorded revision.
    For either FedStats example, also run `python generate_data.py`.
 2. Review the example's `prompt.md` and edit it if you want to change the task
    or permissions.
-3. Open that example directory in Codex or Claude Code and send this message.
-
-```text
-Follow the instructions in ./prompt.md
-```
+3. Open the example directory in Codex or Claude Code and choose one option.
+   - **Paste the prompt.** Copy the full text of `prompt.md`, paste it into the
+     chat, and send it.
+   - **Let the agent read the file.** Send `Follow the instructions in ./prompt.md`.
 
 The agent selects the appropriate NVFLARE skill from the task and the example files.
 
