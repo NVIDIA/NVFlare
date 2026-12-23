@@ -3,9 +3,9 @@
 Welcome to the five-part course on Federated Learning with NVIDIA FLARE!  
 This course covers everything from the fundamentals to advanced applications, system deployment, privacy, security, and real-world industry use cases.
 
-> **NVFlare 2.10 course update:** [Running Federated Learning Applications](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) uses the Recipe API and requires NVFlare 2.10. Other sections are being migrated incrementally; consult each section's README for its migration status.
+> [Running Federated Learning Applications](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/README.md) and [Federated Learning System](part-2_federated_learning_system/README.md) use the NVFlare 2.10 Recipe API. The remaining lessons are being updated incrementally. Check each section’s setup instructions.
 
-> **Video notice:** All [Running Federated Learning Applications videos](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md) show the earlier Job API workflow and do not match the current Recipe API notebooks. Follow the notebooks for setup, commands, and code; see the video page for the matching archived course.
+> Earlier videos show older workflows. Use the updated notebooks for commands and code. The [application video page](part-1_federated_learning_introduction/chapter-1_running_federated_learning_applications/video.md) links to the matching archived material.
 
 ---
 
@@ -61,22 +61,18 @@ This section provides a hands-on introduction to federated learning using NVIDIA
 
 ### [Federated Learning System](./part-2_federated_learning_system/part-2_introduction.ipynb)
 
-This section explores the architecture and deployment of federated computing systems using NVIDIA FLARE. You will gain practical knowledge on system setup, user interaction, and monitoring tools for federated learning environments.
+[Set up the course kernel and choose a lesson](./part-2_federated_learning_system/README.md). The hands-on exercises use local CPU training with two sites.
 
-#### What You'll Learn
+#### [Federated Computing Platform](./part-2_federated_learning_system/chapter-3_federated_computing_platform/03.0_introduction/introduction.ipynb)
 
-- NVIDIA FLARE system architecture and core concepts
-- How to set up and simulate a federated computing system (local deployment)
-- User interaction methods: admin console, Python API, and CLI
-- Monitoring system events with Prometheus and Grafana
+- Trace a training task and compare `SimEnv` with `PocEnv`.
+- Submit an exported recipe through the FLARE API and retrieve its model and final evaluations.
+- Inspect resource reports and explore optional live monitoring with StatsD, Prometheus and Grafana.
 
-#### Federated Computing Platform [[Open notebooks](./part-2_federated_learning_system/chapter-3_federated_computing_platform/03.0_introduction/introduction.ipynb)]
-- Understand the NVIDIA FLARE federated computing platform and its components
-- Learn about system roles, communication, and workflow
+#### [Set Up a Federated System](./part-2_federated_learning_system/chapter-4_setup_federated_system/04.0_introduction/introduction.ipynb)
 
-#### Setup Federated Computing System [[Open notebooks](./part-2_federated_learning_system/chapter-4_setup_federated_system/04.0_introduction/introduction.ipynb)]
-- Step-by-step guide to setting up a federated computing system with NVIDIA FLARE
-- Simulate deployments and interact with the system using various tools
+- Try centralized and distributed provisioning, check the kits and submit a recipe with `ProdEnv` on a local system.
+- Follow the maintained deployment examples for Docker, Kubernetes and HPC clusters with Slurm.
 
 ### [Security and Privacy](./part-3_security_and_privacy/part-3_introduction.ipynb)
 
