@@ -138,9 +138,11 @@ def plot_metrics(
     if x_limits:
         plt.xlim(x_limits)
 
-    # Make tick labels larger
+    # Leave space for five-digit step counts and the axis labels.
+    plt.locator_params(axis="x", nbins=6)
     plt.xticks(fontsize=30)
     plt.yticks(fontsize=30)
+    plt.tight_layout()
 
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
