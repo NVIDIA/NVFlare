@@ -44,7 +44,7 @@ Begin with [Privacy in federated learning](chapter-5_Privacy_In_Federated_Learni
 
 | Lab | What to observe | Local requirements |
 | --- | --- | --- |
-| [Filtering client updates](chapter-5_Privacy_In_Federated_Learning/05.1_privacy_filter/privacy_filtering.ipynb) | Remove a diagnostic key before transmission and inspect the aggregate. | NumPy and two simulator clients |
+| [Filtering client updates](chapter-5_Privacy_In_Federated_Learning/05.1_privacy_filter/privacy_filtering.ipynb) | Keep a test value at the client and check the model saved by the server. | NumPy and two simulator clients |
 | [Differential privacy](chapter-5_Privacy_In_Federated_Learning/05.2_differential_privacy/privacy_with_differential_privacy.ipynb) | Compare ordinary SGD, an SVT filter and DP-SGD. | PyTorch and Opacus |
 | [Encrypted model aggregation](chapter-5_Privacy_In_Federated_Learning/05.3_homomorphic_encryption/05.3.1_privacy_with_homormorphic_encryption.ipynb) | Inspect HE filters and run two training rounds. | PyTorch, TenSEAL and free local ports 18126 and 18127 |
 | [Federated survival analysis](chapter-5_Privacy_In_Federated_Learning/05.3_homomorphic_encryption/05.3.2_kaplan_meier_survival_analysis_with_he.ipynb) | Compare the reference curve with plaintext and encrypted count aggregation. | TenSEAL and Matplotlib |
