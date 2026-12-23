@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="450" viewBox="0 0 1040 450"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" text-anchor="middle">
+  <title id="title">One FedAvg job across a server and two sites</title>
+  <desc id="desc">Each client parent registers with the server parent. The parents launch one server job and two
+    client jobs. Each client job pulls a task from the server job, runs client.py on local images and returns
+    an update. The server job combines the two updates. The parents can serve more jobs.</desc>
+  <defs>
+    <marker id="control" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#235e90"/>
+    </marker>
+    <marker id="work" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#176b52"/>
+    </marker>
+  </defs>
+  <rect width="1040" height="450" rx="12" fill="#fff"/>
+  <g font-size="21" font-weight="bold" fill="#142e44">
+    <text x="140" y="30">site-1</text>
+    <text x="520" y="30">Server</text>
+    <text x="900" y="30">site-2</text>
+  </g>
+  <!-- Long-lived services own registration, scheduling and launches. -->
+  <g fill="#ecf5ff" stroke="#568bbb" stroke-width="1.5">
+    <rect x="15" y="47" width="250" height="105" rx="10"/>
+    <rect x="395" y="47" width="250" height="105" rx="10"/>
+    <rect x="775" y="47" width="250" height="105" rx="10"/>
+  </g>
+  <g font-size="19" font-weight="bold" fill="#124b80">
+    <text x="140" y="78">Client parent</text>
+    <text x="520" y="78">Server parent</text>
+    <text x="900" y="78">Client parent</text>
+  </g>
+  <g font-size="17" fill="#1c364c">
+    <text x="140" y="108">Registers the site</text>
+    <text x="140" y="132">Checks local resources</text>
+    <text x="520" y="108">Accepts submissions</text>
+    <text x="520" y="132">Schedules jobs</text>
+    <text x="900" y="108">Registers the site</text>
+    <text x="900" y="132">Checks local resources</text>
+  </g>
+  <g fill="none" stroke="#235e90" stroke-width="2" marker-end="url(#control)">
+    <path d="M269 107 H391"/>
+    <path d="M771 107 H649"/>
+    <path d="M140 154 V218"/>
+    <path d="M520 154 V218"/>
+    <path d="M900 154 V218"/>
+  </g>
+  <g font-size="16" fill="#174e80">
+    <text x="330" y="94">Heartbeat</text>
+    <text x="710" y="94">Heartbeat</text>
+    <text x="154" y="192" text-anchor="start">Launch</text>
+    <text x="534" y="192" text-anchor="start">Launch</text>
+    <text x="914" y="192" text-anchor="start">Launch</text>
+  </g>
+  <!-- A single job. Horizontal arrows show logical task and result flow over CellNet. -->
+  <g fill="#edf9f3" stroke="#439272" stroke-width="1.5">
+    <rect x="15" y="222" width="250" height="137" rx="10"/>
+    <rect x="395" y="222" width="250" height="137" rx="10"/>
+    <rect x="775" y="222" width="250" height="137" rx="10"/>
+  </g>
+  <g font-size="19" font-weight="bold" fill="#095f47">
+    <text x="140" y="253">Client job</text>
+    <text x="520" y="253">Server job</text>
+    <text x="900" y="253">Client job</text>
+  </g>
+  <g font-size="17" fill="#143e36">
+    <text x="140" y="284">ClientAPIExecutor</text>
+    <text x="140" y="308">Runs client.py</text>
+    <text x="140" y="332">Trains and evaluates</text>
+    <text x="520" y="284">FedAvg controller</text>
+    <text x="520" y="308">Assigns training tasks</text>
+    <text x="520" y="332">Combines updates</text>
+    <text x="900" y="284">ClientAPIExecutor</text>
+    <text x="900" y="308">Runs client.py</text>
+    <text x="900" y="332">Trains and evaluates</text>
+  </g>
+  <g fill="none" stroke="#176b52" stroke-width="2" marker-end="url(#work)">
+    <path d="M391 270 H269"/>
+    <path d="M649 270 H771"/>
+    <path d="M269 326 H391"/>
+    <path d="M771 326 H649"/>
+  </g>
+  <g font-size="16" fill="#095f47">
+    <text x="330" y="258">Task + model</text>
+    <text x="710" y="258">Task + model</text>
+    <text x="330" y="314">Update</text>
+    <text x="710" y="314">Update</text>
+  </g>
+  <path d="M140 360 V389 M520 360 V389 M900 360 V389" stroke="#546676" stroke-width="2" stroke-dasharray="4 3"/>
+  <g fill="#f1f4f7" stroke="#a6b2bd">
+    <rect x="15" y="389" width="250" height="46" rx="7"/>
+    <rect x="395" y="389" width="250" height="46" rx="7"/>
+    <rect x="775" y="389" width="250" height="46" rx="7"/>
+  </g>
+  <g font-size="17" fill="#263e51">
+    <text x="140" y="418">Local images at site-1</text>
+    <text x="520" y="418">Global model and scores</text>
+    <text x="900" y="418">Local images at site-2</text>
+  </g>
+</svg>

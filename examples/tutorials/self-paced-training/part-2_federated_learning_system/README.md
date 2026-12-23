@@ -4,7 +4,7 @@ Learn how to run, inspect and deploy a two-site federation with the **NVFlare 2.
 
 The local exercises use synthetic images, a CPU and two clients. You can complete them without an external dataset, GPU or cloud account. The optional monitoring stack needs Docker Compose. The three deployment walkthroughs link to maintained examples and explain what to inspect before using real infrastructure.
 
-## Set up the course kernel
+## Install the example dependencies
 
 Use Linux or macOS with Python 3.11 or later and a compatible PyTorch build. The course was tested with Python 3.13. Open a terminal at the root of the NVFlare checkout or extracted source archive containing these lessons.
 
@@ -23,16 +23,20 @@ NVFL_BASE_VERSION=2.10.0 python -m pip install -e . -r "$course/requirements.txt
 
 For a **published 2.10 release**, use the matching release notebooks and run `python -m pip install -r "$course/requirements.txt"` in place of the development install. The requirements include NVFlare. Keep the matching source and package together when switching versions.
 
-Start JupyterLab from this environment.
+Each training section includes its own `code/job.py`, `client.py`, `model.py`, `prepare_data.py` and `requirements.txt`. Keep the files together. From a training section’s `code/` directory, run `python job.py` for simulation or `python job.py --export --export-dir ./exports` to build the job package. Both commands work without Jupyter.
+
+## Optional notebook setup
+
+If you use Jupyter or VS Code, open [the introduction](part-2_introduction.ipynb) and select the Python environment above as your kernel. Install `ipykernel` in that environment if your editor requests it.
+
+To start a new JupyterLab session, run these commands from the checkout root with the environment active.
 
 ```bash
-python -m ipykernel install --user --name nvflare-systems --display-name "NVFlare Systems"
+python -m pip install jupyterlab
 python -m jupyterlab "$course/part-2_introduction.ipynb"
 ```
 
-Select **NVFlare Systems**. Open a lesson in its own directory and run the cells in order. Allow a few minutes for service startup, training and shutdown. Run one federation at a time on a trusted host with ports 8002 and 8003 free. The notebooks print a private working directory for each run. Remove it after shutdown when you have finished inspecting results.
-
-Each training section includes its own `code/job.py`, `client.py`, `model.py`, `prepare_data.py` and `requirements.txt`. Keep the files together. For a standalone run from one of these `code/` directories, use the same environment and run `python job.py` for simulation or `python job.py --export --export-dir ./exports` to build the job package.
+Open a lesson in its own directory and run the cells in order. Allow a few minutes for service startup, training and shutdown. Run one federation at a time on a trusted host with ports 8002 and 8003 free. The notebooks print a private working directory for each run. Remove it after shutdown when you have finished inspecting results.
 
 ## Federated computing platform
 
