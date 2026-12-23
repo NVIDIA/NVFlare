@@ -16,7 +16,12 @@
 
 import json
 import re
+import runpy
+import shutil
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 PART = ROOT / "examples/tutorials/self-paced-training/part-4_advanced_federated_learning"
@@ -46,3 +51,37 @@ def test_advanced_lesson_links_resolve():
             else:
                 continue
             assert target.exists(), f"{page}: {link}"
+
+
+@pytest.mark.parametrize(
+    "lesson, workflow, job_name",
+    [
+        ("07.2.2_cyclic", "cyclic", "cifar10_cyclic"),
+        ("07.2.2_cyclic", "client-cyclic", "cifar10_client_cyclic"),
+        ("07.2.3_swarm_learning", None, "cifar10_swarm"),
+    ],
+)
+def test_copied_lesson_exports_its_own_client_and_model(lesson, workflow, job_name, tmp_path, monkeypatch):
+    pytest.importorskip("torch")
+    source = PART / "chapter-7_algorithms_and_workflows" / "07.2_algorithms" / lesson
+    folder = shutil.copytree(source, tmp_path / lesson)
+    notebook = json.loads(next(folder.glob("*.ipynb")).read_text(encoding="utf-8"))
+    commands = "\n".join("".join(c["source"]) for c in notebook["cells"] if c["cell_type"] == "code")
+    assert not re.search(r"""["']\.\.(?:/|["'])""", commands), "Notebook commands must stay inside the lesson"
+
+    code = folder / "code"
+    assert (code / "download_data.py").is_file()
+    monkeypatch.chdir(code)
+    monkeypatch.syspath_prepend(str(code))
+    monkeypatch.delitem(sys.modules, "model", raising=False)
+    try:
+        create_recipe = runpy.run_path("job.py")["create_recipe"]
+        options = {"workflow": workflow} if workflow else {}
+        recipe = create_recipe(num_rounds=1, train_args="--batch_size 256", **options)
+        recipe.export(str(tmp_path / "export"))
+    finally:
+        sys.modules.pop("model", None)
+
+    packaged = tmp_path / "export" / job_name / "app" / "custom"
+    for filename in ("client.py", "model.py"):
+        assert (packaged / filename).read_bytes() == (code / filename).read_bytes()

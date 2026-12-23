@@ -13,22 +13,19 @@
 # limitations under the License.
 
 import argparse
+import os
 
 import torch
 import torch.nn as nn
 import torch.optim as optim
 import torchvision
 import torchvision.transforms as transforms
-from net import Net
+from model import Net
 
 # (1) import nvflare client API
 import nvflare.client as flare
-from nvflare.app_common.app_constant import ModelName
 
-# (optional) set a fix place so we don't need to download everytime
-CIFAR10_ROOT = "/tmp/nvflare/data/cifar10"
-# (optional) We change to use GPU to speed things up.
-# if you want to use CPU, change DEVICE="cpu"
+CIFAR10_ROOT = os.environ.get("CIFAR10_ROOT", "/tmp/nvflare/data/cifar10")
 DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
 
 
@@ -38,7 +35,6 @@ def define_parser():
     parser.add_argument("--batch_size", type=int, default=4, nargs="?")
     parser.add_argument("--num_workers", type=int, default=0, nargs="?")
     parser.add_argument("--local_epochs", type=int, default=2, nargs="?")
-    parser.add_argument("--model_path", type=str, default=None, nargs="?")
     return parser.parse_args()
 
 
@@ -52,13 +48,12 @@ def main():
     local_epochs = args.local_epochs
 
     transform = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5))])
-    trainset = torchvision.datasets.CIFAR10(root=dataset_path, train=True, download=True, transform=transform)
+    trainset = torchvision.datasets.CIFAR10(root=dataset_path, train=True, download=False, transform=transform)
     trainloader = torch.utils.data.DataLoader(trainset, batch_size=batch_size, shuffle=True, num_workers=num_workers)
-    testset = torchvision.datasets.CIFAR10(root=dataset_path, train=False, download=True, transform=transform)
+    testset = torchvision.datasets.CIFAR10(root=dataset_path, train=False, download=False, transform=transform)
     testloader = torch.utils.data.DataLoader(testset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
 
     net = Net()
-    best_accuracy = -1.0
 
     # wraps evaluation logic into a method to re-use for
     #       evaluation on both trained and received model
@@ -86,8 +81,6 @@ def main():
 
     # (2) initialize NVFlare client API
     flare.init()
-    # Keep each site’s checkpoint separate when the simulator shares a filesystem.
-    model_path = args.model_path or f"{dataset_path}/{flare.get_site_name()}_cifar_net.pth"
 
     # (3) run continuously when launch_once=true
     while flare.is_running():
@@ -96,13 +89,6 @@ def main():
         input_model = flare.receive()
         client_id = flare.get_site_name()
 
-        # Handle each Client API task according to its type:
-        # - "train" (flare.is_train()): train and optionally evaluate the received model, then send the updated
-        #   model plus any supplied evaluation metrics. When "train_with_evaluation" is True, framework integrations
-        #   such as Lightning and Hugging Face require evaluation metrics; the raw Client API does not enforce them.
-        #   The flag does not control whether supplied metrics are transmitted.
-        # - "evaluate" (flare.is_evaluate()): evaluate the received model and return the metrics.
-        # - "submit_model" (flare.is_submit_model()): return the requested local model.
         # (5) performing train task on received model
         if flare.is_train():
             print(f"({client_id}) current_round={input_model.current_round}, total_rounds={input_model.total_rounds}")
@@ -142,12 +128,9 @@ def main():
 
             print(f"({client_id}) Finished Training")
 
-            # (5.2) evaluation on local trained model to save best model
+            # (5.2) evaluate the locally trained model
             local_accuracy = evaluate(net.state_dict())
             print(f"({client_id}) Evaluating local trained model. Accuracy on the 10000 test images: {local_accuracy}")
-            if local_accuracy > best_accuracy:
-                best_accuracy = local_accuracy
-                torch.save(net.state_dict(), model_path)
 
             # (5.3) evaluate on received model for model selection
             accuracy = evaluate(input_model.params)
@@ -164,25 +147,6 @@ def main():
 
             # (5.5) send model back to NVFlare
             flare.send(output_model)
-
-        # (6) performing evaluate task on received model
-        elif flare.is_evaluate():
-            accuracy = evaluate(input_model.params)
-            flare.send(flare.FLModel(metrics={"accuracy": accuracy}))
-
-        # (7) performing submit_model task to obtain best local model
-        elif flare.is_submit_model():
-            model_name = input_model.meta["submit_model_name"]
-            if model_name == ModelName.BEST_MODEL:
-                try:
-                    weights = torch.load(model_path, map_location="cpu", weights_only=True)
-                    net = Net()
-                    net.load_state_dict(weights)
-                    flare.send(flare.FLModel(params=net.cpu().state_dict()))
-                except Exception as e:
-                    raise ValueError("Unable to load best model") from e
-            else:
-                raise ValueError(f"Unknown model_type: {model_name}")
 
 
 if __name__ == "__main__":
