@@ -1,8 +1,10 @@
-nvflare~=2.7.2rc
+nvflare~=2.7.2rc; python_version < "3.15"
+nvflare>=2.10.0; python_version >= "3.15"
 torch
 torch_geometric
 tensorboard
 scikit-learn
 tqdm
 filelock
-pandas~=2.3
+pandas~=2.3; python_version < "3.15"
+pandas>=3.0; python_version >= "3.15"

@@ -19,8 +19,11 @@ Please refer to [Prostate Example](https://github.com/NVIDIA/NVFlare/tree/main/r
 
 ## Setup
 
-> **Development branch note:** `FedCERecipe` requires NVFlare 2.9. Until that package is published, install
-> NVFlare from this repository and install the remaining example dependencies separately:
+> **Building from the development branch**
+>
+> This example requires NVFlare 2.10.0 or newer, even when `--estimate-only` is omitted.
+> Until 2.10.0 is published, install NVFlare from this checkout and the remaining dependencies separately.
+> Run these commands from `research/fed-ce`.
 >
 > ```bash
 > python -m pip install --upgrade pip
@@ -28,8 +31,7 @@ Please refer to [Prostate Example](https://github.com/NVIDIA/NVFlare/tree/main/r
 > python -m pip install monai tensorboard tqdm nibabel
 > ```
 
-The `nvflare[PT]~=2.9.0rc` entry in `requirements.txt` records the first compatible release. After NVFlare 2.9
-is published, install the complete environment directly:
+Once NVFlare 2.10.0 is available, install the complete environment from `requirements.txt`.
 
 ```bash
 python -m pip install --upgrade pip
@@ -73,13 +75,42 @@ python jobs/fedce_prostate/job.py \
 The minimum GPU memory requirement is 10 GB per GPU. Use `--cache-rate 0` to reduce host memory use at the cost
 of loading samples during training.
 
+### Estimate contributions during FedAvg training
+
+Add `--estimate-only` to the command above to run `FedCERecipe(estimate_only=True)`. For example:
+
+```bash
+python jobs/fedce_prostate/job.py \
+  --data-root "${PWD}/data_preparation" \
+  --workspace-root /tmp/nvflare/fedce_estimate_only \
+  --estimate-only
+```
+
+With this option, FedAvg weights both model updates and Dice metrics by the number of local optimizer steps.
+The server compares each client's update with the step-weighted updates of the other clients. The client
+uses its actual share of the previous update to reconstruct the leave-one-out model. The estimated
+contributions describe this FedAvg training run and can differ from those of the original FedCE algorithm.
+The default behavior still applies the contribution estimates as weights. In both modes, `--fedce-mode`
+selects how to combine the two scoring signals (`plus` or `times`).
+
+Run `tensorboard --logdir /tmp/nvflare/fedce_estimate_only` and compare `FedCE_Coef` (estimate) with
+`Aggregation_Weight` (applied share) for each client. The same values appear as `contribution_weight` and
+`aggregation_weight` in the client's `FEDCE_METRIC` log. Step 0 starts at zero. Each subsequent step shows
+the preceding round's values. The server logs `FEDCE_AGGREGATION` with `fedce_coef` and
+`fedce_aggregation_weights` at aggregation time, including the final round.
+
+The client skips leave-one-out validation if it did not contribute to the previous update or was
+the only contributor. After round zero, a client with no measured Dice reports `historical_minus_score`
+as `null` and gets an equal share of the validation signal. Once it has a measurement, the client
+uses its running average, including the original round-zero initialization, even if a later round is skipped.
+
 ## Results on six clients for FedCE
 
 ### Metrics and FedCE contribution estimation curves
 
 In this example, each client computes their validation scores using their own
 validation set. The recipe enables TensorBoard experiment tracking, and each client records
-`val_metric_global_model`, `val_metric_minus_model`, `train_loss`, and `FedCE_Coef`.
+`val_metric_global_model`, `val_metric_minus_model`, `train_loss`, `FedCE_Coef`, and `Aggregation_Weight`.
 
 Launch TensorBoard against the simulation workspace:
 

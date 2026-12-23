@@ -131,36 +131,45 @@ With such rules, if we have both task result filters and privacy scoped filters,
 Statistics Privacy Filters
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Statistics privacy filters are task result filters. We already built one for Statistics.
-
-The :class:`StatisticsPrivacyFilter<nvflare.app_common.filters.statistics_privacy_filter.StatisticsPrivacyFilter>` consists of several ``StatisticsPrivacyCleansers`` focused on the statistics sent from client to server.
-
-:class:`StatisticsPrivacyCleanser<nvflare.app_common.statistics.statistics_privacy_cleanser.StatisticsPrivacyCleanser>` can be considered as an interceptor before the results delivered to server. Currently, we use three ``StatisticsPrivacyCleansers`` to guard the data privacy. The reason we built ``StatisticsPrivacyCleanser`` instead of separate filters is to avoid repeated data de-serialization.
+The :class:`StatisticsPrivacyFilter<nvflare.app_common.filters.statistics_privacy_filter.StatisticsPrivacyFilter>`
+applies an ordered list of cleansers before a client sends its statistics to the server.
+Set ``result_cleanser_ids`` to a nonempty list of registered
+:class:`StatisticsPrivacyCleanser<nvflare.app_common.statistics.statistics_privacy_cleanser.StatisticsPrivacyCleanser>`
+component IDs. Every ID must resolve. A missing, disabled or incorrectly typed component
+blocks the result. To remove a cleanser from the policy, remove its ID from the list.
 
 **MinCountCleanser**
 
-Check against the number of count returned from client for each dataset and each feature.
-
-If the min_count is not satisfied, there is potential risk of reveal client's real data. Then remove that feature's statistics from the result for this client.
+For each dataset and feature, the cleanser subtracts ``failure_count`` from ``count``.
+If the result is below ``min_count``, the client keeps the count, removes the other
+statistics for that feature and marks the feature as withheld for global aggregation.
+A feature with only a count stays withheld even if a later policy has a lower threshold.
 
 **HistogramBinsCleanser**
 
-For histogram calculations, number of bins can't be too large compare to count. if the bins = count, then we also reveal the real data. This check to make sure that the number of bins be less than X percent of the count. X = max_bins_percent in percentage, for 10 is for 10% if the number of bins for the histogram is not satisfy this specified condition, the resulting histogram will be removed from statistics before sending to server.
+The number of bins must be smaller than the rounded value of
+``(count - failure_count) * max_bins_percent / 100``. Otherwise the cleanser removes
+the histogram. Both count-based cleansers require finite counts with
+``0 <= failure_count <= count`` to release statistics beyond the count itself.
+Missing evidence for those statistics or an invalid count blocks the result.
 
 **AddNoiseToMinMax**
 
-For histogram calculations, if the feature's histogram bin's range is not specified, we will need to use local data's min and max values to calculate the global min/max values, then use the global min, max values as the bin ragen for histogram calculation. But send the server the local min, max values will reveal client's real data. To protect data privacy, we add noise to the local min/max values.
+When the server needs local bounds to determine a global histogram range, this cleanser
+expands the bounds using a random fraction between ``min_noise_level`` and ``max_noise_level``.
+For example, levels of 0.1 and 0.3 adjust nonzero bounds outward by 10% to 30% of their magnitude.
 
-Min/max random is used to generate random noise between (min_noise_level and max_noise_level). for example, the random noise is to be within (0.1 and 0.3),i.e. 10% to 30% level. These noise will make local min values smaller than the true local min values, and max values larger than the true local max values. As result, the estimate global max and min values (i.e. with noise) are still bound the true global min/max values, in such that
+For a zero bound, the cleanser uses an absolute offset of ``0.001 * (1 + fraction)``,
+negative for a minimum and positive for a maximum. This keeps zero bounds distinct from
+zero at the default four decimal places. Coarser rounding can remove the offset.
+A nonfinite minimum or maximum blocks the result. This adjustment alone provides no
+formal differential privacy guarantee.
 
-.. code-block::
-
-    est. global min value <
-        true global min value <
-            client's min value <
-                client's max value <
-                    true global max <
-                            est. global max value
+The absolute offset can dominate a narrow feature range. For example, if values
+span ``[0, 2e-6]``, noise levels of 0.1 to 0.3 move the minimum to between
+``-0.0013`` and ``-0.0011``. With ten equal-width bins, all values then fall
+in the last bin. If your domain has known, approved bounds, set the feature's
+histogram ``range`` explicitly so all sites use those bounds.
 
 
 How it works

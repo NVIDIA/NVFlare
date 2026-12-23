@@ -14,7 +14,7 @@
 
 """Run an isolated, deny-by-default lab upstream Trustee.
 
-Requires unmodified CoCo Trustee v0.22.0 binaries and lab state created by
+Requires an unmodified, supported Trustee server and lab state created by
 prepare_lab.py with either disposable or explicitly staged identity material.
 Never contacts another KBS deployment.
 """
@@ -32,6 +32,7 @@ from cvm.build import config as build_config
 from cvm.build.config import SOURCE
 from cvm.build.cvm import contract
 from cvm.common.errors import BuildError, require
+from cvm.common.gpu_claims import nras_claims_version
 from cvm.common.gpu_policy import render as render_gpu_policy
 from cvm.common.io import canonical, digest_file, read_json, write_json
 from cvm.common.references import reference_record_name, render_reference_policy
@@ -42,20 +43,15 @@ from cvm.trustee.provenance import provenance
 def verifier_config(profiles, snp_vcek_store=None):
     """Return the lab verifier configuration required by the selected profiles."""
     result = read_json(SOURCE / "trustee/kbs.json")["attestation_service"]["verifier_config"]
-    gpu_urls = set()
-    for profile in profiles:
-        if profile["gpu"] != "nvidia_cc":
-            continue
-        endpoint = urllib.parse.urlsplit(profile["gpu_attestation_url"])
-        path = endpoint.path.rstrip("/")
+    gpu_configs = [
+        build_config.nvidia_verifier_config(profile) for profile in profiles if profile["gpu"] == "nvidia_cc"
+    ]
+    if gpu_configs:
         require(
-            path.endswith("/gpu") and not endpoint.query and not endpoint.fragment,
-            "Lab NVIDIA verifier URL must end in /gpu and must not contain a query or fragment",
+            all(config == gpu_configs[0] for config in gpu_configs[1:]),
+            "Lab GPU profiles must use the same NVIDIA verifier URL and mode",
         )
-        gpu_urls.add(urllib.parse.urlunsplit((endpoint.scheme, endpoint.netloc, path.removesuffix("/gpu"), "", "")))
-    require(len(gpu_urls) <= 1, "Lab GPU profiles must use the same NVIDIA verifier URL")
-    if gpu_urls:
-        result["nvidia_verifier"] = {"type": "Remote", "verifier_url": gpu_urls.pop()}
+        result["nvidia_verifier"] = gpu_configs[0]
     if any(
         "amd_sev_snp" in profile.get("platforms", {}) and profile["platforms"]["amd_sev_snp"].get("enabled", True)
         for profile in profiles
@@ -98,6 +94,9 @@ def endpoint_settings(lab_state, environ=None):
 def main(directory):
     directory = Path(directory).resolve()
     lab_state = read_json(directory / "lab-state.json")
+    source = directory / "trustee-source"
+    trustee_build = provenance(source, source / "target/release/kbs")
+    require(trustee_build["source_clean"] is True, "The lab requires an unmodified Trustee server")
     pki = Path(lab_state["pki"])
     kbs_host, kbs_port, administration_url = endpoint_settings(lab_state)
     state = directory / "lab-kbs"
@@ -133,6 +132,10 @@ def main(directory):
     policy_ids = set()
     for profile_path in profile_paths:
         profile = build_config.profile(profile_path)
+        require(
+            profile["trustee_commit"] == trustee_build["trustee_commit"],
+            "Lab profile does not match the Trustee server revision",
+        )
         profiles.append(profile)
         profile_contract = contract(profile)
         reference_id = reference_record_name(profile["profile_version"], profile_contract)
@@ -147,7 +150,11 @@ def main(directory):
         immutable_as_policies[policy_id + "_cpu"] = digest_file(cpu_policy)
         if profile["gpu"] == "nvidia_cc":
             gpu_policy = policies / (policy_id + "_gpu.rego")
-            gpu_policy.write_text(render_gpu_policy(read_json(profile["gpu_policy"]), reference_id))
+            gpu_policy.write_text(
+                render_gpu_policy(
+                    read_json(profile["gpu_policy"]), reference_id, claims_version=nras_claims_version(profile)
+                )
+            )
             immutable_as_policies[policy_id + "_gpu"] = digest_file(gpu_policy)
 
     config = {
@@ -246,14 +253,11 @@ def main(directory):
         "trustee_build": str(state / "trustee_build.json"),
     }
     write_json(state / "admin.json", config_admin)
-    write_json(
-        state / "trustee_build.json",
-        provenance(directory / "trustee-source", directory / "trustee-source/target/release/kbs"),
-    )
+    write_json(state / "trustee_build.json", trustee_build)
     write_json(
         state / "deployment-receipt.json",
         {
-            "trustee_commit": "512fed65642015b849f38fb13bfdec7806639987",
+            "trustee_commit": trustee_build["trustee_commit"],
             "source_clean": True,
             # Starting a service is not evidence that its authorization works.
             # Qualify it with the live HTTP suite, then generate a receipt with

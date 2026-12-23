@@ -31,6 +31,12 @@ def test_fedce_recipe_uses_fedavg_with_contribution_aggregator():
 
     assert recipe.params_transfer_type.value == ParamsType.DIFF.value
     assert recipe.server_expected_format == ExchangeFormat.PYTORCH
+    assert recipe.fedce_aggregator.estimate_only is False
+
+
+def test_fedce_recipe_rejects_ambiguous_estimate_only_flag():
+    with pytest.raises(TypeError, match="estimate_only"):
+        FedCERecipe(model=nn.Linear(2, 1), min_clients=2, train_script=__file__, estimate_only="False")
 
 
 def test_fedce_recipe_forwards_key_metric_mode():

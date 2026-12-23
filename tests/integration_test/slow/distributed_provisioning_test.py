@@ -16,8 +16,8 @@
 
 Tests the full distributed provisioning workflow for a localhost 2-site
 federation and verifies the resulting startup kits are self-consistent and
-structurally equivalent to what `nvflare provision` would produce, except for
-the server job CA. Secure-job execution uses a centrally provisioned server.
+structurally equivalent to what `nvflare provision` would produce, including
+the server job CA. Secure-job execution uses only distributed kits.
 
 Run with:
     python3 -m pytest tests/integration_test/slow/distributed_provisioning_test.py -v
@@ -36,13 +36,7 @@ import zipfile
 import pytest
 import yaml
 
-from nvflare.lighter.entity import Project
-from nvflare.lighter.impl.cert import CertBuilder
-from nvflare.lighter.impl.static_file import StaticFileBuilder
-from nvflare.lighter.impl.workspace import WorkspaceBuilder
 from nvflare.lighter.provision import provision
-from nvflare.lighter.provisioner import Provisioner
-from nvflare.lighter.utils import load_private_key_file
 from nvflare.tool.cert.cert_commands import handle_cert_approve, handle_cert_init, handle_cert_request
 from nvflare.tool.package.package_commands import handle_package
 from nvflare.utils.process_utils import popen_in_new_session
@@ -372,7 +366,7 @@ class TestDistributedProvisioningWorkflow:
 
 
 # ---------------------------------------------------------------------------
-# End-to-end runtime test: distributed clients/admin with a central server
+# End-to-end runtime test: server, clients and admin all from distributed kits
 # ---------------------------------------------------------------------------
 
 _JOB_TIMEOUT = 300  # seconds to wait for FL job completion
@@ -383,24 +377,12 @@ _ADMIN_CONNECT_TIMEOUT = 60  # seconds to retry admin API connection before givi
 @pytest.mark.slow
 @_TCP_BIND_SKIP
 class TestDistributedProvisioningE2E:
-    """Run a secure job with distributed clients/admin and a centrally provisioned server."""
+    """Run a secure job with a server, clients and admin that all come from distributed provisioning."""
 
     @pytest.fixture()
     def admin_api(self, provisioned, tmp_path):
-        """Use normal server provisioning for the job CA, sharing the distributed kits' root."""
-        project = Project(
-            name=_PROJECT,
-            description="",
-            props={"connection_security": "mtls"},
-            serialized_root_cert=(tmp_path / "ca" / "rootCA.pem").read_bytes(),
-            root_private_key=load_private_key_file(str(tmp_path / "ca" / "rootCA.key")),
-        )
-        project.set_server(_SERVER_NAME, "myorg", {"fed_learn_port": _FED_PORT, "admin_port": _ADMIN_PORT})
-        ctx = Provisioner(
-            root_dir=str(tmp_path / "central-server"),
-            builders=[WorkspaceBuilder(), CertBuilder(), StaticFileBuilder(scheme="grpc")],
-        ).provision(project)
-        server_kit = os.path.join(ctx["current_prod_dir"], _SERVER_NAME)
+        """Start the distributed server and clients; the server kit carries the job CA it issues job certs from."""
+        server_kit = provisioned[_SERVER_NAME]
 
         env = os.environ.copy()
         python_path = ":".join(p for p in sys.path if p)
@@ -656,24 +638,22 @@ class TestKitParity:
     """Compare centralized and distributed kits with their documented differences.
 
     Intended differences:
-      - Only centrally provisioned servers receive job_ca.crt and job_ca.key.
       - Cert/key binary content always differs (different CAs and key pairs).
       - signature.json: absent in both when SignatureBuilder is not in the builder list.
     """
 
     @pytest.mark.parametrize("name,cert_type", _PARITY_PARTICIPANTS)
     def test_file_set_matches_supported_workflow(self, name, cert_type, parity_kits):
-        """Only the server job CA may differ; all other kit files must match."""
+        """Kit file sets must match; both server kits carry the job CA pair."""
         centralized, distributed = parity_kits
         c_files = _kit_relative_files(centralized[name]) - _BINARY_CERT_FILES
         d_files = _kit_relative_files(distributed[name]) - _BINARY_CERT_FILES
         only_in_centralized = c_files - d_files
         only_in_distributed = d_files - c_files
-        expected = {"startup/job_ca.crt", "startup/job_ca.key"} if cert_type == "server" else set()
-        assert (
-            only_in_centralized == expected
-        ), f"{name}: files in centralized but not distributed: {only_in_centralized}"
+        assert not only_in_centralized, f"{name}: files in centralized but not distributed: {only_in_centralized}"
         assert not only_in_distributed, f"{name}: files in distributed but not centralized: {only_in_distributed}"
+        job_ca_files = {"startup/job_ca.crt", "startup/job_ca.key"}
+        assert job_ca_files & c_files == job_ca_files & d_files == (job_ca_files if cert_type == "server" else set())
 
     def test_fed_server_json_keys_match(self, parity_kits):
         """fed_server.json must have the same JSON key structure in both kits."""

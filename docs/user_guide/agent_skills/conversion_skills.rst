@@ -111,8 +111,8 @@ layout and generate a separate federated statistics job:
 For numeric tabular features, the generated job supports count, sum, mean,
 standard deviation, variance, histogram, quantile, and noise-protected minimum
 and maximum. For image data, it supports image count, failure count, and
-pixel-intensity histograms. Existing statistics selections declared in a
-script or README can also be preserved.
+pixel-intensity histograms. Designate a script or settings file in the request
+to reuse its existing statistic selection.
 
 How to Request a Federated Statistics Job
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

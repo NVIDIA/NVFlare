@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey
 from nvflare.apis.fl_component import FLComponent
@@ -63,6 +63,7 @@ class DXOAggregator(FLComponent):
         self.warning_limit = 10
         self.processed_algorithm = None
         self.last_aggregation_stats = None
+        self._zero_weight_contributors: Set[str] = set()
 
         if name_postfix:
             self._name += name_postfix
@@ -71,6 +72,7 @@ class DXOAggregator(FLComponent):
     def reset_aggregation_helper(self):
         if self.aggregation_helper:
             self.aggregation_helper.reset_stats()
+        self._zero_weight_contributors.clear()
 
     def can_accept(self, dxo: DXO, contributor_name, contribution_round, fl_ctx: FLContext) -> bool:
         """Check DXO eligibility and exposed shapes without accumulating or committing algorithm metadata."""
@@ -112,6 +114,14 @@ class DXOAggregator(FLComponent):
         data = dxo.data
         if data is None:
             self.log_error(fl_ctx, "no data to aggregate")
+            return False
+
+        if contributor_name in self._zero_weight_contributors:
+            self.log_warning(
+                fl_ctx,
+                f"discarding DXO from {contributor_name} at round: "
+                f"{contribution_round} as {current_round} accepted already",
+            )
             return False
 
         for item in self.aggregation_helper.get_history():
@@ -169,13 +179,21 @@ class DXOAggregator(FLComponent):
                     self.warning_count[contributor_name] = 0
             aggregation_weight = 1.0
 
-        # aggregate
-        try:
-            self.aggregation_helper.add(data, aggregation_weight * float_n_iter, contributor_name, contribution_round)
-        except AggregationShapeError as e:
-            # Shape validation leaves the helper unchanged, so later contributions can still be accepted.
-            self.log_warning(fl_ctx, f"Discarding DXO: {e}")
-            return False
+        weight = aggregation_weight * float_n_iter
+        if weight == 0:
+            try:
+                self.aggregation_helper.validate_shapes(data, contributor_name, contribution_round)
+            except AggregationShapeError as e:
+                self.log_warning(fl_ctx, f"Discarding DXO: {e}")
+                return False
+            self._zero_weight_contributors.add(contributor_name)
+        else:
+            try:
+                self.aggregation_helper.add(data, weight, contributor_name, contribution_round)
+            except AggregationShapeError as e:
+                # Shape validation leaves the helper unchanged, so later contributions can still be accepted.
+                self.log_warning(fl_ctx, f"Discarding DXO: {e}")
+                return False
         processed_algorithm = dxo.get_meta_prop(MetaKey.PROCESSED_ALGORITHM)
         if processed_algorithm is not None:
             self.processed_algorithm = processed_algorithm
@@ -194,7 +212,10 @@ class DXOAggregator(FLComponent):
         current_round = fl_ctx.get_prop(AppConstants.CURRENT_ROUND)
         self.log_info(fl_ctx, f"aggregating {self.aggregation_helper.get_len()} update(s) at round {current_round}")
         self.log_debug(fl_ctx, f"complete history {self.aggregation_helper.get_len()}")
+        has_zero_weight_contributors = bool(self._zero_weight_contributors)
+        accepted_nonzero = self.aggregation_helper.get_len() > 0
         aggregated_dict = self.aggregation_helper.get_result()
+        self._zero_weight_contributors.clear()
         # get_result() snapshots the stats atomically with its reset (under the helper lock), so a
         # concurrent accept() cannot be included in the model but omitted from the stats; reading
         # the stats separately before get_result() would leave exactly that race window.
@@ -207,5 +228,7 @@ class DXOAggregator(FLComponent):
         if self.processed_algorithm is not None:
             dxo.set_meta_prop(MetaKey.PROCESSED_ALGORITHM, self.processed_algorithm)
             self.processed_algorithm = None
+        if has_zero_weight_contributors and not accepted_nonzero:
+            dxo.set_meta_prop(AppConstants.ALL_ZERO_STEPS, True)
 
         return dxo

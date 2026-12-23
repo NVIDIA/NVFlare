@@ -121,20 +121,23 @@ class CyclicRecipe(BaseCyclicRecipe):
         if self.model is None and self._pt_initial_ckpt is None:
             return ""
 
-        # If model is already a PTModel wrapper (user passed PTModel directly), use as-is
-        if hasattr(self.model, "add_to_fed_job"):
-            result = job.to_server(self.model, id="persistor")
-            return extract_persistor_id(result)
+        pt_model = self.model
+        if not hasattr(pt_model, "add_to_fed_job"):
+            from nvflare.recipe.utils import resolve_initial_ckpt
 
-        from nvflare.recipe.utils import resolve_initial_ckpt
+            ckpt_path = resolve_initial_ckpt(self._pt_initial_ckpt, getattr(self, "_prepared_initial_ckpt", None), job)
+            if self.model is None:
+                if not ckpt_path:
+                    return ""
+                raise ValueError("FrameworkType.PYTORCH requires 'model' when using initial_ckpt.")
+            pt_model = PTModel(
+                model=self.model,
+                initial_ckpt=ckpt_path,
+                allow_numpy_conversion=self.server_expected_format != ExchangeFormat.PYTORCH,
+            )
 
-        ckpt_path = resolve_initial_ckpt(self._pt_initial_ckpt, getattr(self, "_prepared_initial_ckpt", None), job)
-        if self.model is None and ckpt_path:
-            raise ValueError("FrameworkType.PYTORCH requires 'model' when using initial_ckpt.")
-        if self.model is None:
-            return ""
-
-        allow_numpy_conversion = self.server_expected_format != ExchangeFormat.PYTORCH
-        pt_model = PTModel(model=self.model, initial_ckpt=ckpt_path, allow_numpy_conversion=allow_numpy_conversion)
+        # Cyclic uses a plain FedJob. Keep the wrapper's locator for post-training evaluation.
         result = job.to_server(pt_model, id="persistor")
-        return extract_persistor_id(result)
+        persistor_id = extract_persistor_id(result)
+        job.comp_ids.update(result if isinstance(result, dict) else {"persistor_id": persistor_id})
+        return persistor_id

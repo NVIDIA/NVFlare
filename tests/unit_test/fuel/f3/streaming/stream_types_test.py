@@ -13,9 +13,14 @@
 # limitations under the License.
 
 import threading
+import weakref
+from collections import OrderedDict
+from unittest.mock import Mock
 
 import pytest
 
+import nvflare.fuel.f3.streaming.byte_streamer as byte_streamer_module
+from nvflare.fuel.f3.streaming.blob_streamer import BlobStream
 from nvflare.fuel.f3.streaming.stream_types import StreamCancelled, StreamError, StreamFuture, StreamTaskSpec
 
 
@@ -45,6 +50,59 @@ def test_stream_future_cancel_marks_future_done_and_invokes_callback():
 
     with pytest.raises(StreamCancelled):
         future.result(timeout=0.1)
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+def test_terminal_future_releases_tx_task_and_blob(outcome, monkeypatch):
+    monkeypatch.setattr(byte_streamer_module.ByteStreamer, "error_context_map", OrderedDict())
+    config = Mock(spec=byte_streamer_module.CommConfigurator)
+    for getter in (
+        "get_streaming_window_size",
+        "get_streaming_ack_interval",
+        "get_streaming_ack_wait",
+        "get_streaming_ack_progress_timeout",
+        "get_streaming_ack_progress_check_interval",
+        "get_streaming_retry_wait",
+        "get_streaming_retry_timeout",
+        "get_streaming_retry_max_pending_bytes",
+    ):
+        getattr(config, getter).side_effect = lambda default: default
+    monkeypatch.setattr(byte_streamer_module, "CommConfigurator", lambda: config)
+
+    cell = Mock()
+    blob = BlobStream(bytearray(b"test payload"), headers=None)
+    task = byte_streamer_module.TxTask(
+        cell=cell,
+        chunk_size=4,
+        channel="test",
+        topic="test",
+        target="peer",
+        headers={},
+        stream=blob,
+        reliable=False,
+        secure=False,
+        optional=False,
+    )
+    future = task.stream_future
+    task_ref = weakref.ref(task)
+    blob_ref = weakref.ref(blob)
+    del task, blob
+
+    assert task_ref() is not None
+    assert blob_ref() is not None
+    if outcome == "cancel":
+        assert future.cancel()
+        assert future.cancelled()
+        cell.fire_and_forget.assert_called_once()
+    else:
+        error = StreamError("send failed") if outcome == "failure" else None
+        task_ref().stop(error=error, notify=False)
+        assert future.exception(timeout=0) is error
+
+    assert future.done()
+    assert task_ref() is None
+    assert blob_ref() is None
 
 
 def test_stream_future_cancel_returns_false_after_completion_with_none_result():
