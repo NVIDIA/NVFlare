@@ -38,6 +38,7 @@ from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_c
 from nvflare.private.defs import CellChannel, CellMessageHeaderKeys, ClientType, InternalFLContextKey, new_cell_message
 from nvflare.private.fed.server.client_manager import ClientManager
 from nvflare.private.fed.server.fed_server import FederatedServer
+from nvflare.private.fed.utils.identity_utils import encode_auth_token
 from nvflare.private.stream_runner import TOPIC_STREAM_REQUEST
 
 
@@ -85,7 +86,7 @@ def surviving_job(request, signing_identity):
                 StreamHeaderKey.TOPIC: TOPIC_STREAM_REQUEST,
                 CellMessageHeaderKeys.CLIENT_NAME: name,
                 CellMessageHeaderKeys.TOKEN: token,
-                CellMessageHeaderKeys.TOKEN_SIGNATURE: signature or sign_content(name + token, key),
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: signature or sign_content(encode_auth_token(name, token), key),
                 **headers,
             },
             None,
