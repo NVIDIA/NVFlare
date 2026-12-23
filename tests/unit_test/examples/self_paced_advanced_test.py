@@ -32,7 +32,7 @@ def test_advanced_lesson_links_resolve():
     docs = "https://nvflare.readthedocs.io/en/main/"
     pages = [PART / "README.md", PART / "part-4_introduction.ipynb"]
     for chapter in PART.glob("chapter-[78]_*"):
-        pages.extend(chapter.rglob("*.ipynb"))
+        pages.extend(p for p in chapter.rglob("*.ipynb") if ".ipynb_checkpoints" not in p.parts)
         pages.extend(chapter.rglob("README.md"))
     for page in pages:
         text = page.read_text(encoding="utf-8")

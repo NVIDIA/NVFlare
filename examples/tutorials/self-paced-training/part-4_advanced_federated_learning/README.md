@@ -40,7 +40,7 @@ For terminal use, enter the folder containing the lesson’s `job.py`. Run `pyth
 
 | Lesson | What you will investigate |
 | --- | --- |
-| [Choosing a workflow](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) | Predict what the second site receives. |
+| [Algorithms and workflows](chapter-7_algorithms_and_workflows/07.0_introduction/introduction.ipynb) | See how training in parallel or taking turns changes the final model. |
 | [Trace the messages](chapter-7_algorithms_and_workflows/07.1_workflows/different_workflow_patterns.ipynb) | Trace a broadcast, a relay and a client-controlled round. |
 | [Compare optimizers](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.1_advanced_algos/advanced_fl_algorithms.ipynb) · [Code](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.1_advanced_algos/code/README.md) | Compare FedAvg, FedProx, FedOpt and SCAFFOLD under label skew. |
 | [Cyclic transfer](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.2_cyclic/cyclic_weight_transfer_example.ipynb) · [Code](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.2_cyclic/code/README.md) | Trace one bias from the first site to the next. |
