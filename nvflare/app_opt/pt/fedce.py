@@ -246,7 +246,7 @@ class FedCEModelAggregator(ModelAggregator):
         if self.estimate_only:
             if not self._results:
                 self._fedavg_params = WeightedAggregationHelper()
-                self._fedavg_metrics = WeightedAggregationHelper()
+                self._fedavg_metrics = WeightedAggregationHelper(aggregate_metrics=True)
             if not accumulate_fedavg_result(
                 model,
                 self._fedavg_params,
@@ -353,7 +353,7 @@ class FedCEModelAggregator(ModelAggregator):
 
     def _aggregate_with_contributions(self, clients: List[str], weights: Dict[str, float]) -> FLModel:
         params_helper = WeightedAggregationHelper()
-        metrics_helper = WeightedAggregationHelper()
+        metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
         all_metrics = True
         current_round = None
         for client in clients:

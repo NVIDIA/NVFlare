@@ -288,6 +288,39 @@ def test_disk_nonfinite_metric_does_not_disqualify_model(tmp_path, bad_metric, o
     assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["contributors"] == ["site-1", "site-2"]
 
 
+@pytest.mark.parametrize(
+    "loss, expected",
+    [
+        (torch.tensor(100.0, dtype=torch.float16), torch.tensor(100.0)),
+        (torch.tensor([100.0, 50.0], dtype=torch.float16), torch.tensor([100.0, 50.0])),
+        (torch.tensor([1e307], dtype=torch.float64), None),
+    ],
+    ids=["scalar-fp16", "vector-fp16", "overflow-fp64"],
+)
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+@pytest.mark.parametrize("missing_metrics", [False, True])
+def test_disk_metric_overflow_keeps_valid_model_and_other_metrics(tmp_path, loss, expected, order, missing_metrics):
+    aggr = aggregator(tmp_path)
+    rows = [(2.0, None if missing_metrics else {"accuracy": 0.5}), (100.0, {"loss": loss, "score": 1.0})]
+    for index in order:
+        value, metrics = rows[index]
+        site = f"site-{index + 1}"
+        params = refs(tmp_path, site, {"w": torch.tensor([value])})
+        assert aggr.accept_model(model(params, client=site, metrics=metrics, steps=1000)) is not False
+
+    result = aggr.aggregate_model()
+    torch.testing.assert_close(load_file(tmp_path / disk.CURRENT_MODEL)["w"], torch.tensor([51.0]))
+    if missing_metrics:
+        assert result.metrics is None
+    else:
+        assert result.metrics["accuracy"] == 0.5
+        assert result.metrics["score"] == 1.0
+        if expected is None:
+            assert "loss" not in result.metrics
+        else:
+            torch.testing.assert_close(result.metrics["loss"], expected)
+
+
 @pytest.mark.parametrize("bad_first", [True, False])
 def test_disk_shareable_rejection_cannot_publish_partial_model(tmp_path, bad_first):
     aggr = aggregator(tmp_path, aggregation_weights={"bad": -1.0})

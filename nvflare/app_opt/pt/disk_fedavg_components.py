@@ -88,7 +88,7 @@ class DiskFedAvgAggregator(ModelAggregator):
         self.aggregation_weights = aggregation_weights or {}
         self.exclude_vars = exclude_vars
         self._exclude_vars = re.compile(exclude_vars) if exclude_vars else None
-        self._metrics = WeightedAggregationHelper()
+        self._metrics = WeightedAggregationHelper(aggregate_metrics=True)
         self._warned_metrics = set()
         self.reset_stats()
 
@@ -171,14 +171,22 @@ class DiskFedAvgAggregator(ModelAggregator):
 
         all_metrics = self._all_metrics and model.metrics is not None
         skipped_metrics = []
+
+        def record_skipped_metric(key, type_name):
+            skipped_metrics.append((key, type_name))
+
         if all_metrics and model.metrics:
-            metrics = filter_aggregatable_metrics(
-                model.metrics, warn_skipped=lambda key, type_name: skipped_metrics.append((key, type_name))
-            )
+            metrics = filter_aggregatable_metrics(model.metrics, warn_skipped=record_skipped_metric)
             if metrics:
                 # add stages the entire metric update before committing. Once it succeeds,
                 # the serialized callback can record the already-validated tensor refs.
-                self._metrics.add(metrics, weight, contributor, self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND))
+                self._metrics.add(
+                    metrics,
+                    weight,
+                    contributor,
+                    self.fl_ctx.get_prop(AppConstants.CURRENT_ROUND),
+                    warn_skipped=record_skipped_metric,
+                )
 
         self._contributions.append((model.params, weight, contributor))
         self._metadata.update(metadata)

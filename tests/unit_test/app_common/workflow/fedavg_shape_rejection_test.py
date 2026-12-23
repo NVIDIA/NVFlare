@@ -146,9 +146,29 @@ def test_rejection_keeps_fedavg_open_for_valid_subset(monkeypatch, backend, bad_
     assert len(report_warnings) == 1
 
 
-@pytest.mark.parametrize("bad_metric", [float("nan"), np.array([1.0, np.nan])], ids=["scalar", "array"])
+@pytest.mark.parametrize(
+    "values, backend, dtype",
+    [
+        (float("nan"), "python", None),
+        ([1.0, np.nan], "numpy", "float64"),
+        (100.0, "numpy", "float16"),
+        ([100.0, 50.0], "numpy", "float16"),
+        (100.0, "torch", "float16"),
+        ([100.0, 50.0], "torch", "float16"),
+        ([1e307], "numpy", "float64"),
+    ],
+)
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
-def test_nonfinite_metric_keeps_both_updates_and_saves_the_same_model(monkeypatch, bad_metric, order):
+def test_metric_overflow_does_not_change_saved_model_when_another_reply_has_no_metrics(
+    monkeypatch, values, backend, dtype, order
+):
+    if backend == "torch":
+        torch = pytest.importorskip("torch")
+        metric = torch.tensor(values, dtype=getattr(torch, dtype))
+    elif backend == "numpy":
+        metric = np.array(values, dtype=dtype)
+    else:
+        metric = values
     controller, comm = prepare_controller(monkeypatch)
     controller.model = FLModel(params={"w": np.zeros(1)})
     controller.aggregation_weights = {}
@@ -156,9 +176,10 @@ def test_nonfinite_metric_keeps_both_updates_and_saves_the_same_model(monkeypatc
     saved = []
     monkeypatch.setattr(controller, "save_model", saved.append)
     accepted = []
+    steps = {FLMetaKey.NUM_STEPS_CURRENT_ROUND: 1000}
     models = [
-        FLModel(params={"w": np.array([2.0])}),
-        FLModel(params={"w": np.array([100.0])}, metrics={"loss": bad_metric}),
+        FLModel(params={"w": np.array([2.0])}, meta=steps),
+        FLModel(params={"w": np.array([100.0])}, metrics={"loss": metric}, meta=steps),
     ]
 
     def broadcast(task, **kwargs):

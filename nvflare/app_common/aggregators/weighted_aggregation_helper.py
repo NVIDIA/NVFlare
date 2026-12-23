@@ -197,8 +197,19 @@ def _is_finite(value) -> Optional[bool]:
     return bool(torch.isfinite(value).all())
 
 
+def _widen_low_precision_metric(value):
+    if isinstance(value, (np.ndarray, np.generic)) and value.dtype == np.float16:
+        return value.astype(np.float32)
+    torch = _torch_module_for(value)
+    if torch is not None and value.dtype in (torch.float16, torch.bfloat16):
+        return value.float()
+    return value
+
+
 class WeightedAggregationHelper(object):
-    def __init__(self, exclude_vars: Optional[str] = None, weigh_by_local_iter: bool = True):
+    def __init__(
+        self, exclude_vars: Optional[str] = None, weigh_by_local_iter: bool = True, *, aggregate_metrics=False
+    ):
         """Perform weighted aggregation.
 
         Args:
@@ -209,11 +220,13 @@ class WeightedAggregationHelper(object):
                 the number of computations on encrypted ciphertext.
                 The aggregated sum will still be divided by the provided weights and `aggregation_weights` for the
                 resulting weighted sum to be valid.
+            aggregate_metrics: Widen low-precision metrics and skip metric values that fail numerical validation.
         """
         super().__init__()
         self.lock = threading.Lock()
         self.exclude_vars = re.compile(exclude_vars) if exclude_vars else None
         self.weigh_by_local_iter = weigh_by_local_iter
+        self.aggregate_metrics = aggregate_metrics
         self.reset_stats()
         self.total = dict()
         self.counts = dict()
@@ -279,13 +292,13 @@ class WeightedAggregationHelper(object):
                     f"at round {contribution_round}: expected {expected_shape}, got {received_shape}"
                 )
 
-    def add(self, data, weight, contributor_name, contribution_round):
+    def add(self, data, weight, contributor_name, contribution_round, *, warn_skipped=None):
         """Add a weighted contribution after validating it in full."""
-        with self.prepare_add(data, weight, contributor_name, contribution_round) as commit:
+        with self.prepare_add(data, weight, contributor_name, contribution_round, warn_skipped=warn_skipped) as commit:
             commit()
 
     @contextmanager
-    def prepare_add(self, data, weight, contributor_name, contribution_round, *, allow_zero=False):
+    def prepare_add(self, data, weight, contributor_name, contribution_round, *, allow_zero=False, warn_skipped=None):
         """Validate and stage a contribution, keeping the accumulator locked through commit.
 
         The yielded function is called once after all members of the contribution are ready.
@@ -324,11 +337,16 @@ class WeightedAggregationHelper(object):
                         count = self.counts.get(key, 0.0) + weight
                         if not math.isfinite(count) or not math.isfinite(1.0 / count):
                             raise AggregationValidationError("sum of weights cannot normalize the aggregate")
-                        total = self._accumulate(key, value, weight)
+                        weighted_value = _widen_low_precision_metric(value) if self.aggregate_metrics else value
+                        total = self._accumulate(key, weighted_value, weight)
                         finite = _is_finite(total)
                         if finite is False or (finite and _is_finite(self._normalize(total, count)) is False):
                             raise AggregationValidationError("weighted sum or normalized value is nonfinite")
                     except AggregationValidationError as e:
+                        if self.aggregate_metrics:
+                            if warn_skipped is not None:
+                                warn_skipped(key, type(value).__name__)
+                            continue
                         raise AggregationValidationError(
                             f"Invalid parameter {key!r} from contributor {contributor_name!r} "
                             f"at round {contribution_round}: {e}"

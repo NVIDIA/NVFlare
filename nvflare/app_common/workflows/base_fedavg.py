@@ -181,6 +181,10 @@ def accumulate_fedavg_result(
     """
     client_name = _get_client_name(result)
     skipped_metrics = []
+
+    def record_skipped_metric(key, type_name):
+        skipped_metrics.append((key, type_name))
+
     rejection = None
     with ExitStack() as stack:
         try:
@@ -189,12 +193,12 @@ def accumulate_fedavg_result(
             params_helper.validate_shapes(result.params, client_name, current_round)
             commit_metrics = None
             if metrics_helper is not None and result.metrics:
-                metrics = filter_aggregatable_metrics(
-                    result.metrics, warn_skipped=lambda k, tn: skipped_metrics.append((k, tn))
-                )
+                metrics = filter_aggregatable_metrics(result.metrics, warn_skipped=record_skipped_metric)
                 if metrics:
                     commit_metrics = stack.enter_context(
-                        metrics_helper.prepare_add(metrics, weight, client_name, current_round)
+                        metrics_helper.prepare_add(
+                            metrics, weight, client_name, current_round, warn_skipped=record_skipped_metric
+                        )
                     )
             commit_params = stack.enter_context(
                 params_helper.prepare_add(result.params, weight, client_name, current_round)
@@ -223,7 +227,7 @@ def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, An
     such as AUROC, this is not the same as computing the metric from pooled
     predictions across all clients.
     """
-    aggr_metrics_helper = WeightedAggregationHelper()
+    aggr_metrics_helper = WeightedAggregationHelper(aggregate_metrics=True)
     for _result in results:
         if _is_zero_step_result(_result):
             continue
