@@ -23,22 +23,23 @@ Even after increasing chunk sizes and batching `safetensors` inside `DownloadSer
 
 ### 1. Control plane & authorization (`nvflare/fuel/f3/streaming/download_service.py`)
 - New `download_service__blob_grant` RPC returns a short-lived 256-bit grant token, blob ID, `total_bytes`, and `parts` count.
-- Gated by `permits_receiver(requester)` and requires an external HTTP listener / backbone connector.
-- Atomic single-lock `begin_http_blob_slot()` combines `CONFIRM_NONCE` validation with generation-slot tracking, releasing explicitly on supersede and `transaction_done`.
+- Gated by `permits_receiver(requester)` and requires an external HTTP listener / backbone connector (non-root/job cells connecting via `bb_int_connector` without owning an external HTTP listener fall back to `DownloadService`; URL discovery reuses the owning `AioHttpDriver` listener URL).
+- Atomic single-lock `begin_http_blob_slot()` (new) combines `CONFIRM_NONCE` validation with generation-slot tracking, releasing explicitly on supersede and `transaction_done`. The grant RPC registers the receiver in `_acquired_receivers`, mints/arms a pending-confirm nonce (or explicitly handles `CONFIRM_CAPABLE=False`), and ties HTTP slot lifetime to `begin_op()` / `end_op()` so `CONFIRM(SUCCESS)` and `CONFIRM(FAILED)` are accepted instead of silently dropped.
 
 ### 2. HTTP data plane (`nvflare/fuel/f3/drivers/aio_http_driver.py`)
 - Mounts `GET /f3/blob/{blob_id}` and `GET /f3/blob/{blob_id}/{part_idx}` on the existing `web.Application` and `ssl_context` (no extra port or listener).
 - Authenticates requests via `X-NVF-Blob-Grant`, verified with SHA-256 and `hmac.compare_digest`.
 - Security and resource bounds:
   - Single-use grant per part.
-  - Bounded blob registry (`256` blobs, `16` parts max), `max_bytes`, and a guarded 5s purge loop.
+  - Bounded blob registry (`256` blobs, `16` parts max), per-blob `max_bytes`, and a guarded 5s purge loop.
+  - Global total registry byte cap (configurable, exact default TBD), configurable short grant TTL, and per-part slow-reader idle/write timeout; when the registry or byte cap is full, the grant RPC rejects the request so the client falls back to `DownloadService`.
   - Client sets `allow_redirects=False` and `trust_env=False`, and validates `blob_id`, `total_bytes`, and `parts`.
   - Handler snapshots `segments`, `seg_ends`, and `keep_alive` before `await resp.prepare()` to avoid release races.
-  - Callbacks run off-loop on `callback_thread_pool` with exception isolation.
+  - Callbacks run off-loop with exception isolation on an injected executor/callback hook (do not import `streaming.stream_utils` from `drivers/`).
 - Client streams via `iter_chunked(4 MiB)` directly into **disjoint slices of one preallocated `bytearray`**, so parallel `parts=N` adds minimal extra memory (only per-part chunk buffers).
 
 ### 3. Zero-copy serialization & loading (`nvflare/app_opt/pt/tensor_downloader.py`)
-- Sender exposes the standard `safetensors` layout as zero-copy `memoryview` segments (cached once under `_prefetch_lock` for fan-out; `.reshape(-1).view(torch.uint8)` for 0-dim tensor safety).
+- Sender exposes the standard `safetensors` layout as zero-copy `memoryview` segments (cached once under `_prefetch_lock` for fan-out), handling CPU contiguous tensors only (calling `.contiguous()` as needed, and falling back to `DownloadService` for CUDA or unsupported tensors) before `.reshape(-1).view(torch.uint8)` for 0-dim tensor safety.
 - Receiver deserializes with zero-copy `torch.frombuffer` after strict header, offset, and non-overlap validation:
   - 100 MiB header cap.
   - Writable `bytearray` fallback only for unaligned slices.
@@ -61,6 +62,7 @@ Even after increasing chunk sizes and batching `safetensors` inside `DownloadSer
 ## Risks & Open Questions
 
 - **Reverse-proxy / ingress behavior:** Deployments that only route WebSocket upgrades on the F3 port must allow `GET /f3/blob/*` with `X-NVF-Blob-Grant` or disable `tensor_http_blob_stream` (automatic fallback also protects unsupported listeners).
+- **HTTP proxy bypass (`trust_env=False`):** Unlike the existing WebSocket client (`trust_env=True`), the blob client sets `trust_env=False`, so environments requiring HTTP proxy env vars will fail the HTTP fetch and fall back to `DownloadService`.
 - **Default value of `tensor_http_blob_stream`:** Confirm with maintainers whether it should default to `True` immediately or roll out behind `False` for one release.
 - **Buffer lifetime with `torch.frombuffer`:** Returned tensors alias the received `bytearray`; confirm callers holding a single small tensor or mutating weights in place are safe.
 - **Mixed-version fallback:** Confirm older peers lacking `download_service__blob_grant` fall back cleanly to `DownloadService`.
