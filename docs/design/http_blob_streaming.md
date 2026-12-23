@@ -1,0 +1,71 @@
+# Authenticated HTTP Blob Streaming for In-Memory Tensors
+
+Status: proposed design (see NVIDIA/NVFlare#6123).
+
+## Context & Problem
+
+Profiling large PyTorch tensor transfers over NVFlare's F3 `DownloadService` shows that `safetensors` serialization takes only a small fraction of wall time, while the vast majority is spent in F3 `ByteStreamer` framing, `BufferList` reassembly, and `msgpack` wrapping.
+
+Even after increasing chunk sizes and batching `safetensors` inside `DownloadService`, throughput remains well below raw `aiohttp` on the same host. *(Detailed measurements will accompany the implementation PR.)*
+
+## Goals & Non-Goals
+
+**Goals**
+- Stream in-memory PyTorch tensors over NVFlare's existing `aiohttp` server and `ssl_context` with minimal memory overhead.
+- Support optional parallel range GETs (`tensor_http_blob_parts`) to saturate high-latency or TLS links without extra full-payload copies.
+- Preserve existing authorization semantics, replay protection, and automatic fallback to `DownloadService`.
+
+**Non-Goals**
+- Direct HTTP-to-disk streaming for models larger than RAM (kept as a follow-up; `_LazyRef`, `_TensorFileRef`, and `DiskTensorConsumer` fall back automatically to `DownloadService`).
+- Replacing F3 `ByteStreamer` for control messages or general RPC traffic.
+
+## Proposed Design
+
+### 1. Control plane & authorization (`nvflare/fuel/f3/streaming/download_service.py`)
+- New `download_service__blob_grant` RPC returns a short-lived 256-bit grant token, blob ID, `total_bytes`, and `parts` count.
+- Gated by `permits_receiver(requester)` and requires an external HTTP listener / backbone connector.
+- Atomic single-lock `begin_http_blob_slot()` combines `CONFIRM_NONCE` validation with generation-slot tracking, releasing explicitly on supersede and `transaction_done`.
+
+### 2. HTTP data plane (`nvflare/fuel/f3/drivers/aio_http_driver.py`)
+- Mounts `GET /f3/blob/{blob_id}` and `GET /f3/blob/{blob_id}/{part_idx}` on the existing `web.Application` and `ssl_context` (no extra port or listener).
+- Authenticates requests via `X-NVF-Blob-Grant`, verified with SHA-256 and `hmac.compare_digest`.
+- Security and resource bounds:
+  - Single-use grant per part.
+  - Bounded blob registry (`256` blobs, `16` parts max), `max_bytes`, and a guarded 5s purge loop.
+  - Client sets `allow_redirects=False` and `trust_env=False`, and validates `blob_id`, `total_bytes`, and `parts`.
+  - Handler snapshots `segments`, `seg_ends`, and `keep_alive` before `await resp.prepare()` to avoid release races.
+  - Callbacks run off-loop on `callback_thread_pool` with exception isolation.
+- Client streams via `iter_chunked(4 MiB)` directly into **disjoint slices of one preallocated `bytearray`**, so parallel `parts=N` adds minimal extra memory (only per-part chunk buffers).
+
+### 3. Zero-copy serialization & loading (`nvflare/app_opt/pt/tensor_downloader.py`)
+- Sender exposes the standard `safetensors` layout as zero-copy `memoryview` segments (cached once under `_prefetch_lock` for fan-out; `.reshape(-1).view(torch.uint8)` for 0-dim tensor safety).
+- Receiver deserializes with zero-copy `torch.frombuffer` after strict header, offset, and non-overlap validation:
+  - 100 MiB header cap.
+  - Writable `bytearray` fallback only for unaligned slices.
+  - Zero PyTorch read-only tensor warnings.
+- Supports `abort_signal`, `progress_cb`, and `DownloadCancelled` `CONFIRM(FAILED)`.
+
+### 4. Configuration (`nvflare/fuel/f3/comm_config.py`)
+- `tensor_http_blob_stream` (default: `True`): enable the fast path when eligible; otherwise fall back to `DownloadService`.
+- `tensor_http_blob_parts` (default: `1`, clamped `[1, 16]`): number of parallel HTTP range GETs.
+
+## Alternative Approaches
+
+| Alternative | Why not chosen |
+| --- | --- |
+| Raise `max_chunk_size` and batch inside `DownloadService` | Still bottlenecked by `ByteStreamer` framing, `BufferList`, and `msgpack`. |
+| Call `safetensors.torch.load(bytes(buf))` | Copies the full received payload instead of loading zero-copy via `torch.frombuffer`. |
+| Make disk streaming the default path | Adds disk I/O overhead when models fit in RAM; automatic fallback to `DownloadService` covers larger-than-RAM models safely. |
+| Separate HTTP server / port | Adds deployment, firewall, and TLS configuration complexity; reusing the existing `web.Application` and `ssl_context` avoids that. |
+
+## Risks & Open Questions
+
+- **Reverse-proxy / ingress behavior:** Deployments that only route WebSocket upgrades on the F3 port must allow `GET /f3/blob/*` with `X-NVF-Blob-Grant` or disable `tensor_http_blob_stream` (automatic fallback also protects unsupported listeners).
+- **Default value of `tensor_http_blob_stream`:** Confirm with maintainers whether it should default to `True` immediately or roll out behind `False` for one release.
+- **Buffer lifetime with `torch.frombuffer`:** Returned tensors alias the received `bytearray`; confirm callers holding a single small tensor or mutating weights in place are safe.
+- **Mixed-version fallback:** Confirm older peers lacking `download_service__blob_grant` fall back cleanly to `DownloadService`.
+- **Disk streaming follow-up:** Decide whether direct HTTP-to-disk streaming for `_LazyRef`, `_TensorFileRef`, and `DiskTensorConsumer` should be tracked as a separate issue.
+
+## Planned Validation
+
+The implementation PR will add a dedicated unit test suite covering the auth matrix, redirect refusal, registry/byte bounds, malformed headers, mixed dtypes / 0-dim / alignment, fallback gating, concurrent grant retry races, `prepare()` release race, purge loop resilience, abort/progress handling, fan-out caching, and partial disconnects, along with throughput and memory measurements.
