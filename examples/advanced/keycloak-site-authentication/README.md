@@ -85,7 +85,7 @@ In the local/custom/resources.json config file, it contains the following admin 
         "path": "admin_auth.AdminAuth",
         "args": {
           "orgs": {
-            "site-a": "http://localhost:8080/realms/myrealm/protocol/openid-connect/token"
+            "site_a": "http://localhost:8080/realms/myrealm/protocol/openid-connect/token"
           }
         }
       }

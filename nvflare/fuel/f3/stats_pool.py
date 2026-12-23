@@ -339,7 +339,7 @@ class CounterPool(StatsPool):
                 _KEY_NAME: self.name,
                 _KEY_DESC: self.description,
                 _KEY_COUNTER_NAMES: list(self.counter_names),
-                _KEY_CAT_DATA: self.cat_counters,
+                _KEY_CAT_DATA: {category: counters.copy() for category, counters in self.cat_counters.items()},
             }
 
     @staticmethod
