@@ -24,15 +24,15 @@ Even after increasing chunk sizes and batching `safetensors` inside `DownloadSer
 ### 1. Control plane & authorization (`nvflare/fuel/f3/streaming/download_service.py`)
 - New `download_service__blob_grant` RPC returns a short-lived 256-bit grant token, blob ID, `total_bytes`, and `parts` count.
 - Gated by `permits_receiver(requester)` and requires an external HTTP listener / backbone connector (non-root/job cells connecting via `bb_int_connector` without owning an external HTTP listener fall back to `DownloadService`; URL discovery reuses the owning `AioHttpDriver` listener URL).
-- Atomic single-lock `begin_http_blob_slot()` (new) combines `CONFIRM_NONCE` validation with generation-slot tracking, releasing explicitly on supersede and `transaction_done`. The grant RPC registers the receiver in `_acquired_receivers`, mints/arms a pending-confirm nonce (or explicitly handles `CONFIRM_CAPABLE=False`), and ties HTTP slot lifetime to `begin_op()` / `end_op()` so `CONFIRM(SUCCESS)` and `CONFIRM(FAILED)` are accepted instead of silently dropped.
+- Atomic single-lock `begin_http_blob_slot()` (new) combines `CONFIRM_NONCE` validation with generation-slot tracking, releasing explicitly on supersede and `transaction_done`. The grant RPC registers the receiver in `_acquired_receivers`, mints/arms a pending-confirm nonce in `_pending_confirms` (or explicitly handles `CONFIRM_CAPABLE=False`), and brackets only each short RPC (grant issue, confirm, cancel) with `begin_op()` / `end_op()`—it must not hold `begin_op()` across the async HTTP download, which would stall `transaction_done()` for `OP_DRAIN_TIMEOUT` (60s)—while `transaction_done()` or supersede clears the HTTP slot so `CONFIRM(SUCCESS)` and `CONFIRM(FAILED)` are accepted instead of silently dropped.
 
 ### 2. HTTP data plane (`nvflare/fuel/f3/drivers/aio_http_driver.py`)
 - Mounts `GET /f3/blob/{blob_id}` and `GET /f3/blob/{blob_id}/{part_idx}` on the existing `web.Application` and `ssl_context` (no extra port or listener).
 - Authenticates requests via `X-NVF-Blob-Grant`, verified with SHA-256 and `hmac.compare_digest`.
 - Security and resource bounds:
-  - Single-use grant per part.
+  - Single-use grant scoped per `(blob_id, part_idx)` so part 0 cannot be consumed ambiguously across both routes.
   - Bounded blob registry (`256` blobs, `16` parts max), per-blob `max_bytes`, and a guarded 5s purge loop.
-  - Global total registry byte cap (configurable, exact default TBD), configurable short grant TTL, and per-part slow-reader idle/write timeout; when the registry or byte cap is full, the grant RPC rejects the request so the client falls back to `DownloadService`.
+  - Global total registry byte cap and per-receiver slot/byte bounds (configurable, exact defaults TBD), configurable short grant TTL, and per-part slow-reader idle/write timeout; when the registry or cap is full, the grant RPC rejects the request so the client falls back to `DownloadService`.
   - Client sets `allow_redirects=False` and `trust_env=False`, and validates `blob_id`, `total_bytes`, and `parts`.
   - Handler snapshots `segments`, `seg_ends`, and `keep_alive` before `await resp.prepare()` to avoid release races.
   - Callbacks run off-loop with exception isolation on an injected executor/callback hook (do not import `streaming.stream_utils` from `drivers/`).
