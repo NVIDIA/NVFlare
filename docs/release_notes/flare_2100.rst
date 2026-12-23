@@ -18,9 +18,10 @@ Highlights
 - **Developer experience** — try the NVIDIA Verified FLARE plugin, five
   Agent Skills exercises, the example catalog, and refreshed self-paced
   chapters.
-- **Training and evaluation** — evaluate the final global model with more
-  PyTorch recipes, measure contributions during FedAvg training, and run
-  local Lightning validation during aggregation.
+- **Training and evaluation** — a new Lightning training mode spans
+  multiple federated rounds in one ``fit()`` call. More PyTorch recipes
+  support final global evaluation, and FedCE can measure contributions
+  during FedAvg training.
 - **Security and identity** — secure deployments require per-job certificates.
   Administrators can opt in to OpenID Connect single sign-on and
   certificate-derived study memberships.
@@ -246,25 +247,6 @@ Developer Experience
   deployed app, custom code, and logs. The server stores the outputs apart from
   the rest of the workspace when the job ends. A failed job, or a job that
   finished before this change, returns the whole job as before.
-- **Lightning step-level sync.** ``flare.patch(trainer,
-  sync_every_n_steps=N)`` exchanges the model with the server every N optimizer
-  steps within one ``trainer.fit()``, loading each global model in place so the
-  optimizer, learning-rate scheduler, AMP scaler, and data position carry over.
-  The server's ``num_rounds`` decides how long training runs. Any trainer
-  callback can define the ``on_fl_receive``, ``on_fl_model_loaded``, and
-  ``on_fl_before_send`` hooks, in both modes. The default keeps one round per
-  ``fit()``. In step-sync mode, in-fit validation scores local weights
-  while the server aggregates. Use an evaluation task after ``fit()`` to
-  score the final server model.
-- **Final global evaluation.** The ``add_final_global_evaluation`` helper
-  from ``nvflare.recipe`` now supports PyTorch SCAFFOLD, Cyclic, and
-  disk-backed FedAvg and FedProx. Each selected client must handle
-  evaluation-only tasks. Cyclic evaluates the last site's updated weights
-  without forwarding that site's training metrics or step count.
-- **FedCE.** ``FedCERecipe(estimate_only=True)`` estimates each client's
-  contribution while FedAvg weights updates by local step count. Participating
-  clients receive both the estimates and the normalized aggregation weights,
-  which reveal relative step counts.
 - **TensorBoard.** ``TBWriter.add_scalar()`` and ``add_scalars()`` accept
   PyTorch-style keyword arguments, including ``walltime``.
 - **Model filters.** ``ModelFilter`` is an opt-in
@@ -276,6 +258,52 @@ Developer Experience
   NumPy splitters for simulating sites. Use ``dirichlet_label_partition``,
   ``iid_partition``, and ``quantity_skew_partition``. Each takes a seed, and the
   returned ``PartitionResult`` can be saved to and loaded from JSON.
+
+Training and Evaluation
+=======================
+
+PyTorch Lightning Training with Step-Level Sync
+-----------------------------------------------
+
+FLARE 2.10 adds a federated training mode for PyTorch Lightning. A single
+``trainer.fit()`` spans multiple rounds. Each site exchanges models every
+N optimizer steps, loads the next global model in place, and resumes at
+the next batch. The optimizer, learning-rate scheduler, and mixed-precision
+scaler retain their state across rounds.
+
+Use ``flare.patch(trainer, sync_every_n_steps=N)`` when you want to
+synchronize several times per epoch. The default remains one ``fit()`` per
+round. With ``max_steps=N`` and a data loader that restarts in a fixed
+order, that default can repeat the same batches every round.
+
+In a `two-site FedAvg simulation
+<https://github.com/rfilgueiras/nvflare-step-sync-bench/tree/b775f3ae8e7a98f7f4ba11ba22ce55bc4f5d52ef/reference-results/gcp>`_,
+the sites fine-tuned ESM2 for 16 rounds of 50 optimizer steps each. With
+a single shuffle, restarting ``fit()`` each round limited each site to 800
+distinct samples. Step sync covered all 6,702 samples at one site and
+all 4,479 at the other. With per-epoch shuffling and optimizer state
+restored between rounds, both modes achieved similar accuracy.
+
+In step mode, the server's ``num_rounds`` controls how long sites train.
+Keeping the trainer running avoids repeated setup. Lightning can
+validate local weights while the server aggregates. Use
+``on_fl_model_loaded`` to score the incoming global model and
+``on_fl_before_send`` to return its metrics. See
+:ref:`Lightning step-level sync <user_guide/data_scientist_guide/client_api_usage:lightning step-level sync>`
+for callback examples and external trainer shutdown settings.
+
+PyTorch Recipes
+---------------
+
+- **Final global evaluation.** The ``add_final_global_evaluation`` helper
+  from ``nvflare.recipe`` now supports PyTorch SCAFFOLD, Cyclic, and
+  disk-backed FedAvg and FedProx. Each selected client must handle
+  evaluation-only tasks. Cyclic evaluates the last site's updated weights
+  without forwarding that site's training metrics or step count.
+- **FedCE.** ``FedCERecipe(estimate_only=True)`` estimates each client's
+  contribution while FedAvg weights updates by local step count. Participating
+  clients receive both the estimates and the normalized aggregation weights,
+  which reveal relative step counts.
 
 Security and Identity
 =====================
