@@ -36,6 +36,8 @@ MIGRATED_SPLITTER_PATHS = [
     REPO_ROOT / "examples/advanced/collab/fedbuff/pt_async_cifar10/cifar10_data.py",
     REPO_ROOT / "examples/advanced/job_api/pt/fedavg_script_runner_xsite_val_cifar10.py",
     REPO_ROOT / "examples/advanced/job_api/tf/src/cifar10_data_split.py",
+    REPO_ROOT
+    / "examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.1_advanced_algos/src/cifar10_data_split.py",
     REPO_ROOT / "research/auto-fl-research/data/cifar10_data_split.py",
 ]
 
@@ -285,6 +287,15 @@ def _load_splitter(kind: str, labels: np.ndarray, load_counter: list):
             mod.load_cifar10_with_retry = count_keras_tuple
             return mod
 
+    if kind == "tutorial_tf":
+        src_dir = (
+            REPO_ROOT
+            / "examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.1_advanced_algos/src"
+        )
+        stubs = {**_stub_tf_modules(count_keras_tuple), **_stub_filelock_module()}
+        with _isolated_import(src_dir, stubs):
+            return _load_module_from_path("_test_cifar_tutorial_tf", src_dir / "cifar10_data_split.py")
+
     if kind == "autofl":
         root = REPO_ROOT / "research/auto-fl-research"
         stubs = _stub_torch_modules(fake_cifar10_cls)
@@ -308,7 +319,7 @@ def _run_splitter_to_dir(kind: str, mod, split_root: Path, num_sites: int, alpha
         out = split_root / "job_api_pt"
         mod.create_data_splits(str(out), num_sites=num_sites, alpha=alpha, seed=seed)
         return out
-    if kind in ("tf", "job_api_tf"):
+    if kind in ("tf", "job_api_tf", "tutorial_tf"):
         out = split_root / kind
         mod.cifar10_split(split_dir=str(out), num_sites=num_sites, alpha=alpha, seed=seed)
         return out
@@ -429,7 +440,7 @@ def test_cached_legacy_splits_are_not_reused(tmp_path):
 
 @pytest.mark.parametrize(
     "kind",
-    ["pt", "collab_pt", "collab_async", "job_api_pt", "tf", "job_api_tf", "autofl"],
+    ["pt", "collab_pt", "collab_async", "job_api_pt", "tf", "job_api_tf", "tutorial_tf", "autofl"],
 )
 def test_all_cifar10_splitters_match_partition_utility_and_preserve_global_rng(tmp_path, kind):
     labels = _make_ordered_labels(500)
