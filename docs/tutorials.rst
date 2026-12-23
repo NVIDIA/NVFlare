@@ -77,11 +77,9 @@ Structured Training
 
 .. note::
 
-   The self-paced course was developed with NVFLARE 2.6, and the hosted DLI
-   courses are versioned independently of the current NVFLARE release and may
-   use earlier versions. Both remain useful structured paths, but not all
-   content reflects the latest APIs; some examples may need adjustments for
-   newer versions.
+   The self-paced course is being updated from NVFlare 2.6 to 2.10 in stages.
+   Follow the setup guide for each section. The hosted DLI courses have
+   independent release schedules and may use earlier versions.
 
 - :ref:`self_paced_training` — a five-part, 12-chapter course with over 100
   notebooks and 80 videos covering federated learning with NVFLARE, from

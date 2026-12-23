@@ -1,0 +1,2 @@
+nvflare[PT]>=2.10.0.dev0,<2.11
+transformers>=5.4,<6
