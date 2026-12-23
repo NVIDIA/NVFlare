@@ -13,12 +13,12 @@
 # limitations under the License.
 
 import argparse
+import os
 
 from xgb_data_loader import CreditCardDataLoader
 
-from nvflare import FedJob
-from nvflare.app_opt.xgboost.histogram_based_v2.fed_controller import XGBFedController
-from nvflare.app_opt.xgboost.histogram_based_v2.fed_executor import FedXGBHistogramExecutor
+from nvflare.app_opt.xgboost.recipes import XGBHorizontalRecipe
+from nvflare.recipe import SimEnv, set_per_site_config
 
 
 def main():
@@ -41,31 +41,25 @@ def main():
         "nthread": 16,
     }
 
-    job = FedJob(name=job_name)
-
-    # Define the controller workflow and send to server
-    controller = XGBFedController(
+    recipe = XGBHorizontalRecipe(
+        name=job_name,
+        min_clients=len(site_names),
         num_rounds=num_rounds,
-        data_split_mode=0,
-        secure_training=False,
+        early_stopping_rounds=early_stopping_rounds,
         xgb_params=xgb_params,
-        xgb_options={"early_stopping_rounds": early_stopping_rounds},
     )
-    job.to(controller, "server")
-
-    # Add clients
-    for site_name in site_names:
-        executor = FedXGBHistogramExecutor(data_loader_id="data_loader")
-        job.to(executor, site_name)
-        data_loader = CreditCardDataLoader(root_dir=root_dir, file_postfix=file_postfix)
-        job.to(data_loader, site_name, id="data_loader")
+    site_config = {
+        site: {"data_loader": CreditCardDataLoader(root_dir=root_dir, file_postfix=file_postfix)} for site in site_names
+    }
+    set_per_site_config(recipe, site_config)
 
     if work_dir:
-        print("work_dir=", work_dir)
-        job.export_job(work_dir)
+        recipe.export(work_dir)
 
     if not args.config_only:
-        job.simulator_run(work_dir)
+        env = SimEnv(clients=site_names, workspace_root=os.path.join(work_dir, "simulation"))
+        run = recipe.execute(env)
+        print("Results:", run.get_result())
 
 
 def define_parser():
@@ -73,9 +67,9 @@ def define_parser():
     parser.add_argument(
         "-c",
         "--sites",
-        nargs="*",  # 0 or more values expected => creates a list
+        nargs="+",
         type=str,
-        default=[],  # default if nothing is provided
+        required=True,
         help="Space separated site names",
     )
     parser.add_argument(
@@ -90,7 +84,6 @@ def define_parser():
         "-w",
         "--work_dir",
         type=str,
-        nargs="?",
         default="/tmp/nvflare/jobs/xgb/workdir",
         help="work directory, default to '/tmp/nvflare/jobs/xgb/workdir'",
     )

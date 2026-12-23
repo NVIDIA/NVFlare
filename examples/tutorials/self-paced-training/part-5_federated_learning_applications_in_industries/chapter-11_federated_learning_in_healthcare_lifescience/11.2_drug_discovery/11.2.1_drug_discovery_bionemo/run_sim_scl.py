@@ -22,11 +22,13 @@ from nvflare.app_common.widgets.decomposer_reg import DecomposerRegister
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_opt.pt.job_config.base_fed_job import BaseFedJob
 from nvflare.job_config.script_runner import ScriptRunner
+from nvflare.recipe import SimEnv, add_experiment_tracking
+from nvflare.recipe.spec import Recipe
 
 
 def main(args):
-    # Create BaseFedJob with initial model
-    job = BaseFedJob(name=f"{args.exp_name}_scl_esm2_{args.model}")
+    # Each client loads its own checkpoint, so the server starts without a model.
+    job = BaseFedJob(name=f"{args.exp_name}_scl_esm2_{args.model}", min_clients=args.num_clients)
 
     # Define the controller and send to server
     controller = FedAvg(
@@ -81,8 +83,16 @@ def main(args):
         job.to(BioNeMoStateDictFilter(), client_name, tasks=["train", "validate"], filter_type=FilterType.TASK_RESULT)
         job.to(DecomposerRegister(["nvflare.app_opt.pt.decomposers.TensorDecomposer"]), client_name)
 
-    job.export_job("./exported_jobs")
-    job.simulator_run(f"/tmp/nvflare/bionemo/scl/{job.name}", gpu=args.sim_gpus)
+    recipe = Recipe(job)
+    add_experiment_tracking(recipe, tracking_type="tensorboard")
+    recipe.export("./exported_jobs")
+    env = SimEnv(
+        clients=[f"site-{i + 1}" for i in range(args.num_clients)],
+        workspace_root="/tmp/nvflare/bionemo/scl",
+        gpu_config=args.sim_gpus,
+    )
+    run = recipe.execute(env)
+    print("Results:", run.get_result())
 
 
 if __name__ == "__main__":
