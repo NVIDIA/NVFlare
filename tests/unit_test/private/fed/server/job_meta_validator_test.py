@@ -322,26 +322,29 @@ class TestJobMetaValidator:
 
     @pytest.mark.filterwarnings("ignore:Duplicate name:UserWarning")
     @pytest.mark.parametrize(
-        "alias, alias_first",
+        "extension, alias, alias_first",
         [
-            ("job/app/config/./", False),
-            ("job/app/config/./", True),
-            ("job/app/config//", False),
-            ("job/app/config\\", False),
-            ("job/app/config/", False),
+            ("json", "app/config/./config_fed_server.json", False),
+            ("json", "app/config/./config_fed_server.json", True),
+            ("json", "app/config//config_fed_server.json", False),
+            ("json", "app/config\\config_fed_server.json", False),
+            ("json", "app/config/config_fed_server.json", False),
+            ("json", "app/config/CONFIG_FED_SERVER.JSON", False),
+            ("json", "APP/config/config_fed_server.json", False),
+            ("json.default", "app/config/CONFIG_FED_SERVER.JSON", False),
         ],
     )
-    def test_rejects_server_config_overwrite(self, tmp_path, alias, alias_first):
+    def test_rejects_server_config_alias(self, tmp_path, extension, alias, alias_first):
         archive = tmp_path / "job.zip"
-        configs = [("job/app/config/", {}), (alias, {"flower_app_path": "local/preapproved/app"})]
+        configs = [(f"app/config/config_fed_server.{extension}", {}), (alias, {"flower_app_path": "local/app"})]
         if alias_first:
             configs.reverse()
         with ZipFile(archive, "w") as z:
             z.writestr("job/meta.json", json.dumps({"deploy_map": {"app": ["server", "site-1"]}}))
             z.writestr("job/app/config/", "")
             z.writestr("job/app/config/config_fed_client.json", "{}")
-            for directory, config in configs:
-                z.writestr(directory + JobConstants.SERVER_JOB_CONFIG, json.dumps(config))
+            for name, config in configs:
+                z.writestr(f"job/{name}", json.dumps(config))
 
         valid, error, meta = self.validator.validate("job", str(archive))
 
@@ -402,6 +405,7 @@ class TestJobMetaValidator:
         [
             ("custom/", True),
             ("custom/resources/labels.txt", True),
+            ("CUSTOM/resources/labels.txt", True),
             ("custom_resources/labels.txt", False),
         ],
     )

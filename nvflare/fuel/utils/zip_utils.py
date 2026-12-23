@@ -16,6 +16,7 @@ import io
 import ntpath
 import os
 import stat
+import unicodedata
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
@@ -151,15 +152,24 @@ def validate_zip_member_name(name: str, *, portable: bool = True) -> None:
 
 
 def validate_canonical_zip_paths(z: ZipFile) -> None:
-    """Ensure exact-name lookups see the same files as extraction, regardless of entry order."""
-    seen = set()
+    """Reject job ZIP paths that can alias another entry or shadow a default job config."""
+    destinations = {}
     for info in z.infolist():
         path = info.filename.removesuffix("/")
         if "\\" in path or any(part in ("", ".", "..") for part in path.split("/")):
             raise ValueError(f"non-canonical zip entry: {info.filename!r}")
-        if path in seen:
+        # The submitter and the extraction target can have different filesystem semantics.
+        key = unicodedata.normalize("NFC", path).casefold()
+        if key in destinations:
             raise ValueError(f"duplicate zip entry: {info.filename!r}")
-        seen.add(path)
+        destinations[key] = path
+
+    # A case alias of a missing primary config can shadow its .default on disk.
+    for key, path in destinations.items():
+        if path.endswith(("/config/config_fed_server.json.default", "/config/config_fed_client.json.default")):
+            primary = destinations.get(key.removesuffix(".default"))
+            if primary and primary != path.removesuffix(".default"):
+                raise ValueError(f"non-canonical zip entry: {primary!r}")
 
 
 def _validate_zip_entry_name(name: str, real_out: str) -> None:

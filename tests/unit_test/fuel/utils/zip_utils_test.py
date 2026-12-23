@@ -180,13 +180,21 @@ class TestZipUtils:
         extracted = sorted(p.relative_to(output_dir).as_posix() for p in output_dir.rglob("*") if p.is_file())
         assert extracted == [file_path]
 
-    def test_canonical_paths_reject_late_alias_before_extracting_any_member(self, tmp_path):
+    @pytest.mark.parametrize(
+        "original, alias",
+        [
+            ("file.txt", "./file.txt"),
+            ("file.txt", "FILE.TXT"),
+            ("caf\u00e9.txt", "cafe\u0301.txt"),
+        ],
+    )
+    def test_canonical_paths_reject_late_alias_before_extracting_any_member(self, tmp_path, original, alias):
         data = io.BytesIO()
         with ZipFile(data, "w") as archive:
-            archive.writestr("file.txt", b"original")
-            archive.writestr("./file.txt", b"replacement")
+            archive.writestr(original, b"original")
+            archive.writestr(alias, b"replacement")
 
-        with pytest.raises(ValueError, match="non-canonical zip entry"):
+        with pytest.raises(ValueError, match="zip entry"):
             unzip_all_from_bytes(data.getvalue(), str(tmp_path), require_canonical_paths=True)
         assert not any(tmp_path.iterdir())
 
