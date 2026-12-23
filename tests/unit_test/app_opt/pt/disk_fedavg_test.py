@@ -566,15 +566,25 @@ def test_existing_controller_keeps_saved_model_when_every_site_reports_zero_step
 
 
 @pytest.mark.parametrize("steps", [0, 1], ids=["zero-steps", "zero-configured-weight"])
-def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path, steps):
-    save_file({"w": torch.zeros(1)}, tmp_path / "initial.safetensors")
+@pytest.mark.parametrize("sharded", [False, True], ids=["single-checkpoint", "sharded-checkpoint"])
+def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path, steps, sharded):
+    initial_weights = {"w": torch.zeros(1), "b": torch.ones(1)}
+    if sharded:
+        initial = tmp_path / "model.safetensors.index.json"
+        weight_map = {"w": "one.safetensors", "b": "two.safetensors"}
+        for key, shard in weight_map.items():
+            save_file({key: initial_weights[key]}, tmp_path / shard)
+        initial.write_text(json.dumps({"weight_map": weight_map}))
+    else:
+        initial = tmp_path / "initial.safetensors"
+        save_file(initial_weights, initial)
     ctx = context(tmp_path)
     aggr = disk.DiskFedAvgAggregator(aggregation_weights={"site-1": 0.0} if steps else None)
     aggr.fl_ctx = ctx
     ctl = FedAvg(
         num_clients=1, num_rounds=5, aggregator=aggr, stop_cond="loss <= 0", patience=2, enable_tensor_disk_offload=True
     )
-    ctl.persistor = disk.DiskFedAvgPersistor(str(tmp_path / "initial.safetensors"))
+    ctl.persistor = disk.DiskFedAvgPersistor(str(initial))
     ctl.engine = ctx.get_engine()
     ctl.fl_ctx = ctx
     ctl.abort_signal = ctx.get_run_abort_signal()
@@ -603,6 +613,13 @@ def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path, st
     assert rounds == [0, 1]
     assert not (tmp_path / disk.CURRENT_MODEL).exists()
     assert not (tmp_path / disk.SAVED_MODEL).exists()
+    evaluation = disk.DiskFedAvgFinalEval()
+    assert evaluation._locate_server_models(ctx)
+    name = next(iter(evaluation._server_models))
+    final = evaluation._load_validation_content(name, None, ctx)
+    assert set(final.data) == set(initial_weights)
+    for key, tensor in initial_weights.items():
+        torch.testing.assert_close(final.data[key].materialize(), tensor)
 
 
 def test_scatter_and_gather_keeps_checkpoint_on_all_zero_round(tmp_path):
@@ -817,7 +834,7 @@ def test_disk_recipe_streams_final_weights_to_selected_clients(tmp_path, recipe_
         task.after_task_sent_cb(client_task, ctx)
 
 
-def test_disk_final_evaluation_rejects_initial_or_missing_checkpoint(tmp_path):
+def test_disk_final_evaluation_rejects_untracked_or_missing_checkpoint(tmp_path):
     ctx = context(tmp_path)
     evaluation = disk.DiskFedAvgFinalEval()
     with pytest.raises(ValueError, match="disk-backed global model"):

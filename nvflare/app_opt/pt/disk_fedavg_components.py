@@ -58,6 +58,7 @@ from .lazy_tensor_dict import TensorMetadata, _LazyRef, safetensors_dtype, safet
 
 CURRENT_MODEL = ".FL_global_model.current.safetensors"
 SAVED_MODEL = "FL_global_model.safetensors"
+_INITIAL_MODEL_FILES = "disk_fedavg_initial_model_files"
 
 
 def _model_path(fl_ctx, name):
@@ -339,10 +340,15 @@ class DiskFedAvgPersistor(ModelPersistor):
     def load_model(self, fl_ctx):
         fobs.register(TensorDecomposer)
         saved = _model_path(fl_ctx, SAVED_MODEL)
+        if os.path.isfile(saved):
+            return make_model_learnable(self._load_refs(saved), {})
         source = self.initial_model_path
         if not os.path.isabs(source):
             source = os.path.join(fl_ctx.get_prop(FLContextKey.APP_ROOT), WorkspaceConstants.CUSTOM_FOLDER_NAME, source)
-        return make_model_learnable(self._load_refs(saved if os.path.isfile(saved) else source), {})
+        weights = self._load_refs(source)
+        initial_files = frozenset(ref.file_path for ref in weights.values())
+        fl_ctx.set_prop(_INITIAL_MODEL_FILES, initial_files, private=True, sticky=True)
+        return make_model_learnable(weights, {})
 
     def save_model(self, model, fl_ctx):
         current = _model_path(fl_ctx, CURRENT_MODEL)
@@ -358,7 +364,7 @@ class DiskFedAvgPersistor(ModelPersistor):
 
 
 class DiskFedAvgFinalEval(CrossSiteModelEval):
-    """Stream the last aggregate directly from its safetensors file to each validation client."""
+    """Stream the final global model from its safetensors checkpoint to each validation client."""
 
     def __init__(self, participating_clients=None, validation_timeout: int = 6000):
         super().__init__(
@@ -375,17 +381,22 @@ class DiskFedAvgFinalEval(CrossSiteModelEval):
         weights = model.get(ModelLearnableKey.WEIGHTS) if model else None
         if not weights or not all(isinstance(ref, _LazyRef) and ref.key == key for key, ref in weights.items()):
             raise ValueError("final evaluation requires a disk-backed global model")
-        first = next(iter(weights.values()))
-        if first.file_path not in (_model_path(fl_ctx, CURRENT_MODEL), _model_path(fl_ctx, SAVED_MODEL)) or any(
-            ref.file_path != first.file_path for ref in weights.values()
-        ):
-            raise ValueError("final evaluation requires the disk aggregation output")
+        refs_by_file = {ref.file_path: ref for ref in weights.values()}
+        paths = refs_by_file.keys()
+        first_path = next(iter(paths))
+        if paths == fl_ctx.get_prop(_INITIAL_MODEL_FILES):
+            name = "SRV_initial_model"
+        elif len(paths) == 1 and first_path in (_model_path(fl_ctx, CURRENT_MODEL), _model_path(fl_ctx, SAVED_MODEL)):
+            name = "SRV_" + os.path.basename(first_path)
+        else:
+            raise ValueError("final evaluation requires the disk aggregation output or the loaded initial checkpoint")
 
-        # Check the checkpoint identity before assigning any tasks. Never stage lazy refs
+        # Check each checkpoint file's identity before assigning any tasks. Never stage lazy refs
         # via DXO.to_file or give validation cleanup ownership of the training checkpoint.
-        with first.open():
-            self._final_weights = weights
-        name = "SRV_" + os.path.basename(first.file_path)
+        for ref in refs_by_file.values():
+            with ref.open():
+                pass
+        self._final_weights = weights
         self._server_models[name] = None
         self._val_results[name] = {}
         return True
