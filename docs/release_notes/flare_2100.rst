@@ -70,16 +70,19 @@ Cost Estimation
 ===============
 
 FLARE automatically records resource statistics for the server, each client
-site, and their workers. Reports include three kinds of measurements.
+site, and their workers. Totals account for each task worker separately
+from its coordinator. Reports include three kinds of measurements.
 
 - **Capacity.** The CPUs, RAM, and CUDA devices visible to the job at startup,
   respecting affinity and cgroup limits.
 - **Resource time.** Capacity multiplied by each execution's own duration, such
   as CPU core-hours and GPU device-hours. For example, two visible GPUs
   over 30 minutes contribute one GPU-hour.
-- **Utilization.** Reports include CPU time consumed and message payload
-  bytes sent and received. Totals account for each task worker separately
-  from its coordinator.
+- **Utilization.** Job and study reports show CPU time and separate totals
+  for payload bytes sent and received. These totals come from CellNet's
+  per-peer counters and include streamed tensors and retries. When estimating
+  communication costs, avoid adding the two totals because both endpoints
+  can count the same transfer. See :ref:`resource_statistics_message_traffic`.
 
 After finalization, use ``nvflare resources --job JOB_ID`` and optionally
 ``--site SITE_NAME``. Use ``nvflare resources --study STUDY_NAME`` to compare
@@ -428,15 +431,14 @@ Networking and Deployment
 - **Docker GPU reservation.** Docker jobs reuse the client's GPU resource
   manager, so concurrent jobs no longer receive the same GPUs. Passthrough
   clients keep their previous behavior.
-- Lightweight per-peer payload byte counters in CellNet.
 - **Flower integration.** The integration uses the Flower HTTP Fleet API and
   requires ``flwr>=1.43``, because Flower 1.40 removed the gRPC adapter
   protocol buffers the previous integration used. The permission check for
   a predeployed Flower app uses the same server configuration as the runtime.
-- **Confidential computing.** CVM Builder replaces the ``cc_provision``
-  example. Standalone GPU deployments can use Trustee NvRemote for
-  attestation. Confidential computing also blocks jobs that supply custom
-  executable code through Docker, Kubernetes, or Slurm launcher settings.
+- **GPU attestation (technical preview).** Standalone confidential VMs
+  can use Trustee v0.23.0 with the ``NvRemote`` verifier for GPU drivers
+  that require NVIDIA Remote Attestation Service (NRAS) claims 4.0.
+  The ``Remote`` verifier remains available for claims 3.0.
 - **Optional Dashboard dependencies.** Flask and the other Dashboard web
   dependencies are no longer installed with the base package. Install
   ``nvflare[dashboard]`` for the Dashboard and ``nvflare[edge-http]`` for HTTP
@@ -525,6 +527,10 @@ Networking and Infrastructure
   other non-CN attribute no longer produces kits that fail chain validation.
   The ``nvflare cert`` command reference describes recovery for affected
   certificates.
+- **Confidential computing.** The server rejects jobs at submission if
+  they supply executable content through Docker, Kubernetes, or Slurm
+  launcher settings. Previously, these jobs could bypass the bring-your-own-code
+  (BYOC) check until deployment. This security fix first shipped in 2.9.1.
 - A Confidential Computing client's registration context is set before the
   registration handler runs, so the server accepts a registering client that
   passed attestation.
@@ -658,6 +664,9 @@ Other Compatibility Changes
   containers that use Python 3.10.
 - Secure servers require a job-signing CA. Re-provision the server kit or
   install an approved external job CA before deploying jobs.
+- If you use the FLARE 2.9.0 ``cc_provision`` example, migrate to
+  :ref:`CVM Builder <cvm_builder>` and re-provision the deployment.
+  The ``cvm_builder`` example replaced ``cc_provision`` in 2.9.1.
 - Job export references installed component classes by import path. Install
   the packages at participating sites and review each site's class allow-list.
   See :ref:`installed_package_export_migration`.
