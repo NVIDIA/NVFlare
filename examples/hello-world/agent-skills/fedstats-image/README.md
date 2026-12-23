@@ -4,32 +4,46 @@ This example demonstrates using the NVFLARE Federated Statistics Agent Skill
 with Codex or Claude Code. The coding agent creates and validates an NVFLARE
 image-statistics job from per-site synthetic PNG files.
 
-## Setup
+## Install
 
-Install NVFLARE using the [Installation guide](https://nvflare.readthedocs.io/en/main/installation.html), keeping
-the release, local wheel, or editable installation already selected. Then install the example dependencies:
+Activate your coding agent's Python environment. Run this command from the
+example directory to install NVFLARE and the example dependencies.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-For an example downloaded with `nvflare examples get`, install the skills from its recorded source revision:
+### One-time skill setup
+
+Choose the command that matches how you obtained the example.
+
+**Git checkout** — Run once from the NVFLARE repository root for all five
+examples, then return to this directory.
 
 ```bash
-NVFLARE_REVISION=$(nvflare examples revision)
-npx skills add "https://github.com/NVIDIA/NVFlare/tree/${NVFLARE_REVISION}/skills" --skill '*' -a codex -a claude-code -y
+npx skills add ./skills --skill '*' -a codex -a claude-code -y
 ```
 
-If you already have NVFLARE cloned at the same revision, use its top-level skills directory instead:
+**Source ZIP** — Run once in this example directory so Codex can find the
+skills when you open it.
 
 ```bash
-npx skills add "<nvflare-repo>/skills" --skill '*' -a codex -a claude-code -y
+npx skills add ../../../../skills --skill '*' -a codex -a claude-code -y
+```
+
+**Standalone download** — If you used `nvflare examples get`, run this
+command in the example directory to use its recorded revision.
+
+```bash
+NVFLARE_REVISION=$(nvflare examples revision) &&
+npx skills add "https://github.com/NVIDIA/NVFlare/tree/${NVFLARE_REVISION}/skills" --skill '*' -a codex -a claude-code -y
 ```
 
 ## Code Structure
 
 ```text
 fedstats-image/
+├── prompt.md               # prompt for the coding agent
 ├── README.md
 ├── generate_data.py        # creates deterministic per-site PNG files
 ├── requirements.txt
@@ -49,12 +63,14 @@ python generate_data.py
 
 ## Run Agent Workflow
 
-Open this directory in Codex or Claude Code and use this prompt:
+Review [prompt.md](prompt.md). It lets the agent analyze the generated data and
+validate the results without further confirmation.
 
-```text
-I have image data from multiple sites in ./data. Calculate federated image
-statistics for it and validate the result locally.
-```
+Open this example directory in Codex or Claude Code and choose one option.
+
+- **Paste the prompt.** Copy the full text of `prompt.md`, paste it into the
+  chat, and send it.
+- **Let the agent read the file.** Send `Follow the instructions in ./prompt.md`.
 
 ## Output Summary
 

@@ -116,6 +116,20 @@ def test_hist_pool_rejects_invalid_writer_and_factories_supply_defaults():
     assert new_time_pool("custom", marks=[1, 2]).marks == [1, 2]
 
 
+def test_counter_pool_snapshot_is_unchanged_by_later_increments():
+    pool = CounterPool("messages", "message results", ["sent"])
+    pool.increment("site1", "sent")
+    snapshot = pool.to_dict()
+
+    pool.increment("site1", "sent")
+    pool.increment("site1", "timeout")
+    pool.increment("site2", "timeout")
+
+    assert snapshot["counter_names"] == ["sent"]
+    assert snapshot["cat_data"] == {"site1": {"sent": 1}}
+    assert pool.to_dict()["cat_data"] == {"site1": {"sent": 2, "timeout": 1}, "site2": {"timeout": 1}}
+
+
 def test_counter_pool_dynamic_and_fixed_counters_round_trip():
     pool = CounterPool("messages", "message results", ["ok"], dynamic_counter_name=True)
     pool.increment("site-b", "ok", 2)

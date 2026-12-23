@@ -311,7 +311,7 @@ class StudyCommandModule(CommandModule, CommandUtil):
         if not caller_org:
             return False
         site_orgs = (study_def or {}).get("site_orgs") or {}
-        return caller_org in site_orgs
+        return bool(site_orgs.get(caller_org))
 
     def _study_list_item(self, conn: Connection, study_name: str) -> dict:
         role = self._caller_role(conn)
@@ -732,7 +732,10 @@ class StudyCommandModule(CommandModule, CommandUtil):
                 for site in sites:
                     if site not in current_set:
                         not_enrolled.append(site)
-                site_orgs[org] = new_current
+                if new_current:
+                    site_orgs[org] = new_current
+                else:
+                    del site_orgs[org]
             return self._site_mutation_payload(parsed.study, study_def, removed=removed, not_enrolled=not_enrolled)
 
         self._with_mutation(

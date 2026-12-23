@@ -39,6 +39,18 @@
    Previously it logged a warning and continued, which could let pending worker updates
    contaminate a later round. The failed aggregator instance must be discarded.
 
+.. note::
+
+   **Collab API migration for FLARE 2.10.** Published calls and response
+   callbacks now share a serial queue per receiving object. Work that relied
+   on overlapping deliveries to one object in 2.9 can use separate objects
+   for independent operations. Blocking calls and live result streams can
+   reenter the waiting object, so review which locks are held and which state
+   is visible at those points. Keep synchronization for state shared with
+   lifecycle code, other objects, or user threads. A timed-out operation
+   can still finish, so check its outcome or use an idempotent operation
+   before retrying. See :ref:`collab_delivery_and_concurrency`.
+
 .. include:: release_notes/flare_290.rst
 
 Please refer to :ref:`previous_release` for previous releases.
