@@ -80,7 +80,7 @@ from nvflare.private.fed.server.auth_registry import NonRegularAuthRegistry
 from nvflare.private.fed.server.cred_keeper import CredKeeper
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
 from nvflare.private.fed.server.server_runner import ServerRunner
-from nvflare.private.fed.utils.identity_utils import TokenVerifier
+from nvflare.private.fed.utils.identity_utils import TokenVerifier, encode_auth_token
 from nvflare.private.fed.utils.job_cert_utils import workspace_transfer_cell_name
 from nvflare.security.logging import secure_format_exception
 from nvflare.widgets.fed_event import ServerFedEventRunner
@@ -707,7 +707,7 @@ class FederatedServer(BaseServer):
         id_asserter = self._get_id_asserter()
         if not id_asserter:
             return "NA"
-        return id_asserter.sign(client_name + token, return_str=True)
+        return id_asserter.sign(encode_auth_token(client_name, token), return_str=True)
 
     def verify_auth_token(self, client_name: str, token: str, signature):
         id_asserter = self._get_id_asserter()

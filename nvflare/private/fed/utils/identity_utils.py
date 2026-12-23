@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import json
 from typing import Optional
 
 from cryptography import x509
@@ -191,6 +192,16 @@ def validate_identity_cert_usage(cert, expected_eku, intermediate_certs=None):
         raise ValueError(f"asserter certificate extendedKeyUsage must allow {expected_eku.dotted_string}")
 
 
+def encode_auth_token(client_name: str, token: str) -> str:
+    """Encode the fields as compact JSON for UTF-8 signing.
+
+    Upgrade secure peers together and re-register. Legacy signatures are rejected.
+    """
+    if not isinstance(client_name, str) or not client_name or not isinstance(token, str) or not token:
+        raise ValueError("client name and token must be non-empty strings")
+    return json.dumps(["nvflare-auth-token", 1, client_name, token], ensure_ascii=False, separators=(",", ":"))
+
+
 class TokenVerifier:
     def __init__(self, cert):
         self.cert = cert
@@ -199,7 +210,7 @@ class TokenVerifier:
 
     def verify(self, client_name, token, signature, log_error=True):
         try:
-            verify_content(content=client_name + token, signature=signature, public_key=self.public_key)
+            verify_content(encode_auth_token(client_name, token), signature, self.public_key)
             return True
         except Exception as ex:
             if log_error:

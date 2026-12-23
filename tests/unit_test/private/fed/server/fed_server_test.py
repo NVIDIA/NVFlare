@@ -66,7 +66,7 @@ from nvflare.fuel.hci.server.hci import AdminServer
 from nvflare.fuel.hci.server.sess import SessionManager
 from nvflare.fuel.sec.authn import add_authentication_headers
 from nvflare.fuel.utils.admin_name_utils import new_admin_client_name
-from nvflare.lighter.utils import Identity, generate_cert, generate_keys, sign_content
+from nvflare.lighter.utils import Identity, generate_cert, generate_keys
 from nvflare.private.admin_defs import Message as AdminMessage
 from nvflare.private.admin_defs import ok_reply
 from nvflare.private.defs import (
@@ -92,6 +92,7 @@ from nvflare.private.fed.server.message_send import send_requests
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
 from nvflare.private.fed.server.server_engine import ServerEngine
 from nvflare.private.fed.server.server_state import DEFAULT_SERVICE_SESSION_ID, HotState, ServerState
+from nvflare.private.fed.utils.identity_utils import IdentityAsserter
 from tests.admin_session_test_utils import register_admin_transport
 from tests.resource_stats_report_test_utils import _participant_summary
 from tests.timing_utils import ManualClock
@@ -101,12 +102,14 @@ from tests.timing_utils import ManualClock
 def auth_identity():
     private_key, public_key = generate_keys()
     cert = generate_cert(Identity("server"), Identity("server"), private_key, public_key)
-    return SimpleNamespace(cert=cert), private_key
+    identity = object.__new__(IdentityAsserter)
+    identity.cert = cert
+    identity.pri_key = private_key
+    return identity
 
 
 @pytest.fixture
 def auth_server(auth_identity):
-    identity, private_key = auth_identity
     server = object.__new__(FederatedServer)
     server.logger = MagicMock()
     server.cell = SimpleNamespace(
@@ -114,9 +117,37 @@ def auth_server(auth_identity):
         core_cell=SimpleNamespace(communicator=SimpleNamespace(local_endpoint=Endpoint("server"))),
     )
     server.client_manager = SimpleNamespace(clients={})
-    server._get_id_asserter = lambda: identity
+    server._get_id_asserter = lambda: auth_identity
     server.admin_server = None
-    return server, private_key
+    return server
+
+
+def test_auth_token_signature_binds_version_and_fields(auth_server, auth_identity):
+    name, token = "site-é", 'token"\n'
+    content = b'["nvflare-auth-token",1,"site-\xc3\xa9","token\\"\\n"]'
+    signature = auth_server.sign_auth_token(name, token)
+    assert isinstance(signature, str)
+    assert auth_identity.verify_signature(content, signature)
+    assert auth_server.verify_auth_token(name, token, signature)
+    assert auth_server.verify_auth_token(name, token, auth_identity.sign(content, return_str=False))
+    assert not auth_server.verify_auth_token("other", token, signature)
+    assert not auth_server.verify_auth_token(name, "other", signature)
+
+
+@pytest.mark.parametrize(
+    "content", ["site-1token", '["nvflare-auth-token",2,"site-1","token"]', '["other",1,"site-1","token"]']
+)
+def test_rejects_legacy_or_unsupported_auth_token_formats(auth_server, auth_identity, content):
+    signature = auth_identity.sign(content, return_str=True)
+    assert not auth_server.verify_auth_token("site-1", "token", signature)
+
+
+@pytest.mark.parametrize("name,token", [(None, "token"), ("site-1", 1), ("", "token"), ("site-1", "")])
+def test_rejects_invalid_auth_token_fields(auth_server, auth_identity, name, token):
+    with pytest.raises(ValueError):
+        auth_server.sign_auth_token(name, token)
+    content = json.dumps(["nvflare-auth-token", 1, name, token], separators=(",", ":"))
+    assert not auth_server.verify_auth_token(name, token, auth_identity.sign(content, return_str=True))
 
 
 @pytest.mark.parametrize("client_name", ["site-1", "site-2"])
@@ -733,14 +764,14 @@ class TestFederatedServer:
         ],
     )
     def test_server_job_token_only_authenticates_its_own_cells(self, auth_server, origin, accepted):
-        server, private_key = auth_server
+        server = auth_server
         request = new_cell_message(
             {
                 MessageHeaderKey.ORIGIN: origin,
                 MessageHeaderKey.DESTINATION: "server",
                 CellMessageHeaderKeys.CLIENT_NAME: "server_job",
                 CellMessageHeaderKeys.TOKEN: "job-a",
-                CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content("server_jobjob-a", private_key),
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token("server_job", "job-a"),
             },
             None,
         )
@@ -765,7 +796,7 @@ class TestFederatedServer:
         ],
     )
     def test_parent_identity_requires_the_local_server_endpoint(self, auth_server, name, token, origin, peer, accepted):
-        server, private_key = auth_server
+        server = auth_server
         if token == "registered":
             client = Client(name, token)
             client.set_fqcn("server")
@@ -776,7 +807,7 @@ class TestFederatedServer:
                 MessageHeaderKey.DESTINATION: "server.job-a",
                 CellMessageHeaderKeys.CLIENT_NAME: name,
                 CellMessageHeaderKeys.TOKEN: token,
-                CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(name + token, private_key),
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token(name, token),
             },
             None,
         )
@@ -797,7 +828,7 @@ class TestFederatedServer:
         ],
     )
     def test_delegated_tls_authentication_cannot_claim_the_parent(self, auth_server, name, origin, peer):
-        server, private_key = auth_server
+        server = auth_server
         server.client_manager = ClientManager()
         request = new_cell_message(
             {
@@ -807,7 +838,7 @@ class TestFederatedServer:
                 MessageHeaderKey.DESTINATION: "server",
                 CellMessageHeaderKeys.CLIENT_NAME: name,
                 CellMessageHeaderKeys.TOKEN: "delegated",
-                CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(name + "delegated", private_key),
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token(name, "delegated"),
             },
             None,
         )
@@ -822,7 +853,7 @@ class TestFederatedServer:
         assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.UNAUTHENTICATED
 
     def test_admin_requests_require_a_live_transport_grant(self, auth_server, monkeypatch):
-        server, private_key = auth_server
+        server = auth_server
         monkeypatch.setattr("nvflare.fuel.hci.server.sess.threading.Thread.start", lambda _: None)
         manager = SessionManager(MagicMock())
         server.admin_server = SimpleNamespace(sess_mgr=manager)
@@ -839,7 +870,7 @@ class TestFederatedServer:
             def signed_request(token):
                 request.set_header(CellMessageHeaderKeys.TOKEN, token)
                 request.set_header(
-                    CellMessageHeaderKeys.TOKEN_SIGNATURE, sign_content(grant.user_name + token, private_key)
+                    CellMessageHeaderKeys.TOKEN_SIGNATURE, server.sign_auth_token(grant.user_name, token)
                 )
                 return server._validate_auth_headers(request)
 
@@ -881,7 +912,7 @@ class TestFederatedServer:
     def test_admin_shaped_name_requires_regular_credentials_for_heartbeat_recovery(
         self, auth_server, registered, tagged_admin
     ):
-        server, private_key = auth_server
+        server = auth_server
         name = new_admin_client_name()
         token = f"{ADMIN_TRANSPORT_TOKEN_PREFIX}admin-registration" if tagged_admin else "regular-registration"
         if registered:
@@ -896,7 +927,7 @@ class TestFederatedServer:
                 MessageHeaderKey.TOPIC: CellChannelTopic.HEART_BEAT,
                 CellMessageHeaderKeys.CLIENT_NAME: name,
                 CellMessageHeaderKeys.TOKEN: token,
-                CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(name + token, private_key),
+                CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token(name, token),
             },
             None,
         )
@@ -910,7 +941,7 @@ class TestFederatedServer:
 
     @pytest.mark.parametrize("case", ["relay", "replacement-peer", "tagged-token", "hci"])
     def test_admin_shaped_relay_can_forward_stream_errors_on_its_registered_transport(self, auth_server, case):
-        server, private_key = auth_server
+        server = auth_server
         name = new_admin_client_name()
         peer = Endpoint(name)
         token = f"{ADMIN_TRANSPORT_TOKEN_PREFIX}admin-token" if case == "tagged-token" else "relay-token"
@@ -948,7 +979,7 @@ class TestFederatedServer:
             error_frame.set_header(StreamHeaderKey.CHANNEL, CellChannel.HCI)
             error_frame.set_header(MessageHeaderKey.DESTINATION, "server")
         error_frame.set_prop(MessagePropKey.ENDPOINT, Endpoint(name) if case == "replacement-peer" else peer)
-        add_authentication_headers(error_frame, name, token, sign_content(name + token, private_key))
+        add_authentication_headers(error_frame, name, token, server.sign_auth_token(name, token))
 
         reply = server._validate_auth_headers(error_frame)
 
@@ -961,7 +992,7 @@ class TestFederatedServer:
         assert error_frame.get_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT) is None
 
     def test_pending_admin_cannot_ack_another_sites_transfer(self, auth_server, monkeypatch):
-        server, private_key = auth_server
+        server = auth_server
         monkeypatch.setattr("nvflare.fuel.hci.server.sess.threading.Thread.start", lambda _: None)
         monkeypatch.setattr("nvflare.fuel.f3.streaming.byte_streamer.reliable_retry_scheduler", MagicMock())
         manager = SessionManager(MagicMock())
@@ -984,7 +1015,7 @@ class TestFederatedServer:
                     StreamHeaderKey.STREAM_ID: task.sid,
                     StreamHeaderKey.SEQUENCE: 0,
                     StreamHeaderKey.OFFSET: 2,
-                    CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(grant.user_name + token, private_key),
+                    CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token(grant.user_name, token),
                 }
             )
             task.send_loop()
@@ -1003,7 +1034,7 @@ class TestFederatedServer:
             manager.shutdown()
 
     def test_revoked_admin_stream_only_reacks_matching_completed_request(self, auth_server, monkeypatch):
-        server, private_key = auth_server
+        server = auth_server
         monkeypatch.setattr("nvflare.fuel.hci.server.sess.threading.Thread.start", lambda _: None)
         monkeypatch.setattr(RxTask, "rx_task_map", {})
         manager = SessionManager(MagicMock())
@@ -1021,7 +1052,7 @@ class TestFederatedServer:
                     MessageHeaderKey.CHANNEL: STREAM_CHANNEL,
                     MessageHeaderKey.TOPIC: STREAM_DATA_TOPIC,
                     MessageHeaderKey.DESTINATION: "server",
-                    CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(grant.user_name + token, private_key),
+                    CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token(grant.user_name, token),
                     StreamHeaderKey.STREAM_ID: 1,
                     StreamHeaderKey.STREAM_REQ_ID: "logout-request",
                     StreamHeaderKey.CHANNEL: CellChannel.HCI,
@@ -1073,7 +1104,7 @@ class TestFederatedServer:
 
     @pytest.mark.parametrize("peer_binding", ["certificate", "connection"])
     def test_revoked_admin_can_ack_only_its_pinned_reply(self, auth_server, monkeypatch, peer_binding):
-        server, private_key = auth_server
+        server = auth_server
         monkeypatch.setattr("nvflare.fuel.hci.server.sess.threading.Thread.start", lambda _: None)
         monkeypatch.setattr("nvflare.fuel.f3.streaming.byte_streamer.reliable_retry_scheduler", MagicMock())
         manager = SessionManager(MagicMock())
@@ -1095,7 +1126,7 @@ class TestFederatedServer:
                     StreamHeaderKey.DATA_TYPE: StreamDataType.ACK,
                     StreamHeaderKey.SEQUENCE: 0,
                     StreamHeaderKey.OFFSET: 2,
-                    CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content(grant.user_name + token, private_key),
+                    CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token(grant.user_name, token),
                 }
             )
             manager.end_session_by_id(session.sess_id)
@@ -1972,7 +2003,7 @@ class TestGetValidatedSiteConfig:
 
 @pytest.mark.parametrize("origin", ["site-a", "relay-1.site-a", "site-a.job"])
 def test_unmapped_signed_token_cannot_authorize_application_traffic(auth_server, origin):
-    server, private_key = auth_server
+    server = auth_server
     request = new_cell_message(
         {
             MessageHeaderKey.ORIGIN: origin,
@@ -1980,7 +2011,7 @@ def test_unmapped_signed_token_cannot_authorize_application_traffic(auth_server,
             MessageHeaderKey.CHANNEL: "collab",
             CellMessageHeaderKeys.CLIENT_NAME: "site-a",
             CellMessageHeaderKeys.TOKEN: "unmapped",
-            CellMessageHeaderKeys.TOKEN_SIGNATURE: sign_content("site-aunmapped", private_key),
+            CellMessageHeaderKeys.TOKEN_SIGNATURE: server.sign_auth_token("site-a", "unmapped"),
         },
         None,
     )
@@ -1990,7 +2021,7 @@ def test_unmapped_signed_token_cannot_authorize_application_traffic(auth_server,
 
 
 def test_shutdown_acknowledgement_can_arrive_after_client_logout(auth_server, monkeypatch):
-    server, private_key = auth_server
+    server = auth_server
     client = Client("site-a", "site-token")
     fqcn = "relay.site-a"
     client.set_fqcn(fqcn)
@@ -2006,7 +2037,7 @@ def test_shutdown_acknowledgement_can_arrive_after_client_logout(auth_server, mo
     cell.sent_msg_counter_pool = MagicMock()
     cell.num_sar_reqs = cell.req_hw = 0
     server.cell.core_cell = cell
-    signature = sign_content(client.name + client.token, private_key)
+    signature = server.sign_auth_token(client.name, client.token)
 
     ack = None
 
