@@ -92,6 +92,36 @@ def test_finite_update_keeps_only_largest_magnitude_at_percentile_99():
     assert out.data["x"][-1] == pytest.approx(0.01)
 
 
+def test_large_step_count_preserves_mixed_precision_and_global_cutoff():
+    data = {
+        "half": np.array([1.0, -2.0, 5.0], dtype=np.float16),
+        "single": np.array(0.5, dtype=np.float32),
+        "double": np.array([2.5000000001], dtype=np.float64),
+    }
+    update = DXO(DataKind.WEIGHT_DIFF, data, {MetaKey.NUM_STEPS_CURRENT_ROUND: 100_000})
+    out = from_shareable(PercentilePrivacy(percentile=50, gamma=3e-5).process(update.to_shareable(), FLContext()))
+
+    # The global median is 2 before normalization. The per-step bound rescales to 3.
+    np.testing.assert_array_equal(out.data["half"], [0.0, -2.0, 3.0])
+    assert out.data["single"] == 0
+    np.testing.assert_allclose(out.data["double"], [2.5000000001], rtol=1e-14)
+    for name, original in data.items():
+        assert out.data[name].dtype == original.dtype
+        assert out.data[name].shape == original.shape
+    np.testing.assert_array_equal(data["half"], [1.0, -2.0, 5.0])
+
+
+def test_native_fp16_tensors_support_step_counts_above_fp16_range():
+    torch = pytest.importorskip("torch")
+    data = {"layer": torch.tensor([1.0, -2.0], dtype=torch.float16), "scale": torch.tensor(5.0, dtype=torch.float16)}
+    update = DXO(DataKind.WEIGHTS, data, {MetaKey.NUM_STEPS_CURRENT_ROUND: 100_000})
+    out = from_shareable(PercentilePrivacy(percentile=50, gamma=3e-5).process(update.to_shareable(), FLContext()))
+
+    torch.testing.assert_close(out.data["layer"], torch.tensor([0.0, -2.0], dtype=torch.float16))
+    torch.testing.assert_close(out.data["scale"], torch.tensor(3.0, dtype=torch.float16))
+    assert data["scale"].item() == 5.0
+
+
 @pytest.mark.parametrize("values", [np.array([]), np.array([1 + 2j]), "invalid"])
 def test_blocks_unusable_weights(values):
     update = DXO(DataKind.WEIGHTS, {"x": values})

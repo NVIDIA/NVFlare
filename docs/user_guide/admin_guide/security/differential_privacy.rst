@@ -49,7 +49,11 @@ before they leave the client. These filters are configured in the job definition
     and computes a single percentile of absolute values across all layers, including scalars.
     It zeros values below the cutoff, clips the rest to ``[-gamma, gamma]``, then restores
     the step scale. Ties at the cutoff are retained, so the percentile does not guarantee
-    an exact number of nonzero values.
+    an exact number of nonzero values. The filter uses at least FP32 precision for
+    these calculations so that large step counts work with FP16 weights. It restores
+    each layer's original dtype before checking that the output is finite.
+    If the server also uses step counts as aggregation weights, check that its
+    accumulator can represent both the weights and the weighted sums.
 
     ``percentile`` must be in [0, 100] (default 10). ``gamma`` must be finite and positive
     (default 0.01). Invalid settings raise a configuration error. A nonpositive or nonfinite

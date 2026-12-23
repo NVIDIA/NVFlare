@@ -73,6 +73,7 @@ class PercentilePrivacy(ModelParameterFilter):
         tensor_type = getattr(torch, "Tensor", ())
         # Work on new arrays until every layer is safe to release. Keep scalars indexable as 0-D arrays.
         delta_w = {}
+        original_dtypes = {}
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             for name, value in dxo.data.items():
                 if np.ma.isMaskedArray(value):
@@ -89,7 +90,10 @@ class PercentilePrivacy(ModelParameterFilter):
                         "PercentilePrivacy requires floating-point weights. "
                         f"Keep {name!r} local or remove it with ExcludeVars before PercentilePrivacy."
                     )
-                delta_w[name] = np.asarray(weights / total_steps)
+                # FP16 cannot represent large step counts such as 100,000. Promote before division.
+                original_dtypes[name] = weights.dtype
+                working_dtype = np.promote_types(weights.dtype, np.float32)
+                delta_w[name] = np.asarray(np.divide(weights, total_steps, dtype=working_dtype))
 
             magnitudes = np.concatenate([np.abs(layer.ravel()) for layer in delta_w.values()])
             if not magnitudes.size or not np.isfinite(magnitudes).all():
@@ -103,10 +107,10 @@ class PercentilePrivacy(ModelParameterFilter):
                 layer[np.abs(layer) < cutoff] = 0
                 np.clip(layer, -gamma, gamma, out=layer)
                 layer *= total_steps
+                layer = layer.astype(original_dtypes[name], copy=False)
                 if not np.isfinite(layer).all():
                     raise ContentBlockedException("Nonfinite result after rescaling")
-                if isinstance(dxo.data[name], tensor_type):
-                    delta_w[name] = torch.from_numpy(layer)
+                delta_w[name] = torch.from_numpy(layer) if isinstance(dxo.data[name], tensor_type) else layer
 
         dxo.data = delta_w
         return dxo
