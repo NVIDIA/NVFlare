@@ -34,8 +34,10 @@ from nvflare.fuel.f3.sfm.constants import Types
 from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 from nvflare.fuel.f3.sfm.sfm_conn import SfmConnection
 from nvflare.fuel.f3.sfm.sfm_endpoint import SfmEndpoint
+from nvflare.fuel.f3.streaming.byte_streamer import TxTask
 from nvflare.fuel.f3.streaming.download_service import _PropKey
 from nvflare.fuel.f3.streaming.stream_const import StreamHeaderKey
+from nvflare.fuel.f3.streaming.stream_types import Stream
 from tests.unit_test.fuel.f3.streaming.download_test_utils import MockDownloadable, make_service_no_monitor
 
 
@@ -348,3 +350,45 @@ def test_download_service_reply_inline_chunk_backward_compatible():
     encode_payload(reply, StreamHeaderKey.PAYLOAD_ENCODING, fobs_ctx={})
     decode_payload(reply, StreamHeaderKey.PAYLOAD_ENCODING, fobs_ctx={})
     assert reply.payload[_PropKey.DATA] == [b"inline"]
+
+
+class _ListStream(Stream):
+    def __init__(self, chunks):
+        super().__init__(sum(len(c) for c in chunks))
+        self._chunks = list(chunks)
+
+    def read(self, chunk_size: int) -> bytes:
+        return self._chunks.pop(0) if self._chunks else b""
+
+
+@pytest.mark.parametrize("chunks", [[b"small-rpc"], [b"X" * (1024 * 1024)]])
+def test_tx_task_skips_buffer_allocation_for_single_or_direct_chunk(chunks):
+    sent = []
+    cell = Mock()
+    cell.fire_and_forget.side_effect = lambda _ch, _tp, _tgt, msg, **_kw: sent.append(msg.payload) or {}
+    stream = _ListStream(chunks)
+
+    tracemalloc.start()
+    try:
+        task = TxTask(cell, 1024 * 1024, "ch", "tp", "peer", {}, stream, False, False, False)
+        task.send_loop()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert task._buffer is None
+    assert sent == chunks
+    assert peak < 256 * 1024
+
+
+def test_tx_task_lazily_allocates_buffer_when_coalescing_small_chunks():
+    sent = []
+    cell = Mock()
+    cell.fire_and_forget.side_effect = lambda _ch, _tp, _tgt, msg, **_kw: sent.append(bytes(msg.payload)) or {}
+    task = TxTask(cell, 16, "ch", "tp", "peer", {}, _ListStream([b"abc", b"def"]), False, False, False)
+    assert task._buffer is None
+
+    task.send_loop()
+
+    assert task._buffer is not None
+    assert sent == [b"abcdef"]
