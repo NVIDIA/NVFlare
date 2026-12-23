@@ -4,7 +4,7 @@ Compare three training and release mechanisms on CPU.
 
 ## Install
 
-Follow the [course setup](../../../README.md) in a virtual environment with NVFlare 2.10. Install PyTorch and `python -m pip install -r requirements.txt` for Opacus. Run the commands below from this directory.
+Follow the [course setup](../../../README.md) in a virtual environment with NVFlare 2.10. Install PyTorch for all three modes. Only Opacus mode additionally requires `python -m pip install -r requirements.txt`. Run the commands below from this directory.
 
 ## Code Structure
 
