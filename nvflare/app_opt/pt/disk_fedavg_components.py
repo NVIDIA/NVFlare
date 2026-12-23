@@ -41,10 +41,12 @@ from nvflare.app_common.aggregators.weighted_aggregation_helper import (
 )
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
+from nvflare.app_common.utils.fl_model_utils import FLModelUtils
 from nvflare.app_common.workflows.base_fedavg import (
     _get_client_name,
     _get_num_steps_weight,
     _is_zero_step_result,
+    _make_unchanged_model_result,
     _release_params,
     make_fedavg_metrics_aggregation_info,
 )
@@ -227,7 +229,15 @@ class DiskFedAvgAggregator(ModelAggregator):
             AggregationStatsKey.SKIPPED_KEYS: len(self._skipped),
         }
 
+    def aggregate(self, fl_ctx):
+        self.fl_ctx = fl_ctx
+        # ScatterAndGather can persist every round and needs a current checkpoint to save.
+        return FLModelUtils.to_shareable(self._aggregate_model(copy_unchanged=True))
+
     def aggregate_model(self):
+        return self._aggregate_model(copy_unchanged=False)
+
+    def _aggregate_model(self, *, copy_unchanged):
         current = _model_path(self.fl_ctx, CURRENT_MODEL)
         next_path = current + ".next"
         try:
@@ -239,6 +249,10 @@ class DiskFedAvgAggregator(ModelAggregator):
                 if not self._zero_weight_skipped or self.fl_ctx.get_prop(AppConstants.NUM_REJECTED_RESULTS, 0):
                     raise RuntimeError("no accepted contributions to aggregate")
                 self.warning("All replies had zero weight, keeping the global model.")
+                if not copy_unchanged:
+                    stats = self._stats()
+                    self.fl_ctx.set_prop(AppConstants.AGGREGATION_STATS, stats, private=True, sticky=False)
+                    return _make_unchanged_model_result(stats[AggregationStatsKey.ROUND])
                 self._params_type = ParamsType.DIFF
             base = {}
             if self._params_type == ParamsType.DIFF:

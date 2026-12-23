@@ -40,6 +40,7 @@ from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.shareablegenerators.full_model_shareable_generator import FullModelShareableGenerator
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from nvflare.app_common.workflows.base_fedavg import _keeps_model
 from nvflare.app_common.workflows.fedavg import FedAvg
 from nvflare.app_common.workflows.scatter_and_gather import ScatterAndGather
 from nvflare.app_opt.pt.lazy_tensor_dict import _TempDirRef, safetensors_refs
@@ -161,7 +162,9 @@ def test_disk_all_zero_configured_weights_keep_the_global_model(tmp_path):
         assert not (tmp_path / site).exists()
 
     result = aggr.aggregate_model()
-    torch.testing.assert_close(result.params["w"].materialize(), torch.tensor([9.0]))
+    assert _keeps_model(result)
+    assert not (tmp_path / disk.CURRENT_MODEL).exists()
+    torch.testing.assert_close(base["w"].materialize(), torch.tensor([9.0]))
     assert result.metrics is None
     assert aggr.fl_ctx.get_prop(AppConstants.AGGREGATION_STATS)["accepted_contributions"] == 0
 
@@ -562,10 +565,11 @@ def test_existing_controller_keeps_saved_model_when_every_site_reports_zero_step
     assert not (tmp_path / "1-site-2").exists()
 
 
-def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path):
+@pytest.mark.parametrize("steps", [0, 1], ids=["zero-steps", "zero-configured-weight"])
+def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path, steps):
     save_file({"w": torch.zeros(1)}, tmp_path / "initial.safetensors")
     ctx = context(tmp_path)
-    aggr = disk.DiskFedAvgAggregator()
+    aggr = disk.DiskFedAvgAggregator(aggregation_weights={"site-1": 0.0} if steps else None)
     aggr.fl_ctx = ctx
     ctl = FedAvg(
         num_clients=1, num_rounds=5, aggregator=aggr, stop_cond="loss <= 0", patience=2, enable_tensor_disk_offload=True
@@ -590,13 +594,15 @@ def test_existing_controller_all_zero_rounds_count_against_patience(tmp_path):
         task.set_prop(AppConstants.META_DATA, {})
         params = refs(tmp_path, f"{ctl.current_round}-site-1", {"w": torch.ones(1)})
         ct = ClientTask(Client("site-1", "site-1"), task)
-        ct.result = FLModelUtils.to_shareable(model(params, steps=0, kind=ParamsType.DIFF))
+        ct.result = FLModelUtils.to_shareable(model(params, steps=steps, kind=ParamsType.DIFF))
         ctl._process_result(ct, ctx)
 
     ctl.send_model = send
     ctl.run()
 
     assert rounds == [0, 1]
+    assert not (tmp_path / disk.CURRENT_MODEL).exists()
+    assert not (tmp_path / disk.SAVED_MODEL).exists()
 
 
 def test_scatter_and_gather_keeps_checkpoint_on_all_zero_round(tmp_path):
