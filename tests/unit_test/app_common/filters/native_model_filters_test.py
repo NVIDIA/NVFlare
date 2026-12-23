@@ -518,6 +518,59 @@ def test_native_quantizer_and_dequantizer_preserve_envelope(params_type, algorit
     assert shareable.get_cookie("attempt") == "preserve"
 
 
+@pytest.mark.parametrize("backend", ["numpy", "torch"])
+def test_native_adaquant_round_trips_small_weight_differences(backend):
+    torch = pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
+    from nvflare.app_opt.pt.decomposers import TensorDecomposer
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+    from nvflare.fuel.utils import fobs
+
+    fobs.register(NumpyArrayDecomposer)
+    fobs.register(TensorDecomposer)
+    expected = np.array([-0.00005, 0.00005], dtype=np.float32)
+    values = torch.from_numpy(expected.copy()) if backend == "torch" else expected.copy()
+    model = FLModel(params_type=ParamsType.DIFF, params={"w": values})
+    shareable = FLModelUtils.to_dxo(model).to_shareable()
+    fl_ctx = FLContext()
+    ModelQuantizer("adaquant").process(shareable, fl_ctx)
+    quant_state = from_shareable(shareable).data["meta"]["quant_state"]["w"]
+    assert quant_state["quantization_level"] >= 1
+
+    wire = Shareable.from_bytes(shareable.to_bytes())
+    ModelDequantizer().process(wire, fl_ctx)
+    result = FLModelUtils.from_dxo(from_shareable(wire))
+    decoded = result.params["w"]
+    assert type(decoded) is type(values)
+    assert decoded.dtype == values.dtype
+    np.testing.assert_array_equal(np.asarray(decoded), expected)
+
+    quant_state["quantization_level"] = 0
+    with pytest.raises(ValueError, match="quantization level must be a positive integer"):
+        ModelDequantizer().process(shareable, fl_ctx)
+
+
+def test_native_float16_round_trips_zero_dimensional_numpy_parameter():
+    pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_common.decomposers.numpy_decomposers import NumpyArrayDecomposer
+    from nvflare.app_opt.pt.quantization.dequantizer import ModelDequantizer
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+    from nvflare.fuel.utils import fobs
+
+    fobs.register(NumpyArrayDecomposer)
+    shareable = FLModelUtils.to_dxo(FLModel(params={"w": np.array(0.8, dtype=np.float32)})).to_shareable()
+    fl_ctx = FLContext()
+    ModelQuantizer().process(shareable, fl_ctx)
+    wire = Shareable.from_bytes(shareable.to_bytes())
+    ModelDequantizer().process(wire, fl_ctx)
+    values = FLModelUtils.from_dxo(from_shareable(wire)).params["w"]
+    assert isinstance(values, np.ndarray)
+    assert values.shape == ()
+    assert values.dtype == np.float32
+    np.testing.assert_array_equal(values, np.array(np.float16(0.8), dtype=np.float32))
+
+
 @pytest.mark.parametrize("algorithm", ["int4", "adaquant"])
 def test_dequantizer_rejects_encoded_native_params_without_state(algorithm):
     pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")

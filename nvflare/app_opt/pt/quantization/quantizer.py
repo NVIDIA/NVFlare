@@ -170,7 +170,7 @@ class ModelQuantizer(ModelParameterFilter):
                     # first clamp the values to the range of float16
                     values = np.clip(values, self.NP_FP16_MIN, self.NP_FP16_MAX)
                     # then convert to float16
-                    values = values.astype(np.float16)
+                    values = np.asarray(values, dtype=np.float16)
                 elif source_data_format == "torch":
                     # first clamp the values to the range of float16
                     values = torch.clamp(values, self.TS_FP16_MIN, self.TS_FP16_MAX)
