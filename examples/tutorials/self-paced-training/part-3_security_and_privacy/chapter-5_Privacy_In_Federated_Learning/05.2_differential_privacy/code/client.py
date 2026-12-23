@@ -16,7 +16,6 @@ import argparse
 
 import torch
 from model import Classifier
-from opacus import PrivacyEngine
 from torch.utils.data import DataLoader, TensorDataset
 
 import nvflare.client as flare
@@ -43,6 +42,8 @@ def main():
     optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
     trainer = model
     if args.private:
+        from opacus import PrivacyEngine
+
         # Keep one accountant per client for the entire run.
         engine = PrivacyEngine(accountant="rdp")
         trainer, optimizer, loader = engine.make_private(
