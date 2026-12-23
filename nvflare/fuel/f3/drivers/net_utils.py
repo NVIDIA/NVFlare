@@ -63,8 +63,8 @@ def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
         return None
 
     conn_security = params.get(DriverParams.CONNECTION_SECURITY.value, ConnectionSecurity.MTLS)
+    verify_mode = ssl.CERT_REQUIRED
     if ssl_server:
-        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         ca_path = params.get(DriverParams.CA_CERT.value)
         cert_path = params.get(DriverParams.SERVER_CERT.value)
         key_path = params.get(DriverParams.SERVER_KEY.value)
@@ -77,14 +77,11 @@ def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
 
         if conn_security == ConnectionSecurity.TLS:
             # do not require client auth
-            ctx.verify_mode = ssl.CERT_NONE
+            verify_mode = ssl.CERT_NONE
             params[DriverParams.IMPLEMENTED_CONN_SEC] = "Server TLS: client auth not required"
         else:
-            ctx.verify_mode = ssl.CERT_REQUIRED
             params[DriverParams.IMPLEMENTED_CONN_SEC] = "Server mTLS: client auth required"
     else:
-        ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
-        ctx.verify_mode = ssl.CERT_REQUIRED
         if conn_security == ConnectionSecurity.TLS:
             # one-way SSL: use custom CA cert if provided
             params[DriverParams.IMPLEMENTED_CONN_SEC] = "Client TLS: Custom CA Cert used"
@@ -110,11 +107,14 @@ def get_ssl_context(params: dict, ssl_server: bool) -> Optional[SSLContext]:
         role = "Server" if ssl_server else "Client"
         raise CommError(CommError.BAD_CONFIG, f"{role} certificate parameters are missing for scheme {scheme}")
 
+    # Passing the selected CA at creation prevents clients from also trusting system roots.
+    purpose = ssl.Purpose.CLIENT_AUTH if ssl_server else ssl.Purpose.SERVER_AUTH
+    ctx = ssl.create_default_context(purpose, cafile=ca_path)
+    ctx.verify_mode = verify_mode
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     # A client checks that the server certificate is valid for the host it connects to when the site turns
     # that on. Server-side contexts authenticate clients by certificate chain only.
     ctx.check_hostname = not ssl_server and hostname_verification_enabled(params=params)
-    ctx.load_verify_locations(ca_path)
     if cert_path:
         ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
 

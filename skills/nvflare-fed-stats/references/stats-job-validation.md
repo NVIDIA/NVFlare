@@ -25,13 +25,21 @@ passes the completeness checks and explains the omissions.
    probes for the selected dependencies: pandas for tabular data, the selected
    loader for images, and `fastdigest` only for configured quantiles. An
    accepted companion-labels follow-up also needs pandas.
-3. **Recipe construction** — check the generated `statistic_configs` passed
+3. **Recipe construction** — instantiate the class imported from `client.py`.
+   The image template uses `ImageIntensityStatistics(data_root_dir=data_root)`
+   and the CSV template uses `TabularStatistics(filename=filename, data_root_dir=data_root)`.
+   Adapt the arguments to the generated constructor. Before passing the value
+   to `FedStatsRecipe`, check `isinstance(stats_generator, Statistics)` using
+   `Statistics` from `nvflare.app_common.abstract.statistics_spec`. Stop if
+   this fails. Older SDKs can accept a dictionary and leave the executor
+   without a generator ID.
+   Check the generated `statistic_configs` passed
    to `FedStatsRecipe`. If `stddev` or `var` is configured, verify that
    `count`, `sum`, and `mean` are all present. Report any missing keys and
-   stop validation before simulation. Then construct `FedStatsRecipe` with
-   the generated arguments without executing the job. The constructor
-   returning without error IS the pass signal; do not probe attributes of
-   the recipe object (it exposes no `name` and needs no inspection).
+   stop validation before simulation. Check the [effective noise bounds](statistics-mapping.md#privacy-filters-default-never-disabled)
+   before construction. The SDK accepts equal bounds, which give a fixed adjustment.
+   Once these checks pass, construct `FedStatsRecipe` without executing the job.
+   Successful construction completes this rung. Do not probe recipe attributes.
 4. **Site-ownership preflight** — before execution, verify that one
    nonempty canonical `sites` list is passed unchanged to both
    `FedStatsRecipe(sites=sites)` and `SimEnv(clients=sites)`.

@@ -64,6 +64,7 @@ def build_recipe(args):
         train_script=str(HERE / "client.py"),
         train_args=_build_train_args(args),
         fedce_mode=args.fedce_mode,
+        estimate_only=args.estimate_only,
         key_metric="dice",
     )
     model_path = str(HERE / "model.py")
@@ -100,6 +101,11 @@ def _parse_args(argv=None):
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--fedce-mode", choices=("plus", "times"), default="plus")
+    parser.add_argument(
+        "--estimate-only",
+        action="store_true",
+        help="Report FedCE estimates while using standard FedAvg weights for updates and metrics.",
+    )
     return parser.parse_args(argv)
 
 

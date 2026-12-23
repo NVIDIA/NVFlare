@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
 from typing import Dict, List, Tuple
 
 from nvflare.apis.fl_component import FLComponent
@@ -30,23 +31,24 @@ class MinCountCleanser(FLComponent, StatisticsPrivacyCleanser):
         self.validate_inputs()
 
     def validate_inputs(self):
-        if self.min_count < 0:
-            raise ValueError(f"min_count must be positive, but {self.min_count} is provided. ")
+        if not math.isfinite(self.min_count) or self.min_count < 0:
+            raise ValueError("min_count must be finite and nonnegative")
 
     def _validate(self, statistics: Dict) -> Dict[str, Dict[str, bool]]:
-        feature_statistics_valid = {}
-        if StC.STATS_COUNT in statistics:
-            count_statistics = statistics[StC.STATS_COUNT]
-            for ds_name in count_statistics:
-                feature_statistics_valid[ds_name] = {}
-                feature_counts = statistics[StC.STATS_COUNT][ds_name]
-                feature_failure_counts = statistics[StC.STATS_FAILURE_COUNT][ds_name]
-                for feature in feature_counts:
-                    count = feature_counts[feature]
-                    failure_count = feature_failure_counts[feature]
-                    effective_count = count - failure_count
-                    feature_statistics_valid[ds_name][feature] = effective_count >= self.min_count
-        return feature_statistics_valid
+        result = {}
+        for dataset, counts in statistics.get(StC.STATS_COUNT, {}).items():
+            result[dataset] = {}
+            for feature, count in counts.items():
+                # An earlier minimum-count check removes every statistic except the count.
+                # Keep such features withheld, even if this policy has a lower threshold.
+                if not any(
+                    feature in data.get(dataset, {}) for key, data in statistics.items() if key != StC.STATS_COUNT
+                ):
+                    self.validate_count(count)
+                    result[dataset][feature] = False
+                else:
+                    result[dataset][feature] = self._effective_count(statistics, dataset, feature) >= self.min_count
+        return result
 
     def min_count_validate(self, client_name: str, statistics: Dict) -> Dict[str, Dict[str, bool]]:
         feature_statistics_valid = self._validate(statistics)
@@ -54,8 +56,8 @@ class MinCountCleanser(FLComponent, StatisticsPrivacyCleanser):
             for feature, valid in features.items():
                 if not valid:
                     self.logger.info(
-                        f"dataset {ds_name} feature '{feature}' item count is "
-                        f"less than required minimum count {self.min_count} for client {client_name} "
+                        f"withholding dataset {ds_name} feature '{feature}' under the minimum count policy "
+                        f"for client {client_name}"
                     )
         return feature_statistics_valid
 
