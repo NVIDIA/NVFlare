@@ -1,4 +1,4 @@
-nvflare[PT]~=2.9.0rc
+nvflare[PT]>=2.10.0
 tensorboard
 monai
 tqdm

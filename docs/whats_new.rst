@@ -2,6 +2,15 @@
 
 .. note::
 
+   In FLARE 2.10, ``StatisticsPrivacyFilter`` blocks the client result if
+   ``result_cleanser_ids`` is empty or a listed cleanser is missing or disabled.
+   Earlier versions silently skipped unavailable cleansers. Before upgrading,
+   register and enable every cleanser required by your policy. Remove an ID
+   only if the policy no longer requires that cleanser.
+   See :ref:`federated_statistics`.
+
+.. note::
+
    Upcoming in FLARE 2.10: job export no longer copies the source of a
    component class that comes from an installed package into an app's
    ``custom`` folder. Such a class, for example ``torch.nn.Linear``, is

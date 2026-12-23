@@ -132,6 +132,19 @@ class TestFedJob:
         with pytest.raises(error, match="tasks"):
             FedJob().to_clients(executor, tasks=tasks)
 
+    def test_exclude_vars_regex_exports_as_a_string(self, tmp_path):
+        job = FedJob(name="exclude_vars_regex")
+        job.to_server(FedAvg())
+        job.to_clients(ClientAPIExecutor(execution_mode="external_process", command="python train.py"))
+        pattern = r"^(lm_head|embed_tokens)$"
+        job.to_clients(ExcludeVars(pattern), tasks=["train"], filter_type=FilterType.TASK_RESULT)
+
+        job.export_job(str(tmp_path))
+
+        config = json.loads((tmp_path / job.name / "app/config/config_fed_client.json").read_text())
+        args = config["task_result_filters"][0]["filters"][0]["args"]
+        assert args["exclude_vars"] == pattern
+
     def test_rejects_empty_filter_tasks_at_registration(self):
         with pytest.raises(ValueError, match="tasks must not be empty"):
             FedJob().to_clients(ExcludeVars(["private"]), tasks=[], filter_type=FilterType.TASK_RESULT)
