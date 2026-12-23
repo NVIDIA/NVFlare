@@ -20,7 +20,7 @@ import time
 import uuid
 from contextlib import suppress
 from typing import Optional
-from weakref import WeakValueDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID
@@ -48,8 +48,6 @@ from nvflare.private.fed.server.cred_keeper import CredKeeper
 from nvflare.private.fed.utils.identity_utils import get_org_from_cert, load_crt_bytes, load_crt_chain_bytes
 from nvflare.security.logging import secure_format_exception
 
-_JOB_LOG_POLICY = "_server_job_log_policy"
-
 
 class _JobLogPolicy:
     def __init__(self, allowed: bool):
@@ -71,8 +69,9 @@ class ClientManager:
         self.max_num_clients = max_num_clients
         self.clients = dict()  # token => Client
         self.name_to_clients = dict()  # name => Client
-        # Active registrations and running job participants keep the shared policy alive.
-        self._job_log_policies = WeakValueDictionary()
+        # Keep shared policies while a registration or job holds the Client, outside its serialized state.
+        self._job_log_policies_by_site = WeakValueDictionary()
+        self._job_log_policies_by_client = WeakKeyDictionary()
         self.disabled_clients = set()
         self.disabled_clients_file = None
         self.cred_keeper = CredKeeper()
@@ -221,13 +220,13 @@ class ClientManager:
             if client_type == ClientType.REGULAR:
                 site_config = client.get_site_config() or {}
                 allowed = bool(site_config.get(ALLOW_LOG_STREAMING_VAR, True))
-                policy = self._job_log_policies.get(client.name)
+                policy = self._job_log_policies_by_site.get(client.name)
                 if policy is None:
                     policy = _JobLogPolicy(allowed)
-                    self._job_log_policies[client.name] = policy
+                    self._job_log_policies_by_site[client.name] = policy
                 else:
                     policy.allowed = allowed
-                client.set_prop(_JOB_LOG_POLICY, policy)
+                self._job_log_policies_by_client[client] = policy
                 self.name_to_clients[client.name] = client
                 self.clients.update({client.token: client})
                 client_kind = "client"
@@ -245,7 +244,7 @@ class ClientManager:
 
     def is_job_log_streaming_allowed(self, participant: Client) -> bool:
         with self.lock:
-            policy = self._job_log_policies.get(participant.name)
+            policy = self._job_log_policies_by_site.get(participant.name)
             if policy is not None:
                 return policy.allowed
         site_config = participant.get_site_config() or {}

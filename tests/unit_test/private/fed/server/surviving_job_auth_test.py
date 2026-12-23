@@ -115,6 +115,34 @@ def test_surviving_job_streams_and_recovery_query(surviving_job):
     assert server._validate_auth_headers(message(origin=replacement.get_fqcn(), token=replacement.token)) is None
 
 
+def test_server_job_can_decode_registered_participants(surviving_job, isolated_fobs, monkeypatch):
+    from nvflare.fuel.f3.cellnet.utils import decode_payload, encode_payload
+    from nvflare.fuel.utils.fobs import fobs
+
+    server, original, _, message = surviving_job
+    query = message(
+        origin="server.job-a",
+        **{
+            MessageHeaderKey.CHANNEL: CellChannel.SERVER_PARENT_LISTENER,
+            MessageHeaderKey.TOPIC: ServerCommandNames.GET_CLIENTS,
+            CellMessageHeaderKeys.JOB_ID: "job-a",
+        },
+    )
+    reply = server._listen_command(query)
+    assert reply.get_header(MessageHeaderKey.RETURN_CODE) == F3ReturnCode.OK
+
+    worker_decomposers = fobs._decomposers.copy()
+    encode_payload(reply)
+    # A fresh server job has the standard registry before reading the parent's reply.
+    with monkeypatch.context() as worker:
+        worker.setattr(fobs, "_decomposers", worker_decomposers)
+        decode_payload(reply)
+    participants = reply.payload[ServerCommandKey.CLIENTS]
+    assert set(participants) == {original.token}
+    assert participants[original.token].to_dict() == original.to_dict()
+    assert participants[original.token].token == original.token
+
+
 @pytest.mark.parametrize(
     "case",
     [
