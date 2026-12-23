@@ -228,6 +228,51 @@ def test_aio_conn_send_frame_parts_snapshots_mutable_buffers_only():
     assert conn.writer.parts[4] is immutable
 
 
+@pytest.mark.parametrize(
+    "make_view",
+    [
+        lambda b: memoryview(b).cast("I"),
+        lambda b: memoryview(b).cast("B", (4, 4)),
+    ],
+    ids=["cast_I", "2d"],
+)
+def test_aio_conn_send_frame_parts_normalizes_typed_and_multidim_views(make_view):
+    captured_coros = []
+
+    class _Ctx:
+        def run_coro(self, coro):
+            captured_coros.append(coro)
+
+    class _Writer:
+        def __init__(self):
+            self.parts = None
+
+        def writelines(self, parts):
+            self.parts = list(parts)
+
+        async def drain(self):
+            pass
+
+    conn = AioConnection.__new__(AioConnection)
+    conn.aio_ctx = _Ctx()
+    conn.writer = _Writer()
+    conn.closing = False
+
+    raw = b"0123456789abcdef"
+    view = make_view(raw)
+    conn.send_frame_parts([view])
+    view.release()
+
+    asyncio.run(captured_coros[0])
+    part = conn.writer.parts[0]
+    assert isinstance(part, memoryview)
+    assert part.format == "B"
+    assert part.ndim == 1
+    assert len(part) == len(raw)
+    assert part.obj is raw
+    assert bytes(part) == raw
+
+
 def test_non_contiguous_memoryview_avoids_scatter_gather_buffer_error():
     non_contig = memoryview(b"0" * 4096)[::2]
     assert not non_contig.c_contiguous

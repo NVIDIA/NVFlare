@@ -105,7 +105,7 @@ class AioConnection(Connection):
                 safe_parts.append(bytes(p))
             elif isinstance(p, memoryview):
                 if p.readonly and isinstance(p.obj, bytes) and p.c_contiguous:
-                    safe_parts.append(memoryview(p))
+                    safe_parts.append(memoryview(p).cast("B"))
                 else:
                     safe_parts.append(bytes(p))
             else:

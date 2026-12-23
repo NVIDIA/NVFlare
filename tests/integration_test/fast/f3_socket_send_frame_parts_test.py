@@ -24,11 +24,14 @@ from nvflare.fuel.f3.sfm.prefix import PREFIX_LEN, Prefix
 
 def test_socket_conn_send_frame_parts_loopback():
     s1, s2 = socket.socketpair()
-    s2.settimeout(5.0)
-    connector = ConnectorInfo("zc", Mock(is_stopping=lambda: False), {}, Mode.ACTIVE, 0, 0, False, threading.Event())
-    tx = SocketConnection(s1, connector)
-    rx = SocketConnection(s2, connector)
+    tx = rx = None
     try:
+        s2.settimeout(5.0)
+        connector = ConnectorInfo(
+            "zc", Mock(is_stopping=lambda: False), {}, Mode.ACTIVE, 0, 0, False, threading.Event()
+        )
+        tx = SocketConnection(s1, connector)
+        rx = SocketConnection(s2, connector)
         header = bytearray(PREFIX_LEN)
         payload = b"Z" * 8192
         Prefix(length=PREFIX_LEN + len(payload), type=Types.DATA).to_buffer(header, 0)
@@ -36,5 +39,5 @@ def test_socket_conn_send_frame_parts_loopback():
         received = rx.read_frame()
         assert received == header + payload
     finally:
-        tx.close()
-        rx.close()
+        (tx or s1).close()
+        (rx or s2).close()
