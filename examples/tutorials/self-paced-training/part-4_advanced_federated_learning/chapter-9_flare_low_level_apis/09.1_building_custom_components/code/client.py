@@ -15,7 +15,28 @@
 from nvflare.apis.event_type import EventType
 from nvflare.apis.executor import Executor
 from nvflare.apis.fl_constant import ReturnCode
-from nvflare.apis.shareable import make_reply
+from nvflare.apis.fl_context import FLContext
+from nvflare.apis.shareable import Shareable, make_reply
+from nvflare.apis.signal import Signal
+
+
+class PlaceholderExecutor(Executor):
+    def execute(
+        self,
+        task_name: str,
+        shareable: Shareable,
+        fl_ctx: FLContext,
+        abort_signal: Signal,
+    ):
+        return make_reply(ReturnCode.TASK_UNKNOWN)
+
+
+class LoggingExecutor(PlaceholderExecutor):
+    def handle_event(self, event_type, fl_ctx):
+        if event_type == EventType.START_RUN:
+            self.log_info(fl_ctx, "Starting the executor")
+        elif event_type == EventType.END_RUN:
+            self.log_info(fl_ctx, "Stopping the executor")
 
 
 class ReadyExecutor(Executor):

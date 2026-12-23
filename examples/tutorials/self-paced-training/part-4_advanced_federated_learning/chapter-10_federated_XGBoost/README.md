@@ -1,15 +1,15 @@
 # Federated XGBoost
 
-Train two tree ensembles on three banks, compare them on unseen payments and inspect the statistics that travel with a tree. All exercises use a CPU and synthetic data. Each lesson can be run independently.
+Compare horizontal and vertical training, train two tree ensembles on three banks and examine what homomorphic encryption protects. Each notebook runs independently on a CPU with synthetic data. The optional credit card fraud experiment takes a local CSV file.
 
 - [Federated XGBoost](10.0_introduction/introduction.ipynb)
-- [Compare bagging and cyclic training](10.1_fed_xgboost/fed_xgboost.ipynb) · [Run from the terminal](10.1_fed_xgboost/code/README.md)
-- [Inspect the contents of a shared tree](10.2_secure_fed_xgboost/secure_fed_xgboost.ipynb)
+- [Federated XGBoost without encryption](10.1_fed_xgboost/fed_xgboost.ipynb) · [Run from the terminal](10.1_fed_xgboost/code/README.md)
+- [Secure Federated XGBoost with Homomorphic Encryption](10.2_secure_fed_xgboost/secure_fed_xgboost.ipynb)
 - [Federated XGBoost results and privacy](10.3_recap/recap.ipynb)
 
 ## Set up a Python environment
 
-Start at the NVFlare repository root with Python 3.11 or newer. The commands below use a POSIX shell. Use standard CPU XGBoost. On macOS install the OpenMP runtime with `brew install libomp` if needed. Keep this environment separate from PyTorch to avoid loading two OpenMP runtimes.
+Start at the NVFlare repository root with Python 3.11 or newer. The commands below use a POSIX shell. Use standard CPU XGBoost. The chapter requirements include TensorBoard because the histogram recipes import its metrics components during export. On macOS install the OpenMP runtime with `brew install libomp` if needed. Keep this environment separate from PyTorch to avoid loading two OpenMP runtimes.
 
 ```bash
 chapter=examples/tutorials/self-paced-training/part-4_advanced_federated_learning/chapter-10_federated_XGBoost
@@ -42,7 +42,7 @@ Open [the introduction](10.0_introduction/introduction.ipynb) and follow the lin
 
 ## Related material
 
-NVFlare 2.10 [deprecates the custom federated histogram and encryption integrations](https://github.com/NVIDIA/NVFlare/blob/main/docs/user_guide/data_scientist_guide/federated_xgboost/federated_xgboost.rst). The current jobs use supported horizontal tree training. The privacy lesson inspects a local model and explains what the older encryption plugins protected.
+NVFlare 2.10 [deprecates the custom federated histogram and encryption integrations](https://github.com/NVIDIA/NVFlare/blob/main/docs/user_guide/data_scientist_guide/federated_xgboost/federated_xgboost.rst). The default exercises train supported horizontal tree models, export four histogram configurations and examine the original study results. Running the [custom histogram training jobs](https://github.com/NVIDIA/NVFlare/tree/main/examples/advanced/xgboost/fedxgb_secure) requires a separate compatible XGBoost build and, for encryption, plugins.
 
 The [recordings](video.md) accompany the [earlier course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). Use the notebooks here for current commands.
 

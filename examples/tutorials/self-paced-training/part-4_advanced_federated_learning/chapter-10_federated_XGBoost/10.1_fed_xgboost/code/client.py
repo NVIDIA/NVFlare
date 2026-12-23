@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from pathlib import Path
+
 import numpy as np
 import xgboost as xgb
 
@@ -31,8 +33,20 @@ def payments(seed, size):
     return features, risk >= np.quantile(risk, 0.8)
 
 
+def load_csv(path):
+    records = np.loadtxt(path, delimiter=",", dtype=np.float32, ndmin=2)
+    return xgb.DMatrix(records[:, 1:], label=records[:, 0])
+
+
 class PaymentLoader(XGBDataLoader):
+    def __init__(self, folder=None):
+        self.folder = folder
+
     def load_data(self):
+        if self.folder:
+            site = Path(self.folder) / self.client_id
+            return load_csv(site / "train.csv"), load_csv(site / "valid.csv")
+
         seed = SITES[self.client_id]
         train = xgb.DMatrix(*payments(seed, 300))
         valid = xgb.DMatrix(*payments(seed + 10, 100))

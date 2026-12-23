@@ -14,8 +14,29 @@
 
 from nvflare.apis.controller_spec import Task
 from nvflare.apis.fl_constant import ReturnCode
+from nvflare.apis.fl_context import FLContext
 from nvflare.apis.impl.controller import Controller
 from nvflare.apis.shareable import Shareable
+from nvflare.apis.signal import Signal
+
+
+class PlaceholderController(Controller):
+    def control_flow(self, abort_signal: Signal, fl_ctx: FLContext):
+        pass
+
+    def start_controller(self, fl_ctx: FLContext):
+        pass
+
+    def stop_controller(self, fl_ctx: FLContext):
+        pass
+
+
+class LoggingController(PlaceholderController):
+    def start_controller(self, fl_ctx: FLContext):
+        self.log_info(fl_ctx, "Starting the controller")
+
+    def stop_controller(self, fl_ctx: FLContext):
+        self.log_info(fl_ctx, "Stopping the controller")
 
 
 class ReadyController(Controller):

@@ -1,11 +1,11 @@
 # Advanced federated learning
 
-Start with [the two payment questions](part-4_introduction.ipynb). The NVFlare 2.10 lessons run on a CPU with synthetic records. No accounts or dataset downloads are needed.
+Start with [the overview](part-4_introduction.ipynb). The default NVFlare 2.10 exercises run on a CPU with synthetic records. No accounts or dataset downloads are needed.
 
 ## Run an exercise with NVFlare 2.10
 
-- [Low-level APIs and peer communication](chapter-9_flare_low_level_apis/README.md) guides you through a controller, an executor, counting payments and computing a mean with neighbors.
-- [Federated XGBoost](chapter-10_federated_XGBoost/README.md) compares two training schedules and inspects the information a shared tree carries.
+- [Low-level APIs and peer communication](chapter-9_flare_low_level_apis/README.md) covers the component lifecycle, tasks, replies, peer messages and a synchronous averaging algorithm.
+- [Federated XGBoost](chapter-10_federated_XGBoost/README.md) compares horizontal and vertical training, runs bagging and cyclic jobs, and examines how homomorphic encryption protects intermediate results.
 
 Each guide includes setup instructions. Use a separate virtual environment for each chapter. On macOS, PyTorch and XGBoost can load conflicting OpenMP libraries in the same process.
 

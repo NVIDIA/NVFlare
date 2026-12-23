@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import argparse
+from pathlib import Path
 
 from client import SITES, PaymentLoader
 
@@ -25,6 +26,7 @@ def main():
     parser.add_argument("--mode", choices=["bagging", "cyclic"], default="bagging")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--workspace", default="/tmp/nvflare/simulation")
+    parser.add_argument("--data-root", type=Path, help="Use credit card data prepared by prepare_data.py")
     args = parser.parse_args()
 
     recipe = XGBBaggingRecipe(
@@ -37,7 +39,8 @@ def main():
         local_subsample=1.0,
         nthread=1,
     )
-    config = {site: {"data_loader": PaymentLoader()} for site in SITES}
+    folder = str(args.data_root.resolve() / "horizontal_xgb_data") if args.data_root else None
+    config = {site: {"data_loader": PaymentLoader(folder=folder)} for site in SITES}
     set_per_site_config(recipe, config)
     env = SimEnv(clients=list(config), workspace_root=args.workspace, log_config="progress")
     run = recipe.execute(env)

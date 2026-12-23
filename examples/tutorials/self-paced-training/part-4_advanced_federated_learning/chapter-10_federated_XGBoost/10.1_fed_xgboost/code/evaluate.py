@@ -17,14 +17,16 @@ from pathlib import Path
 
 import numpy as np
 import xgboost as xgb
-from client import SITES, payments
+from client import SITES, load_csv, payments
 
 
-def pooled_model(trees):
-    # Recreate the synthetic training rows locally for a centralized reference.
+def pooled_payments():
     batches = [payments(seed, 300) for seed in SITES.values()]
     features, labels = zip(*batches)
-    train = xgb.DMatrix(np.vstack(features), np.concatenate(labels))
+    return xgb.DMatrix(np.vstack(features), np.concatenate(labels))
+
+
+def pooled_model(train, trees):
     params = {"objective": "binary:logistic", "max_depth": 3, "eta": 0.3, "tree_method": "hist", "nthread": 1}
     return xgb.train(params, train, num_boost_round=trees)
 
@@ -33,9 +35,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workspace", type=Path, help="Workspace root containing both simulations")
     parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument("--data-root", type=Path, help="Use the same prepared data as both training jobs")
     args = parser.parse_args()
 
-    test = xgb.DMatrix(*payments(seed=42, size=500))
+    if args.data_root:
+        train = load_csv(args.data_root / "base_xgb_data" / "train.csv")
+        test = load_csv(args.data_root / "test.csv")
+    else:
+        train = pooled_payments()
+        test = xgb.DMatrix(*payments(seed=42, size=500))
     positive = test.get_label() == 1
     models = {}
     for mode in ("bagging", "cyclic"):
@@ -44,8 +52,9 @@ def main():
         model.load_model(path)
         models[mode] = model
 
-    models["pooled"] = pooled_model(len(models["bagging"].get_dump()))
-    print(f"Review threshold {args.threshold} on {len(positive)} payments, {positive.sum()} labeled for review")
+    models["pooled"] = pooled_model(train, len(models["bagging"].get_dump()))
+    label = "fraud" if args.data_root else "for review"
+    print(f"Review threshold {args.threshold} on {len(positive)} payments, {positive.sum()} labeled {label}")
     for name, model in models.items():
         model.set_param({"eval_metric": "auc", "nthread": 1})
         scores = model.predict(test)

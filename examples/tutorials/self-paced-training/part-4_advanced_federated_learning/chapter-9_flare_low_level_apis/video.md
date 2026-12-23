@@ -1,6 +1,6 @@
 # Low-level APIs and peer communication recordings
 
-These recordings follow the [archived 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). The [current notebooks](README.md) use NVFlare 2.10 and different examples. Follow the notebooks for setup, code and expected output.
+These recordings follow the [archived 2.6 course](https://github.com/NVIDIA/NVFlare/tree/2.6.0/examples/tutorials/self-paced-training). The [current notebooks](README.md) use the NVFlare 2.10 Recipe API and include additional exercises. Follow the notebooks for setup, code and expected output.
 
 - [Introduction](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter9/part4-chapter9-09.0-low_level_api.mp4)
 - [Building Custom Component](https://developer.download.nvidia.com/assets/Clara/flare/tutorials/Chapter9/part4-chapter9%20-09.1-custom_components.mp4)
