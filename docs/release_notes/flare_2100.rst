@@ -12,9 +12,6 @@ Highlights
 - `Lightning step-level sync <PyTorch Lightning Training with Step-Level Sync_>`_
   — a new training mode keeps the optimizer and data loader running
   across federated rounds in one ``fit()`` call.
-- `Client staging for system upgrades <Staging Clients Before a System Upgrade_>`_
-  — sites can start 2.10 clients while 2.9 jobs continue. Staged clients
-  join automatically after the server cutover.
 - `Disk-backed aggregation`_ — PyTorch FedAvg and FedProx can aggregate
   large models one tensor at a time to reduce server memory use.
 - `Automatic client job recovery`_ — FLARE can restart an eligible job
@@ -22,21 +19,11 @@ Highlights
 - `Job and study resource reports <Cost Estimation_>`_ — use
   ``nvflare resources`` to compare CPU, memory, and GPU capacity over time
   and estimate costs.
-- `Final global evaluation <PyTorch Recipes_>`_ — evaluate the server model
-  on participating sites after PyTorch SCAFFOLD, Cyclic, or disk-backed
-  FedAvg and FedProx training.
-- `FedCE contribution estimates <PyTorch Recipes_>`_ — measure each site's
-  contribution while keeping FedAvg's step-based weighting.
-- :ref:`Asynchronous FedBuff training <fedbuff_recipe>` — buffer updates
-  as they arrive with the Collab API and replay their order in simulations.
 - `Per-job certificates and single sign-on <Security and Identity_>`_ —
   secure jobs use short-lived credentials. Administrators can opt in to
   OpenID Connect sign-in and certificate-based study memberships.
-- `Deployment options <Networking and Deployment_>`_ — sites can use
-  outbound HTTP proxies and reserve GPUs for Docker jobs.
 - `NVFLARE Agent Skills <Developer Experience_>`_ — the NVIDIA Verified
-  plugin bundles nine skills. Five self-paced exercises cover training
-  conversion and federated statistics.
+  plugin bundles nine skills.
 
 See the :ref:`migration_guide` before upgrading from 2.9. The
 :ref:`open milestone proposals <flare_2100_proposals>` are listed separately.
