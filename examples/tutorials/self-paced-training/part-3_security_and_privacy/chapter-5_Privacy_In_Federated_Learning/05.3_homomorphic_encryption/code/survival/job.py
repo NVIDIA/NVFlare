@@ -55,7 +55,10 @@ def main():
                 workspace_root=os.environ.get("NVFLARE_SIMULATOR_WORKSPACE_ROOT", "/tmp/nvflare/simulation"),
             )
         )
-        print("Results:", run.get_result())
+        result = run.get_result()
+        if not result:
+            raise RuntimeError(f"Simulation returned no result (status {run.get_status()})")
+        print("Results:", result)
 
 
 if __name__ == "__main__":

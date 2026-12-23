@@ -4,7 +4,11 @@ Use the Collab API on CPU to add event and censoring counts, optionally under HE
 
 ## Install
 
-Follow the [course setup](../../../../README.md) in a virtual environment with NVFlare 2.10. Use TenSEAL on Python 3.11–3.13. The notebook plot also needs Matplotlib. Run the commands below from this directory.
+Use the [course environment](../../../../README.md) or install the dependencies in a virtual environment from this directory. Use Python 3.11–3.13 for TenSEAL. The notebook plot also uses Matplotlib.
+
+```bash
+python -m pip install -r requirements.txt
+```
 
 ## Code Structure
 

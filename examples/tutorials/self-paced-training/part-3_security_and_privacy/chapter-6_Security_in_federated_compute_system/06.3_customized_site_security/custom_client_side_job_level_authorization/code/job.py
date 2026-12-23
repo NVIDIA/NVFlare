@@ -26,7 +26,10 @@ def main():
         name=args.name, model=[[1.0, 2.0]], min_clients=2, num_rounds=1, train_script="client.py"
     )
     run = recipe.execute(SimEnv(clients=["site_a", "site_b"], log_config="progress"))
-    print("Simulation results:", run.get_result())
+    result = run.get_result()
+    if not result:
+        raise RuntimeError(f"Simulation returned no result (status {run.get_status()})")
+    print("Simulation results:", result)
 
 
 if __name__ == "__main__":
