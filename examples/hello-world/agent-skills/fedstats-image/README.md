@@ -4,33 +4,41 @@ This example demonstrates using the NVFLARE Federated Statistics Agent Skill
 with Codex or Claude Code. The coding agent creates and validates an NVFLARE
 image-statistics job from per-site synthetic PNG files.
 
-## Setup
+## Install
 
-Install NVFLARE using the [Installation guide](https://nvflare.readthedocs.io/en/main/installation.html), keeping
-the release, local wheel, or editable installation already selected. Then install the example dependencies:
+Activate your coding agent's Python environment. Run this command from the
+example directory to install NVFLARE and the example dependencies.
 
 ```bash
 python -m pip install -r requirements.txt
 ```
 
-For an example downloaded with `nvflare examples get`, install the skills from its recorded source revision:
+### One-time skill setup
+
+If you already installed the skills for this project, skip to
+[Code Structure](#code-structure). Otherwise, choose the command that
+matches how you obtained the example.
+
+**Repository checkout** — Run from the NVFLARE repository root, then return
+to this directory.
+
+```bash
+npx skills add ./skills --skill '*' -a codex -a claude-code -y
+```
+
+**Standalone download** — If you used `nvflare examples get`, run this
+command in the example directory to use its recorded revision.
 
 ```bash
 NVFLARE_REVISION=$(nvflare examples revision) &&
 npx skills add "https://github.com/NVIDIA/NVFlare/tree/${NVFLARE_REVISION}/skills" --skill '*' -a codex -a claude-code -y
 ```
 
-If you already have NVFLARE cloned at the same revision, use its top-level skills directory instead:
-
-```bash
-npx skills add "<nvflare-repo>/skills" --skill '*' -a codex -a claude-code -y
-```
-
 ## Code Structure
 
 ```text
 fedstats-image/
-├── PROMPT.md               # prompt for the coding agent
+├── prompt.md               # prompt for the coding agent
 ├── README.md
 ├── generate_data.py        # creates deterministic per-site PNG files
 ├── requirements.txt
@@ -50,18 +58,13 @@ python generate_data.py
 
 ## Run Agent Workflow
 
-Open this directory in Codex or Claude Code and ask it to follow `PROMPT.md`:
+Review [prompt.md](prompt.md). It lets the agent analyze the generated data and
+validate the results without further confirmation.
+
+Open this example directory in Codex or Claude Code and send this message.
 
 ```text
-Follow the instructions in PROMPT.md
-```
-
-`PROMPT.md` contains this prompt, which you can also paste directly:
-
-```text
-I have image data from multiple sites in ./data. Calculate federated image
-statistics for it and validate the result locally. Proceed without asking for
-additional confirmation.
+Follow the instructions in ./prompt.md
 ```
 
 ## Output Summary

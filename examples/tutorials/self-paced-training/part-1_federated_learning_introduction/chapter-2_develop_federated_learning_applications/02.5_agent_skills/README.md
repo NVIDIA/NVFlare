@@ -20,14 +20,17 @@ setup, prompt, and validation instructions.
 
 ## Try an example
 
-1. Follow the selected example's README to install its dependencies and the
-   NVFLARE skills, and prepare its data when required. Use the NVFLARE checkout
-   and environment selected for this course.
-2. Open the example directory in your coding agent and use the prompt from
-   its README. You can edit the prompt to describe your goal in your own words.
-3. Review the generated client and job code, then follow the example's local
-   validation instructions. Inspect the reported metrics or statistics and
-   ask the agent to explain how the generated code uses the Client and Recipe APIs.
+1. Use the NVFLARE 2.10 environment from the course setup. Install the
+   [NVFLARE skills](../../../../../hello-world/agent-skills/README.md#one-time-setup)
+   once for this checkout.
+2. In the selected example directory, run `python -m pip install -r requirements.txt`.
+   For either FedStats example, run `python generate_data.py` to prepare the data.
+3. Review the example's `prompt.md`. You can edit it to describe your goal
+   in your own words. Open the example directory in your coding agent and
+   send `Follow the instructions in ./prompt.md`.
+4. Review the generated client and job code and the local validation results.
+   Inspect the reported metrics or statistics and ask the agent to explain
+   how the generated code uses the Client and Recipe APIs.
 
 For skill installation details and the supported workflows, see the
 [Agent Skills guide](../../../../../../skills/README.md).

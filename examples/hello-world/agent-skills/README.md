@@ -7,32 +7,40 @@ easy to try before using it with a real project or data.
 
 ## One-time setup
 
-From the NVFLARE repository root, install the complete skill set for the
-coding agents you use:
+Install the skills once per checkout by running this command from the
+NVFLARE repository root.
 
 ```bash
 npx skills add ./skills --skill '*' -a codex -a claude-code -y
 ```
 
-The generated jobs require NVFLARE 2.9.0 or later. Install it in the Python
-environment that the coding agent will use (or use an editable NVFLARE
-checkout):
+If you used `nvflare examples get`, follow the downloaded example's README
+to install the skills from its recorded revision.
 
-```bash
-python -m pip install 'nvflare~=2.9.0'
+## Run an example
+
+1. Choose an example below. From its directory, run
+   `python -m pip install -r requirements.txt` in the environment your agent
+   uses. Each file includes NVFLARE 2.9.0 or later. If you're following the
+   self-paced course, reuse your NVFLARE 2.10 environment.
+   For either FedStats example, also run `python generate_data.py`.
+2. Review the example's `prompt.md` and edit it if you want to change the task
+   or permissions.
+3. Open that example directory in Codex or Claude Code and send this message.
+
+```text
+Follow the instructions in ./prompt.md
 ```
 
-Open one example directory in Codex or Claude Code, then ask the agent to
-`Follow the instructions in PROMPT.md`; the README shows the same prompt. The coding agent selects the appropriate NVFLARE skill from the
-intent and source material; users do not need to know skill names.
+The agent selects the appropriate NVFLARE skill from the task and the example files.
 
-| Example | Workflow | Starting workload |
+| Example | Workflow | Prompt |
 | --- | --- | --- |
-| [pytorch-conversion](pytorch-conversion) | Convert a plain PyTorch loop | Plain PyTorch training loop |
-| [lightning-conversion](lightning-conversion) | Convert a Lightning `Trainer` | PyTorch Lightning `Trainer` |
-| [huggingface-conversion](huggingface-conversion) | Convert a Transformers `Trainer` | Transformers `Trainer` |
-| [fedstats-tabular](fedstats-tabular) | Compute federated statistics | Per-site CSV files |
-| [fedstats-image](fedstats-image) | Compute image statistics | Per-site PNG files |
+| [pytorch-conversion](pytorch-conversion) | Convert a plain PyTorch loop | [prompt.md](pytorch-conversion/prompt.md) |
+| [lightning-conversion](lightning-conversion) | Convert a Lightning `Trainer` | [prompt.md](lightning-conversion/prompt.md) |
+| [huggingface-conversion](huggingface-conversion) | Convert a Transformers `Trainer` | [prompt.md](huggingface-conversion/prompt.md) |
+| [fedstats-tabular](fedstats-tabular) | Compute statistics from per-site CSV files | [prompt.md](fedstats-tabular/prompt.md) |
+| [fedstats-image](fedstats-image) | Compute statistics from per-site PNG files | [prompt.md](fedstats-image/prompt.md) |
 
 All data in these directories is synthetic. Review the agent's proposed changes
 before accepting them. Do not use generated simulation settings or privacy

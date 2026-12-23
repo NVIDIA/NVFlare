@@ -1036,16 +1036,16 @@ def test_conversion_hello_world_prompts_authorize_required_public_model_artifact
     examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
 
     for example_name in ("pytorch-conversion", "lightning-conversion", "huggingface-conversion"):
-        for file_name in ("PROMPT.md", "README.md"):
-            normalized = " ".join((examples_root / example_name / file_name).read_text(encoding="utf-8").split())
+        prompt = examples_root / example_name / "prompt.md"
+        normalized = " ".join(prompt.read_text(encoding="utf-8").split())
 
-            assert "You may download any required public model artifacts" in normalized, (example_name, file_name)
-            assert "including tokenizer and configuration files" in normalized, (example_name, file_name)
-            assert "if they are not already cached" in normalized, (example_name, file_name)
-            assert "Proceed without asking for additional confirmation" in normalized, (example_name, file_name)
+        assert "You may download any required public model artifacts" in normalized, prompt
+        assert "including tokenizer and configuration files" in normalized, prompt
+        assert "if they are not already cached" in normalized, prompt
+        assert "Proceed without asking for additional confirmation" in normalized, prompt
 
 
-def test_hello_world_readmes_show_their_prompt_file_verbatim():
+def test_hello_world_readmes_link_to_standalone_prompts():
     repo_root = Path(__file__).resolve().parents[4]
     examples_root = repo_root / "examples" / "hello-world" / "agent-skills"
 
@@ -1056,11 +1056,13 @@ def test_hello_world_readmes_show_their_prompt_file_verbatim():
         "fedstats-tabular",
         "fedstats-image",
     ):
-        prompt = (examples_root / example_name / "PROMPT.md").read_text(encoding="utf-8").strip()
-        readme = (examples_root / example_name / "README.md").read_text(encoding="utf-8")
+        example = examples_root / example_name
+        prompt = (example / "prompt.md").read_text(encoding="utf-8")
+        readme = (example / "README.md").read_text(encoding="utf-8")
 
-        assert prompt, example_name
-        assert f"```text\n{prompt}\n```" in readme, f"{example_name}/README.md does not show PROMPT.md verbatim"
+        assert prompt.strip(), example_name
+        assert "[prompt.md](prompt.md)" in readme, example_name
+        assert " ".join(prompt.split()) not in " ".join(readme.split()), example_name
 
 
 def test_skills_readme_frontmatter_example_includes_required_author():
