@@ -638,7 +638,6 @@ class TestNumericValidation:
             pytest.param(torch.ones(1), 1e40, "division dtype", id="torch-denominator-cast-overflow"),
             pytest.param(torch.empty(0), 1e-50, "division dtype", id="torch-denominator-cast-underflow"),
             pytest.param(np.ones(1, dtype=np.float32), 1e46, "reciprocal", id="numpy-reciprocal-cast-underflow"),
-            pytest.param(np.empty(0, dtype=np.float32), 1e-50, "reciprocal", id="numpy-reciprocal-cast-overflow"),
         ],
     )
     def test_denominator_must_work_in_tensor_dtype(self, value, weight, error):
@@ -647,6 +646,37 @@ class TestNumericValidation:
             helper.add({"w": value}, weight, "bad", 0)
         assert helper.get_len() == 0
         assert helper.get_result() == {}
+
+    @pytest.mark.parametrize(
+        ("value", "weight"),
+        [
+            pytest.param(np.ones(1, dtype=np.float16), 1e-5, id="float16-large-reciprocal"),
+            pytest.param(np.empty(0, dtype=np.float32), 1e-50, id="float32-empty-large-reciprocal"),
+        ],
+    )
+    def test_numpy_normalization_uses_the_backends_promoted_dtype(self, value, weight):
+        helper = WeightedAggregationHelper()
+        with np.errstate(over="ignore", invalid="ignore"):
+            expected = (value * weight) * (1.0 / weight)
+            scale_fits = np.isfinite(expected.dtype.type(1.0 / weight))
+
+        if scale_fits:
+            helper.add({"w": value}, weight, "site", 0)
+            result = helper.get_result()["w"]
+            assert result.dtype == expected.dtype
+            np.testing.assert_array_equal(result, expected)
+        else:
+            with pytest.raises(AggregationValidationError, match="reciprocal"):
+                helper.add({"w": value}, weight, "site", 0)
+            assert helper.get_result() == {}
+
+    def test_numpy_reciprocal_can_round_to_a_finite_scalar(self):
+        value = np.ones(1, dtype=np.float16)
+        # This reciprocal is above the float16 maximum, but rounds back to a finite
+        # value on a backend that keeps the multiplication in float16.
+        helper = WeightedAggregationHelper()
+        helper.add({"w": value}, 1.0 / 65510, "site", 0)
+        np.testing.assert_allclose(helper.get_result()["w"], value, rtol=0.002)
 
     def test_weighted_torch_contribution_overflow_does_not_change_the_running_total(self):
         helper = WeightedAggregationHelper()

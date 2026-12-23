@@ -384,11 +384,14 @@ class WeightedAggregationHelper(object):
             return value.div(count)
 
         scale = 1.0 / count
-        if isinstance(value, (np.ndarray, np.generic)) and value.dtype.kind in "fc":
-            limits = np.finfo(value.dtype)
-            if scale > float(limits.max) or scale <= float(limits.smallest_subnormal) / 2:
+        normalized = value * scale
+        if isinstance(normalized, (np.ndarray, np.generic)) and normalized.dtype.kind in "fc":
+            # NumPy can promote the multiplication. Check the scalar in the result dtype,
+            # including when the array is empty or the scalar cast would silently become zero.
+            applied_scale = normalized.dtype.type(scale)
+            if not np.isfinite(applied_scale) or applied_scale == 0:
                 raise AggregationValidationError("reciprocal of the sum of weights is outside the NumPy dtype range")
-        return value * scale
+        return normalized
 
     def get_result(self):
         """Divide weighted sums by their validated sums of weights and reset the round."""
