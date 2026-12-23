@@ -24,6 +24,7 @@ Even after increasing chunk sizes and batching `safetensors` inside `DownloadSer
 ### 1. Control plane & authorization (`nvflare/fuel/f3/streaming/download_service.py`)
 - New `download_service__blob_grant` RPC returns a short-lived 256-bit grant token, blob ID, `total_bytes`, and `parts` count.
 - Gated by `permits_receiver(requester)` and requires an external HTTP listener / backbone connector (non-root/job cells connecting via `bb_int_connector` without owning an external HTTP listener fall back to `DownloadService`; URL discovery reuses the owning `AioHttpDriver` listener URL).
+- Automatically falls back to `DownloadService` when `secure=True`: `download_tensors(..., secure=True)` forwards `MessageHeaderKey.SECURE` so `CoreCell.encrypt_payload()` encrypts reply payloads end to end to the target cell's certificate, whereas listener TLS alone does not preserve that guarantee across a TLS-terminating ingress (unless equivalent end-to-end payload encryption is added in a future revision).
 - Atomic single-lock `begin_http_blob_slot()` (new) combines `CONFIRM_NONCE` validation with generation-slot tracking, releasing explicitly on supersede and `transaction_done`. The grant RPC registers the receiver in `_acquired_receivers`, mints/arms a pending-confirm nonce in `_pending_confirms` (or explicitly handles `CONFIRM_CAPABLE=False`), and brackets only each short RPC (grant issue, confirm, cancel) with `begin_op()` / `end_op()`—it must not hold `begin_op()` across the async HTTP download, which would stall `transaction_done()` for `OP_DRAIN_TIMEOUT` (60s)—while `transaction_done()` or supersede clears the HTTP slot so `CONFIRM(SUCCESS)` and `CONFIRM(FAILED)` are accepted instead of silently dropped.
 
 ### 2. HTTP data plane (`nvflare/fuel/f3/drivers/aio_http_driver.py`)
@@ -35,7 +36,7 @@ Even after increasing chunk sizes and batching `safetensors` inside `DownloadSer
   - Global total registry byte cap and per-receiver slot/byte bounds (configurable, exact defaults TBD), configurable short grant TTL, and per-part slow-reader idle/write timeout; when the registry or cap is full, the grant RPC rejects the request so the client falls back to `DownloadService`.
   - Client sets `allow_redirects=False` and `trust_env=False`, and validates `blob_id`, `total_bytes`, and `parts`.
   - Handler snapshots `segments`, `seg_ends`, and `keep_alive` before `await resp.prepare()` to avoid release races.
-  - Callbacks run off-loop with exception isolation on an injected executor/callback hook (do not import `streaming.stream_utils` from `drivers/`).
+  - Callbacks run off-loop with exception isolation on an injected executor/callback hook (do not import `streaming.stream_utils` from `drivers/`). During HTTP progress, that hook also performs generation-checked `DownloadService` liveness updates (`ref.mark_active()` and `ref.mark_receiver_active(requester)`) unconditionally—independent of the optional user `progress_cb` and without holding `begin_op()` open across the async HTTP download—so healthy long transfers do not trip `receiver_idle_timeout` or transaction inactivity timeout (`tx.timeout`) before `CONFIRM`, while stale or superseded parts cannot extend liveness.
 - Client streams via `iter_chunked(4 MiB)` directly into **disjoint slices of one preallocated `bytearray`**, so parallel `parts=N` adds minimal extra memory (only per-part chunk buffers).
 
 ### 3. Zero-copy serialization & loading (`nvflare/app_opt/pt/tensor_downloader.py`)
@@ -70,4 +71,8 @@ Even after increasing chunk sizes and batching `safetensors` inside `DownloadSer
 
 ## Planned Validation
 
-The implementation PR will add a dedicated unit test suite covering the auth matrix, redirect refusal, registry/byte bounds, malformed headers, mixed dtypes / 0-dim / alignment, fallback gating, concurrent grant retry races, `prepare()` release race, purge loop resilience, abort/progress handling, fan-out caching, and partial disconnects, along with throughput and memory measurements.
+The implementation PR will add a dedicated unit test suite covering:
+- auth matrix, redirect refusal, registry/byte bounds, malformed headers, mixed dtypes / 0-dim / alignment, fallback gating (including `secure=True` falling back to `DownloadService`),
+- concurrent grant retry races, `prepare()` release race, purge loop resilience, fan-out caching, and partial disconnects,
+- abort/progress handling and generation-checked `DownloadService` liveness refresh during HTTP progress with `progress_cb=None` (preventing `receiver_idle_timeout` / `tx.timeout` before `CONFIRM` without holding `begin_op()` open),
+- throughput and memory measurements.
