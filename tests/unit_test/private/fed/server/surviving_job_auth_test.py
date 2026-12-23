@@ -560,3 +560,36 @@ def test_parent_job_log_can_replace_live_job_stream(parent_logs, tmp_path):
     assert not streamer.tx_table
     path = tmp_path / "job-a" / original.name / WorkspaceConstants.LOG_FILE_NAME
     assert path.read_bytes() == b"full log\n"
+
+
+def test_surviving_log_stream_closes_when_site_reregisters_with_streaming_disabled(parent_logs, tmp_path):
+    from nvflare.apis.fl_constant import FLContextKey, ReturnCode, WorkspaceConstants
+    from nvflare.app_common.logging.constants import ALLOW_LOG_STREAMING_VAR
+
+    server, original, replacement, streamer, send = parent_logs
+    tx_id = "opt-out"
+    path = tmp_path / "job-a" / original.name / WorkspaceConstants.LOG_FILE_NAME
+    assert send("job-a", tx_id, 0, data=b"before opt-out\n") == ReturnCode.OK
+    assert tx_id in streamer.tx_table
+    assert path.read_bytes() == b"before opt-out\n"
+
+    login = new_cell_message(
+        {
+            CellMessageHeaderKeys.CLIENT_TYPE: ClientType.REGULAR,
+            CellMessageHeaderKeys.CLIENT_NAME: original.name,
+            CellMessageHeaderKeys.CLIENT_IP: "127.0.0.1",
+            MessageHeaderKey.ORIGIN: original.get_fqcn(),
+        },
+        Shareable(),
+    )
+    login_context = FLContext()
+    login_context.set_prop(FLContextKey.CLIENT_SITE_CONFIG, {ALLOW_LOG_STREAMING_VAR: False})
+    active = server.client_manager.authenticate(login, login_context)
+    assert active.token != replacement.token
+    assert server.client_manager.get_client_from_name(original.name) is active
+
+    send("job-a", tx_id, 1, data=b"after opt-out\n")
+    assert tx_id not in streamer.tx_table
+    assert path.read_bytes() == b"before opt-out\n"
+    assert send("job-a", tx_id, 2, data=b"late chunk\n") == ReturnCode.BAD_REQUEST_DATA
+    assert path.read_bytes() == b"before opt-out\n"

@@ -367,19 +367,26 @@ class JobLogReceiver(Widget):
         file_id = LogStreamer.get_file_id(stream_ctx)
         with self._stream_lock:
             state = self._stream_files.get(id(stream_ctx))
+            if stream_ctx.get(_STREAM_ENDED):
+                # A chunk can pass the consumer's closed check just before its stream ends.
+                raise ValueError("Log stream has already ended")
+            if state is not None and (state["client"], state["job_id"]) != (client, job_id):
+                raise ValueError("Log stream owner changed")
+            if not self._is_site_allowed_to_stream(client, fl_ctx):
+                if self._record_unauthorized((client, job_id)):
+                    self.log_error(
+                        fl_ctx,
+                        f"Dropping live log chunk from {client} for job {job_id}: site has "
+                        f"'{ALLOW_LOG_STREAMING_VAR}' disabled in its resources.json",
+                    )
+                if state is not None:
+                    if callable(state["end_stream"]):
+                        state["end_stream"](ReturnCode.TASK_ABORTED, fl_ctx)
+                    else:
+                        stream_ctx[StreamContextKey.RC] = ReturnCode.TASK_ABORTED
+                        self._on_stream_done(stream_ctx, fl_ctx)
+                return
             if state is None:
-                # A chunk can pass the consumer's closed check just before its
-                # stream ends; it must not reopen and truncate the log.
-                if stream_ctx.get(_STREAM_ENDED):
-                    raise ValueError("Log stream has already ended")
-                if not self._is_site_allowed_to_stream(client, fl_ctx):
-                    if self._record_unauthorized((client, job_id)):
-                        self.log_error(
-                            fl_ctx,
-                            f"Dropping live log chunk from {client} for job {job_id}: site has "
-                            f"'{ALLOW_LOG_STREAMING_VAR}' disabled in its resources.json",
-                        )
-                    return
                 file_name = LogStreamer.get_file_name(stream_ctx) or WorkspaceConstants.LOG_FILE_NAME
                 log = (client, job_id, file_name)
                 workspace = getattr(fl_ctx.get_engine(), "get_workspace", lambda: None)()
@@ -388,6 +395,9 @@ class JobLogReceiver(Widget):
                 if stream_ctx.get(_STREAM_ENDED):
                     # Ended while waiting for the log: nothing would close a file opened now.
                     raise ValueError("Log stream has already ended")
+                if not self._is_site_allowed_to_stream(client, fl_ctx):
+                    # Another stream may have held the lock's condition wait across a site restart.
+                    return
                 with staging.locked() if staging else nullcontext():
                     self._require_streamable_job(staging, job_id, fl_ctx)
                     path, stream = self._open_log(
@@ -409,8 +419,6 @@ class JobLogReceiver(Widget):
                     "end_stream": stream_ctx.get(StreamContextKey.END_STREAM),
                 }
                 self._stream_files[id(stream_ctx)] = state
-            elif (state["client"], state["job_id"]) != (client, job_id):
-                raise ValueError("Log stream owner changed")
             if isinstance(file_id, int):
                 self._log_origins[state["log"]] = (file_id, state["file"].tell())
                 self._log_origins.move_to_end(state["log"])
