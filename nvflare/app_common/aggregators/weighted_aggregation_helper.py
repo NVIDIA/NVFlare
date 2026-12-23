@@ -337,8 +337,9 @@ class WeightedAggregationHelper(object):
                         count = self.counts.get(key, 0.0) + weight
                         if not math.isfinite(count) or not math.isfinite(1.0 / count):
                             raise AggregationValidationError("sum of weights cannot normalize the aggregate")
-                        weighted_value = _widen_low_precision_metric(value) if self.aggregate_metrics else value
-                        total = self._accumulate(key, weighted_value, weight)
+                        total = self._accumulate(
+                            key, _widen_low_precision_metric(value) if self.aggregate_metrics else value, weight
+                        )
                         finite = _is_finite(total)
                         if finite is False or (finite and _is_finite(self._normalize(total, count)) is False):
                             raise AggregationValidationError("weighted sum or normalized value is nonfinite")
