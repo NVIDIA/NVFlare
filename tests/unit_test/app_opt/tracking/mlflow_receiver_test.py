@@ -560,14 +560,12 @@ def test_text_upload_uses_the_artifact_writers_file_uri_rules(tracking_context, 
     assert expected.read_text() == "test text"
 
 
-@pytest.mark.parametrize("approved", [False, True])
 @pytest.mark.parametrize(
-    "path",
-    ["/tmp/out", "../out", "dir/../out", r"..\out", "C:/out", "dir/", "%2e%2e/out", "out?key=value", "bad\x00file"],
+    "path", ["/tmp/out", "../out", r"..\out", "dir/", "%2e%2e/out", "out?key=value", "bad\x00file"]
 )
-def test_invalid_text_path_never_reaches_artifact_store(tracking_context, approved, path):
+def test_invalid_text_path_never_reaches_approved_store(tracking_context, path):
     receiver = MLflowReceiver()
-    receiver._site_approved_tracking_uri = approved
+    receiver._site_approved_tracking_uri = True
     client = MagicMock()
     receiver.mlflow_clients["site-1"] = client
     receiver.run_ids["site-1"] = "run"

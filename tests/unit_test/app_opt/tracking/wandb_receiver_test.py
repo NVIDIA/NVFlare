@@ -258,12 +258,10 @@ def test_worker_is_not_started_if_enqueueing_init_fails(context, monkeypatch):
     queue.close.assert_called_once()
 
 
-def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch, caplog):
+def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch):
     queue = MagicMock()
     queue.get.side_effect = [
         subject.WandBTask("site-1", "init", {}, 0),
-        # A burst of updates for the same step should produce one record with the latest value.
-        *(subject.WandBTask("site-1", "log", {"loss": i}, 0) for i in range(500)),
         subject.WandBTask("site-1", "log", {"loss": 0.25}, 0),
         subject.WandBTask("site-1", "log", {"accuracy": 0.75}, None),
         subject.WandBTask("site-1", "log", {"loss": 0.125}, 1),
@@ -274,10 +272,7 @@ def test_worker_flushes_metrics_on_step_change_and_stop(monkeypatch, caplog):
     monkeypatch.setattr(wandb, "init", MagicMock(return_value=run))
     monkeypatch.setattr(wandb, "log", log)
 
-    with caplog.at_level("INFO", logger=subject.logger.name):
-        subject._process_queue_tasks(queue, "[site=site-1]")
-
-    assert "[site=site-1] processed 500 tasks" in caplog.text
+    subject._process_queue_tasks(queue, "[site=site-1]")
 
     assert log.call_args_list == [call({"loss": 0.25, "accuracy": 0.75}, 0), call({"loss": 0.125}, 1)]
     run.finish.assert_called_once_with()

@@ -46,8 +46,6 @@ def main():
     )
     # Each client measures squared error against its own synthetic training target.
     recipe.set_per_site_config({"site-1": {"target_value": 1.0}, "site-2": {"target_value": 5.0}})
-    recipe.set_client_prop("tracker", args.tracker)
-    recipe.set_server_prop("tracker", args.tracker)
     config = None
     if args.tracker == "wandb":
         config = {

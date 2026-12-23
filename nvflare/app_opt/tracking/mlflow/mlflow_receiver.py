@@ -30,7 +30,7 @@ from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, Rese
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.job_def import JobMetaKey, get_job_meta_study
 from nvflare.apis.shareable import Shareable
-from nvflare.app_common.utils.file_utils import resolve_path_under_root, validate_artifact_path
+from nvflare.app_common.utils.file_utils import resolve_path_under_root
 from nvflare.app_common.widgets.streaming import AnalyticsReceiver
 
 DEFAULT_RUN_NAME = "FLARE FL Run"
@@ -53,6 +53,20 @@ def _get_job_name_from_fl_ctx(fl_ctx: FLContext, default=None):
     if job_meta and isinstance(job_meta, dict):
         return job_meta.get(JobMetaKey.JOB_NAME, default)
     return default
+
+
+def _validate_artifact_path(path: str) -> None:
+    """Require a run-relative POSIX file path usable by both local and remote artifact stores."""
+    if not isinstance(path, str):
+        raise TypeError("artifact path must be a string")
+    # A receiver may pass this path to a filesystem or append it to an HTTP endpoint.
+    if (
+        any(part.rstrip(" ") in ("", ".", "..") for part in path.split("/"))
+        or any(char in path for char in "\\:?#")
+        or not path.isprintable()
+        or unquote(path) != path
+    ):
+        raise ValueError("artifact path must be a relative POSIX file path without traversal or URL components")
 
 
 class MLflowReceiver(AnalyticsReceiver):
@@ -370,7 +384,7 @@ class MLflowReceiver(AnalyticsReceiver):
         if data.data_type == AnalyticsDataType.TEXT:
             if data.path is None:
                 return
-            validate_artifact_path(data.path)
+            _validate_artifact_path(data.path)
         elif self.get_target_type(data.data_type) not in _BUFFER_TYPES:
             return
 

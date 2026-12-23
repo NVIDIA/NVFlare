@@ -15,7 +15,6 @@
 import os
 import pathlib
 from typing import Optional
-from urllib.parse import unquote
 
 
 def get_ext_format(ext: str) -> str:
@@ -38,20 +37,6 @@ def get_file_ext(input_path: str) -> Optional[str]:
         return ext[1:]
     else:
         return ext
-
-
-def validate_artifact_path(path: str) -> None:
-    """Require a run-relative POSIX file path usable by both local and remote artifact stores."""
-    if not isinstance(path, str):
-        raise TypeError("artifact path must be a string")
-    # A receiver may pass this path to a filesystem or append it to an HTTP endpoint.
-    if (
-        any(part.rstrip(" ") in ("", ".", "..") for part in path.split("/"))
-        or any(char in path for char in "\\:?#")
-        or not path.isprintable()
-        or unquote(path) != path
-    ):
-        raise ValueError("artifact path must be a relative POSIX file path without traversal or URL components")
 
 
 def resolve_path_under_root(

@@ -75,8 +75,8 @@ Facade Members
   configuration.
 * ``collab.get_prop()`` / ``collab.set_prop()`` -- sharing data within a
   single call context.
-* :ref:`Experiment tracking <experiment_tracking_collab>` -- log metrics,
-  parameters, text and tags from a trainer or coordinator.
+* :ref:`Experiment tracking <experiment_tracking_collab>` -- log metrics
+  and parameters from a trainer or coordinator.
 
 Lifecycle Decorators
 ^^^^^^^^^^^^^^^^^^^^

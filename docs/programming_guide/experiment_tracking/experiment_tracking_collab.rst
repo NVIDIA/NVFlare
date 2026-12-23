@@ -26,39 +26,33 @@ Let W&B generate a separate run ID for each site.
    the server, including text, parameters and tags from other FLARE writers.
    Review :ref:`collab_tracking_migration` before running an existing job.
 
-In a trainer's ``@collab.publish`` method, log each client's loss.
+Trainers and coordinators use the same four logging methods.
+In a trainer's ``@collab.publish`` method, record the loss each round.
 
 .. code-block:: python
 
    from nvflare.collab import collab
 
-   collab.log_scalar("train/loss", loss, step=step)
+   collab.log_metric("train/loss", loss, step=step)
 
-To track a mean, compute it from the client replies in the coordinator's
-``@collab.main`` method and log it explicitly.
+In the coordinator's ``@collab.main`` method, compute statistics from
+the client replies and log them together.
 
 .. code-block:: python
 
-   collab.log_metric("federated/mean_loss", sum(losses) / len(losses), step=step)
+   mean_loss = sum(losses) / len(losses)
+   collab.log_metrics({"federated/mean_loss": mean_loss, "federated/max_loss": max(losses)}, step=step)
 
-.. csv-table::
-   :header: "Collab calls", "TensorBoard", "MLflow", "W&B"
+Both metric methods require a nonnegative integer ``step`` passed by keyword.
+At each site, ``log_metric()`` and ``log_metrics()`` write to the same series
+for a given key. Use distinct keys such as ``train/loss`` and ``validation/loss``.
+W&B keeps the last value per key at each step and skips late records for
+earlier steps.
 
-   "``log_metric``, ``log_scalar``", Scalar, Metric, History
-   ``log_metrics``, One scalar per key, Individual metrics, History
-   ``log_scalars``, Grouped scalars, Individual metrics, History
-   "``log_param``, ``log_params``", "Numbers as scalars, strings as text", Run parameters, History
-   ``log_text``, Text summary, Text artifact, Unsupported
-   "``set_tag``, ``set_tags``", Unsupported, Run tags, Unsupported
-
-Use a nonnegative integer ``step`` to align measurements across sites.
-Scalars require a step. For metrics without a step, TensorBoard and MLflow
-use step 0. W&B uses the current step, keeps the last value per key at that
-step and skips late records for earlier steps.
-
-For ``log_text(text, artifact_file_path)``, use a run-relative path such as
-``notes/method.txt``. For lower-level control, ``collab.log(key, value, data_type)``
-accepts a backend-supported ``AnalyticsDataType`` other than ``MODEL``.
+Log run settings once with ``collab.log_param("rounds", 6)`` or
+``collab.log_params({"objective": "squared_error", "update_fraction": 0.5})``.
+MLflow stores parameters on the run. TensorBoard displays numbers as
+scalars and strings as text. W&B includes them in the run history.
 
 Delivery is best effort. If a site's W&B queue fills (1,024 tasks), FLARE
 warns once and drops new records for that site until space is available.

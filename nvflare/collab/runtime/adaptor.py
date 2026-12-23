@@ -17,10 +17,9 @@ from typing import Any, Dict, List
 from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.utils.analytix_utils import send_analytic_dxo
-from nvflare.app_common.utils.file_utils import validate_artifact_path
 from nvflare.collab.api.app import App
 from nvflare.collab.api.constants import FL_CONTEXT_PROP
-from nvflare.fuel.utils.validation_utils import check_non_empty_str
+from nvflare.fuel.utils.validation_utils import check_non_empty_str, check_non_negative_int
 
 
 class CollabAdaptor:
@@ -53,31 +52,21 @@ class CollabAdaptor:
 
         return None
 
-    def _log_analytics(self, engine, /, key, value, data_type, *, writer, **kwargs):
-        """Validate and emit a record through this site's controller or executor."""
+    def _log_analytics(self, engine, key, value, data_type, *, step):
+        """Validate the entire call before emitting any records from this site."""
         check_non_empty_str("key", key)
-        if not isinstance(writer, LogWriterName):
-            raise TypeError("writer must be a LogWriterName")
-        if data_type == AnalyticsDataType.MODEL:
-            raise ValueError("Experiment tracking does not support model payloads")
-        data = AnalyticsData(key, value, data_type, sender=writer, **kwargs)
-        if data_type == AnalyticsDataType.TEXT and data.path is not None:
-            validate_artifact_path(data.path)
-        if isinstance(data.step, bool):
-            raise TypeError("step must be a nonnegative integer")
-        if data_type in (
-            AnalyticsDataType.METRICS,
-            AnalyticsDataType.SCALARS,
-            AnalyticsDataType.PARAMETERS,
-            AnalyticsDataType.TAGS,
-        ):
+        writer = LogWriterName.MLFLOW
+        data = AnalyticsData(key, value, data_type, sender=writer, global_step=step)
+        if data_type in (AnalyticsDataType.METRIC, AnalyticsDataType.METRICS):
+            check_non_negative_int("step", data.step)
+        if data_type in (AnalyticsDataType.METRICS, AnalyticsDataType.PARAMETERS):
             for name in data.value:
                 check_non_empty_str("record name", name)
 
-        # TensorBoard would group a METRICS record under one tag. Only log_scalars requests grouping.
+        # A single METRICS event would group the keys under one TensorBoard tag.
         if data_type == AnalyticsDataType.METRICS:
             records = (
-                AnalyticsData(name, number, AnalyticsDataType.METRIC, sender=writer, **data.kwargs)
+                AnalyticsData(name, number, AnalyticsDataType.METRIC, sender=writer, global_step=data.step)
                 for name, number in data.value.items()
             )
         else:
