@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Verify local lesson links and figures without launching jobs or kernels."""
+"""Verify lesson links, local scripts and recipe exports without launching jobs or kernels."""
 
 import json
 import re
@@ -37,7 +37,10 @@ def test_advanced_lesson_links_resolve():
     for page in pages:
         text = page.read_text(encoding="utf-8")
         if page.suffix == ".ipynb":
-            text = "\n".join("".join(c["source"]) for c in json.loads(text)["cells"] if c["cell_type"] == "markdown")
+            cells = json.loads(text)["cells"]
+            commands = "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "code")
+            assert not re.search(r"""["']\.\.(?:/|["'])""", commands), f"{page}: command uses a parent directory"
+            text = "\n".join("".join(c["source"]) for c in cells if c["cell_type"] == "markdown")
         links = re.findall(r"\]\(([^)\s]+)\)", text)
         links.extend(re.findall(r'<img\s+src="([^"]+)"', text))
         for link in links:
@@ -48,6 +51,8 @@ def test_advanced_lesson_links_resolve():
                 target = ROOT / "docs" / (path.removeprefix(docs).removesuffix(".html") + ".rst")
             elif path and "://" not in path:
                 target = page.parent / path
+                if page.suffix == ".ipynb" and target.suffix == ".py":
+                    assert target.resolve().is_relative_to(page.parent.resolve()), f"{page}: non-local script {link}"
             else:
                 continue
             assert target.exists(), f"{page}: {link}"
@@ -65,10 +70,6 @@ def test_copied_lesson_exports_its_own_client_and_model(lesson, workflow, job_na
     pytest.importorskip("torch")
     source = PART / "chapter-7_algorithms_and_workflows" / "07.2_algorithms" / lesson
     folder = shutil.copytree(source, tmp_path / lesson)
-    notebook = json.loads(next(folder.glob("*.ipynb")).read_text(encoding="utf-8"))
-    commands = "\n".join("".join(c["source"]) for c in notebook["cells"] if c["cell_type"] == "code")
-    assert not re.search(r"""["']\.\.(?:/|["'])""", commands), "Notebook commands must stay inside the lesson"
-
     code = folder / "code"
     assert (code / "download_data.py").is_file()
     monkeypatch.chdir(code)
