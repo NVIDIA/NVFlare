@@ -14,7 +14,7 @@
 
 import argparse
 
-from recipe import CountRecipe
+from recipe import CountRecipe, HelloRecipe
 
 from nvflare.recipe import SimEnv
 
@@ -23,8 +23,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", default="/tmp/nvflare/simulation")
     parser.add_argument("--threshold", type=int, default=100)
+    parser.add_argument("--hello", action="store_true", help="Run the three introductory message exchanges")
     args = parser.parse_args()
-    recipe = CountRecipe(threshold=args.threshold)
+    if args.hello:
+        recipe = HelloRecipe()
+    else:
+        recipe = CountRecipe(threshold=args.threshold)
     env = SimEnv(num_clients=3, workspace_root=args.workspace, log_config="progress")
     run = recipe.execute(env)
     result = run.get_result()

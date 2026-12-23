@@ -46,6 +46,8 @@ run = recipe.execute(env)
 
 ## Run Job
 
+Run `python job.py --stage placeholder` to start three clients without sending a task. Run `python job.py --stage logging` to trace the controller and executor lifecycle in `components/server/log.txt` and `components/site-1/log.txt`. The default job adds a readiness task.
+
 ```bash
 python job.py
 ```
@@ -74,4 +76,4 @@ Inspect `jobs/check-sites/meta.json` and the application configurations before [
 
 ## Next Steps
 
-Open [the walkthrough](../building_custom_components.ipynb) or continue to [Count payments across branches](../../09.2_tasks_and_data_share/tasks_and_data_share.ipynb).
+Open [the walkthrough](../building_custom_components.ipynb) or continue to [Sending and receiving tasks and data](../../09.2_tasks_and_data_share/tasks_and_data_share.ipynb).

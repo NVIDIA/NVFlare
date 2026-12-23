@@ -18,6 +18,7 @@ cd "$example"
 
 - [job.py](job.py) parses the options and runs the recipe.
 - [client.py](client.py) loads training and validation data.
+- [prepare_data.py](prepare_data.py) splits an optional local credit card fraud dataset.
 - [evaluate.py](evaluate.py) compares both server models with a pooled reference.
 - [requirements.txt](requirements.txt) lists the dependencies.
 
@@ -31,7 +32,7 @@ A binary logistic XGBoost classifier grows trees on the CPU. The uniform bagging
 
 ## Client Code
 
-`PaymentLoader` uses the client identity to select a seed and returns a pair of XGBoost matrices. The built-in executor trains one tree per task.
+`PaymentLoader` uses the client identity to select a seed or a folder of CSV files and returns a pair of XGBoost matrices. The built-in executor trains one tree per task.
 
 ## Job Recipe Code
 
@@ -48,7 +49,8 @@ recipe = XGBBaggingRecipe(
     local_subsample=1.0,
     nthread=1,
 )
-config = {site: {"data_loader": PaymentLoader()} for site in SITES}
+folder = str(args.data_root.resolve() / "horizontal_xgb_data") if args.data_root else None
+config = {site: {"data_loader": PaymentLoader(folder=folder)} for site in SITES}
 set_per_site_config(recipe, config)
 env = SimEnv(clients=list(config), workspace_root=args.workspace, log_config="progress")
 run = recipe.execute(env)
@@ -93,6 +95,20 @@ The evaluation script also recreates the 900 synthetic training rows to fit a po
 
 Try `--rounds 1` for both jobs. Use a new workspace for each pair so an earlier checkpoint cannot affect the comparison.
 
+### Optional credit card fraud experiment
+
+Download and extract [the ULB dataset](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) to a local folder. Replace the input path below. Use a fresh workspace with enough space for the split CSV copies. The preparation step creates a new data directory and refuses to overwrite an existing one.
+
+```bash
+work=$(mktemp -d)
+python prepare_data.py /path/to/creditcard.csv "$work/data"
+python job.py --workspace "$work" --mode bagging --data-root "$work/data"
+python job.py --workspace "$work" --mode cyclic --data-root "$work/data"
+python evaluate.py "$work" --data-root "$work/data"
+```
+
+Here the positive label means confirmed fraud. Both tree jobs use the horizontal training files. The pooled model uses the original training rows and all three models use the same held-out test set. The vertical files illustrate how a label owner and two other sites would divide the columns. See [the notebook](../fed_xgboost.ipynb) for the split sizes and the separate histogram experiments.
+
 ## Export and Deploy
 
 ```bash
@@ -103,4 +119,4 @@ Inspect `jobs/payments-bagging/meta.json` and the application configurations bef
 
 ## Next Steps
 
-Open [the walkthrough](../fed_xgboost.ipynb) or continue to [Inspect the contents of a shared tree](../../10.2_secure_fed_xgboost/secure_fed_xgboost.ipynb).
+Open [the walkthrough](../fed_xgboost.ipynb) or continue to [Secure Federated XGBoost with Homomorphic Encryption](../../10.2_secure_fed_xgboost/secure_fed_xgboost.ipynb).

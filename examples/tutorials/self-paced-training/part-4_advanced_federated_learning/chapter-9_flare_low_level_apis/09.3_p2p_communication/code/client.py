@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from nvflare.apis.dxo import DXO, DataKind, from_shareable
 from nvflare.apis.event_type import EventType
 from nvflare.apis.executor import Executor
 from nvflare.apis.fl_constant import ReservedKey, ReturnCode
-from nvflare.apis.shareable import Shareable, make_reply
+from nvflare.apis.shareable import make_reply
 
 
 class PeerExecutor(Executor):
@@ -26,7 +27,8 @@ class PeerExecutor(Executor):
 
     def receive(self, topic, request, fl_ctx):
         sender = request.get_peer_prop(ReservedKey.IDENTITY_NAME, default=None)
-        self.log_info(fl_ctx, f"Peer message from {sender} to {fl_ctx.get_identity_name()}")
+        message = from_shareable(request).data["message"]
+        self.log_info(fl_ctx, f"Peer message from {sender} to {fl_ctx.get_identity_name()}: {message}")
         return make_reply(ReturnCode.OK)
 
     def execute(self, task_name, shareable, fl_ctx, abort_signal):
@@ -34,9 +36,11 @@ class PeerExecutor(Executor):
             return make_reply(ReturnCode.TASK_UNKNOWN)
         if abort_signal.triggered:
             return make_reply(ReturnCode.TASK_ABORTED)
-        peers = [site for site in shareable["sites"] if site != fl_ctx.get_identity_name()]
+        identity = fl_ctx.get_identity_name()
+        peers = [site for site in shareable["sites"] if site != identity]
+        greeting = DXO(DataKind.APP_DEFINED, {"message": f"Hello from {identity}"})
         replies = fl_ctx.get_engine().send_aux_request(
-            targets=peers, topic="greeting", request=Shareable(), timeout=15, fl_ctx=fl_ctx
+            targets=peers, topic="greeting", request=greeting.to_shareable(), timeout=15, fl_ctx=fl_ctx
         )
         for peer in peers:
             if peer not in replies or replies[peer].get_return_code() != ReturnCode.OK:

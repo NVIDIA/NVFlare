@@ -25,6 +25,22 @@ PAYMENTS = {
 }
 
 
+class HelloExecutor(Executor):
+    def execute(self, task_name, shareable, fl_ctx, abort_signal):
+        if abort_signal.triggered:
+            return make_reply(ReturnCode.TASK_ABORTED)
+        if task_name == "hello":
+            self.log_info(fl_ctx, f"Received task with name {task_name}")
+            return make_reply(ReturnCode.OK)
+        if task_name in ("say_hello", "reply"):
+            message = from_shareable(shareable).data["message"]
+            self.log_info(fl_ctx, f"Received message from server: {message}")
+            if task_name == "say_hello":
+                return make_reply(ReturnCode.OK)
+            return DXO(DataKind.APP_DEFINED, {"message": "howdy, I'm a client"}).to_shareable()
+        return make_reply(ReturnCode.TASK_UNKNOWN)
+
+
 class CountExecutor(Executor):
     def execute(self, task_name, shareable, fl_ctx, abort_signal):
         if task_name != "count":

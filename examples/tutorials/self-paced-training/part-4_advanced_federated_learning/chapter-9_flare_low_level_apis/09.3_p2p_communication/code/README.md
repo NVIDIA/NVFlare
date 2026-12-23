@@ -24,7 +24,7 @@ cd "$example"
 
 ## Data
 
-The task contains three site names. Each greeting carries an empty `Shareable`.
+The task contains three site names. Each greeting carries a `DXO` with a short message such as `Hello from site-1`.
 
 ## Client Code
 
@@ -74,4 +74,4 @@ Inspect `jobs/peer-messages/meta.json` and the application configurations before
 
 ## Next Steps
 
-Open [the walkthrough](../p2p_communication.ipynb) or continue to [Calculate an average with peer-to-peer communication](../../09.4_implementing_p2p_algorithms/implementing_p2p_algorithms.ipynb).
+Open [the walkthrough](../p2p_communication.ipynb) or continue to [Implementing peer-to-peer algorithms](../../09.4_implementing_p2p_algorithms/implementing_p2p_algorithms.ipynb).

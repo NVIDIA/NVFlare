@@ -14,7 +14,7 @@
 
 import argparse
 
-from recipe import ReadyRecipe
+from recipe import ComponentRecipe, ReadyRecipe
 
 from nvflare.recipe import SimEnv
 
@@ -22,8 +22,12 @@ from nvflare.recipe import SimEnv
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", default="/tmp/nvflare/simulation")
+    parser.add_argument("--stage", choices=["placeholder", "logging", "ready"], default="ready")
     args = parser.parse_args()
-    recipe = ReadyRecipe()
+    if args.stage == "ready":
+        recipe = ReadyRecipe()
+    else:
+        recipe = ComponentRecipe(logging=args.stage == "logging")
     env = SimEnv(num_clients=3, workspace_root=args.workspace, log_config="progress")
     run = recipe.execute(env)
     result = run.get_result()

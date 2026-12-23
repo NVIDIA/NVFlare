@@ -16,6 +16,46 @@ from nvflare.apis.controller_spec import Task
 from nvflare.apis.dxo import DXO, DataKind, from_shareable
 from nvflare.apis.fl_constant import ReturnCode
 from nvflare.apis.impl.controller import Controller
+from nvflare.apis.shareable import Shareable
+
+
+class HelloController(Controller):
+    def start_controller(self, fl_ctx):
+        self.log_info(fl_ctx, "Starting the controller")
+
+    def control_flow(self, abort_signal, fl_ctx):
+        greeting = DXO(DataKind.APP_DEFINED, {"message": "howdy, I'm the controller"})
+        tasks = [
+            Task(name="hello", data=Shareable(), timeout=60),
+            Task(name="say_hello", data=greeting.to_shareable(), timeout=60),
+            Task(
+                name="reply",
+                data=greeting.to_shareable(),
+                timeout=60,
+                result_received_cb=self.collect,
+            ),
+        ]
+        for task in tasks:
+            if abort_signal.triggered:
+                return
+            self.broadcast_and_wait(
+                task=task,
+                targets=None,
+                min_responses=0,
+                fl_ctx=fl_ctx,
+                abort_signal=abort_signal,
+            )
+
+    def collect(self, client_task, fl_ctx):
+        client = client_task.client
+        response = client_task.result
+        if response.get_return_code() != ReturnCode.OK:
+            raise RuntimeError(f"{client.name} returned {response.get_return_code()}")
+        message = from_shareable(response).data["message"]
+        self.log_info(fl_ctx, f"Received message from {client.name}: {message}")
+
+    def stop_controller(self, fl_ctx):
+        self.log_info(fl_ctx, "Stopping the controller")
 
 
 class CountController(Controller):

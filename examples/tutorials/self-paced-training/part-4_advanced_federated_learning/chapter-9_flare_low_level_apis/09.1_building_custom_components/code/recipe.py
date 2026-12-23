@@ -12,11 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from client import ReadyExecutor
-from server import ReadyController
+from client import LoggingExecutor, PlaceholderExecutor, ReadyExecutor
+from server import LoggingController, PlaceholderController, ReadyController
 
 from nvflare import FedJob
 from nvflare.recipe.spec import Recipe
+
+
+class ComponentRecipe(Recipe):
+    def __init__(self, logging=False):
+        job = FedJob(name="components", min_clients=3)
+        job.to_server(LoggingController() if logging else PlaceholderController())
+        job.to_clients(LoggingExecutor() if logging else PlaceholderExecutor())
+        super().__init__(job)
 
 
 class ReadyRecipe(Recipe):

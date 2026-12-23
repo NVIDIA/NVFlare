@@ -46,6 +46,8 @@ run = recipe.execute(env)
 
 ## Run Job
 
+For the introductory exercise, run `python job.py --hello`. Check `greetings/site-1/log.txt` for task delivery and `greetings/server/log.txt` for the three clients' messages. The default job counts payments.
+
 ```bash
 python job.py
 ```
@@ -78,4 +80,4 @@ Inspect `jobs/count-payments/meta.json` and the application configurations befor
 
 ## Next Steps
 
-Open [the walkthrough](../tasks_and_data_share.ipynb) or continue to [Send messages between clients](../../09.3_p2p_communication/p2p_communication.ipynb).
+Open [the walkthrough](../tasks_and_data_share.ipynb) or continue to [Implementing peer-to-peer (P2P) communication](../../09.3_p2p_communication/p2p_communication.ipynb).

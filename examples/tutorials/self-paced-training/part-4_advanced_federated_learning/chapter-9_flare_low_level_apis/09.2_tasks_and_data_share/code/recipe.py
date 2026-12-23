@@ -12,11 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from client import CountExecutor
-from server import CountController
+from client import CountExecutor, HelloExecutor
+from server import CountController, HelloController
 
 from nvflare import FedJob
 from nvflare.recipe.spec import Recipe
+
+
+class HelloRecipe(Recipe):
+    def __init__(self):
+        job = FedJob(name="greetings", min_clients=3)
+        job.to_server(HelloController())
+        job.to_clients(HelloExecutor(), tasks=["hello", "say_hello", "reply"])
+        super().__init__(job)
 
 
 class CountRecipe(Recipe):
