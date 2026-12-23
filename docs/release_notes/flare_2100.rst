@@ -4,26 +4,31 @@
 What's New in FLARE v2.10.0
 ***************************
 
-Highlights:
+Highlights
+==========
 
-- **Resource efficiency** — opt-in task-scoped execution that lowers GPU
-  waste, especially on HPC Slurm and Kubernetes clusters: GPUs are held only
-  while a task trains and are released between tasks
-- **Cost estimation** — resource statistics that report the capacity, resource
-  time, and usage of each job, as a proxy for estimating its cost
-- **Memory and large models** — opt-in disk-backed FedAvg and FedProx
-  aggregation, and disk-backed tensors for task-worker payloads
-- **Reliability** — automatic recovery of failed client jobs, such as after
-  scheduler wall-time limits
-- **Developer experience** — a rewritten Quick Start, an example catalog
-  (``nvflare examples list`` / ``get``), progress logging, and refreshed
-  self-paced chapters
-- **Security and identity** — optional single sign-on for administrators
-  through an OpenID Connect identity provider (step-ca), optional
-  certificate-derived study memberships, and per-job certificates (required
-  in secure mode)
-- **Networking and deployment** — outbound HTTP proxy support, GPU
-  reservation for Docker jobs, and a staged 2.10 upgrade path
+- **Resource efficiency** — Slurm and Kubernetes can release GPU workers
+  between tasks while a lightweight coordinator stays connected.
+- **Cost estimation** — resource reports show capacity, resource time,
+  and usage for individual jobs and across a study.
+- **Memory and large models** — opt in to disk-backed FedAvg and FedProx
+  aggregation, task inputs, and result uploads.
+- **Reliability** — eligible client jobs can recover after infrastructure
+  failures such as scheduler wall-time limits.
+- **Developer experience** — try the NVIDIA Verified FLARE plugin, five
+  Agent Skills exercises, the example catalog, and refreshed self-paced
+  chapters.
+- **Training and evaluation** — evaluate the final global model with more
+  PyTorch recipes, measure contributions during FedAvg training, and run
+  local Lightning validation during aggregation.
+- **Security and identity** — secure deployments require per-job certificates.
+  Administrators can opt in to OpenID Connect single sign-on and
+  certificate-derived study memberships.
+- **Networking and deployment** — configure outbound HTTP proxies, reserve
+  GPUs for Docker jobs, and stage clients before upgrading the server.
+
+See the :ref:`migration_guide` before upgrading from 2.9. The
+:ref:`open milestone proposals <flare_2100_proposals>` are listed separately.
 
 Resource Efficiency
 ===================
@@ -31,115 +36,62 @@ Resource Efficiency
 Task-Scoped Execution
 ---------------------
 
-**Purpose.** Federated training leaves GPUs idle. A site's GPUs sit
-allocated while the site waits for the server to aggregate, for slower sites,
-and for its own result upload, and that idle time counts against the site's
-quota and keeps the GPU node unavailable to other work. By default the Client
-Job holds its resources for the whole job, so on shared, scheduled clusters,
-especially HPC Slurm and Kubernetes clusters, the GPU node cannot be released
-between tasks.
+By default, each Client Job holds its resources for the entire job, including
+time spent waiting for other sites and server aggregation. With
+``execution_lifetime="task"``, a lightweight Client Job stays connected while
+the Client Parent launches a fresh worker for each task attempt. Once the
+scheduler confirms worker shutdown, it can assign the GPUs to other workloads.
+The coordinator can upload the result after the worker exits.
 
-FLARE 2.10 adds an opt-in ``execution_lifetime="task"`` setting that
-separates the lifetime of computation from the lifetime of federation
-coordination. A lightweight Client Job keeps the federation connection, task
-acquisition, filters, privacy services, experiment tracking, and result
-submission. Each assigned task runs in a fresh compute worker, and the
-worker's GPU and other resources are released as soon as it has published its
-output and physically exited, before the result is uploaded and before the next
-round begins. The GPU node is therefore free between tasks. Job lifetime
-remains the default.
+- **Slurm.** Each task attempt gets its own allocation and wall-time limit.
+  The coordinator can run under Slurm, as a local process, or in Docker with
+  the corresponding site profile. The Slurm profile requires shared paths,
+  enforced cgroups, and allocation accounting. Jobs sharing a workspace
+  and user identity must run trusted code.
+- **Kubernetes.** A Kubernetes Client Job coordinates a separate worker Pod
+  for each attempt. Sites can configure study-specific images, dataset mounts,
+  and Secret references in ``local/study_runtime.yaml``.
+- **Worker resources.** Size workers with ``resource_spec`` or
+  ``launcher_spec``. Use ``cj_resource_spec`` for a separate coordinator
+  budget on launchers that enforce it. A Process coordinator rejects a
+  nonzero budget.
+- **Client API.** Run the script in process or start an external trainer for
+  each task. External trainers support single-node PyTorch DDP with
+  ``torchrun``. Rank 0 receives the assignment and sends the result.
+- **State between tasks.** Each worker repeats startup and data loading.
+  Use ``flare.system_info()["task_checkpoint"]`` to save and restore local
+  state. For example, FedCE needs the previous local model and the history
+  of minus-model validation scores.
 
-**Slurm HPC.**
-
-- **One allocation per task.** Each attempt gets its own Slurm allocation,
-  sized for that task with a native ``launcher_spec`` or a portable
-  ``resource_spec``, for both CPU and GPU compute. The wall-time limit now
-  bounds one task, not the whole job.
-- **A small coordinator budget.** The Client Job runs on a separate, small
-  allocation selected by ``cj_resource_spec``, so GPUs are not held while the
-  site waits.
-- **Submission and cleanup are owned by the Client Parent**, which can run as
-  a persistent service outside Slurm or inside an allocation. It submits,
-  observes, and cancels task allocations and cleans up after them. A task's
-  resources count as released only when allocation accounting confirms it, not
-  merely because the Client Job allocation ended.
-- Definitive scheduler rejections (partition, account, QoS, GRES, or resource
-  policy) fail the task with the scheduler's message. Ambiguous submissions
-  (timeouts, unknown output) keep cleanup ownership instead of guessing.
-  ``task_shutdown_timeout`` (default 30 seconds) bounds shutdown, and an
-  operator reconciliation command records an explicit decision when a
-  submission cannot be resolved automatically.
-- The existing ``ClientSlurmJobLauncher`` and ``ServerSlurmJobLauncher``
-  behavior is preserved.
-- Requirements and limits: shared absolute paths for code and interpreter,
-  enforced Slurm cgroups, and identity-checked allocation accounting. The
-  task-capable profile shares a workspace and UID and does not isolate
-  credentials or filesystems between jobs, so job code must be trusted.
-  Multi-node and DDP task execution, requeue adoption, and clusters without
-  GRES are not supported.
-
-**Kubernetes.** Task execution is available on Kubernetes (CPU and
-GPU) through the existing ``ClientK8sJobLauncher``; trusted site policy
-selects image, namespace, account, and resource defaults. A CPU Client Job can
-stay connected while a task Pod owns the training GPUs, and the GPUs return to
-the cluster when the Pod settles.
-
-**Other benefits.** Between assignments, released GPUs can serve other
-workloads on a shared cluster, and a wall-time limit now bounds one task rather
-than the whole job. A crashed or killed worker does not take the federation
-connection down with it.
-
-**What this does and does not do.**
-
-- Releasing resources for other work depends on the scheduler admitting and
-  enforcing the reservation. Task scope alone is not a local GPU scheduler,
-  and masking devices is not a release.
-- An interrupted assignment is not resumable by itself. Partial-progress
-  checkpoints remain application-owned; optimizer and random-number state are
-  not preserved automatically.
-- Worker metrics are sent directly to the Client Job while the task runs.
-
-**Configuration and limits.**
-
-- The PyTorch FedAvg, FedProx and FedOpt, NumPy FedAvg, and scikit-learn
-  FedAvg, K-means and SVM recipes accept an ``execution_lifetime`` parameter
-  to select job or task lifetime. FedCE stays at job lifetime, and the
-  shipped scikit-learn examples continue across rounds in fresh workers.
-- Task lifetime is supported with the Kubernetes and Slurm task launchers.
-  Local Process and Docker task execution is not supported in 2.10. Job
-  lifetime remains supported on Process, Docker, Kubernetes, and Slurm, and a
-  federated job can mix job-lifetime and task-lifetime sites through per-site
-  client apps.
-- Supported executors are the Client API executor in ``in_process`` mode, the
-  statistics executor, and the NPTrainer compatibility path. Client API
-  ``external_process`` and attach modes, both SCAFFOLD implementations, and
-  CrossSiteModelEval local-model submission are rejected in task mode, as is
-  Lightning ``restore_state=True``.
-- Checkpoint continuity across tasks is opt-in through
-  ``flare.system_info()["task_checkpoint"]``.
+Local simulation, SCAFFOLD, and cross-site evaluation that collects local
+models require job lifetime. See :ref:`recipe_execution_lifetime` for the
+recipe options and :ref:`task_scoped_execution` for launcher requirements,
+checkpoint handling, and a deployment walkthrough.
 
 Cost Estimation
 ===============
 
-Resource statistics give each job a record of the resources it used, as a proxy
-for estimating its cost, without a monitoring service or changes to the
-application. The record is a final, best-effort account for the server and
-each client site, for resident jobs and task workers alike:
+FLARE automatically records resource statistics for the server, each client
+site, and their workers. Reports include three kinds of measurements.
 
-- **Capacity:** the CPUs, RAM, and CUDA devices visible to the job at startup,
+- **Capacity.** The CPUs, RAM, and CUDA devices visible to the job at startup,
   respecting affinity and cgroup limits.
-- **Resource time:** capacity multiplied by each execution's own duration, such
-  as CPU-unit seconds and GPU device-seconds. This is the main input to a cost
-  estimate, and it shows the allocation a job held compared with the work it
-  did.
-- **Utilization:** CPU time consumed, retained file content, and sent and
-  received message payload bytes. Task workers are accounted once and kept
-  disjoint from the resident job.
-- **Queries:** authorized users query a job, one site, or all accessible jobs
-  in a study, and totals are derived from the participant reports.
+- **Resource time.** Capacity multiplied by each execution's own duration, such
+  as CPU core-hours and GPU device-hours. For example, two visible GPUs
+  over 30 minutes contribute one GPU-hour.
+- **Utilization.** Reports include CPU time consumed and message payload
+  bytes sent and received. Totals account for each task worker separately
+  from its coordinator.
 
-Totals are observations, not reservations, invoices, or GPU busy time, so use
-them to estimate cost rather than to bill.
+After finalization, use ``nvflare resources --job JOB_ID`` and optionally
+``--site SITE_NAME``. Use ``nvflare resources --study STUDY_NAME`` to compare
+accessible retained jobs. The study filters ``--since`` and ``--until`` select
+jobs by start time and include their full recorded usage.
+
+The corresponding Python methods are ``Session.get_job_resources()`` and
+``Session.get_study_resources()``. Missing measurements appear as gaps and
+do not change the job outcome. Capacity over time can help estimate cost but
+does not measure GPU busy time. See :ref:`resource_statistics`.
 
 Memory and Large Models
 =======================
@@ -165,21 +117,19 @@ persisted as safetensors.
        initial_ckpt="/models/initial.safetensors",
    )
 
-- Opt-in; the default keeps in-memory aggregation and persistence.
-- Requires an initial safetensors checkpoint (a single file or a Hugging Face
-  safetensors directory or index; directories and indexes need absolute
-  server paths).
-- Requires writable, disk-backed temporary and workspace storage with enough
-  capacity for incoming updates and checkpoint slots. Memory still depends on
-  tensor and batch size, concurrent transfers, and filesystem cache.
-- Limits: custom ``model``, ``aggregator``, ``model_persistor``,
-  ``model_locator``, or checkpoint filenames are rejected; persistence is
-  weights-only with sequential checkpoint slots; native DCP, historical
-  snapshots, full training-state or high-availability resume, and power-loss
-  recovery are outside scope.
-- Disk aggregation selects incoming-tensor offload itself; explicitly setting
-  ``enable_tensor_disk_offload=False`` or a non-PyTorch
-  ``server_expected_format`` with it is rejected.
+- The default keeps aggregation and persistence in memory.
+- Supply an initial safetensors checkpoint. A Hugging Face safetensors
+  directory or index requires an absolute server path.
+- Provide enough writable temporary and workspace storage for incoming
+  updates and checkpoint slots. Memory use still depends on tensor and
+  batch size, concurrent transfers, and filesystem cache.
+- Disk aggregation rejects a custom ``model``, ``aggregator``,
+  ``model_persistor``, ``model_locator``, or checkpoint filename. It saves
+  weights in sequential slots. Historical snapshots, full training-state
+  resume, native DCP, and power-loss recovery are unsupported.
+- Disk aggregation enables incoming-tensor offload and PyTorch exchange.
+  Setting ``enable_tensor_disk_offload=False`` or choosing another
+  ``server_expected_format`` raises an error.
 - Incoming-tensor offload (``enable_tensor_disk_offload=True``, introduced in
   2.8) continues to be available when the global model stays in memory. It
   requires ``server_expected_format=ExchangeFormat.PYTORCH``.
@@ -195,17 +145,25 @@ persisted as safetensors.
 Disk-Backed Task-Worker Payloads
 --------------------------------
 
-For PyTorch task-lifetime jobs, tensors in worker hand-offs are stored in
-adjacent safetensors files, with tensor descriptors kept in the payload, so
-the resident Client Job does not reconstruct full models. Incoming tensor
-files are reused by hard link, and attempt files are released after terminal
-receipt.
+PyTorch task workers and the Client Job share a workspace at the same path.
+Workers receive memory-mapped tensors by default, and the Client Job
+materializes results for upload. Two independent client options reduce memory
+use for large models.
 
-.. note::
+- ``enable_task_input_disk_offload=True`` lets an in-process Client API script
+  read individual tensors with ``reference.materialize()`` and return unchanged
+  parameters by reference. It requires native PyTorch exchange on both ends
+  and full-weight results. See :ref:`task_worker_input_offload`.
+- ``enable_task_result_disk_offload=True`` lets the coordinator upload results
+  from disk after the worker exits. Result filters still receive tensors.
+  Callbacks that need tensor values must declare
+  ``requires_materialized_task_result(task_name)``. See :ref:`task_result_callbacks`.
 
-   Behavior change: unfiltered Client Job input hooks receive local tensor
-   references that support metadata and ``nbytes``, not tensor attributes such
-   as ``.shape`` or ``.numel()``. Workers receive tensors.
+CPU Quantization
+----------------
+
+``ModelQuantizer`` and ``ModelDequantizer`` support block-wise INT4
+quantization on the CPU using NumPy.
 
 Reliability
 ===========
@@ -220,20 +178,19 @@ Reliability
 Automatic Client Job Recovery
 -----------------------------
 
-Long federated jobs often outlive a scheduler allocation. A Slurm wall-time
-limit or another confirmed Client Job failure can no longer end a long-running
-training task that has a usable checkpoint. The Client
-Parent relaunches a confirmed-dead Client Job with the same logical job,
-launcher configuration, resource reservation, credentials, and persistent
-workspace; application code restores its checkpoint.
+After a confirmed infrastructure failure such as a Slurm wall-time limit,
+the Client Parent can relaunch an eligible Client Job with the same logical
+job, launcher configuration, credentials, and persistent workspace. The
+application restores its own checkpoint. The Client Parent and server must
+stay running.
 
 - Recovery applies to leaf Client Jobs on Process, Docker, Slurm, and
   Kubernetes. Intermediate Client Jobs in hierarchical federations keep the
   previous fail-on-crash behavior.
-- On Kubernetes, recovery needs the persistent jobs volume; resident Client
+- On Kubernetes, recovery needs the persistent jobs volume. Resident Client
   Jobs use an ``emptyDir`` workspace unless ``persist_resident_workspaces`` is
   enabled.
-- Task-lifetime jobs recover from a lost task worker. On Kubernetes, a
+- Task worker recovery depends on the launcher. On Kubernetes, a
   confirmed worker crash or scheduler timeout exits the Client Job through the
   same recovery path. On Slurm, a worker allocation that ends in timeout,
   preemption, out-of-memory, node failure, boot failure, or a signal kill is
@@ -242,7 +199,9 @@ workspace; application code restores its checkpoint.
   their existing outcomes, and a valid result always takes precedence. Recovery
   proceeds only after the Client Parent has confirmed that the old Client Job
   and every worker allocation have stopped.
-- Process recovery is not available for an ``external_process`` trainer.
+- Automatic Client Job recovery is unavailable for Process or Docker
+  coordinators with Slurm workers, and for a Process job running an
+  ``external_process`` trainer.
 - ``max_cj_restart_failures`` (default three consecutive failed replacement
   initializations; a successful one resets the count) bounds retries.
 
@@ -252,6 +211,12 @@ Developer Experience
 - **Quick Start and documentation.** A rewritten README and Quick Start, a
   reorganized tutorial navigation, and self-paced Chapters 1 and 2 rewritten
   around the Recipe API.
+- **Agent Skills.** The NVIDIA Verified ``nvidia-nvflare`` plugin bundles nine
+  skills for Claude Code, Codex, and Cursor. The
+  :github_nvflare_link:`five standalone exercises <examples/hello-world/agent-skills>`
+  cover PyTorch, Lightning, and Hugging Face conversion and federated
+  statistics for tables and images. Each exercise includes a ``prompt.md``
+  and a standalone project. See :ref:`agent_skills_quickstart`.
 - **Example catalog.** ``nvflare examples list`` and ``nvflare examples get
   <name>`` retrieve a curated example matching the installed NVFlare version,
   without cloning the repository. Examples that reuse another example, such
@@ -261,8 +226,7 @@ Developer Experience
   (``python job.py --log_config progress``) shows what a data scientist follows
   during a run: the current round, client, aggregated and evaluation metrics,
   and labeled warnings and errors. Progress reporting covers the round-based
-  recipes and extends across workflows. For the Hello PyTorch example the
-  console drops from 203 lines to 77. ``concise`` stays the default, and
+  recipes and extends across workflows. ``concise`` stays the default, and
   ``msg_only``, ``full``, and ``verbose`` are unchanged.
 - **Run summary.** ``Run.get_result()`` reports a successful run's rounds,
   cross-site evaluation, elapsed time, and artifact locations. For a failed or
@@ -289,24 +253,36 @@ Developer Experience
   The server's ``num_rounds`` decides how long training runs. Any trainer
   callback can define the ``on_fl_receive``, ``on_fl_model_loaded``, and
   ``on_fl_before_send`` hooks, in both modes. The default keeps one round per
-  ``fit()``.
-- **Task filters for ``FLModel``.** ``ModelFilter`` is an opt-in
+  ``fit()``. In step-sync mode, in-fit validation scores local weights
+  while the server aggregates. Use an evaluation task after ``fit()`` to
+  score the final server model.
+- **Final global evaluation.** The ``add_final_global_evaluation`` helper
+  from ``nvflare.recipe`` now supports PyTorch SCAFFOLD, Cyclic, and
+  disk-backed FedAvg and FedProx. Each selected client must handle
+  evaluation-only tasks. Cyclic evaluates the last site's updated weights
+  without forwarding that site's training metrics or step count.
+- **FedCE.** ``FedCERecipe(estimate_only=True)`` estimates each client's
+  contribution while FedAvg weights updates by local step count. Participating
+  clients receive both the estimates and the normalized aggregation weights,
+  which reveal relative step counts.
+- **TensorBoard.** ``TBWriter.add_scalar()`` and ``add_scalars()`` accept
+  PyTorch-style keyword arguments, including ``walltime``.
+- **Model filters.** ``ModelFilter`` is an opt-in
   ``DXOFilter`` whose ``process_model(model, fl_ctx)`` callback works on an
   ``FLModel``, so applications that use ``FLModel`` need not rebuild model
-  fields from DXO payloads.
-- **Data partitioning.** ``nvflare.utils.data`` adds NumPy-only deterministic
-  splits for simulating sites: ``dirichlet_label_partition``,
+  fields from DXO payloads. Job filters and executors accept a single task
+  name or a list of names.
+- **Data partitioning.** ``nvflare.utils.data`` adds three deterministic
+  NumPy splitters for simulating sites. Use ``dirichlet_label_partition``,
   ``iid_partition``, and ``quantity_skew_partition``. Each takes a seed, and the
   returned ``PartitionResult`` can be saved to and loaded from JSON.
 
 Security and Identity
 =====================
 
-Single sign-on and certificate-derived study memberships are **optional**.
-They are off unless you configure them, and existing static admin startup kits
-and registry-based study access keep working unchanged. Per-job certificates
-are different: in secure mode they are required, with no fallback to the site
-certificate, so secure projects must be re-provisioned (see below).
+Secure deployments require a job-signing CA. Single sign-on and
+certificate-derived study memberships are optional. Static admin kits
+and registry-based study membership remain supported.
 
 Single Sign-On for Administrators (Optional)
 --------------------------------------------
@@ -340,15 +316,12 @@ Per-Job Credentials and Studies
 
 - **Per-job certificates (required in secure mode).** In secure mode, each
   job process (server job and client job) uses its own short-lived credential
-  issued by a job-signing CA, keeping the site's long-lived private key out of
-  job processes. ``CertBuilder`` generates the job CA into the server startup
-  kit by default, or the deployment can install its own (``external_job_ca``).
-  A secure-mode server without a job CA refuses to deploy jobs; there is no
-  fallback to the site certificate. Existing secure-mode projects must be
-  re-provisioned, and the server and clients must run the same release.
-  Non-secure deployments are not affected. Isolation does not apply to launch
-  modes that cannot keep the site key out of the job process (for example the
-  in-process launcher or Slurm ``sandbox: none``).
+  issued by a job-signing CA. ``CertBuilder`` generates this CA in the
+  server kit by default. Deployments can supply their own CA with
+  ``external_job_ca``.
+  A server without a job CA cannot deploy secure jobs. See
+  :ref:`per_job_certificates` for the server kit upgrade and the isolation
+  limits of each launcher.
 - **Certificate-derived study memberships (optional).** Administrators can
   access named studies through registry membership or, in addition, through
   membership carried in a validated certificate (one membership per URI SAN,
@@ -362,23 +335,35 @@ Per-Job Credentials and Studies
   its resource check, and an ``@ALL`` job still runs on the other sites. With
   no file or an empty ``studies`` map, the site accepts every study, so default
   deployments are unchanged. A study entry may be empty (``default: {}``).
-- **Audit records.** Audit events are written as JSON Lines with UTC
-  timestamps, to ``audit.jsonl`` by default, using the fields ``event_id``,
-  ``reference``, ``timestamp``, ``user``, ``action``, ``job``, ``scope``, and
-  ``message``. Administrators can inspect the file with ``cat``, ``head``,
-  ``tail``, and ``grep``. This applies to new installations; there is no
-  conversion of existing audit files.
+- **Audit records.** FLARE writes JSON Lines with UTC timestamps to
+  ``audit.jsonl`` by default. Events cover administration, task execution,
+  model initialization and saving, model retrieval, and evaluation results.
+  Existing audit files are left in their original format.
 
 Provisioning and Certificates
 -----------------------------
 
-- Externally supplied endpoint certificates and server job CA.
-- Public-root-only provisioning, and externally supplied file-based admin
-  credentials.
+- Distributed provisioning creates the job CA key on the server with
+  ``nvflare cert request``. The CA operator signs the request with
+  ``nvflare cert approve``.
+- Deployments can supply endpoint certificates, file-based admin credentials,
+  and the server job CA externally. See :ref:`public_root_only_provisioning`.
+- A Kubernetes client can mount its certificate and private key from a TLS
+  Secret using ``parent.tls_secret``. The
+  :github_nvflare_link:`site enrollment example <examples/advanced/k8s-site-enrollment>`
+  uses cert-manager to issue the site's certificate.
 
 Hardening
 ---------
 
+- Site authorization errors deny the command. The ``super`` role is subject
+  to the configured authorization policy. Removing an organization's last
+  site from a study revokes access derived from that organization.
+- Admin sessions are bound to authenticated transport registrations.
+  Streamed downloads check receiver authorization, and admin client
+  downloads stay inside the configured directory.
+- Dashboard startup kits use AES-256 ZIP encryption. Open them with an
+  AES-capable extractor such as 7-Zip and the PIN from the download dialog.
 - Dashboard role self-assignment and client property injection are blocked.
   Org Admin signup is restored with explicit approval: participants request a
   role and organization, the project administrator approves them, and
@@ -397,6 +382,8 @@ Hardening
 - Workflow model and checkpoint paths are confined to the job's output
   directories: ``FedAvg`` model files, cross-site model and validation-result
   output, ``PTFileModelPersistor`` checkpoint paths, and metadata sidecars.
+- The Hugging Face checkpoint reader requires ``torch.load`` support for
+  ``weights_only=True`` when reading PyTorch checkpoints.
 - ZIP extraction refuses a destination that is a hard link, so it cannot
   overwrite another linked file.
 - ``certifi>=2026.10.19`` and ``uv>=0.13.6,<0.14.0`` are required.
@@ -410,6 +397,9 @@ Networking and Deployment
 - **Upgrade path.** A 2.10 client can be staged before a server upgrade: it
   waits, using a transport-only probe at a configurable interval (default 60
   seconds), until it sees a compatible server.
+- **TLS verification.** Outbound F3 connections trust the configured CA
+  bundle. Set ``tls_verify_hostname`` to ``true`` in ``local/comm_config.json``
+  to verify the listener name across all drivers. See :ref:`communication_security`.
 - **Outbound proxies.** The HTTPS (WebSocket) transport honors standard proxy
   environment variables; ``wss_proxy``, ``no_proxy``, and Basic proxy
   credentials are documented.
@@ -419,12 +409,12 @@ Networking and Deployment
 - Lightweight per-peer payload byte counters in CellNet.
 - **Flower integration.** The integration uses the Flower HTTP Fleet API and
   requires ``flwr>=1.43``, because Flower 1.40 removed the gRPC adapter
-  protocol buffers the previous integration used. ``FlowerRecipe``, the TIE
-  controller and executor, and the metric relay are unchanged.
-- **Confidential computing.** The 2.9 confidential-computing implementation is
-  carried into 2.10: CVM Builder, CoCo and Azure provisioning, deployment
-  scripts, examples, and documentation. The ``cc_provision`` example is
-  replaced by ``cvm_builder``.
+  protocol buffers the previous integration used. The permission check for
+  a predeployed Flower app uses the same server configuration as the runtime.
+- **Confidential computing.** CVM Builder replaces the ``cc_provision``
+  example. Standalone GPU deployments can use Trustee NvRemote for
+  attestation. Confidential computing also blocks jobs that supply custom
+  executable code through Docker, Kubernetes, or Slurm launcher settings.
 - **Optional Dashboard dependencies.** Flask and the other Dashboard web
   dependencies are no longer installed with the base package. Install
   ``nvflare[dashboard]`` for the Dashboard and ``nvflare[edge-http]`` for HTTP
@@ -440,6 +430,11 @@ Federated Statistics
   computed correctly from the site standard deviations.
 - Sites withheld by a privacy filter are handled in hierarchical statistics
   and excluded from the global count.
+- ``StatisticsPrivacyFilter`` blocks results when a configured cleanser is
+  unavailable or the list is empty. Chained filters preserve result metadata
+  and earlier feature exclusions.
+- Hierarchical minima and maxima retain zero values. Histograms count
+  infinite samples once in the corresponding edge bucket.
 - Feature data types reported by earlier clients are preserved.
 - Quantiles are preserved when a client sends an empty digest.
 - Python scalars in dataframe statistics are handled.
@@ -450,7 +445,13 @@ Aggregation and Workflows
 - PyTorch FedOpt final-global evaluation uses the correct framework, persistor,
   and locator metadata, and full cross-site evaluation reuses the registered
   locator.
-- Failed FedAvg callbacks no longer publish partial aggregates.
+- FedAvg and the classic ScatterAndGather weighted aggregator skip updates
+  that report zero local steps. A round in which every valid reply reports
+  zero steps keeps the global model unchanged.
+- Disk-backed FedAvg checks tensor shape and dtype across updates before
+  accumulation. Failed FedAvg callbacks no longer publish partial aggregates.
+- An expired ``LazyAggregator.accept_timeout`` now raises ``TimeoutError``
+  before the round is aggregated or saved. Discard the failed instance.
 - Aggregation rejects incompatible parameter shapes before weighted
   aggregation and preflights full-model weight diffs before mutation; built-in
   FedAvg continues with the shape-compatible client contributions (see the
@@ -459,16 +460,20 @@ Aggregation and Workflows
   ``ModelController`` results, cross-site evaluation exceeding
   ``max_parallel_actions`` per site, wildcard task-filter matching, and a
   workflow property conflict when assigning server tasks.
-- Lightning ``max_steps`` rounds keep a constant length, and evaluation tasks
-  keep the training budget.
-- PyTorch aggregation with integer weights no longer fails on integral buffers
-  such as ``BatchNorm`` ``num_batches_tracked``.
+- Lightning uses ``trainer.global_step`` to keep ``max_steps`` rounds the
+  same length. A fit-per-round client reports zero steps if the optimizer
+  never ran. Evaluation tasks preserve the training budget.
+- Client API parameter differences skip unchanged Boolean buffers.
+- Replayed numeric edge contributions no longer change the model.
 - ``TaskController`` sends the output of an outgoing task-data filter instead
   of the original payload.
 - A job whose resource reservation succeeds but whose admission then fails
   unexpectedly cancels the reservation, keeps retry backoff and the
   maximum-attempt limit effective, and lets the scheduler continue with later
   candidates.
+- Late heartbeats and client failures no longer change a completed server
+  job's outcome. A server job that fails during initialization reports
+  ``FINISHED:EXECUTION_EXCEPTION``.
 - An exception escaping the client runner no longer leaves the job running
   indefinitely.
 - Client API rank resolution is shared by Hugging Face, Lightning, and plain
@@ -507,12 +512,16 @@ Networking and Infrastructure
 - Transport startup and shutdown lifecycle handling, and async TCP and gRPC
   scheme handling in client startup URLs (``use_aio: true`` provisioning).
 - Site communication settings reload after workspace bootstrap.
-- Recursive dictionary updates work on Python 3.10 and later, and email and
-  admin domain validation rejects ``|`` in the top-level domain.
+- A reconnect preserves endpoint readiness. A gRPC probe tries the next
+  address if socket creation fails. F3 releases send tasks when their
+  stream futures finish.
 
 Recipes, Simulator, and POC
 ---------------------------
 
+- The simulator checks ``min_clients`` against the actual client count,
+  preserves the client configuration across runs, and stops when terminal
+  client failures prevent progress.
 - Simulator launch works when the interpreter or workspace path contains a
   space.
 - POC readiness checks no longer fail prematurely or wait without a bound.
@@ -525,7 +534,10 @@ Recipes, Simulator, and POC
 Logging and Job Isolation
 -------------------------
 
-- Job-scoped live logs are preserved during graceful shutdown.
+- Job-scoped live logs survive graceful shutdown. A replacement Client Job
+  can resume streaming logs.
+- W&B receivers and XGBoost client runners start correctly with the
+  ``spawn`` and ``forkserver`` multiprocessing methods.
 - Setting a single client's log level with ``Session.configure_site_log`` or
   ``nvflare system log-config --site`` works.
 - Concurrent jobs no longer share server-parent context IDs and metric timers.
@@ -545,13 +557,20 @@ Examples
 - **NeMo PEFT.** An opt-in ``--model_profile=lightning35`` path adds Nemotron
   3.5 Lightning federated LoRA training, prediction, and evaluation, and the
   Nemotron 3 Nano defaults are unchanged.
-- **Hello PyTorch.** The quickstart is meaningful by default, with an advanced
-  variant that keeps the Python environment across the job.
-- **Collab API (technical preview).** A simple asynchronous MNIST example that
-  accepts updates as they arrive, full online FedBuff on CIFAR-10 with
-  configurable active jobs, buffer size, and dispatch threshold, a reusable
-  buffered asynchronous ``AsyncRecipe``, a reproducible asynchronous CIFAR-10
-  example, and a minimal distributed SQL example.
+- **Hello PyTorch.** The quickstart runs on CPU with synthetic data.
+  The advanced variant keeps the Python environment across the job.
+- **Collab API (technical preview).** The
+  :github_nvflare_link:`FedBuff examples <examples/advanced/collab/fedbuff>`
+  use ``FedBuffRecipe`` for buffered asynchronous training.
+  ``FedBuffSimEnv`` can replay a fixed update order or a timed simulation
+  plan. The synchronous FedDF example distills client predictions on
+  unlabeled proxy images.
+- **OMOP Common Data Model.** The
+  :github_nvflare_link:`OMOP tutorial <examples/advanced/omop>` runs the
+  same cohort query at each site and compares a federated bleeding-risk
+  model with a pooled fit.
+- **MedGemma.** The example exchanges only LoRA adapters by default and
+  reports per-class metrics and macro F1.
 - **K-Means and SVM.** Documentation states what each site shares with the
   server, and K-Means no longer produces NaN centers when a cluster receives
   no assignments.
@@ -561,9 +580,9 @@ Examples
 Algorithms
 ----------
 
-- PyTorch distillation helpers under ``nvflare.app_opt.pt.distillation``:
-  supplied-data knowledge distillation and optional data-free synthesis, usable
-  without a federated runtime.
+The PyTorch helpers in ``nvflare.app_opt.pt.distillation`` support
+knowledge distillation with supplied data and optional data-free synthesis.
+They can also run outside a federation.
 
 Research
 --------
@@ -576,9 +595,10 @@ Research
   missing images, using synthetic data.
 - **BreastG-FCL.** Graph-conditioned federated continual learning for breast
   cancer radiogenomics on TCGA-BRCA, built on the Collab API.
-- **AgenticFL.** An agent-negotiated workflow that assesses client metadata,
-  generates client-local data adapters and training code, and runs FedAvg,
-  demonstrated on a 39-site retinal cohort.
+- **MemCo.** Two Collab clients share selected planning experience and
+  retrieve it before choosing actions on held-out tasks.
+- **FedMoSA.** The research catalog links to an externally maintained
+  example of federated medical image segmentation across CT and MR sites.
 - **Client drift monitoring.** The externally maintained telltale example is
   listed in the research README.
 - **decent-vla.** Federated fine-tuning of vision-language-action robot
@@ -591,27 +611,31 @@ Research
 Upgrade and Compatibility
 =========================
 
-For step-by-step upgrade instructions and the actions needed for each change
-below, see the :ref:`migration_guide`.
-
 .. warning::
 
-   2.10 sites cannot connect to 2.9 sites, whichever 2.10 features you use.
-   Every 2.10 connection handshake carries a transport protocol version, and a
-   peer with a missing or different version (including every 2.9 peer) is
-   rejected before it attaches. Upgrade the whole federation together; see the
-   migration guide for how to stage clients.
+   FLARE 2.10 rejects connections from 2.9 peers. Upgrade the federation
+   together. The :ref:`migration_guide` explains how to stage clients
+   before the server cutover.
 
-- Secure-mode projects must be re-provisioned for per-job certificates, which
-  are required in secure mode (a server kit without a job CA cannot deploy
-  jobs). Single sign-on and certificate-derived study memberships are
-  optional.
+- FLARE supports Python 3.11 through 3.15. Rebuild environments and
+  containers that use Python 3.10.
+- Secure servers require a job-signing CA. Re-provision the server kit or
+  install an approved external job CA before deploying jobs.
+- Job export references installed component classes by import path. Install
+  the packages at participating sites and review each site's class allow-list.
+  See :ref:`installed_package_export_migration`.
+- Receiving sites control external MLflow tracking endpoints by study and
+  approve custom Weights & Biases backends. Review existing tracking jobs
+  before upgrading.
+- The custom XGBoost federated histogram and encryption integrations are
+  deprecated. Bagging and cyclic training with standard XGBoost remain
+  supported.
 - ``nvflare job clone``, the Admin CLI ``clone_job``, and
   ``Session.clone_job()`` are deprecated. Cloned jobs retain the original
   signatures, signer, and certificate expiration.
-- Collab API (technical preview): the ``async_aggregation`` example is renamed
-  ``response_callbacks``, and the ``simple_logging`` helper is removed because
-  the job runtime already configures logging.
+- Collab normally serializes published calls and response callbacks per
+  receiving object. Review blocking calls and retries in existing workflows.
+  The ``async_aggregation`` example is now ``response_callbacks``.
 - Internal client terminal-report names are renamed from job failure to job
   outcome; the previous constants, class, and wire value remain as aliases.
 - Process jobs now apply ``local/study_runtime.yaml`` (previously ignored).
@@ -623,19 +647,73 @@ below, see the :ref:`migration_guide`.
   ``study_data_pvc_file_path`` are removed. Docker, Kubernetes, and Slurm
   launchers refuse to launch while the file exists. Move the datasets into
   ``local/study_runtime.yaml``.
-- Removed: job templates and ``nvflare job create``, ``job list-templates``, and
-  ``job show-variables``; HOCON and OmegaConf configuration (FLARE configs are
-  JSON only, and the CLI settings file moves to ``~/.nvflare/config.json``); and
-  tensor streaming (``TensorServerStreamer``, ``TensorClientStreamer``, and
-  ``Recipe.enable_tensor_streaming()``). The tensor downloader and disk offload
-  are unchanged.
-- ``MultiProcessExecutor`` and ``PTMultiProcessExecutor`` are deprecated. Use
-  the Client API with ``launch_external_process=True`` and ``torchrun``.
+- Job templates and the ``nvflare job create``, ``nvflare job list-templates``,
+  and ``nvflare job show-variables`` commands have been removed. Use the
+  Recipe API to define and export jobs.
+- The generic job and site configuration loader now accepts JSON only.
+  Convert HOCON and OmegaConf configurations and move CLI settings to
+  ``~/.nvflare/config.json``. Provisioning and study runtime YAML files
+  keep their existing format.
+- ``TensorServerStreamer``, ``TensorClientStreamer``, and
+  ``Recipe.enable_tensor_streaming()`` have been removed. The tensor
+  downloader and disk offload remain available.
+- ``MultiProcessExecutor`` and ``PTMultiProcessExecutor`` have been removed.
+  For PyTorch DDP, use the Client API with ``launch_external_process=True``
+  and ``torchrun``. See :ref:`multi_process_executor_migration`.
 - The Flower integration requires ``flwr>=1.43``, and disk-backed model
   distribution requires ``safetensors>=0.8.0``.
 - Source builds and editable installs are named ``nvflare`` (and
   ``nvflare-light``) instead of the ``-nightly`` distributions. Migrate from an
   overlapping legacy install through a fresh environment, or remove both
   distributions before installing.
-- Task-lifetime PyTorch jobs: unfiltered Client Job input hooks receive tensor
-  references (see Memory and Large Models).
+- When configuring ``StatisticsPrivacyFilter``, register and enable every
+  required cleanser. ``ExcludeVars`` now rejects invalid specifications at
+  setup.
+
+.. _flare_2100_proposals:
+
+Proposed Changes for 2.10
+=========================
+
+These proposals were open in the 2.10 milestone on December 23, 2026.
+Their scope can change before release. The upgrade instructions above
+cover changes already merged.
+
+- **Dependencies.** `#6115`_ proposes NumPy 2.0 or later, with minimum
+  versions of scikit-learn 1.4.2 and pandas 2.2.2 for ``nvflare[SKLEARN]``.
+- **Job archives.** `#6112`_ would reject ambiguous ZIP entries, including
+  duplicate destinations and paths that differ only by case.
+- **Privacy.** `#6100`_ would block invalid ``PercentilePrivacy`` updates and
+  apply clipping to scalar floating-point weights.
+- **Client authentication.** `#6067`_ would let a surviving Client Job
+  continue authenticated communication with its server job after the
+  Client Parent restarts.
+- **PyTorch aggregation.** `#5529`_ would accumulate integral tensors such
+  as BatchNorm counters in at least FP32 to avoid integer overflow.
+- **Edge training.** `#5824`_ would align ``EdgeFedBuffRecipe`` and
+  ``ETFedBuffRecipe`` keywords with Collab FedBuff while keeping existing
+  calls compatible.
+- **Self-paced training.** `#6129`_ clarifies when to run the Chapter 2
+  visualizations. The proposed revisions to Chapters 3–12 cover systems
+  and deployment (`#6116`_), privacy and security (`#6114`_), advanced
+  workflows and language models (`#6117`_), low-level APIs and XGBoost
+  (`#6127`_), and healthcare, life sciences, and financial services (`#6128`_).
+- **Agent workflows.** `#5226`_ proposes FedReady, a research example of
+  agent-assisted federation setup, data adaptation, and FedAvg training.
+  `#5995`_ would extend the plugin development benchmark to cover Auto-FL
+  optimization, reporting, and active campaign status.
+
+.. _`#5226`: https://github.com/NVIDIA/NVFlare/pull/5226
+.. _`#5529`: https://github.com/NVIDIA/NVFlare/pull/5529
+.. _`#5824`: https://github.com/NVIDIA/NVFlare/pull/5824
+.. _`#5995`: https://github.com/NVIDIA/NVFlare/pull/5995
+.. _`#6067`: https://github.com/NVIDIA/NVFlare/pull/6067
+.. _`#6100`: https://github.com/NVIDIA/NVFlare/pull/6100
+.. _`#6112`: https://github.com/NVIDIA/NVFlare/pull/6112
+.. _`#6114`: https://github.com/NVIDIA/NVFlare/pull/6114
+.. _`#6115`: https://github.com/NVIDIA/NVFlare/pull/6115
+.. _`#6116`: https://github.com/NVIDIA/NVFlare/pull/6116
+.. _`#6117`: https://github.com/NVIDIA/NVFlare/pull/6117
+.. _`#6127`: https://github.com/NVIDIA/NVFlare/pull/6127
+.. _`#6128`: https://github.com/NVIDIA/NVFlare/pull/6128
+.. _`#6129`: https://github.com/NVIDIA/NVFlare/pull/6129
