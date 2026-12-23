@@ -122,6 +122,72 @@ def test_native_svt_preserves_loadable_torch_parameters(monkeypatch, fraction, d
     assert module.bias[0].item() == expected_value
 
 
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16"])
+def test_native_svt_zero_steps_redacts_all_parameters_without_sampling(monkeypatch, dtype):
+    torch = pytest.importorskip("torch")
+    tensor_dtype = getattr(torch, dtype)
+    params = {"zero": torch.zeros(16, dtype=tensor_dtype), "weight": torch.ones(16, dtype=tensor_dtype)}
+    params["buffer"] = torch.tensor(3)
+    model = FLModel(params_type=ParamsType.DIFF, params=params, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: 0})
+    shareable = FLModelUtils.to_dxo(model).to_shareable()
+    svt = SVTPrivacy()
+
+    def unexpected_sampling(*args, **kwargs):
+        pytest.fail("Zero-step results must not enter SVT sampling")
+
+    monkeypatch.setattr(np.random, "laplace", unexpected_sampling)
+    result = FLModelUtils.from_dxo(from_shareable(svt.process(shareable, FLContext())))
+
+    assert result.meta[MetaKey.NUM_STEPS_CURRENT_ROUND] == 0
+    assert result.params_type == ParamsType.DIFF
+    for name, parameter in params.items():
+        torch.testing.assert_close(result.params[name], torch.zeros_like(parameter))
+    assert result.params["buffer"].item() == 0
+    assert params["buffer"].item() == 3
+    assert svt.get_privacy_spent() == 0
+
+
+@pytest.mark.parametrize("meta", [{}, {MetaKey.NUM_STEPS_CURRENT_ROUND: None}], ids=["absent", "none"])
+def test_native_svt_uses_one_step_when_count_is_unknown(monkeypatch, meta):
+    params = {"weight": np.full(4, 2.0)}
+    shareable = FLModelUtils.to_dxo(FLModel(params=params, meta=meta)).to_shareable()
+    calls = 0
+
+    def no_noise(scale, size=None):
+        nonlocal calls
+        calls += 1
+        assert calls <= 3, "SVT should select and release all values on the first pass"
+        return 0.0 if size is None else np.zeros(size)
+
+    monkeypatch.setattr(np.random, "laplace", no_noise)
+    svt = SVTPrivacy(fraction=1.0, gamma=0.5, tau=-1.0, replace=False)
+    result = FLModelUtils.from_dxo(from_shareable(svt.process(shareable, FLContext())))
+
+    np.testing.assert_array_equal(result.params["weight"], np.full(4, 0.5))
+    assert result.meta["svt_privacy_budget"]["acceptance_passes"] == 1
+
+
+@pytest.mark.parametrize(
+    ("steps", "value", "message"),
+    [
+        (1, float("nan"), "finite values in parameter 'weight'"),
+        (1, float("inf"), "finite values in parameter 'weight'"),
+        (float("nan"), 1.0, "finite nonnegative step count"),
+        (-1, 1.0, "finite nonnegative step count"),
+    ],
+)
+def test_native_svt_rejects_nonfinite_data_and_invalid_steps_before_sampling(monkeypatch, steps, value, message):
+    model = FLModel(params={"weight": np.full(4, value)}, meta={MetaKey.NUM_STEPS_CURRENT_ROUND: steps})
+    shareable = FLModelUtils.to_dxo(model).to_shareable()
+
+    def unexpected_sampling(*args, **kwargs):
+        pytest.fail("Invalid results must not enter SVT sampling")
+
+    monkeypatch.setattr(np.random, "laplace", unexpected_sampling)
+    with pytest.raises(ContentBlockedException, match=message):
+        SVTPrivacy().process(shareable, FLContext())
+
+
 @pytest.mark.parametrize("representation", ["sparse", "complex"])
 def test_native_svt_blocks_unsupported_torch_parameters(representation):
     torch = pytest.importorskip("torch")

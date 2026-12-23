@@ -58,14 +58,14 @@ def _parameter_array(name, parameter):
     return value
 
 
-def _restore_tensor_parameters(original, filtered):
+def _restore_tensor_parameters(original, filtered, *, preserve_scalars=True):
     torch = sys.modules.get("torch")
     if torch is None:
         return filtered
     for name, value in filtered.items():
         parameter = original[name]
         if isinstance(parameter, torch.Tensor):
-            if value.ndim == 0:
+            if preserve_scalars and value.ndim == 0:
                 filtered[name] = parameter  # SVT already passes scalar buffers through unchanged.
             else:
                 tensor = torch.as_tensor(value, dtype=parameter.dtype, device=parameter.device)
@@ -313,7 +313,13 @@ class SVTPrivacy(ModelParameterFilter):
         """
         self.log_debug(fl_ctx, "inside filter")
         model_diff = dxo.data
-        total_steps = np.float64(dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND, 1))
+        steps = dxo.get_meta_prop(MetaKey.NUM_STEPS_CURRENT_ROUND)
+        try:
+            total_steps = 1.0 if steps is None else float(steps)
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ContentBlockedException("SVTPrivacy requires a finite nonnegative step count") from e
+        if not np.isfinite(total_steps) or total_steps < 0:
+            raise ContentBlockedException("SVTPrivacy requires a finite nonnegative step count")
 
         param_items: List[Tuple[str, np.ndarray, bool]] = []
         total_params = 0
@@ -331,14 +337,22 @@ class SVTPrivacy(ModelParameterFilter):
 
             for start in range(0, flat_value.size, _SVT_CHUNK_SIZE):
                 end = min(start + _SVT_CHUNK_SIZE, flat_value.size)
-                abs_chunk = np.abs(flat_value[start:end].astype(np.float64, copy=False) / total_steps)
-                if abs_chunk.size == 0:
-                    continue
+                with np.errstate(over="ignore", invalid="ignore"):
+                    chunk = flat_value[start:end].astype(np.float64, copy=False)
+                    abs_chunk = np.abs(chunk / total_steps if total_steps else chunk)
+                if not np.isfinite(abs_chunk).all():
+                    raise ContentBlockedException(f"SVTPrivacy requires finite values in parameter {name!r}")
                 max_abs = max(max_abs, float(np.max(abs_chunk)))
                 chunk_min = float(np.min(abs_chunk))
                 min_abs = chunk_min if min_abs is None else min(min_abs, chunk_min)
 
         if total_params == 0:
+            return dxo
+
+        if total_steps == 0:
+            # Keep the zero-step envelope so aggregation can skip it, but release no parameter values.
+            zeros = {name: np.zeros_like(value) for name, value, _ in param_items}
+            dxo.data = _restore_tensor_parameters(model_diff, zeros, preserve_scalars=False)
             return dxo
 
         self.log_info(fl_ctx, f"Delta_w: Max abs: {max_abs}, Min abs: {min_abs}, total params: {total_params}.")
