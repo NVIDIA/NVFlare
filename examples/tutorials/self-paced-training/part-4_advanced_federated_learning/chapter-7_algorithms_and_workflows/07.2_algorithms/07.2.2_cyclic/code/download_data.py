@@ -13,11 +13,11 @@
 # limitations under the License.
 
 import argparse
+import os
 
 import torchvision.datasets as datasets
 
-# default dataset path
-CIFAR10_ROOT = "/tmp/nvflare/data/cifar10"
+CIFAR10_ROOT = os.environ.get("CIFAR10_ROOT", "/tmp/nvflare/data/cifar10")
 
 
 def define_parser():

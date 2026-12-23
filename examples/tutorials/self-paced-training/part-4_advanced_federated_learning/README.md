@@ -31,7 +31,7 @@ Select this environment as the kernel. Open a lesson in its own directory and in
 
 ### Inspect or run a recipe from the terminal
 
-From the directory containing the linked job script, run `python job.py --export --export-dir ./exports` to inspect the generated configuration. Follow the notebook’s data preparation and training steps before running the experiment. The cyclic and Swarm lessons share the same [job script](chapter-7_algorithms_and_workflows/07.2_algorithms/job.py) and [client](chapter-7_algorithms_and_workflows/07.2_algorithms/client.py).
+From the directory containing the linked job script, run `python job.py --export --export-dir ./exports` to inspect the generated configuration. Follow the notebook’s data preparation and training steps before running the experiment. The [cyclic](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.2_cyclic/code/README.md) and [Swarm](chapter-7_algorithms_and_workflows/07.2_algorithms/07.2.3_swarm_learning/code/README.md) lessons each include a `code/` directory. You can copy either lesson folder and run it independently.
 
 ## Chapter 7 · Federated learning algorithms and workflows
 

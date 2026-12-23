@@ -12,17 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run the CIFAR-10 cyclic and Swarm workflows with the same Client API trainer."""
+"""Compare server-controlled and client-controlled cyclic weight transfer on CIFAR-10."""
 
 import argparse
 
-from net import Net
+from model import Net
 
 from nvflare.app_common.ccwf.ccwf_job import CCWFJob, CyclicClientConfig, CyclicServerConfig
 from nvflare.app_common.ccwf.comps.simple_model_shareable_generator import SimpleModelShareableGenerator
 from nvflare.app_opt.pt.file_model_persistor import PTFileModelPersistor
 from nvflare.app_opt.pt.recipes.cyclic import CyclicRecipe
-from nvflare.app_opt.pt.recipes.swarm import SwarmLearningRecipe
 from nvflare.job_config.script_runner import ScriptRunner
 from nvflare.recipe import SimEnv
 from nvflare.recipe.spec import Recipe
@@ -47,17 +46,6 @@ class ClientControlledCyclicRecipe(Recipe):
 def create_recipe(workflow, num_rounds, train_args):
     if workflow == "client-cyclic":
         return ClientControlledCyclicRecipe(num_rounds, train_args)
-    if workflow == "swarm":
-        return SwarmLearningRecipe(
-            name="cifar10_swarm",
-            model=Net(),
-            min_clients=2,
-            num_rounds=num_rounds,
-            train_script="client.py",
-            train_args={"script_args": train_args},
-            do_cross_site_eval=True,
-            cross_site_eval_timeout=300,
-        )
     return CyclicRecipe(
         name="cifar10_cyclic",
         model=Net(),
@@ -70,7 +58,7 @@ def create_recipe(workflow, num_rounds, train_args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workflow", choices=("cyclic", "client-cyclic", "swarm"), default="cyclic")
+    parser.add_argument("--workflow", choices=("cyclic", "client-cyclic"), default="cyclic")
     parser.add_argument("--num_rounds", type=int, default=3)
     parser.add_argument("--batch_size", type=int, default=4)
     parser.add_argument("--local_epochs", type=int, default=2)
