@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ast
 import json
-import subprocess
-import sys
+from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from nvflare.fuel.f3 import comm_config
 from nvflare.fuel.f3.comm_config import CommConfigurator
 from nvflare.fuel.utils.config_service import ConfigService
 
@@ -115,23 +117,30 @@ def test_tls_verify_hostname_reads_the_site_setting(tmp_path, configured):
         CommConfigurator.reset()
 
 
-@pytest.mark.parametrize(
-    "first,second",
-    [
-        ("nvflare.fuel.f3.comm_config", "nvflare.fuel.f3.drivers.net_utils"),
-        ("nvflare.fuel.f3.drivers.net_utils", "nvflare.fuel.f3.comm_config"),
-    ],
-)
-def test_comm_config_and_net_utils_import_in_either_order(first, second):
-    script = (
-        f"import {first} as a, {second} as b; "
-        "from nvflare.fuel.f3.drivers import driver_params, net_utils; "
-        "from nvflare.fuel.f3 import comm_config; "
-        "assert net_utils.MAX_FRAME_SIZE == driver_params.MAX_FRAME_SIZE; "
-        "assert net_utils.MAX_HEADER_SIZE == driver_params.MAX_HEADER_SIZE; "
-        "assert net_utils.MAX_PAYLOAD_SIZE == driver_params.MAX_PAYLOAD_SIZE; "
-        "assert comm_config.MAX_PAYLOAD_SIZE == driver_params.MAX_PAYLOAD_SIZE; "
-        "assert comm_config.DEFAULT_MAX_MSG_SIZE == driver_params.MAX_PAYLOAD_SIZE"
-    )
-    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stderr
+def test_comm_config_does_not_import_net_utils():
+    from nvflare.fuel.f3.drivers import driver_params, net_utils
+
+    tree = ast.parse(Path(comm_config.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "nvflare.fuel.f3.drivers.net_utils"
+            assert not (node.level == 1 and node.module == "drivers.net_utils")
+            if node.module in {"nvflare.fuel.f3.drivers", "drivers"} and (node.level in (0, 1)):
+                assert all(alias.name != "net_utils" for alias in node.names)
+        elif isinstance(node, ast.Import):
+            assert all(alias.name != "nvflare.fuel.f3.drivers.net_utils" for alias in node.names)
+
+    assert net_utils.MAX_FRAME_SIZE == driver_params.MAX_FRAME_SIZE
+    assert net_utils.MAX_HEADER_SIZE == driver_params.MAX_HEADER_SIZE
+    assert net_utils.MAX_PAYLOAD_SIZE == driver_params.MAX_PAYLOAD_SIZE
+    assert comm_config.MAX_PAYLOAD_SIZE == driver_params.MAX_PAYLOAD_SIZE
+    assert comm_config.DEFAULT_MAX_MSG_SIZE == driver_params.MAX_PAYLOAD_SIZE
+
+
+def test_hostname_verification_enabled_resolves_comm_configurator_dynamically():
+    from nvflare.fuel.f3.drivers import net_utils
+
+    with patch("nvflare.fuel.f3.comm_config.CommConfigurator") as mock_cls:
+        mock_cls.return_value.get_tls_verify_hostname.return_value = True
+        assert net_utils.hostname_verification_enabled(default=False) is True
+        mock_cls.return_value.get_tls_verify_hostname.assert_called_once_with(default=False)
