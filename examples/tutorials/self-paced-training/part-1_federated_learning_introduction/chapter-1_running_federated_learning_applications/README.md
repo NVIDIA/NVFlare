@@ -8,7 +8,7 @@ Other chapters are being migrated separately.
 
 ## Environment: development and published editions
 
-Use Python 3.10–3.14 on Linux or macOS. The exercises run on CPU with two simulated clients, or three in the server aggregation lesson; they do not require a GPU or dataset download. Installation requires internet access unless the dependencies are already cached.
+Use Python 3.11–3.15 on Linux or macOS. The exercises run on CPU with two simulated clients, or three in the server aggregation lesson; they do not require a GPU or dataset download. Installation requires internet access unless the dependencies are already cached.
 
 Obtain the repository version containing these notebooks with Git **or extract its source ZIP**. Keep each section's notebook and its own `code` directory together. A Git clone is not required. In a terminal at the repository root:
 

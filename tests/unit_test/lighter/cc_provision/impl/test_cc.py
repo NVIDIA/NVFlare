@@ -51,6 +51,8 @@ from nvflare.lighter.provision import prepare_project
 from nvflare.lighter.provisioner import Provisioner
 from nvflare.lighter.utils import verify_content, verify_folder_signature
 
+AZURE_CVM_SETTINGS = {"deployment_target": "confidential_vm", "expected_host_data": "approved-reference"}
+
 
 def _write(path, value):
     path.write_text(yaml.safe_dump(value, sort_keys=False))
@@ -66,7 +68,7 @@ def _azure_project(tmp_path, participant=None, project_config=None):
         "attestation": {"service": "azure_maa"},
         "class_allow_list": ["example.components.ReviewedExecutor"],
         "workload": {"source": {"type": "external"}},
-        "azure_cc": {"deployment_target": "confidential_vm"},
+        "azure_cc": AZURE_CVM_SETTINGS,
     }
     project_config = project_config or {
         "schema_version": 1,
@@ -162,7 +164,7 @@ def test_aci_preparation_snapshots_exact_policy_and_signing_key(tmp_path):
 def test_aci_hash_propagates_to_server_and_client_verifiers(tmp_path):
     config, _ = _aci_config(tmp_path)
     project = _azure_project(tmp_path, participant=config)
-    client_config = {**config, "azure_cc": {"deployment_target": "confidential_vm"}}
+    client_config = {**config, "azure_cc": AZURE_CVM_SETTINGS}
     _write(tmp_path / "cc_client.yml", client_config)
     project.add_client("site-1", "example", {PropKey.CC_CONFIG: "cc_client.yml"})
     ctx = ProvisionContext(str(tmp_path / "workspace"), project)
@@ -247,7 +249,7 @@ def test_aci_rejects_invalid_private_key_without_disclosing_contents(tmp_path):
 @pytest.mark.parametrize("server_aci", [True, False])
 def test_aci_rejects_client_or_multiple_aci_deployments(tmp_path, server_aci):
     config, _ = _aci_config(tmp_path)
-    server_config = config if server_aci else {**config, "azure_cc": {"deployment_target": "confidential_vm"}}
+    server_config = config if server_aci else {**config, "azure_cc": AZURE_CVM_SETTINGS}
     project = _azure_project(tmp_path, participant=server_config)
     _write(tmp_path / "cc_client.yml", config)
     project.add_client("site-1", "example", {PropKey.CC_CONFIG: "cc_client.yml"})
@@ -433,21 +435,31 @@ def test_builder_writes_azure_authorizer_manager_and_allow_list(tmp_path):
     authorizer_id = manager["args"]["required_site_verifier_ids"]["server"][0]
     authorizer = json.loads((local / f"{authorizer_id}__p_resources.json").read_text())["components"][0]
     assert authorizer["args"]["maa_endpoint"] == "sharedeus2.eus2.attest.azure.net"
+    assert authorizer["args"]["expected_host_data"] == AZURE_CVM_SETTINGS["expected_host_data"]
     assert authorizer_id.startswith("az_cvm_authorizer_")
     assert json.loads(resources.read_text())["class_allow_list"] == ["example.components.ReviewedExecutor"]
 
 
-def test_azure_participants_with_different_maa_endpoints_get_distinct_verifiers(tmp_path):
+@pytest.mark.parametrize(
+    "client_endpoint,client_host_data",
+    [
+        ("sharedwus2.wus2.attest.azure.net", "approved-reference"),
+        ("sharedeus2.eus2.attest.azure.net", "different-approved-reference"),
+    ],
+    ids=["distinct-endpoints", "distinct-host-data"],
+)
+def test_azure_participants_get_verifiers_scoped_to_endpoint_and_host_data(tmp_path, client_endpoint, client_host_data):
+    server_endpoint = "sharedeus2.eus2.attest.azure.net"
     services = {
         "east": {
             "type": "azure_maa",
-            "endpoint": "https://sharedeus2.eus2.attest.azure.net",
+            "endpoint": f"https://{server_endpoint}",
             "token_expiration_seconds": 100,
             "check_frequency_seconds": 60,
         },
         "west": {
             "type": "azure_maa",
-            "endpoint": "https://sharedwus2.wus2.attest.azure.net",
+            "endpoint": f"https://{client_endpoint}",
             "token_expiration_seconds": 100,
             "check_frequency_seconds": 60,
         },
@@ -459,10 +471,17 @@ def test_azure_participants_with_different_maa_endpoints_get_distinct_verifiers(
         "cpu_tee": "amd_sev_snp",
         "gpu_tee": "none",
         "workload": {"source": {"type": "external"}},
-        "azure_cc": {"deployment_target": "confidential_vm"},
     }
-    for name, service in (("server", "east"), ("site", "west")):
-        _write(tmp_path / f"cc_{name}.yml", {**participant, "attestation": {"service": service}})
+    server_host_data = AZURE_CVM_SETTINGS["expected_host_data"]
+    for name, service, host_data in (("server", "east", server_host_data), ("site", "west", client_host_data)):
+        _write(
+            tmp_path / f"cc_{name}.yml",
+            {
+                **participant,
+                "attestation": {"service": service},
+                "azure_cc": {**AZURE_CVM_SETTINGS, "expected_host_data": host_data},
+            },
+        )
     project = prepare_project(
         {
             "api_version": 3,
@@ -496,25 +515,45 @@ def test_azure_participants_with_different_maa_endpoints_get_distinct_verifiers(
     west_id = required["site-1"][0]
     assert east_id != west_id
     assert manager["args"]["cc_verifier_ids"] == [east_id, west_id]
-    for authorizer_id, endpoint in (
-        (east_id, "sharedeus2.eus2.attest.azure.net"),
-        (west_id, "sharedwus2.wus2.attest.azure.net"),
+    components = {}
+    for authorizer_id, endpoint, host_data in (
+        (east_id, server_endpoint, server_host_data),
+        (west_id, client_endpoint, client_host_data),
     ):
         path = Path(ctx.get_local_dir(project.get_server())) / f"{authorizer_id}__p_resources.json"
         authorizer = json.loads(path.read_text())["components"][0]
         assert authorizer["args"]["maa_endpoint"] == endpoint
+        assert authorizer["args"]["expected_host_data"] == host_data
         assert authorizer["args"]["namespace"].startswith("x-az-cvm-")
+        components[authorizer_id] = AZCVMAuthorizer(**authorizer["args"])
 
-    components = {}
-    for authorizer_id in (east_id, west_id):
-        path = Path(ctx.get_local_dir(project.get_server())) / f"{authorizer_id}__p_resources.json"
-        component = json.loads(path.read_text())["components"][0]
-        components[authorizer_id] = AZCVMAuthorizer(**component["args"])
     runtime_manager = CCManager(**manager["args"])
     fl_ctx = Mock(spec=FLContext)
     fl_ctx.get_engine.return_value.get_component.side_effect = components.get
     runtime_manager._setup_cc_authorizers(fl_ctx)
     assert set(runtime_manager.cc_verifiers) == {component.get_namespace() for component in components.values()}
+
+
+@pytest.mark.parametrize(
+    "host_data_settings",
+    [
+        {},
+        {"expected_host_data": None},
+        {"expected_host_data": ""},
+        {"expected_host_data": "   "},
+        {"expected_host_data": 123},
+    ],
+    ids=["missing", "null", "empty", "whitespace", "number"],
+)
+def test_azure_cvm_provisioning_requires_approved_host_data(tmp_path, host_data_settings):
+    project = _azure_project(tmp_path)
+    config_path = tmp_path / "cc_server.yml"
+    config = yaml.safe_load(config_path.read_text())
+    config["azure_cc"] = {"deployment_target": "confidential_vm", **host_data_settings}
+    _write(config_path, config)
+
+    with pytest.raises(ValueError, match="expected_host_data"):
+        CCBuilder().initialize(project, ProvisionContext(str(tmp_path / "workspace"), project))
 
 
 @pytest.mark.parametrize(
@@ -533,7 +572,7 @@ def test_unified_schema_rejects_unknown_or_unsupported_azure_values(tmp_path, fi
         "gpu_tee": "none",
         "attestation": {"service": "azure_maa"},
         "workload": {"source": {"type": "external"}},
-        "azure_cc": {"deployment_target": "confidential_vm"},
+        "azure_cc": AZURE_CVM_SETTINGS,
     }
     config[field] = value
     project = _azure_project(tmp_path, participant=config)
@@ -670,7 +709,7 @@ def test_empty_class_allow_list_adds_no_classes(tmp_path):
         "attestation": {"service": "azure_maa"},
         "class_allow_list": [],
         "workload": {"source": {"type": "external"}},
-        "azure_cc": {"deployment_target": "confidential_vm"},
+        "azure_cc": AZURE_CVM_SETTINGS,
     }
     project = _azure_project(tmp_path, participant=config)
     ctx = ProvisionContext(str(tmp_path / "workspace"), project)

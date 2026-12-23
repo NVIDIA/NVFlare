@@ -1,33 +1,50 @@
 # TRAP: experimental memorization reduction
 
 The TRAP components support **CPU and CUDA**. This research project composes
-`PTTRAPLoss`, `FrozenReferenceScorer` and report-only memorization filters with
-standard federated training. The [Hugging Face workflow](huggingface/README.md)
+`PTTRAPLoss`, `FrozenReferenceScorer`, `PTMemorizationAuditor`, the report-only
+audit filters and `MemorizationAuditReporter` with standard federated training.
+These SDK components are experimental and their APIs may change.
+The [Hugging Face workflow](huggingface/README.md)
 is the representative GPU example. The [GB300 SDK validation](SDK_VALIDATION_GB300.md)
-covers revisions `6270840c1` and `28c5defc4`; historical H100 measurements remain
-pinned to `778d632e`. TRAP provides no differential privacy guarantee.
+covers revisions `6270840c1` and `28c5defc4`; the
+[H100 walkthrough validation](huggingface/SDK_VALIDATION.md) covers the runnable
+mixed-task example. TRAP provides no differential privacy guarantee.
 
 The TRAP method is introduced by Muhammed Ustaomeroglu et al. (2026) in
 [TRAP: Understanding and Mitigating Privacy Memorization in Language Models](https://arxiv.org/abs/2609.32293),
 arXiv:2609.32293. This project integrates the preprint's reference-based penalty
 into federated fine-tuning with NVFlare.
 
+## Start here
+
+| Goal | Starting point |
+| --- | --- |
+| Try the full reference-preparation, TRAP-training and auditing workflow on a language model | Follow the [Hugging Face GPU walkthrough](huggingface/README.md#run). It compares training with and without TRAP on one CUDA GPU, using two clients, ten fixed rounds with the standard NVFlare model selector, and fixed weights 0 and 4 (or two epochs for a smoke). It separates useful dossier extraction from rare-secret leakage, checks scheduled audit coverage, and plots validation-selected global models. |
+| Check the filter wiring without a GPU or model download | Run the optional [minimal CPU smoke example](#minimal-smoke-example) below. It is independent of the GPU workflow, not a prerequisite. |
+
+Both examples use the Client API for local training and `FedAvgRecipe` for model
+aggregation. After the GPU walkthrough, use its [expected outputs](huggingface/README.md#expected-outputs)
+to check the run and its [customization map](huggingface/README.md#adapt-to-your-task)
+to find the application-specific code to replace.
+
 ## GPU workflow and SDK validation
 
 The [Pythia Hugging Face workflow](huggingface/README.md) provides a larger runnable
 integration: pinned model/tokenizer download, public-reference preparation,
 completion-masked TRAP training, paired likelihood/TRA audits on task-specific
-cohorts, expected-coverage checks, and separate final global-checkpoint evaluation.
+cohorts, expected-coverage checks, and validation-selected global-checkpoint evaluation.
 The [GB300 validation report](SDK_VALIDATION_GB300.md) records **24 independently
 accepted fresh fits and final evaluations**, using the actual SDK at `6270840c1`.
 The settings are a frozen subset of the original benchmark, with seeds 29/47 and
 2/8/32 clients; there was no retuning. Both that revision and the subsequent
-inference-mask fix at `28c5defc4` passed the complete GPU/Hugging Face workflow,
+inference-mask fix at `28c5defc4` passed the earlier two-round GPU/Hugging Face workflow,
 including numerical reference/loss/gradient/audit checks, real paired client audits,
 coverage checking, export and final global auditing. Source and acceptance hashes,
 individual results, historical comparisons and resource measurements are linked
-from the report. The [H100 report](huggingface/SDK_VALIDATION.md) retains the
-separate November 6 measurements at `778d632e`.
+from the report. The [H100 walkthrough validation](huggingface/SDK_VALIDATION.md)
+records the mixed-task example's tested revisions, numerical checks, audit coverage
+and resource budget. Its [five-weight comparison](huggingface/README.md#measured-h100-comparison)
+shows useful extraction accuracy and secret membership leakage separately.
 
 The audit adapter requires complete model state, including persistent buffers.
 Adapter-only/LoRA updates need application-specific reconstruction and auditing.

@@ -34,22 +34,26 @@ see :ref:`recipe_api`.
 Client Execution Lifetime
 =========================
 
-NVFlare 2.10 adds the task-lifetime options below. With the default
-``execution_lifetime="job"`` setting, client compute stays alive across tasks.
-With ``execution_lifetime="task"``, each client task runs in a fresh worker on
-a configured Kubernetes or Slurm site. The server workflow and its
-aggregation state continue across rounds.
+NVFlare 2.10 adds task-scoped execution options. The default, job-scoped
+execution (``execution_lifetime="job"``), keeps client compute alive across
+tasks. With task-scoped execution (``execution_lifetime="task"``), each client
+task attempt runs in a fresh worker on a configured Kubernetes or Slurm site.
+The server workflow and its aggregation state continue across rounds.
+Configuration and diagnostic messages also use *job lifetime* and *task lifetime*
+for these modes.
 
-Use task lifetime when releasing worker memory between tasks is worth the
-repeated process startup, data loading, and checkpoint I/O. Use job lifetime
-when retaining that state in memory is preferable. Job-lifetime deployments
-also support GPU training.
+Use task-scoped execution when releasing worker memory between tasks is worth
+the repeated process startup, data loading, and checkpoint I/O. Use job-scoped
+execution to retain that state in memory. Both settings support GPU training.
 
 Restarting workers adds overhead. The site backend manages CPU and GPU
 allocation independently of the recipe's lifetime choice.
 
-The table below lists how to select task lifetime for the built-in recipe
-catalog. Names match ``nvflare recipe list``. For rows marked **Constructor**,
+For site prerequisites, worker and coordinator budgets, checkpoint handling,
+and a submission walkthrough, see :ref:`task_scoped_execution`.
+
+The table below lists how to select task-scoped execution for the built-in
+recipe catalog. Names match ``nvflare recipe list``. For rows marked **Constructor**,
 pass ``execution_lifetime="task"`` to the recipe constructor. For rows marked
 **Client config**, call the common helper before exporting the job:
 
@@ -57,16 +61,15 @@ pass ``execution_lifetime="task"`` to the recipe constructor. For rows marked
 
     recipe.add_client_config({"execution_lifetime": "task"})
 
-These options configure task execution. A training script that retains local
-state across tasks must also implement checkpoint restoration, as described
-below.
+A training script that needs local state across workers must implement
+checkpoint restoration, as described below.
 
 .. list-table:: Recipe execution-lifetime options
    :header-rows: 1
    :widths: 58 42
 
    * - Recipe catalog names
-     - Task-lifetime selection
+     - Task-scoped execution
    * - ``fedavg``, ``fedavg-pt``
      - Constructor
    * - ``fedopt-pt``, ``fedprox-pt``
@@ -95,29 +98,32 @@ below.
      - Client config; requires provisioned HE contexts and a supported HE
        deployment
    * - ``scaffold-pt``, ``scaffold-tf``
-     - Use job lifetime; client control variates are not restored between workers
+     - Use job-scoped execution to keep the client control variates in memory.
    * - ``swarm-pt``
-     - Use job lifetime
+     - Use job-scoped execution
    * - ``xgb-bagging``, ``xgb-horizontal``, ``xgb-vertical``
-     - Use job lifetime
+     - Use job-scoped execution
 
-Export task-lifetime recipes with ``--export`` or ``recipe.export(...)`` and submit
-the exported job to sites configured for
+Export recipes with task-scoped execution using ``--export`` or
+``recipe.export(...)`` and submit the job to sites configured for
 :doc:`Kubernetes <../admin_guide/deployment/kubernetes_task_launcher>` or
 :doc:`Slurm <../admin_guide/deployment/slurm_task_launcher>`.
-Local simulation and sites using the local Process or Docker launcher require
-job lifetime. Client API recipes in task mode must use in-process script
-execution (``launch_external_process=False``). Attach execution and custom or
-legacy Learner executors require job lifetime, as do Collab, Flower, PSI, and
-edge recipes.
+Local simulation uses job-scoped execution. Process and Docker CJs can use Slurm
+workers when Site IT enables the corresponding Slurm task profile.
+Client API recipes support in-process scripts with task-scoped execution.
+Recipes that expose ``launch_once`` also support external trainers with
+``launch_external_process=True`` and ``launch_once=False``. You can also configure
+a per-task external trainer with ``ScriptRunner`` in a ``FedJob``. Attach execution,
+job-long external trainers, custom or legacy Learner executors, and Collab,
+Flower, PSI, and edge recipes require job-scoped execution.
 
 Application State And Evaluation
 --------------------------------
 
-Selecting task lifetime does not automatically preserve optimizer, scheduler,
-estimator, data-loader, or random-number state from the previous task. Scripts
-that need that state must save and restore it with their framework's native
-checkpoint APIs. Client API scripts receive ``flare.system_info()["task_checkpoint"]``
+With task-scoped execution, scripts must save any optimizer, scheduler,
+estimator, data-loader, or random-number state they need and restore it with
+their framework's native checkpoint APIs. Client API scripts receive
+``flare.system_info()["task_checkpoint"]``
 with an ``input`` path for the last successfully committed local checkpoint
 (``None`` initially) and an ``output`` path for the new candidate checkpoint.
 The runtime promotes the candidate on successful local task completion. The
@@ -130,19 +136,92 @@ trained model and its history of minus-model validation scores from the checkpoi
 ``input`` file. It must save the updated state to the checkpoint ``output`` file
 for the next task, including optimizer and random-number state when training
 depends on them. The shipped FedCE prostate research example implements this
-checkpoint contract and uses job lifetime by default.
+checkpoint contract and uses job-scoped execution by default.
 
 See the :github_nvflare_link:`PyTorch hello-world client
 <examples/hello-world/hello-pt/client.py>` for an example using native PyTorch
 checkpoints. State held inside persistent data-loader workers or external
 trainer sessions needs additional application integration. Lightning's default
-in-memory ``restore_state=True`` mode is unsupported with task lifetime.
+in-memory ``restore_state=True`` mode requires job-scoped execution.
 
-Evaluation of server-provided global models can use task lifetime. For PyTorch
-recipes that support ``add_final_global_evaluation()``, the client script must
-handle evaluation-only tasks. Cross-site evaluation that asks clients to submit
-their previous local models is unsupported with task lifetime; use job lifetime
-for that workflow. See :ref:`recipe_api` for evaluation helpers.
+Evaluation of server-provided global models can use task-scoped execution. For
+PyTorch recipes that support ``add_final_global_evaluation()``, the client script
+must handle evaluation-only tasks. Cross-site evaluation that asks clients to
+submit their previous local models requires job-scoped execution. See
+:ref:`recipe_api` for evaluation helpers.
+
+.. _task_worker_input_offload:
+
+Disk-backed Task Worker Inputs
+------------------------------
+
+Workers receive memory-mapped PyTorch tensors by default. For a single pass,
+remove each tensor from the received model as you consume it and release other
+references to its storage. For example, if the script owns the input mapping
+and will consume each parameter once:
+
+.. code-block:: python
+
+    for name in tuple(model.params):
+        weight = model.params.pop(name)
+        # Process this weight before loading the next one.
+        del weight
+
+The Client Job (CJ) and task worker must see the same job workspace at the
+same filesystem path, even when they run on different hosts. This requirement
+applies to default memory-mapped inputs, disk-backed references, and
+:ref:`disk-backed result uploads <task_result_callbacks>`. The worker verifies
+the staged tensor files before starting the training script. Each call to
+``materialize()`` reopens the backing file.
+
+Enable disk-backed task worker inputs when the script needs to reread a tensor
+later in the same task without keeping a mapped tensor alive, or return an
+unchanged tensor from the input. On shared storage that supports hard links,
+NVFlare can stage the unchanged result by linking its input file, without
+materializing the tensor or writing a second copy. If linking fails, the
+worker copies the original file and verifies the copy before publishing it.
+
+This option requires a task-lifetime Client API executor with native PyTorch
+exchange on both ends and full-weight results. Workers need access to
+``/proc/self/fd`` on Linux or ``/dev/fd`` on macOS to open the verified file
+for memory mapping. If the path is unavailable, input decoding fails before
+the training script starts. For PyTorch FedAvg, select
+``server_expected_format=ExchangeFormat.PYTORCH`` and keep
+``params_transfer_type=TransferType.FULL``. Add the setting before exporting:
+
+.. code-block:: python
+
+    recipe.add_client_config({"enable_task_input_disk_offload": True})
+
+The client script must run in-process. The equivalent top-level client JSON field is
+``"enable_task_input_disk_offload": true``. It defaults to ``false`` and requires
+task lifetime. Upgrade the Client Parent, Client Job, and workers to a release
+with this option before enabling it. Format conversion and automatic parameter
+differences require concrete tensors. With this option enabled,
+``flare.receive()`` returns verified references in place of PyTorch tensors in
+both ``model.params`` and ``model.meta``. The supported script interface is
+``reference.materialize()`` to read a PyTorch tensor and passing the original
+reference as a result parameter to return its unchanged value. Use these
+operations directly. The reference class and its file details are internal.
+
+For example, after receiving a model with a parameter named ``weight``:
+
+.. code-block:: python
+
+    reference = model.params["weight"]
+    weight = reference.materialize()
+    # Use the tensor, then release it. The reference can be read again later.
+    del weight
+    flare.send(flare.FLModel(params=model.params))
+
+To return updated values, substitute the updated tensor for its reference in
+the result. References borrow files owned by the current task attempt. Save
+concrete values if the script needs them in a later task. Existing scripts
+that call tensor methods directly on received values should leave the option
+disabled unless adapted to this interface. Client Job input filters and
+result uploads have separate settings and behavior. See
+:ref:`task_result_callbacks` for disk-backed Client Job uploads after the
+worker has finished staging its result.
 
 .. _task_result_callbacks:
 
@@ -163,8 +242,9 @@ The equivalent top-level client JSON field is
 ``"enable_task_result_disk_offload": true``. It defaults to ``false`` and is
 independent of server-side ``enable_tensor_disk_offload``. On the optimized path,
 the resident Client Job (CJ) uploads saved tensor bytes and its result callbacks
-receive local file references. Training scripts still use ordinary tensors, and
-the receiver gets the same tensor values, shapes and dtypes.
+receive local file references. The receiver gets the same tensor values, shapes
+and dtypes. Training inputs are configured independently as described in
+:ref:`task_worker_input_offload`.
 
 **Before opting in with custom client components:** if a resident callback reads
 or edits tensor values, add ``requires_materialized_task_result(task_name)`` to
@@ -389,14 +469,15 @@ FedAvg with secure aggregation using homomorphic encryption.
 FedCE
 =====
 
-``FedCERecipe`` implements contribution-aware aggregation for PyTorch. It estimates each client's
-contribution from gradient-direction novelty and a client-computed leave-one-out (minus-model) score,
-then uses those estimates as aggregation weights.
+``FedCERecipe`` estimates each PyTorch client's contribution from gradient-direction novelty and
+a client-computed leave-one-out (minus-model) score. By default, it uses the estimates to weight
+model updates and metrics. Set ``estimate_only=True`` to measure contributions during standard FedAvg
+training. In either mode, ``fedce_mode`` selects how to combine the two signals (``"plus"`` or ``"times"``).
 
 FedCE requires at least two clients and assumes full participation in every round. Configure
 ``min_clients`` to include all participating clients whenever possible. If the client set changes,
-NVFlare logs a warning, initializes unseen clients with a uniform prior, and carries the most recent
-contribution weights of absent clients forward.
+NVFlare logs a warning. The default mode uses a uniform prior for unseen clients and retains
+the most recent estimates of absent clients.
 
 .. code-block:: python
 
@@ -409,18 +490,49 @@ contribution weights of absent clients forward.
         num_rounds=10,
         train_script="client.py",
         fedce_mode="plus",
+        estimate_only=True,
     )
 
-FedCE requires a compatible client training script. The script must return model differences and set
-``FLModel.meta["fedce_minus_val"]``. The ``PTFedCEHelper`` utility constructs the minus model,
-reads the prior contribution weight from the received model metadata, and attaches the score to the result.
+In estimate-only mode, FedAvg weights updates and metrics by ``NUM_STEPS_CURRENT_ROUND``.
+A missing count gets weight one and a zero count excludes the update. FedAvg rejects a result
+with an incompatible parameter or metric shape before it affects the aggregate or estimates.
+
+The server compares each accepted update with the step-weighted sum of the other clients' updates.
+It computes these sums in blocks using a shared FP64 buffer on the server CPU (about 4 MiB).
+This calculation leaves message sizes and aggregation precision unchanged. The server still
+retains the accepted updates or their disk references until scoring. The estimates describe this
+FedAvg run and may differ from those observed when FedCE weights the updates.
+
+Each client receives the estimates (``fedce_coef``) and normalized aggregation weights
+(``fedce_aggregation_weights``) for all participating sites. In estimate-only mode, the weights
+reveal the relative number of optimizer steps at each site.
+
+For example, a client with an estimated contribution of 70% and
+25% of the steps must remove its 25% share to reconstruct the model without it. In your client script,
+use the applied weight for this calculation in both modes:
+
+.. code-block:: python
+
+    from nvflare.app_opt.pt.fedce import PTFedCEHelper
+
+    share = PTFedCEHelper.get_aggregation_weight(input_model, client_name)
+    if 0 < share < 1:
+        estimate = PTFedCEHelper.get_contribution_weight(input_model, client_name)
+        minus_model = PTFedCEHelper.make_minus_model(model, previous_local_state, share)
+
+If the client did not contribute or was the sole contributor, skip minus-model validation
+and reporting a new estimate. The model may still carry a previous estimate or a fallback prior.
+The client must still return model differences and set ``FLModel.meta["fedce_minus_val"]``
+using ``PTFedCEHelper.set_minus_model_score``. If no validation history is available, pass
+``None`` as the score. The server gives that client an equal share of the validation signal
+and still measures its gradient novelty. A score of zero counts as a measurement.
+
 The score must increase with estimated contribution, regardless of the validation metric's direction.
 For a higher-is-better metric such as Dice, use ``1 - minus_model_dice`` so a larger performance drop
 produces a larger score, matching the research implementation. For a lower-is-better metric such as loss,
 use ``minus_model_loss`` because a larger loss after removing the client already indicates greater contribution.
 When ``model`` is supplied as a dict config, pass ``trainable_param_names`` explicitly so contribution
 estimation excludes non-trainable state such as BatchNorm running statistics and counters.
-FedCE is therefore a dedicated algorithm recipe, not a passive option on ``FedAvgRecipe``.
 
 **Example:**
 
@@ -1363,10 +1475,52 @@ Add experiment tracking (MLflow, TensorBoard, W&B) to any recipe.
     # or
     add_experiment_tracking(recipe, tracking_type="wandb")
 
+Evaluate the Final Global Model
+--------------------------------
+
+Use this helper before exporting or running a PyTorch FedAvg, FedProx,
+SCAFFOLD, or Cyclic recipe. Each selected site evaluates the server model
+after training and returns its own metrics. For Cyclic, the final model
+includes the update from the last site in the sequence. The server checkpoint
+retains that site's initial metrics, progress metrics, and step count. The
+round metrics file records supported scalar metrics and explains omissions
+in ``skipped_metrics``. Both final and full cross-site evaluation omit training
+statistics when sending server models to clients.
+
+.. code-block:: python
+
+    from nvflare.recipe import add_final_global_evaluation
+
+    add_final_global_evaluation(recipe, participating_clients=["site-1", "site-2"])
+
+Omit ``participating_clients`` to evaluate on all connected sites. In the client
+loop, load the received weights and handle evaluation before any training step.
+
+.. code-block:: python
+
+    while flare.is_running():
+        incoming = flare.receive()
+        model.load_state_dict(incoming.params)
+        if flare.is_evaluate():
+            flare.send(flare.FLModel(metrics={"accuracy": evaluate(model, test_loader)}))
+            continue
+        # Train and send the normal round update here.
+
+Read each site's scores in the server run directory under
+``cross_site_val/cross_val_results.json``. The default PyTorch locator reports
+``SRV_FL_global_model.pt`` separately from any ``SRV_best_FL_global_model.pt``
+or initial checkpoint.
+
+With :ref:`disk_backed_fedavg`, FedAvg and FedProx stream the last aggregate
+directly from disk. Its result key is ``SRV_FL_global_model.safetensors``
+when saved. If early stopping kept an earlier best in that file, the last
+aggregate is in the current file and the key is
+``SRV_.FL_global_model.current.safetensors``.
+
 Add Cross-Site Evaluation
 -------------------------
 
-Add cross-site evaluation to any training recipe.
+Add cross-site evaluation to supported training recipes.
 
 .. code-block:: python
 
@@ -1375,3 +1529,9 @@ Add cross-site evaluation to any training recipe.
     add_cross_site_evaluation(recipe)
     # or limit evaluation to selected clients
     add_cross_site_evaluation(recipe, participating_clients=["site-1", "site-3"])
+
+.. note::
+
+    Full cross-site evaluation requires a model inventory and remains unavailable
+    with ``enable_disk_aggregation=True``. Use ``add_final_global_evaluation()``
+    to evaluate the last aggregate without requesting local models.

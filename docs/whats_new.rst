@@ -2,6 +2,24 @@
 
 .. note::
 
+   In FLARE 2.10, ``StatisticsPrivacyFilter`` blocks the client result if
+   ``result_cleanser_ids`` is empty or a listed cleanser is missing or disabled.
+   Earlier versions silently skipped unavailable cleansers. Before upgrading,
+   register and enable every cleanser required by your policy. Remove an ID
+   only if the policy no longer requires that cleanser.
+   See :ref:`federated_statistics`.
+
+.. note::
+
+   Upcoming in FLARE 2.10: job export no longer copies the source of a
+   component class that comes from an installed package into an app's
+   ``custom`` folder. Such a class, for example ``torch.nn.Linear``, is
+   referenced by class path only, and an app that held only such classes is no
+   longer BYOC. Scripts and files added to a job explicitly are packaged as
+   before. See :ref:`installed_package_export_migration`.
+
+.. note::
+
    Upcoming in FLARE 2.10: PyTorch ``FedOptRecipe`` cross-site evaluation reuses
    the recipe's configured ``model_locator``, including a custom locator.
 

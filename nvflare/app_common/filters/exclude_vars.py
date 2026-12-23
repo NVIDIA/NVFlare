@@ -19,57 +19,47 @@ from nvflare.apis.dxo import DataKind
 from nvflare.apis.dxo_filter import DXO, DXOFilter
 from nvflare.apis.fl_context import FLContext
 from nvflare.apis.shareable import Shareable
+from nvflare.fuel.utils.validation_utils import check_str
 
 
 class ExcludeVars(DXOFilter):
     def __init__(self, exclude_vars: Union[List[str], str, None] = None, data_kinds: List[str] = None):
-        """Exclude/Remove variables from Shareable.
+        """Exclude variables from a Shareable.
 
         Args:
-            exclude_vars (Union[List[str], str, None] , optional): variables/layer names to be excluded.
-            data_kinds: kinds of DXO object to filter
+            exclude_vars: A list of exact variable names or a nonempty regular
+                expression string matched against each name. None and an empty
+                list request no exclusions.
+            data_kinds: Kinds of DXO to filter.
 
-        Notes:
-            Based on different types of exclude_vars, this filter has different behavior:
-                if a list of variable/layer names, only specified variables will be excluded.
-                if a string, it will be converted into a regular expression, only matched variables will be excluded.
-                if not provided or other formats the Shareable remains unchanged.
+        Raises:
+            TypeError: The specification has an unsupported type or a list entry is not a string.
+            ValueError: The regular expression is empty or invalid.
         """
         if not data_kinds:
             data_kinds = [DataKind.WEIGHT_DIFF, DataKind.WEIGHTS]
 
         super().__init__(supported_data_kinds=[DataKind.WEIGHTS, DataKind.WEIGHT_DIFF], data_kinds_to_filter=data_kinds)
         self.exclude_vars = exclude_vars
-        self.skip = False
-        if self.exclude_vars is not None:
-            if not (isinstance(self.exclude_vars, list) or isinstance(self.exclude_vars, str)):
-                self.skip = True
-                self.logger.debug(
-                    "Need to provide a list of layer names or a string for regex matching, but got {}".format(
-                        type(self.exclude_vars)
-                    )
-                )
-                return
+        self._pattern = None
+        self.skip = exclude_vars is None
 
-            if isinstance(self.exclude_vars, list):
-                for var in self.exclude_vars:
-                    if not isinstance(var, str):
-                        self.skip = True
-                        self.logger.debug(
-                            "encrypt_layers needs to be a list of layer names to encrypt, but contains element of type {}".format(
-                                type(var)
-                            )
-                        )
-                        return
-                self.logger.debug(f"Excluding {self.exclude_vars} from shareable")
-            elif isinstance(self.exclude_vars, str):
-                self.exclude_vars = re.compile(self.exclude_vars) if self.exclude_vars else None
-                if self.exclude_vars is None:
-                    self.skip = True
-                self.logger.debug(f'Excluding all layers based on regex matches with "{self.exclude_vars}"')
-        else:
-            self.logger.debug("Not excluding anything")
-            self.skip = True
+        if isinstance(exclude_vars, list):
+            self.exclude_vars = list(exclude_vars)
+            for index, name in enumerate(self.exclude_vars):
+                check_str(f"exclude_vars[{index}]", name)
+        elif isinstance(exclude_vars, str):
+            if not exclude_vars:
+                raise ValueError("exclude_vars must be a nonempty regular expression")
+            try:
+                # Keep the original string in exclude_vars for job export.
+                self._pattern = re.compile(exclude_vars)
+            except (re.error, OverflowError, RecursionError) as e:
+                raise ValueError(f"Invalid regular expression for exclude_vars ({e})") from e
+        elif exclude_vars is not None:
+            raise TypeError(
+                f"exclude_vars must be a list of strings, a regular expression string, or None (got {type(exclude_vars).__name__})"
+            )
 
     def process_dxo(self, dxo: DXO, shareable: Shareable, fl_ctx: FLContext) -> Union[None, DXO]:
         """Called by upper layer to remove variables in weights/weight_diff dictionary.
@@ -94,15 +84,14 @@ class ExcludeVars(DXOFilter):
         n_vars = len(var_names)
 
         for var_name in var_names:
-            if (isinstance(self.exclude_vars, re.Pattern) and self.exclude_vars.search(var_name)) or (
-                isinstance(self.exclude_vars, list) and var_name in self.exclude_vars
-            ):
+            match = self._pattern.search(var_name) if self._pattern is not None else var_name in self.exclude_vars
+            if match:
                 self.log_debug(fl_ctx, f"Excluding {var_name}")
                 weights.pop(var_name, None)
                 n_excluded += 1
 
-        if isinstance(self.exclude_vars, re.Pattern) and n_excluded == 0:
-            self.log_warning(fl_ctx, f"No matching layers found with regex {self.exclude_vars}")
+        if self._pattern is not None and n_excluded == 0:
+            self.log_warning(fl_ctx, f"No matching layers found with regex {self._pattern.pattern}")
 
         self.log_debug(fl_ctx, f"Excluded {n_excluded} of {n_vars} variables. {len(weights.keys())} remaining.")
 

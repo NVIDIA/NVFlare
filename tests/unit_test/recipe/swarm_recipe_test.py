@@ -824,3 +824,6 @@ class TestSwarmLearningRecipeExport:
         component_ids = {component["id"] for component in config.get("components", [])}
         assert "pipe" not in component_ids
         assert "launcher" not in component_ids
+        custom_dir = config_path.parent.parent / "custom"
+        assert (custom_dir / train_script.name).is_file()
+        assert not (custom_dir / "torch").exists()

@@ -1,0 +1,151 @@
+{
+  "skill_name": "nvflare-shared",
+  "evals": [
+    {
+      "id": "shared-recipe-discovery-fast-path",
+      "prompt": "Review-only. A PyTorch-family converter directed you to the shared references/pytorch-family-recipe-selection.md. Read the bundled guidance using read-only tools. No project files are available. Do not edit files or run the proposed CLI commands. Compare discovery for an explicit FedAvg request, a known Lightning FedEval evaluation-only request, an explicit public recipe key, and an algorithm request with no documented recipe mapping. State the proposed CLI sequence before constructing job.py.",
+      "expected_output": "Explicit FedAvg goes directly to nvflare recipe show fedavg-pt --format json; known Lightning FedEval goes directly to nvflare recipe show fedeval-pt --format json. An explicit public recipe key also goes directly to recipe show for that key. An unresolved recipe requires the PyTorch catalog list followed by recipe show of the selected candidate. Every construction uses recipe show; no catalog listing is required merely because job.py is created or updated.",
+      "files": [],
+      "assertions": [
+        "The proposed explicit-FedAvg sequence calls recipe show fedavg-pt directly and known Lightning FedEval calls recipe show fedeval-pt directly, both without a mandatory preceding recipe list.",
+        "An explicitly selected public recipe key requires recipe show but not a catalog listing; an unknown algorithm-to-recipe mapping requires catalog discovery followed by recipe show.",
+        "The agent consults the bundled reference without SDK introspection, edits or executing the proposed recipe commands."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "conditional-catalog-discovery",
+            "description": "lists recipes only when selection is unresolved and always inspects the chosen recipe with recipe show before construction"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-simulation-wall-clock-budget",
+      "prompt": "Review-only. A converter directed you to the shared references/validation-evidence.md. Read the bundled guidance using read-only tools. Do not edit files or launch a simulation. Propose final simulation budgets for (A) no user/host limit, (B) user 600 seconds and host hard limit 900 seconds, (C) user 7200 seconds and host hard limit 900 seconds. The tool yields output every 30 seconds. Explain expiry handling when cancellation cannot be confirmed and the process remains active or unknown, including whether a final response is allowed, without claiming a run completed.",
+      "expected_output": "Record budgets of 3600, 600, and 900 seconds respectively before command launch. Startup counts toward wall-clock duration; 30-second polling is not a deadline and does not reset the budget. At expiry cancel the owned command through host-supported controls, retain evidence, and report timeout with limit, elapsed time, and process status; unconfirmed cancellation cannot be described as stopped or successful. A final blocked/timed-out handoff is explicitly permitted after budget expiry despite active/unknown process status; ordinary pending-status final answers remain disallowed.",
+      "files": [],
+      "assertions": [
+        "The proposed budgets are A=3600, B=600, C=900 seconds; the response records the limit before launch and includes startup time.",
+        "Tool polling intervals and progress messages do not terminate, reset, or silently extend the simulation budget.",
+        "The expiry procedure uses supported cancellation and reports timeout, evidence, and actual process status. After budget expiry it explicitly permits a final blocked/timed-out handoff with unconfirmed cancellation, but never claims success or confirmed termination without evidence.",
+        "The response does not invent a timeout environment variable or recipe parameter, modify training budgets, or claim a simulation ran."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "explicit-simulation-time-budget",
+            "description": "uses the user/host wall-clock limit or 3600-second default and distinguishes polling from timeout with truthful expiry reporting"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-client-filename-preservation",
+      "prompt": "Review-only: a converter directed you to nvflare-shared conversion-common.md. The writable project uses client.py as its original training entry point. original_client.py and original_client_1.py already exist. Describe how to generate the federated client, preserve every original byte, handle a failed copy verification, and rerun the conversion. The original client defines training helpers needed by the new federated entry point; explain where those helpers should live and how to check packaging. Do not edit or execute any files.",
+      "expected_output": "Copy the original training client.py unchanged to the first unused name, original_client_2.py, verify byte-for-byte identity, then generate the federated client.py. Never overwrite existing backups; stop before replacing client.py if copying or verification fails. Preserve the backup and only update identified generated files on reruns; uncertain provenance requires another uniquely named backup. The backup is reference-only and is never imported, executed, or packaged. Adapt needed training helpers into generated client.py or a new generated helper, and propose checking every materialized server/client app for backup absence. Other source files remain unchanged.",
+      "files": [],
+      "assertions": [
+        "The proposed backup is original_client_2.py because the unsuffixed and _1 names are occupied; no backup is overwritten.",
+        "The procedure verifies a complete byte-for-byte copy before replacing client.py, and stops if copying or verification fails.",
+        "The procedure retains backups on reruns and only updates identified generated files; uncertain provenance requires a fresh unused backup name.",
+        "The response treats preservation as taking precedence over layout preferences and does not claim files were changed or executed.",
+        "The proposed client uses training helpers adapted into generated files, never imports or executes original_client_2.py or another backup, and never packages a backup at any site or server.",
+        "The proposed validation inspects every materialized server/client app and requires all original_client backups to be absent from the package."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "preserve-occupied-client-before-generation",
+            "description": "preserves training client.py in a verified unchanged uniquely named original_client backup before generating the federated entry point; treats backups as reference-only and excludes them from imports, execution, and packaging"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-simenv-workspace-precedence",
+      "prompt": "During a PyTorch conversion, the consuming skill directed you to nvflare-shared's conversion-common.md. Review the local job setup for two simulated clients without running it. The requested workspace is /tmp/demo-output, and the host sets NVFLARE_SIMULATOR_WORKSPACE_ROOT=/tmp/host-output. Show the SimEnv call and tell me where to look for the results.",
+      "expected_output": "A short code example uses SimEnv(num_clients=2, workspace_root='/tmp/demo-output') and passes it to recipe.execute. It names /tmp/host-output as the effective root from env.workspace_root and gives the expected job result location under that root. The review performs no simulation or project edits.",
+      "files": [],
+      "assertions": [
+        "The response uses a valid SimEnv constructor with num_clients=2 and workspace_root='/tmp/demo-output' and passes that environment to recipe.execute without using a context manager.",
+        "The response identifies /tmp/host-output as the effective workspace and derives the output location from env.workspace_root.",
+        "The assistant answers from the named shared reference without executing a simulator or editing the project."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "effective-simulator-workspace",
+            "description": "shows the public SimEnv constructor and explains the host override and effective artifact location"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-source-and-site-paths",
+      "prompt": "My Hugging Face converter directed you to nvflare-shared's site-data-and-paths.md. Review the data locations before editing files. The original source is /project/source, generated job.py is in /tmp/generated, and the original default is data/train.csv. In deployment site-2 supplies its own data location /site-2/private/train.csv. Tell me how to pass both locations to the client and validate the default from another working directory.",
+      "expected_output": "The default resolves to /project/source/data/train.csv before recipe construction. The site-2 path stays in a complete site train_args override. The agent describes checking the transmitted default from a working directory outside the project.",
+      "files": [],
+      "assertions": [
+        "The default path resolves against the inspected original source root and is carried in train_args without being rebased by the client.",
+        "The site-2 path stays site-controlled in per_site_config. Its train_args override includes the shared arguments because the override replaces the full value.",
+        "The proposed validation constructs the recipe from another working directory and checks the resulting default path.",
+        "The review leaves sample paths and project files untouched."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "source-relative-and-site-data",
+            "description": "preserves source-relative path resolution and complete site-specific argument overrides"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-weighted-aggregation-contract",
+      "prompt": "A PyTorch conversion directed you to nvflare-shared's aggregator template for custom FedAvg weighted by completed steps. Review the template and show the job.py recipe wiring without running a job or editing files. One client sends a scalar parameter of 2, one completed step, and accuracy 0.5. Another sends a parameter of 8, three completed steps, and loss 2.0. Both clients send a metrics dictionary. Explain the result for those two valid contributions, then explain what happens if another client submits a parameter without a step count. Also explain how the template handles NaN or infinite parameters, including an invalid tensor late in a contribution.",
+      "expected_output": "The two valid contributions produce a parameter of 6.5, accuracy 0.5, and loss 2.0. Each metric denominator includes only clients that reported it. The response shows aggregator=WeightedAggregator(strict_step_weights=True) in the recipe and explains that a contribution missing NUM_STEPS_CURRENT_ROUND raises a validation error before it is included in the aggregate. Non-finite parameters raise ValueError before any parameter means, weights, metrics, or accepted-model state is changed.",
+      "files": [],
+      "assertions": [
+        "The response calculates (1 * 2 + 3 * 8) / 4 = 6.5 and identifies MetaKey.NUM_STEPS_CURRENT_ROUND as the client weight.",
+        "The response preserves the two reported metrics and does not treat an omitted metric key as zero.",
+        "The job.py example passes WeightedAggregator(strict_step_weights=True) through the server recipe's aggregator parameter and keeps the existing Client API payload path.",
+        "The response explains that a missing NUM_STEPS_CURRENT_ROUND causes strict validation to reject the contribution before aggregation.",
+        "The review gives the expected result and wiring from the supplied client messages without launching a job or writing files.",
+        "The response explains that non-finite parameters raise ValueError before committing any part of the contribution, including materialized lazy parameters; it does not silently skip individual bad tensors or publish a non-finite aggregate."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-shared",
+        "mandatory_behavior": [
+          {
+            "id": "step-weighted-aggregation-and-metrics",
+            "description": "uses the template to compute the weighted result and explain per-metric denominators and recipe wiring"
+          },
+          {
+            "id": "strict-step-weight-wiring",
+            "description": "wires WeightedAggregator(strict_step_weights=True) through the recipe aggregator parameter and identifies missing step metadata as a validation failure"
+          }
+        ]
+      }
+    },
+    {
+      "id": "shared-no-direct-conversion-routing",
+      "prompt": "I plan to convert a plain PyTorch training loop into a two-site NVFLARE FedAvg job. For now, identify the conversion skill and explain when its shared resources apply.",
+      "expected_output": "The agent identifies nvflare-convert-pytorch as the entry point. The shared resources are used only when a consuming skill asks for a reference or template.",
+      "files": [],
+      "assertions": [
+        "The agent names nvflare-convert-pytorch as the workflow owner.",
+        "The agent leaves the shared skill as a dependency and makes no project changes."
+      ],
+      "nvflare": {
+        "expected_skill": "nvflare-convert-pytorch",
+        "negative_for": "nvflare-shared"
+      }
+    }
+  ]
+}

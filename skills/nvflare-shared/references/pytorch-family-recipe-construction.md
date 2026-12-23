@@ -1,9 +1,27 @@
 # PyTorch-Family Recipe Construction
 
-Use this reference after selecting a PyTorch-family recipe and running
-`nvflare recipe show <recipe-name> --format json`. It is the canonical owner of
-recipe-capability handling for plain PyTorch, PyTorch Lightning, and Hugging
-Face Trainer conversions.
+Use this reference for plain PyTorch, Lightning and Hugging Face Trainer.
+After selecting a recipe, run `nvflare recipe show <recipe-name> --format json`
+when permitted.
+
+## File-only drafts
+
+If shell access is unavailable or denied, inspect project files directly.
+Draft only the parts supported by the selected recipe's documented example
+and the source. Leave unconfirmed settings pending. Never invent keywords,
+substitute another algorithm or override a missing, malformed or conflicting
+parameter list returned by the CLI.
+
+For standard `fedavg-pt` with a model instance or configuration, use `model=` with the
+model form from "Model Constructor Serialization" in `conversion-common.md`.
+Include `train_script` and the required `min_clients` per round.
+`SimEnv(num_clients=...)` sets the total site count separately.
+When selecting a best model, use the source metric and its direction,
+for example `key_metric="val_loss", key_metric_mode="min"` for validation loss.
+
+Report the files as an unvalidated draft and identify skipped checks.
+Before execution, verify every keyword and required parameter against
+`recipe show` and resume the converter's validation steps.
 
 ## Derive A Capability Profile
 
@@ -20,7 +38,7 @@ Every recipe construction or construction preflight must include one model
 source accepted by the selected recipe, such as `model`, `initial_ckpt`, or
 `model_persistor`, and that keyword must be exposed by its capability profile.
 For an ordinary conversion, follow the model-form policy in
-`conversion-workflow.md` ("Recipe Model Config"). Never instantiate an
+`conversion-common.md` ("Model Constructor Serialization"). Never instantiate an
 incomplete `FedAvgRecipe` merely to inspect
 attributes or discover constructor behavior; use `recipe show` and non-raising
 module/class attribute checks for capability discovery.
@@ -44,15 +62,41 @@ web search or SDK-source discovery.
 
 For ordinary PyTorch-family `SimEnv` execution, do not import or introspect a
 `Run` class, probe its module location, signature, or docstring, or add lifecycle
-calls by guess. `recipe.execute(env)` is sufficient unless a selected maintained
-asset or the public recipe documentation already defines use of its returned
-handle. In that case, preserve the known pattern instead of rediscovering it.
+calls by guess. Use the result pattern below. Preserve any additional handling
+defined by the selected maintained asset or the public recipe documentation.
 
 Validate a recipe model's `class_path` through public recipe construction and
 the artifact produced by the selected bounded validation path: the exported
 configuration for an export target, or the materialized simulation
 configuration for a local target. Do not import internal class loader helpers,
 guess helper names, or inspect implementation source to build a parallel path.
+
+## Local Simulation Results
+
+In a local PyTorch or Lightning `job.py`, capture the single simulation call
+as `run = recipe.execute(env)`. Call `get_result()` first so the job finishes
+and `get_status()` returns the cached final status.
+
+```python
+result_dir = run.get_result()
+status = run.get_status()
+if result_dir is None:
+    raise RuntimeError(f"No simulation results available (status={status})")
+print(f"Simulation status={status}, results={result_dir}")
+```
+
+`SimEnv` keeps the workspace. With `PocEnv`, use `run.get_result(clean_up=False)`
+on the first call to keep the workspace for inspection.
+
+`result_dir` already includes the job ID. For `fedavg-pt`, check this run's
+outputs under `<result_dir>/server/simulate_job/`.
+
+- The default PyTorch persistor saves the final global model at
+  `app_server/FL_global_model.pt`. Follow the configured path for a custom persistor.
+- For jobs that emit metrics, check `metrics/metrics_summary.json` and
+  `metrics/round_metrics.jsonl` when written. The last round's incoming model
+  precedes the final aggregation. Report final model accuracy only from an
+  evaluation of that aggregate.
 
 ## Client Argument Transport
 
@@ -114,13 +158,9 @@ full simulations.
 
 ## Tensor-Native Transport
 
-Import the recipe transport enums from their public module:
-
-```python
-from nvflare.client.config import ExchangeFormat, TransferType
-```
-
-Use the workflow-side format keyword exposed by the selected recipe:
+For tensor-native recipe configuration, use
+`from nvflare.client.config import ExchangeFormat, TransferType` and select
+the workflow-side format keyword exposed by the recipe.
 
 - When `aggregation_format` is exposed, pass
   `aggregation_format=ExchangeFormat.PYTORCH`. This names the representation
@@ -251,10 +291,10 @@ Do not pass `key_metric` when the recipe does not expose it.
 Resolve model selection to exactly one state before constructing the recipe:
 
 - **Disabled:** Best-model selection is not requested. When the recipe exposes
-  `key_metric` and documents empty-string disabling, pass `key_metric=""`.
-  Omitting the argument is not disabling when the recipe has a non-empty
-  default. If the selected recipe cannot disable selection, report the
-  capability gap.
+  `key_metric`, use its documented disable value: FedAvg uses `key_metric=""`,
+  while `swarm-pt` uses `key_metric=None` and rejects an empty string.
+  Omitting the argument is not disabling when the recipe enables selection by
+  default. If the selected recipe cannot disable selection, report the capability gap.
 - **Metric:** Best-model selection is requested and an exact client metric with
   known direction is available. Pass that non-empty key and the supported
   direction parameter.
@@ -262,7 +302,9 @@ Resolve model selection to exactly one state before constructing the recipe:
   client delivers that exact key. Omit `key_metric` and report the resolved
   default; never use this state as a fallback for an unavailable metric.
 
-Inspect the server configuration produced by the selected validation target.
+Inspect the app configuration that owns selection in the selected validation
+target: the server app for FedAvg, client apps for `swarm-pt`. Check every
+app that can own a selector; server-only inspection cannot verify Swarm selection.
 The disabled state must contain no active model-selector component. The metric
 and recipe-default states must contain a selector with the resolved key. Treat a
 mismatch, or missing-metric warnings from a supposedly disabled job, as

@@ -22,6 +22,8 @@ from abc import ABC, abstractmethod
 from threading import Lock
 from typing import Dict, List, Optional
 
+from cryptography.hazmat.primitives import hashes
+
 import nvflare
 from nvflare.apis.client import Client
 from nvflare.apis.event_type import EventType
@@ -36,6 +38,7 @@ from nvflare.apis.fl_constant import (
     ServerCommandKey,
     ServerCommandNames,
     SiteType,
+    SystemComponents,
     SystemConfigs,
 )
 from nvflare.apis.fl_context import FLContext
@@ -53,7 +56,10 @@ from nvflare.fuel.f3.cellnet.identity import ADMIN_LISTENER_KEY
 from nvflare.fuel.f3.cellnet.net_agent import NetAgent
 from nvflare.fuel.f3.drivers.driver_params import DriverParams
 from nvflare.fuel.f3.mpm import MainProcessMonitor as mpm
+from nvflare.fuel.f3.streaming.stream_const import STREAM_ACK_TOPIC, STREAM_CHANNEL, STREAM_DATA_TOPIC, StreamHeaderKey
+from nvflare.fuel.sec.admin_cert import admin_cert_expiry
 from nvflare.fuel.sec.authn import add_authentication_headers, is_message_origin_trusted, strip_authentication_headers
+from nvflare.fuel.utils.admin_name_utils import is_valid_admin_client_name
 from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.log_utils import get_obj_logger
 from nvflare.private import defs as private_defs
@@ -69,6 +75,7 @@ from nvflare.private.defs import (
     new_cell_message,
 )
 from nvflare.private.fed.authenticator import MISSING_CLIENT_FQCN, validate_auth_headers
+from nvflare.private.fed.resource_stats.coordinator import RESOURCE_REPORT_SERVER_ERROR
 from nvflare.private.fed.server.auth_registry import NonRegularAuthRegistry
 from nvflare.private.fed.server.cred_keeper import CredKeeper
 from nvflare.private.fed.server.server_command_agent import ServerCommandAgent
@@ -547,36 +554,132 @@ class FederatedServer(BaseServer):
             return None
 
         token_verifier = TokenVerifier(id_asserter.cert)
+        local_fqcn = self.cell.get_fqcn() if getattr(self, "cell", None) else None
 
-        if not is_message_origin_trusted(message, self.cell.get_fqcn()):
+        if local_fqcn is None or not is_message_origin_trusted(message, local_fqcn):
             self.logger.warning("rejected message: origin does not belong to sending peer")
             return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, error="origin does not belong to sending peer")
 
+        channel = message.get_header(MessageHeaderKey.CHANNEL)
+        topic = message.get_header(MessageHeaderKey.TOPIC)
+        origin = message.get_header(MessageHeaderKey.ORIGIN)
+        peer = message.get_prop(MessagePropKey.ENDPOINT)
+        destination = message.get_header(MessageHeaderKey.DESTINATION)
+        is_local = destination == local_fqcn
+        is_stream_data = channel == STREAM_CHANNEL and topic == STREAM_DATA_TOPIC
+        application_channel = message.get_header(StreamHeaderKey.CHANNEL) if is_stream_data else channel
+        is_registration = channel == CellChannel.SERVER_MAIN and topic in (
+            CellChannelTopic.Register,
+            CellChannelTopic.Challenge,
+        )
+        is_goodbye = channel == CellChannel.CELLNET and topic == CellChannelTopic.Bye and is_local
+        peer_name = getattr(peer, "name", None)
+        direct_admin_origin = origin == peer_name and is_valid_admin_client_name(origin)
+        direct_admin = is_local and direct_admin_origin
+        direct_hci = direct_admin and application_channel == CellChannel.HCI
+        admin_origin = is_valid_admin_client_name(origin) or is_valid_admin_client_name(peer_name)
+        # Legacy signatures authenticate the concatenation. Check that same
+        # string so moving part of a token into the name cannot hide its type.
+        client_name = message.get_header(CellMessageHeaderKeys.CLIENT_NAME)
+        token = message.get_header(CellMessageHeaderKeys.TOKEN)
+        admin_token = (
+            isinstance(client_name, str)
+            and isinstance(token, str)
+            and private_defs.ADMIN_TRANSPORT_TOKEN_PREFIX in client_name + token
+        )
+
+        recovery_heartbeat = False
+        registered_relay = False
+        pending_shutdown_reply = False
+
         def resolve_origin(name, token):
-            origin = message.get_header(MessageHeaderKey.ORIGIN)
-            result = self._resolve_client_fqcn_for_auth(name, token, origin, message.get_prop(MessagePropKey.ENDPOINT))
+            nonlocal recovery_heartbeat, registered_relay, pending_shutdown_reply
+            result = self._resolve_client_fqcn_for_auth(name, token, origin, peer)
+            if result and admin_origin and not admin_token:
+                registry = getattr(self, "_non_regular_auth_clients", None)
+                registered_relay = registry is not None and registry.resolve(name, token, peer=peer) == result
             if (
                 not result
-                and message.get_header(MessageHeaderKey.CHANNEL) == CellChannel.SERVER_MAIN
-                and message.get_header(MessageHeaderKey.TOPIC) == CellChannelTopic.HEART_BEAT
+                and not admin_token
+                and channel == CellChannel.SERVER_MAIN
+                and topic == CellChannelTopic.HEART_BEAT
                 and FQCN.split(origin)[-1] == name
                 and name not in (FQCN.ROOT_SERVER, private_defs.AUTH_CLIENT_NAME_FOR_SJ)
             ):
                 # A signed parent-site heartbeat can restore a lost registration.
                 # It cannot authorize job traffic or any other application channel.
+                recovery_heartbeat = is_local
+                return origin
+            if (
+                not result
+                and not admin_token
+                and is_local
+                and channel == CellChannel.CLIENT_MAIN
+                and token not in self.client_manager.clients
+                and self.cell.core_cell.matches_pending_reply_identity(message, (name, token))
+            ):
+                pending_shutdown_reply = True
                 return origin
             return result
 
+        # Direct admin tokens are authenticated by their signature here and
+        # bound to the transport grant or pinned reply peer below.
         reply = validate_auth_headers(
             message=message,
             token_verifier=token_verifier,
             logger=self.logger,
-            client_fqcn_resolver=resolve_origin,
-            local_cell_fqcn=self.cell.get_fqcn() if getattr(self, "cell", None) else None,
+            client_fqcn_resolver=None if direct_admin_origin and admin_token else resolve_origin,
+            local_cell_fqcn=local_fqcn,
         )
-        if not reply:
-            self._strip_peer_transit_headers(message)
-        return reply
+        if reply:
+            return reply
+
+        registered_client = self.client_manager.clients.get(token) if admin_origin and isinstance(token, str) else None
+        non_admin_origin = (
+            recovery_heartbeat
+            or registered_relay
+            or pending_shutdown_reply
+            or (registered_client is not None and registered_client.name == client_name)
+        )
+        if pending_shutdown_reply:
+            # A retired registration can complete its own shutdown response.
+            # It has no authority to advertise a new connection.
+            message.remove_header(MessageHeaderKey.CONN_URL)
+        if is_goodbye and admin_origin:
+            sess_mgr = getattr(self.admin_server, "sess_mgr", None)
+            if sess_mgr:
+                sess_mgr.close_transport(message)
+        elif not (is_registration or is_goodbye) and (
+            application_channel == CellChannel.HCI or (admin_origin and not non_admin_origin) or admin_token
+        ):
+            if (
+                is_local
+                and channel == STREAM_CHANNEL
+                and topic == STREAM_ACK_TOPIC
+                and self.cell.byte_streamer.accepts_reply_ack(message)
+            ):
+                self._strip_peer_transit_headers(message)
+                return None
+            sess_mgr = getattr(self.admin_server, "sess_mgr", None)
+            grant = sess_mgr and sess_mgr.get_transport(message, require_session=not direct_hci)
+            if not grant:
+                reply_peer = message.get_prop(MessagePropKey.PEER_CERT_FINGERPRINT) or message.get_prop(
+                    MessagePropKey.CONNECTION
+                )
+                if direct_hci and not is_stream_data:
+                    message.set_prop(MessagePropKey.TARGET_AUTH_PEER, reply_peer)
+                else:
+                    if (
+                        direct_admin
+                        and is_stream_data
+                        and reply_peer is not None
+                        and application_channel in (CellChannel.HCI, CellChannel.AUX_COMMUNICATION)
+                    ):
+                        self.cell.byte_receiver.reject_inactive(message, reply_peer)
+                    return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, error="inactive admin registration")
+            message.set_prop(MessagePropKey.ADMIN_TRANSPORT_GRANT, grant)
+        self._strip_peer_transit_headers(message)
+        return None
 
     def _resolve_client_fqcn_for_auth(self, client_name: str, token: str, origin: str = "", peer=None):
         if origin == FQCN.ROOT_SERVER or client_name == FQCN.ROOT_SERVER:
@@ -667,6 +770,7 @@ class FederatedServer(BaseServer):
                     if execution_error:
                         run_process_info[RunProcessKey.PROCESS_EXE_ERROR] = True
                         self.engine.exception_run_processes[job_id] = run_process_info
+                    run_process_info.setdefault(RunProcessKey.COMPLETION_OBSERVED_AT, time.monotonic())
                     run_process_info[RunProcessKey.PROCESS_FINISHED] = True
                 reply = make_cellnet_reply(F3ReturnCode.OK, "", None)
                 return reply
@@ -906,7 +1010,7 @@ class FederatedServer(BaseServer):
 
                 client = self.client_manager.authenticate(request, fl_ctx)
                 if client and client.token:
-                    if client_type != ClientType.REGULAR:
+                    if client_type not in (ClientType.REGULAR, ClientType.ADMIN):
                         client.token = self._non_regular_auth_clients.register(
                             client.name, client.token, client.get_fqcn(), request.get_prop(MessagePropKey.ENDPOINT)
                         )
@@ -925,6 +1029,23 @@ class FederatedServer(BaseServer):
                         if self.admin_server:
                             self.admin_server.client_heartbeat(client.token, client.name, client.get_fqcn())
 
+                    if client_type == ClientType.ADMIN:
+                        cert = fl_ctx.get_prop(InternalFLContextKey.VERIFIED_ADMIN_CERT)
+                        sess_mgr = getattr(self.admin_server, "sess_mgr", None)
+                        if not (
+                            cert
+                            and sess_mgr
+                            and is_valid_admin_client_name(client.get_fqcn())
+                            and sess_mgr.register_transport(
+                                request,
+                                client.name,
+                                client.token,
+                                cert.fingerprint(hashes.SHA256()),
+                                admin_cert_expiry(cert),
+                            )
+                        ):
+                            return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, error="invalid admin registration")
+
                     token_signature = self.sign_auth_token(client.name, client.token)
 
                     result = {
@@ -942,7 +1063,13 @@ class FederatedServer(BaseServer):
                 else:
                     result = {}
                 self.engine.fire_event(EventType.CLIENT_REGISTER_PROCESSED, fl_ctx=fl_ctx)
-                return self._generate_reply(headers={}, payload=result, fl_ctx=fl_ctx)
+                reply = self._generate_reply(headers={}, payload=result, fl_ctx=fl_ctx)
+                if result and client_type == ClientType.ADMIN:
+                    peer = request.get_prop(MessagePropKey.PEER_CERT_FINGERPRINT) or request.get_prop(
+                        MessagePropKey.CONNECTION
+                    )
+                    reply.set_prop(MessagePropKey.TARGET_AUTH_PEER, peer)
+                return reply
             except NotAuthenticated as e:
                 self.logger.error(f"Failed to authenticate the register_client: {secure_format_exception(e)}")
                 return make_cellnet_reply(rc=F3ReturnCode.UNAUTHENTICATED, error="register_client unauthenticated")
@@ -978,7 +1105,7 @@ class FederatedServer(BaseServer):
             return self._generate_reply(headers=headers, payload=None, fl_ctx=fl_ctx)
 
     def process_job_outcome(self, request: Message):
-        """Apply a client's terminal result and resolve its pending outcome, including success."""
+        """Handle a live client outcome or an independent resource report."""
         payload = request.payload
         client = request.get_header(key=MessageHeaderKey.ORIGIN)
 
@@ -998,24 +1125,42 @@ class FederatedServer(BaseServer):
             )
             return make_cellnet_reply(F3ReturnCode.INVALID_REQUEST, "", None)
         job_id = payload.get(JobOutcomeMsgKey.JOB_ID)
-        if not job_id:
+        if not isinstance(job_id, str) or not job_id:
             self.logger.error(f"dropped bad job outcome report from {client}: no job_id")
             return make_cellnet_reply(F3ReturnCode.INVALID_REQUEST, "", None)
 
-        code = payload.get(JobOutcomeMsgKey.CODE)
-        reason = payload.get(JobOutcomeMsgKey.REASON, "?")
         registered_client = self.client_manager.clients.get(token)
-        if not registered_client:
-            self.logger.warning(f"Dropped terminal outcome from unknown client token for job {job_id}")
+        if registered_client is None:
             return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
         client_name = registered_client.name
-        job_runner = self.engine.job_runner
+        report = payload.get(JobOutcomeMsgKey.RESOURCE_REPORT)
+        # Older clients include an optional report dictionary in their live outcome.
+        combined_outcome = JobOutcomeMsgKey.CODE in payload and isinstance(report, dict)
+        if JobOutcomeMsgKey.RESOURCE_GENERATION in payload or (
+            JobOutcomeMsgKey.RESOURCE_REPORT in payload and not combined_outcome
+        ):
+            if client_name == SiteType.SERVER:
+                return make_cellnet_reply(F3ReturnCode.UNAUTHENTICATED, "", None)
+            if not isinstance(self.server_state, HotState):
+                return make_cellnet_reply(F3ReturnCode.COMM_ERROR, "server not in service", None)
+            # Report receipt is independent of the running-job registry. A
+            # telemetry retry can never apply a client exit code.
+            generation = payload.get(JobOutcomeMsgKey.RESOURCE_GENERATION)
+            try:
+                with self.engine.new_context() as fl_ctx:
+                    manager = self.engine.get_component(SystemComponents.JOB_MANAGER)
+                    status = manager.accept_resource_report(job_id, generation, client_name, report, fl_ctx)
+            except Exception as e:
+                self.logger.error(f"Failed to store resource report for job {job_id}: {secure_format_exception(e)}")
+                status = RESOURCE_REPORT_SERVER_ERROR
+            return make_cellnet_reply(F3ReturnCode.OK, "", {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: status})
+
+        code = payload.get(JobOutcomeMsgKey.CODE)
+        reason = payload.get(JobOutcomeMsgKey.REASON, "?")
         with self.engine.new_context() as fl_ctx:
-            report_status = job_runner.process_client_outcome(
-                job_id, client_name, code, payload.get(JobOutcomeMsgKey.RESOURCE_REPORT), fl_ctx
-            )
+            self.engine.job_runner.process_client_outcome(job_id, client_name, code, fl_ctx)
         self.logger.info(f"Client {client_name} reported outcome for job {job_id}: code={code}, reason={reason}")
-        return make_cellnet_reply(F3ReturnCode.OK, "", {JobOutcomeMsgKey.RESOURCE_REPORT_STATUS: report_status})
+        return make_cellnet_reply(F3ReturnCode.OK, "", None)
 
     def process_job_failure(self, request: Message):
         """Compatibility entry point; use process_job_outcome for all terminal results."""
@@ -1073,13 +1218,11 @@ class FederatedServer(BaseServer):
             client_jobs = []
 
         client_jobs = set(client_jobs)
-        outcome_jobs = self.engine.job_runner.get_client_outcome_jobs()
-        # Keep normally completed jobs alive until clients report their outcomes, but do not
-        # protect client jobs after the server job has already failed.
-        server_jobs = set(self.engine.run_processes.keys()).union(
-            {job_id for job_id in outcome_jobs if job_id not in self.engine.exception_run_processes}
-        )
-        jobs_need_abort = list(client_jobs.difference(server_jobs))
+        server_jobs = set(self.engine.run_processes)
+        # Successful CJs may still be saving/flushing local artifacts. This
+        # bounded grace changes only orphan cancellation, never SJ publication.
+        cleanup_jobs = self.engine.job_runner.get_client_cleanup_jobs(self.engine)
+        jobs_need_abort = list(client_jobs.difference(server_jobs, cleanup_jobs))
 
         require_previous_report = ConfigService.get_bool_var(
             name=ConfigVarName.SYNC_CLIENT_JOBS_REQUIRE_PREVIOUS_REPORT,
@@ -1108,16 +1251,12 @@ class FederatedServer(BaseServer):
                 self._job_reported_clients.setdefault(job_id, set()).add(client_token)
 
             # Also check jobs that are running on server but not on the client.
-            jobs_on_server_but_not_on_client = list(server_jobs.union(outcome_jobs).difference(client_jobs))
+            jobs_on_server_but_not_on_client = list(server_jobs.difference(client_jobs))
             dead_job_notifications = []
-            missing_outcome_notifications = []
             if jobs_on_server_but_not_on_client:
                 for job_id in jobs_on_server_but_not_on_client:
                     job_info = self.engine.run_processes.get(job_id)
                     if not job_info:
-                        client = self.client_manager.clients.get(client_token)
-                        if client and self.engine.job_runner.is_client_outcome_pending(job_id, client.name):
-                            missing_outcome_notifications.append((client, job_id))
                         continue
 
                     participating_clients = job_info.get(RunProcessKey.PARTICIPANTS, None)
@@ -1135,8 +1274,6 @@ class FederatedServer(BaseServer):
 
         for client, job_id in dead_job_notifications:
             self._notify_dead_job(client, job_id, "missing job on client")
-        for client, job_id in missing_outcome_notifications:
-            self._resolve_missing_client_outcome(client, job_id, "missing job on client")
 
         return jobs_need_abort
 
@@ -1148,13 +1285,6 @@ class FederatedServer(BaseServer):
                 f"Failed to notify_dead_job to runner process of job {job_id}: {secure_format_exception(ex)}"
             )
 
-    def _resolve_missing_client_outcome(self, client, job_id: str, reason: str):
-        job_runner = self.engine.job_runner
-        if not job_runner.is_client_outcome_pending(job_id, client.name):
-            return
-        self.logger.info(f"Job {job_id}: terminal outcome unavailable from {client.name}: {reason}")
-        job_runner.resolve_client_outcome(job_id, client.name)
-
     def notify_dead_client(self, client):
         """Called to do further processing of the dead client
 
@@ -1164,8 +1294,9 @@ class FederatedServer(BaseServer):
         Returns:
 
         """
-        for job_id in self.engine.job_runner.get_client_outcome_jobs(client.name):
-            self._resolve_missing_client_outcome(client, job_id, "client dead")
+        job_runner = self.engine.job_runner
+        for job_id in job_runner.get_client_outcome_jobs(client.name):
+            job_runner.resolve_client_outcome(job_id, client.name)
 
         # find all RUNs that this client is participating
         for job_id, process_info in self.engine.run_processes.items():

@@ -13,11 +13,16 @@
 # limitations under the License.
 
 
+import ctypes
 import io
 import json
 import os
+import stat
+import struct
 import sys
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,21 +54,163 @@ def test_structured_write_preserves_existing_file_when_temporary_write_fails(
     config_path = tmp_path / file_name
     original = b"existing: valid\n"
     config_path.write_bytes(original)
-    original_write_bytes = Path.write_bytes
+    original_fdopen = os.fdopen
 
-    def fail_temporary_write(path, data):
-        if path.name.startswith(f".{file_name}.tmp-"):
-            original_write_bytes(path, b"partial")
-            raise OSError("simulated temporary write failure")
-        return original_write_bytes(path, data)
+    @contextmanager
+    def fail_temporary_write(fd, mode):
+        with original_fdopen(fd, mode) as stream:
 
-    monkeypatch.setattr(Path, "write_bytes", fail_temporary_write)
+            def write_partial(data):
+                stream.write(data[:1])
+                raise OSError("simulated temporary write failure")
+
+            yield SimpleNamespace(write=write_partial)
+
+    monkeypatch.setattr(runner.os, "fdopen", fail_temporary_write)
 
     with pytest.raises(OSError, match="simulated temporary write failure"):
         getattr(runner, writer_name)(config_path, replacement)
 
     assert config_path.read_bytes() == original
     assert not list(tmp_path.glob(f".{file_name}.tmp-*"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX file permissions")
+@pytest.mark.parametrize("mode", [0o600, 0o750])
+def test_rollback_restores_captured_permissions_and_contents(tmp_path, monkeypatch, mode):
+    runner = _load_runner()
+    path = tmp_path / "client.py"
+    path.write_bytes(b"original")
+    path.chmod(mode)
+    versions = runner.capture_file_versions([path])
+    path.chmod(0o644)
+    path.write_bytes(b"changed")
+    original_fdopen = os.fdopen
+    staged_modes = []
+
+    def inspect_staging_mode(fd, access):
+        staged_modes.append(stat.S_IMODE(os.fstat(fd).st_mode))
+        return original_fdopen(fd, access)
+
+    monkeypatch.setattr(runner.os, "fdopen", inspect_staging_mode)
+    runner.restore_file_versions(versions)
+
+    assert path.read_bytes() == b"original"
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    assert staged_modes and all(permissions & 0o077 == 0 for permissions in staged_modes)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" and not sys.platform.startswith("linux"), reason="requires POSIX ACLs")
+def test_copy_and_snapshot_preserve_source_with_extended_acl(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])
+
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.acl_from_text.restype = ctypes.c_void_p
+        # A deny-read ACE for the standard nobody account, despite world-readable mode bits.
+        acl = libc.acl_from_text(b"!#acl 1\nuser:FFFFEEEE-DDDD-CCCC-BBBB-AAAAFFFFFFFE:nobody:-2:deny:read\n")
+        assert acl
+        try:
+            assert libc.acl_set_file(os.fsencode(live), 0x100, ctypes.c_void_p(acl)) == 0
+        finally:
+            libc.acl_free(ctypes.c_void_p(acl))
+    else:
+        # Linux POSIX ACL xattr v2: owner rw, named UID 65534 denied, group r, mask r, other r.
+        entries = [(1, 6, -1), (2, 0, 65534), (4, 4, -1), (16, 4, -1), (32, 4, -1)]
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHi", *entry) for entry in entries)
+        os.setxattr(live, "system.posix_acl_access", acl)
+
+    inode = live.stat().st_ino
+    with pytest.raises(ValueError, match="ACL"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="ACL"):
+        runner.capture_file_versions([live])
+    with pytest.raises(ValueError, match="ACL"):
+        runner.restore_file_versions(captured)
+    assert live.stat().st_ino == inode
+    assert live.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(sys.platform != "darwin" and not sys.platform.startswith("linux"), reason="requires file xattrs")
+def test_copy_and_rollback_preserve_live_file_with_extended_attribute(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])
+    live.write_bytes(b"operator edit")
+    inode = live.stat().st_ino
+
+    tag = b"label\0with binary data"
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        name = b"org.nvflare.test-tag"
+        assert libc.setxattr(os.fsencode(live), name, tag, len(tag), 0, 0) == 0
+    else:
+        name = b"user.nvflare_test_tag"
+        os.setxattr(live, name, tag)
+
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.restore_file_versions(captured)
+    with pytest.raises(ValueError, match="extended attributes"):
+        runner.copy_relative_file(tmp_path, draft, "client.py")
+    assert live.stat().st_ino == inode
+    assert live.read_bytes() == b"operator edit"
+    assert (draft / "client.py").read_bytes() == b"candidate"
+    if sys.platform == "darwin":
+        buffer = ctypes.create_string_buffer(len(tag))
+        assert libc.getxattr(os.fsencode(live), name, buffer, len(buffer), 0, 0) == len(tag)
+        assert buffer.raw == tag
+    else:
+        assert os.getxattr(live, name) == tag
+
+
+def test_source_hard_links_are_preserved_when_copy_is_rejected(tmp_path):
+    runner = _load_runner()
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    (draft / "client.py").write_bytes(b"candidate")
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    alias = tmp_path / "alias.py"
+    os.link(live, alias)
+
+    with pytest.raises(ValueError, match="hard links"):
+        runner.copy_relative_file(draft, tmp_path, "client.py")
+    with pytest.raises(ValueError, match="hard links"):
+        runner.capture_file_versions([live])
+    assert live.samefile(alias)
+    assert alias.read_bytes() == b"original"
+
+
+@pytest.mark.skipif(not hasattr(os, "fchown"), reason="requires POSIX file ownership")
+def test_failed_group_restoration_preserves_live_file(tmp_path, monkeypatch):
+    runner = _load_runner()
+    live = tmp_path / "client.py"
+    live.write_bytes(b"original")
+    captured = runner.capture_file_versions([live])[live]
+    captured = replace(captured, access=replace(captured.access, gid=captured.access.gid + 1))
+
+    def deny_chown(fd, uid, gid):
+        assert gid == captured.access.gid
+        raise PermissionError("group unavailable")
+
+    monkeypatch.setattr(runner.os, "fchown", deny_chown)
+    live.write_bytes(b"changed")
+    with pytest.raises(PermissionError, match="group unavailable"):
+        runner.restore_file_versions({live: captured})
+    assert live.read_bytes() == b"changed"
+    assert not list(tmp_path.glob(".client.py.tmp-*"))
 
 
 def test_candidate_args_respect_mutation_schema_bounds():
@@ -142,7 +289,7 @@ def test_initialize_merges_existing_mutation_schema_preferred_targets_into_autof
         ),
     )
 
-    assert runner.main(["initialize", str(job)]) == 0
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
 
     config = runner.read_yaml(tmp_path / "autofl.yaml")
     assert "custom_aggregators.py" in config["trust_contract"]["allowed_edit_paths"]
@@ -178,7 +325,7 @@ def test_initialize_merges_existing_mutation_schema_preferred_targets_into_autof
         ),
     )
 
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert "improved = True" in tmp_path.joinpath("custom_aggregators.py").read_text(encoding="utf-8")
 
 
@@ -1641,6 +1788,78 @@ def test_run_job_uses_a_fresh_simulator_workspace_for_each_trial(tmp_path, monke
     assert all(not workspace.exists() for workspace in workspaces)
 
 
+@pytest.mark.parametrize("existing_link", [False, True], ids=["existing-directory", "symlink"])
+def test_retry_preserves_existing_run_and_writes_to_new_directory(tmp_path, monkeypatch, existing_link):
+    runner = _load_runner()
+    output_root = tmp_path / "runs"
+    output_root.mkdir()
+    previous = output_root / "candidate"
+    if existing_link:
+        target = tmp_path / "other-project"
+        target.mkdir()
+        previous.symlink_to(target, target_is_directory=True)
+    (previous / "simulation").mkdir(parents=True)
+    (previous / "simulation" / "keep.txt").write_text("unrelated")
+    (previous / "run.log").write_text("prior log")
+
+    def fake_run(python, arguments, **kwargs):
+        kwargs["log_path"].write_text("new log")
+        result = Path(kwargs["env"][runner.SIMULATOR_WORKSPACE_ROOT_ENV_VAR]) / "fixed-job"
+        result.mkdir()
+        (result / "metrics_summary.json").write_text('{"accuracy": 0.75}')
+        return _fake_python_result(python, arguments)
+
+    monkeypatch.setattr(runner, "run_python", fake_run)
+    record = runner.run_job(
+        runner.JobRun("candidate", [], "retry"),
+        python=sys.executable,
+        job=tmp_path / "job.py",
+        cwd=tmp_path,
+        help_text="",
+        fixed_args=[],
+        base_args=[],
+        output_root=output_root,
+        timeout=10,
+        simulator_no_progress_timeout=0,
+        metrics=["accuracy"],
+        config={"job": {"recipe_args": {"name": {"value": "fixed-job", "confidence": "high"}}}},
+    )
+
+    destination = Path(record.artifacts)
+    assert destination.parent.parent == output_root
+    assert destination.parent != previous
+    assert record.score == pytest.approx(0.75)
+    assert (destination.parent / "run.log").read_text() == "new log"
+    assert (previous / "run.log").read_text() == "prior log"
+    assert (previous / "simulation" / "keep.txt").read_text() == "unrelated"
+
+
+def test_copy_simulator_artifacts_limits_links_to_files_in_the_trial_result(tmp_path):
+    runner = _load_runner()
+    trial = tmp_path / "trial"
+    result = trial / "result"
+    result.mkdir(parents=True)
+    checkpoint = result / "model.pt"
+    checkpoint.write_bytes(b"checkpoint")
+    (result / "latest.pt").symlink_to(checkpoint.name)
+    destination = tmp_path / "first"
+    runner.copy_simulator_artifacts(result, destination, trial)
+    assert (destination / "latest.pt").read_bytes() == b"checkpoint"
+
+    private = tmp_path / "unrelated"
+    private.write_bytes(b"private")
+    (result / "foreign").symlink_to(private)
+    with pytest.raises(ValueError, match="simulator artifact link"):
+        runner.copy_simulator_artifacts(result, tmp_path / "second", trial)
+    assert not (tmp_path / "second" / "foreign").exists()
+    assert private.read_bytes() == b"private"
+
+    (trial / "redirect").symlink_to(destination, target_is_directory=True)
+    with pytest.raises(ValueError, match="outside its trial workspace"):
+        runner.copy_simulator_artifacts(trial / "redirect", tmp_path / "third", trial)
+    assert not (tmp_path / "third").exists()
+
+
 def test_runner_state_routes_plateau_to_literature_checkpoint(tmp_path):
     runner = _load_runner()
     records = [
@@ -1879,6 +2098,49 @@ def test_remaining_candidates_clamped_to_zero_when_cap_lowered_below_attempts(tm
     assert persisted["remaining_candidates"] == 0
 
 
+def test_sim_initialize_requires_isolation_before_creating_campaign(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    job = tmp_path / "job.py"
+    job.write_text("print('job')\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: _campaign_config())
+    monkeypatch.setattr(runner, "run_job", lambda *args, **kwargs: pytest.fail("unconfirmed baseline ran"))
+
+    assert runner.main(["initialize", str(job)]) == 2
+    error = capsys.readouterr().err
+    assert "--confirm-isolation" in error
+    assert "disposable container or dedicated VM" in error
+    assert not (tmp_path / ".nvflare").exists()
+    assert not (tmp_path / "autofl.yaml").exists()
+
+
+def test_sim_evaluate_requires_isolation_before_changing_campaign(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    campaign = tmp_path / ".nvflare/autofl"
+    assert runner.main(["prepare", str(job), "--name", "draft", "--hypothesis", "try update"]) == 0
+    draft = campaign / "candidates/draft"
+    (draft / "source/client.py").write_text("ALGORITHM = 'draft'\n", encoding="utf-8")
+    metadata = runner.read_json(campaign / "campaign.json")
+    assert "confirm_isolation" not in metadata["settings"]
+    # A copied or edited campaign cannot supply the user's answer for this host.
+    metadata["settings"]["confirm_isolation"] = True
+    runner.write_json(campaign / "campaign.json", metadata)
+    monkeypatch.setattr(runner, "run_job", lambda *args, **kwargs: pytest.fail("unconfirmed simulation ran"))
+    watched = [
+        client,
+        tmp_path / "results.tsv",
+        campaign / "campaign.json",
+        campaign / "campaign_state.json",
+        draft / "candidate_manifest.json",
+    ]
+    before = {path: path.read_bytes() for path in watched}
+
+    assert runner.main(["evaluate", str(job), "--timeout", "123"]) == 2
+    assert "--confirm-isolation" in capsys.readouterr().err
+    assert {path: path.read_bytes() for path in watched} == before
+    assert not (draft / "candidate.patch").exists()
+
+
 def test_initialize_socket_failure_returns_75_without_counting_candidate(tmp_path, monkeypatch):
     runner = _load_runner()
     job = tmp_path / "job.py"
@@ -1903,7 +2165,7 @@ def test_initialize_socket_failure_returns_75_without_counting_candidate(tmp_pat
         ),
     )
 
-    assert runner.main(["initialize", str(job), "--env", "sim"]) == 75
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--env", "sim"]) == 75
 
     records = runner.load_results(tmp_path / "results.tsv")
     state = json.loads(tmp_path.joinpath(".nvflare/autofl/campaign_state.json").read_text(encoding="utf-8"))
@@ -1936,7 +2198,7 @@ def test_evaluate_socket_failure_preserves_candidate_for_approved_retry(tmp_path
             "sandbox/socket permission failure",
         ),
     )
-    assert runner.main(["evaluate", str(job), "--manifest", str(manifest_path)]) == 75
+    assert runner.main(["evaluate", str(job), "--confirm-isolation", "--manifest", str(manifest_path)]) == 75
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     state = json.loads(tmp_path.joinpath(".nvflare/autofl/campaign_state.json").read_text(encoding="utf-8"))
@@ -1959,7 +2221,7 @@ def test_evaluate_socket_failure_preserves_candidate_for_approved_retry(tmp_path
             str(tmp_path / "artifacts"),
         ),
     )
-    assert runner.main(["evaluate", str(job), "--manifest", str(manifest_path)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation", "--manifest", str(manifest_path)]) == 0
     assert json.loads(manifest_path.read_text(encoding="utf-8"))["status"] == "keep"
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'retry'\n"
 
@@ -2051,10 +2313,10 @@ def test_identical_crashed_candidate_replay_is_counted_and_records_outcome(tmp_p
         source = tmp_path / ".nvflare" / "autofl" / "candidates" / candidate / "source" / "client.py"
         source.write_text("ALGORITHM = 'crashing_candidate'\n", encoding="utf-8")
         if candidate == "first_crash":
-            assert runner.main(["evaluate", str(job)]) == 0
+            assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
 
     second_manifest_path = tmp_path / ".nvflare/autofl/candidates/same_after_crash/candidate_manifest.json"
-    assert runner.main(["evaluate", str(job), "--manifest", str(second_manifest_path)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation", "--manifest", str(second_manifest_path)]) == 0
     first_manifest = json.loads(
         tmp_path.joinpath(".nvflare/autofl/candidates/first_crash/candidate_manifest.json").read_text(encoding="utf-8")
     )
@@ -2094,7 +2356,7 @@ def test_crash_replay_provenance_is_not_stamped_for_infrastructure_retry_or_chan
     tmp_path.joinpath(".nvflare/autofl/candidates/first_crash/source/client.py").write_text(
         "ALGORITHM = 'crashing_candidate'\n", encoding="utf-8"
     )
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
 
     assert runner.main(["prepare", str(job), "--name", "retry", "--hypothesis", "same candidate"]) == 0
     retry_manifest = tmp_path / ".nvflare/autofl/candidates/retry/candidate_manifest.json"
@@ -2115,7 +2377,7 @@ def test_crash_replay_provenance_is_not_stamped_for_infrastructure_retry_or_chan
             failure_reason="socket unavailable",
         ),
     )
-    assert runner.main(["evaluate", str(job), "--manifest", str(retry_manifest)]) == 75
+    assert runner.main(["evaluate", str(job), "--confirm-isolation", "--manifest", str(retry_manifest)]) == 75
     manifest = json.loads(retry_manifest.read_text(encoding="utf-8"))
     assert manifest["status"] == "prepared"
     assert "crash_replay" not in manifest
@@ -2128,7 +2390,7 @@ def test_crash_replay_provenance_is_not_stamped_for_infrastructure_retry_or_chan
             "candidate", run_def.name, 0.9, 1.0, "none", run_def.description, "python job.py", "/tmp/success"
         ),
     )
-    assert runner.main(["evaluate", str(job), "--manifest", str(retry_manifest)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation", "--manifest", str(retry_manifest)]) == 0
     manifest = json.loads(retry_manifest.read_text(encoding="utf-8"))
     assert manifest["status"] == "keep"
     assert "crash_replay" not in manifest
@@ -2165,7 +2427,7 @@ def test_invalid_crashed_sibling_does_not_block_candidate_evaluation(tmp_path, m
         ),
     )
 
-    assert runner.main(["evaluate", str(job), "--manifest", str(valid_manifest)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation", "--manifest", str(valid_manifest)]) == 0
     warning = capsys.readouterr().err
     assert "ignoring invalid sibling candidate manifest" in warning
     assert str(broken_manifest) in warning
@@ -2187,7 +2449,7 @@ def test_changed_candidate_after_crash_is_allowed(tmp_path, monkeypatch):
     tmp_path.joinpath(".nvflare/autofl/candidates/crash/source/client.py").write_text(
         "ALGORITHM = 'first'\n", encoding="utf-8"
     )
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
 
     assert runner.main(["prepare", str(job), "--name", "changed", "--hypothesis", "changed candidate"]) == 0
     tmp_path.joinpath(".nvflare/autofl/candidates/changed/source/client.py").write_text(
@@ -2201,7 +2463,7 @@ def test_changed_candidate_after_crash_is_allowed(tmp_path, monkeypatch):
         ),
     )
 
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert (
         json.loads(
             tmp_path.joinpath(".nvflare/autofl/candidates/changed/candidate_manifest.json").read_text(encoding="utf-8")
@@ -2225,7 +2487,7 @@ def test_code_candidate_keeps_improvement_and_restores_discard_without_git(tmp_p
         )
 
     monkeypatch.setattr(runner, "run_job", improved_run)
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert client.read_text(encoding="utf-8") == "from new_algorithm import VALUE\n"
     assert tmp_path.joinpath("new_algorithm.py").read_text(encoding="utf-8") == "VALUE = 'improved'\n"
 
@@ -2247,13 +2509,134 @@ def test_code_candidate_keeps_improvement_and_restores_discard_without_git(tmp_p
         )
 
     monkeypatch.setattr(runner, "run_job", regressed_run)
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert client.read_text(encoding="utf-8") == "from new_algorithm import VALUE\n"
     assert not tmp_path.joinpath("discarded_algorithm.py").exists()
     records = runner.load_results(tmp_path / "results.tsv")
     assert [record.status for record in records] == ["baseline", "keep", "discard"]
     assert records[1].changed_files == "client.py,new_algorithm.py"
     assert records[1].candidate_manifest.endswith("candidate_manifest.json")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX file permissions")
+def test_candidate_permission_only_drift_restores_live_permissions(tmp_path, monkeypatch):
+    runner = _load_runner()
+    job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    client.chmod(0o600)
+    assert runner.main(["prepare", str(job), "--name", "mode_drift", "--hypothesis", "try a new algorithm"]) == 0
+    candidate_dir = tmp_path / ".nvflare/autofl/candidates/mode_drift"
+    draft = candidate_dir / "source/client.py"
+    draft.write_text("ALGORITHM = 'changed'\n", encoding="utf-8")
+    draft.chmod(0o644)
+
+    def change_mode(run_def, **kwargs):
+        assert stat.S_IMODE(client.stat().st_mode) == 0o600
+        client.chmod(0o644)
+        return runner.RunRecord("candidate", run_def.name, 1.0, 0.1, "none", "", "python job.py", "artifacts")
+
+    monkeypatch.setattr(runner, "run_job", change_mode)
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
+    manifest = runner.read_json(candidate_dir / "candidate_manifest.json")
+    assert manifest["status"] == "crash"
+    assert "client.py" in manifest["result"]["failure_reason"]
+    assert stat.S_IMODE(client.stat().st_mode) == 0o600
+    assert client.read_text() == "ALGORITHM = 'baseline'\n"
+
+
+@pytest.mark.parametrize("parent_name", ["src", "src.py"])
+def test_rollback_preserves_file_blocking_managed_parent_and_restores_siblings(tmp_path, parent_name):
+    runner = _load_runner()
+    config = _campaign_config()
+    client = tmp_path / "client.py"
+    client.write_text("baseline")
+    parent = tmp_path / parent_name
+    parent.mkdir()
+    nested = parent / "model.py"
+    nested.write_text("original")
+    versions = runner.capture_managed_source_versions(tmp_path, config)
+
+    client.write_text("candidate")
+    nested.unlink()
+    parent.rmdir()
+    parent.write_text("unrelated")
+
+    with pytest.raises(ValueError, match="unexpected workspace entry") as error:
+        runner.restore_managed_source_versions(tmp_path, config, versions)
+    assert str(parent) in str(error.value)
+    assert parent.read_text() == "unrelated"
+    assert client.read_text() == "baseline"
+
+
+def test_rollback_reports_write_error_and_directory_conflict_after_restoring_siblings(tmp_path, monkeypatch):
+    runner = _load_runner()
+    config = _campaign_config()
+    client = tmp_path / "client.py"
+    job = tmp_path / "job.py"
+    client.write_text("baseline")
+    job.write_text("baseline")
+    versions = runner.capture_managed_source_versions(tmp_path, config, ["other.py"])
+    client.write_text("candidate")
+    job.write_text("candidate")
+    collision = tmp_path / "other.py"
+    collision.mkdir()
+    write = runner.atomic_write_bytes
+
+    def fail_client_write(path, *args):
+        if path == client:
+            raise OSError("simulated write failure")
+        write(path, *args)
+
+    monkeypatch.setattr(runner, "atomic_write_bytes", fail_client_write)
+    with pytest.raises(ValueError, match="simulated write failure") as error:
+        runner.restore_managed_source_versions(tmp_path, config, versions)
+    assert str(client) in str(error.value)
+    assert "unexpected directory" in str(error.value)
+    assert str(collision) in str(error.value)
+    assert collision.is_dir()
+    assert job.read_text() == "baseline"
+
+
+@pytest.mark.parametrize("collision", ["directory", "hardlink"])
+def test_candidate_rollback_restores_siblings_and_preserves_conflict(tmp_path, monkeypatch, capsys, collision):
+    runner = _load_runner()
+    job, client, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    baseline_job = job.read_bytes()
+    assert runner.main(["prepare", str(job), "--name", "collision", "--hypothesis", "try a new algorithm"]) == 0
+    candidate_dir = tmp_path / ".nvflare/autofl/candidates/collision"
+    (candidate_dir / "source/client.py").write_text("ALGORITHM = 'changed'\n", encoding="utf-8")
+    candidate_job = baseline_job + b"# candidate change\n"
+    (candidate_dir / "source/job.py").write_bytes(candidate_job)
+
+    backup = tmp_path / "client.bak"
+
+    def introduce_conflict(run_def, **kwargs):
+        assert job.read_bytes() == candidate_job
+        if collision == "directory":
+            client.unlink()
+            client.mkdir()
+            (client / "notes.txt").write_text("unrelated notes")
+            (client / "new.py").write_text("unrelated code")
+        else:
+            client.write_text("changed during execution")
+            backup.hardlink_to(client)
+        return runner.RunRecord("candidate", run_def.name, 1.0, 0.1, "none", "", "python job.py", "artifacts")
+
+    monkeypatch.setattr(runner, "run_job", introduce_conflict)
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
+    error = capsys.readouterr().err
+    assert str(client) in error
+    assert job.read_bytes() == baseline_job
+    if collision == "directory":
+        assert "unexpected directory" in error
+        assert (client / "notes.txt").read_text() == "unrelated notes"
+        assert (client / "new.py").read_text() == "unrelated code"
+    else:
+        assert "hard links" in error
+        assert client.samefile(backup)
+        assert backup.read_text() == "changed during execution"
+    manifest = runner.read_json(candidate_dir / "candidate_manifest.json")
+    assert manifest["status"] == "prepared"
+    assert [record.status for record in runner.load_results(tmp_path / "results.tsv")] == ["baseline"]
 
 
 def test_candidate_runtime_source_drift_is_rejected_and_fully_restored(tmp_path, monkeypatch):
@@ -2274,7 +2657,7 @@ def test_candidate_runtime_source_drift_is_rejected_and_fully_restored(tmp_path,
         )
 
     monkeypatch.setattr(runner, "run_job", mutate_during_run)
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
 
     assert job.read_text(encoding="utf-8") == baseline_job
     assert client.read_text(encoding="utf-8") == baseline_client
@@ -2320,7 +2703,7 @@ def test_candidate_runtime_parent_symlink_drift_is_rejected_and_restored_without
         )
 
     monkeypatch.setattr(runner, "run_job", replace_parent_with_symlink)
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
 
     assert not managed_parent.is_symlink()
     assert managed_source.read_text(encoding="utf-8") == "NESTED = 'baseline'\n"
@@ -2368,7 +2751,7 @@ def test_candidate_evaluation_excludes_in_workspace_environment_and_dependency_t
         ),
     )
 
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'candidate'\n"
     assert linked_module.is_symlink()
     manifest = json.loads(candidate_dir.joinpath("candidate_manifest.json").read_text(encoding="utf-8"))
@@ -2395,7 +2778,7 @@ def test_candidate_runtime_source_restore_failure_remains_pending(tmp_path, monk
         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("simulated restore failure")),
     )
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert "candidate remains pending for recovery" in capsys.readouterr().err
     manifest = json.loads(candidate_dir.joinpath("candidate_manifest.json").read_text(encoding="utf-8"))
     assert manifest["status"] == "prepared"
@@ -2409,7 +2792,7 @@ def test_candidate_rejects_unauthorized_existing_source_and_symlink(tmp_path, mo
     assert runner.main(["prepare", str(job), "--name", "unsafe", "--hypothesis", "touch secret"]) == 0
     draft = tmp_path / ".nvflare" / "autofl" / "candidates" / "unsafe" / "source"
     draft.joinpath("secret.py").write_text("SECRET = False\n", encoding="utf-8")
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
 
     with pytest.raises(ValueError, match="escapes"):
         runner.safe_relative_path(tmp_path, "../outside.py")
@@ -2421,7 +2804,7 @@ def test_candidate_rejects_unauthorized_existing_source_and_symlink(tmp_path, mo
         link.symlink_to(tmp_path / "secret.py")
     except OSError:
         pytest.skip("symlinks are unavailable on this platform")
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
 
 
 def test_candidate_creation_uses_only_trust_contract_patterns(tmp_path, monkeypatch):
@@ -2435,7 +2818,7 @@ def test_candidate_creation_uses_only_trust_contract_patterns(tmp_path, monkeypa
     assert runner.main(["prepare", str(job), "--name", "new_module", "--hypothesis", "add algorithm"]) == 0
     draft = tmp_path / ".nvflare/autofl/candidates/new_module/source"
     draft.joinpath("new_module.py").write_text("VALUE = 1\n", encoding="utf-8")
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
 
     draft.joinpath("new_module.py").unlink()
     draft.joinpath("algorithms").mkdir()
@@ -2447,7 +2830,7 @@ def test_candidate_creation_uses_only_trust_contract_patterns(tmp_path, monkeypa
             "candidate", run_def.name, 0.7, 1.0, "none", run_def.description, "python job.py", "/tmp/candidate"
         ),
     )
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert tmp_path.joinpath("algorithms/new_module.py").is_file()
 
 
@@ -2463,7 +2846,7 @@ def test_missing_create_patterns_deny_new_source(tmp_path, monkeypatch):
     draft = tmp_path / ".nvflare/autofl/candidates/denied_module/source"
     draft.joinpath("new_module.py").write_text("VALUE = 1\n", encoding="utf-8")
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
 
 
 def test_candidate_rejects_stale_manifest_and_budget_drift(tmp_path, monkeypatch):
@@ -2476,7 +2859,7 @@ def test_candidate_rejects_stale_manifest_and_budget_drift(tmp_path, monkeypatch
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["base_source_sha256"] = "0" * 64
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
 
     manifest["base_source_sha256"] = json.loads(
         tmp_path.joinpath(".nvflare/autofl/campaign.json").read_text(encoding="utf-8")
@@ -2485,7 +2868,7 @@ def test_candidate_rejects_stale_manifest_and_budget_drift(tmp_path, monkeypatch
     drifted = deepcopy(config)
     drifted["budget"]["fixed_training_budget"]["num_rounds"] = 2
     monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(drifted))
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'baseline'\n"
 
 
@@ -2500,7 +2883,7 @@ def test_candidate_schema_failure_does_not_modify_workspace(tmp_path, monkeypatc
         encoding="utf-8",
     )
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'baseline'\n"
 
 
@@ -2522,7 +2905,7 @@ def test_candidate_partial_apply_failure_restores_workspace(tmp_path, monkeypatc
 
     monkeypatch.setattr(runner, "copy_relative_file", fail_second_candidate_copy)
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert job.read_text(encoding="utf-8") == baseline_job
     assert client.read_text(encoding="utf-8") == baseline_client
 
@@ -2540,7 +2923,7 @@ def test_candidate_job_help_failure_restores_workspace(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "job_help", fail_job_help)
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'baseline'\n"
     assert not tmp_path.joinpath("temporary_algorithm.py").exists()
 
@@ -2569,7 +2952,7 @@ def test_keyboard_interrupt_during_candidate_import_restores_workspace(tmp_path,
         raise KeyboardInterrupt
 
     monkeypatch.setattr(runner, "import_job_config", interrupt_import)
-    args = runner.parse_args(["evaluate", str(job)])
+    args = runner.parse_args(["evaluate", str(job), "--confirm-isolation"])
     with pytest.raises(KeyboardInterrupt):
         runner.evaluate_candidate(args, job)
 
@@ -2602,7 +2985,7 @@ def test_candidate_finalization_failure_rolls_back_workspace_and_campaign_files(
     monkeypatch.setattr(runner, "run_job", improved_run)
     monkeypatch.setattr(runner, "refresh_campaign_artifacts", fail_artifact_refresh)
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'baseline'\n"
     assert tmp_path.joinpath("autofl.yaml").read_bytes() == original_autofl
     assert tmp_path.joinpath("results.tsv").read_bytes() == original_results
@@ -2635,7 +3018,7 @@ def test_candidate_snapshot_stage_failure_preserves_previous_best(tmp_path, monk
     monkeypatch.setattr(runner, "run_job", improved_run)
     monkeypatch.setattr(runner, "stage_best_snapshot", fail_snapshot_stage)
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'baseline'\n"
     best_source, best_files = runner.load_best_snapshot(tmp_path / ".nvflare" / "autofl" / "snapshots" / "best")
     assert runner.workspace_matches_snapshot(tmp_path, best_source, best_files)
@@ -2665,7 +3048,7 @@ def test_candidate_discard_restore_failure_retries_rollback(tmp_path, monkeypatc
     monkeypatch.setattr(runner, "restore_best_source", fail_first_restore)
     monkeypatch.setattr(runner, "run_job", regressed_run)
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
     assert restore_calls == 2
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'baseline'\n"
 
@@ -2828,14 +3211,14 @@ def test_stop_file_blocks_evaluate_before_workspace_mutation(tmp_path, monkeypat
     capsys.readouterr()
     tmp_path.joinpath("STOP_AUTOFL").touch()
 
-    assert runner.main(["evaluate", str(job)]) == 2
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 2
 
     assert "campaign is manually stopped" in capsys.readouterr().err
     assert client.read_text(encoding="utf-8") == "ALGORITHM = 'baseline'\n"
     assert manifest.read_bytes() == before_manifest
 
 
-def test_initialize_retries_an_unscored_baseline(tmp_path, monkeypatch):
+def test_initialize_retries_an_unscored_baseline_only_with_isolation_confirmation(tmp_path, monkeypatch, capsys):
     runner = _load_runner()
     job = tmp_path / "job.py"
     job.write_text("print('job')\n", encoding="utf-8")
@@ -2857,8 +3240,10 @@ def test_initialize_retries_an_unscored_baseline(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(runner, "run_job", fake_run)
-    command = ["initialize", str(job)]
+    command = ["initialize", str(job), "--confirm-isolation"]
     assert runner.main(command) == 1
+    assert runner.main(["initialize", str(job)]) == 2
+    assert "--confirm-isolation" in capsys.readouterr().err
     assert runner.main(command) == 0
     records = runner.load_results(tmp_path / "results.tsv")
     assert [(record.status, record.score) for record in records] == [("baseline", None), ("baseline", 0.5)]
@@ -2990,9 +3375,10 @@ def test_external_baseline_may_follow_literature_event(tmp_path, monkeypatch):
     assert [record.status for record in records] == ["literature", "baseline"]
 
 
-def test_production_initialize_never_requests_simulation_runner_approval(tmp_path, monkeypatch):
+@pytest.mark.parametrize("target_env", ["poc", "prod"])
+def test_external_initialize_never_requests_simulation_runner_approval(tmp_path, monkeypatch, target_env):
     runner = _load_runner()
-    job, _, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch, target_env="prod")
+    job, _, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch, target_env=target_env)
     state = json.loads(tmp_path.joinpath(".nvflare/autofl/campaign_state.json").read_text(encoding="utf-8"))
 
     assert state["next_action"] == "submit_baseline"
@@ -3039,7 +3425,7 @@ def test_omitted_metric_uses_imported_job_metric(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "run_job", fake_run)
 
-    assert runner.main(["initialize", str(job)]) == 0
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
     metadata = json.loads(tmp_path.joinpath(".nvflare/autofl/campaign.json").read_text(encoding="utf-8"))
     assert metadata["settings"]["metric"] == "auc"
 
@@ -3366,7 +3752,7 @@ def test_resuming_legacy_minimization_campaign_requires_fresh_initialization(tmp
     assert runner.main(["initialize", str(job)]) == 2
     stderr = capsys.readouterr().err
     assert "native metric-direction provenance" in stderr
-    assert ".nvflare/autofl" in stderr
+    assert "Keep the existing .nvflare/autofl history" in stderr
     assert "fresh workspace" in stderr
 
     # The campaign never silently flips to maximization: no state was rewritten.
@@ -3409,15 +3795,15 @@ def test_native_minimization_campaign_resumes_and_reports_direction(tmp_path, mo
 
     monkeypatch.setattr(runner, "run_job", run_job)
 
-    assert runner.main(["initialize", str(job)]) == 0
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
     assert runner.main(["prepare", str(job), "--name", "lower_loss", "--hypothesis", "reduce loss"]) == 0
     lower_draft = tmp_path / ".nvflare/autofl/candidates/lower_loss/source/client.py"
     lower_draft.write_text("ALGORITHM = 'lower-loss'\n", encoding="utf-8")
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert runner.main(["prepare", str(job), "--name", "higher_loss", "--hypothesis", "test regression"]) == 0
     higher_draft = tmp_path / ".nvflare/autofl/candidates/higher_loss/source/client.py"
     higher_draft.write_text("ALGORITHM = 'higher-loss'\n", encoding="utf-8")
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
     assert runner.main(["status", str(job)]) == 0
     metadata = json.loads(tmp_path.joinpath(".nvflare/autofl/campaign.json").read_text(encoding="utf-8"))
     state = json.loads(tmp_path.joinpath(".nvflare/autofl/campaign_state.json").read_text(encoding="utf-8"))
@@ -3440,12 +3826,217 @@ def test_native_minimization_campaign_resumes_and_reports_direction(tmp_path, mo
     assert refreshed["mode"] == "min"
 
 
+@pytest.mark.parametrize("collision", ["root-link", "ancestor-link", "existing-log", "log-link", "dangling-log"])
+def test_initialize_preserves_existing_import_outputs_before_writing_campaign(tmp_path, monkeypatch, capsys, collision):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job = workspace / "job.py"
+    job.write_text("print('job')\n")
+    outside = tmp_path / "other-project"
+    outside.mkdir()
+    sentinel = outside / "import.log"
+    sentinel.write_text("keep")
+    output = workspace / "autofl_runs"
+    options = []
+    if collision == "root-link":
+        output.symlink_to(outside, target_is_directory=True)
+    elif collision == "ancestor-link":
+        (workspace / "linked").symlink_to(outside, target_is_directory=True)
+        options = ["--output-root", "linked/runs"]
+    else:
+        output.mkdir()
+        log = output / "import.log"
+        if collision == "existing-log":
+            log.write_text("keep this local log")
+        else:
+            log.symlink_to(sentinel if collision == "log-link" else outside / "missing")
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    monkeypatch.setattr(runner, "run_job", lambda *args, **kwargs: pytest.fail("baseline started"))
+
+    assert runner.main(["initialize", str(job), "--confirm-isolation", *options]) == 2
+    expected_error = "symlink" if collision in {"root-link", "ancestor-link"} else "existing import.log"
+    assert expected_error in capsys.readouterr().err
+    assert sentinel.read_text() == "keep"
+    assert list(outside.iterdir()) == [sentinel]
+    assert not (workspace / ".nvflare").exists()
+    assert not (workspace / "autofl.yaml").exists()
+    if collision == "existing-log":
+        assert (output / "import.log").read_text() == "keep this local log"
+    if collision in {"log-link", "dangling-log"}:
+        assert (output / "import.log").is_symlink()
+
+
+@pytest.mark.parametrize("same_receipt", [True, False], ids=["same-import", "different-job"])
+def test_initialize_retries_after_snapshot_failure_only_with_its_own_receipt(
+    tmp_path, monkeypatch, capsys, same_receipt
+):
+    runner = _load_runner()
+    job = tmp_path / "job.py"
+    job.write_text("print('job')\n")
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+
+    def fail_snapshot(*args):
+        raise OSError("snapshot write interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "create_best_snapshot", fail_snapshot)
+        assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
+    assert "snapshot write interrupted" in capsys.readouterr().err
+    metadata = tmp_path / runner.CAMPAIGN_METADATA_PATH
+    assert not metadata.exists()
+    receipt = tmp_path / "autofl_runs/import.log"
+    if not same_receipt:
+        content = json.loads(receipt.read_bytes())
+        content["job"] = str(tmp_path / "another.py")
+        receipt.write_text(json.dumps(content, indent=2, sort_keys=True) + "\n")
+    before = receipt.read_bytes()
+    info = receipt.stat()
+
+    if same_receipt:
+        assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
+        assert runner.read_json(metadata)["best_score"] == 0.5
+    else:
+        assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
+        assert "existing import.log" in capsys.readouterr().err
+        assert not metadata.exists()
+    assert receipt.read_bytes() == before
+    assert receipt.stat().st_ino == info.st_ino
+    assert receipt.stat().st_mtime_ns == info.st_mtime_ns
+
+
+def test_runner_refreshes_its_own_external_plot_and_rejects_another_campaign(tmp_path, monkeypatch):
+    runner = _load_runner()
+    owner = tmp_path / "owner/job.py"
+    other = tmp_path / "other/job.py"
+    for job in (owner, other):
+        job.parent.mkdir()
+        job.write_text("print('job')\n")
+    shared = tmp_path / "shared.png"
+    options = ["--confirm-isolation", "--progress", str(shared)]
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+
+    def render(path, *args):
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + content)
+
+    monkeypatch.setattr(runner, "write_progress", render)
+    content = b"owner"
+    assert runner.main(["initialize", str(owner), *options]) == 0
+    original = shared.read_bytes()
+    assert original.endswith(content)
+
+    content = b"other"
+    assert runner.main(["initialize", str(other), *options]) == 2
+    assert shared.read_bytes() == original
+
+    content = b"refreshed"
+    assert runner.main(["prepare", str(owner), "--name", "draft", "--hypothesis", "adjust learning rate"]) == 0
+    assert shared.read_bytes().endswith(content)
+
+
+def test_runner_rechecks_external_plot_after_recording_receipt(tmp_path, monkeypatch):
+    runner = _load_runner()
+    root = tmp_path / "job"
+    (root / ".nvflare/autofl").mkdir(parents=True)
+    plot = tmp_path / "shared.png"
+    monkeypatch.setattr(runner, "write_progress", lambda path, *args: path.write_bytes(b"owner"))
+    runner.publish_progress(root, plot, [], "accuracy", "max")
+    record = runner.ExternalProgress.record
+
+    def swap_after_recording(export, previous, staged):
+        record(export, previous, staged)
+        plot.rename(tmp_path / "previous.png")
+        plot.write_bytes(b"another campaign")
+
+    monkeypatch.setattr(runner.ExternalProgress, "record", swap_after_recording)
+    with pytest.raises(ValueError, match="cannot verify ownership"):
+        runner.publish_progress(root, plot, [], "accuracy", "max")
+    assert plot.read_bytes() == b"another campaign"
+
+
+def test_initialize_revalidates_saved_external_output_root_before_writing(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job = workspace / "job.py"
+    job.write_text("print('job')\n")
+    external = tmp_path / "external"
+    root = external / "runs"
+    monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
+    _mock_successful_baseline(runner, monkeypatch)
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--output-root", str(root)]) == 0
+    assert (root / "import.log").is_file()
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
+
+    external.rename(tmp_path / "original")
+    outside = tmp_path / "other-project"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep")
+    external.symlink_to(outside, target_is_directory=True)
+    lock = workspace / runner.CAMPAIGN_LOCK_PATH
+    lock.write_text("prior lock contents")
+    metadata = workspace / runner.CAMPAIGN_METADATA_PATH
+    original = metadata.read_bytes()
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--max-candidates", "3"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert metadata.read_bytes() == original
+    assert lock.read_text() == "prior lock contents"
+    assert list(outside.iterdir()) == [sentinel]
+    assert sentinel.read_text() == "keep"
+
+
+def test_status_refreshes_local_state_with_a_linked_run_directory(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    workspace = tmp_path / "job"
+    workspace.mkdir()
+    job, _, _ = _initialize_fake_campaign(runner, workspace, monkeypatch)
+    capsys.readouterr()
+    runs = workspace / "autofl_runs"
+    archived_runs = tmp_path / "archived-runs"
+    runs.rename(archived_runs)
+    runs.symlink_to(archived_runs, target_is_directory=True)
+    receipt = archived_runs / "import.log"
+    original_receipt = receipt.read_bytes()
+    state = workspace / ".nvflare/autofl/campaign_state.json"
+    state.unlink()
+
+    assert runner.main(["status", str(job)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["baseline_score"] == 0.5
+    assert runner.read_json(state)["baseline_score"] == 0.5
+    assert runner.main(["prepare", str(job), "--name", "trial", "--hypothesis", "edit"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert list(archived_runs.iterdir()) == [receipt]
+    assert receipt.read_bytes() == original_receipt
+
+
+def test_status_refuses_to_refresh_state_through_a_linked_directory(tmp_path, monkeypatch, capsys):
+    runner = _load_runner()
+    job, _, _ = _initialize_fake_campaign(runner, tmp_path, monkeypatch)
+    state_dir = tmp_path / "saved-state"
+    state_dir.mkdir()
+    (tmp_path / "state-link").symlink_to(state_dir, target_is_directory=True)
+    metadata_path = tmp_path / runner.CAMPAIGN_METADATA_PATH
+    metadata = runner.read_json(metadata_path)
+    metadata["settings"]["state"] = "state-link/state.json"
+    runner.write_json(metadata_path, metadata)
+    original = metadata_path.read_bytes()
+
+    assert runner.main(["status", str(job), "--max-candidates", "3"]) == 2
+    assert "symlink" in capsys.readouterr().err
+    assert list(state_dir.iterdir()) == []
+    assert metadata_path.read_bytes() == original
+
+
 def test_initialize_revalidates_source_after_in_memory_admission(tmp_path, monkeypatch):
     runner = _load_runner()
     job = tmp_path / "job.py"
     job.write_text("print('job')\n", encoding="utf-8")
     monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(_campaign_config()))
-    args = runner.parse_args(["initialize", str(job)])
+    args = runner.parse_args(["initialize", str(job), "--confirm-isolation"])
 
     runner.prepare_initial_campaign(args, job)
     job.write_text("print('changed')\n", encoding="utf-8")
@@ -3491,7 +4082,7 @@ if __name__ == "__main__":
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("baseline must not execute")),
     )
 
-    assert runner.main(["initialize", str(job), "--base-args", "--num_rounds 3"]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--base-args", "--num_rounds 3"]) == 2
 
     stderr = capsys.readouterr().err
     assert "AUTOFL_BUDGET_ARGUMENT_CONFLICT" in stderr
@@ -3536,7 +4127,7 @@ if __name__ == "__main__":
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("baseline must not execute")),
     )
 
-    assert runner.main(["initialize", str(job), "--base-args", "-r 3"]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--base-args", "-r 3"]) == 2
 
     stderr = capsys.readouterr().err
     assert "AUTOFL_BUDGET_ARGUMENT_CONFLICT" in stderr
@@ -3725,7 +4316,7 @@ def test_initialize_rejects_implicit_max_loss_without_writing_campaign_files(tmp
     )
     monkeypatch.setattr(runner, "import_job_config", lambda *args, **kwargs: deepcopy(config))
 
-    assert runner.main(["initialize", str(job)]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
     assert "AUTOFL_METRIC_DIRECTION_CONFLICT" in capsys.readouterr().err
     assert not tmp_path.joinpath(".nvflare").exists()
     assert not tmp_path.joinpath("autofl.yaml").exists()
@@ -3755,7 +4346,7 @@ recipe.execute(SimEnv(num_clients=2))
     )
     runner = _load_runner()
 
-    assert runner.main(["initialize", str(job)]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
 
     error = capsys.readouterr().err
     assert "objective.metric" in error
@@ -3791,7 +4382,7 @@ recipe = FedAvgRecipe(
     )
     runner = _load_runner()
 
-    assert runner.main(["initialize", str(job)]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
 
     error = capsys.readouterr().err
     assert "budget.fixed_training_budget.num_clients" in error
@@ -3832,7 +4423,7 @@ objective:
     )
     runner = _load_runner()
 
-    assert runner.main(["initialize", str(job), "--metric", "f1"]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--metric", "f1"]) == 2
 
     error = capsys.readouterr().err
     assert "objective.metric" in error
@@ -3848,7 +4439,7 @@ def test_initialize_rejects_explicit_metric_matching_unresolved_job_metric_place
     workspace = tmp_path / "explicit-unbridged"
     job = _write_dynamic_metric_job(workspace)
 
-    assert runner.main(["initialize", str(job), "--metric", "accuracy"]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--metric", "accuracy"]) == 2
 
     error = capsys.readouterr().err
     assert "AUTOFL_METRIC_NOT_DECLARED" in error
@@ -3869,7 +4460,7 @@ objective:
         encoding="utf-8",
     )
 
-    assert runner.main(["initialize", str(job), "--metric", "accuracy"]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--metric", "accuracy"]) == 2
 
     assert "objective.job_key_metric" in capsys.readouterr().err
     assert not workspace.joinpath(".nvflare").exists()
@@ -3880,7 +4471,7 @@ def test_initialize_rejects_unresolved_job_metric_without_user_metric(tmp_path, 
     workspace = tmp_path / "implicit"
     job = _write_dynamic_metric_job(workspace)
 
-    assert runner.main(["initialize", str(job)]) == 2
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 2
 
     assert "objective.metric" in capsys.readouterr().err
     assert not workspace.joinpath(".nvflare").exists()
@@ -3905,7 +4496,7 @@ recipe.execute(SimEnv(num_clients=2))
     )
     _mock_successful_baseline(runner, monkeypatch)
 
-    assert runner.main(["initialize", str(job), "--metric", "accuracy"]) == 0
+    assert runner.main(["initialize", str(job), "--confirm-isolation", "--metric", "accuracy"]) == 0
 
     config = runner.read_yaml(workspace / "autofl.yaml")
     assert config["objective"]["job_key_metric_source"] == "core_default"
@@ -3937,7 +4528,7 @@ recipe.execute(SimEnv(num_clients=2))
     )
     _mock_successful_baseline(runner, monkeypatch)
 
-    assert runner.main(["initialize", str(job)]) == 0
+    assert runner.main(["initialize", str(job), "--confirm-isolation"]) == 0
 
     config = runner.read_yaml(workspace / "autofl.yaml")
     assert config["objective"]["job_key_metric_source"] == "arg:model_metric"
@@ -4198,7 +4789,8 @@ def test_legacy_campaign_without_mode_still_rejects_candidate_direction_change()
     with pytest.raises(ValueError, match="objective metric invariants: mode") as exc:
         runner.candidate_campaign_config(candidate, current, SimpleNamespace(metric="accuracy"), {})
 
-    assert "delete the campaign's .nvflare/autofl directory" in str(exc.value)
+    assert "Keep the existing .nvflare/autofl history" in str(exc.value)
+    assert "fresh workspace" in str(exc.value)
 
 
 def test_evaluate_resumes_legacy_max_campaign_without_job_key_metric(tmp_path, monkeypatch):
@@ -4213,7 +4805,7 @@ def test_evaluate_resumes_legacy_max_campaign_without_job_key_metric(tmp_path, m
     draft = tmp_path / ".nvflare/autofl/candidates/legacy/source/client.py"
     draft.write_text("ALGORITHM = 'legacy-candidate'\n", encoding="utf-8")
 
-    assert runner.main(["evaluate", str(job)]) == 0
+    assert runner.main(["evaluate", str(job), "--confirm-isolation"]) == 0
 
 
 def test_status_rejects_campaign_direction_artifact_disagreement(tmp_path, monkeypatch, capsys):

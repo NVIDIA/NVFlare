@@ -567,6 +567,7 @@ if __name__ == "__main__":
             str(runner_path),
             "initialize",
             str(job),
+            "--confirm-isolation",
         ],
         cwd=tmp_path,
         env=env,
@@ -597,7 +598,7 @@ if __name__ == "__main__":
         encoding="utf-8",
     )
     subprocess.run(
-        [sys.executable, str(runner_path), "evaluate", str(job)],
+        [sys.executable, str(runner_path), "evaluate", str(job), "--confirm-isolation"],
         cwd=tmp_path,
         env=env,
         check=True,

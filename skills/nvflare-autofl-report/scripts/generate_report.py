@@ -13,13 +13,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Generate a reproducible final report for a stopped Auto-FL campaign."""
+"""Report-generation component for a stopped NVFLARE Auto-FL campaign.
+
+Reads campaign configuration, ledger, state, manifests, and result artifacts;
+checks stopped-state evidence while holding the campaign lock; and writes a
+Markdown report, JSON summary, and optional refreshed PNG through the progress
+plotter. Loads campaign guard/plotter helpers for comparison and visualization.
+Does not train candidates, continue optimization, or submit jobs. Optional
+repository maintainer tests are documented separately in tests/helper_scripts.md
+and are not part of this reporting CLI.
+"""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import functools
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -51,6 +61,8 @@ except ImportError:  # pragma: no cover - NVFlare installs PyYAML
 
 SUMMARY_SCHEMA_VERSION = "nvflare.autofl.report.v1"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PROGRESS_PLACEHOLDER = b"Pillow is not installed; progress image unavailable.\n"
+MAX_PROVENANCE_BYTES = 16 * 1024 * 1024
 ATTEMPT_STATUSES = {"candidate", "keep", "discard", "crash"}
 FINALIZED_SCORE_STATUSES = {"baseline", "keep", "discard"}
 RETAINED_STATUSES = {"baseline", "keep"}
@@ -193,7 +205,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--summary-json", default="autofl_report_summary.json")
     parser.add_argument(
         "--plotter",
-        help="override path to nvflare-autofl plot_progress.py; relative paths resolve from campaign_dir",
+        help="optional path to the installed nvflare-autofl plot_progress.py (the default)",
     )
     parser.add_argument("--metric", help="override optimization metric label")
     parser.add_argument("--confirm-interrupted", action="store_true", help="confirm an abruptly interrupted campaign")
@@ -299,6 +311,214 @@ def validate_output_create_patterns(outputs: Dict[str, Path], root: Path, patter
             raise ValueError(
                 f"report output --{output_name} matches trust_contract.allowed_create_patterns: {relative.as_posix()}"
             )
+
+
+def read_provenance(path: Path) -> Dict[str, Any]:
+    if not path.is_file():
+        return {}
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_PROVENANCE_BYTES + 1)
+    if len(raw) <= MAX_PROVENANCE_BYTES:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except (UnicodeError, ValueError, RecursionError):
+            pass
+    return {}
+
+
+def artifact_locations(root: Path, recorded_root: Optional[Path], *paths: Path) -> List[Tuple[str, ...]]:
+    local = tuple(canonical_path(path) for path in paths)
+    locations = [tuple(str(path) for path in local)]
+    # A copied report records the original absolute paths. Rebase only a complete
+    # set of campaign-local artifacts, without accessing the old workspace.
+    if recorded_root and recorded_root != root and all(path.is_relative_to(root) for path in local):
+        locations.append(tuple(str(recorded_root / path.relative_to(root)) for path in local))
+    return locations
+
+
+def runner_metadata(root: Path) -> Optional[Dict[str, Any]]:
+    path = root / ".nvflare/autofl/campaign.json"
+    if canonical_path(path) != path:
+        return {}
+    return read_provenance(path) if path.exists() else None
+
+
+def is_runner_plot(path: Path, root: Path, recorded_root: Optional[Path], metadata: Optional[Dict[str, Any]]) -> bool:
+    # A saved filename or legacy placeholder is only evidence inside this campaign.
+    if not canonical_path(path).is_relative_to(root):
+        return False
+    with path.open("rb") as stream:
+        header = stream.read(len(PROGRESS_PLACEHOLDER) + 1)
+    if metadata is None:
+        # Older campaign directories have no record of the runner's configured path.
+        return path == root / "progress.png" or header == PROGRESS_PLACEHOLDER
+    settings = metadata.get("settings")
+    if recorded_root and isinstance(settings, dict) and isinstance(settings.get("progress"), str):
+        configured = resolve_path(recorded_root, settings["progress"])
+        if recorded_root == root:
+            matches = canonical_path(configured) == canonical_path(path)
+        else:
+            local = canonical_path(path)
+            matches = local.is_relative_to(root) and configured == recorded_root / local.relative_to(root)
+        return matches and (
+            path == root / "progress.png" or header.startswith(PNG_SIGNATURE) or header == PROGRESS_PLACEHOLDER
+        )
+    return False
+
+
+def is_campaign_report(path: Path, locations: List[Tuple[str, ...]]) -> bool:
+    with path.open("rb") as stream:
+        if stream.readline(64).rstrip() != b"# Auto-FL Final Report":
+            return False
+        # The released report format ends with seven artifact lines and a short appendix.
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 64 * 1024))
+        _, section, footer = stream.read().rpartition(b"\n## Report Artifacts\n")
+    if not section:
+        return False
+    lines = footer.splitlines()
+    labels = ("Results ledger", "Campaign state", "Markdown report")
+    return any(
+        all(f"- {label}: `{value}`".encode("utf-8") in lines for label, value in zip(labels, location))
+        for location in locations
+    )
+
+
+# Renaming or linking a staged file preserves these fields, unlike ctime.
+ExportIdentity = Tuple[int, int, int, int]
+
+
+def file_identity(info: os.stat_result) -> ExportIdentity:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def export_identity(path: Path) -> Optional[ExportIdentity]:
+    try:
+        return file_identity(path.lstat())
+    except FileNotFoundError:
+        return None
+
+
+@contextmanager
+def locked_export_directory(path: Path) -> Iterator[None]:
+    """Serialize the final check and publication across different campaign locks."""
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+@dataclass
+class ReportDestinations:
+    existing: Dict[Path, ExportIdentity]
+    current_plot: Optional[Dict[str, Any]]
+    preserved_digest: Optional[str]
+    relocated: Optional[Path]
+    runner_export: Optional[Any]
+
+
+def validate_report_destinations(
+    outputs: Dict[str, Path], root: Path, results: Path, state: Path
+) -> ReportDestinations:
+    suffixes = {"output": ".md", "summary-json": ".json", "progress": ".png"}
+    for option, path in outputs.items():
+        for component in (path, *path.parents):
+            if component.is_symlink():
+                # macOS exposes these system directories through root-owned aliases.
+                if (
+                    sys.platform == "darwin"
+                    and component.parent == Path("/")
+                    and component.name in {"tmp", "var"}
+                    and canonical_path(component) == Path("/private") / component.name
+                ):
+                    continue
+                raise ValueError(f"report output --{option} contains a symlink: {path}")
+        if path.suffix.lower() != suffixes[option]:
+            raise ValueError(f"report output --{option} must use a {suffixes[option]} filename: {path}")
+
+    # Check all destinations before reading ownership evidence from the previous summary.
+    metadata = runner_metadata(root)
+    recorded_root = None
+    if metadata and metadata.get("schema_version") == "nvflare.autofl.campaign.v1":
+        workspace = metadata.get("workspace_root")
+        if isinstance(workspace, str) and Path(workspace).is_absolute():
+            recorded_root = Path(workspace)
+    # Bind authorization to the files present before reading ownership evidence.
+    existing = {path: identity for path in outputs.values() if (identity := export_identity(path)) is not None}
+    previous = read_provenance(outputs["summary-json"]) if outputs["summary-json"] in existing else {}
+    artifacts = previous.get("artifacts")
+    is_summary = same_plot = False
+    relocated = recorded_root if recorded_root != root else None
+    report_root = recorded_root
+    if previous.get("schema_version") == SUMMARY_SCHEMA_VERSION and isinstance(artifacts, dict):
+        # A report written between two copies references its intermediate workspace.
+        workspace = previous.get("report_workspace")
+        if recorded_root and previous.get("campaign_origin") == str(recorded_root) and isinstance(workspace, str):
+            if Path(workspace).is_absolute():
+                report_root = Path(workspace)
+                # An archived report can also move back to the runner's original workspace.
+                relocated = recorded_root
+        saved = tuple(artifacts.get(key) for key in ("results", "campaign_state", "summary_json"))
+        paths = (results, state, outputs["summary-json"])
+        is_summary = saved in artifact_locations(root, report_root, *paths)
+        same_plot = (*saved, artifacts.get("progress_plot")) in artifact_locations(
+            root, report_root, *paths, outputs["progress"]
+        )
+    receipts = [artifacts.get("progress_plot_receipt"), artifacts.get("pending_progress_plot")] if same_plot else []
+    # Only the original workspace can share its external plot receipt with the installed runner.
+    runner_export = None
+    plot = outputs["progress"]
+    settings = metadata.get("settings") if metadata else None
+    if (
+        recorded_root == root
+        and isinstance(settings, dict)
+        and isinstance(settings.get("progress"), str)
+        and not canonical_path(plot).is_relative_to(root)
+        and canonical_path(resolve_path(root, settings["progress"])) == canonical_path(plot)
+    ):
+        runner = _load_product_module("run_job_campaign.py", "nvflare_autofl_report_runner_contract")
+        if hasattr(runner, "external_progress"):
+            runner_export = runner.external_progress(root, plot)
+            if runner_export:
+                receipts.extend(runner_export.receipts)
+    # Unrecognized summaries are rejected separately. A legacy summary must list this exact plot as available.
+    allow_plot_fallback = not is_summary or (same_plot and artifacts.get("progress_plot_available") is True)
+    copied_digest = artifacts.get("preserved_plot_sha256") if same_plot else None
+    preserved_digest = None
+    current_plot = None
+    for option, path in outputs.items():
+        if path not in existing:
+            continue
+        if path.is_file():
+            if option == "output" and is_campaign_report(
+                path, artifact_locations(root, report_root, results, state, path)
+            ):
+                continue
+            elif option == "summary-json" and is_summary:
+                continue
+            elif option == "progress":
+                if any(receipts) or copied_digest:
+                    observed = plot_receipt(path)
+                    if observed in receipts:
+                        current_plot = observed
+                        continue
+                    if (
+                        relocated
+                        and canonical_path(path).is_relative_to(root)
+                        and is_runner_plot(path, root, recorded_root, metadata)
+                    ):
+                        digests = [item.get("sha256") for item in receipts if isinstance(item, dict)]
+                        if observed["sha256"] in [copied_digest, *digests]:
+                            # A copy can prove content but not ownership of the new inode.
+                            preserved_digest = observed["sha256"]
+                            continue
+                elif allow_plot_fallback and is_runner_plot(path, root, recorded_root, metadata):
+                    continue
+        raise ValueError(f"report output --{option} would replace an unrecognized file; choose a new filename: {path}")
+    return ReportDestinations(existing, current_plot, preserved_digest, relocated, runner_export)
 
 
 @contextmanager
@@ -1363,7 +1583,8 @@ def default_plotter_path() -> Path:
     return product_autofl_script_path("plot_progress.py")
 
 
-def refresh_plot(results: Path, output: Path, metric: str, plotter_path: Path, mode: str = "max") -> Optional[str]:
+def refresh_plot(results: Path, output: Path, metric: str, mode: str = "max") -> Optional[str]:
+    plotter_path = default_plotter_path()
     if not plotter_path.is_file():
         return f"Auto-FL progress plotter not found at {plotter_path}; existing plot was preserved."
     spec = importlib.util.spec_from_file_location("nvflare_autofl_report_plotter", plotter_path)
@@ -1405,6 +1626,91 @@ def is_png(path: Path) -> bool:
         return False
 
 
+def plot_receipt(path: Path, *, expected: Optional[ExportIdentity] = None) -> Dict[str, Any]:
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        if expected is not None and file_identity(info) != expected:
+            raise ValueError(f"progress plot destination changed during export: {path}")
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(128 * 1024), b""):
+            digest.update(block)
+    return {"device": info.st_dev, "inode": info.st_ino, "mtime_ns": info.st_mtime_ns, "sha256": digest.hexdigest()}
+
+
+def require_current_plot(path: Path, receipt: Dict[str, Any]) -> None:
+    if path.is_symlink() or not path.is_file() or plot_receipt(path) != receipt:
+        raise ValueError(f"progress plot destination changed during export: {path}")
+
+
+def write_summary(path: Path, summary: Dict[str, Any], existing: Dict[Path, ExportIdentity]) -> None:
+    # The final write may replace only the pending summary that this invocation published.
+    text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
+    existing[path] = atomic_write_text(path, text, expected=existing.get(path))
+
+
+def link_new_export(staged: Path, output: Path) -> None:
+    try:
+        os.link(staged, output)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        raise OSError(
+            f"cannot publish {output}: choose a writable export directory that supports hard links ({exc})"
+        ) from exc
+
+
+def publish_report_plot(
+    results: Path,
+    output: Path,
+    metric: str,
+    mode: str,
+    summary: Dict[str, Any],
+    summary_path: Path,
+    destinations: ReportDestinations,
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    current = destinations.current_plot
+    if current is None and output in destinations.existing:
+        # Keep the original receipt even if the first refresh fails before producing a PNG.
+        current = plot_receipt(output, expected=destinations.existing[output])
+        original = {**summary["artifacts"], "progress_plot_receipt": current}
+        write_summary(summary_path, {**summary, "artifacts": original}, destinations.existing)
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        staging = tempfile.TemporaryDirectory(dir=output.parent)
+    except OSError as exc:
+        return f"Could not stage the progress plot at {output}: {exc}", current
+    with staging as directory:
+        staged = Path(directory) / output.name
+        warning = refresh_plot(results, staged, metric, mode)
+        if warning or not is_png(staged):
+            if current:
+                require_current_plot(output, current)
+            return warning, current
+        if current is None and os.path.lexists(output):
+            raise ValueError(f"progress plot destination appeared during export: {output}")
+        # The summary can identify either inode if publication is interrupted before or after the rename.
+        next_receipt = plot_receipt(staged)
+        artifacts = {**summary["artifacts"], "pending_progress_plot": next_receipt}
+        if current:
+            artifacts["progress_plot_receipt"] = current
+        pending = {**summary, "artifacts": artifacts}
+        write_summary(summary_path, pending, destinations.existing)
+        try:
+            with locked_export_directory(output):
+                if destinations.runner_export:
+                    destinations.runner_export.record(current, next_receipt)
+                if current is None:
+                    link_new_export(staged, output)
+                else:
+                    require_current_plot(output, current)
+                    os.replace(staged, output)
+        except FileExistsError as exc:
+            raise ValueError(f"progress plot destination appeared during export: {output}") from exc
+        except OSError as exc:
+            return f"Could not publish the progress plot at {output}: {exc}", current
+        return None, next_receipt
+
+
 def compact_lineage(lineage: Sequence[str], edge_items: int = 4) -> str:
     if len(lineage) <= edge_items * 2 + 1:
         return " -> ".join(lineage)
@@ -1433,7 +1739,7 @@ def read_agent_context(path: Optional[Path], args: argparse.Namespace) -> Dict[s
     return context
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, expected: Optional[ExportIdentity] = None) -> ExportIdentity:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = None
     try:
@@ -1442,7 +1748,17 @@ def atomic_write_text(path: Path, text: str) -> None:
         ) as f:
             temp_path = Path(f.name)
             f.write(text)
-        os.replace(temp_path, path)
+        staged = export_identity(temp_path)
+        if staged is None:
+            raise FileNotFoundError(temp_path)
+        with locked_export_directory(path):
+            if expected is None:
+                link_new_export(temp_path, path)
+            else:
+                if export_identity(path) != expected:
+                    raise ValueError(f"report destination changed during export: {path}")
+                os.replace(temp_path, path)
+        return staged
     finally:
         if temp_path and temp_path.exists():
             temp_path.unlink()
@@ -1868,7 +2184,9 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     report_path = resolve_path(root, args.output)
     summary_path = resolve_path(root, args.summary_json)
     agent_context_path = resolve_path(root, args.agent_context) if args.agent_context else None
-    plotter_path = resolve_path(root, args.plotter).resolve() if args.plotter else default_plotter_path()
+    plotter_path = default_plotter_path()
+    if args.plotter and canonical_path(resolve_path(root, args.plotter)) != canonical_path(plotter_path):
+        raise ValueError(f"--plotter must identify the installed Auto-FL plotter: {plotter_path}")
 
     records = load_results(results_path)
     state, termination_reason, warnings = verify_stopped(state_path, args.confirm_interrupted)
@@ -1881,6 +2199,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
         "campaign state": state_path,
         "Auto-FL config": config_path,
         "campaign lock": root / CAMPAIGN_LOCK_PATH,
+        "runner progress receipt": root / ".nvflare/autofl/progress_receipt.json",
         "progress plotter": plotter_path,
     }
     protected_paths.update(protected_sources)
@@ -1898,6 +2217,7 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     }
     validate_output_paths(outputs, protected_paths)
     validate_output_create_patterns(outputs, root, allowed_create_patterns)
+    destinations = validate_report_destinations(outputs, root, results_path, state_path)
     verify_no_pending_candidates(root, state, records)
     mode = metric_mode(config, state)
     metric, requested_metric, metric_source, metric_contract_source = metric_contract(config, state, args)
@@ -1911,22 +2231,6 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
     elif best and observed_best and best.name != observed_best.name:
         warnings.append(
             f"Best observed row {observed_best.name} was not retained; the report identifies retained candidate {best.name}."
-        )
-
-    plot_warning = refresh_plot(
-        results_path,
-        progress_path,
-        metric,
-        plotter_path,
-        mode,
-    )
-    if plot_warning:
-        warnings.append(plot_warning)
-    progress_plot_available = is_png(progress_path)
-    if not progress_plot_available:
-        warnings.append(
-            f"Progress plot at {progress_path} is missing or is not a valid PNG; the report was generated without "
-            "embedding it."
         )
 
     comparison_warnings, changes = comparability_warnings(config, records, baseline, best, metric, metric_source)
@@ -2014,13 +2318,36 @@ def generate_locked(args: argparse.Namespace, root: Path) -> Dict[str, Any]:
             "results": str(results_path.resolve()),
             "campaign_state": str(state_path.resolve()),
             "progress_plot": str(progress_path.resolve()),
-            "progress_plot_available": progress_plot_available,
+            "progress_plot_available": False,
             "summary_json": str(summary_path.resolve()),
             "report": str(report_path.resolve()),
         },
     }
-    atomic_write_text(report_path, report_markdown(summary, records))
-    atomic_write_text(summary_path, json.dumps(summary, indent=2, sort_keys=True) + "\n")
+    if destinations.relocated:
+        summary.update(campaign_origin=str(destinations.relocated), report_workspace=str(root))
+    if destinations.preserved_digest:
+        available = is_png(progress_path)
+        plot_warning = (
+            "Preserved the copied plot without refreshing it. Choose a fresh plot filename to render it again."
+        )
+        summary["artifacts"]["preserved_plot_sha256"] = destinations.preserved_digest
+    else:
+        plot_warning, receipt = publish_report_plot(
+            results_path, progress_path, metric, mode, summary, summary_path, destinations
+        )
+        available = (receipt is not None or progress_path in destinations.existing) and is_png(progress_path)
+        if receipt:
+            summary["artifacts"]["progress_plot_receipt"] = receipt
+    summary["artifacts"]["progress_plot_available"] = available
+    if plot_warning:
+        warnings.append(plot_warning)
+    if not available:
+        warnings.append(
+            f"Progress plot at {progress_path} is missing or is not a valid PNG; the report was generated without "
+            "embedding it."
+        )
+    atomic_write_text(report_path, report_markdown(summary, records), expected=destinations.existing.get(report_path))
+    write_summary(summary_path, summary, destinations.existing)
     return summary
 
 

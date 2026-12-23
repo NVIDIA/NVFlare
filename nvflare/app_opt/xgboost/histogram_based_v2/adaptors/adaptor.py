@@ -228,11 +228,13 @@ class AppAdaptor(ABC, FLComponent):
         t = threading.Thread(target=self._monitor, args=(fl_ctx, target_stopped_cb), daemon=True)
         t.start()
 
-    def start_runner(self, run_ctx: dict, fl_ctx: FLContext):
+    def start_runner(self, run_ctx: dict, fl_ctx: FLContext, *, runner: AppRunner = None):
         engine = fl_ctx.get_engine()
         workspace = engine.get_workspace()
         job_id = fl_ctx.get_job_id()
-        starter = _RunnerStarter(self.app_name, self.app_runner, self.in_process, workspace, job_id)
+        starter = _RunnerStarter(
+            self.app_name, self.app_runner if runner is None else runner, self.in_process, workspace, job_id
+        )
         if self.in_process:
             self.logger.info(f"starting {self.app_name} Server in another thread")
             t = threading.Thread(
@@ -249,13 +251,14 @@ class AppAdaptor(ABC, FLComponent):
         else:
             # start as a separate local process
             self.logger.info(f"starting {self.app_name} server in another process")
-            self.process = multiprocessing.Process(
+            process = multiprocessing.Process(
                 target=starter.start,
                 args=(run_ctx,),
                 daemon=True,
                 name=f"{self.app_name}_server_process_runner",
             )
-            self.process.start()
+            process.start()
+            self.process = process
             mark_child_cpu_coverage_uncertain()
 
     def stop_runner(self):

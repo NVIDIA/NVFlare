@@ -107,14 +107,20 @@ class AzureCCDeployment(CCDeployment):
     def authorizer(plan, *, issuer):
         target = plan.mode_config["deployment_target"]
         endpoint = urlsplit(plan.attestation_service.values["endpoint"]).netloc.lower()
-        suffix = hashlib.sha256(endpoint.encode()).hexdigest()[:12]
         if target == "confidential_vm":
+            host_data = plan.mode_config["expected_host_data"]
+            suffix = hashlib.sha256(f"{endpoint}\0{host_data}".encode()).hexdigest()[:12]
             return {
                 "id": f"az_cvm_authorizer_{suffix}",
                 "path": "nvflare.app_opt.confidential_computing.az_cvm_authorizer.AZCVMAuthorizer",
-                "args": {"maa_endpoint": endpoint, "namespace": f"{AZ_CVM_NAMESPACE}-{suffix}"},
+                "args": {
+                    "maa_endpoint": endpoint,
+                    "namespace": f"{AZ_CVM_NAMESPACE}-{suffix}",
+                    "expected_host_data": host_data,
+                },
                 "token_expiration": plan.attestation_service.values["token_expiration_seconds"],
             }
+        suffix = hashlib.sha256(endpoint.encode()).hexdigest()[:12]
         return {
             "id": f"aci_authorizer_{suffix}",
             "path": "nvflare.app_opt.confidential_computing.aci_authorizer.ACIAuthorizer",

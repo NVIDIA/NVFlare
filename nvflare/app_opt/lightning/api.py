@@ -465,7 +465,7 @@ class FLCallback(_FLCallbackBase):
 
         # record total local epochs/steps
         self.total_local_epochs = trainer.current_epoch
-        self.total_local_steps = trainer.estimated_stepping_batches
+        self.total_local_steps = trainer.global_step
 
         # for next round
         trainer.num_sanity_val_steps = 0  # Turn off sanity validation steps in following rounds of FL
@@ -501,7 +501,8 @@ class _StepSyncFLCallback(_FLCallbackBase):
         if self.train_with_evaluation:
             raise ValueError(
                 "sync_every_n_steps does not support train_with_evaluation: no global-model validation runs "
-                "between syncs. Disable train_with_evaluation or sync once per fit()."
+                "between syncs. Disable train_with_evaluation and evaluate the received global model in a "
+                "callback using on_fl_model_loaded and on_fl_before_send, or sync once per fit()."
             )
         self.sync_every_n_steps = sync_every_n_steps
         self._trainer_step_budget = None

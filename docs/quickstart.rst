@@ -5,13 +5,16 @@
 .. _quickstart:
 .. _get_started:
 .. _getting_started:
+.. _quick-start:
 
-###########
-Quick Start
-###########
+############################################
+Federated Learning with PyTorch: Quick Start
+############################################
 
-This guide runs a small but complete federation, explains what happened, and
-then points you to the right API and execution environment for your own work.
+Run your first federated learning job in Python with NVIDIA FLARE and PyTorch.
+This guide trains a model with two simulated clients on your computer, explains
+the model exchange and aggregation, and shows where to inspect the results.
+Then choose the right API and execution environment for your own training code.
 
 Run Your First Federation
 =========================
@@ -211,7 +214,7 @@ data loading, training, and evaluation code:
        )
        flare.send(output_model)
 
-For FedAvg, ``NUM_STEPS_CURRENT_ROUND`` lets the server weight each update by
+For FedAvg and ScatterAndGather, ``NUM_STEPS_CURRENT_ROUND`` lets the server weight each update by
 the amount of local work completed. The maintained Hello PyTorch client records
 this value directly from its local training loop. Report the steps actually
 completed, not a configured limit: leave the key out (or ``None``) when the

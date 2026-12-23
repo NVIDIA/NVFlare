@@ -78,36 +78,134 @@ def test_alias_timeout_and_specs_are_inert_snapshots():
     assert plan.executors[0].result_wait_timeout == 12
 
 
+@pytest.mark.parametrize("field", ["enable_task_input_disk_offload", "enable_task_result_disk_offload"])
 @pytest.mark.parametrize("enabled", [None, False, True])
-def test_disk_result_opt_in_reaches_the_managed_executor(tmp_path, enabled):
-    config = _config()
+def test_tensor_disk_opt_in_reaches_the_managed_executor(tmp_path, field, enabled):
+    config = _config(params_exchange_format="pytorch", server_expected_format="pytorch")
     if enabled is not None:
-        config["enable_task_result_disk_offload"] = enabled
+        config[field] = enabled
     plan = prepare_task_execution(config)
-    assert plan.enable_task_result_disk_offload is (enabled is True)
+    assert getattr(plan, field) is (enabled is True)
     configurator = _configure(tmp_path, config)
-    assert configurator.executors[0].executor.enable_task_result_disk_offload is (enabled is True)
+    assert getattr(configurator.executors[0].executor, field) is (enabled is True)
 
 
+@pytest.mark.parametrize("field", ["enable_task_input_disk_offload", "enable_task_result_disk_offload"])
 @pytest.mark.parametrize("enabled", [None, 0, 1, "true", [], {}])
-def test_disk_result_opt_in_rejects_non_boolean_values(enabled):
+def test_tensor_disk_opt_in_rejects_non_boolean_values(field, enabled):
     config = _config()
-    config["enable_task_result_disk_offload"] = enabled
-    with pytest.raises(ValueError, match="enable_task_result_disk_offload must be bool"):
+    config[field] = enabled
+    with pytest.raises(ValueError, match=f"{field} must be bool"):
         prepare_task_execution(config)
-    with pytest.raises(TypeError, match="enable_task_result_disk_offload must be bool"):
-        TaskWorkerExecutor({}, (), local_policy(), enable_task_result_disk_offload=enabled)
+    with pytest.raises(TypeError, match=f"{field} must be bool"):
+        TaskWorkerExecutor({}, (), local_policy(), **{field: enabled})
 
 
-def test_disk_result_opt_in_requires_task_lifetime():
-    with pytest.raises(ValueError, match="requires execution_lifetime='task'"):
-        prepare_task_execution({"enable_task_result_disk_offload": True})
+@pytest.mark.parametrize("field", ["enable_task_input_disk_offload", "enable_task_result_disk_offload"])
+def test_tensor_disk_opt_in_requires_task_lifetime(field):
+    with pytest.raises(ValueError, match=f"{field} requires execution_lifetime='task'"):
+        prepare_task_execution({"execution_lifetime": "job", field: True})
 
 
-@pytest.mark.parametrize("mode", ["external_process", "attach"])
-def test_task_script_rejects_other_modes(mode):
-    with pytest.raises(ValueError, match="in_process"):
+@pytest.mark.parametrize(
+    "trainer_format,wire_format,transfer,expected",
+    [
+        ("pytorch", "numpy", "FULL", "requires native PyTorch exchange"),
+        ("numpy", "pytorch", "FULL", "requires native PyTorch exchange"),
+        ("pytorch", "pytorch", "DIFF", "requires params_transfer_type='FULL'"),
+    ],
+)
+def test_lazy_task_input_rejects_tensor_conversion_and_automatic_diff(trainer_format, wire_format, transfer, expected):
+    config = _config(
+        params_exchange_format=trainer_format, server_expected_format=wire_format, params_transfer_type=transfer
+    )
+    assert not prepare_task_execution(config).enable_task_input_disk_offload
+    config["enable_task_input_disk_offload"] = True
+    with pytest.raises(ValueError, match=expected):
+        prepare_task_execution(config)
+
+
+def test_lazy_task_input_rejects_non_client_api_executor():
+    config = _statistics_config()
+    assert not prepare_task_execution(config).enable_task_input_disk_offload
+    config["enable_task_input_disk_offload"] = True
+    with pytest.raises(ValueError, match="requires a ClientAPIExecutor"):
+        prepare_task_execution(config)
+
+
+def test_lazy_task_input_rejects_external_client_api_executor():
+    config = _config(
+        execution_mode="external_process",
+        launch_once=False,
+        params_exchange_format="pytorch",
+        server_expected_format="pytorch",
+    )
+    assert not prepare_task_execution(config).enable_task_input_disk_offload
+    config["enable_task_input_disk_offload"] = True
+    with pytest.raises(ValueError, match="enable_task_input_disk_offload requires an in_process Client API executor"):
+        prepare_task_execution(config)
+
+
+@pytest.mark.parametrize(
+    "mode, message", [("external_process", "launch_once=False"), ("attach", "attach uses job lifetime")]
+)
+def test_task_script_rejects_live_external_modes(mode, message):
+    with pytest.raises(ValueError, match=message):
         prepare_task_execution(_config(execution_mode=mode))
+
+
+def test_task_torchrun_keeps_script_arguments_and_owns_rendezvous():
+    from nvflare.private.fed.app.client import task_trainer_process
+    from nvflare.private.fed.client.client_api_task_runner import _task_trainer_command
+
+    command = [
+        "/site/venv/bin/python3.12",
+        "-u",
+        "-m",
+        "torch.distributed.run",
+        "--nproc_per_node",
+        "2",
+        "custom/client.py",
+        "--nnodes",
+        "literal arg",
+    ]
+    assert _task_trainer_command(command, "/job/app") == [
+        *command[:4],
+        "--standalone",
+        "--local-addr=127.0.0.1",
+        "--nnodes=1",
+        "--max-restarts=0",
+        "--start-method=spawn",
+        "--run-path",
+        "--nproc-per-node=2",
+        task_trainer_process.__file__,
+        "/job/app/custom/client.py",
+        "--nnodes",
+        "literal arg",
+    ]
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--nnodes=2",
+        "--max-restarts=1",
+        "--no-python",
+        "--rdzv-endpoint=localhost:1234",
+        "--master_port=7777",
+        "--local-addr=127.0.0.1",
+        "--tee=3",
+    ],
+)
+def test_task_torchrun_rejects_launch_options_that_break_group_ownership(option):
+    from nvflare.private.fed.client.client_api_task_runner import _task_trainer_command
+
+    with pytest.raises(ValueError, match="unsupported torchrun command") as error:
+        _task_trainer_command(["torchrun", option, "custom/client.py"], "/job/app")
+    for accepted in ("--standalone", "--nnodes", "--nproc-per-node", "--max-restarts", "--run-path"):
+        assert accepted in str(error.value)
+    assert "task worker selects the rendezvous address and port" in str(error.value)
+    assert option not in str(error.value)
 
 
 @pytest.mark.parametrize("field", ["task_execution", "task_launcher", "task_state"])
@@ -299,8 +397,11 @@ def test_result_deadline_pauses_only_during_framework_staging(tmp_path, monkeypa
     store.create_attempt(identity)
     clock = [worker_origin]
     observed = {}
+    from nvflare.client import task_api
+
     isolate_time(monkeypatch, runner)
     monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(task_api, "time", runner.time)
     runner._mark_progress(store, identity, "result_wait_started.json")
     clock[0] = cj_origin
     assert runner.result_wait_deadline(store, identity, 10, 30, observed_progress=observed) == cj_origin + 10
@@ -329,8 +430,11 @@ def test_result_finalization_uses_observer_clock_and_does_not_reset_on_poll(
     store = FileTaskArtifactStore(str(tmp_path / "artifacts"))
     store.create_attempt(identity)
     clock = [worker_clock]
+    from nvflare.client import task_api
+
     isolate_time(monkeypatch, runner)
     monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(task_api, "time", runner.time)
     runner._mark_progress(store, identity, "script_result_sent.json")
     clock[0] = cj_clock
     observed = {}

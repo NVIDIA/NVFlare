@@ -10,7 +10,15 @@ site-role requirements.
 
 ## Discover Recipes
 
-Run the local recipe catalog before creating or updating `job.py`:
+Before creating or updating `job.py`, determine whether the recipe is already
+selected. If an explicit public recipe key or the request plus a documented
+framework/algorithm mapping identifies it, run `recipe show` directly; a catalog
+listing is not required. In particular, explicit PyTorch-family FedAvg uses
+`nvflare recipe show fedavg-pt --format json`, and evaluation-only FedEval uses
+`nvflare recipe show fedeval-pt --format json`.
+
+List the local catalog only when the recipe is not already determined, such as
+ambiguous algorithm intent or an algorithm without a documented recipe mapping:
 
 ```bash
 nvflare recipe list --framework pytorch --format json
@@ -20,15 +28,16 @@ Use the returned recipe metadata as the source of truth for recipe names,
 modules, classes, algorithms, aggregation mode, state exchange, privacy and
 privacy-compatibility metadata, and optional dependencies.
 
-After selecting a candidate recipe, inspect its parameters:
+Always inspect the selected recipe's parameters before construction, including
+when it was selected without listing the catalog:
 
 ```bash
 nvflare recipe show <recipe-name> --format json
 ```
 
-Prefer recipe CLI metadata before Python introspection. If Python introspection
-is still needed, do not guess top-level exports: the base `Recipe` class lives in
-`nvflare.recipe.spec`, not `nvflare.recipe`.
+Use recipe CLI metadata and `pytorch-family-recipe-construction.md` for
+construction capabilities. Do not use SDK-source or signature introspection to
+rediscover recipe selection or construction; report a required capability gap.
 
 When writing `job.py`, import the recipe class from the exact `module` and
 `class` returned by `recipe show`; do not substitute a package-level or
@@ -70,7 +79,8 @@ For deeper background, see the algorithm papers for
 [FedOpt](https://openreview.net/forum?id=LkFG3lB13U5),
 [SCAFFOLD](https://proceedings.mlr.press/v119/karimireddy20a.html), and
 [Swarm Learning](https://www.nature.com/articles/s41586-021-03583-3). For
-Cyclic recipes, use the local catalog and
+Cyclic recipes, discover the recipe through the catalog when its public key is
+not already determined, then run
 `nvflare recipe show <selected-cyclic-recipe> --format json`.
 
 ## Selection Rules
@@ -80,8 +90,9 @@ Cyclic recipes, use the local catalog and
   across rounds. This is the default fast path.
 - Use `fedeval-pt` for evaluation-only jobs that send a checkpoint to sites and
   collect metrics without local training updates.
-- For any other algorithm requirement, do not assume a recipe name:
-  select the catalog recipe whose metadata matches the request, confirmed with
+- For any other algorithm requirement whose recipe is not already determined
+  by an explicit public key or documented mapping, do not assume a recipe name.
+  Select the catalog recipe whose metadata matches the request, confirmed with
   `nvflare recipe list --framework pytorch --format json` and
   `nvflare recipe show <recipe> --format json`. Match on the catalog fields
   `recipe list` exposes on every entry: `algorithm`, `aggregation`,

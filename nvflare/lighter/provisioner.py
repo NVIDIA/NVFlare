@@ -14,6 +14,7 @@
 import os
 import shutil
 import traceback
+from pathlib import Path
 from typing import List, Optional
 
 from .constants import CtxKey, ProvisionMode, WorkDir
@@ -110,8 +111,11 @@ class Provisioner:
         if not server:
             raise RuntimeError("missing server from the project")
 
-        workspace_root_dir = os.path.join(self.root_dir, project.name)
-        ctx = ProvisionContext(workspace_root_dir, project)
+        root = Path(self.root_dir).resolve()
+        workspace = (root / project.name).resolve()
+        if root not in workspace.parents:
+            raise ValueError("Project workspace must be a subdirectory of the provisioning root.")
+        ctx = ProvisionContext(str(workspace), project)
 
         if not mode:
             mode = ProvisionMode.NORMAL

@@ -18,15 +18,10 @@ from threading import Lock
 from typing import Any, Dict, Optional, Set, Union
 
 from nvflare.apis.controller_spec import TaskCompletionStatus
-from nvflare.apis.fl_constant import FLMetaKey
+from nvflare.apis.fl_constant import FLContextKey, FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel
 from nvflare.app_common.aggregators.model_aggregator import ModelAggregator
-from nvflare.app_common.aggregators.weighted_aggregation_helper import (
-    AggregationShapeError,
-    AggregationStatsKey,
-    WeightedAggregationHelper,
-    filter_aggregatable_metrics,
-)
+from nvflare.app_common.aggregators.weighted_aggregation_helper import AggregationStatsKey, WeightedAggregationHelper
 from nvflare.app_common.app_constant import AppConstants
 from nvflare.app_common.app_event_type import AppEventType
 from nvflare.app_common.utils.fedprox_utils import normalize_fedprox_mu, set_fedprox_metadata
@@ -45,6 +40,7 @@ from .base_fedavg import (
     _keeps_model,
     _make_unchanged_model_result,
     _release_params,
+    accumulate_fedavg_result,
     make_fedavg_metrics_aggregation_info,
     make_key_metric_info_from_stop_condition,
 )
@@ -72,6 +68,8 @@ class FedAvg(BaseFedAvg):
     model is kept unchanged and not saved, and the round counts as one without improvement for ``patience``.
 
     Supports custom aggregators via the ModelAggregator interface.
+    A custom aggregator can return ``False`` from ``accept_model`` to exclude a result
+    from the accepted count. Returning ``None`` continues to indicate acceptance.
 
     Provides the implementations for the `run` routine, controlling the main workflow:
         - def run(self)
@@ -168,6 +166,12 @@ class FedAvg(BaseFedAvg):
         self._zero_step_count: int = 0
         self._params_type = None  # Only store params_type, not full result
         self._site_metric_weights: Dict[str, Dict[str, Any]] = {}
+        self._train_task = None
+
+    def _prepare_task(self, data, task_name, timeout, callback):
+        task = super()._prepare_task(data=data, task_name=task_name, timeout=timeout, callback=callback)
+        self._train_task = task
+        return task
 
     def run(self) -> None:
         disk_offload_context = None
@@ -250,12 +254,17 @@ class FedAvg(BaseFedAvg):
 
                 # Non-blocking send with callback for streaming aggregation
                 set_fedprox_metadata(model, self.fedprox_mu)
-                self.send_model(
-                    task_name=self.task_name,
-                    targets=clients,
-                    data=model,
-                    callback=aggregate_one_result,
-                )
+                self._train_task = None
+                try:
+                    self.send_model(
+                        task_name=self.task_name,
+                        targets=clients,
+                        data=model,
+                        callback=aggregate_one_result,
+                    )
+                    train_task = self._train_task
+                finally:
+                    self._train_task = None
 
                 # Wait for all results to be processed
                 while self.get_num_standing_tasks():
@@ -274,6 +283,16 @@ class FedAvg(BaseFedAvg):
                     round_state["closed"] = True
                     if round_state["failed"]:
                         raise RuntimeError("FedAvg aggregation failed; refusing to update or save the model")
+
+                if self.fl_ctx.get_prop(FLContextKey.SIMULATE_MODE, False):
+                    if self.abort_signal.triggered:
+                        return
+                    if (
+                        train_task is not None
+                        and not train_task.timeout
+                        and train_task.completion_status == TaskCompletionStatus.CLIENT_DEAD
+                    ):
+                        raise RuntimeError(f"Aborting job: response minimum unreachable for {train_task.name}")
 
                 self.event(AppEventType.BEFORE_AGGREGATION)
 
@@ -336,8 +355,9 @@ class FedAvg(BaseFedAvg):
             return False
 
         if self.aggregator:
-            # Use custom aggregator
-            self.aggregator.accept_model(result)
+            # Match ModelAggregator.accept: existing aggregators can return None on success.
+            if self.aggregator.accept_model(result) is False:
+                return False
         else:
             # Built-in InTime aggregation: add() materializes lazy refs on-demand.
             # Cleanup relies on lazy ref object lifetime / GC.
@@ -349,37 +369,16 @@ class FedAvg(BaseFedAvg):
 
             weight = aggregation_weight * _get_num_steps_weight(result)
 
-            # The round callback lock serializes these checks with accumulation. Validate both
-            # helpers before changing either, and defer skipped-metric warnings until acceptance.
-            aggregatable = {}
-            skipped_metrics = []
-            try:
-                self._aggr_helper.validate_shapes(result.params, client_name, self.current_round)
-                if self._all_metrics and result.metrics:
-                    aggregatable = filter_aggregatable_metrics(
-                        result.metrics, warn_skipped=lambda k, tn: skipped_metrics.append((k, tn))
-                    )
-                    self._aggr_metrics_helper.validate_shapes(aggregatable, client_name, self.current_round)
-            except AggregationShapeError as e:
-                self.warning(f"Discarding result from client {client_name}: {e}")
-                return False
-
-            # Do not recover errors here: parameters may already have changed when metrics
-            # accumulation or lazy tensor materialization fails. The round failure guard applies.
-            self._aggr_helper.add(
-                data=result.params,
+            if not accumulate_fedavg_result(
+                result,
+                self._aggr_helper,
+                self._aggr_metrics_helper if self._all_metrics else None,
                 weight=weight,
-                contributor_name=client_name,
-                contribution_round=self.current_round,
-            )
-
-            if aggregatable:
-                self._aggr_metrics_helper.add(
-                    data=aggregatable,
-                    weight=weight,
-                    contributor_name=client_name,
-                    contribution_round=self.current_round,
-                )
+                current_round=self.current_round,
+                warning=self.warning,
+                warned_metric_keys=self._warned_metric_keys,
+            ):
+                return False
 
             # Only accepted clients affect metric coverage, weights, and warning suppression.
             # An accepted client omitting metrics disables round-level metrics aggregation.
@@ -390,10 +389,6 @@ class FedAvg(BaseFedAvg):
                 "weight": weight,
                 "weight_key": "effective_fedavg_metric_weight",
             }
-            for key, type_name in skipped_metrics:
-                if key not in self._warned_metric_keys:
-                    self.warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
-                    self._warned_metric_keys.add(key)
 
         # Store only params_type from the first accepted result (not the full model).
         if self._params_type is None:

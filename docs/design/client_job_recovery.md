@@ -151,9 +151,12 @@ A CJ Pod removed outside FLARE (manual deletion, drain, eviction or preemption)
 is reported as an infrastructure failure, never as an abort. A missing Pod is
 not shutdown evidence. CP replaces such a CJ only when it observed the kubelet's
 container/sandbox shutdown for that Pod UID before the Pod object disappeared;
-otherwise the job ends. CJ Pods carry no settlement finalizer, so whether that
-evidence is observed depends on timing: recovery after Pod removal is best
-effort, unlike task worker Pods, whose finalizer keeps them observable. API
+otherwise automatic replacement is forbidden. CJ Pods carry a settlement
+finalizer to preserve shutdown evidence. If an operator removes that previously
+verified protection and the owned record disappears, the parent accepts
+administrative release and finishes credential cleanup without restarting CJ.
+This trusts the operator to verify shutdown or fence the node first; it does not
+establish physical shutdown. Unverified protection retains ownership. API
 errors during the recovery check are retried until `cleanup_timeout`; they
 neither prove shutdown nor end recovery early, and a definitive read is still
 required before replacement.
@@ -245,7 +248,12 @@ release check. A started or stopped CJ in `OBSERVATION_PENDING` gets the ordinar
 the run enters `CLEANUP_PENDING` and later retries can use the same stop record.
 Query failures do not themselves request cancellation. A healthy run
 uses OBSERVATION_PENDING during an observation outage, preserving heartbeat
-abort handling and normal CJ recovery once observation succeeds. This is distinct
+abort handling and normal CJ recovery once observation succeeds. Status, start
+and heartbeat checks clear this diagnostic phase when the handle's cached latest
+observation confirms live execution, even while the completion monitor remains
+inside `wait()`. These checks perform no backend I/O and release no ownership.
+Cancellation, failed launch and cleanup-pending states cannot be cleared this way;
+custom handles without the optional hint stay conservative. This is distinct
 from CLEANUP_PENDING after a failed launch or requested cancellation.
 
 Slurm cancellation is retried until one `scancel` request is accepted. After that,
@@ -353,14 +361,14 @@ outages, controller/accounting lag, allocation/step teardown and physical GPU
 release for CJ and SJ as applicable. Earlier operator-inventory hardware runs do
 not qualify this change or the pending Slurm slice.
 
-### Kubernetes settlement limitation
+### Kubernetes settlement
 
-The current `K8sJobHandle.terminate()` marks the handle terminal and releases its
-job resources even when Pod deletion raises an API or network error. Its `wait()`
-then returns without confirming Pod/container shutdown. The caller can therefore
-release ownership despite a surviving Pod; this PR does not fix that backend
-contract. Track the separate [Kubernetes ownership follow-up](https://github.com/NVIDIA/NVFlare/issues/5791).
-Do not describe the caller-retention fix as Kubernetes settlement protection.
+Caller retention alone cannot protect ownership if a backend reports completion
+after a failed deletion. The [Kubernetes ownership follow-up](https://github.com/NVIDIA/NVFlare/issues/5791)
+therefore keeps the exact Pod and credential identities until shutdown and
+credential cleanup are confirmed, with bounded observation attempts. The
+operator-release exception above permits administrative retirement without
+claiming physical shutdown or authorizing automatic replacement.
 
 ## Task and checkpoint boundaries
 

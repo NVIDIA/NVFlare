@@ -121,7 +121,7 @@ nvflare/
 - **Formatter**: black (line length: 120)
 - **Linter**: flake8
 - **Import sorter**: isort (black profile)
-- **Python**: 3.10, 3.11, 3.12, 3.13, 3.14
+- **Python**: 3.11, 3.12, 3.13, 3.14, 3.15
 
 All Python files must include Apache 2.0 license header:
 ```python
@@ -153,6 +153,7 @@ nvflare simulator --help
 - Before opening a new PR, run `/code-review` with an explicit PR target or base-to-head range, or have a fresh-context subagent review the final diff against the PR's base using the imported review guidance.
 - Address every local and PR review finding: fix it or record why no change is needed. Before merge, resolve every review thread with the fix or a reasoned explanation, as required by the branch rules.
 - Read and use [.github/pull_request_template.md](.github/pull_request_template.md) for the PR body, including when supplying a custom body through a CLI or API. Fill the description, testing, and risk sections with change-specific details; check only completed checklist items.
+- In the Alternative Approaches section, give every alternative a specific reason it was not chosen, in the `Alternative` / `Why not chosen` table; a bare list of alternatives is incomplete. Write "None considered" only when that is true.
 - Verify the submitted PR body contains the template sections and accurate validation results.
 
 ## Personal Configuration

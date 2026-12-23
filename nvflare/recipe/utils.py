@@ -468,8 +468,10 @@ def add_final_global_evaluation(
     """Evaluate a PyTorch recipe's final global model on selected clients.
 
     Unlike full cross-site evaluation, this helper does not ask clients to
-    submit their local models. It locates the recipe's persisted global model
-    and sends only that model for validation after training.
+    submit their local models. Clients must handle ``flare.is_evaluate()`` and
+    return metrics only. File locators can also report other checkpoints under
+    separate names. Disk-backed FedAvg and FedProx stream the last aggregate
+    directly, even when early stopping retained an earlier best checkpoint.
 
     Args:
         recipe: PyTorch recipe to augment with final global model evaluation.
@@ -481,12 +483,11 @@ def add_final_global_evaluation(
     Raises:
         TypeError: If ``participating_clients`` is not a list of strings.
         ValueError: If ``participating_clients`` is empty, the recipe is not
-            PyTorch, or the recipe has no model persistor.
+            PyTorch, or the recipe lacks a compatible model persistor.
         RuntimeError: If a cross-site evaluation workflow is already configured.
     """
     from nvflare.app_common.widgets.validation_json_generator import ValidationJsonGenerator
     from nvflare.app_common.workflows.cross_site_model_eval import CrossSiteModelEval
-    from nvflare.app_opt.pt.file_model_locator import PTFileModelLocator
     from nvflare.job_config.script_runner import FrameworkType
 
     if getattr(recipe, "_cse_added", False) or _has_cross_site_eval_workflow(recipe._job):
@@ -507,6 +508,32 @@ def add_final_global_evaluation(
     if not isinstance(comp_ids, dict):
         raise ValueError("final global evaluation requires a recipe that tracks component IDs")
 
+    if getattr(recipe, "enable_disk_aggregation", False):
+        from nvflare.app_opt.pt.disk_fedavg_components import DiskFedAvgFinalEval, DiskFedAvgPersistor
+
+        if not comp_ids.get("persistor_id") or not isinstance(
+            getattr(recipe, "model_persistor", None), DiskFedAvgPersistor
+        ):
+            raise ValueError("final global evaluation with enable_disk_aggregation=True requires DiskFedAvgPersistor")
+        controller = DiskFedAvgFinalEval(
+            participating_clients=participating_clients, validation_timeout=validation_timeout
+        )
+    else:
+        controller = CrossSiteModelEval(
+            model_locator_id=_final_model_locator_id(recipe, comp_ids),
+            submit_model_task_name="",
+            validation_timeout=validation_timeout,
+            participating_clients=participating_clients,
+        )
+
+    recipe._job.to_server(ValidationJsonGenerator())
+    recipe._job.to_server(controller)
+    recipe._cse_added = True
+
+
+def _final_model_locator_id(recipe: Recipe, comp_ids: dict) -> str:
+    from nvflare.app_opt.pt.file_model_locator import PTFileModelLocator
+
     model_locator_id = comp_ids.get("locator_id", "")
     if not model_locator_id:
         persistor_id = comp_ids.get("persistor_id", "")
@@ -518,17 +545,7 @@ def add_final_global_evaluation(
         if not isinstance(model_locator_id, str) or not model_locator_id:
             raise RuntimeError("failed to register the final global model locator")
         comp_ids["locator_id"] = model_locator_id
-
-    recipe._job.to_server(ValidationJsonGenerator())
-    recipe._job.to_server(
-        CrossSiteModelEval(
-            model_locator_id=model_locator_id,
-            submit_model_task_name="",
-            validation_timeout=validation_timeout,
-            participating_clients=participating_clients,
-        )
-    )
-    recipe._cse_added = True
+    return model_locator_id
 
 
 def add_cross_site_evaluation(
@@ -640,7 +657,8 @@ def add_cross_site_evaluation(
             all clients connected at controller start are used.
 
     Raises:
-        ValueError: If the recipe doesn't have a framework attribute or uses an unsupported framework.
+        ValueError: If the recipe doesn't have a framework attribute, uses an unsupported framework,
+            or enables disk-backed aggregation.
         RuntimeError: If cross-site evaluation has already been added to this recipe.
 
     Note:
@@ -671,6 +689,12 @@ def add_cross_site_evaluation(
             "Calling add_cross_site_evaluation() multiple times would create duplicate "
             "model locators, validators, and controllers, which can cause unexpected behavior. "
             "Please call this function only once per recipe instance."
+        )
+
+    if getattr(recipe, "enable_disk_aggregation", False):
+        raise ValueError(
+            "add_cross_site_evaluation is not supported when enable_disk_aggregation=True: "
+            "disk-backed aggregation does not support model inventory. Use add_final_global_evaluation instead."
         )
 
     # Auto-detect framework from recipe

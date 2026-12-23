@@ -170,6 +170,22 @@ def check_path_collisions(names: Iterable[str]) -> None:
                 raise ValueError(f"Conflicting package paths: {previous_name!r} and {name!r}")
 
 
+def verify_archive_contents(zipped: zipfile.ZipFile, files: dict[str, tuple[bytes, int]]) -> None:
+    """Compare a development ZIP with the complete file inventory, including executable bits."""
+    prefix = PLUGIN_NAME + "/"
+    expected = {prefix + name for name in files}
+    entries = zipped.infolist()
+    if len(entries) != len(expected) or {entry.filename for entry in entries} != expected:
+        raise ValueError("Archive files differ")
+    for entry in entries:
+        name = entry.filename.removeprefix(prefix)
+        data, mode = files[name]
+        if (entry.external_attr >> 16) != (stat.S_IFREG | mode):
+            raise ValueError(f"Archive permissions differ: {name}")
+        if zipped.read(entry) != data:
+            raise ValueError(f"Archive bytes differ: {name}")
+
+
 def write_bundle(output: Path, files: dict[str, tuple[bytes, int]], metadata: dict) -> Path:
     """Publish the complete directory and reproducible ZIP at a fresh output path."""
     if output.exists() or output.is_symlink():

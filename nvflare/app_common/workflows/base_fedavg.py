@@ -14,12 +14,13 @@
 
 import math
 from threading import Lock
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from nvflare.apis.fl_constant import FLMetaKey
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
 from nvflare.app_common.abstract.model import make_model_learnable
 from nvflare.app_common.aggregators.weighted_aggregation_helper import (
+    AggregationShapeError,
     AggregationStatsKey,
     WeightedAggregationHelper,
     compute_key_match_stats,
@@ -160,6 +161,46 @@ def _make_unchanged_model_result(current_round) -> FLModel:
             AppConstants.METRICS_AGGREGATION_INFO: make_fedavg_metrics_aggregation_info(),
         },
     )
+
+
+def accumulate_fedavg_result(
+    result: FLModel,
+    params_helper: WeightedAggregationHelper,
+    metrics_helper: Optional[WeightedAggregationHelper],
+    *,
+    weight: float,
+    current_round: Optional[int],
+    warning: Callable[[str], None],
+    warned_metric_keys: Set[str],
+) -> bool:
+    """Validate and accumulate a single result in arrival order under the round callback lock.
+
+    Pass no metrics helper once an accepted client has omitted metrics. Only a shape mismatch
+    detected before accumulation can safely reject one result and continue the round.
+    """
+    client_name = _get_client_name(result)
+    aggregatable = {}
+    skipped_metrics = []
+    try:
+        params_helper.validate_shapes(result.params, client_name, current_round)
+        if metrics_helper is not None and result.metrics:
+            aggregatable = filter_aggregatable_metrics(
+                result.metrics, warn_skipped=lambda k, tn: skipped_metrics.append((k, tn))
+            )
+            metrics_helper.validate_shapes(aggregatable, client_name, current_round)
+    except AggregationShapeError as e:
+        warning(f"Discarding result from client {client_name}: {e}")
+        return False
+
+    # Errors during accumulation or lazy materialization must still fail the round.
+    params_helper.add(result.params, weight, client_name, current_round)
+    if metrics_helper is not None and aggregatable:
+        metrics_helper.add(aggregatable, weight, client_name, current_round)
+    for key, type_name in skipped_metrics:
+        if key not in warned_metric_keys:
+            warning(f"Metric '{key}' ({type_name}) skipped for aggregation.")
+            warned_metric_keys.add(key)
+    return True
 
 
 def _aggregate_fl_model_metrics(results: List[FLModel]) -> Optional[Dict[str, Any]]:
