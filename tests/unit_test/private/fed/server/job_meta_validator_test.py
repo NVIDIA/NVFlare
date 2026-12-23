@@ -25,8 +25,10 @@ from nvflare.apis.app_validation import AppValidationKey
 from nvflare.apis.fl_constant import JobConstants
 from nvflare.apis.job_def import JobMetaKey
 from nvflare.app_opt.flower.defs import Constant as FlowerConstant
+from nvflare.fuel.utils.config_service import ConfigService
 from nvflare.fuel.utils.zip_utils import get_all_file_paths, normpath_for_zip, split_path
 from nvflare.private.fed.server.job_meta_validator import JobMetaValidator
+from nvflare.private.fed.utils.app_authz import AppAuthzService, AuthorizationService
 
 
 def _zip_directory_with_meta(root_dir: str, folder_name: str, meta: str, writer: io.BytesIO):
@@ -367,6 +369,40 @@ class TestJobMetaValidator:
         assert valid
         assert error == ""
         assert FlowerConstant.FLOWER_PREDEPLOYED not in meta
+
+    @pytest.mark.parametrize(
+        "ordinary, flower, predeployed",
+        [
+            ("config_fed_server.json.default", "ordinary-subdir/config_fed_server.json", True),
+            ("nested/config_fed_server.json", "config_fed_server.json.default", False),
+            ("z/config_fed_server.json", "a/deep/config_fed_server.json", True),
+            ("config_fed_server.json", "a/config_fed_server.json", False),
+            ("config_fed_server.json.default", "a/config_fed_server.json.default", False),
+            ("config_fed_server.json.default", "config_fed_server.yaml", False),
+        ],
+    )
+    def test_flower_classification_matches_runtime(self, tmp_path, monkeypatch, ordinary, flower, predeployed):
+        server = JobConstants.SERVER_JOB_CONFIG
+        staged = {"workflows": [{"args": {"flower_app_path": "local/custom/preapproved/app"}}]}
+        data = io.BytesIO()
+        with ZipFile(data, "w") as archive:
+            archive.writestr("job/meta.json", json.dumps({"deploy_map": {"app": ["@ALL"]}}))
+            archive.writestr("job/app/config/", "")
+            archive.writestr("job/app/config/config_fed_client.json", "{}")
+            configs = {f"{server}.default": {}, ordinary: {}, flower: staged}
+            for path, config in configs.items():
+                archive.writestr(f"job/app/config/{path}", json.dumps(config))
+            archive.extractall(tmp_path)
+
+        runtime = ConfigService.load_config_dict(str(tmp_path / "job/app/config" / server))
+        assert runtime == (staged if predeployed else {})
+        valid, error, meta = self.validator.validate("job", data.getvalue())
+        assert valid, error
+        assert meta.get(FlowerConstant.FLOWER_PREDEPLOYED, False) is predeployed
+
+        monkeypatch.setattr(AuthorizationService, "authorize", lambda ctx: (ctx.right != "server-predeployed-flwr", ""))
+        authorized, _ = AppAuthzService.authorize_app_info({}, "lead", "org", "lead", job_meta=meta)
+        assert authorized is not predeployed
 
     @pytest.mark.parametrize(
         "app_member, expected",
