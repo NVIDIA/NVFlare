@@ -35,8 +35,8 @@ def load_tensorboard_data(log_dir, tag, out_metric):
     Returns:
         dict: Dictionary mapping run names to dictionaries of tag data
     """
-    # Find all event files in the directory and subdirectories
-    event_files = glob.glob(os.path.join(log_dir, "**", "event*"), recursive=True)
+    # A shared simulator workspace may also contain events from unrelated jobs.
+    event_files = glob.glob(os.path.join(log_dir, "amplify_seqregression_*", "**", "event*"), recursive=True)
 
     if not event_files:
         raise ValueError(f"No event files found in {log_dir}")
@@ -48,12 +48,15 @@ def load_tensorboard_data(log_dir, tag, out_metric):
     for event_file in event_files:
         task_name = event_file.split(os.sep)[-4]
 
-        if "fedavg" in event_file:
+        job_name = os.path.relpath(event_file, log_dir).split(os.sep)[0]
+        if "fedavg" in job_name:
             run_name = f"fedavg/{task_name}"
-            if "private_regressors" in event_file:
+            if "private_regressors" in job_name:
                 run_name = f"fedavg_private_regressors/{task_name}"
-        elif "local" in event_file:
+        elif "local" in job_name:
             run_name = f"local/{task_name}"
+        else:
+            continue
 
         multiplexer.AddRun(event_file, name=run_name)
 
