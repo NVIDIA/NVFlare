@@ -75,6 +75,8 @@ Facade Members
   configuration.
 * ``collab.get_prop()`` / ``collab.set_prop()`` -- sharing data within a
   single call context.
+* :ref:`Experiment tracking <experiment_tracking_collab>` -- log metrics
+  and parameters from a trainer or coordinator.
 
 Lifecycle Decorators
 ^^^^^^^^^^^^^^^^^^^^
@@ -374,6 +376,9 @@ Examples
   * :github_nvflare_link:`response_callbacks
     <examples/advanced/collab/response_callbacks>` -- in-time aggregation
     using a response callback within each round.
+  * :github_nvflare_link:`experiment_tracking
+    <examples/advanced/collab/experiment_tracking>` -- record run settings
+    and compare client and coordinator metrics in TensorBoard, MLflow or W&B.
   * ``swarm`` -- decentralized swarm learning with client-to-client calls.
   * ``pt_cifar10`` -- synchronous PyTorch FedAvg, FedProx, and SCAFFOLD
     variants with direct client calls.

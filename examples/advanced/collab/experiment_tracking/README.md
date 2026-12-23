@@ -1,0 +1,124 @@
+# Track experiments with the Collab API
+
+Use the Collab and Recipe APIs to compare two clients' losses with their
+mean in TensorBoard, MLflow or offline Weights & Biases (W&B). This CPU
+simulation needs no dataset, GPU or account.
+
+## Install
+
+In a fresh virtual environment, install NVFlare and download the example.
+
+```bash
+python -m pip install "nvflare[TRACKING]"
+nvflare examples get collab-experiment-tracking
+cd collab-experiment-tracking
+```
+
+For a source checkout, start at the repository root.
+
+```bash
+python -m pip install -e ".[TRACKING]"
+cd examples/advanced/collab/experiment_tracking
+```
+
+## Code Structure
+
+- [workload.py](workload.py) defines the trainer and coordinator.
+- [job.py](job.py) configures server tracking and starts the simulator.
+
+## Data
+
+[job.py](job.py) sets the synthetic target to **1** at `site-1` and **5** at `site-2`.
+
+## Model
+
+Starting from zero, each client moves a shared prediction halfway toward
+its target. The coordinator averages the two updates each round.
+
+## Client Code
+
+[Trainer.train](workload.py) logs settings once, then records squared error
+before each update. It returns both the updated prediction and the loss.
+
+```python
+loss = (prediction - target) ** 2
+collab.log_metric("train/loss", loss, step=step)
+return (prediction + target) / 2, loss
+```
+
+## Server-Side Workflow
+
+[Coordinator.run](workload.py) calls both trainers for six rounds.
+It computes the mean, minimum and maximum loss and logs each as a
+separate series at the same step.
+
+```python
+losses = [loss for _, loss in updates]
+collab.log_metrics(
+    {
+        "federated/mean_loss": sum(losses) / len(losses),
+        "federated/min_loss": min(losses),
+        "federated/max_loss": max(losses),
+    },
+    step=step,
+)
+```
+
+## Job Recipe Code
+
+[job.py](job.py) configures the FLARE server to record each site's logs
+separately. The example uses local storage, but the tracking backend
+can also be remote.
+
+```python
+add_experiment_tracking(recipe, args.tracker, tracking_config=config)
+run = recipe.execute(SimEnv(clients=recipe.configured_sites()))
+```
+
+Clients forward all standard analytics, including text, parameters and tags
+from other FLARE writers. Review what clients log before using real data.
+
+## Run Job
+
+Switch backends without changing the trainer or coordinator. TensorBoard is the default.
+
+```bash
+python job.py
+python job.py --tracker mlflow
+python job.py --tracker wandb
+```
+
+## Output
+
+Find the results under `server/` in the printed simulator workspace,
+normally `/tmp/nvflare/simulation/collab_<tracker>`.
+
+- **TensorBoard** — Run the printed `tensorboard --logdir=...` command.
+  In Scalars, compare the two `train/loss` series with the coordinator's
+  `federated/mean_loss`, `federated/min_loss` and `federated/max_loss` series.
+- **MLflow** — Run the printed `mlflow ui --backend-store-uri ...` command.
+  Open the experiment and check the three runs for parameters and metrics.
+- **W&B** — Look for three offline runs in the printed directory.
+  Each run records parameters and metrics in its history.
+
+At step 0 the two losses are **1 and 25**, so the mean is **13**. By step 5
+the mean is about **4.009**.
+
+## Customize the Run
+
+Run `python job.py --help` for tracker choices. Change `target_value` in
+[job.py](job.py) to compare different loss curves.
+
+## Export and Deploy
+
+Run `python job.py --export --export-dir ./fl_job` to inspect the generated
+apps. Match the configured site names to the deployment. Each site must
+authorize bring-your-own-code (BYOC). Install the selected backend on the
+server and follow the [deployment guide](https://nvflare.readthedocs.io/en/main/real_world_fl.html)
+for an existing FLARE project. Keep credentials out of the exported job.
+
+## Next Steps
+
+See the [Collab tracking guide](https://nvflare.readthedocs.io/en/main/programming_guide/experiment_tracking/experiment_tracking_collab.html)
+for supported record types and the [Recipe API](https://nvflare.readthedocs.io/en/main/user_guide/data_scientist_guide/recipe_api.html#recipe-tracking-options)
+for receiver settings.

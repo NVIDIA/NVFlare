@@ -39,6 +39,12 @@
    Previously it logged a warning and continued, which could let pending worker updates
    contaminate a later round. The failed aggregator instance must be discarded.
 
+.. note::
+
+   In an upcoming release, ``add_experiment_tracking()`` on a ``CollabRecipe``
+   will forward standard client analytics to the server and record coordinator
+   logs by default. Review :ref:`collab_tracking_migration` before upgrading.
+
 .. include:: release_notes/flare_290.rst
 
 Please refer to :ref:`previous_release` for previous releases.

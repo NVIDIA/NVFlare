@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from typing import Dict, List, Optional, Union
 
 from nvflare.apis.filter import Filter
+from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME
 from nvflare.app_common.widgets.decomposer_reg import DecomposerRegister
 from nvflare.fuel.utils.fobs import Decomposer
 from nvflare.fuel.utils.job_secret_scanner import warn_on_potential_secrets_in_job_dir
@@ -27,7 +28,7 @@ from nvflare.fuel.utils.secret_utils import (
     warn_on_unsupported_secret_refs_outside_keys,
 )
 from nvflare.job_config.api import FedJob
-from nvflare.job_config.defs import FilterType
+from nvflare.job_config.defs import FilterType, JobTargetType
 from nvflare.recipe import _args, _run_summary
 
 # Preserve the existing public default while keeping argument handling private.
@@ -334,6 +335,10 @@ class Recipe(ABC):
         with self._job.temporary_exec_params(server_exec_params, client_exec_params):
             yield
 
+    def _add_server_tracking(self, tracking_type: str, receiver_class: type, config: dict) -> None:
+        """Install the server receiver. Recipes can also configure how analytics reach it."""
+        self._job.to_server(receiver_class(**config), "receiver")
+
     def _add_to_client_apps(self, obj, clients: Optional[List[str]] = None, **kwargs):
         """Add an object to client apps, preserving existing per-site structure.
 
@@ -351,9 +356,6 @@ class Recipe(ABC):
                 per-site client apps exist (that would deploy a bare, executor-less app
                 to that site).
         """
-        from nvflare.apis.job_def import ALL_SITES, SERVER_SITE_NAME
-        from nvflare.job_config.defs import JobTargetType
-
         # Validate the selector before materializing topology so an invalid call
         # does not close the set_per_site_config() configuration window.
         if clients is not None:

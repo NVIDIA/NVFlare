@@ -111,6 +111,10 @@
     "source_path": "examples/advanced/codon-fm",
     "category": "advanced"
   },
+  "collab-experiment-tracking": {
+    "source_path": "examples/advanced/collab/experiment_tracking",
+    "category": "advanced"
+  },
   "collab-llm-sft": {
     "source_path": "examples/advanced/collab/pt_llm_sft",
     "category": "advanced"

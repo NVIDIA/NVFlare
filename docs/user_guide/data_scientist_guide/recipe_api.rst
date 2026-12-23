@@ -205,16 +205,24 @@ Shared helpers:
 
 Utility helpers:
 
+.. _recipe_tracking_options:
+
 ``add_experiment_tracking(recipe, tracking_type, tracking_config=None, client_side=False, server_side=True, clients=None)``
-   Add supported experiment tracking receivers such as TensorBoard, MLflow, or
-   Weights & Biases. With ``client_side=True``, ``clients`` limits which sites
-   receive the client-side receiver; call once per site with different
-   ``tracking_config`` values for per-site tracking destinations. For MLflow,
-   omitting ``tracking_config`` uses local storage and defaults the experiment
+   Add a TensorBoard, MLflow or W&B receiver to the server. For
+   :ref:`Collab jobs <experiment_tracking_collab>`, the default also forwards
+   standard analytics from all clients and records coordinator logs.
+
+   For client receivers only, use ``client_side=True, server_side=False``.
+   For per-site destinations, call the helper once per site with these options,
+   its ``tracking_config`` and ``clients=[site]``. The ``clients`` argument selects
+   client receivers only. It does not limit forwarding.
+
+   For MLflow, omitting ``tracking_config`` uses the site's configured study
+   backend or job-local SQLite and defaults the experiment
    name to ``<recipe-name>-experiment``. The run-name suffix defaults to
    ``<recipe-name>-Server`` for server-side tracking and
    ``<recipe-name>-Client`` for client-side tracking. Keep tracking credentials
-   in the executing site's environment or mounted secret files; never put them
+   in the executing site's environment or mounted secret files. Never put them
    in ``tracking_config``.
 
 ``add_cross_site_evaluation(recipe, submit_model_timeout=600, validation_timeout=6000, participating_clients=None)``

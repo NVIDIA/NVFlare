@@ -16,6 +16,7 @@ import json
 import pickle
 from copy import deepcopy
 from pathlib import Path
+from queue import Full
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -23,7 +24,9 @@ import pytest
 
 wandb = pytest.importorskip("wandb")
 
-from nvflare.apis.fl_constant import ProcessType
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.workspace import Workspace
 from nvflare.app_opt.tracking.wandb import wandb_receiver as subject
 
@@ -31,7 +34,7 @@ from nvflare.app_opt.tracking.wandb import wandb_receiver as subject
 @pytest.fixture
 def context(tmp_path, monkeypatch):
     monkeypatch.setattr(subject, "Pipe", MagicMock(side_effect=lambda **_: (MagicMock(), MagicMock())))
-    monkeypatch.setattr(subject, "Thread", MagicMock())
+    monkeypatch.setattr(subject, "Thread", MagicMock(side_effect=lambda **_: MagicMock()))
     monkeypatch.delenv("WANDB_BASE_URL", raising=False)
     monkeypatch.delenv("WANDB_API_KEY", raising=False)
     monkeypatch.setenv("WANDB_CONFIG_DIR", str(tmp_path / "wandb-sdk"))
@@ -63,13 +66,16 @@ def approve(context, value, default=False):
 def capture_workers(monkeypatch):
     queues, processes = [], []
 
-    def make_queue():
-        queue = MagicMock()
+    def make_queue(maxsize=0):
+        queue = MagicMock(maxsize=maxsize)
         queues.append(queue)
         return queue
 
     def make_process(**kwargs):
         process = MagicMock()
+        process.is_alive.return_value = False
+        process.exitcode = None
+        process.join.side_effect = lambda timeout: setattr(process, "exitcode", process.exitcode or 0)
         processes.append(process)
         return process
 
@@ -77,6 +83,16 @@ def capture_workers(monkeypatch):
     monkeypatch.setattr(subject, "Process", make_process)
     monkeypatch.setattr(subject, "time", SimpleNamespace(time=lambda: 123, sleep=lambda _: None))
     return queues, processes
+
+
+def test_unbounded_worker_timeout_is_rejected_before_launch():
+    with pytest.raises(ValueError, match="process_timeout"):
+        subject.WandBReceiver(args(), process_timeout=float("inf"))
+
+
+def test_string_false_cannot_enable_coordinator_tracking():
+    with pytest.raises(TypeError, match="track_server"):
+        subject.WandBReceiver(args(), track_server="False")
 
 
 def test_default_backend_is_explicitly_pinned_to_sdk_default(context):
@@ -271,14 +287,17 @@ def test_settings_object_without_explicit_backend_inherits_site_default(context,
     assert result["settings"].init_timeout == 3
 
 
-@pytest.mark.parametrize("invalid_source", ["job-settings", "site-resources"])
+@pytest.mark.parametrize("invalid_source", ["job-settings", "site-resources", "name", "project", "job_type"])
 def test_invalid_configuration_is_rejected_before_credentials_or_workers(context, monkeypatch, invalid_source):
     monkeypatch.setenv("WANDB_API_KEY", "a" * 40)
     login = MagicMock()
     monkeypatch.setattr(subject, "_verify_backend", login)
     queues, processes = capture_workers(monkeypatch)
     config = args()
-    if invalid_source == "job-settings":
+    if invalid_source in ("name", "project", "job_type"):
+        del config[invalid_source]
+        expected_error = f"wandb_args must include '{invalid_source}'"
+    elif invalid_source == "job-settings":
         config["settings"] = "https://unapproved.example"
         expected_error = "wandb_args.settings must be a dict or wandb.Settings"
     else:
@@ -290,3 +309,181 @@ def test_invalid_configuration_is_rejected_before_credentials_or_workers(context
         receiver.initialize(context)
     login.assert_not_called()
     assert queues == processes == []
+
+
+def _scalar(step=0):
+    return AnalyticsData("loss", step, AnalyticsDataType.SCALAR, global_step=step).to_dxo().to_shareable()
+
+
+@pytest.mark.parametrize("project_name", ["server", "site-1"])
+@pytest.mark.parametrize("track_server", [False, True])
+def test_only_local_records_can_start_or_write_the_coordinator_run(context, monkeypatch, project_name, track_server):
+    queues, processes = capture_workers(monkeypatch)
+    context.get_identity_name.return_value = project_name
+    context.get_job_id.return_value = "simulate_job"
+    receiver = subject.WandBReceiver(args(), track_server=track_server)
+    receiver.handle_event(EventType.START_RUN, context)
+
+    def emit(record, peer=None):
+        scope = EventScope.FEDERATION if peer else EventScope.LOCAL
+        context.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: scope, FLContextKey.EVENT_DATA: record}.get
+        if peer:
+            record.set_peer_props({ReservedKey.IDENTITY_NAME: peer})
+        receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}" if peer else ANALYTIC_EVENT_TYPE, context)
+
+    emit(_scalar(), "server")
+    emit(_scalar(), "unknown")
+    emit(AnalyticsData("text", "unsupported", AnalyticsDataType.TEXT).to_dxo().to_shareable())
+    assert len(queues) == 2
+    assert all(q.put.call_count == 1 for q in queues)
+
+    # Coordinator records can arrive later but must join the same simulator group.
+    subject.time.time = lambda: 456
+    emit(AnalyticsData("optimizer", "adam", AnalyticsDataType.PARAMETER).to_dxo().to_shareable())
+    emit(_scalar(2))
+    emit(_scalar(3), "server")
+    emit(_scalar(4), "site-1")
+    assert queues[0].put.call_args.args[0] == subject.WandBTask("site-1", "log", {"loss": 4}, 4)
+    receiver.handle_event(EventType.END_RUN, context)
+    assert len(queues) == len(processes) == (3 if track_server else 2)
+    for queue, process in zip(queues, processes):
+        queue.close.assert_called_once_with()
+        process.terminate.assert_not_called()
+    if track_server:
+        init, param, metric, stop = [c.args[0] for c in queues[2].put.call_args_list]
+        assert init.task_data["name"] == "server-123-test-run"
+        assert init.task_data["group"] == queues[0].put.call_args_list[0].args[0].task_data["group"]
+        assert param == subject.WandBTask("server", "log", {"optimizer": "adam"}, None)
+        assert metric == subject.WandBTask("server", "log", {"loss": 2}, 2)
+        assert stop.task_type == "stop"
+
+
+@pytest.fixture
+def running_receiver(context, monkeypatch):
+    queues, processes = capture_workers(monkeypatch)
+    context.get_identity_name.return_value = "server"
+    context.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: EventScope.LOCAL}.get
+    receiver = subject.WandBReceiver(args(), track_server=True)
+    receiver.initialize(context)
+    return receiver, queues, processes
+
+
+@pytest.mark.parametrize("origin", ["site-1", "server"])
+def test_worker_exit_disables_only_its_own_queue(context, running_receiver, origin, caplog):
+    receiver, queues, processes = running_receiver
+    receiver.save(context, _scalar(), origin)
+    failed = receiver.get_task_queue(origin)
+    receiver.processes[origin].exitcode = 1
+    receiver.save(context, _scalar(1), origin)
+    receiver.save(context, _scalar(2), origin)
+    assert receiver.get_task_queue(origin) is None
+    assert len(processes) == (3 if origin == "server" else 2)
+    assert failed.put.call_count == 2
+    failed.cancel_join_thread.assert_called_once_with()
+    failed.close.assert_called_once_with()
+    values = {"loss": 0.5, "accuracy": 0.8}
+    group = AnalyticsData("train", values, AnalyticsDataType.SCALARS, global_step=3)
+    receiver.save(context, group.to_dxo().to_shareable(), "site-2")
+    assert queues[1].put.call_args.args[0] == subject.WandBTask("site-2", "log", values, 3)
+    receiver.finalize(context)
+    assert queues[1].put.call_args.args[0].task_type == "stop"
+    assert caplog.text.count(f"W&B worker for {origin} exited with code 1") == 1
+
+
+def test_full_queue_drops_new_records_without_blocking_and_recovers(context, running_receiver):
+    receiver, queues, _ = running_receiver
+    receiver.log_warning = MagicMock()
+    slow, healthy = queues
+    assert slow.maxsize == healthy.maxsize == 1024
+
+    # Two drops, then space for the next metric and the shutdown message.
+    slow.put.side_effect = [Full, Full, None, None]
+    for step in range(3):
+        receiver.save(context, _scalar(step), "site-1")
+        receiver.save(context, _scalar(step), "site-2")
+
+    for site, queue in zip(("site-1", "site-2"), queues):
+        assert queue.put.call_args_list[1:] == [
+            call(subject.WandBTask(site, "log", {"loss": step}, step), block=False) for step in range(3)
+        ]
+    receiver.log_warning.assert_called_once()
+    assert "site-1" in receiver.log_warning.call_args.args[1]
+    receiver.finalize(context)
+    slow.put.assert_called_with(subject.WandBTask("site-1", "stop", {}, 0), timeout=receiver.process_timeout)
+
+
+def test_failed_worker_start_stops_other_runs(context, monkeypatch):
+    queues, _ = capture_workers(monkeypatch)
+    first, second = MagicMock(exitcode=None), MagicMock()
+    first.is_alive.return_value = False
+    second.start.side_effect = OSError("cannot start")
+    monkeypatch.setattr(subject, "Process", MagicMock(side_effect=[first, second]))
+    receiver = subject.WandBReceiver(args())
+    with pytest.raises(OSError, match="cannot start"):
+        receiver.initialize(context)
+    assert queues[0].put.call_args.args[0].task_type == "stop"
+    first.join.assert_called_once_with(receiver.process_timeout)
+    for queue in queues:
+        queue.close.assert_called_once_with()
+
+
+@pytest.mark.parametrize("failure", ["queue", "log_thread"])
+def test_coordinator_start_failure_preserves_client_workers(context, monkeypatch, running_receiver, failure):
+    receiver, queues, processes = running_receiver
+    queue = MagicMock()
+    monkeypatch.setattr(subject, "Queue", MagicMock(return_value=queue))
+    if failure == "queue":
+        queue.put.side_effect = RuntimeError("startup failed")
+    else:
+        monkeypatch.setattr(subject, "Thread", MagicMock(side_effect=RuntimeError("startup failed")))
+    with pytest.raises(RuntimeError, match="startup failed"):
+        receiver.save(context, _scalar(), "server")
+    queue.close.assert_called_once_with()
+    assert set(receiver.processes) == {"site-1", "site-2"}
+    assert receiver.get_task_queue("server") is None
+    if failure == "log_thread":
+        processes[2].terminate.assert_called_once_with()
+        processes[2].join.assert_called_once_with(receiver.process_timeout)
+    receiver.finalize(context)
+    for client in queues:
+        assert client.put.call_args.args[0].task_type == "stop"
+
+
+@pytest.mark.parametrize("join_error", [False, True])
+def test_worker_failure_at_shutdown_does_not_skip_healthy_site(context, running_receiver, join_error, caplog):
+    receiver, queues, processes = running_receiver
+    processes[0].exitcode = 1
+    if join_error:
+        processes[0].join.side_effect = OSError("cannot join")
+    receiver.finalize(context)
+    expected = "Cannot join W&B worker for site-1" if join_error else "W&B worker for site-1 exited with code 1"
+    assert expected in caplog.text
+    assert queues[0].put.call_count == 1
+    queues[0].cancel_join_thread.assert_called_once_with()
+    assert queues[1].put.call_args.args[0].task_type == "stop"
+    processes[1].join.assert_called_once_with(receiver.process_timeout)
+    receiver.save(context, _scalar(), "server")
+    assert len(queues) == 2
+
+
+@pytest.mark.parametrize("stop_error,needs_kill", [(OSError("broken pipe"), False), (Full(), True)])
+def test_failed_stop_still_reaps_all_workers_and_joins_log_forwarders(
+    context, running_receiver, stop_error, needs_kill
+):
+    receiver, queues, processes = running_receiver
+    queues[0].put.side_effect = stop_error
+    queues[0].close.side_effect = OSError("cannot close")
+    processes[0].is_alive.side_effect = [True, needs_kill]
+    processes[0].join.side_effect = None
+    receiver.finalize(context)
+    receiver.finalize(context)
+    assert queues[1].put.call_args.args[0].task_type == "stop"
+    processes[0].terminate.assert_called_once_with()
+    assert processes[0].kill.called is needs_kill
+    assert processes[0].join.call_args_list == [call(receiver.process_timeout)] * (3 if needs_kill else 2)
+    processes[1].terminate.assert_not_called()
+    processes[1].join.assert_called_once_with(receiver.process_timeout)
+    queues[0].cancel_join_thread.assert_called_once_with()
+    for queue, forwarder in zip(queues, receiver._log_threads, strict=True):
+        queue.close.assert_called_once_with()
+        forwarder.join.assert_called_once_with(receiver.process_timeout)

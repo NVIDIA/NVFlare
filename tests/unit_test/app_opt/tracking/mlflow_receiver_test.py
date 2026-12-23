@@ -25,8 +25,9 @@ from urllib.request import url2pathname
 import pytest
 
 import nvflare.app_opt.tracking.mlflow.mlflow_receiver as receiver_module
-from nvflare.apis.analytix import AnalyticsData, AnalyticsDataType, LogWriterName
-from nvflare.apis.fl_constant import ProcessType, ReservedKey
+from nvflare.apis.analytix import ANALYTIC_EVENT_TYPE, AnalyticsData, AnalyticsDataType, LogWriterName
+from nvflare.apis.event_type import EventType
+from nvflare.apis.fl_constant import EventScope, FLContextKey, ProcessType, ReservedKey
 from nvflare.apis.workspace import Workspace
 from nvflare.app_opt.tracking.mlflow.mlflow_receiver import MLflowReceiver
 from nvflare.fuel.utils.config_service import ConfigService
@@ -276,6 +277,7 @@ def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, proces
     tracking_context.get_engine().get_clients.return_value = [SimpleNamespace(name="site-1")]
     receiver = MLflowReceiver(tracking_uri=job_uri)
     with patch.object(receiver_module, "MlflowClient") as client, patch("mlflow.set_tracking_uri") as set_global:
+        client.return_value.create_run.return_value.info.run_id = "study-run"
         receiver.initialize(tracking_context)
         client.assert_called_once_with(tracking_uri=endpoints[study])
         set_global.assert_not_called()
@@ -287,6 +289,146 @@ def test_study_routes_to_its_endpoint_without_a_job_uri(tracking_context, proces
 
     _set_job_study(tracking_context, "unconfigured")
     assert MLflowReceiver(tracking_uri=job_uri)._get_tracking_uri(tracking_context).endswith("/job/mlflow.db")
+
+
+def test_string_false_cannot_enable_coordinator_tracking():
+    with pytest.raises(TypeError, match="track_server"):
+        MLflowReceiver(track_server="False")
+
+
+@pytest.mark.parametrize("key", ["experiment_tags", "run_tags"])
+def test_optional_tags_report_only_the_missing_key(key, caplog):
+    receiver = MLflowReceiver()
+    with caplog.at_level("DEBUG", logger=receiver.logger.name):
+        assert receiver._get_tags(key, {"run_name": "private-value"}) == {}
+    assert key in caplog.text
+    assert "private-value" not in caplog.text
+    with pytest.raises(ValueError, match=key):
+        receiver._get_tags(key, {key: "invalid"})
+
+
+@pytest.fixture
+def server_context(tracking_context):
+    ctx = tracking_context
+    ctx.get_process_type.return_value = ProcessType.SERVER_JOB
+    ctx.get_identity_name.return_value = "server"
+    ctx.get_engine.return_value.get_clients.return_value = [SimpleNamespace(name="site-1")]
+    return ctx
+
+
+def _emit(receiver, ctx, record, peer=None):
+    data = record.to_dxo().to_shareable()
+    scope = EventScope.FEDERATION if peer else EventScope.LOCAL
+    ctx.get_prop.side_effect = {FLContextKey.EVENT_SCOPE: scope, FLContextKey.EVENT_DATA: data}.get
+    if peer:
+        data.set_peer_props({ReservedKey.IDENTITY_NAME: peer})
+    receiver.handle_event(f"fed.{ANALYTIC_EVENT_TYPE}" if peer else ANALYTIC_EVENT_TYPE, ctx)
+
+
+@pytest.mark.parametrize("project, coordinator", [("coordinator", "coordinator"), ("site-1", "server")])
+@pytest.mark.parametrize("track_server", [False, True])
+def test_only_local_records_can_create_or_write_the_coordinator_run(server_context, project, coordinator, track_server):
+    ctx = server_context
+    ctx.get_identity_name.return_value = project
+    kwargs = {"run_tags": {"model": "example"}}
+    receiver = MLflowReceiver(track_server=track_server, kw_args=kwargs)
+    receiver.handle_event(EventType.START_RUN, ctx)
+
+    def note(text):
+        return AnalyticsData("text", text, AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path="notes/run.txt")
+
+    _emit(receiver, ctx, note("forged"), coordinator)
+    _emit(receiver, ctx, AnalyticsData("summary", "no artifact path", AnalyticsDataType.TEXT))
+    _emit(receiver, ctx, AnalyticsData("plot", b"unsupported", AnalyticsDataType.IMAGE))
+    assert receiver.get_run_id(coordinator) is None
+    for site, peer in ((coordinator, None), ("site-1", "site-1")):
+        _emit(receiver, ctx, note(site), peer)
+        _emit(receiver, ctx, AnalyticsData("params", {"epochs": 2}, AnalyticsDataType.PARAMETERS), peer)
+        _emit(receiver, ctx, AnalyticsData("origin", site, AnalyticsDataType.TAG), peer)
+        metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=4)
+        _emit(receiver, ctx, metric, peer)
+    _emit(receiver, ctx, note("forged"), coordinator)
+    receiver.handle_event(EventType.END_RUN, ctx)
+
+    assert kwargs == {"run_tags": {"model": "example"}}
+    assert set(receiver.run_ids) == ({coordinator, "site-1"} if track_server else {"site-1"})
+    for site, run_id in receiver.run_ids.items():
+        client = receiver.get_mlflow_client(site)
+        run = client.get_run(run_id)
+        assert run.info.status == "FINISHED"
+        assert [(m.step, m.value) for m in client.get_metric_history(run_id, "loss")] == [(4, 0.5)]
+        assert run.data.params == {"epochs": "2"}
+        assert run.data.tags["origin"] == site
+        artifact_root = Path(url2pathname(urlsplit(run.info.artifact_uri).path))
+        assert (artifact_root / "notes" / "run.txt").read_text() == site
+
+
+@pytest.mark.parametrize("failure", ["log_batch", "set_terminated"])
+def test_finalization_failure_does_not_lose_the_coordinator_run(server_context, failure):
+    ctx = server_context
+    receiver = MLflowReceiver(track_server=True, buffer_flush_time=3600)
+    receiver.handle_event(EventType.START_RUN, ctx)
+    metric = AnalyticsData("loss", 3, AnalyticsDataType.SCALAR, global_step=0)
+    _emit(receiver, ctx, metric, "site-1")
+    _emit(receiver, ctx, metric)
+    site = receiver.get_mlflow_client("site-1")
+    with patch.object(site, failure, side_effect=OSError("write failed")) as failed_write:
+        receiver.handle_event(EventType.END_RUN, ctx)
+    failed_write.assert_called_once()
+    if failure == "log_batch":
+        assert site.get_run(receiver.get_run_id("site-1")).info.status == "FAILED"
+    run = receiver.get_mlflow_client("server").get_run(receiver.get_run_id("server"))
+    assert run.info.status == "FINISHED"
+    assert run.data.metrics == {"loss": 3}
+
+
+@pytest.mark.parametrize("invalid_id", [None, "", "  "])
+def test_missing_run_id_never_reaches_flush_or_termination(server_context, invalid_id):
+    ctx = server_context
+    receiver = MLflowReceiver(track_server=True)
+    receiver.handle_event(EventType.START_RUN, ctx)
+    server = receiver.get_mlflow_client("server")
+    metric = AnalyticsData("mean", 1, AnalyticsDataType.SCALAR, global_step=0)
+    with (
+        patch.object(
+            server, "create_run", return_value=SimpleNamespace(info=SimpleNamespace(run_id=invalid_id))
+        ) as create,
+        patch.object(server, "log_batch") as flush,
+        patch.object(server, "set_terminated") as terminate,
+    ):
+        _emit(receiver, ctx, metric)
+        _emit(receiver, ctx, metric)
+        receiver.handle_event(EventType.END_RUN, ctx)
+    create.assert_called_once()
+    flush.assert_not_called()
+    terminate.assert_not_called()
+    assert set(receiver.run_ids) == {"site-1"}
+
+
+def test_partial_setup_closes_existing_client_run(server_context):
+    ctx = server_context
+    ctx.get_engine.return_value.get_clients.return_value.append(SimpleNamespace(name="site-2"))
+    receiver = MLflowReceiver(track_server=True)
+    with patch.object(receiver, "_get_run_name", side_effect=["client", ValueError("bad run name")]):
+        with pytest.raises(ValueError, match="bad run name"):
+            receiver.initialize(ctx)
+    runs = receiver.get_mlflow_client("site-1").search_runs([receiver.experiment_id])
+    assert [r.info.status for r in runs] == ["FAILED"]
+
+
+def test_failed_lazy_start_does_not_retry_or_close_client_runs(server_context):
+    ctx = server_context
+    receiver = MLflowReceiver(track_server=True)
+    receiver.handle_event(EventType.START_RUN, ctx)
+    metric = AnalyticsData("loss", 0.5, AnalyticsDataType.SCALAR, global_step=1)
+    with patch.object(receiver, "_validate_artifact_uri", side_effect=ValueError("bad path")) as validate:
+        _emit(receiver, ctx, metric)
+        _emit(receiver, ctx, metric)
+    validate.assert_called_once()
+    receiver.handle_event(EventType.END_RUN, ctx)
+    client = receiver.get_mlflow_client("server")
+    assert client.get_run(receiver.get_run_id("server")).info.status == "FAILED"
+    assert client.get_run(receiver.get_run_id("site-1")).info.status == "FINISHED"
 
 
 def test_default_sqlite_backend_records_metrics_without_http(tracking_context, monkeypatch):
@@ -361,7 +503,7 @@ def test_job_supplied_experiment_cannot_redirect_artifacts(tracking_context, tmp
     assert receiver.run_ids == {}
 
 
-@pytest.mark.parametrize("destination", ["http", "outside_file", "outside_symlink", "symlink_parent"])
+@pytest.mark.parametrize("destination", ["http", "outside_file", "outside_symlink", "symlink_parent", "directory"])
 def test_text_upload_rechecks_run_artifact_destination(tracking_context, tmp_path, destination):
     receiver = MLflowReceiver()
     root = Path(tracking_context.get_workspace().get_run_dir("job"))
@@ -374,6 +516,11 @@ def test_text_upload_rechecks_run_artifact_destination(tracking_context, tmp_pat
         artifact_uri = f"{root.as_uri()}/link/../leak"
     elif destination == "outside_symlink":
         (artifacts / "note.txt").symlink_to(tmp_path / "outside.txt")
+        artifact_uri = artifacts.as_uri()
+    elif destination == "directory":
+        # The local backend would append the file name again inside this directory.
+        (artifacts / "note.txt").mkdir()
+        (artifacts / "note.txt" / "note.txt").symlink_to(tmp_path / "outside.txt")
         artifact_uri = artifacts.as_uri()
     else:
         artifact_uri = "https://attacker.example.invalid/artifacts" if destination == "http" else tmp_path.as_uri()
@@ -411,6 +558,22 @@ def test_text_upload_uses_the_artifact_writers_file_uri_rules(tracking_context, 
     expected = Path(url2pathname(urlsplit(artifact_uri).path)) / "note.txt"
     assert list(tmp_path.rglob("note.txt")) == [expected]
     assert expected.read_text() == "test text"
+
+
+@pytest.mark.parametrize(
+    "path", ["/tmp/out", "../out", r"..\out", "dir/", "%2e%2e/out", "out?key=value", "bad\x00file"]
+)
+def test_invalid_text_path_never_reaches_approved_store(tracking_context, path):
+    receiver = MLflowReceiver()
+    receiver._site_approved_tracking_uri = True
+    client = MagicMock()
+    receiver.mlflow_clients["site-1"] = client
+    receiver.run_ids["site-1"] = "run"
+    data = AnalyticsData("text", "test text", AnalyticsDataType.TEXT, sender=LogWriterName.MLFLOW, path=path)
+    with pytest.raises(ValueError, match="artifact path"):
+        receiver.save(tracking_context, data.to_dxo().to_shareable(), "site-1")
+    client.get_run.assert_not_called()
+    client.log_text.assert_not_called()
 
 
 def test_site_approved_text_upload_avoids_the_artifact_lookup(tracking_context):

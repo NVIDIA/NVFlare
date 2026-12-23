@@ -11,6 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+from nvflare.apis.analytix import AnalyticsDataType
+
 from .constants import FL_CONTEXT_PROP, ContextKey
 from .context import get_call_context as _get_call_context
 from .decorators import classproperty
@@ -27,6 +30,13 @@ def get_call_context():
     if ctx is None:
         raise RuntimeError("Collab context is only available while a Collab function is running")
     return ctx
+
+
+def _log(key, value, data_type, *, step=None):
+    log_analytics = get_call_context().app._log_analytics
+    if log_analytics is None:
+        raise RuntimeError("Experiment tracking requires a live FLARE site")
+    log_analytics(key, value, data_type, step=step)
 
 
 class Facade:
@@ -50,6 +60,26 @@ class Facade:
         """Get the site's live FLContext."""
         ctx = get_call_context()
         return ctx.app.get_prop(FL_CONTEXT_PROP)
+
+    @staticmethod
+    def log_metric(key: str, value: float, *, step: int) -> None:
+        """Log one numeric metric at a nonnegative integer step."""
+        _log(key, value, AnalyticsDataType.METRIC, step=step)
+
+    @staticmethod
+    def log_metrics(metrics: dict, *, step: int) -> None:
+        """Log independent metrics at one nonnegative integer step, as with log_metric."""
+        _log("metrics", metrics, AnalyticsDataType.METRICS, step=step)
+
+    @staticmethod
+    def log_param(key: str, value) -> None:
+        """Log an experiment parameter."""
+        _log(key, value, AnalyticsDataType.PARAMETER)
+
+    @staticmethod
+    def log_params(values: dict) -> None:
+        """Log a dictionary of experiment parameters."""
+        _log("params", values, AnalyticsDataType.PARAMETERS)
 
     @classproperty
     def caller(cls):
