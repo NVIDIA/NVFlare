@@ -63,7 +63,7 @@ Begin with [Security in federated systems](chapter-6_Security_in_federated_compu
 | [Communication security](chapter-6_Security_in_federated_compute_system/06.4_communication_security/communication_security.ipynb) | Trace TLS termination, peer verification and message authentication. |
 | [Message serialization](chapter-6_Security_in_federated_compute_system/06.5_message_serialization/fobs.ipynb) | Round-trip a custom value with FOBS. |
 | [Federated Confidential Computing](chapter-6_Security_in_federated_compute_system/06.6_trust_based_security/confidential_federated_ai.ipynb) | Distinguish attestation, workload approval and key release. This design exercise requires no TEE hardware. |
-| [Security recap](chapter-6_Security_in_federated_compute_system/06.7_recap/recap.ipynb) | Diagnose a job that one site declined. |
+| [Security recap](chapter-6_Security_in_federated_compute_system/06.7_recap/recap.ipynb) | Explain why one site declined the job and how the other could still train. |
 
 ## Course resources
 
