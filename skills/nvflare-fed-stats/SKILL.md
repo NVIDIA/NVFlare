@@ -108,13 +108,13 @@ gap with one line of overlap at each end.
 5. Disclose which local data the job will read and where files will be written.
    Default to code beside the data and put the simulator workspace, logs, and
    result JSON in a host runtime or temporary directory. Generate `client.py` by modality.
-   For tabular data, adapt `assets/df_stats_client.py` to load the site's data
-   with pandas and return `{dataset_name: DataFrame}` (default `data`). Supply names
-   for headerless CSV. NVFLARE selects numeric features and uses
-   `DFStatisticsCore` for local statistics. For images, adapt `assets/image_stats_client.py`
-   to decode site files and compute file counts, unreadable-file counts, and
-   intensity histograms. Adapt only source loading and preparation authorized
-   by the request (filters, derived columns, imputation, or splits).
+   For tabular data, adapt `assets/df_stats_client.py` to return `{dataset_name: DataFrame}` (default `data`) with pandas.
+   Supply names for headerless CSV. NVFLARE selects numeric features and uses `DFStatisticsCore` for local statistics.
+   For images, adapt `assets/image_stats_client.py` to decode files, count all and unreadable files, and compute intensity histograms.
+   Adapt only authorized loading and preparation (filters, derived columns, imputation, or splits).
+   In `job.py`, import the generated class from `client.py` and pass a `Statistics` instance as `stats_generator`.
+   For example, use `stats_generator=ImageIntensityStatistics(data_root_dir=data_root)` for the image template.
+   Never pass the class, an import path or a `path`/`args` dictionary. See [both examples](references/stats-job-validation.md#ladder).
    Before generation, pre-split directories define names/count; a conflicting requested/designated count is ask-or-stop, never silently ignored or repartitioned.
    For flat data, take the count from the request or designated settings (missing fails closed).
    Use deterministic seeded partitions unless shared data is explicitly requested.

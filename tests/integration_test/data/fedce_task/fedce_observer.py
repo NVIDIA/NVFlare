@@ -28,6 +28,7 @@ def main():
     folder.mkdir(exist_ok=True)
     current_round = None
     scores = {}
+    minus_params = None
     optimizer_state = None
 
     def receive(*args, **kwargs):
@@ -48,6 +49,7 @@ def main():
                 "meta": model.meta,
                 "pid": os.getpid(),
                 "validations": scores[current_round],
+                "minus_params": minus_params,
                 "optimizer": optimizer_state,
                 "torch_rng": torch.get_rng_state(),
             },
@@ -65,8 +67,13 @@ def main():
         train_model(*args, **kwargs)
         optimizer_state = kwargs["optimizer"].state_dict()
 
-    def validate(*args, **kwargs):
-        score = validate_model(*args, **kwargs)
+    def validate(model, *args, **kwargs):
+        nonlocal minus_params
+        # Validation Dice can coincide even for different models. Capture the second validation's weights.
+        minus_params = None
+        if scores[current_round]:
+            minus_params = {name: param.detach().cpu() for name, param in model.named_parameters()}
+        score = validate_model(model, *args, **kwargs)
         scores[current_round].append(float(score))
         return score
 

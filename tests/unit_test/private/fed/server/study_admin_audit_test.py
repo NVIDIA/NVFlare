@@ -172,8 +172,8 @@ def test_register_existing_identical_configuration_records_unchanged(study_audit
 @pytest.mark.parametrize(
     "command,expected,remaining",
     [
-        ("add_study_site", {"site-a": "unchanged", "site-b": "applied"}, ["site-a", "site-b"]),
-        ("remove_study_site", {"site-a": "applied", "site-b": "unchanged"}, []),
+        ("add_study_site", {"site-a": "unchanged", "site-b": "applied"}, {"org_a": ["site-a", "site-b"]}),
+        ("remove_study_site", {"site-a": "applied", "site-b": "unchanged"}, {"org_b": ["site-b"]}),
     ],
 )
 def test_site_membership_records_each_target_and_unchanged_state(study_audit, command, expected, remaining):
@@ -184,7 +184,7 @@ def test_site_membership_records_each_target_and_unchanged_state(study_audit, co
         case.registry_path.write_text(json.dumps(original))
     getattr(case.module, "cmd_" + command)(case.connection, [command, "study1", "--sites", "site-a,site-b"])
     stored = json.loads(case.registry_path.read_text())["studies"]["study1"]
-    assert stored["site_orgs"]["org_a"] == remaining
+    assert stored["site_orgs"] == remaining
     events = case.records()
     assert len(events) == 2
     operation = "site_add" if command == "add_study_site" else "site_remove"
