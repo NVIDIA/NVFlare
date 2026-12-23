@@ -24,6 +24,9 @@ Highlights
   OpenID Connect sign-in and certificate-based study memberships.
 - `NVFLARE Agent Skills <Developer Experience_>`_ — the NVIDIA Verified
   plugin bundles nine skills.
+- :ref:`Python support <migration_guide:python version>` — FLARE now supports
+  Python 3.11 through 3.15. Rebuild environments and container images that
+  use Python 3.10.
 
 See the :ref:`migration_guide` before upgrading from 2.9. The
 :ref:`open milestone proposals <flare_2100_proposals>` are listed separately.
