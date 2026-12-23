@@ -15,24 +15,13 @@
 from enum import Enum
 from typing import Any, Dict, Optional, Union
 
-from nvflare.apis.fl_constant import FLMetaKey
+from nvflare.apis.fl_constant import FLMetaKey, FLModelConst
 from nvflare.fuel.utils.validation_utils import check_non_negative_int, check_object_type
 
 
 class ParamsType(str, Enum):
-    FULL = "FULL"
-    DIFF = "DIFF"
-
-
-class FLModelConst:
-    PARAMS_TYPE = "params_type"
-    PARAMS = "params"
-    OPTIMIZER_PARAMS = "optimizer_params"
-    METRICS = "metrics"
-    CURRENT_ROUND = "current_round"
-    START_ROUND = "start_round"
-    TOTAL_ROUNDS = "total_rounds"
-    META = "meta"
+    FULL = FLModelConst.PARAMS_TYPE_FULL
+    DIFF = FLModelConst.PARAMS_TYPE_DIFF
 
 
 class MetaKey(FLMetaKey):

@@ -12,21 +12,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from threading import Event
+
 import numpy as np
 import pytest
 
 from nvflare.apis.dxo import DXO, DataKind, MetaKey, from_shareable
+from nvflare.apis.dxo_filter import ModelParameterFilter
 from nvflare.apis.filter import ContentBlockedException
-from nvflare.apis.fl_constant import FilterKey
+from nvflare.apis.fl_constant import FilterKey, FLModelConst
 from nvflare.apis.fl_context import FLContext, FLContextManager
 from nvflare.apis.shareable import ReservedHeaderKey, Shareable, make_copy
 from nvflare.apis.utils.task_utils import apply_filters
 from nvflare.app_common.abstract.fl_model import FLModel, ParamsType
+from nvflare.app_common.app_constant import AppConstants
+from nvflare.app_common.filters.dxo_blocker import DXOBlocker
 from nvflare.app_common.filters.exclude_vars import ExcludeVars
 from nvflare.app_common.filters.model_filter import ModelFilter
 from nvflare.app_common.filters.percentile_privacy import PercentilePrivacy
 from nvflare.app_common.filters.svt_privacy import SVTPrivacy
 from nvflare.app_common.utils.fl_model_utils import FLModelUtils
+from tests.timing_utils import WAIT_TIMEOUT, ObservedLock, ThreadGroup, wait_for
 
 
 @pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])
@@ -243,6 +249,25 @@ def test_nested_native_filter_does_not_change_another_recipients_model():
     assert FLModelUtils.from_dxo(untouched).params == {"head": 1, "body": 2}
 
 
+def test_native_parameter_filter_isolates_leaf_cookies():
+    class CookieFilter(ModelParameterFilter):
+        def process_dxo(self, dxo, shareable, fl_ctx):
+            assert shareable.get_cookie("shared") == "original"
+            shareable.add_cookie("shared", "leaf")
+            shareable.add_cookie("recipient", "first")
+            return dxo
+
+    first = FLModelUtils.to_dxo(FLModel(params={"w": 1})).to_shareable()
+    first.add_cookie("shared", "original")
+    sibling = make_copy(first)
+    sibling.set_cookie_jar(first.get_cookie_jar())
+    CookieFilter([DataKind.WEIGHTS], [DataKind.WEIGHTS]).process(first, FLContext())
+
+    for shareable in (first, sibling):
+        assert shareable.get_cookie("shared") == "original"
+        assert shareable.get_cookie("recipient") is None
+
+
 def test_native_aware_filter_can_select_only_legacy_kinds():
     class LegacyWeightsOnly(ModelFilter):
         def process_model(self, model, fl_ctx):
@@ -254,11 +279,15 @@ def test_native_aware_filter_can_select_only_legacy_kinds():
 
 
 @pytest.mark.parametrize("metadata_location", ["dxo", "model"])
-def test_plaintext_filter_rejects_protected_native_params(metadata_location):
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [(MetaKey.PROCESSED_ALGORITHM, "other-protected-format"), ("source_datatype", {"head": "float32"})],
+)
+def test_plaintext_filter_rejects_protected_native_params(metadata_location, key, value):
     model = FLModel(params={"head": np.array([1.0])})
     dxo = FLModelUtils.to_dxo(model)
     meta = dxo.meta if metadata_location == "dxo" else dxo.data["meta"]
-    meta[MetaKey.PROCESSED_ALGORITHM] = "other-protected-format"
+    meta[key] = value
     shareable = dxo.to_shareable()
 
     with pytest.raises(ContentBlockedException, match="protected native FLModel"):
@@ -275,6 +304,76 @@ def test_plaintext_filter_rejects_protected_native_params(metadata_location):
 def test_invalid_native_parameter_payload_is_blocked(data):
     with pytest.raises(ContentBlockedException, match="Native FLModel"):
         ExcludeVars(exclude_vars=["w"]).process(DXO(DataKind.FL_MODEL, data).to_shareable(), FLContext())
+
+
+@pytest.mark.parametrize("data", [{"w": 1.0}, {"metrics": {"loss": 1.0}, "w": 1.0}])
+def test_flat_native_parameters_are_rejected_by_filters_and_decoders(data):
+    dxo = DXO(DataKind.FL_MODEL, data)
+    shareable = dxo.to_shareable()
+    with pytest.raises(ContentBlockedException, match="unexpected fields"):
+        ExcludeVars(exclude_vars=["w"]).process(shareable, FLContext())
+    with pytest.raises(ContentBlockedException, match="unexpected fields"):
+        DXOBlocker([DataKind.WEIGHTS]).process(shareable, FLContext())
+    with pytest.raises(ValueError, match="unexpected fields"):
+        FLModelUtils.from_shareable(shareable)
+    with pytest.raises(ValueError, match="unexpected fields"):
+        FLModelUtils.from_dxo(dxo)
+
+
+def test_native_shareable_decoder_preserves_model_fields_and_prefers_round_headers():
+    original = FLModel(
+        params_type=ParamsType.DIFF,
+        params={"w": 1.0},
+        optimizer_params={"w": 2.0},
+        metrics={"loss": 3.0},
+        start_round=2,
+        current_round=3,
+        total_rounds=5,
+        meta={"model": 4},
+    )
+    dxo = FLModelUtils.to_dxo(original)
+    dxo.set_meta_prop("transport", 6)
+    shareable = dxo.to_shareable()
+    shareable.set_header(AppConstants.CURRENT_ROUND, 4)
+
+    decoded = FLModelUtils.from_shareable(shareable)
+    assert decoded.params_type == ParamsType.DIFF
+    assert decoded.params == original.params
+    assert decoded.metrics == original.metrics
+    assert decoded.optimizer_params == original.optimizer_params
+    assert (decoded.start_round, decoded.current_round, decoded.total_rounds) == (2, 4, 5)
+    assert decoded.meta == {"model": 4, "transport": 6}
+
+
+@pytest.mark.parametrize("allow", [False, True])
+@pytest.mark.parametrize(
+    ("data", "effective_kind"),
+    [
+        ({"params": {"w": 1}}, DataKind.WEIGHTS),
+        ({"params": {"w": 1}, "params_type": ParamsType.DIFF}, DataKind.WEIGHT_DIFF),
+        ({"metrics": {"loss": 1}}, DataKind.METRICS),
+    ],
+)
+def test_dxo_blocker_matches_native_payload_kinds(allow, data, effective_kind):
+    shareable = DXO(DataKind.FL_MODEL, data).to_shareable()
+    other_kind = DataKind.WEIGHT_DIFF if effective_kind == DataKind.WEIGHTS else DataKind.WEIGHTS
+    allowed_kinds = [effective_kind] if allow else [other_kind]
+    blocked_kinds = [other_kind] if allow else [effective_kind]
+
+    assert DXOBlocker(allowed_kinds, allow).process(shareable, FLContext()) is shareable
+    with pytest.raises(ContentBlockedException):
+        DXOBlocker(blocked_kinds, allow).process(shareable, FLContext())
+    if effective_kind == DataKind.METRICS:
+        model = FLModelUtils.from_shareable(shareable)
+        assert model.params is None
+        assert model.metrics == data["metrics"]
+
+
+def test_dxo_blocker_can_still_target_the_native_envelope():
+    shareable = FLModelUtils.to_dxo(FLModel(params={"w": 1})).to_shareable()
+    assert DXOBlocker([DataKind.FL_MODEL], True).process(shareable, FLContext()) is shareable
+    with pytest.raises(ContentBlockedException):
+        DXOBlocker([DataKind.FL_MODEL]).process(shareable, FLContext())
 
 
 def test_weight_filter_rejects_malformed_dxo_envelope():
@@ -311,6 +410,64 @@ def test_native_quantization_requires_metadata_for_every_parameter(filter_stage)
     assert output.data["meta"][MetaKey.PROCESSED_ALGORITHM] == "float16"
     assert output.data["params"]["w"].dtype == np.float16
     assert output.get_filter_history() == ["ModelQuantizer"]
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["reuses-result", "reuses-error"])
+def test_native_quantizer_deduplicates_concurrent_recipients(monkeypatch, fail):
+    pytest.importorskip("torch", reason="PyTorch is required by the model quantizer")
+    from nvflare.app_opt.pt.quantization.quantizer import ModelQuantizer
+
+    params = {"w": np.array([2.0, -2.0], dtype=np.float32)}
+    inputs = [FLModelUtils.to_dxo(FLModel(params=params, meta={"recipient": i})).to_shareable() for i in range(2)]
+    quantizer = ModelQuantizer()
+    quantize = quantizer.quantization
+    entered = Event()
+    duplicate = Event()
+    release = Event()
+
+    def gated_quantization(params, fl_ctx):
+        if entered.is_set():
+            duplicate.set()
+        entered.set()
+        release.wait()
+        if fail:
+            raise ValueError("quantization failed in test")
+        return quantize(params, fl_ctx)
+
+    def run(shareable):
+        if fail:
+            with pytest.raises(ValueError, match="quantization failed in test"):
+                quantizer.process(shareable, FLContext())
+        else:
+            quantizer.process(shareable, FLContext())
+
+    monkeypatch.setattr(quantizer, "quantization", gated_quantization)
+    with ThreadGroup(release) as workers:
+        workers.start(run, inputs[0])
+        assert entered.wait(WAIT_TIMEOUT)
+        with quantizer._locks_lock:
+            key, held_lock = next(iter(quantizer._quantization_locks.items()))
+            observed = ObservedLock(held_lock)
+            quantizer._quantization_locks[key] = observed
+        workers.start(run, inputs[1])
+        wait_for(lambda: observed.blocked.is_set() or duplicate.is_set())
+        assert observed.blocked.is_set()
+
+    assert not duplicate.is_set()
+    assert not quantizer._quantization_locks
+    assert params["w"].dtype == np.float32
+    results = [from_shareable(s).data for s in inputs]
+    assert [d[FLModelConst.META]["recipient"] for d in results] == [0, 1]
+    if fail:
+        assert all(d[FLModelConst.PARAMS] is params for d in results)
+    else:
+        first, second = results
+        assert first[FLModelConst.PARAMS] is not second[FLModelConst.PARAMS]
+        for result in results:
+            np.testing.assert_array_equal(result[FLModelConst.PARAMS]["w"], params["w"].astype(np.float16))
+            assert result[FLModelConst.PARAMS]["w"].dtype == np.float16
+        first[FLModelConst.META]["quant_state"]["w"]["test"] = True
+        assert "test" not in second[FLModelConst.META]["quant_state"]["w"]
 
 
 @pytest.mark.parametrize("params_type", [ParamsType.FULL, ParamsType.DIFF])

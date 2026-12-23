@@ -77,7 +77,7 @@ class ModelQuantizer(ModelParameterFilter):
         # In 1-N server scenarios, multiple clients may process the same task data
         # Key by id(dxo.data) since different DXO wrappers may share the same data dict
         self._quantization_locks = {}  # data_id -> threading.Lock
-        self._quantized_results = {}  # data_id -> quantized DXO (metadata for waiting threads)
+        self._quantized_results = {}  # data_id -> quantized parameters and encoding metadata
         self._quantization_errors = {}  # data_id -> Exception (if quantization failed)
         self._data_refcounts = {}  # data_id -> number of threads using this data
         self._locks_lock = threading.Lock()  # protect the dictionaries
@@ -296,23 +296,16 @@ class ModelQuantizer(ModelParameterFilter):
 
         """
 
+        return self._quantize_dxo(dxo, fl_ctx, source_params=dxo.data)
+
+    def _process_parameter_dxo(self, dxo, shareable, fl_ctx, *, source_params):
+        return self._quantize_dxo(dxo, fl_ctx, source_params=source_params)
+
+    def _quantize_dxo(self, dxo: DXO, fl_ctx: FLContext, *, source_params: dict) -> DXO:
         self.log_info(fl_ctx, "Running quantization...")
 
-        # for already quantized message, skip quantization
-        # The reason in this current example:
-        # server job in this case is 1-N communication with identical quantization operation
-        # the first communication to client will apply quantization and change the data on the server
-        # thus the subsequent communications to the rest of clients will no longer need to apply quantization
-        # This will not apply to client job, since the client job will be 1-1 and quantization applies to each client
-        # Potentially:
-        # - If clients talks to each other, it will also be 1-N and same rule applies
-        # - If 1-N server-client filters can be different (Filter_1 applies to server-client_subset_1, etc.), then
-        # a deep copy of the server data should be made by filter before applying a different filter
-
-        # Use the data dictionary's id as the key for locking
-        # In 1-N scenarios, different DXO wrapper objects may share the same underlying data dict
-        # We need to synchronize based on the actual data being quantized, not the wrapper
-        data_id = id(dxo.data)
+        # Broadcast recipients can share the input mapping even when they filter isolated copies.
+        data_id = id(source_params)
 
         # Increment reference count - this thread is now using this data_id
         with self._locks_lock:
@@ -330,36 +323,15 @@ class ModelQuantizer(ModelParameterFilter):
                 if data_id in self._quantization_errors:
                     self.log_info(fl_ctx, "Quantization failed in another thread, re-raising error")
                     raise self._quantization_errors[data_id]
-                # Check if quantization result already exists (from another thread)
-                elif data_id in self._quantized_results:
-                    self.log_info(fl_ctx, "Already quantized by another thread, reusing result")
-                    new_dxo = self._quantized_results[data_id]
-                # Check if this DXO was already quantized (e.g., from previous filter)
-                elif dxo.get_meta_prop("quantized_flag"):
+                if dxo.get_meta_prop("quantized_flag"):
                     self.log_info(fl_ctx, "Already quantized, skip quantization")
-                    new_dxo = dxo
-                # Perform quantization
+                    return dxo
+                if data_id in self._quantized_results:
+                    self.log_info(fl_ctx, "Already quantized by another thread, reusing result")
                 else:
                     try:
-                        # Apply quantization
-                        # The lock ensures mutual exclusion, so only one thread can execute this
-                        quantized_params, quant_state, source_datatype = self.quantization(
-                            params=dxo.data, fl_ctx=fl_ctx
-                        )
-
-                        # Compose new DXO with quantized data
-                        # Add quant_state to the new DXO meta
-                        new_dxo = DXO(data_kind=dxo.data_kind, data=quantized_params, meta=dxo.meta)
-                        new_dxo.set_meta_prop(key=MetaKey.PROCESSED_ALGORITHM, value=self.quantization_type)
-                        new_dxo.set_meta_prop(key="quant_state", value=quant_state)
-                        new_dxo.set_meta_prop(key="source_datatype", value=source_datatype)
-                        new_dxo.set_meta_prop(key="quantized_flag", value=True)
-
+                        self._quantized_results[data_id] = self.quantization(params=dxo.data, fl_ctx=fl_ctx)
                         self.log_info(fl_ctx, f"Quantized to {self.quantization_type}")
-
-                        # Store the result so other waiting threads can use it
-                        self._quantized_results[data_id] = new_dxo
-
                     except Exception as e:
                         # Store the error so other waiting threads can re-raise it
                         # without retrying the failed quantization
@@ -367,7 +339,18 @@ class ModelQuantizer(ModelParameterFilter):
                         self._quantization_errors[data_id] = e
                         raise
 
-            return new_dxo
+                quantized_params, quant_state, source_datatype = self._quantized_results[data_id]
+                if dxo.data is not source_params:
+                    # Keep the native output mapping and encoding metadata private to this recipient.
+                    quantized_params = quantized_params.copy()
+                    quant_state = {name: state.copy() for name, state in quant_state.items()}
+                    source_datatype = source_datatype.copy()
+                result = DXO(data_kind=dxo.data_kind, data=quantized_params, meta=dxo.meta)
+                result.set_meta_prop(key=MetaKey.PROCESSED_ALGORITHM, value=self.quantization_type)
+                result.set_meta_prop(key="quant_state", value=quant_state)
+                result.set_meta_prop(key="source_datatype", value=source_datatype)
+                result.set_meta_prop(key="quantized_flag", value=True)
+                return result
 
         finally:
             # Decrement reference count and clean up if this was the last thread

@@ -15,11 +15,9 @@
 from abc import ABC, abstractmethod
 from copy import copy
 
-from nvflare.app_common.abstract.fl_model import FLModelConst, ParamsType
-
-from .dxo import DXO, DataKind, MetaKey, from_shareable
+from .dxo import DXO, DataKind, MetaKey, from_shareable, get_fl_model_parameter_kind
 from .filter import ContentBlockedException, Filter, FilterContextKey
-from .fl_constant import ReturnCode
+from .fl_constant import FLModelConst, ReturnCode
 from .fl_context import FLContext
 from .shareable import ReservedHeaderKey, Shareable
 from .utils.fl_context_utils import add_job_audit_event
@@ -135,20 +133,19 @@ class DXOFilter(Filter, ABC):
         if DataKind.FL_MODEL in (self._supported_data_kinds or ()):
             return dxo  # An explicitly native-aware filter can opt out of native payloads.
 
-        params = dxo.data.get(FLModelConst.PARAMS)
-        params_type = dxo.data.get(FLModelConst.PARAMS_TYPE)
-        if params is None and params_type is None:
-            return dxo  # Metrics-only models have no weight payload to filter.
-        if params_type is None:
-            params_type = ParamsType.FULL
-        if not isinstance(params_type, str) or params_type not in (ParamsType.FULL, ParamsType.DIFF):
-            raise ContentBlockedException("Native FLModel has an invalid parameter type")
-        kind = DataKind.WEIGHT_DIFF if params_type == ParamsType.DIFF else DataKind.WEIGHTS
+        kind = self._get_native_parameter_kind(dxo)
         if kind not in self.data_kinds:
             return dxo
-        if not isinstance(params, dict):
+        if not isinstance(dxo.data[FLModelConst.PARAMS], dict):
             raise ContentBlockedException("Native FLModel parameters must be a dictionary")
         return self._apply_filter(dxo, shareable, fl_ctx, parameter_kind=kind)
+
+    @staticmethod
+    def _get_native_parameter_kind(dxo: DXO) -> DataKind | None:
+        try:
+            return get_fl_model_parameter_kind(dxo.data)
+        except ValueError as e:
+            raise ContentBlockedException(str(e)) from e
 
     def _process_native_params(self, dxo: DXO, kind: DataKind, shareable: Shareable, fl_ctx: FLContext) -> DXO | None:
         raise ContentBlockedException(
@@ -212,6 +209,9 @@ class ModelParameterFilter(DXOFilter):
         # Copy the header mapping without cloning opaque values such as a live peer context.
         parameter_shareable = Shareable(shareable)
         parameter_shareable[ReservedHeaderKey.HEADERS] = dict(shareable.get(ReservedHeaderKey.HEADERS) or {})
+        cookie_jar = parameter_shareable.get_cookie_jar()
+        if isinstance(cookie_jar, dict):
+            parameter_shareable.set_cookie_jar(cookie_jar.copy())
         parameter_dxo.update_shareable(parameter_shareable)
         # The task header is authoritative. The native round field otherwise
         # supplies the round to filters that use the Shareable header.
@@ -220,7 +220,7 @@ class ModelParameterFilter(DXOFilter):
         if parameter_shareable.get_header(round_key) is None and round_number is not None:
             parameter_shareable.set_header(round_key, round_number)
 
-        result = self.process_dxo(parameter_dxo, parameter_shareable, fl_ctx)
+        result = self._process_parameter_dxo(parameter_dxo, parameter_shareable, fl_ctx, source_params=params)
         if result is None:
             return None
         if not isinstance(result, DXO) or result.data_kind != kind or not isinstance(result.data, dict):
@@ -244,6 +244,12 @@ class ModelParameterFilter(DXOFilter):
             data[FLModelConst.META] = model_meta
         return DXO(DataKind.FL_MODEL, data, outer_meta)
 
+    def _process_parameter_dxo(
+        self, dxo: DXO, shareable: Shareable, fl_ctx: FLContext, *, source_params: dict
+    ) -> DXO | None:
+        """Process the isolated parameter view, with its shared input mapping available for deduplication."""
+        return self.process_dxo(dxo, shareable, fl_ctx)
+
     def _supports_native_parameter_algorithm(self, algorithm: str) -> bool:
         return False
 
@@ -253,7 +259,9 @@ class ModelParameterFilter(DXOFilter):
             meta[MetaKey.PROCESSED_ALGORITHM] for meta in metadata if meta.get(MetaKey.PROCESSED_ALGORITHM) is not None
         ]
         quantized = any(
-            "quant_state" in meta or (meta.get("quantized_flag") is not None and meta["quantized_flag"] is not False)
+            "quant_state" in meta
+            or "source_datatype" in meta
+            or (meta.get("quantized_flag") is not None and meta["quantized_flag"] is not False)
             for meta in metadata
         )
         if (
