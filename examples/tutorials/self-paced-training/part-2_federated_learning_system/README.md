@@ -40,6 +40,8 @@ Open a lesson in its own directory and run the cells in order. Allow a few minut
 
 ## Federated computing platform
 
+[Chapter guide](chapter-3_federated_computing_platform/README.md)
+
 | Start here | What you will learn |
 |---|---|
 | [Follow a round](chapter-3_federated_computing_platform/03.0_introduction/introduction.ipynb) | Trace a task between a controller and a client. |
@@ -50,6 +52,8 @@ Open a lesson in its own directory and run the cells in order. Allow a few minut
 | [Recap](chapter-3_federated_computing_platform/03.5_recap/recap.ipynb) | Diagnose a site that registers but never returns an update. |
 
 ## Set up a federated system
+
+[Chapter guide](chapter-4_setup_federated_system/README.md)
 
 | Start here | What you will learn |
 |---|---|
